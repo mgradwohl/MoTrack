@@ -44,7 +44,7 @@ void validateMember(const ArchiveGroupMember& member, const std::shared_ptr<cons
     require(archive && !member.id.isNull() && !member.member.empty());
     const auto& document = member.document;
     require(document.archivePayload == archive && document.archiveReference.empty() && document.archiveMember &&
-            archiveMemberKey(*document.archiveMember) == archiveMemberKey(member.member) && document.trackerSource);
+            archiveMemberKey(*document.archiveMember) == archiveMemberKey(member.member) && document.project.baseline());
     // The archive's own lookup rejects foreign names and paths; it compares NFC identities (#308) and never folds
     // basenames or case.
     (void)archive->projectPath(QString::fromStdString(member.member));

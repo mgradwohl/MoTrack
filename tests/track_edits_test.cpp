@@ -1,5 +1,6 @@
 #include "track_edits.hpp"
 
+#include "legacy_track_edits.hpp"
 #include "measurements.hpp"
 #include "track_identity.hpp"
 
@@ -15,7 +16,7 @@ namespace
 TEST(TrackEdits, KeepsIndependentSaveTargetsAcrossUndoRedoAndNewHistoryBranches)
 {
     motrack::LegacyProject project;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     ASSERT_TRUE(edits.createPointMass(project, "mass"));
     edits.markSaved();
     edits.markSaved(motrack::SaveTarget::Tracker);
@@ -48,7 +49,7 @@ TEST(TrackEdits, KeepsIndependentSaveTargetsAcrossUndoRedoAndNewHistoryBranches)
 TEST(TrackEdits, PointMassCommandsFollowIdentityAfterTheTrackOrderChanges)
 {
     motrack::LegacyProject project;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     ASSERT_TRUE(edits.createPointMass(project, "A"));
     ASSERT_TRUE(edits.createPointMass(project, "B"));
     const auto a = project.pointMasses.front().id;
@@ -93,7 +94,7 @@ TEST(TrackEdits, PointMassCommandsFollowIdentityAfterTheTrackOrderChanges)
 TEST(TrackEdits, VectorCommandsFollowIdentityAfterTheTrackOrderChanges)
 {
     motrack::LegacyProject project;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     ASSERT_TRUE(edits.createVector(project, "A"));
     ASSERT_TRUE(edits.createVector(project, "B"));
     const auto a = project.vectors.front().id;
@@ -133,7 +134,7 @@ TEST(TrackEdits, VectorCommandsFollowIdentityAfterTheTrackOrderChanges)
 TEST(TrackEdits, RejectsMissingAmbiguousAndCollidingTargetsWithoutAdvancingHistory)
 {
     motrack::LegacyProject project;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     ASSERT_TRUE(edits.createPointMass(project, "A"));
     ASSERT_TRUE(edits.createPointMass(project, "B"));
     ASSERT_TRUE(edits.createVector(project, "V"));
@@ -187,7 +188,7 @@ TEST(TrackEdits, RejectsMissingAmbiguousAndCollidingTargetsWithoutAdvancingHisto
 TEST(TrackEdits, KeepsDistinctIdentitiesAcrossRenameDeleteUndoRedoAndNewHistory)
 {
     motrack::LegacyProject project;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     ASSERT_TRUE(edits.createPointMass(project, "same"));
     ASSERT_TRUE(edits.createPointMass(project, "same"));
     ASSERT_TRUE(edits.createVector(project, "same"));
@@ -224,7 +225,7 @@ TEST(TrackEdits, ExhaustedIdentitySpaceRejectsCreationWithoutChangingHistory)
 {
     motrack::LegacyProject project;
     project.nextTrackId = std::numeric_limits<motrack::TrackId>::max() - 1;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     ASSERT_TRUE(edits.createPointMass(project, "last"));
     const auto revision = edits.revision();
     EXPECT_FALSE(edits.createPointMass(project, "overflow"));
@@ -245,7 +246,7 @@ TEST(TrackEdits, UndoingCreationStillNeedsToSaveTheAdvancedIdentityCounter)
     for (const bool vector : {false, true})
     {
         motrack::LegacyProject project;
-        motrack::TrackEdits edits;
+        motrack::test::LegacyTrackEdits edits;
         edits.markSaved();
         ASSERT_TRUE(vector ? edits.createVector(project, "A") : edits.createPointMass(project, "A"));
         ASSERT_TRUE(edits.undo(project));
@@ -263,7 +264,7 @@ TEST(TrackEdits, UndoingCreationStillNeedsToSaveTheAdvancedIdentityCounter)
 TEST(TrackEdits, ChangesRevisionForEditsUndoRedoAndDocumentReset)
 {
     motrack::LegacyProject project;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     const auto initial = edits.revision();
     edits.createPointMass(project, "A");
     const auto created = edits.revision();
@@ -285,7 +286,7 @@ TEST(TrackEdits, ChangesRevisionForEditsUndoRedoAndDocumentReset)
 TEST(TrackEdits, InvalidatesASavedCheckpointWithoutChangingTheProjectRevision)
 {
     motrack::LegacyProject project;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     edits.createPointMass(project, "A");
     edits.markSaved();
     edits.createPointMass(project, "B");
@@ -303,7 +304,7 @@ TEST(TrackEdits, InvalidatesASavedCheckpointWithoutChangingTheProjectRevision)
 TEST(TrackEdits, EditsVectorsAndRestoresSamplesAndTrackOrder)
 {
     motrack::LegacyProject project;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     EXPECT_FALSE(edits.createVector(project, ""));
     ASSERT_TRUE(edits.createVector(project, "A"));
     ASSERT_TRUE(edits.createVector(project, "B"));
@@ -355,7 +356,7 @@ TEST(TrackEdits, RejectsNonfiniteOrOverflowingVectorEndpointsWithoutAddingHistor
 {
     motrack::LegacyProject project;
     project.vectors = {{.name = "Vector", .samples = {}, .id = motrack::allocateTrackId(project)}};
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     const motrack::VectorSample valid{.frame = 0, .tailX = 1, .tailY = 2, .componentX = 3, .componentY = 4};
     EXPECT_FALSE(edits.markVector(project, 1, valid));
     auto invalid = valid;
@@ -388,7 +389,7 @@ TEST(TrackEdits, RestoresDeletedTracksAndMarksInTheirOriginalOrder)
     motrack::LegacyProject project;
     project.pointMasses = {{.name = "First", .marks = {{.frame = 0, .x = 3, .y = 4}}, .id = motrack::allocateTrackId(project)},
                            {.name = "Second", .marks = {{.frame = 2, .x = 7, .y = 8}}, .id = motrack::allocateTrackId(project)}};
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     EXPECT_FALSE(edits.renamePointMass(project, 0, "Second"));
     EXPECT_FALSE(edits.renamePointMass(project, 0, ""));
     EXPECT_FALSE(edits.removePointMass(project, 2));
@@ -421,7 +422,7 @@ TEST(TrackEdits, RestoresDeletedTracksAndMarksInTheirOriginalOrder)
 TEST(TrackEdits, ChangesMassWithUndoAndRejectsInvalidValues)
 {
     motrack::LegacyProject project;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     EXPECT_FALSE(edits.setPointMassValue(project, 0, 2.0));
     edits.createPointMass(project, "Cart");
     EXPECT_FALSE(edits.setPointMassValue(project, 0, 0.0));
@@ -438,7 +439,7 @@ TEST(TrackEdits, ChangesMassWithUndoAndRejectsInvalidValues)
 TEST(TrackEdits, ChangesTheClipWithoutRenumberingMarks)
 {
     motrack::LegacyProject project;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     EXPECT_FALSE(edits.setClipRange(project, 0, std::numeric_limits<int>::max(), 1));
     project.clip.sourceFrameCount = 12;
     project.pointMasses.push_back({.name = "Ball", .marks = {{.frame = 4, .x = 2, .y = 3}}, .id = motrack::allocateTrackId(project)});
@@ -471,7 +472,7 @@ TEST(TrackEdits, ChangesTimingWithHistoryAndRescalesDerivedMotionAtOriginalFrame
                                    .mass = 3,
                                    .id = motrack::allocateTrackId(project)});
     const auto original = project;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     ASSERT_TRUE(edits.setClipTiming(project, 500, -500));
     edits.markSaved();
     const auto savedRevision = edits.revision();
@@ -523,7 +524,7 @@ TEST(TrackEdits, TimeOriginDoesNotDistortConstantIntervalDerivatives)
         linear.marks.push_back({.frame = frame, .x = static_cast<double>(frame), .y = 2.0 * frame});
     }
     project.pointMasses.push_back(linear);
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     ASSERT_TRUE(edits.setClipTiming(project, 3, 0));
     for (const auto origin : {0.0, -1e16, 1e16})
     {
@@ -554,7 +555,7 @@ TEST(TrackEdits, RangeChangesRefuseOverflowingTimingWithoutLosingRedo)
 {
     motrack::LegacyProject project;
     project.clip.stepCount = 1;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     ASSERT_TRUE(edits.setClipTiming(project, 1e308, 0));
     edits.markSaved();
     ASSERT_TRUE(edits.setTimeUnit(project, "ms"));
@@ -573,7 +574,7 @@ TEST(TrackEdits, TimingAndRangeHistoryValidateChangedCounterpartsButRestoreLegac
     motrack::LegacyProject project;
     project.clip.stepCount = 3;
     project.clip.frameDurationMs = 1e308; // A legacy overflowing timebase can be repaired and restored.
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     const auto legacy = project;
     ASSERT_TRUE(edits.setClipRange(project, 0, 0, 1));
     ASSERT_TRUE(edits.undo(project));
@@ -624,7 +625,7 @@ TEST(TrackEdits, RefusesInvalidOrUnrepresentableTimingWithoutHistoryChanges)
 {
     motrack::LegacyProject project;
     project.clip.stepCount = 10;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     const auto original = project;
     for (const auto duration : {0.0,
                                 -1.0,
@@ -684,7 +685,7 @@ TEST(TrackEdits, RefusesUnsupportedTimingProvidersWithoutDiscardingHistory)
         motrack::LegacyProject project;
         project.clip.stepCount = 10;
         project.unsupportedTrackTypes = {std::string("org.opensourcephysics.cabrillo.tracker.") + type};
-        motrack::TrackEdits edits;
+        motrack::test::LegacyTrackEdits edits;
         ASSERT_TRUE(edits.setMassUnit(project, "g"));
         edits.markSaved();
         ASSERT_TRUE(edits.setTimeUnit(project, "ms"));
@@ -709,7 +710,7 @@ TEST(TrackEdits, TimingHistoryRefusesNewUnsupportedProvidersAndRetainsItsPositio
     const std::vector<std::string> allowed{"org.opensourcephysics.cabrillo.tracker.CoordAxes",
                                            "org.opensourcephysics.cabrillo.tracker.Protractor"};
     project.unsupportedTrackTypes = allowed;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     ASSERT_TRUE(edits.setClipTiming(project, 250, -500));
     edits.markSaved();
     project.unsupportedTrackTypes.emplace_back("org.opensourcephysics.cabrillo.tracker.ParticleDataTrack");
@@ -747,7 +748,7 @@ TEST(TrackEdits, PlacesAxesWithoutChangingAnisotropicScale)
                              .fixedOrigin = false,
                              .fixedAngle = true,
                              .fixedScale = true};
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     EXPECT_FALSE(edits.setCoordinateAxes(project, {.frame = 5, .originX = 10, .originY = 20, .positiveX = 10, .positiveY = 20}));
     ASSERT_TRUE(edits.setCoordinateAxes(project, {.frame = 5, .originX = 10, .originY = 20, .positiveX = 12, .positiveY = 16}));
     if (!project.calibration)
@@ -783,7 +784,7 @@ TEST(TrackEdits, PlacesAxesWithoutChangingAnisotropicScale)
 TEST(TrackEdits, InsertsReplacesAndRestoresMarksInFrameOrder)
 {
     motrack::LegacyProject project;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     EXPECT_FALSE(edits.undo(project));
     EXPECT_FALSE(edits.redo(project));
     EXPECT_FALSE(edits.markPointMass(project, 0, {.frame = 0, .x = 1, .y = 2}));
@@ -825,7 +826,7 @@ TEST(TrackEdits, InsertsReplacesAndRestoresMarksInFrameOrder)
 TEST(TrackEdits, MassUnitHistoryInterleavesWithMassValuesWithoutRescaling)
 {
     motrack::LegacyProject project;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     ASSERT_TRUE(edits.createPointMass(project, "A"));
     ASSERT_TRUE(edits.setPointMassValue(project, 0, 2.5));
     edits.clear();
@@ -866,7 +867,7 @@ TEST(TrackEdits, TimeLabelHistoryPreservesTimingMarksAndMassEdits)
     motrack::LegacyProject project;
     project.clip.frameDurationMs = 125;
     project.clip.startTimeMs = -750;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     ASSERT_TRUE(edits.createPointMass(project, "A"));
     ASSERT_TRUE(edits.markPointMass(project, 0, {.frame = 2, .x = 4, .y = 5}));
     edits.clear();
@@ -904,7 +905,7 @@ TEST(TrackEdits, CreatesDistanceCalibrationAndRestoresThePriorUnit)
 {
     motrack::LegacyProject project;
     project.lengthUnit = "m";
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     motrack::CalibrationDistance distance{
         .frame = 0, .imageDeltaX = 8, .imageDeltaY = 0, .knownLength = 2, .defaultOriginX = 10, .defaultOriginY = 20, .unit = "cm"};
     EXPECT_TRUE(edits.calibrateDistance(project, distance));
@@ -945,7 +946,7 @@ TEST(TrackEdits, ChangesScaleAtTheSelectedKeyframeAndPreservesAnisotropy)
     project.calibration =
         motrack::Calibration{.keyframes = {{.frame = 0, .originX = 10, .originY = 20, .angleDegrees = 15, .scaleX = 2, .scaleY = 4},
                                            {.frame = 10, .originX = 10, .originY = 20, .angleDegrees = 15, .scaleX = 8, .scaleY = 16}}};
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     motrack::CalibrationDistance distance{
         .frame = 5, .imageDeltaX = 8, .imageDeltaY = 0, .knownLength = 2, .defaultOriginX = 0, .defaultOriginY = 0, .unit = "m"};
     EXPECT_TRUE(edits.calibrateDistance(project, distance));
@@ -968,7 +969,7 @@ TEST(TrackEdits, ChangesScaleAtTheSelectedKeyframeAndPreservesAnisotropy)
 TEST(TrackEdits, RejectsDegenerateCalibrationDistances)
 {
     motrack::LegacyProject project;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     motrack::CalibrationDistance distance{
         .frame = 0, .imageDeltaX = 0, .imageDeltaY = 0, .knownLength = 1, .defaultOriginX = 0, .defaultOriginY = 0, .unit = "m"};
     EXPECT_FALSE(edits.calibrateDistance(project, distance));

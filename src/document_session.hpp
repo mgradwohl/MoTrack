@@ -14,6 +14,8 @@ namespace motrack
 {
 
 /// One live document, its undo history and per-output save checkpoints. GUI-thread owned; workers receive copies.
+/// The session is the live owner of `document.project`: its history holds the revisions, and nothing but the history's
+/// commands, `replace`, `restoreSavedProject` and `updateProject` changes the typed document.
 class DocumentSession
 {
   public:
@@ -21,6 +23,11 @@ class DocumentSession
 
     WorkspaceDocument document;
     TrackEdits history;
+
+    /// Installs a typed document changed outside history, such as `model::adoptMediaExtent`'s result for a completed
+    /// index: the document revision advances, the history, its revision and the save heads stay, so the session is not
+    /// marked modified.
+    void updateProject(model::TrackerDocument next);
 
     /// Install a successfully prepared document, clearing only this session's old history/save target.
     void replace(WorkspaceDocument incoming, const QString& source, DocumentSourceKind kind = DocumentSourceKind::Project);
@@ -41,10 +48,10 @@ class DocumentSession
     [[nodiscard]] SaveOutcome completeSave(const SaveCheckpoint& checkpoint,
                                            const QString& destination,
                                            const NativeSaveResult& result,
-                                           const LegacyProject* snapshot = nullptr);
+                                           const model::TrackerDocument* snapshot = nullptr);
     /// Apply a new paired-write result, marking only outputs confirmed current for this revision.
     [[nodiscard]] SaveOutcome
-    completePairedSave(const SaveCheckpoint& checkpoint, const PairedSaveResult& result, const LegacyProject* snapshot = nullptr);
+    completePairedSave(const SaveCheckpoint& checkpoint, const PairedSaveResult& result, const model::TrackerDocument* snapshot = nullptr);
     /// Capture a fresh checkpoint before starting recovery; it identifies the pending transaction.
     /// Recovery may belong to an older snapshot, even after restart. Never marks the live document clean.
     /// Successful recovery clears the pending record but requires a fresh save of the current snapshot.
@@ -60,14 +67,18 @@ class DocumentSession
 
   private:
     friend class ArchiveGroupSession;
-    [[nodiscard]] std::shared_ptr<const LegacyProject> captureSavedProject(const SaveCheckpoint& checkpoint,
-                                                                           const LegacyProject* snapshot) const;
-    void applySavedProject(const SaveUpdate& update, const std::shared_ptr<const LegacyProject>& snapshot);
-    SaveOutcome applySaveUpdate(const SaveUpdate& update,
-                                const QHash<QString, QString>& mediaLocations,
-                                const std::shared_ptr<const LegacyProject>& snapshot = {});
+    using SavedProject = std::shared_ptr<const model::TrackerDocument>;
+    [[nodiscard]] SavedProject captureSavedProject(const SaveCheckpoint& checkpoint, const model::TrackerDocument* snapshot) const;
+    void applySavedProject(const SaveUpdate& update, const SavedProject& snapshot);
+    SaveOutcome applySaveUpdate(const SaveUpdate& update, const QHash<QString, QString>& mediaLocations, const SavedProject& snapshot = {});
     SaveState m_SaveState;
-    std::array<std::shared_ptr<const LegacyProject>, 2> m_SavedProjects{};
+    /// The typed values the native and the Tracker output hold, immutable and shared with nothing that edits them.
+    std::array<SavedProject, 2> m_SavedProjects{};
 };
+
+/// The read-only legacy view of the session's live document, for index-based consumers until B3. The session's
+/// history caches it by (runtime identity, document revision); the first one is built where the session is prepared
+/// (the open worker). Owner thread only; the returned view is immutable and may be handed to a worker.
+[[nodiscard]] std::shared_ptr<const LegacyProject> legacyView(const DocumentSession& session);
 
 } // namespace motrack

@@ -2,53 +2,22 @@
 
 #include "measurements.hpp"
 #include "model/codecs.hpp"
-#include "track_identity.hpp"
+#include "model/families.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <numbers>
 #include <utility>
+#include <variant>
+#include <vector>
 
 namespace motrack
 {
 namespace
 {
 
-auto identityCount(const LegacyProject& project, TrackId id)
-{
-    return std::ranges::count(project.pointMasses, id, &PointMass::id) + std::ranges::count(project.vectors, id, &VectorTrack::id);
-}
-
-template <typename Track> auto findTrack(const LegacyProject& project, std::vector<Track>& tracks, TrackId id)
-{
-    if (id == 0 || identityCount(project, id) != 1)
-    {
-        return tracks.end();
-    }
-    return std::ranges::find(tracks, id, &Track::id);
-}
-
-template <typename Track> bool eraseTrack(const LegacyProject& project, std::vector<Track>& tracks, TrackId id)
-{
-    const auto found = findTrack(project, tracks, id);
-    if (found == tracks.end())
-    {
-        return false;
-    }
-    tracks.erase(found);
-    return true;
-}
-
-template <typename Track> bool insertTrack(const LegacyProject& project, std::vector<Track>& tracks, std::size_t position, Track track)
-{
-    if (track.id == 0 || identityCount(project, track.id) != 0 || position > tracks.size())
-    {
-        return false;
-    }
-    tracks.insert(tracks.begin() + static_cast<std::ptrdiff_t>(position), std::move(track));
-    return true;
-}
+using model::Role;
 
 Calibration initialCalibration(double x, double y)
 {
@@ -71,256 +40,43 @@ void writeCalibrationKey(Calibration& calibration, const CalibrationKey& key)
     }
 }
 
-} // namespace
-
-ClipRange clipRange(const Clip& clip)
+/// A calibration and length label computed from the legacy view, before commands apply them.
+struct CalibrationEdit
 {
-    return {.firstFrame = clip.firstFrame, .stepSize = clip.stepSize, .stepCount = clip.stepCount};
-}
+    Calibration calibration;
+    std::string lengthUnit;
+};
 
-ClipTiming clipTiming(const Clip& clip)
-{
-    return {.frameDurationMs = clip.frameDurationMs, .startTimeMs = clip.startTimeMs};
-}
-
-void TrackEdits::clear()
-{
-    m_Commands.clear();
-    m_Head = 0;
-    ++m_Revision;
-    m_SavedHeads.fill(0);
-}
-
-void TrackEdits::markSaved(SaveTarget target)
-{
-    m_SavedHeads.at(static_cast<std::size_t>(target)) = m_Head;
-}
-
-void TrackEdits::invalidateSaved(SaveTarget target)
-{
-    m_SavedHeads.at(static_cast<std::size_t>(target)).reset();
-}
-
-bool TrackEdits::isModified(SaveTarget target) const
-{
-    return m_SavedHeads.at(static_cast<std::size_t>(target)) != m_Head;
-}
-
-std::uint64_t TrackEdits::revision() const
-{
-    return m_Revision;
-}
-
-bool TrackEdits::createPointMass(LegacyProject& project, std::string name)
-{
-    if (!hasTrackIdCapacity(project))
-    {
-        return false;
-    }
-    if (!append(project, AddTrack{.name = std::move(name), .id = project.nextTrackId, .position = project.pointMasses.size()}))
-    {
-        return false;
-    }
-    ++project.nextTrackId; // Commit allocation only after the command succeeds.
-    // Undo removes the track, but the advanced allocation counter must still be saved.
-    invalidateSaved();
-    invalidateSaved(SaveTarget::Tracker);
-    return true;
-}
-
-bool TrackEdits::renamePointMass(LegacyProject& project, std::size_t track, std::string name)
-{
-    if (track >= project.pointMasses.size() || name.empty() ||
-        std::ranges::any_of(project.pointMasses, [&name](const auto& mass) { return mass.name == name; }))
-    {
-        return false;
-    }
-    return append(
-        project,
-        RenameTrack{.id = project.pointMasses.at(track).id, .after = std::move(name), .before = project.pointMasses.at(track).name});
-}
-
-bool TrackEdits::removePointMass(LegacyProject& project, std::size_t track)
-{
-    if (track >= project.pointMasses.size())
-    {
-        return false;
-    }
-    return append(project, RemoveTrack{.position = track, .before = project.pointMasses.at(track)});
-}
-
-bool TrackEdits::setPointMassValue(LegacyProject& project, std::size_t track, double mass)
-{
-    if (track >= project.pointMasses.size() || !std::isfinite(mass) || mass < MIN_POINT_MASS)
-    {
-        return false;
-    }
-    const auto before = project.pointMasses.at(track).mass;
-    if (mass != before)
-    {
-        return append(project, ChangeMass{.id = project.pointMasses.at(track).id, .after = mass, .before = before});
-    }
-    return true;
-}
-
-bool TrackEdits::setMassUnit(LegacyProject& project, std::string unit)
-{
-    if (unit.empty())
-    {
-        return false;
-    }
-    if (unit == project.massUnit)
-    {
-        return true;
-    }
-    return append(project, ChangeMassUnit{.after = std::move(unit), .before = project.massUnit});
-}
-
-bool TrackEdits::setTimeUnit(LegacyProject& project, std::string unit)
-{
-    if (unit.empty())
-    {
-        return false;
-    }
-    if (unit == project.timeUnit)
-    {
-        return true;
-    }
-    return append(project, ChangeTimeUnit{.after = std::move(unit), .before = project.timeUnit});
-}
-
-bool TrackEdits::markPointMass(LegacyProject& project, std::size_t track, Mark mark)
-{
-    if (track >= project.pointMasses.size() || mark.frame < 0 || !std::isfinite(mark.x) || !std::isfinite(mark.y))
-    {
-        return false;
-    }
-    const auto& marks = project.pointMasses.at(track).marks;
-    const auto previous = std::ranges::lower_bound(marks, mark.frame, {}, &Mark::frame);
-    const auto before = previous != marks.end() && previous->frame == mark.frame ? std::optional(*previous) : std::nullopt;
-    if (!before || before->x != mark.x || before->y != mark.y)
-    {
-        return append(project, ChangeMark{.id = project.pointMasses.at(track).id, .frame = mark.frame, .after = mark, .before = before});
-    }
-    return true;
-}
-
-bool TrackEdits::removeMark(LegacyProject& project, std::size_t track, int frame)
-{
-    if (track >= project.pointMasses.size())
-    {
-        return false;
-    }
-    const auto& marks = project.pointMasses.at(track).marks;
-    const auto mark = std::ranges::lower_bound(marks, frame, {}, &Mark::frame);
-    if (mark == marks.end() || mark->frame != frame)
-    {
-        return false;
-    }
-    return append(project, ChangeMark{.id = project.pointMasses.at(track).id, .frame = frame, .after = std::nullopt, .before = *mark});
-}
-
-bool TrackEdits::createVector(LegacyProject& project, std::string name)
-{
-    if (!hasTrackIdCapacity(project) || name.empty() ||
-        std::ranges::any_of(project.vectors, [&name](const auto& track) { return track.name == name; }))
-    {
-        return false;
-    }
-    if (!append(project, AddVector{.name = std::move(name), .id = project.nextTrackId, .position = project.vectors.size()}))
-    {
-        return false;
-    }
-    ++project.nextTrackId;
-    invalidateSaved();
-    invalidateSaved(SaveTarget::Tracker);
-    return true;
-}
-
-bool TrackEdits::renameVector(LegacyProject& project, std::size_t track, std::string name)
-{
-    if (track >= project.vectors.size() || name.empty() ||
-        std::ranges::any_of(project.vectors, [&name](const auto& vector) { return vector.name == name; }))
-    {
-        return false;
-    }
-    return append(project,
-                  RenameVector{.id = project.vectors.at(track).id, .after = std::move(name), .before = project.vectors.at(track).name});
-}
-
-bool TrackEdits::removeVector(LegacyProject& project, std::size_t track)
-{
-    if (track >= project.vectors.size())
-    {
-        return false;
-    }
-    return append(project, RemoveVector{.position = track, .before = project.vectors.at(track)});
-}
-
-bool TrackEdits::markVector(LegacyProject& project, std::size_t track, VectorSample sample)
-{
-    if (track >= project.vectors.size() || sample.frame < 0 || !std::isfinite(sample.tailX) || !std::isfinite(sample.tailY) ||
-        !std::isfinite(sample.componentX) || !std::isfinite(sample.componentY) || !std::isfinite(sample.tailX + sample.componentX) ||
-        !std::isfinite(sample.tailY + sample.componentY))
-    {
-        return false;
-    }
-    const auto& samples = project.vectors.at(track).samples;
-    const auto previous = std::ranges::lower_bound(samples, sample.frame, {}, &VectorSample::frame);
-    const auto before = previous != samples.end() && previous->frame == sample.frame ? std::optional(*previous) : std::nullopt;
-    if (!before || before->tailX != sample.tailX || before->tailY != sample.tailY || before->componentX != sample.componentX ||
-        before->componentY != sample.componentY)
-    {
-        return append(project,
-                      ChangeVectorSample{.id = project.vectors.at(track).id, .frame = sample.frame, .after = sample, .before = before});
-    }
-    return true;
-}
-
-bool TrackEdits::removeVectorSample(LegacyProject& project, std::size_t track, int frame)
-{
-    if (track >= project.vectors.size())
-    {
-        return false;
-    }
-    const auto& samples = project.vectors.at(track).samples;
-    const auto sample = std::ranges::lower_bound(samples, frame, {}, &VectorSample::frame);
-    if (sample == samples.end() || sample->frame != frame)
-    {
-        return false;
-    }
-    return append(project,
-                  ChangeVectorSample{.id = project.vectors.at(track).id, .frame = frame, .after = std::nullopt, .before = *sample});
-}
-
-bool TrackEdits::calibrateDistance(LegacyProject& project, CalibrationDistance distance)
+/// B1's calibration arithmetic on the reduced model: the calibration and label that a known distance gives `project`,
+/// or nothing when the request is refused.
+std::optional<CalibrationEdit> distanceCalibration(const LegacyProject& project, CalibrationDistance distance)
 {
     // The unit must survive standard export, which stores it as Tracker's length_unit label.
     if (distance.frame < 0 || !std::isfinite(distance.knownLength) || distance.knownLength <= 0.0 ||
         !model::isTrackerUnitLabel(distance.unit))
     {
-        return false;
+        return std::nullopt;
     }
     auto next = project.calibration.value_or(Calibration{});
     if (next.keyframes.empty())
     {
         if (!std::isfinite(distance.defaultOriginX) || !std::isfinite(distance.defaultOriginY))
         {
-            return false;
+            return std::nullopt;
         }
         next = initialCalibration(distance.defaultOriginX, distance.defaultOriginY);
     }
     auto key = calibrationAt(next, distance.frame);
     if (!key || key->scaleX == 0.0 || key->scaleY == 0.0)
     {
-        return false;
+        return std::nullopt;
     }
     const auto factor = std::hypot(distance.imageDeltaX / key->scaleX, distance.imageDeltaY / key->scaleY) / distance.knownLength;
     key->scaleX *= factor;
     key->scaleY *= factor;
     if (!std::isfinite(key->scaleX) || !std::isfinite(key->scaleY) || key->scaleX == 0.0 || key->scaleY == 0.0)
     {
-        return false;
+        return std::nullopt;
     }
 
     if (next.fixedScale)
@@ -335,18 +91,15 @@ bool TrackEdits::calibrateDistance(LegacyProject& project, CalibrationDistance d
     {
         writeCalibrationKey(next, *key);
     }
-    return append(project,
-                  ChangeCalibration{.after = std::move(next),
-                                    .before = project.calibration,
-                                    .afterUnit = std::move(distance.unit),
-                                    .beforeUnit = project.lengthUnit});
+    return CalibrationEdit{.calibration = std::move(next), .lengthUnit = std::move(distance.unit)};
 }
 
-bool TrackEdits::setCoordinateAxes(LegacyProject& project, AxesPlacement axes)
+/// The calibration and label that placed axes give `project`, or nothing when the request is refused.
+std::optional<CalibrationEdit> axesCalibration(const LegacyProject& project, const AxesPlacement& axes)
 {
     if (axes.frame < 0 || !std::isfinite(axes.originX) || !std::isfinite(axes.originY))
     {
-        return false;
+        return std::nullopt;
     }
     auto next = project.calibration.value_or(Calibration{});
     const bool initial = next.keyframes.empty();
@@ -357,13 +110,13 @@ bool TrackEdits::setCoordinateAxes(LegacyProject& project, AxesPlacement axes)
     auto key = calibrationAt(next, axes.frame);
     if (!key || key->scaleX == 0.0 || key->scaleY == 0.0)
     {
-        return false;
+        return std::nullopt;
     }
     const auto dx = (axes.positiveX - axes.originX) / key->scaleX;
     const auto dy = (axes.originY - axes.positiveY) / key->scaleY;
     if (!std::isfinite(dx) || !std::isfinite(dy) || (dx == 0.0 && dy == 0.0))
     {
-        return false;
+        return std::nullopt;
     }
     key->originX = axes.originX;
     key->originY = axes.originY;
@@ -381,271 +134,564 @@ bool TrackEdits::setCoordinateAxes(LegacyProject& project, AxesPlacement axes)
     {
         next.keyframes.back().angleDegrees = key->angleDegrees;
     }
-    return append(project,
-                  ChangeCalibration{.after = std::move(next),
-                                    .before = project.calibration,
-                                    .afterUnit = initial ? "px" : project.lengthUnit,
-                                    .beforeUnit = project.lengthUnit});
+    return CalibrationEdit{.calibration = std::move(next), .lengthUnit = initial ? "px" : project.lengthUnit};
+}
+
+model::ObjectId identity(TrackId id)
+{
+    return model::ObjectId{id};
+}
+
+/// The live typed object of a singleton role; null when the document has none or only an Unknown one.
+const model::ObjectSlot* typedSingleton(const model::TrackerDocument& document, Role role)
+{
+    const auto* slot = document.singleton(role);
+    return slot != nullptr && slot->family() != model::Family::Unknown ? slot : nullptr;
+}
+
+/// A `SetField` of a scalar field from its current value to `after`; nothing when the object has no such field.
+std::optional<model::SetField>
+setCommand(const model::TrackerDocument& document, model::ObjectId object, std::string field, model::CommandValue after)
+{
+    const auto* slot = document.object(object);
+    if (slot == nullptr)
+    {
+        return std::nullopt;
+    }
+    auto before = model::fieldValue(*slot->value, field);
+    if (!before)
+    {
+        return std::nullopt;
+    }
+    return model::SetField{.object = object, .field = std::move(field), .before = *std::move(before), .after = std::move(after)};
+}
+
+model::CoordKey coordKey(const CalibrationKey& item)
+{
+    return {.xOrigin = item.originX, .yOrigin = item.originY, .angle = item.angleDegrees, .xScale = item.scaleX, .yScale = item.scaleY};
+}
+
+/// Writes (or, without a value, removes) the sample at `frame` of a list kept in frame order, as the legacy view lists
+/// a track's frame-keyed field.
+template <typename Sample> void writeSample(std::vector<Sample>& samples, int frame, const std::optional<Sample>& value)
+{
+    const auto position = std::ranges::lower_bound(samples, frame, {}, &Sample::frame);
+    const bool existing = position != samples.end() && position->frame == frame;
+    if (value && existing)
+    {
+        *position = *value;
+    }
+    else if (value)
+    {
+        samples.insert(position, *value);
+    }
+    else if (existing)
+    {
+        samples.erase(position);
+    }
+}
+
+} // namespace
+
+ClipRange clipRange(const Clip& clip)
+{
+    return {.firstFrame = clip.firstFrame, .stepSize = clip.stepSize, .stepCount = clip.stepCount};
+}
+
+ClipTiming clipTiming(const Clip& clip)
+{
+    return {.frameDurationMs = clip.frameDurationMs, .startTimeMs = clip.startTimeMs};
+}
+
+void TrackEdits::clear()
+{
+    m_History.clear();
+}
+
+void TrackEdits::markSaved(SaveTarget target)
+{
+    m_History.markSaved(target);
+}
+
+void TrackEdits::invalidateSaved(SaveTarget target)
+{
+    m_History.invalidateSaved(target);
+}
+
+bool TrackEdits::isModified(SaveTarget target) const
+{
+    return m_History.isModified(target);
+}
+
+std::uint64_t TrackEdits::revision() const
+{
+    return m_History.revision();
+}
+
+DocumentStamp TrackEdits::stamp() const
+{
+    return {.runtime = m_History.runtimeIdentity(), .revision = m_History.documentRevision()};
+}
+
+std::shared_ptr<const LegacyProject> TrackEdits::view(const model::TrackerDocument& document) const
+{
+    if (m_Viewed != &document)
+    {
+        // The stamp identifies this history's live document only; never serve its view for another one.
+        m_Views.clear();
+        m_Viewed = &document;
+    }
+    return m_Views.view(document, stamp());
+}
+
+void TrackEdits::assign(model::TrackerDocument& document, model::TrackerDocument incoming)
+{
+    m_History.assign(document, std::move(incoming));
+}
+
+void TrackEdits::replace(model::TrackerDocument& document, model::TrackerDocument incoming)
+{
+    m_History.replace(document, std::move(incoming));
+}
+
+void TrackEdits::update(model::TrackerDocument& document, model::TrackerDocument next)
+{
+    m_History.update(document, std::move(next));
+}
+
+bool TrackEdits::apply(model::TrackerDocument& document, const model::Command& command)
+{
+    return m_History.apply(document, command).has_value();
+}
+
+bool TrackEdits::set(model::TrackerDocument& document, model::ObjectId object, std::string field, model::CommandValue after)
+{
+    const auto command = setCommand(document, object, std::move(field), std::move(after));
+    return command && apply(document, *command);
+}
+
+bool TrackEdits::applyFrameEdit(model::TrackerDocument& document,
+                                const model::Command& command,
+                                const std::function<void(LegacyProject&)>& patch)
+{
+    const auto before = stamp();
+    if (!apply(document, command))
+    {
+        return false;
+    }
+    // Without this, a tracking run would rebuild the whole view for every mark (docs/tracker-document.md, open
+    // question 5). A view that a worker holds, or that is out of date, is left alone and rebuilt on demand.
+    if (m_Viewed == &document)
+    {
+        m_Views.patch(before, stamp(), patch);
+    }
+    return true;
+}
+
+bool TrackEdits::createPointMass(model::TrackerDocument& document, std::string name)
+{
+    const auto insert = model::createTrack(document, model::Family::PointMass, std::move(name));
+    return insert && apply(document, *insert);
+}
+
+bool TrackEdits::renamePointMass(model::TrackerDocument& document, std::size_t track, std::string name)
+{
+    const auto project = view(document);
+    if (track >= project->pointMasses.size() || name.empty() ||
+        std::ranges::any_of(project->pointMasses, [&name](const auto& mass) { return mass.name == name; }))
+    {
+        return false;
+    }
+    return set(document, identity(project->pointMasses[track].id), "name", std::move(name));
+}
+
+bool TrackEdits::removePointMass(model::TrackerDocument& document, std::size_t track)
+{
+    const auto project = view(document);
+    return track < project->pointMasses.size() && apply(document, model::Remove{.object = identity(project->pointMasses[track].id)});
+}
+
+bool TrackEdits::setPointMassValue(model::TrackerDocument& document, std::size_t track, double mass)
+{
+    const auto project = view(document);
+    if (track >= project->pointMasses.size() || !std::isfinite(mass) || mass < MIN_POINT_MASS)
+    {
+        return false;
+    }
+    return mass == project->pointMasses[track].mass || set(document, identity(project->pointMasses[track].id), "mass", mass);
+}
+
+bool TrackEdits::setMassUnit(model::TrackerDocument& document, std::string unit)
+{
+    if (unit.empty())
+    {
+        return false;
+    }
+    if (unit == view(document)->massUnit)
+    {
+        return true;
+    }
+    return set(document, document.singleton(Role::Panel)->id, "mass_unit", std::move(unit));
+}
+
+bool TrackEdits::setTimeUnit(model::TrackerDocument& document, std::string unit)
+{
+    if (unit.empty())
+    {
+        return false;
+    }
+    if (unit == view(document)->timeUnit)
+    {
+        return true;
+    }
+    return set(document, document.singleton(Role::Panel)->id, "time_unit", std::move(unit));
+}
+
+bool TrackEdits::markPointMass(model::TrackerDocument& document, std::size_t track, Mark mark)
+{
+    TrackId id = 0;
+    {
+        const auto project = view(document);
+        if (track >= project->pointMasses.size() || mark.frame < 0 || !std::isfinite(mark.x) || !std::isfinite(mark.y))
+        {
+            return false;
+        }
+        const auto& marks = project->pointMasses[track].marks;
+        const auto previous = std::ranges::lower_bound(marks, mark.frame, {}, &Mark::frame);
+        if (previous != marks.end() && previous->frame == mark.frame && previous->x == mark.x && previous->y == mark.y)
+        {
+            return true;
+        }
+        id = project->pointMasses[track].id;
+    } // The view is released here, so that the edit below can bring it up to date in place.
+    const auto command = model::setMark(document, identity(id), mark.frame, model::Mark{.x = mark.x, .y = mark.y});
+    return command && applyFrameEdit(document,
+                                     *command,
+                                     [&](LegacyProject& project)
+                                     {
+                                         const auto found = std::ranges::find(project.pointMasses, id, &PointMass::id);
+                                         writeSample(found->marks, mark.frame, std::optional(mark));
+                                     });
+}
+
+bool TrackEdits::removeMark(model::TrackerDocument& document, std::size_t track, int frame)
+{
+    TrackId id = 0;
+    {
+        const auto project = view(document);
+        if (track >= project->pointMasses.size() || !std::ranges::binary_search(project->pointMasses[track].marks, frame, {}, &Mark::frame))
+        {
+            return false;
+        }
+        id = project->pointMasses[track].id;
+    }
+    const auto command = model::setMark(document, identity(id), frame, std::nullopt);
+    return command && applyFrameEdit(document,
+                                     *command,
+                                     [&](LegacyProject& project)
+                                     {
+                                         const auto found = std::ranges::find(project.pointMasses, id, &PointMass::id);
+                                         writeSample(found->marks, frame, std::optional<Mark>{});
+                                     });
+}
+
+bool TrackEdits::createVector(model::TrackerDocument& document, std::string name)
+{
+    if (name.empty() || std::ranges::any_of(view(document)->vectors, [&name](const auto& track) { return track.name == name; }))
+    {
+        return false;
+    }
+    const auto insert = model::createTrack(document, model::Family::Vector, std::move(name));
+    return insert && apply(document, *insert);
+}
+
+bool TrackEdits::renameVector(model::TrackerDocument& document, std::size_t track, std::string name)
+{
+    const auto project = view(document);
+    if (track >= project->vectors.size() || name.empty() ||
+        std::ranges::any_of(project->vectors, [&name](const auto& vector) { return vector.name == name; }))
+    {
+        return false;
+    }
+    return set(document, identity(project->vectors[track].id), "name", std::move(name));
+}
+
+bool TrackEdits::removeVector(model::TrackerDocument& document, std::size_t track)
+{
+    const auto project = view(document);
+    return track < project->vectors.size() && apply(document, model::Remove{.object = identity(project->vectors[track].id)});
+}
+
+bool TrackEdits::writeVectorSample(model::TrackerDocument& document, TrackId id, int frame, const std::optional<VectorSample>& sample)
+{
+    const auto* slot = document.object(identity(id));
+    if (slot == nullptr)
+    {
+        return false;
+    }
+    auto before = model::fieldValue(*slot->value, "framedata", frame);
+    if (!before)
+    {
+        return false;
+    }
+    // A command's `before` is compared by value; the element it replaces keeps its own baseline node.
+    if (auto* element = std::get_if<model::FrameElement<model::VectorSample>>(&*before))
+    {
+        element->node.reset();
+    }
+    model::CommandValue after;
+    if (sample)
+    {
+        after = model::FrameElement<model::VectorSample>{
+            .value = {.xTail = sample->tailX, .yTail = sample->tailY, .xComponent = sample->componentX, .yComponent = sample->componentY}};
+    }
+    return applyFrameEdit(
+        document,
+        model::SetField{
+            .object = identity(id), .field = "framedata", .frame = frame, .before = *std::move(before), .after = std::move(after)},
+        [&](LegacyProject& project)
+        {
+            const auto found = std::ranges::find(project.vectors, id, &VectorTrack::id);
+            writeSample(found->samples, frame, sample);
+        });
+}
+
+bool TrackEdits::markVector(model::TrackerDocument& document, std::size_t track, VectorSample sample)
+{
+    TrackId id = 0;
+    {
+        const auto project = view(document);
+        if (track >= project->vectors.size() || sample.frame < 0 || !std::isfinite(sample.tailX) || !std::isfinite(sample.tailY) ||
+            !std::isfinite(sample.componentX) || !std::isfinite(sample.componentY) || !std::isfinite(sample.tailX + sample.componentX) ||
+            !std::isfinite(sample.tailY + sample.componentY))
+        {
+            return false;
+        }
+        const auto& samples = project->vectors[track].samples;
+        const auto previous = std::ranges::lower_bound(samples, sample.frame, {}, &VectorSample::frame);
+        if (previous != samples.end() && *previous == sample)
+        {
+            return true;
+        }
+        id = project->vectors[track].id;
+    }
+    return writeVectorSample(document, id, sample.frame, sample);
+}
+
+bool TrackEdits::removeVectorSample(model::TrackerDocument& document, std::size_t track, int frame)
+{
+    TrackId id = 0;
+    {
+        const auto project = view(document);
+        if (track >= project->vectors.size() ||
+            !std::ranges::binary_search(project->vectors[track].samples, frame, {}, &VectorSample::frame))
+        {
+            return false;
+        }
+        id = project->vectors[track].id;
+    }
+    return writeVectorSample(document, id, frame, std::nullopt);
+}
+
+bool TrackEdits::calibrate(model::TrackerDocument& document, const Calibration& next, const std::string& lengthUnit)
+{
+    model::Batch batch;
+    if (const auto* coords = typedSingleton(document, Role::Coordinates))
+    {
+        const auto& state = std::get<model::CoordinatesState>(*coords->value);
+        if (state.fixedOrigin.value_or(false) != next.fixedOrigin || state.fixedAngle.value_or(false) != next.fixedAngle ||
+            state.fixedScale.value_or(false) != next.fixedScale)
+        {
+            return false; // The fixed flags are set only when a calibration is created.
+        }
+        for (const auto& [frame, element] : state.keys.entries())
+        {
+            if (std::ranges::find(next.keyframes, frame, &CalibrationKey::frame) == next.keyframes.end())
+            {
+                batch.commands.emplace_back(model::SetField{.object = coords->id,
+                                                            .field = "framedata",
+                                                            .frame = frame,
+                                                            .before = model::FrameElement<model::CoordKey>{.value = element.value},
+                                                            .after = std::monostate{}});
+            }
+        }
+        for (const auto& item : next.keyframes)
+        {
+            const auto* current = state.keys.find(item.frame);
+            if (current == nullptr || current->value != coordKey(item))
+            {
+                batch.commands.emplace_back(model::SetField{
+                    .object = coords->id,
+                    .field = "framedata",
+                    .frame = item.frame,
+                    .before = current != nullptr ? model::CommandValue(model::FrameElement<model::CoordKey>{.value = current->value})
+                                                 : model::CommandValue{},
+                    .after = model::FrameElement<model::CoordKey>{.value = coordKey(item)}});
+            }
+        }
+    }
+    else
+    {
+        model::CoordinatesState state{.fixedOrigin = next.fixedOrigin, .fixedAngle = next.fixedAngle, .fixedScale = next.fixedScale};
+        for (const auto& item : next.keyframes)
+        {
+            state.keys.set(item.frame, {.value = coordKey(item)});
+        }
+        auto insert = model::createSingleton(document, Role::Coordinates, std::move(state));
+        if (!insert)
+        {
+            return false;
+        }
+        batch.commands.emplace_back(*std::move(insert));
+    }
+    if (view(document)->lengthUnit != lengthUnit)
+    {
+        auto label = setCommand(document, document.singleton(Role::Panel)->id, "length_unit", lengthUnit);
+        if (!label)
+        {
+            return false;
+        }
+        batch.commands.emplace_back(*std::move(label));
+    }
+    if (batch.commands.empty())
+    {
+        // A command must change something. B1's history recorded an undo step for a calibration that changes nothing,
+        // which marks the document modified; the façade keeps that until B3 (docs/tracker-document.md, "Validation and
+        // atomicity").
+        return m_History.recordUnchanged(document).has_value();
+    }
+    return apply(document, batch);
+}
+
+bool TrackEdits::calibrateDistance(model::TrackerDocument& document, CalibrationDistance distance)
+{
+    const auto next = distanceCalibration(*view(document), std::move(distance));
+    return next && calibrate(document, next->calibration, next->lengthUnit);
+}
+
+bool TrackEdits::setCoordinateAxes(model::TrackerDocument& document, AxesPlacement axes)
+{
+    const auto next = axesCalibration(*view(document), axes);
+    return next && calibrate(document, next->calibration, next->lengthUnit);
 }
 
 bool TrackEdits::canUndo() const
 {
-    return m_Head != 0;
+    return m_History.canUndo();
 }
 
-bool TrackEdits::setClipRange(LegacyProject& project, int firstFrame, int lastFrame, int stepSize)
+bool TrackEdits::setClipRange(model::TrackerDocument& document, int firstFrame, int lastFrame, int stepSize)
 {
-    if (firstFrame < 0 || lastFrame < firstFrame || stepSize < 1 ||
-        (project.clip.sourceFrameCount && lastFrame >= project.clip.sourceFrameCount.value()))
+    const auto clip = view(document)->clip;
+    if (firstFrame < 0 || lastFrame < firstFrame || stepSize < 1 || (clip.sourceFrameCount && lastFrame >= *clip.sourceFrameCount))
     {
         return false;
     }
     const auto count = 1 + (static_cast<std::int64_t>(lastFrame) - firstFrame) / stepSize;
-    if (!std::in_range<int>(count))
+    if (!std::in_range<int>(count) ||
+        ClipRange{.firstFrame = firstFrame, .stepSize = stepSize, .stepCount = static_cast<int>(count)} == clipRange(clip))
     {
         return false;
     }
-    const ClipRange after{.firstFrame = firstFrame, .stepSize = stepSize, .stepCount = static_cast<int>(count)};
-    const auto before = clipRange(project.clip);
-    if (after == before)
+    const auto* slot = typedSingleton(document, Role::Clip);
+    if (slot == nullptr)
+    {
+        const auto insert = model::createSingleton(
+            document,
+            Role::Clip,
+            model::ClipState{.startFrame = firstFrame, .stepSize = stepSize, .stepCount = static_cast<std::int32_t>(count)});
+        return insert && apply(document, *insert);
+    }
+    const auto& state = std::get<model::ClipState>(*slot->value);
+    model::Batch batch;
+    const auto add = [&](std::string field, std::int32_t value)
+    {
+        auto command = setCommand(document, slot->id, std::move(field), value);
+        if (command)
+        {
+            batch.commands.emplace_back(*std::move(command));
+        }
+        return command.has_value();
+    };
+    if (clip.firstFrame != firstFrame)
+    {
+        // The saved start that loads at the first frame: VideoClip.Loader subtracts the frame shift.
+        const auto saved = std::int64_t{firstFrame} + model::clipFrameShift(state.frameShift);
+        if (!add("startframe", std::in_range<std::int32_t>(saved) ? static_cast<std::int32_t>(saved) : firstFrame))
+        {
+            return false;
+        }
+    }
+    if (clip.stepSize != stepSize && !add("stepsize", stepSize))
     {
         return false;
     }
-    return append(project, ChangeClip{.after = after, .before = before, .originalTiming = clipTiming(project.clip)});
+    if (clip.stepCount != count && !add("stepcount", static_cast<std::int32_t>(count)))
+    {
+        return false;
+    }
+    return apply(document, batch);
 }
 
 bool TrackEdits::canRedo() const
 {
-    return m_Head < m_Commands.size();
+    return m_History.canRedo();
 }
 
-bool TrackEdits::setClipTiming(LegacyProject& project, double frameDurationMs, double startTimeMs)
+bool TrackEdits::setClipTiming(model::TrackerDocument& document, double frameDurationMs, double startTimeMs)
 {
-    auto candidate = project.clip;
+    const auto project = view(document);
+    auto candidate = project->clip;
     candidate.frameDurationMs = frameDurationMs;
     candidate.startTimeMs = startTimeMs;
-    const auto before = clipTiming(project.clip);
-    const auto after = clipTiming(candidate);
-    if (!supportsConstantClipTimingEdits(project) || !validConstantClipTiming(candidate) || after == before)
+    if (!supportsConstantClipTimingEdits(*project) || !validConstantClipTiming(candidate) ||
+        clipTiming(candidate) == clipTiming(project->clip))
     {
         return false;
     }
-    return append(project, ChangeClipTiming{.after = after, .before = before, .originalRange = clipRange(project.clip)});
+    model::Batch batch;
+    if (project->clip.frameDurationMs != frameDurationMs)
+    {
+        if (const auto* control = typedSingleton(document, Role::ClipControl))
+        {
+            auto command = setCommand(document, control->id, "delta_t", frameDurationMs);
+            if (!command)
+            {
+                return false;
+            }
+            batch.commands.emplace_back(*std::move(command));
+        }
+        else
+        {
+            auto insert = model::createSingleton(document, Role::ClipControl, model::ClipControlState{.deltaT = frameDurationMs});
+            if (!insert)
+            {
+                return false;
+            }
+            batch.commands.emplace_back(*std::move(insert));
+        }
+    }
+    if (project->clip.startTimeMs != startTimeMs)
+    {
+        const auto* clip = typedSingleton(document, Role::Clip);
+        auto command = clip != nullptr ? setCommand(document, clip->id, "starttime", startTimeMs) : std::nullopt;
+        if (!command)
+        {
+            return false;
+        }
+        batch.commands.emplace_back(*std::move(command));
+    }
+    return apply(document, batch);
 }
 
-bool TrackEdits::undo(LegacyProject& project)
+bool TrackEdits::undo(model::TrackerDocument& document)
 {
-    if (!canUndo())
-    {
-        return false;
-    }
-    if (!apply(project, m_Commands.at(m_Head - 1), false))
-    {
-        return false;
-    }
-    --m_Head;
-    ++m_Revision;
-    return true;
+    return m_History.undo(document).has_value();
 }
 
-bool TrackEdits::redo(LegacyProject& project)
+bool TrackEdits::redo(model::TrackerDocument& document)
 {
-    if (!canRedo())
-    {
-        return false;
-    }
-    if (!apply(project, m_Commands.at(m_Head), true))
-    {
-        return false;
-    }
-    ++m_Head;
-    ++m_Revision;
-    return true;
-}
-
-bool TrackEdits::apply(LegacyProject& project, const Edit& edit, bool forward)
-{
-    if (const auto* track = std::get_if<AddVector>(&edit))
-    {
-        if (forward)
-        {
-            return insertTrack(project, project.vectors, track->position, VectorTrack{.name = track->name, .samples = {}, .id = track->id});
-        }
-        return eraseTrack(project, project.vectors, track->id);
-    }
-    if (const auto* rename = std::get_if<RenameVector>(&edit))
-    {
-        const auto track = findTrack(project, project.vectors, rename->id);
-        if (track == project.vectors.end())
-        {
-            return false;
-        }
-        track->name = forward ? rename->after : rename->before;
-        return true;
-    }
-    if (const auto* remove = std::get_if<RemoveVector>(&edit))
-    {
-        if (forward)
-        {
-            return eraseTrack(project, project.vectors, remove->before.id);
-        }
-        return insertTrack(project, project.vectors, remove->position, remove->before);
-    }
-    if (const auto* change = std::get_if<ChangeVectorSample>(&edit))
-    {
-        const auto track = findTrack(project, project.vectors, change->id);
-        if (track == project.vectors.end())
-        {
-            return false;
-        }
-        auto& samples = track->samples;
-        const auto position = std::ranges::lower_bound(samples, change->frame, {}, &VectorSample::frame);
-        const bool existing = position != samples.end() && position->frame == change->frame;
-        const auto& replacement = forward ? change->after : change->before;
-        if (replacement && existing)
-        {
-            *position = *replacement;
-        }
-        else if (replacement)
-        {
-            samples.insert(position, *replacement);
-        }
-        else if (existing)
-        {
-            samples.erase(position);
-        }
-        return true;
-    }
-    if (const auto* track = std::get_if<AddTrack>(&edit))
-    {
-        if (forward)
-        {
-            return insertTrack(project, project.pointMasses, track->position, PointMass{.name = track->name, .marks = {}, .id = track->id});
-        }
-        return eraseTrack(project, project.pointMasses, track->id);
-    }
-    if (const auto* rename = std::get_if<RenameTrack>(&edit))
-    {
-        const auto track = findTrack(project, project.pointMasses, rename->id);
-        if (track == project.pointMasses.end())
-        {
-            return false;
-        }
-        track->name = forward ? rename->after : rename->before;
-        return true;
-    }
-    if (const auto* remove = std::get_if<RemoveTrack>(&edit))
-    {
-        if (forward)
-        {
-            return eraseTrack(project, project.pointMasses, remove->before.id);
-        }
-        return insertTrack(project, project.pointMasses, remove->position, remove->before);
-    }
-    if (const auto* mass = std::get_if<ChangeMass>(&edit))
-    {
-        const auto track = findTrack(project, project.pointMasses, mass->id);
-        if (track == project.pointMasses.end())
-        {
-            return false;
-        }
-        track->mass = forward ? mass->after : mass->before;
-        return true;
-    }
-    if (const auto* change = std::get_if<ChangeMassUnit>(&edit))
-    {
-        project.massUnit = forward ? change->after : change->before;
-        return true;
-    }
-    if (const auto* change = std::get_if<ChangeTimeUnit>(&edit))
-    {
-        project.timeUnit = forward ? change->after : change->before;
-        return true;
-    }
-    if (const auto* change = std::get_if<ChangeCalibration>(&edit))
-    {
-        auto calibration = forward ? std::optional(change->after) : change->before;
-        auto unit = forward ? change->afterUnit : change->beforeUnit;
-        project.calibration = std::move(calibration);
-        project.lengthUnit = std::move(unit);
-        return true;
-    }
-    if (const auto* change = std::get_if<ChangeClip>(&edit))
-    {
-        const auto& range = forward ? change->after : change->before;
-        auto candidate = project.clip;
-        candidate.firstFrame = range.firstFrame;
-        candidate.stepSize = range.stepSize;
-        candidate.stepCount = range.stepCount;
-        const bool restoringOriginal = !forward && clipTiming(project.clip) == change->originalTiming;
-        if (candidate.mediaReferences.empty() && candidate.frameDurationMs && !restoringOriginal && !validConstantClipTiming(candidate))
-            return false;
-        project.clip = std::move(candidate);
-        return true;
-    }
-    if (const auto* change = std::get_if<ChangeClipTiming>(&edit))
-    {
-        if (!supportsConstantClipTimingEdits(project))
-        {
-            return false;
-        }
-        const auto& timing = forward ? change->after : change->before;
-        auto candidate = project.clip;
-        candidate.frameDurationMs = timing.frameDurationMs;
-        candidate.startTimeMs = timing.startTimeMs;
-        const bool restoringOriginal = !forward && clipRange(project.clip) == change->originalRange;
-        if (candidate.frameDurationMs && !restoringOriginal && !validConstantClipTiming(candidate))
-            return false;
-        project.clip = std::move(candidate);
-        return true;
-    }
-
-    const auto& change = std::get<ChangeMark>(edit);
-    const auto track = findTrack(project, project.pointMasses, change.id);
-    if (track == project.pointMasses.end())
-    {
-        return false;
-    }
-    auto& marks = track->marks;
-    const auto position = std::ranges::lower_bound(marks, change.frame, {}, &Mark::frame);
-    const bool existing = position != marks.end() && position->frame == change.frame;
-    const auto& replacement = forward ? change.after : change.before;
-    if (replacement && existing)
-    {
-        *position = *replacement;
-    }
-    else if (replacement)
-    {
-        marks.insert(position, *replacement);
-    }
-    else if (existing)
-    {
-        marks.erase(position);
-    }
-    return true;
-}
-
-bool TrackEdits::append(LegacyProject& project, Edit edit)
-{
-    // Reserve history first so a failed allocation leaves both the project and history intact.
-    if (m_Head == m_Commands.capacity())
-    {
-        m_Commands.reserve(m_Head + std::max<std::size_t>(1, m_Head / 2));
-    }
-    if (!apply(project, edit, true))
-    {
-        return false;
-    }
-    for (auto& saved : m_SavedHeads)
-    {
-        if (saved > m_Head)
-            saved.reset();
-    }
-    m_Commands.resize(m_Head);
-    m_Commands.push_back(std::move(edit));
-    ++m_Head;
-    ++m_Revision;
-    return true;
+    return m_History.redo(document).has_value();
 }
 
 } // namespace motrack

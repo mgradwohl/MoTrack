@@ -1,4 +1,5 @@
 #include "local_media_path.hpp"
+#include "model/commands.hpp"
 #include "paired_save.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
@@ -169,12 +170,12 @@ void writeTrackerMediaPackage(
 {
     checkCancelled(cancelled);
     require(path.endsWith(".trz", Qt::CaseInsensitive) && !QFileInfo(path).isSymbolicLink());
-    require(document.trackerSource && !document.archivePayload && !document.archiveMember && document.archiveReference.empty() &&
+    const auto& references = document.project.media().references;
+    require(document.project.baseline() && !document.archivePayload && !document.archiveMember && document.archiveReference.empty() &&
             document.movie == movie && !document.useDisplayOrientation);
-    require(movie ? document.alignMovieToClip && !document.movieFrameTimes.empty() && document.project.clip.mediaReferences.size() == 1
+    require(movie ? document.alignMovieToClip && !document.movieFrameTimes.empty() && references.size() == 1
                   : document.movieFrameTimes.empty());
-    require(!document.project.clip.mediaReferences.empty() && document.project.clip.mediaReferences.size() <= MAX_IMAGES &&
-            QFileInfo(mediaProjectPath).isAbsolute());
+    require(!references.empty() && references.size() <= MAX_IMAGES && QFileInfo(mediaProjectPath).isAbsolute());
     const auto directory = localProjectDirectory(path);
     require(!directory.isEmpty());
     const auto destination = QDir(directory).filePath(QFileInfo(path).fileName());
@@ -183,7 +184,8 @@ void writeTrackerMediaPackage(
     auto snapshot = document;
     QStringList members;
     qint64 remaining = MAX_EXTRACTED_BYTES;
-    for (auto& reference : snapshot.project.clip.mediaReferences)
+    auto packaged = references;
+    for (auto& reference : packaged)
     {
         checkCancelled(cancelled);
         const auto logical = QString::fromStdString(reference);
@@ -207,6 +209,8 @@ void writeTrackerMediaPackage(
         members.append(member);
         reference = member.toStdString();
     }
+    // A private snapshot that nothing owns: its references now spell the generated members.
+    snapshot.project = model::resolveArchiveMedia(std::move(snapshot.project), packaged);
     snapshot.mediaLocations.clear(); // Generated members now resolve inside the private package.
     const auto projectMember = QStringLiteral("experiment.trk");
     const auto projectPath = temporary.filePath(projectMember);
@@ -238,7 +242,7 @@ void writeTrackerMediaPackage(
     require(verified.projects() == QStringList{projectMember} && verified.skippedMembers().isEmpty());
     auto reopened = importTrackerDocument(verified.projectPath(projectMember));
     verified.resolveMedia(reopened.project, projectMember);
-    require(reopened.project.clip.mediaReferences == snapshot.project.clip.mediaReferences);
+    require(reopened.project.media().references == packaged);
     if (movie)
     {
         // Decode/index the immutable staged copy, including frames excluded from the clip.
@@ -247,11 +251,10 @@ void writeTrackerMediaPackage(
         const auto index =
             buildMovieIndex(QDir(verified.root()).filePath(members.back()), VideoOrientation::Encoded, cancelled ? *cancelled : running);
         checkCancelled(cancelled);
-        requireReadable(index.frameCount > 0,
-                        workspaceMediaPath(document, mediaProjectPath, document.project.clip.mediaReferences.front()));
+        requireReadable(index.frameCount > 0, workspaceMediaPath(document, mediaProjectPath, references.front()));
         // A document saved before #331 has no time base, and one saved before #335 no inferred precision.
         const auto& saved = document.movieTimeBase;
-        if (document.project.clip.sourceFrameCount != index.frameCount || index.frameTimes != document.movieFrameTimes ||
+        if (document.project.media().sourceFrameCount != index.frameCount || index.frameTimes != document.movieFrameTimes ||
             (saved.known() && (index.timeBase.numerator != saved.numerator || index.timeBase.denominator != saved.denominator ||
                                (saved.precisionKnown() && index.timeBase != saved))))
             throw ProjectError(
@@ -260,9 +263,9 @@ void writeTrackerMediaPackage(
     }
     else
     {
-        for (std::size_t index = 0; index < snapshot.project.clip.mediaReferences.size(); ++index)
-            validateImage(QDir(verified.root()).filePath(QString::fromStdString(snapshot.project.clip.mediaReferences[index])),
-                          workspaceMediaPath(document, mediaProjectPath, document.project.clip.mediaReferences[index]),
+        for (std::size_t index = 0; index < packaged.size(); ++index)
+            validateImage(QDir(verified.root()).filePath(QString::fromStdString(packaged[index])),
+                          workspaceMediaPath(document, mediaProjectPath, references[index]),
                           cancelled);
     }
     checkCancelled(cancelled);

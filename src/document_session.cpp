@@ -1,5 +1,7 @@
 #include "document_session.hpp"
 
+#include "model/commands.hpp"
+
 #include <algorithm>
 #include <utility>
 
@@ -10,11 +12,26 @@ void DocumentSession::replace(WorkspaceDocument incoming, const QString& source,
 {
     SaveState state;
     state.reset(source, kind);
-    const auto baseline = std::make_shared<const LegacyProject>(incoming.project);
+    const auto baseline = std::make_shared<const model::TrackerDocument>(incoming.project);
+    // The history installs the typed document, so that both revisions advance and no cached view survives. It either
+    // installs the document or throws before anything changed; the rest only moves.
+    history.replace(document.project, std::move(incoming.project));
+    incoming.project.swap(document.project);
     document = std::move(incoming);
     m_SaveState = std::move(state);
-    history.clear();
     m_SavedProjects.fill(baseline);
+    // The first legacy view is built here, on the thread that prepares the session (the open worker).
+    static_cast<void>(history.view(document.project));
+}
+
+void DocumentSession::updateProject(model::TrackerDocument next)
+{
+    history.update(document.project, std::move(next));
+}
+
+std::shared_ptr<const LegacyProject> legacyView(const DocumentSession& session)
+{
+    return session.history.view(session.document.project);
 }
 
 const QString& DocumentSession::sourcePath() const
@@ -52,8 +69,8 @@ DocumentSession::SaveCheckpoint DocumentSession::saveCheckpoint() const
     return m_SaveState.saveCheckpoint(history.revision());
 }
 
-std::shared_ptr<const LegacyProject> DocumentSession::captureSavedProject(const SaveCheckpoint& checkpoint,
-                                                                          const LegacyProject* snapshot) const
+DocumentSession::SavedProject DocumentSession::captureSavedProject(const SaveCheckpoint& checkpoint,
+                                                                   const model::TrackerDocument* snapshot) const
 {
     if (checkpoint.identity != saveCheckpoint().identity)
         return {};
@@ -64,10 +81,10 @@ std::shared_ptr<const LegacyProject> DocumentSession::captureSavedProject(const 
             return {};
         snapshot = &document.project;
     }
-    return std::make_shared<const LegacyProject>(*snapshot);
+    return std::make_shared<const model::TrackerDocument>(*snapshot);
 }
 
-void DocumentSession::applySavedProject(const SaveUpdate& update, const std::shared_ptr<const LegacyProject>& snapshot)
+void DocumentSession::applySavedProject(const SaveUpdate& update, const SavedProject& snapshot)
 {
     const auto apply = [&](std::size_t index, bool accepted, SaveChange change)
     {
@@ -94,23 +111,21 @@ bool DocumentSession::restoreSavedProject(bool requireTracker)
         return false;
     const bool matching = m_SavedProjects[1] && *m_SavedProjects[0] == *m_SavedProjects[1];
     auto restored = *m_SavedProjects[0]; // Allocate before changing any live model/history.
-    // Like ordinary undo, reverting cannot recycle identities allocated by discarded edits.
-    restored.nextTrackId = std::max(restored.nextTrackId, document.project.nextTrackId);
     // Indexing can discover the full movie after opening an older saved clip. That derived extent
     // belongs to the retained media, not the edits being discarded; keep the saved clip selection.
-    if (const auto knownFrames = document.project.clip.sourceFrameCount;
-        document.movie && knownFrames && restored.clip.mediaReferences == document.project.clip.mediaReferences)
-        restored.clip.sourceFrameCount = std::max(restored.clip.sourceFrameCount.value_or(0), *knownFrames);
-    document.project = std::move(restored);
-    history.clear();
+    const auto& live = document.project.media();
+    if (const auto knownFrames = live.sourceFrameCount; document.movie && knownFrames && restored.media().references == live.references)
+        restored = model::adoptMediaExtent(std::move(restored), std::max(restored.media().sourceFrameCount.value_or(0), *knownFrames));
+    // Like ordinary undo, reverting cannot recycle identities allocated by discarded edits: the assignment keeps the
+    // counter's high-water mark, clears the history and advances both revisions.
+    history.assign(document.project, std::move(restored));
     if (!matching)
         history.invalidateSaved(SaveTarget::Tracker);
     return true;
 }
 
-SaveOutcome DocumentSession::applySaveUpdate(const SaveUpdate& update,
-                                             const QHash<QString, QString>& mediaLocations,
-                                             const std::shared_ptr<const LegacyProject>& snapshot)
+SaveOutcome
+DocumentSession::applySaveUpdate(const SaveUpdate& update, const QHash<QString, QString>& mediaLocations, const SavedProject& snapshot)
 {
     if (update.adoptMediaLocations)
         document.mediaLocations = mediaLocations;
@@ -130,18 +145,19 @@ SaveOutcome DocumentSession::applySaveUpdate(const SaveUpdate& update,
 SaveOutcome DocumentSession::completeSave(const SaveCheckpoint& checkpoint,
                                           const QString& destination,
                                           const NativeSaveResult& result,
-                                          const LegacyProject* snapshot)
+                                          const model::TrackerDocument* snapshot)
 {
-    std::shared_ptr<const LegacyProject> saved;
+    SavedProject saved;
     if (result.saved)
         saved = captureSavedProject(checkpoint, snapshot);
     return applySaveUpdate(m_SaveState.completeSave(checkpoint, history.revision(), destination, result), result.mediaLocations, saved);
 }
 
-SaveOutcome
-DocumentSession::completePairedSave(const SaveCheckpoint& checkpoint, const PairedSaveResult& result, const LegacyProject* snapshot)
+SaveOutcome DocumentSession::completePairedSave(const SaveCheckpoint& checkpoint,
+                                                const PairedSaveResult& result,
+                                                const model::TrackerDocument* snapshot)
 {
-    std::shared_ptr<const LegacyProject> saved;
+    SavedProject saved;
     if (result.nativeCurrent || result.standardCurrent)
         saved = captureSavedProject(checkpoint, snapshot);
     return applySaveUpdate(m_SaveState.completePairedSave(checkpoint, history.revision(), result), result.mediaLocations, saved);

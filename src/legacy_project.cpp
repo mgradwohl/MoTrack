@@ -558,6 +558,11 @@ LegacyProject readLegacyProject(const std::filesystem::path& path)
 
 ImportedTrackerProject readTrackerProject(const std::filesystem::path& path)
 {
+    return parseTrackerProject(readTrackerXml(path));
+}
+
+std::string readTrackerXml(const std::filesystem::path& path)
+{
     // Use the same Unicode/long-path capable filesystem adapter as desktop saving.
     QFile file(fromFilesystemPath(path));
     if (!file.open(QIODevice::ReadOnly) || file.isSequential())
@@ -574,7 +579,7 @@ ImportedTrackerProject readTrackerProject(const std::filesystem::path& path)
     {
         throw ProjectError("Could not read the Tracker project.");
     }
-    return parseTrackerProject(xml.toStdString());
+    return xml.toStdString();
 }
 
 ImportedTrackerProject parseTrackerProject(std::string xml)

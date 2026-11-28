@@ -26,9 +26,9 @@
 
 // Docs: tracker-document.md, open question 5. During an AutoTracker run each accepted match is one mark edit and one
 // document revision, and the index-based views read the legacy view, which is rebuilt once per revision. This
-// measures, per AutoTracker step, the typed edit (copy-on-write of one frame chunk), the full legacy view rebuild,
-// today's in-place TrackEdits mark and the template match itself, for the longest point mass of the given experiment
-// and for the same track extended to longer runs.
+// measures, per AutoTracker step, the typed edit (copy-on-write of one frame chunk), the full legacy view rebuild, the
+// TrackEdits façade's mark with the view it updates in place, and the template match itself, for the longest point mass
+// of the given experiment and for the same track extended to longer runs.
 namespace
 {
 
@@ -119,15 +119,21 @@ void run(const motrack::model::TrackerDocument& document,
     }
     const auto view = microseconds(Clock::now() - start, rebuilds);
 
-    // Today: TrackEdits marks the reduced model in place, with one undo entry per mark.
-    auto project = motrack::legacyProject(document);
-    const auto index =
-        static_cast<std::size_t>(std::ranges::find(project.pointMasses, id.value, &motrack::PointMass::id) - project.pointMasses.begin());
+    // The mark AutoTracker makes through the TrackEdits façade: one command and undo entry per mark, then the view the
+    // next paint reads, which the façade brings up to date in place instead of rebuilding it (B2.4a).
+    auto live = document;
     motrack::TrackEdits edits;
+    std::size_t index = 0;
+    {
+        const auto project = edits.view(live);
+        index = static_cast<std::size_t>(std::ranges::find(project->pointMasses, id.value, &motrack::PointMass::id) -
+                                         project->pointMasses.begin());
+    }
     start = Clock::now();
     for (const auto& [number, element] : marks)
     {
-        checksum += edits.markPointMass(project, index, {.frame = number, .x = element.value.x + 0.5, .y = element.value.y}) ? 1 : 0;
+        checksum += edits.markPointMass(live, index, {.frame = number, .x = element.value.x + 0.5, .y = element.value.y}) ? 1 : 0;
+        checksum += edits.view(live)->pointMasses.size();
     }
     const auto legacy = microseconds(Clock::now() - start, steps);
 
@@ -140,8 +146,8 @@ void run(const motrack::model::TrackerDocument& document,
     const auto match = microseconds(Clock::now() - start, steps);
 
     std::cout << steps << " marks: typed edit " << typed << " us (" << static_cast<double>(copied) / static_cast<double>(steps)
-              << " chunks copied), legacy view rebuild " << view << " us, TrackEdits mark " << legacy << " us, template match " << match
-              << " us; rebuild/match " << view / match << ", whole run's rebuilds " << view * static_cast<double>(steps) / 1000.0
+              << " chunks copied), legacy view rebuild " << view << " us, TrackEdits mark and view " << legacy << " us, template match "
+              << match << " us; rebuild/match " << view / match << ", whole run's rebuilds " << view * static_cast<double>(steps) / 1000.0
               << " ms (checksum " << checksum << ")\n"
               << std::flush;
 }

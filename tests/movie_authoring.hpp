@@ -1,16 +1,23 @@
 #pragma once
 
+#include "reduced_documents.hpp"
 #include "track_edits.hpp"
 
 #include <QString>
 
 // Exercise the same public edits for every standard save route. Expected file/scientific
 // results are authored independently in the Python reference oracle, not derived here.
-inline void editMovieTracks(motrack::LegacyProject& project, motrack::TrackEdits& edits, const QString& mode)
+/// `Project` and `Edits` are the application's pair (a typed document and the `TrackEdits` façade) or the tests'
+/// reference pair (a `LegacyProject` and `LegacyTrackEdits`); the reduced model is read through `current()`.
+template <typename Project, typename Edits> void editMovieTracks(Project& project, Edits& edits, const QString& mode)
 {
-    if (project.pointMasses.size() != 2 || project.pointMasses[0].name != "movie mass" || project.pointMasses[1].name != "other mass")
+    const auto current = [&project]() -> decltype(auto)
+    {
+        return motrack::test::reduced(project);
+    };
+    if (current().pointMasses.size() != 2 || current().pointMasses[0].name != "movie mass" || current().pointMasses[1].name != "other mass")
         throw motrack::ProjectError("Unexpected movie authoring baseline.");
-    auto before = project;
+    auto before = current();
     int count = 0;
     const auto apply = [&](bool result)
     {
@@ -44,16 +51,16 @@ inline void editMovieTracks(motrack::LegacyProject& project, motrack::TrackEdits
     }
     else
         throw motrack::ProjectError("Unknown movie authoring scenario.");
-    const auto edited = project;
+    const auto edited = current();
     before.nextTrackId = edited.nextTrackId; // IDs remain reserved even after creation is undone.
     for (int index = 0; index < count; ++index)
         if (!edits.undo(project))
             throw motrack::ProjectError("Could not undo movie authoring.");
-    if (project != before)
+    if (current() != before)
         throw motrack::ProjectError("Movie authoring undo changed original track identity or data.");
     for (int index = 0; index < count; ++index)
         if (!edits.redo(project))
             throw motrack::ProjectError("Could not redo movie authoring.");
-    if (project != edited)
+    if (current() != edited)
         throw motrack::ProjectError("Movie authoring redo changed the edited experiment.");
 }

@@ -1,5 +1,6 @@
 #include "workspace_session.hpp"
 
+#include "model/commands.hpp"
 #include "tracker_archive.hpp"
 
 #include <QDir>
@@ -153,10 +154,16 @@ const WorkspaceDocument& WorkspaceSession::document(QUuid id) const
     return entry.source->group ? entry.source->group->document(entry.member) : entry.source->standalone->document;
 }
 
-LegacyProject& WorkspaceSession::project(QUuid id)
+model::TrackerDocument& WorkspaceSession::project(QUuid id)
 {
     auto& entry = findDocument(id);
     return entry.source->group ? entry.source->group->project(entry.member) : entry.source->standalone->document.project;
+}
+
+std::shared_ptr<const LegacyProject> WorkspaceSession::legacyView(QUuid id) const
+{
+    const auto& entry = findDocument(id);
+    return entry.source->group ? motrack::legacyView(*entry.source->group, entry.member) : motrack::legacyView(*entry.source->standalone);
 }
 
 TrackEdits& WorkspaceSession::history(QUuid id)
@@ -246,7 +253,7 @@ WorkspaceJobToken WorkspaceSession::beginMovieIndex(QUuid id)
     auto& entry = findDocument(id);
     auto& document =
         entry.source->group ? entry.source->group->findMember(entry.member).session->document : entry.source->standalone->document;
-    require(document.project.clip.mediaReferences.size() == 1);
+    require(document.project.media().references.size() == 1);
     auto token = beginJob(id, WorkspaceJob::MediaIndex);
     document.movie = true;
     return token;
@@ -263,17 +270,19 @@ bool WorkspaceSession::applyMovieIndex(const WorkspaceJobToken& token,
         std::ranges::adjacent_find(frameTimes, [](double previous, double next) { return previous >= next; }) != frameTimes.end())
         return false;
     auto& entry = findDocument(token.document);
-    auto& document =
-        entry.source->group ? entry.source->group->findMember(entry.member).session->document : entry.source->standalone->document;
+    auto& session = entry.source->group ? *entry.source->group->findMember(entry.member).session : *entry.source->standalone;
+    auto& document = session.document;
+    // The discovered extent is not an edit: a document operation that leaves the history and its save heads alone.
+    // Prepared first, so that a failed allocation changes nothing.
+    std::optional<model::TrackerDocument> extended;
+    if (const auto extent = indexedMediaExtent(document.project, frameCount))
+        extended = model::adoptMediaExtent(document.project, *extent);
     document.movie = true;
     document.movieTimeline = std::move(timeline);
     document.movieFrameTimes = std::move(frameTimes);
     document.movieTimeBase = timeBase;
-    auto& clip = document.project.clip;
-    const auto steps = clip.stepCount.value_or(0);
-    const auto last = static_cast<std::int64_t>(clip.firstFrame) + static_cast<std::int64_t>(steps - 1) * clip.stepSize;
-    if (steps == 0 || last < frameCount)
-        clip.sourceFrameCount = std::max(clip.sourceFrameCount.value_or(0), frameCount);
+    if (extended)
+        session.updateProject(*std::move(extended));
     return true;
 }
 

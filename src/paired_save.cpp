@@ -1,6 +1,7 @@
 #include "paired_save.hpp"
 
 #include "archive_group.hpp"
+#include "legacy_view.hpp"
 #include "local_media_path.hpp"
 #include "save_observation.hpp"
 #include "tracker_archive.hpp"
@@ -490,15 +491,18 @@ void validateNativeSnapshot(const WorkspaceDocument& before, const WorkspaceDocu
 {
     // The time base is written only with frame times, which it describes.
     const auto writtenTimeBase = before.movieFrameTimes.empty() ? FrameTimeBase{} : before.movieTimeBase;
-    require(before.project == after.project && before.movieFrameTimes == after.movieFrameTimes && writtenTimeBase == after.movieTimeBase &&
-                before.movie == after.movie && before.useDisplayOrientation == after.useDisplayOrientation &&
-                before.alignMovieToClip == after.alignMovieToClip && before.archiveReference == after.archiveReference &&
-                before.archiveMember == after.archiveMember &&
+    // The companion stores the reduced model (native versions 5 and 6), so that is what reopening must give back.
+    const auto sourceBefore = trackerSourceView(before);
+    const auto sourceAfter = trackerSourceView(after);
+    require(legacyProject(before.project) == legacyProject(after.project) && before.movieFrameTimes == after.movieFrameTimes &&
+                writtenTimeBase == after.movieTimeBase && before.movie == after.movie &&
+                before.useDisplayOrientation == after.useDisplayOrientation && before.alignMovieToClip == after.alignMovieToClip &&
+                before.archiveReference == after.archiveReference && before.archiveMember == after.archiveMember &&
                 static_cast<bool>(before.archivePayload) == static_cast<bool>(after.archivePayload) &&
-                before.trackerSource.has_value() == after.trackerSource.has_value(),
+                sourceBefore.has_value() == sourceAfter.has_value(),
             "Prepared native companion did not preserve its snapshot.");
-    if (before.trackerSource && after.trackerSource)
-        require(before.trackerSource->xml == after.trackerSource->xml && before.trackerSource->bindings == after.trackerSource->bindings,
+    if (sourceBefore && sourceAfter)
+        require(sourceBefore->xml == sourceAfter->xml && sourceBefore->bindings == sourceAfter->bindings,
                 "Prepared native companion did not preserve its source envelope.");
 }
 
@@ -516,7 +520,7 @@ void protectSourceFiles(const Record& record, const WorkspaceDocument& document,
     }
     else
     {
-        for (const auto& reference : document.project.clip.mediaReferences)
+        for (const auto& reference : document.project.media().references)
         {
             const auto media = workspaceMediaPath(document, mediaProjectPath, reference);
             for (const auto& output : record.outputs)
