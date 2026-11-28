@@ -71,7 +71,7 @@ wave 2 and 3 slices are the large, user-facing ones. Details are in the
 | Wave | Delivers | Slices merged | State |
 | --- | --- | --- | --- |
 | 0 Foundations and kernels | Lossless Tracker file layer, corpus and oracles, kernels K1–K8, library model | 11 of 12 | A2 partial: a source-built post-6.3.5 reference JAR exists as a candidate, not pinned, without cases yet |
-| 1 Model switch-over | Typed `TrackerDocument`, ID-based track UI, oracles O3–O8 as CI gates | B1 and B2.1–B2.3 of B1–B4 | **Current.** Next: B2.4a, then B2.4b and B2.5, B3, B4 ([handoff](#next-slice-and-handoff)) |
+| 1 Model switch-over | Typed `TrackerDocument`, ID-based track UI, oracles O3–O8 as CI gates | B1 and B2.1–B2.4a of B1–B4 | **Current.** B2.4a, the type switch, is implemented (PR TBD). Next: B2.4a's follow-up (no stored track order), then B2.4b and B2.5, B3, B4 ([handoff](#next-slice-and-handoff)) |
 | 2 Track and object families | Coordinates, full point mass, tools, centers of mass and frames, models, media and filters, AutoTracker, saved views, data functions | 0 of 9 | C0's dependency core is a library nothing evaluates through yet; C1–C8 wait on wave 1 |
 | 3 Interface | Plot/table parity, views, menus, Data Tool, builders, Library Browser, exports, preferences | 0 of 8 | Parts of I8 landed early: camera capture, every Tracker locale, opening from the desktop |
 | 4 Close parity | Upstream reconciliation, accessibility, help, clean-machine acceptance | — | Not started |
