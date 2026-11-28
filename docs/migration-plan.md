@@ -62,8 +62,27 @@ non-blocking indicator (status or diagnostics, no pop-up) naming the corrections
 
 ## Current status
 
-Snapshot **2026-11-28**, main at [`e456f02`](https://github.com/mgradwohl/MoTrack/commit/e456f02)
-(after [#394](https://github.com/mgradwohl/MoTrack/pull/394)). Each listed PR passed review and the
+### Progress at a glance
+
+Updated **2026-11-28**. Update this table in the PR that merges a slice. It counts slices, not effort: the
+wave 2 and 3 slices are the large, user-facing ones. Details are in the
+[wave table](#implementation-order-and-exit-gates) and the [requirement matrix](#requirements-and-status-matrix).
+
+| Wave | Delivers | Slices merged | State |
+| --- | --- | --- | --- |
+| 0 Foundations and kernels | Lossless Tracker file layer, corpus and oracles, kernels K1–K8, library model | 11 of 12 | A2 partial: a source-built post-6.3.5 reference JAR exists as a candidate, not pinned, without cases yet |
+| 1 Model switch-over | Typed `TrackerDocument`, ID-based track UI, oracles O3–O8 as CI gates | B1 and B2.1–B2.3 of B1–B4 | **Current.** Next: B2.4a, then B2.4b and B2.5, B3, B4 ([handoff](#next-slice-and-handoff)) |
+| 2 Track and object families | Coordinates, full point mass, tools, centers of mass and frames, models, media and filters, AutoTracker, saved views, data functions | 0 of 9 | C0's dependency core is a library nothing evaluates through yet; C1–C8 wait on wave 1 |
+| 3 Interface | Plot/table parity, views, menus, Data Tool, builders, Library Browser, exports, preferences | 0 of 8 | Parts of I8 landed early: camera capture, every Tracker locale, opening from the desktop |
+| 4 Close parity | Upstream reconciliation, accessibility, help, clean-machine acceptance | — | Not started |
+| 5 Issue backlog | Remaining MoTrack issues | — | Not started |
+| 6 Codebase audit | Whole-repository review and fixes | — | Not started |
+
+Requirements R01–R28: 1 implemented (R01), 19 partial, 7 missing end to end (R08, R12, R13, R18, R19, R20,
+R24) and 1 deferred (R27).
+
+Snapshot **2026-11-28**, main at [`cbdd70a`](https://github.com/mgradwohl/MoTrack/commit/cbdd70a)
+(after [#400](https://github.com/mgradwohl/MoTrack/pull/400)). Each listed PR passed review and the
 required checks in force at its merged revision; its description records the evidence. The edited
 actual-Tracker round-trip suite has run on Linux CI for every writer PR since #45.
 
