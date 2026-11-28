@@ -2,10 +2,12 @@
 
 This is the design and implementation plan for slice I6 of wave 3 in the
 [full-port plan](migration-plan.md#implementation-order-and-exit-gates): "Library Browser network, search and cache
-(L1)", requirement R24. **Status:** design only; nothing here is implemented. MoTrack has the Qt-free collection
+(L1)", requirement R24. **Status:** design only ([PR #410](https://github.com/mgradwohl/MoTrack/pull/410)); nothing
+here is implemented, and the open questions of §11 are not decided. MoTrack has the Qt-free collection
 model of slice L1 ([library collections](library-collections.md), `src/library/`, merged) and no network code, no
-cache, no search and no browser window. Names of new types, files and CMake targets below are proposals. B2.4a is
-the next slice of the critical path and has not merged; §10 says which I6 slices do not depend on it.
+cache, no search and no browser window. Sections 2 to 10 describe the intended design in the present tense; names
+of new types, files and CMake targets are proposals. B2.4a is the next slice of the critical path and has not
+merged; §10 says which I6 slices do not depend on it.
 
 The reference is the source of Tracker 6.3.5: OSP
 [`d56207b`](https://github.com/OpenSourcePhysics/osp/tree/d56207b0ae737458a31365d368f1c28e4bd3202a) and Tracker
