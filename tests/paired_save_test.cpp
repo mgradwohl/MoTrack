@@ -169,7 +169,7 @@ TEST(PairedSave, SavesBothLinkedDocumentsAndKeepsTheInputSnapshot)
     EXPECT_EQ(motrack::test::reduced(native.project).pointMasses.at(0).marks, original.pointMasses.at(0).marks);
     if (!motrack::test::source(native))
         FAIL() << "Saved native source envelope is missing.";
-    EXPECT_EQ(motrack::test::source(native)->xml, originalBytes.toStdString());
+    EXPECT_EQ(motrack::test::requiredSource(native).xml, originalBytes.toStdString());
     ASSERT_EQ(motrack::test::reduced(native.project).clip.mediaReferences.size(), 4u);
     for (std::size_t i = 0; i < motrack::test::reduced(native.project).clip.mediaReferences.size(); ++i)
     {

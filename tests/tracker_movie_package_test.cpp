@@ -79,14 +79,14 @@ TEST(TrackerMoviePackage, RetainsEditedClipAndCompleteMovieAfterNativeReopenAndS
     const auto bindings = document.mediaLocations;
     if (!motrack::test::source(document))
         FAIL() << "Native reopen lost its source.";
-    const auto originalXml = motrack::test::source(document)->xml;
+    const auto originalXml = motrack::test::requiredSource(document).xml;
     const auto target = temporary.filePath(QString::fromUtf8("portable é & movie.trz"));
     motrack::writeTrackerMoviePackageCopy(target, document, native);
     EXPECT_EQ(motrack::test::reduced(document.project), before);
     EXPECT_EQ(document.mediaLocations, bindings);
     if (!motrack::test::source(document))
         FAIL() << "Packaging removed the native source.";
-    EXPECT_EQ(motrack::test::source(document)->xml, originalXml);
+    EXPECT_EQ(motrack::test::requiredSource(document).xml, originalXml);
     ASSERT_TRUE(QFile::remove(native));
     ASSERT_TRUE(QFile::remove(movie));
     ASSERT_TRUE(QDir(temporary.path()).mkdir("relocated"));

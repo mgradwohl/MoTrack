@@ -1059,7 +1059,7 @@ void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
                             // Extend the provisional bound only if the movie contains the saved
                             // clip. Retain known bounds for earlier ranges and their undo history.
                             if (const auto extent = indexedMediaExtent(m_Session.document.project, index.frameCount))
-                                m_Session.updateProject(model::adoptMediaExtent(m_Session.document.project, *extent));
+                                m_Session.updateProject(model::adoptMediaExtent(m_Session.document.project, extent));
                         }
                         m_ExportArchive->setEnabled(isLinkedMediaDocument(viewDocument()));
                         refreshPlot();

@@ -499,8 +499,10 @@ TEST(LegacyViewParity, ReportsABoundConversionFailureOfAFileThisBuildSaved)
     // B1's writers still receive the recorded bindings, so export decides and a native save writes them, as before.
     EXPECT_EQ(broken.trackerBindingsKept, stored.source->bindings);
     EXPECT_FALSE(motrack::trackerBindingsReset(broken));
-    EXPECT_EQ(motrack::trackerSourceView(broken)->bindings, stored.source->bindings);
-    EXPECT_FALSE(motrack::trackerSourceView(broken.project)->bindings);
+    EXPECT_EQ(motrack::test::requiredSource(broken).bindings, stored.source->bindings);
+    const auto typedSource = motrack::trackerSourceView(broken.project);
+    ASSERT_TRUE(typedSource);
+    EXPECT_FALSE(typedSource->bindings);
     EXPECT_FALSE(motrack::keepsRecordedAssociations(stale, stored.source, false, broken.trackerReading));
     // An unchanged save keeps its associations; a file whose associations opening dropped, or whose values follow an
     // earlier reading, records none to keep.

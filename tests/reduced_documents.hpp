@@ -30,6 +30,7 @@ namespace motrack::test
 /// A reduced project is its own view, so that helpers shared by both models read either one.
 [[nodiscard]] inline const LegacyProject& reduced(const LegacyProject& project)
 {
+    // NOLINTNEXTLINE(bugprone-return-const-ref-from-parameter): callers pass a project that outlives the view.
     return project;
 }
 
@@ -45,6 +46,17 @@ namespace motrack::test
 [[nodiscard]] inline const std::optional<TrackerSource> source(const WorkspaceDocument& document)
 {
     return trackerSourceView(document);
+}
+
+/// The source a test requires its document to have. Throws ProjectError without one.
+[[nodiscard]] inline TrackerSource requiredSource(const WorkspaceDocument& document)
+{
+    auto view = trackerSourceView(document);
+    if (!view)
+    {
+        throw ProjectError("The test document has no Tracker source.");
+    }
+    return *std::move(view);
 }
 
 /// Changes the reduced model of a document that nothing owns: `change` edits the legacy view and the source view, and

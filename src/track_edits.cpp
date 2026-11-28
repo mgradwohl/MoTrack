@@ -607,11 +607,12 @@ bool TrackEdits::setClipRange(model::TrackerDocument& document, int firstFrame, 
     const auto add = [&](std::string field, std::int32_t value)
     {
         auto command = setCommand(document, slot->id, std::move(field), value);
-        if (command)
+        if (!command)
         {
-            batch.commands.emplace_back(*std::move(command));
+            return false;
         }
-        return command.has_value();
+        batch.commands.emplace_back(*std::move(command));
+        return true;
     };
     if (clip.firstFrame != firstFrame)
     {

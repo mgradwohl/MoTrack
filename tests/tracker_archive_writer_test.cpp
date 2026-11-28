@@ -386,7 +386,7 @@ TEST(TrackerArchiveWriter, RefusesAnInvalidSecondDocumentWithoutSavingTheFirst)
             if (!motrack::test::source(document))
                 throw std::runtime_error("Missing test source.");
             motrack::test::changeReduced(
-                document, [](motrack::LegacyProject&, std::optional<motrack::TrackerSource>& source) { source->xml += " "; });
+                document, [](motrack::LegacyProject&, std::optional<motrack::TrackerSource>& source) { source->xml += ' '; });
         },
         [](auto& document) { document.archiveReference = "stale.trz"; },
         [](auto& document)
@@ -876,7 +876,7 @@ TEST(TrackerArchiveWriter, ExportsAnEditedImageDocumentAfterNativeReopenAndOrigi
     EXPECT_EQ(readBytes(document.archivePayload->sourcePath()), originalBytes);
     if (!motrack::test::source(document))
         FAIL() << "Archive export removed the retained source envelope.";
-    EXPECT_EQ(motrack::test::source(document)->xml, sourceXml.toStdString());
+    EXPECT_EQ(motrack::test::requiredSource(document).xml, sourceXml.toStdString());
     motrack::writeTrackerArchiveDocument(destination, document);
     EXPECT_EQ(readBytes(destination), firstOutput);
 

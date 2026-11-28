@@ -51,6 +51,7 @@ template <typename Project, typename Edits> void editMovieTracks(Project& projec
     }
     else
         throw motrack::ProjectError("Unknown movie authoring scenario.");
+    // NOLINTNEXTLINE(performance-unnecessary-copy-initialization): a copy, since the undo below changes the project.
     const auto edited = current();
     before.nextTrackId = edited.nextTrackId; // IDs remain reserved even after creation is undone.
     for (int index = 0; index < count; ++index)

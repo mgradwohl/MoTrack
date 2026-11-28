@@ -174,7 +174,7 @@ TEST(Workspace, OpensATrackerArchiveAndReopensASavedCopy)
     {
         FAIL() << "Expected preserved Tracker source.";
     }
-    EXPECT_EQ(motrack::test::source(resaved)->xml, source->xml);
+    EXPECT_EQ(motrack::test::requiredSource(resaved).xml, source->xml);
     ASSERT_TRUE(resaved.archivePayload);
     EXPECT_EQ(resaved.archiveMember, "image-sequence.trk");
     EXPECT_EQ(motrack::test::reduced(resaved.project).pointMasses.front().marks.front().x, 1);
@@ -2285,7 +2285,7 @@ TEST(Workspace, EditsAndSavesTheSelectedMass)
     {
         FAIL() << "Expected preserved Tracker source.";
     }
-    EXPECT_EQ(motrack::test::source(saved)->xml, original->xml);
+    EXPECT_EQ(motrack::test::requiredSource(saved).xml, original->xml);
     ASSERT_TRUE(QFile::remove(imported));
     motrack::MainWindow reopened;
     ASSERT_TRUE(reopened.loadProject(path));
@@ -2296,7 +2296,7 @@ TEST(Workspace, EditsAndSavesTheSelectedMass)
     {
         FAIL() << "Expected preserved Tracker source.";
     }
-    EXPECT_EQ(motrack::test::source(resaved)->xml, original->xml);
+    EXPECT_EQ(motrack::test::requiredSource(resaved).xml, original->xml);
     EXPECT_DOUBLE_EQ(motrack::test::reduced(resaved.project).pointMasses.front().mass, 250.25);
     EXPECT_FALSE(reopened.loadProject(imported));
     ASSERT_TRUE(reopened.saveWorkspace(copy));
@@ -2305,7 +2305,7 @@ TEST(Workspace, EditsAndSavesTheSelectedMass)
     {
         FAIL() << "Expected preserved Tracker source.";
     }
-    EXPECT_EQ(motrack::test::source(afterFailedOpen)->xml, original->xml);
+    EXPECT_EQ(motrack::test::requiredSource(afterFailedOpen).xml, original->xml);
 }
 
 TEST(Workspace, CreatesEditsRepeatsAndReopensVectorTracks)

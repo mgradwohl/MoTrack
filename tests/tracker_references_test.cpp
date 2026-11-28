@@ -167,7 +167,8 @@ TEST(TrackerReferences, OriginalBindingsSurviveRenameReorderDeletionUndoAndNativ
     {
         FAIL() << "Expected preserved source";
     }
-    const auto restored = motrack::indexTrackerReferences(*motrack::test::source(reopened), motrack::test::reduced(reopened.project));
+    const auto restored =
+        motrack::indexTrackerReferences(motrack::test::requiredSource(reopened), motrack::test::reduced(reopened.project));
     EXPECT_EQ(restored.tracks[0].nativeId, originalId);
     EXPECT_EQ(restored.references[0].candidateSourceIndices, (std::vector<std::size_t>{0}));
     ASSERT_EQ(restored.references.size(), 3u);
@@ -175,7 +176,7 @@ TEST(TrackerReferences, OriginalBindingsSurviveRenameReorderDeletionUndoAndNativ
     EXPECT_EQ(restored.references[2].candidateSourceIndices, (std::vector<std::size_t>{0}));
     EXPECT_EQ(restored.references[1].candidateSourceIndices, (std::vector<std::size_t>{0}));
     EXPECT_EQ(restored.references[1].originalName, "original");
-    auto unbound = *motrack::test::source(reopened);
+    auto unbound = motrack::test::requiredSource(reopened);
     unbound.bindings.reset();
     const auto oldNative = motrack::indexTrackerReferences(unbound, motrack::test::reduced(reopened.project));
     EXPECT_FALSE(oldNative.tracks[0].nativeId);
@@ -475,12 +476,13 @@ TEST(TrackerReferences, PlotGuestIdentitySurvivesNativeRenameDeleteUndoAndReopen
     {
         FAIL() << "Expected original source";
     }
-    const auto restored = motrack::indexTrackerReferences(*motrack::test::source(reopened), motrack::test::reduced(reopened.project));
+    const auto restored =
+        motrack::indexTrackerReferences(motrack::test::requiredSource(reopened), motrack::test::reduced(reopened.project));
     ASSERT_EQ(restored.references.size(), 1u);
     EXPECT_EQ(restored.tracks[0].nativeId, id);
     EXPECT_EQ(restored.references[0].originalName, "original");
     EXPECT_EQ(restored.references[0].candidateSourceIndices, (std::vector<std::size_t>{0}));
-    EXPECT_EQ(motrack::test::source(reopened)->xml, imported.source.xml);
+    EXPECT_EQ(motrack::test::requiredSource(reopened).xml, imported.source.xml);
 }
 
 TEST(TrackerReferences, IndexesTableDatasetOwnersWithoutInterpretingSettingsAsNames)
@@ -612,12 +614,13 @@ TEST(TrackerReferences, TableDatasetIdentitySurvivesNativeRenameDeleteUndoRedoAn
     {
         FAIL() << "Expected original source";
     }
-    const auto restored = motrack::indexTrackerReferences(*motrack::test::source(reopened), motrack::test::reduced(reopened.project));
+    const auto restored =
+        motrack::indexTrackerReferences(motrack::test::requiredSource(reopened), motrack::test::reduced(reopened.project));
     ASSERT_EQ(restored.references.size(), 1u);
     EXPECT_EQ(restored.tracks[0].nativeId, id);
     EXPECT_EQ(restored.references[0].originalName, "original");
     EXPECT_EQ(restored.references[0].candidateSourceIndices, (std::vector<std::size_t>{0}));
-    EXPECT_EQ(motrack::test::source(reopened)->xml, imported.source.xml);
+    EXPECT_EQ(motrack::test::requiredSource(reopened).xml, imported.source.xml);
 }
 
 TEST(TrackerReferences, IndexesAttachmentSlotsIncludingEmptyAndLiteralNullNames)
@@ -751,13 +754,14 @@ TEST(TrackerReferences, AttachmentIdentitySurvivesNativeEditsUndoAndReopen)
     {
         FAIL() << "Expected original source";
     }
-    const auto restored = motrack::indexTrackerReferences(*motrack::test::source(reopened), motrack::test::reduced(reopened.project));
+    const auto restored =
+        motrack::indexTrackerReferences(motrack::test::requiredSource(reopened), motrack::test::reduced(reopened.project));
     ASSERT_EQ(restored.references.size(), 2u);
     EXPECT_EQ(restored.references[0].resolution, Resolution::NoTarget);
     EXPECT_EQ(restored.tracks[0].nativeId, id);
     EXPECT_EQ(restored.references[1].originalName, "original");
     EXPECT_EQ(restored.references[1].candidateSourceIndices, (std::vector<std::size_t>{0}));
-    EXPECT_EQ(motrack::test::source(reopened)->xml, imported.source.xml);
+    EXPECT_EQ(motrack::test::requiredSource(reopened).xml, imported.source.xml);
 }
 
 TEST(TrackerReferences, IndexesModelBoostersAndCartesianPolarSystemMembers)
@@ -884,12 +888,13 @@ TEST(TrackerReferences, BoosterSourceIdentitySurvivesNativeEditsUndoAndReopen)
     {
         FAIL() << "Expected original source";
     }
-    const auto restored = motrack::indexTrackerReferences(*motrack::test::source(reopened), motrack::test::reduced(reopened.project));
+    const auto restored =
+        motrack::indexTrackerReferences(motrack::test::requiredSource(reopened), motrack::test::reduced(reopened.project));
     ASSERT_EQ(restored.references.size(), 1u);
     EXPECT_EQ(restored.tracks[0].nativeId, id);
     EXPECT_EQ(restored.references[0].originalName, "original");
     EXPECT_EQ(restored.references[0].candidateSourceIndices, (std::vector<std::size_t>{0}));
-    EXPECT_EQ(motrack::test::source(reopened)->xml, imported.source.xml);
+    EXPECT_EQ(motrack::test::requiredSource(reopened).xml, imported.source.xml);
 }
 
 TEST(TrackerReferences, RejectsMalformedViewContainersIndicesAndObjects)

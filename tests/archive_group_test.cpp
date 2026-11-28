@@ -474,21 +474,15 @@ TEST(ArchiveGroup, MigratesEachMemberSavedByTheFirstReader)
     {
         auto member = document(archive, name);
         ASSERT_TRUE(motrack::test::source(member));
-        // The values an earlier reader stored: a document of that reading, which keeps the source without associations.
-        auto earlier = motrack::detail::importTracker(motrack::detail::parseTrackerXml(motrack::test::source(member)->xml),
+        // The values an earlier reader stored. A typed document of an earlier reading holds no associations; the bindings
+        // that reader recorded stay beside it for the native writer.
+        auto earlier = motrack::detail::importTracker(motrack::detail::parseTrackerXml(motrack::test::requiredSource(member).xml),
                                                       motrack::TrackerReading::SavedIndices);
-        const auto bindings = QJsonDocument::fromJson(QJsonDocument(motrack::detail::encodeWorkspaceDocument(member)).toJson())
-                                  .object()
-                                  .value("trackerSource")
-                                  .toObject()
-                                  .value("bindings");
         member.trackerReading = motrack::TrackerReading::SavedIndices;
         motrack::test::changeProject(member, [&](motrack::LegacyProject& project) { project = std::move(earlier.project); });
+        ASSERT_TRUE(member.trackerBindingsKept);
         auto encoded = motrack::detail::encodeWorkspaceDocument(member);
-        // The earlier reader recorded the same associations; a typed document of an earlier reading holds none.
-        auto storedSource = encoded.value("trackerSource").toObject();
-        storedSource.insert("bindings", bindings);
-        encoded.insert("trackerSource", storedSource);
+        ASSERT_TRUE(encoded.value("trackerSource").toObject().value("bindings").isArray());
         encoded.remove("trackerReading");
         members.append(
             QJsonObject{{"documentId", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"member", name}, {"document", encoded}});
@@ -513,7 +507,7 @@ TEST(ArchiveGroup, MigratesEachMemberSavedByTheFirstReader)
     EXPECT_FALSE(unchanged.trackerReadingMigrated);
     EXPECT_FALSE(unchanged.trackerReadingOutdated);
     ASSERT_TRUE(motrack::test::source(unchanged));
-    EXPECT_EQ(motrack::test::reduced(unchanged.project), motrack::parseLegacyProject(motrack::test::source(unchanged)->xml));
+    EXPECT_EQ(motrack::test::reduced(unchanged.project), motrack::parseLegacyProject(motrack::test::requiredSource(unchanged).xml));
 }
 
 } // namespace

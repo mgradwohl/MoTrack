@@ -821,7 +821,7 @@ void saveAndRecoverPair(const QString& path, const motrack::WorkspaceDocument& d
     motrack::rebaseWorkspaceMedia(expected, mediaPath, recovered.nativePath);
     const auto reopened = reopenNative(recovered.nativePath);
     if (reopened.project != expected.project || reopened.archiveMember != expected.archiveMember || !motrack::test::source(reopened) ||
-        !motrack::test::source(expected) || motrack::test::source(reopened)->xml != motrack::test::source(expected)->xml ||
+        !motrack::test::source(expected) || motrack::test::requiredSource(reopened).xml != motrack::test::requiredSource(expected).xml ||
         reopened.movie != expected.movie || reopened.movieFrameTimes != expected.movieFrameTimes ||
         reopened.alignMovieToClip != expected.alignMovieToClip || reopened.useDisplayOrientation != expected.useDisplayOrientation)
         throw motrack::ProjectError("Recovered native companion changed the edited project or original source.");
@@ -2191,21 +2191,22 @@ try
             bool rejected = false;
             try
             {
-                motrack::writeTrackerProject(args[3], motrack::test::reduced(document.project), *motrack::test::source(document));
+                motrack::writeTrackerProject(args[3], motrack::test::reduced(document.project), motrack::test::requiredSource(document));
             }
             catch (const motrack::ProjectError&)
             {
                 rejected = true;
             }
             QFile output(args[3]);
-            if (!rejected || !output.open(QIODevice::ReadOnly) || output.readAll().toStdString() != motrack::test::source(document)->xml)
+            if (!rejected || !output.open(QIODevice::ReadOnly) ||
+                output.readAll().toStdString() != motrack::test::requiredSource(document).xml)
             {
                 throw motrack::ProjectError("Snapping export was not rejected without replacing its destination.");
             }
         }
         else
         {
-            motrack::writeTrackerProject(args[3], motrack::test::reduced(document.project), *motrack::test::source(document));
+            motrack::writeTrackerProject(args[3], motrack::test::reduced(document.project), motrack::test::requiredSource(document));
         }
         return 0;
     }

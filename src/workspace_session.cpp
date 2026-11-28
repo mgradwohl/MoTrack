@@ -276,7 +276,7 @@ bool WorkspaceSession::applyMovieIndex(const WorkspaceJobToken& token,
     // Prepared first, so that a failed allocation changes nothing.
     std::optional<model::TrackerDocument> extended;
     if (const auto extent = indexedMediaExtent(document.project, frameCount))
-        extended = model::adoptMediaExtent(document.project, *extent);
+        extended = model::adoptMediaExtent(document.project, extent);
     document.movie = true;
     document.movieTimeline = std::move(timeline);
     document.movieFrameTimes = std::move(frameTimes);

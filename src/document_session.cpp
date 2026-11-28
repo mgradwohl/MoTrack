@@ -115,7 +115,10 @@ bool DocumentSession::restoreSavedProject(bool requireTracker)
     // belongs to the retained media, not the edits being discarded; keep the saved clip selection.
     const auto& live = document.project.media();
     if (const auto knownFrames = live.sourceFrameCount; document.movie && knownFrames && restored.media().references == live.references)
-        restored = model::adoptMediaExtent(std::move(restored), std::max(restored.media().sourceFrameCount.value_or(0), *knownFrames));
+    {
+        const auto extent = std::max(restored.media().sourceFrameCount.value_or(0), *knownFrames);
+        restored = model::adoptMediaExtent(std::move(restored), extent);
+    }
     // Like ordinary undo, reverting cannot recycle identities allocated by discarded edits: the assignment keeps the
     // counter's high-water mark, clears the history and advances both revisions.
     history.assign(document.project, std::move(restored));

@@ -54,7 +54,7 @@ void prepareMovieMetadata(WorkspaceDocument& document, const QString& mediaProje
     // Match desktop index adoption: retain the saved clip and never shrink its source-frame extent. Nothing owns the
     // document yet, so the operation's result simply replaces it.
     if (const auto extent = indexedMediaExtent(document.project, index.frameCount))
-        document.project = model::adoptMediaExtent(std::move(document.project), *extent);
+        document.project = model::adoptMediaExtent(std::move(document.project), extent);
 }
 
 } // namespace

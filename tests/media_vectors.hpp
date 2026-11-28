@@ -76,6 +76,7 @@ template <typename Project, typename Edits> void editMediaVectors(Project& proje
     }
     else
         throw motrack::ProjectError("Unknown media vector scenario.");
+    // NOLINTNEXTLINE(performance-unnecessary-copy-initialization): a copy, since the undo below changes the project.
     const auto edited = current();
     before.nextTrackId = edited.nextTrackId;
     for (int index = 0; index < count; ++index)

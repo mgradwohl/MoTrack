@@ -58,11 +58,11 @@ TEST(TrackerImagePackage, RetainsEditedDataAndMediaAfterNativeReopenAndSourceRem
     const auto before = motrack::test::reduced(document.project);
     if (!motrack::test::source(document))
         FAIL() << "Native reopen lost its source.";
-    const auto sourceXml = motrack::test::source(document)->xml;
+    const auto sourceXml = motrack::test::requiredSource(document).xml;
     const auto target = temporary.filePath(QString::fromUtf8("portable é & images.trz"));
     motrack::writeTrackerImagePackage(target, document, native);
     EXPECT_EQ(motrack::test::reduced(document.project), before);
-    EXPECT_EQ(motrack::test::source(document)->xml, sourceXml);
+    EXPECT_EQ(motrack::test::requiredSource(document).xml, sourceXml);
     ASSERT_TRUE(QFile::remove(native));
     for (int frame = 0; frame < 4; ++frame)
         ASSERT_TRUE(QFile::remove(temporary.filePath("images/frame" + QString::number(frame) + ".png")));
