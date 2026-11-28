@@ -421,7 +421,8 @@ bool keyFrameMember(const PointMassState& state, const BaselinePointMass* baseli
 /// Adds or removes one key frame of a point mass (`SetField` of `keyFrames` with an element key and boolean values).
 /// The list becomes the baseline's own reading again whenever its frames are the baseline's, and unsaved for a created
 /// point mass without key frames, as B1's key rule gives it; otherwise it lists the frames in ascending order.
-std::expected<Command, CommandError> applyKeyFrame(Working& working, ObjectSlot& object, const SetField& set, const FieldDescriptor& field)
+std::expected<Command, CommandError>
+applyKeyFrame(Working& working, ObjectSlot& object, const SetField& set, std::int32_t frame, const FieldDescriptor& field)
 {
     const auto* before = std::get_if<bool>(&set.before);
     const auto* after = std::get_if<bool>(&set.after);
@@ -429,14 +430,13 @@ std::expected<Command, CommandError> applyKeyFrame(Working& working, ObjectSlot&
     {
         return refuse(CommandErrorCode::InvalidValue, "A key frame is present or absent.");
     }
-    const auto frame = *set.frame;
     const auto& state = std::get<PointMassState>(*object.value);
     const auto baseline = baselineReading(working.original, set.object);
-    static const std::vector<std::int32_t> NONE;
-    const auto& baselineKeys = baseline ? baseline->keys : NONE;
+    const std::vector<std::int32_t> none;
+    const auto& baselineKeys = baseline ? baseline->keys : none;
     // The frame's mark may already have changed in this batch, so the command's own `before` stands for it.
     const bool onBaseline = holdsBaselineKeys(state, baseline.get(), frame, *before);
-    auto keys = onBaseline ? baselineKeys : state.keyFrames ? *state.keyFrames : NONE;
+    auto keys = onBaseline ? baselineKeys : state.keyFrames ? *state.keyFrames : none;
     if (std::ranges::binary_search(keys, frame) != *before)
     {
         return refuse(CommandErrorCode::StaleValue, "The field 'keyFrames' no longer holds the command's expected value.");
@@ -502,9 +502,9 @@ std::expected<Command, CommandError> applySet(Working& working, const SetField& 
     {
         return refuse(CommandErrorCode::InvalidElement, "The element key does not fit the field '" + set.field + "'.");
     }
-    if (keyFrame)
+    if (keyFrame && set.frame)
     {
-        return applyKeyFrame(working, *object, set, *field);
+        return applyKeyFrame(working, *object, set, *set.frame, *field);
     }
     const auto current = fieldValue(*object->value, set.field, set.frame).value_or(CommandValue{});
     if (!sameValue(current, set.before))
