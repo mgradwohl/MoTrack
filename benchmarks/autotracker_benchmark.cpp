@@ -137,6 +137,20 @@ void run(const motrack::model::TrackerDocument& document,
     }
     const auto legacy = microseconds(Clock::now() - start, steps);
 
+    // The same for marks at new frames, as a tracking run adds them: each one also adds a key frame, so its command
+    // carries the track's key frames before and after.
+    auto growing = document;
+    motrack::TrackEdits growth;
+    const auto last = marks.empty() ? 0 : marks.back().first;
+    start = Clock::now();
+    for (std::size_t step = 0; step < steps; ++step)
+    {
+        const auto number = last + 1 + static_cast<int>(step);
+        checksum += growth.markPointMass(growing, index, {.frame = number, .x = 10.0 + number % 600, .y = 20.0 + number % 400}) ? 1 : 0;
+        checksum += growth.view(growing)->pointMasses.size();
+    }
+    const auto added = microseconds(Clock::now() - start, steps);
+
     // The match AutoTracker runs on each decoded frame (decoding excluded).
     start = Clock::now();
     for (std::size_t step = 0; step < steps; ++step)
@@ -146,9 +160,9 @@ void run(const motrack::model::TrackerDocument& document,
     const auto match = microseconds(Clock::now() - start, steps);
 
     std::cout << steps << " marks: typed edit " << typed << " us (" << static_cast<double>(copied) / static_cast<double>(steps)
-              << " chunks copied), legacy view rebuild " << view << " us, TrackEdits mark and view " << legacy << " us, template match "
-              << match << " us; rebuild/match " << view / match << ", whole run's rebuilds " << view * static_cast<double>(steps) / 1000.0
-              << " ms (checksum " << checksum << ")\n"
+              << " chunks copied), legacy view rebuild " << view << " us, TrackEdits mark and view " << legacy << " us, new mark and view "
+              << added << " us, template match " << match << " us; rebuild/match " << view / match << ", whole run's rebuilds "
+              << view * static_cast<double>(steps) / 1000.0 << " ms (checksum " << checksum << ")\n"
               << std::flush;
 }
 
