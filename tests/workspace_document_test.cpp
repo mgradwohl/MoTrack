@@ -1155,8 +1155,17 @@ TEST(WorkspaceDocument, OpensAndResavesAnEmptyEntryAmongTheUnsupportedTrackTypes
     }
 }
 
+/// Which layer refuses to save a reduced document natively: building its typed document, or the native writer.
+std::optional<motrack::test::RefusedBy> refusedNativeWrite(const QString& path, const motrack::test::ReducedWorkspaceDocument& document)
+{
+    return motrack::test::refusedBy(document,
+                                    [&](const motrack::WorkspaceDocument& typed) { motrack::writeWorkspaceDocument(path, typed); });
+}
+
 TEST(WorkspaceDocument, RejectsInvalidOptionalFrameDurationsBeforeReplacingExistingFile)
 {
+    // The invalid states below are ones no typed document holds. Since B2.4a building the document refuses them, so
+    // the native writer's own guards for them cannot be reached: the writer takes typed documents only.
     QTemporaryDir temporary;
     const auto path = temporary.filePath("duration.motrack");
     motrack::test::ReducedWorkspaceDocument document;
@@ -1172,7 +1181,7 @@ TEST(WorkspaceDocument, RejectsInvalidOptionalFrameDurationsBeforeReplacingExist
     {
         SCOPED_TRACE(invalid);
         document.project.clip.frameDurationMs = invalid;
-        EXPECT_THROW(motrack::writeWorkspaceDocument(path, document), motrack::ProjectError);
+        EXPECT_EQ(refusedNativeWrite(path, document), std::optional(motrack::test::RefusedBy::Document));
         EXPECT_TRUE(readBytes(path) == before);
     }
     document.project.clip.frameDurationMs.reset();
@@ -1182,6 +1191,8 @@ TEST(WorkspaceDocument, RejectsInvalidOptionalFrameDurationsBeforeReplacingExist
 
 TEST(WorkspaceDocument, RejectsInvalidIdentitiesAndPreservesExistingFile)
 {
+    // The invalid states below are ones no typed document holds. Since B2.4a building the document refuses them, so
+    // the native writer's own guards for them cannot be reached: the writer takes typed documents only.
     QTemporaryDir temporary;
     const auto path = temporary.filePath("identities.motrack");
     motrack::test::ReducedWorkspaceDocument document;
@@ -1234,10 +1245,10 @@ TEST(WorkspaceDocument, RejectsInvalidIdentitiesAndPreservesExistingFile)
     EXPECT_THROW(static_cast<void>(motrack::readWorkspaceDocument(path)), motrack::ProjectError);
     ASSERT_TRUE(writeBytes(path, valid));
     document.project.vectors.front().id = document.project.pointMasses.front().id;
-    EXPECT_THROW(motrack::writeWorkspaceDocument(path, document), motrack::ProjectError);
+    EXPECT_EQ(refusedNativeWrite(path, document), std::optional(motrack::test::RefusedBy::Document));
     EXPECT_EQ(readBytes(path), valid);
     document.project.vectors.front().id = 0;
-    EXPECT_THROW(motrack::writeWorkspaceDocument(path, document), motrack::ProjectError);
+    EXPECT_EQ(refusedNativeWrite(path, document), std::optional(motrack::test::RefusedBy::Document));
     EXPECT_EQ(readBytes(path), valid);
 }
 
@@ -1258,16 +1269,18 @@ TEST(WorkspaceDocument, PreservesIdentitiesAboveTheExactJsonNumberRange)
 
 TEST(WorkspaceDocument, RejectsInvalidOrOversizedSourceBeforeReplacingExistingFile)
 {
+    // The invalid states below are ones no typed document holds. Since B2.4a building the document refuses them, so
+    // the native writer's own guards for them cannot be reached: the writer takes typed documents only.
     QTemporaryDir temporary;
     const auto path = temporary.filePath("existing.motrack");
     motrack::test::ReducedWorkspaceDocument document;
     motrack::writeWorkspaceDocument(path, document);
     const auto original = readBytes(path);
     document.trackerSource = motrack::TrackerSource{.xml = "not XML"};
-    EXPECT_THROW(motrack::writeWorkspaceDocument(path, document), motrack::ProjectError);
+    EXPECT_EQ(refusedNativeWrite(path, document), std::optional(motrack::test::RefusedBy::Document));
     EXPECT_EQ(readBytes(path), original);
     document.trackerSource->xml.assign(motrack::MAX_TRACKER_XML_BYTES + 1, ' ');
-    EXPECT_THROW(motrack::writeWorkspaceDocument(path, document), motrack::ProjectError);
+    EXPECT_EQ(refusedNativeWrite(path, document), std::optional(motrack::test::RefusedBy::Document));
     EXPECT_EQ(readBytes(path), original);
 }
 
