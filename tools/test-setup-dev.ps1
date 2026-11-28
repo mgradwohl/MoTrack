@@ -4,8 +4,8 @@
 # Start-Process, Invoke-WebRequest and installed-LLVM readers that record their calls; nothing is
 # installed, uninstalled or downloaded. The registry reader runs against a scratch key under HKCU that
 # the test deletes. Then tools/dev-env.ps1, which setup sources, activates fake SDKs from a scratch
-# repository and its linked worktree. Last, the whole script runs with -DryRun and a stub winget.cmd
-# first on PATH.
+# repository and its linked worktree, and from a checkout with a non-ASCII path under legacy console
+# encodings. Last, the whole script runs with -DryRun and a stub winget.cmd first on PATH.
 # Run with: pwsh -NoProfile -File tools/test-setup-dev.ps1
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -279,6 +279,15 @@ try {
 # label; the probe prints the labels of the SDKs dev-env.ps1 activated. As in a git hook, GIT_DIR,
 # GIT_WORK_TREE and GIT_INDEX_FILE point at a decoy repository, which nothing may change.
 $pwsh = (Get-Process -Id $PID).Path
+# A fake SDK: Qt's and FFmpeg's CMake package files, holding a label.
+function New-FakeSdk {
+    param([string]$DevTools, [string]$Label)
+    foreach ($file in "windows\qt\$($pinned.MOTRACK_QT_VERSION)\msvc2022_64\lib\cmake\Qt6\Qt6Config.cmake", 'vcpkg\installed\x64-windows\share\ffmpeg\FindFFMPEG.cmake') {
+        $path = Join-Path $DevTools $file
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
+        Set-Content -LiteralPath $path -Value $Label -Encoding utf8
+    }
+}
 if (-not (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) {
     Write-Warning 'git is not on PATH; skipping the dev-env.ps1 worktree tests.'
 } else {
@@ -286,14 +295,6 @@ if (-not (Get-Command git -CommandType Application -ErrorAction SilentlyContinue
     $work = Join-Path ([IO.Path]::GetTempPath()) "motrack-dev-env-tests-$([guid]::NewGuid().ToString('N'))"
     $savedEnv = Save-ScratchEnvironment 'MOTRACK_DEV_TOOLS', 'CMAKE_PREFIX_PATH', 'MOTRACK_FFMPEG_ROOT'
     $devEnvTools = 'dev-env.ps1', 'dev_sdk.py', 'media_sdk.py', 'toolchain.env'
-    function New-FakeSdk {
-        param([string]$DevTools, [string]$Label)
-        foreach ($file in "windows\qt\$($pinned.MOTRACK_QT_VERSION)\msvc2022_64\lib\cmake\Qt6\Qt6Config.cmake", 'vcpkg\installed\x64-windows\share\ffmpeg\FindFFMPEG.cmake') {
-            $path = Join-Path $DevTools $file
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
-            Set-Content -LiteralPath $path -Value $Label -Encoding utf8
-        }
-    }
     function Get-ActivatedSdk {
         param([string]$Checkout)
         $lines = @(& $pwsh -NoProfile -File $probe -Checkout $Checkout 2>&1 | ForEach-Object { "$_" })
@@ -366,6 +367,78 @@ $qt = @("$env:CMAKE_PREFIX_PATH" -split ';')[0]
         Restore-ScratchEnvironment $savedEnv
         if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
     }
+}
+
+# -- tools/dev-env.ps1 reads a non-ASCII checkout path under a legacy console encoding (#279) ----------
+# Without Windows' UTF-8 code-page setting, PowerShell decodes a native command's output in the console's
+# OEM code page (437) while Python writes a pipe in the ANSI one (1252), so a checkout under a user
+# directory with an accented name came back garbled and Qt and FFmpeg were not found. Each case sets a
+# legacy console encoding in a child PowerShell (this one, and Windows PowerShell 5.1 where it exists),
+# which then reads a stub's UTF-8 output through Invoke-MoTrackUtf8 and activates a fake SDK from a
+# checkout whose path has non-ASCII characters and a space. The second case also sets PYTHONIOENCODING,
+# which overrides python -X utf8 for the standard streams unless Python runs with -I. The stub needs
+# neither Python nor an SDK; the activation needs Python. The probe prints ASCII only, so its line reads
+# the same in any encoding.
+$encodingRoot = Join-Path ([IO.Path]::GetTempPath()) "motrack-encoding-tests-$([guid]::NewGuid().ToString('N'))"
+$encodingVariables = 'PYTHONIOENCODING', 'PYTHONUTF8', 'MOTRACK_DEV_TOOLS', 'CMAKE_PREFIX_PATH', 'MOTRACK_FFMPEG_ROOT'
+$savedEncodingEnv = @{}
+foreach ($name in $encodingVariables) { $savedEncodingEnv[$name] = [Environment]::GetEnvironmentVariable($name) }
+try {
+    foreach ($name in $encodingVariables) { [Environment]::SetEnvironmentVariable($name, $null) }
+    # "Jos", e with an acute accent, a space and the CJK characters U+6E2C U+5B9A, spelled by code point.
+    $checkout = Join-Path $encodingRoot "Jos$([char]0xE9) $([char]0x6E2C)$([char]0x5B9A)"
+    $tools = (New-Item -ItemType Directory -Path (Join-Path $checkout 'tools')).FullName
+    foreach ($file in 'dev-env.ps1', 'dev_sdk.py', 'media_sdk.py', 'toolchain.env') { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $tools }
+    New-FakeSdk -DevTools (Join-Path $checkout '.dev-tools') -Label legacy
+    # The stub writes the checkout's path as UTF-8 bytes, as python -X utf8 and vswhere -utf8 do.
+    Set-Content -LiteralPath (Join-Path $checkout 'path.txt') -Value $checkout -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $checkout 'print-path.cmd') -Value '@type "%~dp0path.txt"' -Encoding ascii
+    $probe = Join-Path $encodingRoot 'encoding-probe.ps1'
+    Set-Content -LiteralPath $probe -Encoding utf8 -Value @'
+# Sets the console encoding to -CodePage, activates a checkout's tools/dev-env.ps1, and prints what it read.
+# ASCII, for Windows PowerShell 5.1.
+param([string]$Checkout, [int]$CodePage)
+$ErrorActionPreference = 'Stop'
+# Only the SDK lookup is under test, so Visual Studio's developer shell is skipped.
+$env:VCToolsInstallDir = 'C:\stub\'
+$env:WindowsSdkDir = 'C:\stub\'
+$env:VSCMD_ARG_TGT_ARCH = 'x64'
+function Get-Label {
+    param([string]$Prefix, [string]$File)
+    if ($Prefix -and (Test-Path -LiteralPath (Join-Path $Prefix $File))) { return Get-Content -LiteralPath (Join-Path $Prefix $File) -Encoding utf8 -TotalCount 1 }
+    return 'none'
+}
+$stub = Join-Path $Checkout 'print-path.cmd'
+$console = [Console]::OutputEncoding
+try {
+    [Console]::OutputEncoding = [Text.Encoding]::GetEncoding($CodePage)
+    . (Join-Path $Checkout 'tools\dev-env.ps1')
+    $helper = if ((Invoke-MoTrackUtf8 { & $stub }) -ceq $Checkout) { 'read' } else { 'garbled' }
+    # The same read without the helper, to show that the legacy encoding is in effect.
+    $unprotected = if ((& $stub) -ceq $Checkout) { 'read' } else { 'garbled' }
+    $qt = Get-Label @("$env:CMAKE_PREFIX_PATH" -split ';')[0] 'lib\cmake\Qt6\Qt6Config.cmake'
+    $ffmpeg = Get-Label "$env:MOTRACK_FFMPEG_ROOT" 'share\ffmpeg\FindFFMPEG.cmake'
+    "helper=$helper unprotected=$unprotected sdk=$qt,$ffmpeg console=$([Console]::OutputEncoding.CodePage)"
+} finally {
+    [Console]::OutputEncoding = $console
+}
+'@
+    $sdk = if (Get-MoTrackPython) { 'legacy,legacy' } else { 'none,none' }
+    if ($sdk -eq 'none,none') { Write-Warning 'Python was not found; the non-ASCII checkout is read through the stub only.' }
+    $shells = @($pwsh) + @(Get-Command powershell.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+    foreach ($shell in $shells) {
+        foreach ($case in @(@{ CodePage = 437; Python = $null }, @{ CodePage = 1252; Python = 'cp1252' })) {
+            $env:PYTHONIOENCODING = $case.Python
+            $env:PYTHONUTF8 = if ($case.Python) { '0' } else { $null }
+            $lines = @(& $shell -NoProfile -ExecutionPolicy Bypass -File $probe -Checkout $checkout -CodePage $case.CodePage 2>&1 | ForEach-Object { "$_" })
+            $name = "$(Split-Path -Leaf $shell), console code page $($case.CodePage), PYTHONIOENCODING=[$($case.Python)]"
+            Assert-True ($LASTEXITCODE -eq 0) "non-ASCII checkout ($name): exited $LASTEXITCODE`:`n$($lines -join "`n")"
+            Assert-True ($lines[-1] -eq "helper=read unprotected=garbled sdk=$sdk console=$($case.CodePage)") "non-ASCII checkout ($name): [$($lines[-1])]"
+        }
+    }
+} finally {
+    foreach ($name in $encodingVariables) { [Environment]::SetEnvironmentVariable($name, $savedEncodingEnv[$name]) }
+    if (Test-Path -LiteralPath $encodingRoot) { Remove-Item -LiteralPath $encodingRoot -Recurse -Force }
 }
 
 # -- The whole script under -DryRun, with a stub winget.cmd first on PATH ---------------------------
