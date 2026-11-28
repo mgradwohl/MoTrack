@@ -963,8 +963,10 @@ std::vector<std::string> TrackerDocument::unknownTrackClasses() const
     std::vector<std::string> classes;
     for (const auto& object : m_Parts.objects)
     {
+        // B1 lists no class for a `tracks` item of the baseline that names none. A placeholder (unbound) stands for an
+        // entry of a native file's stored list, which is kept as stored, an empty entry included.
         if (object.role == Role::Track && object.state == ObjectState::Live && object.family() == Family::Unknown &&
-            !object.className.empty())
+            (!object.className.empty() || !object.binding))
         {
             classes.push_back(object.className);
         }

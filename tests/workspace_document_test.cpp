@@ -11,6 +11,7 @@
 #include "tracker_archive.hpp"
 #include "tracker_import.hpp"
 #include "tracker_writer.hpp"
+#include "workspace_document_codec.hpp"
 #include "workspace_storage.hpp"
 
 #include <QByteArray>
@@ -129,7 +130,7 @@ TEST(WorkspaceDocument, RecoversTimeUnitFromOlderNativeSourceAndPersistsLaterEdi
         EXPECT_EQ(motrack::test::reducedDocument(motrack::readWorkspaceDocument(path)).project.timeUnit, "beat");
         old.insert("timeUnit", 42);
         ASSERT_TRUE(writeBytes(path, QJsonDocument(old).toJson()));
-        EXPECT_THROW((void)motrack::test::reducedDocument(motrack::readWorkspaceDocument(path)), motrack::ProjectError);
+        EXPECT_THROW((void)motrack::readWorkspaceDocument(path), motrack::ProjectError);
     }
 }
 
@@ -218,15 +219,15 @@ TEST(WorkspaceDocument, RejectsMalformedOrAmbiguousSourceEnvelopes)
         auto object = valid;
         object.insert("trackerSource", source);
         ASSERT_TRUE(writeBytes(path, QJsonDocument(object).toJson()));
-        EXPECT_THROW(static_cast<void>(motrack::test::reducedDocument(motrack::readWorkspaceDocument(path))), motrack::ProjectError);
+        EXPECT_THROW(static_cast<void>(motrack::readWorkspaceDocument(path)), motrack::ProjectError);
     }
     auto object = valid;
     object.insert("version", 1);
     ASSERT_TRUE(writeBytes(path, QJsonDocument(object).toJson()));
-    EXPECT_THROW(static_cast<void>(motrack::test::reducedDocument(motrack::readWorkspaceDocument(path))), motrack::ProjectError);
+    EXPECT_THROW(static_cast<void>(motrack::readWorkspaceDocument(path)), motrack::ProjectError);
     object.insert("version", 6);
     EXPECT_TRUE(writeBytes(path, QJsonDocument(object).toJson()));
-    EXPECT_THROW(static_cast<void>(motrack::test::reducedDocument(motrack::readWorkspaceDocument(path))), motrack::ProjectError);
+    EXPECT_THROW(static_cast<void>(motrack::readWorkspaceDocument(path)), motrack::ProjectError);
 }
 
 TEST(WorkspaceDocument, MigratesOldIdentitiesAndKeepsThemAcrossEditedNativeReopens)
@@ -378,7 +379,7 @@ TEST(WorkspaceDocument, RejectsIncompleteAmbiguousAndWrongTypeSourceBindings)
         envelope.insert("bindings", invalid);
         changed.insert("trackerSource", envelope);
         ASSERT_TRUE(writeBytes(native, QJsonDocument(changed).toJson()));
-        EXPECT_THROW(static_cast<void>(motrack::test::reducedDocument(motrack::readWorkspaceDocument(native))), motrack::ProjectError);
+        EXPECT_THROW(static_cast<void>(motrack::readWorkspaceDocument(native)), motrack::ProjectError);
     };
     // Bindings that contradict only the source's track objects are dropped on open, as stale bindings recorded by
     // MoTrack's former DOM reader are (RecoversStaleSourceBindingsAndExplainsUnreadableSources).
@@ -862,7 +863,7 @@ TEST(WorkspaceDocument, KeepsEditsOfTheCurrentReadingAndRejectsUnknownReadings)
         auto changed = root;
         changed.insert("trackerReading", invalid);
         ASSERT_TRUE(writeBytes(native, QJsonDocument(changed).toJson()));
-        EXPECT_THROW(static_cast<void>(motrack::test::reducedDocument(motrack::readWorkspaceDocument(native))), motrack::ProjectError);
+        EXPECT_THROW(static_cast<void>(motrack::readWorkspaceDocument(native)), motrack::ProjectError);
     }
     // A revision this build does not know names the newer MoTrack instead of failing as invalid.
     auto newer = root;
@@ -1125,6 +1126,35 @@ TEST(WorkspaceDocument, ConvertsNativeFilesThatStoreEmptyUnitLabels)
     const auto unsourced = motrack::typedDocumentFromReduced(document.project, std::nullopt);
     EXPECT_EQ(motrack::legacyProject(unsourced), document.project);
 }
+TEST(WorkspaceDocument, OpensAndResavesAnEmptyEntryAmongTheUnsupportedTrackTypes)
+{
+    // A native file may list an unsupported track without a class name (an empty string). It opened before the type
+    // switch and must still open, with the same list and the same saved body, with or without a preserved source.
+    const QJsonArray stored{"", "org.example.Unknown", ""};
+    const std::vector<std::string> expected{"", "org.example.Unknown", ""};
+    motrack::test::ReducedWorkspaceDocument plain;
+    plain.project.pointMasses.push_back({.name = "A", .marks = {{.frame = 0, .x = 1, .y = 2}}, .id = 1});
+    plain.project.nextTrackId = 2;
+    const motrack::WorkspaceDocument sourced = motrack::importTrackerDocument(QString::fromUtf8(MOTRACK_FIXTURES) + "/point-mass.trk");
+    ASSERT_EQ(sourced.project.associations(), motrack::model::Associations::Known);
+    QTemporaryDir temporary;
+    int index = 0;
+    for (auto body : {motrack::detail::encodeWorkspaceDocument(plain), motrack::detail::encodeWorkspaceDocument(sourced)})
+    {
+        SCOPED_TRACE(index);
+        body.insert("unsupportedTrackTypes", stored);
+        const auto path = temporary.filePath(QString("empty-class-%1.motrack").arg(index++));
+        ASSERT_TRUE(writeBytes(path, QJsonDocument(body).toJson(QJsonDocument::Compact)));
+        motrack::WorkspaceDocument document;
+        ASSERT_NO_THROW(document = motrack::readWorkspaceDocument(path));
+        EXPECT_EQ(motrack::legacyProject(document.project).unsupportedTrackTypes, expected);
+        // Saved again, the body is the one that was read, the recorded source associations included.
+        EXPECT_EQ(motrack::detail::encodeWorkspaceDocument(document), body);
+        motrack::writeWorkspaceDocument(path, document);
+        EXPECT_EQ(readBytes(path), QJsonDocument(body).toJson(QJsonDocument::Compact));
+    }
+}
+
 TEST(WorkspaceDocument, RejectsInvalidOptionalFrameDurationsBeforeReplacingExistingFile)
 {
     QTemporaryDir temporary;
@@ -1181,18 +1211,18 @@ TEST(WorkspaceDocument, RejectsInvalidIdentitiesAndPreservesExistingFile)
         tracks.replace(0, track);
         invalid.insert("pointMasses", tracks);
         ASSERT_TRUE(writeBytes(path, QJsonDocument(invalid).toJson()));
-        EXPECT_THROW(static_cast<void>(motrack::test::reducedDocument(motrack::readWorkspaceDocument(path))), motrack::ProjectError);
+        EXPECT_THROW(static_cast<void>(motrack::readWorkspaceDocument(path)), motrack::ProjectError);
         invalid = root;
         invalid.insert("nextTrackId", id);
         ASSERT_TRUE(writeBytes(path, QJsonDocument(invalid).toJson()));
-        EXPECT_THROW(static_cast<void>(motrack::test::reducedDocument(motrack::readWorkspaceDocument(path))), motrack::ProjectError);
+        EXPECT_THROW(static_cast<void>(motrack::readWorkspaceDocument(path)), motrack::ProjectError);
     }
     for (const auto* counter : {"1", "2"})
     {
         auto invalid = root;
         invalid.insert("nextTrackId", counter);
         ASSERT_TRUE(writeBytes(path, QJsonDocument(invalid).toJson()));
-        EXPECT_THROW(static_cast<void>(motrack::test::reducedDocument(motrack::readWorkspaceDocument(path))), motrack::ProjectError);
+        EXPECT_THROW(static_cast<void>(motrack::readWorkspaceDocument(path)), motrack::ProjectError);
     }
     auto duplicate = root;
     auto vectors = duplicate.value("vectors").toArray();
@@ -1201,7 +1231,7 @@ TEST(WorkspaceDocument, RejectsInvalidIdentitiesAndPreservesExistingFile)
     vectors.replace(0, vector);
     duplicate.insert("vectors", vectors);
     ASSERT_TRUE(writeBytes(path, QJsonDocument(duplicate).toJson()));
-    EXPECT_THROW(static_cast<void>(motrack::test::reducedDocument(motrack::readWorkspaceDocument(path))), motrack::ProjectError);
+    EXPECT_THROW(static_cast<void>(motrack::readWorkspaceDocument(path)), motrack::ProjectError);
     ASSERT_TRUE(writeBytes(path, valid));
     document.project.vectors.front().id = document.project.pointMasses.front().id;
     EXPECT_THROW(motrack::writeWorkspaceDocument(path, document), motrack::ProjectError);
@@ -1392,8 +1422,7 @@ TEST(WorkspaceDocument, RetainsEveryArchiveByteAndSelectedTabAfterOriginalRemova
     EXPECT_EQ(readBytes(resaved.archivePayload->sourcePath()), bytes);
     EXPECT_EQ(resaved.project.pointMasses.front().name, "edited");
     const std::atomic_bool cancelled{true};
-    EXPECT_THROW(static_cast<void>(motrack::test::reducedDocument(motrack::readWorkspaceDocument(copy, &cancelled))),
-                 motrack::ProjectError);
+    EXPECT_THROW(static_cast<void>(motrack::readWorkspaceDocument(copy, &cancelled)), motrack::ProjectError);
 }
 
 TEST(WorkspaceDocument, CancelledWritesPreserveExistingPlainAndArchiveProjects)
@@ -1504,7 +1533,7 @@ TEST(WorkspaceDocument, RejectsMismatchedArchiveMetadataAndPreservesPreviousSave
         auto object = metadata;
         object.insert(field, value);
         motrack::writeWorkspaceStorage(invalid, QJsonDocument(object).toJson(), payload);
-        EXPECT_THROW(static_cast<void>(motrack::test::reducedDocument(motrack::readWorkspaceDocument(invalid))), motrack::ProjectError);
+        EXPECT_THROW(static_cast<void>(motrack::readWorkspaceDocument(invalid)), motrack::ProjectError);
     };
     for (const auto& value : std::vector<QJsonValue>{QJsonValue::Undefined, false, 1, "true"})
     {
@@ -1520,13 +1549,12 @@ TEST(WorkspaceDocument, RejectsMismatchedArchiveMetadataAndPreservesPreviousSave
     old.remove("embeddedArchive");
     old.remove("archiveMember");
     motrack::writeWorkspaceStorage(invalid, QJsonDocument(old).toJson(), payload);
-    EXPECT_THROW(static_cast<void>(motrack::test::reducedDocument(motrack::readWorkspaceDocument(invalid))), motrack::ProjectError);
+    EXPECT_THROW(static_cast<void>(motrack::readWorkspaceDocument(invalid)), motrack::ProjectError);
     // A JSON document cannot promise a payload that is absent from its storage.
     ASSERT_TRUE(writeBytes(invalid, storage.json));
-    EXPECT_THROW(static_cast<void>(motrack::test::reducedDocument(motrack::readWorkspaceDocument(invalid))), motrack::ProjectError);
+    EXPECT_THROW(static_cast<void>(motrack::readWorkspaceDocument(invalid)), motrack::ProjectError);
     const std::atomic_bool cancelled{true};
-    EXPECT_THROW(static_cast<void>(motrack::test::reducedDocument(motrack::readWorkspaceDocument(invalid, &cancelled))),
-                 motrack::ProjectError);
+    EXPECT_THROW(static_cast<void>(motrack::readWorkspaceDocument(invalid, &cancelled)), motrack::ProjectError);
 
     for (const auto* member : {"", "missing.trk", "other.trk"})
     {
@@ -1576,10 +1604,10 @@ TEST(WorkspaceDocument, RejectsMalformedNativeBundles)
     for (const auto& members : invalid)
     {
         ASSERT_TRUE(motrack::test::writeArchive(native, members));
-        EXPECT_THROW(static_cast<void>(motrack::test::reducedDocument(motrack::readWorkspaceDocument(native))), motrack::ProjectError);
+        EXPECT_THROW(static_cast<void>(motrack::readWorkspaceDocument(native)), motrack::ProjectError);
     }
     ASSERT_TRUE(writeBytes(native, "PK truncated ZIP"));
-    EXPECT_THROW(static_cast<void>(motrack::test::reducedDocument(motrack::readWorkspaceDocument(native))), motrack::ProjectError);
+    EXPECT_THROW(static_cast<void>(motrack::readWorkspaceDocument(native)), motrack::ProjectError);
 }
 
 } // namespace
