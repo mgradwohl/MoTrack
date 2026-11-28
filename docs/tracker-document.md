@@ -10,7 +10,7 @@ view and the conversion from the reduced model. B2.2 adds the ID-addressed comma
 `TrackEdits`. B2.3 is implemented
 ([PR #355](https://github.com/mgradwohl/MoTrack/pull/355), [`tracker_compose.hpp`](../src/tracker_compose.hpp)): the descriptor composition makes B1's decision, with B1's bytes,
 on every writer test, corpus case and fixture, and O8 covers the bytes outside nodes (#316); production export still
-uses B1's composition. B2.4a is implemented (PR TBD): `WorkspaceDocument::project` is the typed document, `TrackEdits`
+uses B1's composition. B2.4a is implemented ([PR #409](https://github.com/mgradwohl/MoTrack/pull/409)): `WorkspaceDocument::project` is the typed document, `TrackEdits`
 is the index-based façade over the commands, sessions and archive members hold typed baselines and owner-held
 revisions, and index-based consumers read the cached legacy view; export and native files keep their bytes
 ([as built](#as-built-in-b24a)). B2.4b and B2.5 are not implemented. The sections below describe the intended behavior
