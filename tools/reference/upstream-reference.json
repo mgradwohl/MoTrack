@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "status": "candidate; not the pinned validation reference (tests/corpus/manifest.json pins Tracker 6.3.5)",
+  "tracker": {
+    "repository": "https://github.com/OpenSourcePhysics/tracker",
+    "branch": "SwingJS",
+    "revision": "34b1b503f6cb55bee031d64ea916bf4f3262504d"
+  },
+  "osp": {
+    "repository": "https://github.com/OpenSourcePhysics/osp",
+    "branch": "swingJS",
+    "revision": "d49c6ecf41f48dc53fa85af1806241b46f7a90b4"
+  },
+  "java_release": 11,
+  "compile_dependencies": [
+    {
+      "file": "xuggle-xuggler-server-all-5.7.0-20210422.000415-2.jar",
+      "path": "libraries/xuggle-xuggler-server-all-5.7.0-20210422.000415-2.jar",
+      "bytes": 46328130,
+      "sha256": "5caff5b64a5313319b2ffe9c0e2fffef2dcc1a36b9a94b3990376866a7594524",
+      "provenance": "Xuggle 5.7.0 snapshot as committed in Tracker's libraries/; the same bytes tests/corpus/manifest.json pins for the 6.3.5 reference. Also the movie runtime of the reference harness.",
+      "license": "Not audited: the jar carries no licence file. It bundles Xuggler 5.7.0 with FFmpeg natives for Linux, macOS and Windows x86-64."
+    },
+    {
+      "file": "javacv.jar",
+      "path": "libraries/javacv.jar",
+      "bytes": 444567,
+      "sha256": "bb421c3d3476843e78f62768a3a3b3e1bdc373efd019dc02987035d0ea036810",
+      "provenance": "JavaCV 1.5.14; byte-identical to Maven Central org.bytedeco:javacv:1.5.14 (SHA-1 d00c821dc1e29e2426b67458df595ff97a29a7d6).",
+      "license": "Its POM lists Apache-2.0, GPL-2.0-or-later and GPLv2 with Classpath exception."
+    },
+    {
+      "file": "javacpp.jar",
+      "path": "libraries/javacpp.jar",
+      "bytes": 543106,
+      "sha256": "cb95a82ce1c337690436017eb8886597de71c1463dc16a3570f6a96b7c98a82b",
+      "provenance": "JavaCPP 1.5.14; byte-identical to Maven Central org.bytedeco:javacpp:1.5.14 (SHA-1 a8d26044bdb5b50917a36922875814750e582d95).",
+      "license": "Its POM lists Apache-2.0, GPL-2.0-or-later and GPLv2 with Classpath exception."
+    },
+    {
+      "file": "ffmpeg.jar",
+      "path": "libraries/ffmpeg.jar",
+      "bytes": 289137,
+      "sha256": "1bc7d6db5ef4d8fee1b3be8cd6b2e3ef8409cb7be630f290c4d5d82d2a2fa079",
+      "provenance": "JavaCPP Presets for FFmpeg 8.1.2-1.5.14 (Java bindings only, no natives); byte-identical to Maven Central org.bytedeco:ffmpeg:8.1.2-1.5.14 (SHA-1 aa9ecb3aa09bacc005808f37a29059f69b713669).",
+      "license": "Not stated in its own POM (inherited from the JavaCPP Presets parent; not audited). The jar holds only Java bindings; no FFmpeg natives are fetched."
+    }
+  ]
+}
