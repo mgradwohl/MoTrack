@@ -3,10 +3,12 @@ run_upstream_reference.py (no network, no Java; only their selection, packaging 
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -221,34 +223,45 @@ class RunnerTests(unittest.TestCase):
                 same = False
             self.assertEqual(not runner.differences(expected, actual, self.TOLERANCE), same, msg=f"{expected} {actual}")
 
-    def test_version_reads_become_the_pinned_literal(self):
-        source = 'if (!OSPRuntime.VERSION.equals("6.3.5")) fail(); put(OSPRuntime.VERSION); x = MyOSPRuntime.VERSIONS;'
-        self.assertEqual(runner.neutralized(source, "6.3.5"),
-                         'if (!"6.3.5".equals("6.3.5")) fail(); put("6.3.5"); x = MyOSPRuntime.VERSIONS;')
-        with self.assertRaises(ValueError):
-            runner.neutralized(source, '6.3.5"; evil();')
+    def test_only_the_jar_version_label_is_read_as_the_pinned_one(self):
+        report = {"reference_version": "6.3.5-261118", "project": {"source_version": "6.3.5-261118", "name": "x 6.3.5-261118"},
+                  "list": ["6.3.5-261118", 6.3, None, {"version": "6.3.5-2611180"}], "6.3.5-261118": True}
+        labels = runner.RelabelledJson("6.3.5-261118", "6.3.5")
+        self.assertEqual(labels.loads(json.dumps(report)),
+                         {"reference_version": "6.3.5", "project": {"source_version": "6.3.5", "name": "x 6.3.5-261118"},
+                          "list": ["6.3.5", 6.3, None, {"version": "6.3.5-2611180"}], "6.3.5-261118": True})
+        self.assertEqual(runner.RelabelledJson("6.3.5", "6.3.5").loads(json.dumps(report)), report)
+        # Everything else corpus.py uses is the json module's own.
+        self.assertIs(labels.dumps, json.dumps)
+        self.assertIs(labels.JSONDecodeError, json.JSONDecodeError)
 
-    def test_adaptations_must_apply_exactly_once(self):
-        table = (("A.java", "old()", "new()"),)
-        self.assertEqual(runner.adapted("A.java", "x; old(); y;", table), "x; new(); y;")
-        self.assertEqual(runner.adapted("B.java", "old();", table), "old();")
-        for source in ("nothing", "old(); old();"):
-            with self.assertRaises(ValueError):
-                runner.adapted("A.java", source, table)
+    def test_harness_programs_take_the_expected_version_from_the_harness(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        import corpus
+        guard = f'OSPRuntime.VERSION.equals(System.getenv("{corpus.REFERENCE_VERSION_VARIABLE}"))'
+        guarded = 0
+        for source in sorted(runner.JAVA_SOURCES.glob("*.java")):
+            text = source.read_text(encoding="utf-8")
+            # No program compares the JAR's version with a literal or labels its output with one.
+            self.assertNotRegex(text, r'VERSION\.equals\("', msg=source.name)
+            self.assertNotRegex(text, r'Expected Tracker \d|reference_version\\?": \\?"\d', msg=source.name)
+            self.assertEqual(text.count("OSPRuntime.VERSION.equals("), text.count(guard), msg=source.name)
+            guarded += guard in text
+        self.assertGreaterEqual(guarded, 32)
+        with patch.dict(os.environ):
+            corpus.expect_reference_version("6.3.5-261118")
+            self.assertEqual(os.environ[corpus.REFERENCE_VERSION_VARIABLE], "6.3.5-261118")
+            for invalid in ("", None, "6.3.5\0"):
+                with self.assertRaises(ValueError):
+                    corpus.expect_reference_version(invalid)
 
-    def test_committed_adaptations_apply_to_the_harness_programs(self):
-        for name in {item[0] for item in runner.ADAPTATIONS}:
-            source = (runner.JAVA_SOURCES / name).read_text(encoding="utf-8")
-            self.assertNotEqual(runner.adapted(name, source), source)
-
-    def test_only_harness_programs_are_redirected(self):
-        copies = Path("/scratch/java")
-        program = runner.JAVA_SOURCES / "OdeOracle.java"
-        other = ROOT / "tools" / "Other.java"
-        command = ["java", "--class-path", "a.jar", str(program), program, str(other), "OdeOracle.java", "out.json"]
-        self.assertEqual(runner.redirected(command, copies),
-                         ["java", "--class-path", "a.jar", str(copies / "OdeOracle.java"), copies / "OdeOracle.java", str(other),
-                          "OdeOracle.java", "out.json"])
+    def test_oracles_name_internals_of_both_references(self):
+        fit = (runner.JAVA_SOURCES / "FitOracle.java").read_text(encoding="utf-8")
+        self.assertIn('"$NumberField"', fit)
+        self.assertIn('"$DCFNumberField"', fit)
+        sampling = (runner.JAVA_SOURCES / "SamplingOracle.java").read_text(encoding="utf-8")
+        self.assertIn("super((TFrame) null, (TrackerPanel) null);", sampling)
+        self.assertNotIn("super(true)", sampling)
 
     def test_alternate_manifest_changes_only_the_jar_identity(self):
         manifest = json.loads((ROOT / "tests/corpus/manifest.json").read_text(encoding="utf-8"))

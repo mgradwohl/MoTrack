@@ -17,8 +17,8 @@ import org.opensourcephysics.media.core.VideoClip;
 public final class KeyedCalibrationFixture {
     public static void main(String[] args) {
         try {
-            if (args.length != 1 || !OSPRuntime.VERSION.equals("6.3.5"))
-                throw new IllegalArgumentException("Expected Tracker 6.3.5 and one fresh output path");
+            if (args.length != 1 || !OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION")))
+                throw new IllegalArgumentException("Expected Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION") + " and one fresh output path");
             Path path = Path.of(args[0]).toAbsolutePath();
             if (Files.exists(path)) throw new IllegalArgumentException("Fixture output already exists");
             Locale.setDefault(Locale.US);

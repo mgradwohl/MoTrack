@@ -119,8 +119,8 @@ public final class LinkedMovieFixture {
     public static void main(String[] args) {
         try {
             if ((args.length != 1 && args.length != 2) || (args.length == 2 && !args[1].equals("mov"))
-                    || !OSPRuntime.VERSION.equals("6.3.5"))
-                throw new IllegalArgumentException("Expected Tracker 6.3.5, fresh output directory and optional mov format");
+                    || !OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION")))
+                throw new IllegalArgumentException("Expected Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION") + ", fresh output directory and optional mov format");
             boolean mov = args.length == 2;
             String movieName = mov ? "constant-rate.mov" : "constant-rate.avi";
             Path directory = Path.of(args[0]).toAbsolutePath();

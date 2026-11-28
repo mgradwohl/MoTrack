@@ -17,8 +17,8 @@ import org.opensourcephysics.media.core.VideoClip;
 public final class VectorFixture {
     public static void main(String[] args) {
         try {
-            if ((args.length != 1 && args.length != 2) || !OSPRuntime.VERSION.equals("6.3.5"))
-                throw new IllegalArgumentException("Expected Tracker 6.3.5 and one fresh output path");
+            if ((args.length != 1 && args.length != 2) || !OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION")))
+                throw new IllegalArgumentException("Expected Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION") + " and one fresh output path");
             String mode = args.length == 2 ? args[1] : "normal";
             if (!List.of("normal", "snap-origin", "snap-vector", "clip-boundary").contains(mode))
                 throw new IllegalArgumentException("Unknown fixture mode");

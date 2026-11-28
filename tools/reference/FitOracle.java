@@ -775,6 +775,19 @@ public final class FitOracle {
         return field(owner, name).get(target);
     }
 
+    /** The fitter's nested number field: `NumberField` in Tracker 6.3.5, renamed `DCFNumberField` in later OSP. */
+    private static Class<?> numberFieldClass() {
+        List<String> names = List.of(FITTER.getName() + "$NumberField", FITTER.getName() + "$DCFNumberField");
+        for (String name : names) {
+            try {
+                return Class.forName(name);
+            } catch (ClassNotFoundException absent) {
+                // Try the other name.
+            }
+        }
+        throw new IllegalStateException("This JAR has neither of the fitter's number field classes: " + names);
+    }
+
     /** Allocates a Swing component without its constructor and gives it the AWT lock object it synchronizes on. */
     private static <T> T allocate(Class<T> type) throws ReflectiveOperationException {
         T object = type.cast(UNSAFE.allocateInstance(type));
@@ -839,7 +852,7 @@ public final class FitOracle {
         field(FITTER, "autofit").setBoolean(fitter, autofit);
         set(fitter, FITTER, "autofitCheckBox", new JCheckBox());
         set(fitter, FITTER, "eqnField", new JTextField());
-        Constructor<?> numberField = Class.forName(FITTER.getName() + "$NumberField").getDeclaredConstructor(int.class);
+        Constructor<?> numberField = numberFieldClass().getDeclaredConstructor(int.class);
         numberField.setAccessible(true);
         set(fitter, FITTER, "rmsField", numberField.newInstance(6));
         Class<?> modelClass = Class.forName(FITTER.getName() + "$ParamTableModel");
@@ -1156,7 +1169,7 @@ public final class FitOracle {
         try {
             if (args.length != 1) throw new IllegalArgumentException("Usage: FitOracle output.json");
             Locale.setDefault(Locale.US);
-            if (!OSPRuntime.VERSION.equals("6.3.5")) throw new IllegalStateException("Expected Tracker 6.3.5");
+            if (!OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION"))) throw new IllegalStateException("Expected Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION"));
             // As Tracker.start does (Tracker 6.3.5), unlike a standalone OSP Data Tool.
             Dataset.maxPointsMultiplier = TRACKER_MAX_POINTS_MULTIPLIER;
             restoreDefaults();
