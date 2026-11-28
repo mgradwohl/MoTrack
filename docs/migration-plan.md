@@ -142,6 +142,13 @@ paired-saving, name-reference and corpus guides are trimmed only when their slic
 - `tools/setup-dev.sh` automates Ubuntu 24.04 x86-64, macOS and (as `setup-dev.ps1`) Windows only; it stops
   on any other Linux release. Nothing under `.dev-tools` or `build` is committed, so a new checkout needs
   setup, including a several-minute FFmpeg build, before the first C++ build.
+- On another Linux release with LLVM 23 already installed, the SDKs can be set up without root (verified on
+  Ubuntu 26.04, 2026-11-28: prerequisite check and the full `dev` workflow pass). Unpack the `libstdc++-14-dev`,
+  `libgcc-14-dev`, `nasm` and `patchelf` packages (`apt-get download`, then `dpkg-deb -x`) into
+  `.dev-tools/local-root`, put its `usr/bin` on `PATH`, set `MOTRACK_GCC_INSTALL_DIR` to its
+  `usr/lib/gcc/x86_64-linux-gnu/14`, then run `python3 tools/dev_sdk.py install`,
+  `python3 tools/media_sdk.py install` and `source tools/dev-env.sh`. This is a workaround, not a supported
+  platform: CI on Ubuntu 24.04 remains the Linux evidence.
 - Actual-Tracker checks (`tools/corpus.py` session, round-trip and oracle commands) need Java 17 and Xvfb
   and run on Linux only; the committed fixtures let every platform run the comparisons without Java.
   The pinned JAR and real experiments download into `.dev-tools/tracker-reference` of each checkout.
