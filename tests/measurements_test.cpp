@@ -1,5 +1,6 @@
 #include "measurements.hpp"
 
+#include "science/analysis/data_analysis.hpp"
 #include "science/motion/motion_derivatives.hpp"
 #include "science/motion/motion_types.hpp"
 #include "science/motion/timestamp_precision.hpp"
@@ -914,6 +915,35 @@ TEST(LinearFit, RejectsIndistinguishableXAndReportsConstantY)
     EXPECT_EQ(fit->slope, 0.0);
     EXPECT_EQ(fit->intercept, 7.0);
     EXPECT_FALSE(fit->rSquared.has_value());
+}
+
+TEST(LinearFit, RSquaredIsTheDataToolsCorrelationCoefficient)
+{
+    // The plot's straight-line fit shows the value the Data Tool kernel computes for the same samples, bit for bit, so
+    // no two views disagree (#268). Samples without a finite coordinate are skipped by both.
+    const std::array samples{motrack::PlotSample{.frame = 0, .horizontal = 0.0, .vertical = 1.0},
+                             motrack::PlotSample{.frame = 1, .horizontal = 0.1, .vertical = 2.2},
+                             motrack::PlotSample{.frame = 2, .horizontal = 0.2, .vertical = std::numeric_limits<double>::quiet_NaN()},
+                             motrack::PlotSample{.frame = 3, .horizontal = 0.3, .vertical = 2.9},
+                             motrack::PlotSample{.frame = 4, .horizontal = 0.4, .vertical = 4.3},
+                             motrack::PlotSample{.frame = 5, .horizontal = 0.5, .vertical = 4.8}};
+    std::vector<motrack::science::PlotPoint> points;
+    for (const auto& sample : samples)
+    {
+        points.push_back({.x = sample.horizontal, .y = sample.vertical});
+    }
+    const auto fit = motrack::fitStraightLine(samples);
+    const auto expected = motrack::science::squaredCorrelation(points);
+    ASSERT_TRUE(fit && fit->rSquared && expected);
+    EXPECT_EQ(*fit->rSquared, *expected);
+    EXPECT_GT(*fit->rSquared, 0.95);
+    EXPECT_LT(*fit->rSquared, 1.0);
+    // Two samples give a line but, as in Tracker, no correlation coefficient (three are needed).
+    const std::array two{samples[0], samples[1]};
+    const auto line = motrack::fitStraightLine(two);
+    ASSERT_TRUE(line);
+    EXPECT_NEAR(line->slope, 12.0, 1e-12);
+    EXPECT_FALSE(line->rSquared.has_value());
 }
 
 } // namespace

@@ -493,7 +493,10 @@ TEST(Workspace, ShowsALinearFitForTheSelectedQuantity)
     EXPECT_FALSE(summary->isVisible());
     fit->click();
     EXPECT_TRUE(summary->isVisible());
-    EXPECT_TRUE(summary->text().contains(QString::fromUtf8("R² 1")));
+    // The fixture has two marks: a line through two samples has a slope but, as in Tracker, no correlation
+    // coefficient, which needs three (#268).
+    EXPECT_TRUE(summary->text().startsWith("Slope 1 "));
+    EXPECT_TRUE(summary->text().endsWith(QString::fromUtf8("R² —")));
     EXPECT_FALSE(plot->grab().isNull());
     quantities->setCurrentIndex(2);
     EXPECT_EQ(summary->text(), "Linear fit needs two distinct horizontal values.");

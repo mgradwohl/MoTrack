@@ -284,13 +284,13 @@ TEST(WorkspaceLocale, ShowsTheTablePlotAxesAndReadoutsInTheUserLocale)
              .firstRow = {"Ball", "0", "1.5", "1.5", "0.75", "0.625"},
              .secondRow = {"Ball", "2", "2.5", "2.5", "1.25", "0.375"},
              .axes = {.top = "1.25", .bottom = "0.75", .left = "-0.5", .right = "0"},
-             .fit = QString::fromUtf8("Slope 1 · intercept 1.25 · R² 1")},
+             .fit = QString::fromUtf8("Slope 1 · intercept 1.25 · R² —")},
         Case{.language = "de",
              .region = "DE",
              .firstRow = {"Ball", "0", "1,5", "1,5", "0,75", "0,625"},
              .secondRow = {"Ball", "2", "2,5", "2,5", "1,25", "0,375"},
              .axes = {.top = "1,25", .bottom = "0,75", .left = "-0,5", .right = "0"},
-             .fit = QString::fromUtf8("Slope 1 · intercept 1,25 · R² 1")},
+             .fit = QString::fromUtf8("Slope 1 · intercept 1,25 · R² —")},
     };
     for (const auto& expected : cases)
     {
@@ -336,18 +336,18 @@ TEST(WorkspaceLocale, GroupsDigitsInReadoutsButNotInDataViews)
              .region = "US",
              .firstRow = {"Cart", "0", "12345.125", "-2500.5", "", ""},
              .yAxis = {"-1500.5", "-2500.5"},
-             .fit = QString::fromUtf8("Slope 11,111.5 · intercept 12,345.1 · R² 1")},
+             .fit = QString::fromUtf8("Slope 11,111.5 · intercept 12,345.1 · R² —")},
         Case{.language = "de",
              .region = "DE",
              .firstRow = {"Cart", "0", "12345,125", "-2500,5", "", ""},
              .yAxis = {"-1500,5", "-2500,5"},
-             .fit = QString::fromUtf8("Slope 11.111,5 · intercept 12.345,1 · R² 1")},
+             .fit = QString::fromUtf8("Slope 11.111,5 · intercept 12.345,1 · R² —")},
         // Swedish formats use U+2212 as the minus sign, which the table and axes follow.
         Case{.language = "sv",
              .region = "SE",
              .firstRow = {"Cart", "0", "12345,125", QString::fromUtf8("−2500,5"), "", ""},
              .yAxis = {QString::fromUtf8("−1500,5"), QString::fromUtf8("−2500,5")},
-             .fit = QString::fromUtf8("Slope 11 111,5 · intercept 12 345,1 · R² 1")},
+             .fit = QString::fromUtf8("Slope 11 111,5 · intercept 12 345,1 · R² —")},
     };
     for (const auto& expected : cases)
     {

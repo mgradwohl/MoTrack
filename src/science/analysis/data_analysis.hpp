@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <span>
 #include <vector>
@@ -100,6 +101,21 @@ struct ColumnStatistics
 
 /// Statistics of the selected rows. A row past the end of the column is a missing value.
 [[nodiscard]] ColumnStatistics columnStatistics(std::span<const double> values, std::span<const std::size_t> rows);
+
+/// The arithmetic of `DatasetCurveFitter.doLinearRegression` on paired values, operation for operation: the
+/// squared Pearson correlation cov(x, y)^2 / (var x var y) from population variances about the means. Every view
+/// that shows R-squared uses this one function, so the same data never show two values (#268).
+struct LinearCorrelation
+{
+    /// NaN with fewer than three pairs or without x or y variation; otherwise Tracker's value, which rounding can
+    /// leave slightly above 1 and overflow can leave non-finite.
+    double rSquared = std::numeric_limits<double>::quiet_NaN();
+    /// Three or more pairs whose x or y does not vary: Tracker then also discards a fit's uncertainties.
+    bool constant = false;
+};
+
+/// `x` and `y` must have the same length; no pair is skipped.
+[[nodiscard]] LinearCorrelation linearCorrelation(std::span<const double> x, std::span<const double> y);
 
 /// Data Tool's status-bar "correlation coefficient (R-squared)" from
 /// `DatasetCurveFitter.doLinearRegression`: cov(x, y)^2 / (var x var y) over the points with a y
