@@ -10,7 +10,7 @@ namespace motrack::science::matching_detail
 // Java and Java2D primitives behind TemplateMatcher, ported operation by operation from OpenJDK 17
 // (java.awt.geom, sun.awt.geom.Curve, libawt's AlphaMath.c/AlphaMacros.h) and OSP d56207b0. They are
 // exposed here for focused tests; the library is compiled with -ffp-contract=off so that every
-// expression rounds as Java's does.
+// expression rounds as Java's does. Math.sin/cos/tan and Math.round come from science/java_math.hpp.
 
 /// `Shape.contains(x, y)` for AutoTracker's mask after `createTransformedShape` translates it by
 /// (-bounds.x, -bounds.y): a Path2D.Double of four cubics (ellipse) or four lines (rectangle).
@@ -37,17 +37,9 @@ struct Parabola
 };
 [[nodiscard]] Parabola fitParabola(double previous, double center, double next) noexcept;
 
-/// Math.sin, Math.cos and Math.tan, identical on every platform: correctly rounded (double-double
-/// reduction and series, then one rounding). Java only bounds these to 1 ulp; HotSpot x86-64, the
-/// oracle's JVM, is correctly rounded for all but about 0.1-0.3% of angles (recorded in
-/// tests/science/match-reference.json), whereas fdlibm (StrictMath) differs for about 3% and platform
-/// libms vary. Arguments beyond 2^20 radians, infinities and NaN use <cmath>. Private to matching until
-/// the shared Java Math library consolidates them (#263).
-[[nodiscard]] double javaSin(double radians) noexcept;
-[[nodiscard]] double javaCos(double radians) noexcept;
-[[nodiscard]] double javaTan(double radians) noexcept;
-
-/// `(int) Math.round(value)`: nearest integer with ties toward +infinity, NaN to 0, saturated to int.
+/// Math.round(value) (science/java_math.hpp: ties toward +infinity, NaN to 0) saturated to the int range.
+/// Java's `(int)` of the long would wrap instead; the two agree for |value| < 2^31, which covers every
+/// pixel coordinate.
 [[nodiscard]] int javaRoundToInt(double value) noexcept;
 
 /// Java's `Double.compare` ordering (-0.0 before +0.0, NaN after everything), as TreeMap<Double> uses.

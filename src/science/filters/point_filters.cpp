@@ -3,6 +3,7 @@
 
 #include "science/filters/java_arithmetic.hpp"
 #include "science/filters/video_filters.hpp"
+#include "science/java_math.hpp"
 
 #include <algorithm>
 #include <array>
@@ -14,7 +15,7 @@
 namespace motrack::science
 {
 
-// The filters' Java arithmetic (science/filters/java_arithmetic.hpp).
+// Pixel packing (science/filters/java_arithmetic.hpp); Java arithmetic is science/java_math.hpp.
 namespace detail = filters::detail;
 
 namespace
@@ -70,7 +71,7 @@ Hsb rgbToHsb(int r, int g, int b) noexcept
 
 std::int32_t channel(float value) noexcept
 {
-    return detail::toInt((value * 255.0F) + 0.5F);
+    return java::toInt((value * 255.0F) + 0.5F);
 }
 
 std::uint32_t hsbToRgb(float hue, float saturation, float brightness) noexcept
@@ -89,7 +90,7 @@ std::uint32_t hsbToRgb(float hue, float saturation, float brightness) noexcept
         const float p = brightness * (1.0F - saturation);
         const float q = brightness * (1.0F - (saturation * f));
         const float t = brightness * (1.0F - (saturation * (1.0F - f)));
-        switch (detail::toInt(h))
+        switch (java::toInt(h))
         {
         case 0:
             r = channel(brightness);
@@ -155,7 +156,7 @@ void GrayScaleFilter::render(const FilterImage& input, FilterImage& output, int 
                            {
                                const double gray =
                                    (((red * redOf(pixel)) + (green * greenOf(pixel))) + (blue * blueOf(pixel))) / m_WeightSum;
-                               return detail::packGray(detail::toInt(gray));
+                               return detail::packGray(java::toInt(gray));
                            });
 }
 
@@ -188,7 +189,7 @@ void BrightnessFilter::clear()
 void BrightnessFilter::updateFactors() noexcept
 {
     const double theta = PI * m_Contrast / 200;
-    const auto [sin, cos] = detail::sinCos(theta);
+    const auto [sin, cos] = java::sinCos(theta);
     m_Offset1 = (sin * sin * m_Brightness) - 127;
     m_Offset2 = 127 + (cos * cos * m_Brightness);
     m_Slope = sin / cos;
@@ -202,7 +203,7 @@ void BrightnessFilter::render(const FilterImage& input, FilterImage& output, int
     std::array<std::uint32_t, 256> table{};
     for (std::size_t value = 0; value < table.size(); ++value)
     {
-        const std::int32_t mapped = detail::toInt((m_Slope * (static_cast<int>(value) + m_Offset1)) + m_Offset2 + guard);
+        const std::int32_t mapped = java::toInt((m_Slope * (static_cast<int>(value) + m_Offset1)) + m_Offset2 + guard);
         table[value] = static_cast<std::uint32_t>(std::min(std::max(mapped, 0), 255));
     }
     std::ranges::transform(input.pixels(),
@@ -241,7 +242,7 @@ void LogFilter::setLevel(int level) noexcept
         return;
     }
     double limit = std::abs(0.01 * level);
-    limit = detail::min(1, 5 * limit) * std::exp(6 * limit);
+    limit = java::min(1, 5 * limit) * std::exp(6 * limit);
     const double c = 255 / limit;
     const double bc = 255 / std::log10(limit + 1);
     for (std::size_t i = 0; i < m_Lookup.size(); ++i)
@@ -249,11 +250,11 @@ void LogFilter::setLevel(int level) noexcept
         const auto index = static_cast<int>(i);
         if (level > 0)
         {
-            m_Lookup[i] = detail::lowBits(detail::round(bc * std::log10(1 + (index / c))));
+            m_Lookup[i] = java::lowBits(java::roundToLong(bc * std::log10(1 + (index / c))));
         }
         else
         {
-            m_Lookup[i] = 255 - detail::lowBits(detail::round(bc * std::log10(1 + ((255 - index) / c))));
+            m_Lookup[i] = 255 - java::lowBits(java::roundToLong(bc * std::log10(1 + ((255 - index) / c))));
         }
     }
 }
@@ -272,7 +273,7 @@ void LogFilter::render(const FilterImage& input, FilterImage& output, int /*vide
                                    return detail::packGray(m_Lookup[static_cast<std::size_t>((r + g + b) / 3)]);
                                }
                                const Hsb hsb = rgbToHsb(r, g, b);
-                               const std::int32_t gray = detail::toInt(hsb.brightness * 255.0F);
+                               const std::int32_t gray = java::toInt(hsb.brightness * 255.0F);
                                const std::int32_t mapped = m_Lookup[static_cast<std::size_t>(gray)];
                                return hsbToRgb(hsb.hue, hsb.saturation, static_cast<float>(mapped / 255.0));
                            });

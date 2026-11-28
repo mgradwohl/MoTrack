@@ -158,8 +158,11 @@ code limit.
 
 ## Java and C++ numerics
 
-`science/java_math.hpp` (the `motrack_java_math` library, shared with the ODE and analysis kernels) implements the `Math` special cases that differ from `<cmath>`: `pow` returns NaN for
-`pow(1, NaN)` and `pow(±1, ±∞)`, `round`, `rint`, `signum`, `min`, `max` and `IEEEremainder`.
+`science/java_math.hpp` (the `motrack_java_math` library, shared with the other science kernels) implements the `Math` special cases that differ from `<cmath>`: `pow` returns NaN for
+`pow(1, NaN)` and `pow(±1, ±∞)`, `round` (`roundToDouble`, the parser's `(double) Math.round`; `roundToLong` is
+`Math.round` itself), `rint`, `signum`, `min`, `max` and `IEEEremainder`. It also holds the correctly rounded
+`sin`/`cos`/`tan` of the filter and template-matching kernels; the parser's trigonometric functions keep using
+`<cmath>`.
 `science/decimal_conversion.hpp` converts decimal text with fixed-size big-integer arithmetic instead of
 `strtod`, which follows the process locale that Qt applications set. Expression code is compiled with
 `FP_CONTRACT OFF` because Java never fuses `a*b+c`.

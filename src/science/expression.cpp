@@ -927,7 +927,7 @@ double call(BuiltinFunction function, double a, double b, ExpressionDialect dial
     case BuiltinFunction::Floor:
         return std::floor(a);
     case BuiltinFunction::Round:
-        return java::round(a);
+        return java::roundToDouble(a);
     case BuiltinFunction::Exp:
         return std::exp(a);
     case BuiltinFunction::Sqr:
