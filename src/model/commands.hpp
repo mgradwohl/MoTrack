@@ -45,11 +45,17 @@ using CommandValue = std::variant<std::monostate,
 /// Sets one field of a live object, or one element of a frame-keyed field. `before` must equal the current value, so a
 /// command built from stale state is refused; `after` replaces it (an absent element removes it). A new element keeps
 /// the node of the element it replaces, and its `after` names no node of its own.
+///
+/// A point mass's `keyFrames` has two forms. Without an element key it sets the whole list. With one it adds or removes
+/// that frame: `before` and `after` are booleans, whether the frame is a key frame, and the list becomes the baseline's
+/// own reading again when its frames are the baseline's (unsaved for a created point mass without key frames). A mark
+/// uses this form, so its command and undo entry hold one frame however long the track is.
 struct SetField
 {
     ObjectId object{};
     std::string field{}; ///< The descriptor's id.
-    /// Tracker's loaded (original) frame of a frame-keyed field's element; absent for a scalar field.
+    /// Tracker's loaded (original) frame of a frame-keyed field's element, or of one key frame of a point mass's
+    /// `keyFrames`; absent for a scalar field.
     std::optional<std::int32_t> frame{};
     CommandValue before{};
     CommandValue after{};
@@ -229,8 +235,14 @@ fieldValue(const TypedValue& value, std::string_view field, std::optional<std::i
 [[nodiscard]] std::optional<Insert> createSingleton(const TrackerDocument& document, Role role, TypedValue value);
 /// Sets or removes (`mark` absent) the mark of a point mass at a loaded frame, with the key frames B1's export writes:
 /// for a bound point mass, the baseline's keys without its marks that are gone and with every mark that differs from the
-/// baseline's; for a created one, every mark. One `SetField`, or a `Batch` with the key frames when they change.
+/// baseline's; for a created one, every mark. Only the marked frame's key can change, so the result is one `SetField`,
+/// or a `Batch` with the `SetField` that adds or removes that one key frame. O(log marks) after the first read of the
+/// object's baseline.
 [[nodiscard]] std::expected<Command, CommandError>
 setMark(const TrackerDocument& document, ObjectId pointMass, std::int32_t frame, std::optional<Mark> mark);
+
+/// A size proxy for tests and the benchmark: the number of values a command holds, a list counting each of its items.
+/// What a history keeps for a mark must not grow with the track.
+[[nodiscard]] std::size_t storedValues(const Command& command);
 
 } // namespace motrack::model

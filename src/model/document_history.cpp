@@ -76,6 +76,16 @@ void DocumentHistory::record(Entry entry) noexcept
     ++m_DocumentRevision;
 }
 
+std::size_t DocumentHistory::storedValues() const noexcept
+{
+    std::size_t total = 0;
+    for (const auto& entry : m_Entries)
+    {
+        total += model::storedValues(entry.next);
+    }
+    return total;
+}
+
 std::expected<void, CommandError> DocumentHistory::apply(TrackerDocument& live, const Command& command)
 {
     if (!bind(live))

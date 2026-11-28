@@ -49,6 +49,8 @@ class DocumentHistory
 
     [[nodiscard]] bool canUndo() const noexcept;
     [[nodiscard]] bool canRedo() const noexcept;
+    /// `storedValues` of every entry: a size proxy for tests and the benchmark.
+    [[nodiscard]] std::size_t storedValues() const noexcept;
 
     /// Applies a new command to `live` and records it, or refuses it and changes nothing: not the document, the
     /// history, either revision or the save heads. A command that advances the identity counter leaves every saved

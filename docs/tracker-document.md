@@ -217,6 +217,10 @@ a discovered movie extent survive restoration.
   before. New names and units pass the codecs: creating or renaming a track with a name standard export cannot store
   is refused at once rather than at export; the editor generates the names of new tracks itself, so only **Rename
   track…** shows the difference.
+- A tracking run's cost per mark no longer grows with the track: before the element-addressed `keyFrames` command
+  each mark recorded the track's key list twice. In the optimized `benchmark` build, 10,000 new marks on a created
+  point mass took 609 ms and left 399 MB allocated before, and take 60 ms and 8 MB now
+  (`motrack_autotracker_benchmark … --history`).
 - Frame-keyed edits made through the façade bring a view that nobody else holds up to date in place
   (`LegacyViewCache::patch`), as [open question 5](#7-open-questions) recommends; a view handed to a worker is never
   touched and the next request rebuilds.
@@ -254,7 +258,15 @@ Today's edits map onto these: creation is `Insert`; rename, mass, unit labels, m
 `SetField`; calibration (keys and length label together) and clip range or timing are each a `Batch`; deletion
 is `Remove`. A mark is a `SetField` of `framedata`, batched with one of `keyFrames` when B1's key rule changes them:
 for a bound point mass the baseline's keys without its removed marks and with every mark that differs from the
-baseline's, for a created one every mark (`setMark`). `DocumentHistory` keeps `TrackEdits`' per-output save heads,
+baseline's, for a created one every mark (`setMark`). Under that rule a mark can change only its own frame's key, so
+the `keyFrames` command is element-addressed: its element key is the frame and its `before` and `after` are booleans,
+whether the frame is a key frame. The list becomes the baseline's own reading again when its frames are the
+baseline's, and unsaved for a created point mass without key frames; a saved empty list, which Tracker loads as
+"every mark is a key frame", is told from "no key frame left" by whether the baseline's marks are still there. A
+mark's command and undo entry therefore hold one mark and one frame however long the track is, and the baseline's
+reading of a point mass is taken once per document (`baselineReading`), not for every mark. The whole-list form of
+`keyFrames` (no element key) remains; an element command that replaces a list it would not have written itself is
+undone by restoring that list as a whole. `DocumentHistory` keeps `TrackEdits`' per-output save heads,
 `isModified` and `invalidateSaved`; `SaveState` checkpoints keep using the history revision. A command that advances
 the counter leaves every saved output stale, as creation does today; the countdown low-water mark is not saved before
 native v7.
