@@ -229,6 +229,9 @@ a discovered movie extent survive restoration.
   stale associations and native-only objects, as §3 describes. Its recorded bindings stay beside the document
   (`WorkspaceDocument::trackerBindingsKept`) for B1's writers alone, so export makes B1's decision with B1's message
   and a native resave writes them back, as before; they are what version 7 stores as `staleBindings`.
+- Revert's "matching baselines" compares what the saved files hold (source, associations and legacy view), not typed
+  equality, which would also compare the countdown low-water mark, countdown identities and frame nodes that no
+  version 5 or 6 file stores; B2.5 revisits it for version 7. Typed equality is used everywhere else.
 - `DocumentParts::trackOrder` stays; [B2.4a's follow-up](#implementation-slices-follow-up) removes it.
 
 ### What `LegacyProject` keeps until B3

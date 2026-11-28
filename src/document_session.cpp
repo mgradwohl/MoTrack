@@ -1,5 +1,6 @@
 #include "document_session.hpp"
 
+#include "legacy_view.hpp"
 #include "model/commands.hpp"
 
 #include <algorithm>
@@ -7,6 +8,32 @@
 
 namespace motrack
 {
+namespace
+{
+
+/// Whether two saved baselines hold the same saved state. Every output of this build (native versions 5 and 6, B1's
+/// export) stores the reduced model beside the source, so two baselines match when their sources, associations and
+/// legacy views are equal. A typed document also holds state no such output can store: the countdown low-water mark and
+/// the countdown identities, the baseline nodes that retained frames keep, and the derived graph. Comparing it would
+/// refuse Revert between two saves that wrote the same content (for example after placing axes and undoing). Native
+/// version 7 stores typed state, so B2.5 revisits this comparison.
+bool sameSavedState(const std::shared_ptr<const model::TrackerDocument>& first, const std::shared_ptr<const model::TrackerDocument>& second)
+{
+    if (!first || !second)
+    {
+        return false;
+    }
+    if (first == second || *first == *second)
+    {
+        return true;
+    }
+    const auto& a = first->baseline();
+    const auto& b = second->baseline();
+    const bool sameBaseline = a == b || (a && b && a->bytes() == b->bytes());
+    return sameBaseline && first->associations() == second->associations() && legacyProject(*first) == legacyProject(*second);
+}
+
+} // namespace
 
 void DocumentSession::replace(WorkspaceDocument incoming, const QString& source, DocumentSourceKind kind)
 {
@@ -101,7 +128,7 @@ bool DocumentSession::canRestoreSavedProject(bool requireTracker) const
 {
     if (!recoveryPath().isEmpty() || !m_SavedProjects[0])
         return false;
-    const bool matching = m_SavedProjects[1] && *m_SavedProjects[0] == *m_SavedProjects[1];
+    const bool matching = sameSavedState(m_SavedProjects[0], m_SavedProjects[1]);
     return !(requireTracker || requiresPairedSave()) || matching;
 }
 
@@ -109,7 +136,7 @@ bool DocumentSession::restoreSavedProject(bool requireTracker)
 {
     if (!canRestoreSavedProject(requireTracker))
         return false;
-    const bool matching = m_SavedProjects[1] && *m_SavedProjects[0] == *m_SavedProjects[1];
+    const bool matching = sameSavedState(m_SavedProjects[0], m_SavedProjects[1]);
     auto restored = *m_SavedProjects[0]; // Allocate before changing any live model/history.
     // Indexing can discover the full movie after opening an older saved clip. That derived extent
     // belongs to the retained media, not the edits being discarded; keep the saved clip selection.

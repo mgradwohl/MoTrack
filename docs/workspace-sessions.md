@@ -243,7 +243,10 @@ Cross-tab import and saved layouts are not implemented by this shell; tabsets ar
 ## Saved models and per-experiment revert
 
 Each document retains immutable native and Tracker baselines, typed `TrackerDocument` values that share one initial
-snapshot when opened; two baselines match when their typed state is equal. Completed workspace saves supply their actual captured models; completion
+snapshot when opened. Two baselines match when their sources, associations and legacy views are equal, which is
+what native versions 5 and 6 and the Tracker export store; typed state no such file holds (the countdown low-water
+mark and countdown identities, the baseline nodes of retained frames, the graph) is not compared, so Revert is
+offered where it was before the type switch. Native version 7 stores typed state and revisits the comparison (B2.5). Completed workspace saves supply their actual captured models; completion
 observation order chooses the baseline independently for each output, even if newer live edits make
 the callback stale. Superseded/replaced callbacks cannot replace a newer baseline. A stale legacy
 caller without a captured model leaves that baseline unknown instead of inventing one from live edits.
