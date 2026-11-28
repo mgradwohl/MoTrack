@@ -121,11 +121,14 @@ steps and in-flight state; requirements stay in the matrix and designs in their 
 
 **Critical path (sequential, wave 1).** Every wave-2 family waits on it.
 
-1. **B2.4a, type switch** (next; not started): `WorkspaceDocument::project` becomes `model::TrackerDocument`,
-   with `LegacyProject` a read-only derived view ([design](tracker-document.md)).
-2. **B2.4b** (production export through the descriptor composition) and **B2.5** (native version 7), in
-   parallel after B2.4a.
-3. **B3**, the ID-based track list, selection and inspector, which deletes `LegacyProject` and the legacy
+1. **B2.4a, type switch** (implemented, PR TBD): `WorkspaceDocument::project` is a `model::TrackerDocument`,
+   with `LegacyProject` a read-only derived view ([design](tracker-document.md#as-built-in-b24a)).
+2. **B2.4a's follow-up** (next): remove `DocumentParts::trackOrder`, so the track list follows the export order;
+   it redesigns the tests that reorder the list
+   ([slice](tracker-document.md#implementation-slices-follow-up)).
+3. **B2.4b** (production export through the descriptor composition) and **B2.5** (native version 7), in
+   parallel after the follow-up.
+4. **B3**, the ID-based track list, selection and inspector, which deletes `LegacyProject` and the legacy
    writer ([design](track-ui.md)), then **B4**, which makes O3–O8 required CI gates.
 
 **Side work that does not touch the critical path's files** may run in parallel, one PR each: the open
