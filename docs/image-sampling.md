@@ -157,7 +157,10 @@ cancellation point; C6 runs it off the GUI thread like other per-frame measureme
 Each defect was reproduced with the pinned JAR by the [kernel oracle](#kernel-oracle); the fixture
 records Tracker's actual output, and the C++ test checks MoTrack against independent expectations
 instead. None was found in OpenSourcePhysics/tracker or osp issues (searched 2026-11-21: RGB,
-region, luma, standard deviation, profile, line profile); none has been filed upstream.
+region, luma, standard deviation, profile, line profile). #232–#235 are now filed as
+[tracker#79](https://github.com/OpenSourcePhysics/tracker/issues/79), [tracker#78](https://github.com/OpenSourcePhysics/tracker/issues/78), [tracker#80](https://github.com/OpenSourcePhysics/tracker/issues/80) and [tracker#81](https://github.com/OpenSourcePhysics/tracker/issues/81); the preserved
+placement quirks (#236) are deliberately not filed
+([triage](upstream-issues.md#defects-discovered-by-the-reference-harness)).
 
 | Tracker 6.3.5 behavior | MoTrack behavior | Issue |
 | --- | --- | --- |
