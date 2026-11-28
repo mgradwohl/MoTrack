@@ -439,6 +439,11 @@ if(BUILD_TESTING)
         check --lupdate "$<TARGET_FILE:Qt6::lupdate>" --lrelease "$<TARGET_FILE:Qt6::lrelease>")
     add_test(NAME translation_tool COMMAND Python3::Interpreter -I -X utf8 -m unittest discover -s tests -p test_translations.py
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    # A probe run that finishes leaves nothing in the temporary directory, whatever it did with its input (#340).
+    add_test(NAME probe_temp_cleanup COMMAND Python3::Interpreter -I -X utf8
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/probe_temp_cleanup.py" "$<TARGET_FILE:motrack_corpus_probe>"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    set_tests_properties(probe_temp_cleanup PROPERTIES TIMEOUT 120)
     add_test(NAME desktop_smoke COMMAND motrack --smoke-test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/point-mass.trk")
     add_test(NAME desktop_invalid_project COMMAND motrack --smoke-test
