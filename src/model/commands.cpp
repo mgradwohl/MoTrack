@@ -43,6 +43,11 @@ class DocumentEditor
         document.m_Parts.nextObjectId = nextObjectId;
         document.m_Parts.countdownLowWater = countdownLowWater;
     }
+
+    static MediaExtension& media(TrackerDocument& document) noexcept
+    {
+        return document.m_Parts.media;
+    }
 };
 
 static_assert(std::is_nothrow_move_constructible_v<Command> && std::is_nothrow_move_assignable_v<Command>,
@@ -895,6 +900,26 @@ TrackerDocument installedValue(TrackerDocument incoming, const TrackerDocument& 
     graph->markAllChanged(Revision{.value = outgoing.graph().revision().value + 1});
     DocumentEditor::setGraph(incoming, std::move(graph));
     return incoming;
+}
+
+TrackerDocument replacementValue(TrackerDocument incoming, const TrackerDocument& outgoing)
+{
+    auto graph = std::make_shared<DependencyGraph>(incoming.graph());
+    graph->markAllChanged(Revision{.value = outgoing.graph().revision().value + 1});
+    DocumentEditor::setGraph(incoming, std::move(graph));
+    return incoming;
+}
+
+TrackerDocument adoptMediaExtent(TrackerDocument document, std::optional<std::int32_t> sourceFrameCount)
+{
+    DocumentEditor::media(document).sourceFrameCount = sourceFrameCount;
+    return document;
+}
+
+TrackerDocument resolveArchiveMedia(TrackerDocument document, std::vector<std::string> references)
+{
+    DocumentEditor::media(document).references = std::move(references);
+    return document;
 }
 
 std::optional<ObjectId> freshIdentity(const TrackerDocument& document, AllocationRange range)

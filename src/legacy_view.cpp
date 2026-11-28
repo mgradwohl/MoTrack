@@ -720,7 +720,8 @@ std::shared_ptr<const LegacyProject> LegacyViewCache::view(const model::TrackerD
 {
     if (!m_View || m_Stamp != stamp)
     {
-        m_View = std::make_shared<const LegacyProject>(legacyProject(document));
+        m_Own = std::make_shared<LegacyProject>(legacyProject(document));
+        m_View = m_Own;
         m_Stamp = stamp;
     }
     return m_View;
@@ -730,12 +731,28 @@ void LegacyViewCache::prime(DocumentStamp stamp, std::shared_ptr<const LegacyPro
 {
     m_Stamp = stamp;
     m_View = std::move(view);
+    m_Own.reset();
+}
+
+bool LegacyViewCache::patch(DocumentStamp from, DocumentStamp to, const std::function<void(LegacyProject&)>& edit)
+{
+    // Two owners are this cache's own pointers. Only the owner thread hands the view out, so nobody can take a third
+    // while this runs; a worker that releases its copy concurrently only makes the count look shared, which rebuilds.
+    if (!m_Own || m_Stamp != from || m_Own.use_count() != 2)
+    {
+        return false;
+    }
+    m_Stamp.reset(); // If the edit throws, the half-edited view is never served.
+    edit(*m_Own);
+    m_Stamp = to;
+    return true;
 }
 
 void LegacyViewCache::clear() noexcept
 {
     m_Stamp.reset();
     m_View.reset();
+    m_Own.reset();
 }
 
 std::optional<DocumentStamp> LegacyViewCache::stamp() const noexcept

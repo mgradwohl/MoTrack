@@ -192,6 +192,21 @@ prepare(const TrackerDocument& document, const Command& command, const ApplyOpti
 /// of its graph is marked changed at max(its own graph revision + 1, the outgoing graph revision + 1), so nothing
 /// computed against either value stays current.
 [[nodiscard]] TrackerDocument installedValue(TrackerDocument incoming, const TrackerDocument& outgoing);
+/// The value an owner installs when another document takes the place of `outgoing` (opening a file into a reused
+/// owner): `incoming` exactly, its own allocators included, since nothing of the outgoing document or its history
+/// survives, with the graph's nodes marked changed as `installedValue` marks them.
+[[nodiscard]] TrackerDocument replacementValue(TrackerDocument incoming, const TrackerDocument& outgoing);
+
+/// Updates that are not edits (docs/tracker-document.md, "Behind `WorkspaceDocument::project`"). Each returns the
+/// document with a changed media extension and everything else shared. A live owner installs the result with
+/// `DocumentHistory::update`, which advances the document revision but not the history revision, so the update never
+/// marks the document modified; a document that has no owner yet (one being prepared) is simply replaced.
+
+/// The source frame count that indexing discovered for the document's media; absent when it is unknown.
+[[nodiscard]] TrackerDocument adoptMediaExtent(TrackerDocument document, std::optional<std::int32_t> sourceFrameCount);
+/// The current spellings of the document's media references: an archive resolves its members' references to member
+/// names, and a save rebases a snapshot's references on its destination.
+[[nodiscard]] TrackerDocument resolveArchiveMedia(TrackerDocument document, std::vector<std::string> references);
 
 /// The identity a new object of `range` takes: the counter (when it stays below the countdown low-water mark), or
 /// the highest unused value below the low-water mark and at or above the counter. Nothing when the range is exhausted.

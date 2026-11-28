@@ -54,6 +54,11 @@ class DocumentHistory
     /// history, either revision or the save heads. A command that advances the identity counter leaves every saved
     /// output stale, since undo never rewinds the counter.
     std::expected<void, CommandError> apply(TrackerDocument& live, const Command& command);
+    /// Records a step that leaves the document as it is, so that undo and redo cross it and the saved outputs become
+    /// stale, as after a command. Only for the TrackEdits façade, which until B3 keeps the undo step TrackEdits recorded
+    /// for a calibration that changes nothing (docs/tracker-document.md, "Validation and atomicity"); a command must
+    /// change something.
+    std::expected<void, CommandError> recordUnchanged(TrackerDocument& live);
     /// Applies the inverse of the last applied command, or refuses without moving the head.
     std::expected<void, CommandError> undo(TrackerDocument& live);
     std::expected<void, CommandError> redo(TrackerDocument& live);
@@ -63,6 +68,10 @@ class DocumentHistory
     /// graphs' revisions), the history is cleared and both revisions advance. Throws std::logic_error for a document
     /// other than the history's own.
     void assign(TrackerDocument& live, TrackerDocument incoming);
+    /// Installs another document in the owner's place (`replacementValue`): exactly `incoming`, with its own allocators,
+    /// because nothing of the replaced document survives. The history is cleared and both revisions advance, as for
+    /// `assign`. Throws std::logic_error for a document other than the history's own.
+    void replace(TrackerDocument& live, TrackerDocument incoming);
     /// Installs a value changed outside history (such as a discovered media extent) as `installedValue(next, live)`: the
     /// history and save heads stay and the document revision advances. The carried allocators keep the identities the
     /// history's entries hold from being allocated again.
@@ -83,8 +92,12 @@ class DocumentHistory
         Command next;
         /// The clip timeline before the command was first applied (see ApplyOptions::restoresTimeline).
         ClipTimeline timelineBefore;
+        /// A step recorded by `recordUnchanged`: undo and redo cross it without touching the document.
+        bool unchanged = false;
     };
 
+    void reserveEntry();
+    void record(Entry entry) noexcept;
     void install(TrackerDocument& live, TrackerDocument value);
     [[nodiscard]] bool bind(const TrackerDocument& live) noexcept;
     [[nodiscard]] static std::unexpected<CommandError> foreign();
