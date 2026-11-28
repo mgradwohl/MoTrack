@@ -62,8 +62,27 @@ non-blocking indicator (status or diagnostics, no pop-up) naming the corrections
 
 ## Current status
 
-Snapshot **2026-11-28**, main at [`e456f02`](https://github.com/mgradwohl/MoTrack/commit/e456f02)
-(after [#394](https://github.com/mgradwohl/MoTrack/pull/394)). Each listed PR passed review and the
+### Progress at a glance
+
+Updated **2026-11-28**. Update this table in the PR that merges a slice. It counts slices, not effort: the
+wave 2 and 3 slices are the large, user-facing ones. Details are in the
+[wave table](#implementation-order-and-exit-gates) and the [requirement matrix](#requirements-and-status-matrix).
+
+| Wave | Delivers | Slices merged | State |
+| --- | --- | --- | --- |
+| 0 Foundations and kernels | Lossless Tracker file layer, corpus and oracles, kernels K1–K8, library model | 11 of 12 | A2 partial: a source-built post-6.3.5 reference JAR exists as a candidate, not pinned, without cases yet |
+| 1 Model switch-over | Typed `TrackerDocument`, ID-based track UI, oracles O3–O8 as CI gates | B1 and B2.1–B2.3 of B1–B4 | **Current.** Next: B2.4a, then B2.4b and B2.5, B3, B4 ([handoff](#next-slice-and-handoff)) |
+| 2 Track and object families | Coordinates, full point mass, tools, centers of mass and frames, models, media and filters, AutoTracker, saved views, data functions | 0 of 9 | C0's dependency core is a library nothing evaluates through yet; C1–C8 wait on wave 1 |
+| 3 Interface | Plot/table parity, views, menus, Data Tool, builders, Library Browser, exports, preferences | 0 of 8 | Parts of I8 landed early: camera capture, every Tracker locale, opening from the desktop |
+| 4 Close parity | Upstream reconciliation, accessibility, help, clean-machine acceptance | — | Not started |
+| 5 Issue backlog | Remaining MoTrack issues | — | Not started |
+| 6 Codebase audit | Whole-repository review and fixes | — | Not started |
+
+Requirements R01–R28: 1 implemented (R01), 19 partial, 7 missing end to end (R08, R12, R13, R18, R19, R20,
+R24) and 1 deferred (R27).
+
+Snapshot **2026-11-28**, main at [`cbdd70a`](https://github.com/mgradwohl/MoTrack/commit/cbdd70a)
+(after [#400](https://github.com/mgradwohl/MoTrack/pull/400)). Each listed PR passed review and the
 required checks in force at its merged revision; its description records the evidence. The edited
 actual-Tracker round-trip suite has run on Linux CI for every writer PR since #45.
 
@@ -345,7 +364,7 @@ numbers until each row is re-mapped with its slice.
 | Former phase | Delivered by | Status |
 | --- | --- | --- |
 | 0 Stabilize | every wave | Ongoing gate for every slice: three-platform builds/tests/static analysis and coverage pass; the current supported workflow remains usable. Fix data loss, crashes and incorrect science before unrelated features. |
-| 1 Reference and corpus | wave 0 (A2) | Partial: [#238](https://github.com/mgradwohl/MoTrack/pull/238) adds the hash-pinned real-world library corpus (Tracker 3.00–6.3.3) and its census. Gap: no file from 6.3.5 or a later upstream build yet, so the gate's "4.x–6.3.5 and later upstream builds" range is not covered. Open: post-6.3.5 reference build, inventory, provenance, source mapping, codec matrix. |
+| 1 Reference and corpus | wave 0 (A2) | Partial: [#238](https://github.com/mgradwohl/MoTrack/pull/238) adds the hash-pinned real-world library corpus (Tracker 3.00–6.3.3) and its census. Gap: no file from 6.3.5 or a later upstream build yet, so the gate's "4.x–6.3.5 and later upstream builds" range is not covered. A post-6.3.5 reference JAR builds reproducibly from pinned sources and runs in the harness ([result](upstream-delta.md#5-reference-build-feasibility-desktop-jar-from-the-current-tip)); it is a candidate, not pinned. Open: its re-pin and post-6.3.5 cases, inventory, provenance, source mapping, codec matrix. |
 | 2 Preserve documents and identities | waves 0–1 (A1, B2) | Audited slices merged; ObjectId generalization in B2. |
 | 3 Standard round trips | wave 1 | Audited slices merged; open until its gate above passes for the complete baseline. |
 | 4 Multi-document and shared UI | waves 1–2 (B3, C7) | Workspace, shell, Revert and Tracker tabsets (#150, [PR #169](https://github.com/mgradwohl/MoTrack/pull/169)) merged; saved views and cross-tab import open. |
@@ -375,7 +394,7 @@ authority for procedures, tolerances and deliberately unaccepted reference resul
 
 | Decision | Current position | Needed by |
 | --- | --- | --- |
-| Executable/source reference | Baseline tracks upstream `SwingJS` (2026-11-21); no desktop release newer than 6.3.5 exists. The 6.3.5 JAR's URL, bytes and SHA-256 are pinned for validation and run under Temurin 17. Post-6.3.5 behavior needs a source-built reference from paired Tracker `SwingJS` and OSP `swingJS` revisions ([build steps](upstream-delta.md#5-reference-build-feasibility-desktop-jar-from-the-current-tip)); the tip's committed `tracker.jar` has no recorded source revision and cannot be pinned. Matching source mapping and the full GUI/media dependency stack remain to verify. | 1 (wave 0, A2), before golden results for post-6.3.5 behavior |
+| Executable/source reference | Baseline tracks upstream `SwingJS` (2026-11-21); no desktop release newer than 6.3.5 exists. The 6.3.5 JAR's URL, bytes and SHA-256 are pinned for validation and run under Temurin 17. Post-6.3.5 behavior needs a source-built reference from paired Tracker `SwingJS` and OSP `swingJS` revisions; the tip's committed `tracker.jar` has no recorded source revision and cannot be pinned. A candidate was built reproducibly from Tracker `34b1b503` and OSP `d49c6ecf` (2026-11-28, Linux, Temurin 17) and agrees with every 6.3.5 baseline the headless and Xvfb reference commands check ([build and results](upstream-delta.md#5-reference-build-feasibility-desktop-jar-from-the-current-tip)). It is not pinned: the re-pin decision, cases for the post-6.3.5 items, harness version handling, the JavaCV media path and a second platform remain. | 1 (wave 0, A2), before golden results for post-6.3.5 behavior |
 | OS and CPU support | In-contract verification uses the CI runners: Windows Server 2025 x64, macOS 15 arm64 and Ubuntu 24.04 x64. These are test environments, not declared minimum end-user OS versions; release minimums and further Intel/Arm coverage are decided with R27. | 1; release minimums with R27 |
 | Codec coverage and export | FFmpeg import works for tested fixtures; pin a format/codec/container test matrix and identify any licensing or platform limitations. Do not label untested formats supported because FFmpeg recognizes their names. | 1, 6 and 10 |
 | Numerical equivalence | Freeze quantity-specific tolerances, derivative/solver choices, units and gap semantics from actual reference results, including boundary and near-zero values. | 1, extended per feature |
