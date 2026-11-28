@@ -1,6 +1,7 @@
 #pragma once
 
 #include "model/dependencies/dependency_graph.hpp"
+#include "model/descriptors.hpp"
 #include "model/families.hpp"
 #include "model/object_id.hpp"
 #include "model/tracker_document.hpp"
@@ -168,6 +169,10 @@ struct CommandError
 {
     CommandErrorCode code = CommandErrorCode::UnknownObject;
     std::string message{};
+    /// For `InvalidValue` from a new command's domain check: why `validateField` refuses the value, so that an editor
+    /// shows the same translated reason for a refused command as while typing. Absent otherwise, and for PointMass
+    /// `keyFrames`, which has no semantics yet.
+    std::optional<FieldRefusal> refusal{};
 
     bool operator==(const CommandError&) const = default;
 };

@@ -6,6 +6,7 @@
 #include "osp/value.hpp"
 
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <span>
 #include <string>
@@ -117,5 +118,212 @@ struct SavedReferences
 /// Point masses: `mass`, `name`, `framedata` and `keyFrames` (as PointMass.Loader fills them). Vectors:
 /// `name`, `framedata`. Other families return their scalar fields that hold a value; Unknown objects return none.
 [[nodiscard]] std::vector<osp::PropertyValue> saverProperties(const TypedValue& value);
+
+// Field semantics (docs/track-ui.md, "Descriptor metadata"): what a field's value means and which values it accepts,
+// shared by the commands and the editors. They are kept beside the descriptor tables, not in `FieldDescriptor`, and
+// are read with `fieldSemantics`. Every typed field has them except PointMass `keyFrames`, which follows once its
+// element-addressed form (B2.4a) has merged. Wave-2 slices add the variants their fields need.
+
+/// Exponents of the document's length, mass and time units in a quantity: a velocity is {1, 0, -1}.
+struct QuantityPowers
+{
+    std::int8_t length = 0;
+    std::int8_t mass = 0;
+    std::int8_t time = 0;
+
+    bool operator==(const QuantityPowers&) const = default;
+};
+
+enum class QuantityKind : std::uint8_t
+{
+    None,          ///< Not a measured value: text, a flag, a reference, or a list of them.
+    Dimensionless, ///< A pure number, such as a play rate.
+    Count,         ///< A whole number of things, such as steps or frames.
+    Frame,         ///< An original frame number as Tracker loads it; never a clip step.
+    Angle,         ///< An angle, displayed in degrees or radians as the panel's `radians` setting says (C1).
+    Pixels,        ///< Image pixels times the unit powers: a scale in pixels per length is `Pixels` with length -1.
+    Physical,      ///< The unit powers alone, displayed with the panel's unit labels.
+};
+
+/// The unit a field's number is stored in, where the file fixes one.
+enum class StoredUnit : std::uint8_t
+{
+    Document,     ///< The panel's own units, pixels or none: the number is displayed as stored.
+    Milliseconds, ///< Clip and frame times.
+    Degrees,      ///< ImageCoordSystem angles.
+};
+
+struct Quantity
+{
+    QuantityKind kind = QuantityKind::None;
+    QuantityPowers powers{};
+    StoredUnit stored = StoredUnit::Document;
+
+    bool operator==(const Quantity&) const = default;
+};
+
+/// One end of a number range.
+struct Bound
+{
+    double value = 0.0;
+    /// Whether the bound itself is accepted.
+    bool inclusive = true;
+
+    bool operator==(const Bound&) const = default;
+};
+
+/// The finite numbers a field or component accepts. Integer fields use whole bounds.
+struct NumberRange
+{
+    std::optional<Bound> minimum{};
+    std::optional<Bound> maximum{};
+    /// Whether zero is refused (a coordinate scale, which must be inverted).
+    bool nonZero = false;
+
+    bool operator==(const NumberRange&) const = default;
+};
+
+/// The kind of value a field holds, which decides its check and its editor.
+enum class DomainKind : std::uint8_t
+{
+    Boolean,
+    Integer,   ///< A 32-bit integer within `range`.
+    Number,    ///< A finite double within `range`.
+    Text,      ///< Free text.
+    Name,      ///< A track name: the name codec (`isTrackerTrackName`).
+    UnitLabel, ///< A unit label: the unit codec (`isTrackerUnitLabel`).
+    TextList,  ///< Strings in index order (ImageVideo `paths`).
+    Reference, ///< Saved track names in the field's `referenceSlots`.
+    Element,   ///< A frame-keyed element with the field's `components`; an absent element removes it.
+};
+
+struct FieldDomain
+{
+    DomainKind kind = DomainKind::Text;
+    NumberRange range{};
+
+    bool operator==(const FieldDomain&) const = default;
+};
+
+/// How a reference field's slots are arranged.
+enum class SlotLayout : std::uint8_t
+{
+    Single,     ///< One target or none.
+    Positional, ///< One slot per end or vertex; an empty slot is a free point (the tools' `attachments`).
+    Ordered,    ///< A list of targets without gaps, of at most `maxSlots`.
+};
+
+struct SlotSemantics
+{
+    SlotLayout layout = SlotLayout::Single;
+    std::uint32_t maxSlots = 1;
+    /// The id of the reference descriptor that binds the slots and gives their `CandidateFilter`. Empty for a view
+    /// reference (the panel's `selectedtrack`), which is no graph dependency and accepts any track of the panel.
+    std::string_view reference{};
+
+    bool operator==(const SlotSemantics&) const = default;
+};
+
+/// The slots of a reference-only descriptor: a string is `Single`, a collection or a contiguous array `Ordered`, and
+/// an array with gaps `Positional`.
+[[nodiscard]] SlotSemantics slotSemantics(const ReferenceDescriptor& field) noexcept;
+
+/// The coordinate space of an element's component.
+enum class CoordinateSpace : std::uint8_t
+{
+    None,              ///< Not a coordinate (an angle or a scale).
+    ImagePosition,     ///< A position in image pixels: origin at the top left, x right, y down.
+    ImageDisplacement, ///< A difference of two image positions, in image pixels with y down.
+};
+
+/// One member of a frame-keyed field's element, in the order Tracker saves them.
+struct ComponentSemantics
+{
+    /// The OSP property of the member in the frame object, e.g. `xtail`.
+    std::string_view id{};
+    Quantity quantity{};
+    CoordinateSpace space = CoordinateSpace::None;
+    NumberRange range{};
+
+    bool operator==(const ComponentSemantics&) const = default;
+};
+
+/// What an element means for the frames between keys.
+enum class KeyPolicy : std::uint8_t
+{
+    Sparse,           ///< Each frame stands alone: marks and vector samples.
+    HeldUntilNextKey, ///< A key holds until the next one: coordinate keys.
+};
+
+/// A boolean field of the same object that fixes components for every frame, as `fixedorigin` fixes the origin.
+struct FixingFlag
+{
+    std::string_view field{};
+    /// Ids of the components the flag fixes.
+    std::span<const std::string_view> components{};
+};
+
+struct KeySemantics
+{
+    KeyPolicy policy = KeyPolicy::Sparse;
+    std::span<const FixingFlag> fixedBy{};
+};
+
+struct FieldSemantics
+{
+    Quantity quantity{};
+    FieldDomain domain{};
+    /// Reference fields only. (Not `slots`, which Qt defines as a macro.)
+    std::optional<SlotSemantics> referenceSlots{};
+    /// Frame-keyed fields only: the element's members, in saver order.
+    std::span<const ComponentSemantics> components{};
+    /// Frame-keyed fields only.
+    std::optional<KeySemantics> keys{};
+};
+
+/// The semantics of a typed field; null when the family has no field with this id, and for PointMass `keyFrames`.
+[[nodiscard]] const FieldSemantics* fieldSemantics(Family family, std::string_view id) noexcept;
+
+/// Why a value cannot be stored in a field. User interfaces translate by code, with the field's domain for the bound.
+enum class FieldRefusal : std::uint8_t
+{
+    UnknownField, ///< The family has no field with this id, or the field has no semantics yet (`fieldSemantics`).
+    ReadOnly,     ///< No command edits the field.
+    WrongType,    ///< Not a value of the field's type; an unsaved or unreadable value, and an element of another family.
+    NotFinite,    ///< NaN or an infinity, or a vector whose tip is not finite.
+    BelowMinimum, ///< Below the domain's minimum, or equal to an exclusive one.
+    AboveMaximum, ///< Above the domain's maximum, or equal to an exclusive one.
+    Zero,         ///< Zero where the domain excludes it.
+    EmptyText,    ///< An empty name or unit label.
+    InvalidName,  ///< A name the track name codec refuses.
+    InvalidUnit,  ///< A label the unit codec refuses.
+    ElementNode,  ///< A new element that names a baseline node; it keeps the node of the element it replaces.
+};
+
+/// Stable diagnostic spelling for logs and tests, e.g. "below-minimum".
+[[nodiscard]] std::string_view fieldRefusalName(FieldRefusal refusal) noexcept;
+
+/// A value that `validateField` checks: the scalar a command writes to a field, or an element of a frame-keyed field
+/// (`std::monostate` is an absent element). The commands' `CommandValue` is this type.
+using FieldInput = std::variant<std::monostate,
+                                osp::DecodeError,
+                                bool,
+                                std::int32_t,
+                                double,
+                                std::string,
+                                std::vector<std::string>,
+                                std::vector<std::int32_t>,
+                                FrameElement<Mark>,
+                                FrameElement<VectorSample>,
+                                FrameElement<CoordKey>>;
+
+/// Whether a finite number lies in `range`.
+[[nodiscard]] std::expected<void, FieldRefusal> validateNumber(const NumberRange& range, double value) noexcept;
+
+/// The domain check of a value that a new command writes to a field: the check `SetField` applies, which editors call
+/// on every change so that they never offer what the command refuses for its domain. It reads no document, so it knows
+/// nothing of stale values, element keys or family invariants (unique names, clip timing). PointMass `keyFrames` has no
+/// semantics yet and is refused as `UnknownField`; no editor writes it, since it changes with the mark it records.
+[[nodiscard]] std::expected<void, FieldRefusal> validateField(Family family, std::string_view field, const FieldInput& value);
 
 } // namespace motrack::model
