@@ -6,6 +6,7 @@
 #include "model/commands.hpp"
 #include "model/legacy_project_dump.hpp"
 #include "reduced_documents.hpp"
+#include "save_observation.hpp"
 #include "tracker_archive.hpp"
 #include "workspace_session.hpp"
 
@@ -311,6 +312,42 @@ TEST(TypedSession, RevertKeepsTheIdentityCounterAndTheDiscoveredMovieExtent)
     other.updateProject(motrack::model::adoptMediaExtent(motrack::model::resolveArchiveMedia(other.document.project, renamed), 9));
     ASSERT_TRUE(other.restoreSavedProject());
     EXPECT_FALSE(motrack::legacyView(other)->clip.sourceFrameCount);
+}
+
+TEST(TypedSession, RevertComparesTypedBaselinesSoEqualLegacyViewsAloneDoNotMatch)
+{
+    // Revert of a paired experiment needs the native and the Tracker baseline to match, and they match as typed
+    // values. Two states can show the same legacy view and still differ: placing axes inserts a coordinate system with a
+    // countdown identity, and undoing it leaves the countdown's low-water mark lowered, which the reduced model does not
+    // show. A native save of that state is then not the opened state the Tracker baseline holds.
+    DocumentSession session;
+    LegacyProject project;
+    project.clip.stepCount = 3;
+    session.replace(motrack::workspaceDocument(project), "experiment.motrack");
+    const auto opened = session.document.project;
+    auto& live = session.document.project;
+    ASSERT_TRUE(session.history.setCoordinateAxes(live, {.frame = 0, .originX = 1, .originY = 2, .positiveX = 5, .positiveY = 2}));
+    ASSERT_TRUE(session.history.undo(live));
+    ASSERT_EQ(motrack::legacyProject(live), motrack::legacyProject(opened));
+    ASSERT_NE(live, opened);
+    ASSERT_LT(live.countdownLowWater(), opened.countdownLowWater());
+    const auto saved = live;
+    ASSERT_EQ(session.completeSave(
+                  session.saveCheckpoint(), "experiment.motrack", {.saved = true, .observation = motrack::nextSaveObservation()}),
+              motrack::SaveOutcome::Saved);
+
+    // The native baseline alone can be restored; with the Tracker baseline required, the pair does not match.
+    EXPECT_TRUE(session.canRestoreSavedProject());
+    EXPECT_FALSE(session.canRestoreSavedProject(true));
+    ASSERT_TRUE(session.history.createPointMass(live, "edit"));
+    EXPECT_FALSE(session.restoreSavedProject(true));
+    EXPECT_EQ(motrack::legacyView(session)->pointMasses.size(), 1u) << "A refused Revert changes nothing.";
+    ASSERT_TRUE(session.restoreSavedProject());
+    EXPECT_TRUE(motrack::legacyView(session)->pointMasses.empty());
+    EXPECT_EQ(live.countdownLowWater(), saved.countdownLowWater());
+    // Restored from the native baseline alone, the Tracker output no longer counts as saved.
+    EXPECT_FALSE(session.history.isModified(SaveTarget::Native));
+    EXPECT_TRUE(session.history.isModified(SaveTarget::Tracker));
 }
 
 TEST(TypedSession, AReplacementInstallsExactlyTheIncomingDocument)
