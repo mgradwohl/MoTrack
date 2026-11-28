@@ -3,8 +3,8 @@
 `motrack_library` models the Open Source Physics Digital Library: collection files (`LibraryResource` and
 `LibraryCollection` XMLControl documents), "my library" files (`Library`) and ComPADRE REST responses. It is
 wave 0 slice L1 of the [migration plan](migration-plan.md#implementation-order-and-exit-gates) and the data
-layer of the Library Browser (slice I6, requirement R24), which adds network access, search, the cache and the
-UI. The library has no Qt, network or file-system dependency (`src/library/`, namespace `motrack::library`) and
+layer of the Library Browser (slice I6, requirement R24; [design](library-browser.md), not implemented), which adds
+network access, search, the cache and the UI. The library has no Qt, network or file-system dependency (`src/library/`, namespace `motrack::library`) and
 reads and writes OSP documents through [`motrack_osp`](osp-xmlcontrol.md).
 
 The reference is OSP [`d56207b`](https://github.com/OpenSourcePhysics/osp/tree/d56207b0ae737458a31365d368f1c28e4bd3202a)
