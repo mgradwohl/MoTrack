@@ -2,6 +2,7 @@
 
 #include "science/filters/java_arithmetic.hpp"
 #include "science/filters/video_filters.hpp"
+#include "science/java_math.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,7 +18,7 @@
 namespace motrack::science
 {
 
-// The filters' Java arithmetic (science/filters/java_arithmetic.hpp).
+// Pixel packing (science/filters/java_arithmetic.hpp); Java arithmetic is science/java_math.hpp.
 namespace detail = filters::detail;
 
 namespace
@@ -67,7 +68,7 @@ std::int32_t refine(std::int32_t origin,
                     std::int32_t sourceTarget,
                     std::int32_t sourceIncrement) noexcept
 {
-    std::int32_t destination = detail::toInt(std::ceil(doubleOrigin + (sourceTarget / scale) - 0.5));
+    std::int32_t destination = java::toInt(std::ceil(doubleOrigin + (sourceTarget / scale) - 0.5));
     bool wasNegative = false;
     bool wasPositive = false;
     while (true)
@@ -140,8 +141,8 @@ void scaleImage(const FilterImage& source, FilterImage& destination, double dest
     // ScaledBlit underflow branches never apply.
     const double scaleX = (static_cast<double>(sourceWidth) / destinationWidth) * (1 << shift);
     const double scaleY = (static_cast<double>(sourceHeight) / destinationHeight) * (1 << shift);
-    const std::int32_t xIncrement = detail::toInt(scaleX);
-    const std::int32_t yIncrement = detail::toInt(scaleY);
+    const std::int32_t xIncrement = java::toInt(scaleX);
+    const std::int32_t yIncrement = java::toInt(scaleY);
     const std::int32_t tileSize = pow2TileSize(shift, xIncrement, yIncrement);
     // ceil(0 - 0.5) is 0: the destination origin is pixel (0, 0).
     const int x2 = std::min(refine(0, 0.0, tileSize, scaleX, sourceWidth << shift, xIncrement), destination.width());
@@ -153,15 +154,15 @@ void scaleImage(const FilterImage& source, FilterImage& destination, double dest
     const ScaledBlit blit{.source = source, .destination = destination, .shift = shift, .xIncrement = xIncrement, .yIncrement = yIncrement};
     if (tileSize >= destinationWidth && tileSize >= destinationHeight)
     {
-        blit.blit(0, 0, x2, y2, detail::toInt(sourceLocation(0, 0.0, scaleX)), detail::toInt(sourceLocation(0, 0.0, scaleY)));
+        blit.blit(0, 0, x2, y2, java::toInt(sourceLocation(0, 0.0, scaleX)), java::toInt(sourceLocation(0, 0.0, scaleY)));
         return;
     }
     for (std::int32_t tileY = 0; tileY < y2; tileY += tileSize)
     {
-        const std::int32_t yLocation = detail::toInt(sourceLocation(tileY, 0.0, scaleY));
+        const std::int32_t yLocation = java::toInt(sourceLocation(tileY, 0.0, scaleY));
         for (std::int32_t tileX = 0; tileX < x2; tileX += tileSize)
         {
-            const std::int32_t xLocation = detail::toInt(sourceLocation(tileX, 0.0, scaleX));
+            const std::int32_t xLocation = java::toInt(sourceLocation(tileX, 0.0, scaleX));
             blit.blit(tileX, tileY, std::min(tileX + tileSize, x2), std::min(tileY + tileSize, y2), xLocation, yLocation);
         }
     }
@@ -255,8 +256,8 @@ struct SampleCell
 
 std::optional<SampleCell> sampleCell(double x, double y, int w, int h) noexcept
 {
-    const std::int32_t column = detail::toInt(std::floor(x));
-    const std::int32_t row = detail::toInt(std::floor(y));
+    const std::int32_t column = java::toInt(std::floor(x));
+    const std::int32_t row = java::toInt(std::floor(y));
     if (column < 0 || column >= w || row < 0 || row >= h)
     {
         return std::nullopt;
@@ -296,8 +297,8 @@ std::uint32_t sampleBilinear(double x, double y, const FilterImage& image, bool 
     const double fv = v;
     const auto interpolate = [&](int (*channel)(std::uint32_t) noexcept)
     {
-        return detail::toInt(((1 - fv) * (((1 - fu) * channel(values[0])) + (fu * channel(values[right])))) +
-                             (fv * (((1 - fu) * channel(values[below])) + (fu * channel(values[3])))));
+        return java::toInt(((1 - fv) * (((1 - fu) * channel(values[0])) + (fu * channel(values[right])))) +
+                           (fv * (((1 - fu) * channel(values[below])) + (fu * channel(values[3])))));
     };
     return detail::packBits(interpolate(redOf), interpolate(greenOf), interpolate(blueOf));
 }
@@ -374,8 +375,7 @@ double derivativeAtRadius(double r, RadialProjection projection, double fov) noe
 double pixelsToCorner(int width, int height) noexcept
 {
     // Math.sqrt(w * w + h * h) / 2 with Java int arithmetic.
-    return std::sqrt(
-               static_cast<double>(detail::addWrapping(detail::multiplyWrapping(width, width), detail::multiplyWrapping(height, height)))) /
+    return std::sqrt(static_cast<double>(java::addWrapping(java::multiplyWrapping(width, width), java::multiplyWrapping(height, height)))) /
            2;
 }
 
@@ -387,13 +387,13 @@ double pixelsToCorner(int width, int height) noexcept
 void ResizeFilter::setWidthFactor(double factor) noexcept
 {
     invalidateSource();
-    m_WidthFactor = detail::max(detail::min(std::abs(factor), 10), 0.01);
+    m_WidthFactor = java::max(java::min(std::abs(factor), 10), 0.01);
 }
 
 void ResizeFilter::setHeightFactor(double factor) noexcept
 {
     invalidateSource();
-    m_HeightFactor = detail::max(detail::min(std::abs(factor), 10), 0.01);
+    m_HeightFactor = java::max(java::min(std::abs(factor), 10), 0.01);
 }
 
 FilterPoint ResizeFilter::inputToOutput(FilterPoint point) const noexcept
@@ -413,7 +413,7 @@ std::pair<int, int> ResizeFilter::outputSize(int width, int height)
     {
         m_WidthFactor = 0.889;
     }
-    return {detail::toInt(width * m_WidthFactor), detail::toInt(height * m_HeightFactor)};
+    return {java::toInt(width * m_WidthFactor), java::toInt(height * m_HeightFactor)};
 }
 
 void ResizeFilter::render(const FilterImage& input, FilterImage& output, int /*videoFrame*/)
@@ -818,7 +818,7 @@ RadialDistortionFilter::Scale RadialDistortionFilter::refreshScale(Scale scale) 
         }
         if (!m_HasLowerLimit)
         {
-            scale.lowerRadiusLimit = detail::toInt(100 * MIN_RADIUS);
+            scale.lowerRadiusLimit = java::toInt(100 * MIN_RADIUS);
             return scale;
         }
         // findRadiusLimit: Newton's method for the radius whose source angle equals a 180-degree output.
@@ -834,7 +834,7 @@ RadialDistortionFilter::Scale RadialDistortionFilter::refreshScale(Scale scale) 
         }
         if (iteration < 10 && !std::isnan(limit) && limit > .005 && limit < 1.01)
         {
-            scale.lowerRadiusLimit = std::max(detail::toInt(std::floor(100 * limit)), detail::toInt(100 * MIN_RADIUS));
+            scale.lowerRadiusLimit = std::max(java::toInt(std::floor(100 * limit)), java::toInt(100 * MIN_RADIUS));
         }
         if (scale.outputFov > MAX_FOV && scale.fixedRadius != scale.lowerRadiusLimit / 100.0)
         {

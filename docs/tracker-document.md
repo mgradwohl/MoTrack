@@ -606,18 +606,13 @@ R02–R04 rows of the migration plan and the status line of this document.
 - Exit: every native fixture passes; the native O5 route passes for every corpus case; the paired-save journal
   tests pass with v7 companions.
 
-### Open pull requests
+### Other pull requests
 
-- **[#169](https://github.com/mgradwohl/MoTrack/pull/169), tabsets**, being ported onto `motrack_osp`, changes
-  `workspace_input.*`, `workspace_context.*`, `workspace_window.*`, `tests/corpus_probe.cpp`, `tools/corpus.py`,
-  `tests/test_corpus.py`, `CMakeLists.txt`, `README.md`, `docs/workspace-sessions.md`, the migration plan and the
-  translation catalogs. B2.1 to B2.3 conflict with it only in text (CMake, probe, corpus tool). B2.4a also
-  conflicts in meaning in `workspace_input.cpp`, where a tabset's member imports would have to use the new media
-  operations, and in `docs/workspace-sessions.md`. Landing #169 before B2.4a is simpler; otherwise the later PR
-  adapts. A tabset remains a workspace source like an archive group, not a `TrackerDocument`.
-- **[#259](https://github.com/mgradwohl/MoTrack/pull/259), opening from the OS**, changes `workspace_context.*`,
-  `workspace_services.*`, `workspace_window.*`, `main.cpp`, CMake, CI and documentation. It overlaps B2 only in
-  `CMakeLists.txt`, the CI workflow (B2.4b) and status text, so the merge order does not matter.
+- Tabsets ([#169](https://github.com/mgradwohl/MoTrack/pull/169)) and opening from the OS
+  ([#259](https://github.com/mgradwohl/MoTrack/pull/259)) have merged. B2.4a therefore adapts
+  `workspace_input.cpp`, where a tabset's member imports use the new media operations, and
+  `docs/workspace-sessions.md`. A tabset remains a workspace source like an archive group, not a
+  `TrackerDocument`.
 - Every slice edits the R02 and R03 rows, so those edits are serialized with other open PRs that touch them.
 
 ## 7. Open questions

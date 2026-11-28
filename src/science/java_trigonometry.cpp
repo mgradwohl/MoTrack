@@ -1,8 +1,9 @@
-#include "science/matching/matching_internal.hpp"
+#include "science/java_math.hpp"
 
 #include <cmath>
+#include <utility>
 
-namespace motrack::science::matching_detail
+namespace motrack::science::java
 {
 namespace
 {
@@ -86,7 +87,7 @@ constexpr double PIO2_1 = 0x1.921fb54442d18p+0;
 constexpr double PIO2_2 = 0x1.1a62633145c07p-54;
 constexpr double PIO2_3 = -0x1.f1976b7ed8fbcp-110;
 constexpr double TWO_OVER_PI = 0.6366197723675814;
-// Beyond this, the three-part reduction loses accuracy; no Tracker angle comes near it.
+// Beyond this, the three-part reduction loses accuracy; no Tracker angle or filter argument comes near it.
 constexpr double REDUCTION_LIMIT = 0x1p20;
 // The Taylor series converges below a relative error of 1e-36 for |r| <= pi / 4 + tiny.
 constexpr int TAYLOR_TERMS = 14;
@@ -138,19 +139,19 @@ bool reducible(double radians) noexcept
 } // namespace
 
 // The high part of a normalized double-double is the double nearest its value, so each result is
-// rounded once.
+// rounded once. Arguments outside the reduction's domain use the platform library.
 
-double javaSin(double radians) noexcept
+double sin(double radians) noexcept
 {
     return reducible(radians) ? sineCosine(radians).sine.hi : std::sin(radians);
 }
 
-double javaCos(double radians) noexcept
+double cos(double radians) noexcept
 {
     return reducible(radians) ? sineCosine(radians).cosine.hi : std::cos(radians);
 }
 
-double javaTan(double radians) noexcept
+double tan(double radians) noexcept
 {
     if (!reducible(radians))
     {
@@ -160,4 +161,14 @@ double javaTan(double radians) noexcept
     return divide(values.sine, values.cosine).hi;
 }
 
-} // namespace motrack::science::matching_detail
+std::pair<double, double> sinCos(double radians) noexcept
+{
+    if (!reducible(radians))
+    {
+        return {std::sin(radians), std::cos(radians)};
+    }
+    const auto values = sineCosine(radians);
+    return {values.sine.hi, values.cosine.hi};
+}
+
+} // namespace motrack::science::java

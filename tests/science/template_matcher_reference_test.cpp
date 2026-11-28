@@ -3,6 +3,7 @@
 // true positions. The scene renderer repeats MatchOracle.render operation by operation; this target is
 // compiled with -ffp-contract=off so that every frame hash matches the Java frame bit for bit.
 
+#include "science/java_math.hpp"
 #include "science/matching/matching_internal.hpp"
 #include "science/matching/template_matcher.hpp"
 
@@ -707,9 +708,7 @@ TEST(TemplateMatcherReference, TrigonometryMatchesHotSpotExceptWhereItIsNotCorre
             object[QStringLiteral("correct")].toString().toULongLong(nullptr, 16)};
     }
     const std::array<std::pair<std::string, double (*)(double) noexcept>, 3> functions = {
-        {{"sin", &motrack::science::matching_detail::javaSin},
-         {"cos", &motrack::science::matching_detail::javaCos},
-         {"tan", &motrack::science::matching_detail::javaTan}}};
+        {{"sin", &motrack::science::java::sin}, {"cos", &motrack::science::java::cos}, {"tan", &motrack::science::java::tan}}};
     int platformDifferences = 0;
     for (const auto& [name, function] : functions)
     {

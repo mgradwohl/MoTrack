@@ -3,6 +3,7 @@
 #include "science/filters/filter_image.hpp"
 #include "science/filters/java_arithmetic.hpp"
 #include "science/filters/video_filters.hpp"
+#include "science/java_math.hpp"
 
 #include <QByteArray>
 #include <QCryptographicHash>
@@ -728,7 +729,7 @@ TEST(VideoFilterReference, TranscendentalsAgreeWithJavaToTheLastBit)
     for (const QJsonValue value : reference()["math"]["brightness_trig"].toArray())
     {
         const QJsonObject entry = value.toObject();
-        const auto [sin, cos] = motrack::science::filters::detail::sinCos(std::numbers::pi * entry["contrast"].toDouble() / 200);
+        const auto [sin, cos] = motrack::science::java::sinCos(std::numbers::pi * entry["contrast"].toDouble() / 200);
         EXPECT_EQ(std::bit_cast<std::uint64_t>(sin), std::stoull(text(entry["sin"]), nullptr, 16)) << entry["contrast"].toDouble();
         EXPECT_EQ(std::bit_cast<std::uint64_t>(cos), std::stoull(text(entry["cos"]), nullptr, 16)) << entry["contrast"].toDouble();
     }
@@ -752,66 +753,12 @@ TEST(VideoFilterReference, TranscendentalsAgreeWithJavaToTheLastBit)
     }
 }
 
-TEST(VideoFilterReference, CorrectlyRoundedSinCosStaysWithinAnUlpOfTheLibrary)
-{
-    const auto ulps = [](double a, double b)
-    {
-        return std::abs(std::bit_cast<std::int64_t>(a) - std::bit_cast<std::int64_t>(b));
-    };
-    for (int step = -1620; step <= 1620; ++step)
-    {
-        const double theta = step * 0.01234;
-        const auto [sin, cos] = motrack::science::filters::detail::sinCos(theta);
-        EXPECT_LE(ulps(sin, std::sin(theta)), 1) << theta;
-        EXPECT_LE(ulps(cos, std::cos(theta)), 1) << theta;
-    }
-    EXPECT_EQ(motrack::science::filters::detail::sinCos(0.0), (std::pair{0.0, 1.0}));
-    // cos(fl(pi / 2)) is the remainder of pi / 2, which the three-part reduction keeps exactly.
-    EXPECT_EQ(motrack::science::filters::detail::sinCos(std::numbers::pi / 2).second, 6.123233995736766e-17);
-    EXPECT_TRUE(std::isnan(motrack::science::filters::detail::sinCos(std::numeric_limits<double>::infinity()).first));
-    EXPECT_EQ(motrack::science::filters::detail::sinCos(1e7).first, std::sin(1e7));
-}
-
-TEST(JavaArithmetic, NarrowingRoundingAndPackingFollowTheJavaLanguage)
+TEST(JavaArithmetic, PackingFollowsTheJavaLanguage)
 {
     namespace detail = motrack::science::filters::detail;
-    constexpr double NAN_VALUE = std::numeric_limits<double>::quiet_NaN();
-    constexpr auto INT_MAX_VALUE = std::numeric_limits<std::int32_t>::max();
-    constexpr auto INT_MIN_VALUE = std::numeric_limits<std::int32_t>::min();
-    EXPECT_EQ(detail::toInt(NAN_VALUE), 0);
-    EXPECT_EQ(detail::toInt(3.99), 3);
-    EXPECT_EQ(detail::toInt(-3.99), -3);
-    EXPECT_EQ(detail::toInt(1e10), INT_MAX_VALUE);
-    EXPECT_EQ(detail::toInt(-1e10), INT_MIN_VALUE);
-    EXPECT_EQ(detail::toInt(2.75F), 2);
-    EXPECT_EQ(detail::toLong(NAN_VALUE), 0);
-    EXPECT_EQ(detail::toLong(1e19), std::numeric_limits<std::int64_t>::max());
-    EXPECT_EQ(detail::toLong(-1e19), std::numeric_limits<std::int64_t>::min());
-    // Math.round: ties toward positive infinity, without the floor(x + 0.5) error at 0.49999999999999994.
-    EXPECT_EQ(detail::round(2.5), 3);
-    EXPECT_EQ(detail::round(-2.5), -2);
-    EXPECT_EQ(detail::round(-0.5), 0);
-    EXPECT_EQ(detail::round(0.49999999999999994), 0);
-    EXPECT_EQ(detail::round(NAN_VALUE), 0);
-    EXPECT_EQ(detail::round(1e300), std::numeric_limits<std::int64_t>::max());
-    EXPECT_EQ(detail::lowBits(std::numeric_limits<std::int64_t>::max()), -1);
-    EXPECT_EQ(detail::lowBits(0x100000005LL), 5);
-    EXPECT_TRUE(std::isnan(detail::min(NAN_VALUE, 1.0)));
-    EXPECT_TRUE(std::isnan(detail::min(1.0, NAN_VALUE)));
-    EXPECT_TRUE(std::isnan(detail::max(NAN_VALUE, 1.0)));
-    EXPECT_EQ(detail::min(1.0, 2.0), 1.0);
-    EXPECT_EQ(detail::max(1.0, 2.0), 2.0);
-    // Math.min/max order -0.0 below +0.0 whichever side it is on.
-    EXPECT_TRUE(std::signbit(detail::min(0.0, -0.0)));
-    EXPECT_TRUE(std::signbit(detail::min(-0.0, 0.0)));
-    EXPECT_FALSE(std::signbit(detail::max(-0.0, 0.0)));
-    EXPECT_FALSE(std::signbit(detail::max(0.0, -0.0)));
-    EXPECT_TRUE(std::isnan(detail::max(1.0, NAN_VALUE)));
     // (v << 16) | (v << 8) | v on a negative int sets every high bit.
     EXPECT_EQ(detail::packGray(-3) & motrack::science::RGB_MASK, 0xFFFFFDU);
     EXPECT_EQ(detail::packGray(300) & motrack::science::RGB_MASK, 0x2D2D2CU);
-    EXPECT_EQ(detail::addWrapping(INT_MAX_VALUE, 1), INT_MIN_VALUE);
-    EXPECT_EQ(detail::multiplyWrapping(65536, 65536), 0);
 }
 
 // ---------------------------------------------------------------------------------------------

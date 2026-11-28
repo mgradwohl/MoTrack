@@ -91,8 +91,8 @@ add_library(motrack_motion STATIC src/science/motion/motion_derivatives.cpp src/
     src/science/motion/motion_filters.cpp src/science/motion/numerical_derivative.cpp src/science/motion/timestamp_precision.cpp)
 target_include_directories(motrack_motion PUBLIC src)
 target_compile_options(motrack_motion PRIVATE ${MOTRACK_JAVA_FP_OPTIONS})
-# Java Math semantics shared by the kernels checked against OSP (src/science/java_math.hpp; #263).
-add_library(motrack_java_math STATIC src/science/java_math.cpp)
+# Java Math and Java arithmetic shared by every kernel checked against OSP (src/science/java_math.hpp).
+add_library(motrack_java_math STATIC src/science/java_math.cpp src/science/java_trigonometry.cpp)
 target_include_directories(motrack_java_math PUBLIC src)
 target_compile_options(motrack_java_math PRIVATE ${MOTRACK_JAVA_FP_OPTIONS})
 target_link_libraries(motrack_expression PUBLIC motrack_java_math)
@@ -159,10 +159,11 @@ add_library(motrack_sampling STATIC src/science/sampling/argb_image.cpp src/scie
 target_include_directories(motrack_sampling PUBLIC src)
 target_compile_options(motrack_sampling PRIVATE ${MOTRACK_JAVA_FP_OPTIONS})
 # Qt-free ports of Tracker's video filters (docs/video-filters.md).
-add_library(motrack_filters STATIC src/science/filters/filter_image.cpp src/science/filters/java_arithmetic.cpp src/science/filters/video_filter.cpp
+add_library(motrack_filters STATIC src/science/filters/filter_image.cpp src/science/filters/video_filter.cpp
     src/science/filters/point_filters.cpp src/science/filters/temporal_filters.cpp src/science/filters/geometric_filters.cpp)
 target_include_directories(motrack_filters PUBLIC src)
 target_compile_options(motrack_filters PRIVATE ${MOTRACK_JAVA_FP_OPTIONS})
+target_link_libraries(motrack_filters PRIVATE motrack_java_math)
 
 # Camera capture: Qt Multimedia supplies cameras and frames; MoTrack's FFmpeg (motrack_media) records them.
 add_library(motrack_capture STATIC src/camera_source.cpp src/capture_dialog.cpp src/capture_pipeline.cpp)
@@ -260,8 +261,9 @@ endif()
 
 # Qt-free port of OSP's TemplateMatcher behind Tracker's AutoTracker (docs/template-matching.md).
 add_library(motrack_matching STATIC src/science/matching/template_matcher.cpp src/science/matching/java_geometry.cpp
-    src/science/matching/java_numerics.cpp src/science/matching/java_trigonometry.cpp)
+    src/science/matching/java_numerics.cpp)
 target_include_directories(motrack_matching PUBLIC src)
+target_link_libraries(motrack_matching PRIVATE motrack_java_math)
 target_compile_options(motrack_matching PRIVATE ${MOTRACK_JAVA_FP_OPTIONS})
 list(APPEND motrack_targets motrack_matching)
 list(APPEND motrack_targets motrack_sampling)
@@ -425,7 +427,7 @@ if(BUILD_TESTING)
     add_test(NAME locale COMMAND motrack_locale_tests)
     # The matching kernel's tests read the Java oracle fixture with Qt Core's JSON support only.
     add_executable(motrack_matching_tests tests/science/template_matcher_test.cpp tests/science/template_matcher_reference_test.cpp)
-    target_link_libraries(motrack_matching_tests PRIVATE motrack_matching GTest::gtest_main Qt6::Core)
+    target_link_libraries(motrack_matching_tests PRIVATE motrack_matching motrack_java_math GTest::gtest_main Qt6::Core)
     target_compile_definitions(motrack_matching_tests PRIVATE
         MOTRACK_MATCH_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/tests/science/match-reference.json")
     # The synthetic frame generator must round like tools/reference/MatchOracle.java.

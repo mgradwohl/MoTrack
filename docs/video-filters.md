@@ -123,14 +123,16 @@ python tools/corpus.py filter-oracle --java /path/to/jdk-17/bin/java --record   
 
 Every comparison is **exact**. With `FilterArithmetic::Tracker635`, all 123 cases match pixel for pixel. Brightness
 truncation exposes the last bit of `sin`/`cos`: HotSpot's x86-64 `Math.sin/cos` returned the correctly rounded value at
-all 107 probed contrasts, while the Windows UCRT is one ulp off at 9 of them, so the kernel evaluates `sin`/`cos` in
-double-double arithmetic for |θ| ≤ 2²⁰, verified correctly rounded on a sweep (the oracle contrasts and, in review,
-139,578 arguments against a 90-digit evaluation). The other transcendental uses keep the platform library: log lookups
+all 107 probed contrasts, while the Windows UCRT is one ulp off at 9 of them, so the kernel uses the shared `java::sinCos`
+(`science/java_math.hpp`, the `motrack_java_math` library; the same double-double evaluation as
+[template matching's](template-matching.md#trigonometry) `sin`/`cos`/`tan`) for |θ| ≤ 2²⁰, verified correctly rounded
+on a sweep (the oracle contrasts and, in review, 139,578 arguments against a 90-digit evaluation). The other transcendental uses keep the platform library: log lookups
 stay at least 2.6 × 10⁻⁷ (relative) from a rounding tie for every level −100..100, but the radial margin of
 5.8 × 10⁻⁶ px from a pixel or half-pixel edge covers only the fixture's samples; on arbitrary frames a sample can fall
 within an ulp of an edge, so a one-pixel cross-platform difference is possible. Only the radial output field of view,
-an internal value probed for diagnosis, is compared within 4 ulps. These helpers are private to the filters for now;
-[#263](https://github.com/mgradwohl/MoTrack/issues/263) consolidates the kernels' Java-math ports.
+an internal value probed for diagnosis, is compared within 4 ulps. Java narrowing, `Math.round`,
+`Math.min/max` and wrapping int arithmetic also come from `science/java_math.hpp`; only the pixel-packing helpers
+(`science/filters/java_arithmetic.hpp`) are private to the filters.
 
 ## Deliberate differences and upstream findings
 

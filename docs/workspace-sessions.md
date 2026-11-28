@@ -165,7 +165,8 @@ envelope. A native group keeps precisely its saved membership, order, IDs and ed
 unopened payload members do not become invented live records. Older external-archive companions
 retain a snapshot of the referenced archive and clear that external reference. Standalone archive
 companions remain standalone, including old files without a known member association. Promotion is
-a separate explicit operation. This does not implement Tracker `TFrame` tabsets (#150).
+a separate explicit operation. Tracker `TFrame` tabsets (#150) are a separate workspace source, described
+under [Tracker tabsets](#tracker-tabsets).
 
 `adoptWorkspaceInput` transfers one completely prepared source on the registry's owner thread.
 Refusal retains incoming ownership and does not alter existing sources. Independently opening the

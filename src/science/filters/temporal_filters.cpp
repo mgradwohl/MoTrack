@@ -2,6 +2,7 @@
 
 #include "science/filters/java_arithmetic.hpp"
 #include "science/filters/video_filters.hpp"
+#include "science/java_math.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -12,7 +13,7 @@
 namespace motrack::science
 {
 
-// The filters' Java arithmetic (science/filters/java_arithmetic.hpp).
+// Pixel packing (science/filters/java_arithmetic.hpp); Java arithmetic is science/java_math.hpp.
 namespace detail = filters::detail;
 
 namespace
@@ -32,15 +33,15 @@ std::int32_t fadeTowardWhite(double keep, std::int32_t value, FilterArithmetic a
 {
     if (arithmetic == FilterArithmetic::Tracker635)
     {
-        return detail::toInt(255 - (keep * (255 - value)));
+        return java::toInt(255 - (keep * (255 - value)));
     }
-    return 255 - detail::toInt(keep * (255 - value));
+    return 255 - java::toInt(keep * (255 - value));
 }
 
 /// GhostFilter.setFade / StrobeFilter.setFade: Math.min(Math.abs(fade), 1).
 double limitFade(double fade) noexcept
 {
-    return detail::min(std::abs(fade), 1);
+    return java::min(std::abs(fade), 1);
 }
 
 } // namespace
@@ -84,7 +85,7 @@ void GhostFilter::render(const FilterImage& input, FilterImage& output, int /*vi
         const std::uint32_t pixel = in[i];
         const int value = meanValue(pixel);
         const std::int32_t previous = m_Values[i];
-        const std::int32_t ghost = dark ? fadeTowardWhite(1 - m_Fade, previous, m_Arithmetic) : detail::toInt((1 - m_Fade) * previous);
+        const std::int32_t ghost = dark ? fadeTowardWhite(1 - m_Fade, previous, m_Arithmetic) : java::toInt((1 - m_Fade) * previous);
         if (dark ? ghost < value : ghost > value)
         {
             out[i] = detail::packGray(ghost);
@@ -146,11 +147,11 @@ void StrobeFilter::render(const FilterImage& input, FilterImage& output, int /*v
         const int previousValue = (red + green + blue) / 3;
         if (m_BrightTrails) // bright trails fade to black
         {
-            if (detail::toInt(keep * previousValue) > value)
+            if (java::toInt(keep * previousValue) > value)
             {
-                red = detail::toInt(keep * red);
-                green = detail::toInt(keep * green);
-                blue = detail::toInt(keep * blue);
+                red = java::toInt(keep * red);
+                green = java::toInt(keep * green);
+                blue = java::toInt(keep * blue);
                 out[i] = detail::packBits(red, green, blue);
             }
             else
@@ -217,9 +218,9 @@ void SumFilter::addPixels(std::span<const std::uint32_t> pixels)
     ++m_ImageCount;
     for (std::size_t i = 0; i < pixels.size(); ++i)
     {
-        m_Red[i] = detail::addWrapping(m_Red[i], redOf(pixels[i]));
-        m_Green[i] = detail::addWrapping(m_Green[i], greenOf(pixels[i]));
-        m_Blue[i] = detail::addWrapping(m_Blue[i], blueOf(pixels[i]));
+        m_Red[i] = java::addWrapping(m_Red[i], redOf(pixels[i]));
+        m_Green[i] = java::addWrapping(m_Green[i], greenOf(pixels[i]));
+        m_Blue[i] = java::addWrapping(m_Blue[i], blueOf(pixels[i]));
     }
 }
 
@@ -236,7 +237,7 @@ void SumFilter::render(const FilterImage& input, FilterImage& output, int /*vide
     const double factor = m_Mean ? 1.0 / m_ImageCount : m_Brightness;
     const auto scale = [factor](std::int32_t sum)
     {
-        return detail::toInt(detail::min(sum * factor, 255));
+        return java::toInt(java::min(sum * factor, 255));
     };
     for (std::size_t i = 0; i < out.size(); ++i)
     {

@@ -187,8 +187,8 @@ model (I4/C2) must not reproduce the shift
 
 ## Floating point and the Java oracle
 
-Each expression keeps Java's evaluation order and uses `Math.max`/`Math.min` from the shared`nmotrack_java_math` library (`science/java_math.hpp`, also used by K1 and K2; #263 tracks moving the
-other kernels' Java helpers there). Java never fuses multiply-add, so the library and its reference
+Each expression keeps Java's evaluation order and uses `Math.max`/`Math.min` from the shared
+`motrack_java_math` library (`science/java_math.hpp`, which the other kernels use too). Java never fuses multiply-add, so the library and its reference
 test are compiled with `MOTRACK_JAVA_FP_OPTIONS` (`-ffp-contract=off`).
 Max, min, mean, n and the `tracker` statistics, plot data, correlation, nearest points (apart from
 #267), coordinates, slopes, data areas and frequencies are therefore identical to Java; sd and se
@@ -246,6 +246,7 @@ and `UnitPowers`. It shows an empty result as blank or "undefined" rather than 0
 `maximumSpacingError` (above `UNIFORM_SPACING_TOLERANCE`) and the Fourier status to the user,
 names the applicable corrections in a quiet indicator (`correctedFromTracker`, and the Fourier and
 area rules above), and keeps the Tracker workflow of a statistics row per column with the
-correlation in the status bar. `squaredCorrelation` is the shared R² for K3 and the existing
-position-plot fit ([MoTrack #268](https://github.com/mgradwohl/MoTrack/issues/268)). All functions are pure; I4 runs
+correlation in the status bar. `squaredCorrelation` is meant to become the shared R²; K3 still keeps its own
+`doLinearRegression` port ([why](curve-fitting.md)) and the position plot its own fit until
+[MoTrack #268](https://github.com/mgradwohl/MoTrack/issues/268) unifies them. All functions are pure; I4 runs
 them on immutable snapshots, off the GUI thread for large spectra.
