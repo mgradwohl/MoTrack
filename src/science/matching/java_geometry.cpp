@@ -1,6 +1,8 @@
+#include "science/java_math.hpp"
 #include "science/matching/matching_internal.hpp"
 #include "science/matching/template_matcher.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -247,22 +249,9 @@ bool maskContains(const MatchMask& mask, PixelPoint boundsOrigin, double x, doub
 
 int javaRoundToInt(double value) noexcept
 {
-    if (std::isnan(value))
-    {
-        return 0;
-    }
-    // Math.round is floor(value + 1/2) evaluated exactly; value - floor(value) is exact for doubles.
-    const double floor = std::floor(value);
-    const double rounded = (value - floor >= 0.5) ? floor + 1.0 : floor;
-    if (rounded <= static_cast<double>(std::numeric_limits<int>::min()))
-    {
-        return std::numeric_limits<int>::min();
-    }
-    if (rounded >= static_cast<double>(std::numeric_limits<int>::max()))
-    {
-        return std::numeric_limits<int>::max();
-    }
-    return static_cast<int>(rounded);
+    constexpr std::int64_t LOWEST = std::numeric_limits<int>::min();
+    constexpr std::int64_t HIGHEST = std::numeric_limits<int>::max();
+    return static_cast<int>(std::clamp(java::roundToLong(value), LOWEST, HIGHEST));
 }
 
 bool javaDoubleLess(double first, double second) noexcept
@@ -365,8 +354,8 @@ std::optional<std::vector<PixelPoint>> lineSearchPoints(PixelRect searchArea, co
     const double bottom = static_cast<double>(searchArea.y) + searchArea.height;
     const double x0 = searchLine.x0;
     const double y0 = searchLine.y0;
-    // Math.tan, correctly rounded on every platform (javaTan).
-    const double slope = -matching_detail::javaTan(searchLine.angle);
+    // Math.tan, correctly rounded on every platform.
+    const double slope = -java::tan(searchLine.angle);
     Line line{.x1 = x0, .y1 = y0, .x2 = x0 + 1, .y2 = y0 + slope};
     if (std::abs(slope) > LARGE_NUMBER)
     {
