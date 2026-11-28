@@ -106,7 +106,7 @@ unit tests pass with both forms.
 
 Slice B1 moved `motrack_project` off QDom; QtXml is now only a test dependency.
 
-- **Typed loaders** ([`tracker_loaders.hpp`](../src/tracker_loaders.hpp)) read the classes MoTrack models
+- **Typed loaders** ([`tracker_loaders.hpp`](../src/model/tracker_loaders.hpp)) read the classes MoTrack models
   (the TrackerPanel subset, VideoClip and its video, ClipControl, ImageCoordSystem, PointMass, Vector) with
   OSP's property names, `getInt`/`getDouble`/`getBoolean`/`getString` and array conversions, and the media
   class remap. Each load keeps its object node. `LegacyProject` keeps its API and its import policy
@@ -117,7 +117,7 @@ Slice B1 moved `motrack_project` off QDom; QtXml is now only a test dependency.
   refused (#243). Non-UTF-8 encodings are refused (see the intentional differences below). Tracker's loader defaults apply to unsaved values: `length_unit` "m" and, without media,
   StepperClipControl's 100 ms frame duration ([#214](https://github.com/mgradwohl/MoTrack/issues/214)).
   Native files written before #214 that stored the unset values take these defaults when they reopen.
-- **Standard export** composes its edits in `SourceEdits` ([`source_edits.hpp`](../src/source_edits.hpp)),
+- **Standard export** composes its edits in `SourceEdits` ([`source_edits.hpp`](../src/model/source_edits.hpp)),
   an overlay that lets later decisions refine earlier ones (a deletion renumbering an array a rename touched)
   and renders them as one `Patch`. Unedited bytes are copied verbatim; a value that already decodes to the
   intended one keeps its text. New objects use OSP's writer: doubles as `Double.toString`, CDATA only when
