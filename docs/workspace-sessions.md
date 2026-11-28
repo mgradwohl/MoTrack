@@ -20,6 +20,17 @@ the existing group transfer rules. A newly loaded `.trz` can explicitly establis
 baseline; it is not treated as an edit simply because no native companion exists yet. Promoting
 edited live records remains distinct and preserves their dirty membership/history state.
 
+Each record owns a typed `model::TrackerDocument` (`WorkspaceDocument::project`,
+[design](tracker-document.md#behind-workspacedocumentproject)) with the Tracker baseline and its associations inside
+it. Only the record's history changes it: `TrackEdits` is an index-based façade over the document's ID-addressed
+commands and holds two never-rewinding revisions. The history revision advances with every edit, undo, redo, Revert
+and replacement, and save checkpoints use it. The document revision also advances with updates that are not edits
+(`DocumentSession::updateProject` with `model::adoptMediaExtent` for an index, `model::resolveArchiveMedia` for an
+archive member's references), which therefore never mark a record modified. Index-based consumers (the track list,
+marks table, plots, measurements, image-sequence opening, AutoTracker) read `legacyView`, a read-only
+`LegacyProject` the owner caches by (runtime identity, document revision) and that nothing writes through. Workers
+receive copies of the document, which share its immutable parts, and build their own view.
+
 Views borrow data/history through a runtime document ID. Tab order and active selection contain IDs,
 not document copies. Showing, moving or hiding a view preserves its record and undo history. Hiding
 the active view selects its adjacent remaining tab; asynchronous adoption can keep the current
@@ -230,8 +241,8 @@ Cross-tab import and saved layouts are not implemented by this shell; tabsets ar
 
 ## Saved models and per-experiment revert
 
-Each document retains immutable native and Tracker `LegacyProject` baselines, sharing one initial
-snapshot when opened. Completed workspace saves supply their actual captured models; completion
+Each document retains immutable native and Tracker baselines, typed `TrackerDocument` values that share one initial
+snapshot when opened; two baselines match when their typed state is equal. Completed workspace saves supply their actual captured models; completion
 observation order chooses the baseline independently for each output, even if newer live edits make
 the callback stale. Superseded/replaced callbacks cannot replace a newer baseline. A stale legacy
 caller without a captured model leaves that baseline unknown instead of inventing one from live edits.
@@ -245,9 +256,10 @@ A separate monotonic recovery-observation barrier rejects earlier write snapshot
 arrive later. Both observed recovery failures and lock-confirmed journal absence advance it without
 retargeting save destinations. A write dispatched before recovery but physically published afterward
 can supply a known model while its history checkpoint remains stale. Restoration
-copies before mutation, clears only the selected history, preserves the track-ID allocation high-water
-mark and the full extent already discovered for unchanged movie media, while restoring the saved clip
-selection. It retains the document/source/member identities, media bindings and archive ownership. It
+copies before mutation and assigns the saved value through the history, which clears only the selected history,
+advances both revisions (so no cached view survives) and preserves the track-ID allocation high-water
+mark; the full extent already discovered for unchanged movie media is kept, while the saved clip
+selection is restored. It retains the document/source/member identities, media bindings and archive ownership. It
 cancels only that document's jobs; other member histories, jobs and unsaved group membership survive.
 
 **Revert experiment…** confirms the discard, stops the selected experiment's tracking/playback, then
@@ -257,7 +269,9 @@ revert recreates a visible editor at its original tab position and first clip st
 record leaves it hidden. The command clears undo/redo history as stated in its confirmation. It restores
 the last state observed by this session rather than reloading files changed by another application.
 
-Tests: restore cases cover branch-discarded save points and non-reused IDs; stale, failed, replaced
+Tests: `TypedSession.*` covers the façade against B1's history, updates outside history, the cached view and worker
+snapshots, two-document isolation and Revert's counter and movie extent. Restore cases cover branch-discarded save
+points and non-reused IDs; stale, failed, replaced
 and snapshot-less completions; standalone/group paired writes and native reopen; split-pair and
 interrupted-save refusal; appended/replaced members; desktop Cancel/Discard, hidden records and
 modal destruction; preserved movie extent; and an older save callback arriving after recovery.

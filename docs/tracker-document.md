@@ -10,8 +10,11 @@ view and the conversion from the reduced model. B2.2 adds the ID-addressed comma
 `TrackEdits`. B2.3 is implemented
 ([PR #355](https://github.com/mgradwohl/MoTrack/pull/355), [`tracker_compose.hpp`](../src/tracker_compose.hpp)): the descriptor composition makes B1's decision, with B1's bytes,
 on every writer test, corpus case and fixture, and O8 covers the bytes outside nodes (#316); production export still
-uses B1's composition. Nothing in the application uses the commands or the descriptor composition yet. B2.4 and B2.5
-are not implemented. The sections below describe the intended behavior and name the existing code each part replaces. B3
+uses B1's composition. B2.4a is implemented (PR TBD): `WorkspaceDocument::project` is the typed document, `TrackEdits`
+is the index-based façade over the commands, sessions and archive members hold typed baselines and owner-held
+revisions, and index-based consumers read the cached legacy view; export and native files keep their bytes
+([as built](#as-built-in-b24a)). B2.4b and B2.5 are not implemented. The sections below describe the intended behavior
+and name the existing code each part replaces. B3
 then moves the track list, selection and inspector to identities and deletes
 `LegacyProject` and the legacy writer; B4 makes O3–O8 required checks. Wave 2 families build on this model and
 on the [dependency graph](dependency-graph.md) (C0), which the typed document builds and the commands maintain.
@@ -197,6 +200,30 @@ field name stays, so session, group, paired-save and recovery code keep their st
 revision but not the history revision, so they do not mark the document modified, as now. Saved baselines
 become `std::shared_ptr<const TrackerDocument>`, and Revert keeps its rules: the counter's high-water mark and
 a discovered movie extent survive restoration.
+
+**As built in B2.4a.** <a id="as-built-in-b24a"></a>
+- The live owner is `DocumentSession` (also inside each `ArchiveGroupSession` member). Its `TrackEdits` façade holds
+  the `DocumentHistory` and the legacy view cache; `legacyView(session)`, `legacyView(group, member)` and
+  `WorkspaceSession::legacyView(id)` return the cached view, and `DocumentSession::updateProject` installs an update
+  outside history. `DocumentSession::replace` builds the first view on the thread that prepares the session.
+- Opening another document into a reused owner (`DocumentHistory::replace`, the standalone editor window) installs
+  exactly the incoming value with its own allocators, so the identities and `nextTrackId` of an unrelated file do not
+  depend on what the window held before; only Revert (`assign`) and updates carry the allocators forward.
+- The façade keeps one of the two differences from B1's history and reconciles the other. A calibration that changes
+  nothing still records an undo step (`DocumentHistory::recordUnchanged`), so Undo and the modified state behave as
+  before. New names and units pass the codecs: creating or renaming a track with a name standard export cannot store
+  is refused at once rather than at export; the editor generates the names of new tracks itself, so only **Rename
+  track…** shows the difference.
+- Frame-keyed edits made through the façade bring a view that nobody else holds up to date in place
+  (`LegacyViewCache::patch`), as [open question 5](#7-open-questions) recommends; a view handed to a worker is never
+  touched and the next request rebuilds.
+- The native reader (`detail::decodeReducedDocument`, then `typedDocumentFromReduced`) and writer keep versions 5 and
+  6. A file whose stored model the baseline's typed import cannot hold (the `v5-dom-unknown-track` fixture) opens with
+  stale associations and native-only objects, as §3 describes. Its recorded bindings stay beside the document
+  (`WorkspaceDocument::trackerBindingsKept`) for B1's writers alone, so export makes B1's decision with B1's message
+  and a native resave writes them back, as before; they are what version 7 stores as `staleBindings`.
+- Not done yet: `DocumentParts::trackOrder` is still stored. Removing it changes what existing writer, reference and
+  probe tests expect of a reordered track list, which needs a decision first.
 
 ### What `LegacyProject` keeps until B3
 
