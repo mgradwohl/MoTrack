@@ -4,7 +4,8 @@ MoTrack's parity target tracks upstream `SwingJS` ([full-port plan](migration-pl
 This inventory, audited 2026-11-21 against the tip below, lists the desktop behavior and file-format changes made
 after the 6.3.5 release. Each in-scope item (U*n*) and format change (F*n*) maps to requirement IDs; implement
 and test it with the corresponding slice. Refresh this file when the reference is re-pinned. No upstream code was
-built or run for the audit.
+built or run for the audit; [section 5](#5-reference-build-feasibility-desktop-jar-from-the-current-tip) records the
+reference build executed afterwards.
 
 ## 1. Scope, revisions and method
 
@@ -143,53 +144,92 @@ I compared the sets of literal property names in every changed `XML.ObjectLoader
 
 ## 5. Reference-build feasibility (desktop jar from the current tip)
 
-**Feasible.** The steps are mechanical, but they have not been executed here and some risks are unverified.
+**Executed 2026-11-28: feasible and byte-reproducible; the built JAR is a candidate, not the pinned reference.**
+The validation executable stays the official 6.3.5 JAR in `tests/corpus/manifest.json` until the maintainer
+re-pins it. Run on Ubuntu 26.04 x86-64 with Temurin 17.0.21.1+2 only; no Windows or macOS result exists.
 
-**Prebuilt jar in the repo is not a pinnable reference.** At the tip, `distribution/tracker.jar` is:
+**Build.** `python -I -X utf8 tools/reference/build_upstream_reference.py --javac <JDK 17 javac> --check-reproducible`
+fetches both trees by commit SHA into the ignored `.dev-tools/tracker-reference/upstream/`, checks the
+third-party jars, compiles with plain `javac --release 11` (about 10 s) and writes the JAR itself. No upstream
+script is run and no Ant is needed: the script restates the filesets of
+`jarscripts/build-tracker-macosx-jar.xml` (`copy_bin_for_tracker`, `tracker_jar`). Pins live in
+[`tools/reference/upstream-reference.json`](../tools/reference/upstream-reference.json).
 
-- 10,693,757 bytes, SHA-256 `afc0caee1bcbd2796acb53ca936be7dd27ff17b0aaea1f1e2209c240754f7046`.
-- Manifest: Build-Date Nov 19 2026; Created-By `25.0.3+9-LTS (Eclipse Adoptium)`; Ant 1.10.17; class file version 55 (Java 11 target); `OSPRuntime.VERSION` `6.3.5-261118`.
-- The manifest Class-Path lists the JavaCV generic jars, the macOS arm64/x86_64 classifier jars, and `xuggle-xuggler-server-all.jar`.
+| Input | Pin |
+| --- | --- |
+| Tracker `SwingJS` | `34b1b503f6cb55bee031d64ea916bf4f3262504d` (the tip audited above) |
+| OSP `swingJS` | `d49c6ecf41f48dc53fa85af1806241b46f7a90b4` |
+| `xuggle-xuggler-server-all-5.7.0-20210422.000415-2.jar` | 46,328,130 bytes, SHA-256 `5caff5b6…7594524`; the jar the corpus manifest already pins |
+| `javacv.jar` (JavaCV 1.5.14) | 444,567 bytes, SHA-256 `bb421c3d…a036810` |
+| `javacpp.jar` (JavaCPP 1.5.14) | 543,106 bytes, SHA-256 `cb95a82c…c98a82b` |
+| `ffmpeg.jar` (JavaCPP Presets for FFmpeg 8.1.2-1.5.14, bindings only) | 289,137 bytes, SHA-256 `1bc7d6db…2a2fa079` |
 
-It was committed in `13d8cbbb` and its entries are timestamped 16:04 on 2026-11-19. So it most likely corresponds to roughly Tracker `d19bf86c` plus OSP `31179833` [I]. It predates Tracker `610554c8`, `f71dbd6d`, `8e366258`, `035af68b`, `9a343784`, `e01469b9` and `34b1b503`, and OSP `99e4f306`, `263298ab`, `2bf0e3c7` and `d49c6ecf`. It was likely built from a developer working tree with no recorded source revision. Under the plan's provenance rules it is not acceptable as a pinned reference.
+The four jars are compile-time inputs for `media/xuggle` and `media/cv`, downloaded from Tracker's `libraries/`
+at the pinned revision and never committed here. The three JavaCV jars are byte-identical to the Maven
+Central releases (SHA-1 compared). OpenCV, OpenBLAS, SLF4J/Logback and every native classifier jar are not
+needed to compile.
 
-**Packaging script.** `jarscripts/build-tracker-jar.xml` was renamed to `build-tracker-macosx-jar.xml` in `058bcb34` (84% similar).
+**Result.** `tracker-swingjs-34b1b503f6cb-osp-d49c6ecf41f4.jar`: 23,412,494 bytes, SHA-256
+`4ad462dc5dafef930f6a2b128cb4e67f3b7e502a46ace975ac3900fae26f1143`, 2,793 classes and 803 resources,
+`OSPRuntime.VERSION` `6.3.5-261118`. The manifest records both source revisions.
 
-- `basedir=".\"` is Windows-style and `workspace = ../../`.
-- The default target `tracker_jar` depends on `copy_bin_for_tracker`. That target copies precompiled Eclipse outputs `${workspace}/osp/bin` and `${workspace}/tracker/bin` into a temp dir, excluding test/demo/zip/xml/txt.
-- It writes the manifest and jars `**/epsgraphics/ … **/media/, **/tracker/, **/ES6/, **/opensourcephysics/resources/` into `distribution/tracker.jar`.
-- The script's `compile` target runs `javac` **without a classpath**, so it would fail on `media/xuggle` and `media/cv` [I]. A separate explicit compile step is therefore required.
+- **Reproducible.** Two builds in different directories are byte-identical. Entries are sorted, carry a fixed
+  timestamp and are stored uncompressed (hence the size), so the bytes depend only on the sources, the pinned
+  jars and the JDK build. Another JDK build may emit different class bytes; that is untested.
+- **Packaging matches upstream.** Against the tip's committed `distribution/tracker.jar`, every one of the 803
+  resources is byte-identical and the class lists agree except for two anonymous classes that `javac` and
+  Eclipse's compiler number differently (`AutoTracker$Wizard$6$1`/`$7$1`, `DataToolTab$11$1`/`$12$1`).
+  Class bytes differ, as expected between compilers. Where OSP holds a resource under both `src/` and
+  `resources/` with different content (4 files), `src/` wins, as in Eclipse and in the committed jar.
+- **Method control.** The same script on the `version_6.3.5` tags (Tracker `dc064f9`, OSP `d56207b`) yields the
+  official 6.3.5 JAR's 2,732 classes with the same two numbering differences. It reproduces every 6.3.5 XML/coordinate and
+  kernel-oracle baseline below. Four resources differ only in line endings, and three `core/ES6` files are
+  extra because the current packaging rules were applied to the older tree.
+- **The moved tip also builds.** Tracker `cc158b7a` with OSP `9457a547` (the tips on 2026-11-28) compile with
+  the same pinned jars; that JAR was not run in the harness.
 
-**Inputs.**
+**Harness results for the candidate**, compared with the committed 6.3.5 baselines
+(`tools/reference/run_upstream_reference.py --jar <JAR> --java <java> COMMAND…`; nothing is recorded). The
+runner redirects one run of `tools/corpus.py` to the given JAR with only the Xuggle and SLF4J runtime jars,
+so `MovieFactory` uses Xuggle as in 6.3.5.
 
-1. Tracker `34b1b503f6cb55bee031d64ea916bf4f3262504d` and OSP `swingJS` `d49c6ecf` (use full blobs).
-2. Tracker `libraries/`:
-   - `xuggle-xuggler-server-all-5.7.0-20210422.000415-2.jar` (same 46,328,130-byte jar MoTrack already pins).
-   - `slf4j`/`logback` (as now).
-   - JavaCV 1.5.14 set: `javacv`, `javacpp`, `ffmpeg` 8.1.2-1.5.14, `opencv` 4.14.0-1.5.14, `openblas`, plus classifier jars for **macOS arm64/x86_64 and Windows x86_64 only**. There are **no Linux JavaCV natives** in the repo.
-3. A JDK. Upstream used Temurin 25 with a Java 11 target. Temurin 17 (MoTrack's current reference JDK) or 21 with `javac --release 11` should work [I].
-4. Optionally Ant 1.10.x.
+| Command | Result |
+| --- | --- |
+| `reference` (XML/coordinate API) | 84 of 84 cases agree |
+| `ode-`, `expression-`, `filter-`, `analysis-`, `motion-`, `match-oracle` | all agree |
+| `fit-oracle`, `sampling-oracle` | agree after a one-line adaptation each; unadapted, neither program runs (below) |
+| `state-oracle` (Xvfb, application loader) | 83 loaded-state dumps agree; the 26 registered known defects still reproduce |
+| `session` (Xvfb, load/save/reopen) | 74 cases: 71 pass and the 3 registered known-defect cases still reproduce |
 
-**Steps** (do not run any upstream scripts other than reviewed ant/javac steps):
+No difference from 6.3.5 is visible in the current corpus. It was assembled for 6.3.5 behavior, so this
+result does not test the U1–U24 and F1–F7 items.
 
-1. Lay out `W/tracker` and `W/osp` as siblings.
-2. Compile OSP: `javac --release 11 -encoding UTF-8 -d W/osp/bin` over `W/osp/src/**/*.java`. The jar excludes `demo`, `demoJS`, `test`, `testing`, `csm`, `davidson` and `debugging`, so those can be skipped. Then copy the non-Java resources from both `W/osp/src` and `W/osp/resources` (the swingJS branch added a top-level `resources/org/opensourcephysics/resources/...` tree) into `bin`.
-3. Compile Tracker: `javac --release 11 -cp W/osp/bin:W/tracker/libraries/*` with output to `W/tracker/bin`. Copy `src/**` resources, plus `W/tracker/resources/ES6/*`, which the camera server serves from the classpath.
-4. Package: run `ant -f jarscripts/build-tracker-macosx-jar.xml tracker_jar` on Windows (because of the `.\` basedir), or an equivalent `jar` command with the same includes, excludes and manifest.
-5. Run in the existing harness exactly as now, with an explicit classpath of jar + Xuggle + SLF4J and **no JavaCV jars**. `MovieFactory` then falls back to Xuggle [V], which keeps 6.3.5-equivalent movie timing and the `XuggleVideo` class name. A separate, explicitly selected JavaCV variant (Windows/macOS only) can characterize U2/F2.
-6. Pin the bytes and SHA-256, record JDK/ECJ provenance, and re-run the corpus plus the 237 edited actual-Tracker cases.
+**Harness drift found.**
 
-Expected deltas on re-run:
+- Every program in `tools/reference/` refuses a JAR whose `OSPRuntime.VERSION` is not exactly `6.3.5`, and the
+  baselines carry that label. The runner substitutes the literal in scratch copies; a re-pin needs a real
+  version field in the manifest and the programs.
+- `FitOracle.java` loads `DatasetCurveFitter$NumberField` reflectively; OSP renamed it `DCFNumberField`.
+- `SamplingOracle.java` subclasses `TrackerPanel` through `TrackerPanel(boolean)`, which no longer exists.
 
-- `semantic_version` string.
-- Unknown `maximized_view`/`divider_fractions` only if a fixture maximizes a view.
-- stderr debug lines.
-- Possible UI-session differences from the compact trackbar default, if any case drives the trackbar.
+**The prebuilt jar in the repo is still not a pinnable reference.** At the audited tip, `distribution/tracker.jar`
+(10,693,757 bytes, SHA-256 `afc0caee1bcbd2796acb53ca936be7dd27ff17b0aaea1f1e2209c240754f7046`) was built on
+2026-11-19 by Eclipse and Ant from a working tree with no recorded source revision, before seven Tracker
+and four OSP commits of the audited pair [I].
 
-**Unverified risks.**
+**Remaining before a re-pin can be proposed.**
 
-- Upstream compiles with Eclipse (ECJ). Plain `javac` acceptance of the tip sources is untested; the `504055ad` "duplicate getText() method" incident shows the branch moves fast.
-- The tip is an active beta branch with very frequent commits (2026-11-19/20). A reference should pin an exact pair rather than "latest".
+1. Choose the pair to pin; upstream moved again within a week, and the choice sets which U/F items apply.
+2. Corpus cases and expected values for the post-6.3.5 items, which is the reason for the newer reference.
+3. A manifest entry for a built reference (source revisions, JDK build, build script) and version handling in
+   the harness programs, including the two oracle adaptations.
+4. GUI and media stack: only Xuggle on Linux was run. The JavaCV path (U2/F2) has natives for macOS and
+   Windows x86-64 only in the Tracker repository, so it cannot run on the Linux reference host as shipped.
+5. The `roundtrip` (MoTrack exports reopened in Tracker), `xml-oracle` and `library-oracle` commands were not
+   run against the candidate.
+6. Licence notes: the Xuggle jar carries no licence file and the FFmpeg preset's terms were not audited. The
+   jars stay development-only downloads either way.
+7. A second platform and JDK build for the byte-reproducibility claim.
 
 ## 6. Newer desktop releases
 
