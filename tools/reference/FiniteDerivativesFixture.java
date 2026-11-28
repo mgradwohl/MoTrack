@@ -32,8 +32,8 @@ public final class FiniteDerivativesFixture {
 
     public static void main(String[] args) {
         try {
-            if (args.length != 1 || !OSPRuntime.VERSION.equals("6.3.5"))
-                throw new IllegalArgumentException("Usage (Tracker 6.3.5): FiniteDerivativesFixture fresh-output.trk");
+            if (args.length != 1 || !OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION")))
+                throw new IllegalArgumentException("Usage (Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION") + "): FiniteDerivativesFixture fresh-output.trk");
             Path path = Path.of(args[0]).toAbsolutePath();
             if (Files.exists(path)) throw new IllegalArgumentException("Fixture output already exists");
             Locale.setDefault(Locale.US);

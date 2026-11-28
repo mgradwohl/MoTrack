@@ -3592,9 +3592,12 @@ class CorpusTests(unittest.TestCase):
                              (["state-oracle"], "check_state_oracle")]:
             for flag in [False, True]:
                 arguments = ["corpus.py", *argv, "--java", "j", *(["--xvfb-abstract-socket"] if flag else [])]
-                with self.subTest(argv=arguments), patch.object(sys, "argv", arguments), \
-                        patch.object(corpus, "load_manifest", return_value={}), patch.object(corpus, target) as check:
+                # main() also tells the Java reference programs which Tracker version the manifest pins.
+                manifest = {"reference": {"version": "6.3.5-test"}}
+                with self.subTest(argv=arguments), patch.object(sys, "argv", arguments), patch.dict(os.environ), \
+                        patch.object(corpus, "load_manifest", return_value=manifest), patch.object(corpus, target) as check:
                     corpus.main()
+                    self.assertEqual(os.environ[corpus.REFERENCE_VERSION_VARIABLE], "6.3.5-test")
                 self.assertIs(check.call_args.kwargs["abstract_socket"], flag)
         for argv in [["state-check", "--probe", "p"], ["reference"], ["check", "--probe", "p"]]:
             with self.subTest(argv=argv), patch.object(sys, "argv", ["corpus.py", *argv, "--xvfb-abstract-socket"]), \
@@ -4678,7 +4681,7 @@ class XmlOracleTests(unittest.TestCase):
             archive.writestr("duplicate.trk", '<object class="one"/>')
             archive.writestr("image.png", b"\x89PNG")
             archive.writestr("folder/", "")
-        self.manifest = {"reference": {"file": "tracker.jar"},
+        self.manifest = {"reference": {"file": "tracker.jar", "version": "6.3.5"},
                          "cases": [{"id": "experiment", "file": "experiment.trk"}, {"id": "archive", "file": "archive.trz"}]}
         for replacement in (patch.object(corpus, "COMMITTED_FIXTURES", self.committed), patch.object(corpus, "OSP_FIXTURES", self.osp),
                             patch.object(corpus, "verify_file")):
@@ -4864,7 +4867,7 @@ class XmlOracleTests(unittest.TestCase):
                 corpus.main()
         with patch.object(sys, "argv", ["corpus.py", "xml-oracle", "--probe", "p", "--java", "j", "--cache", str(self.root),
                                         "--reports", str(self.root / "out")]), \
-                patch.object(corpus, "load_manifest", return_value=self.manifest), \
+                patch.object(corpus, "load_manifest", return_value=self.manifest), patch.dict(os.environ), \
                 patch.object(corpus, "check_xml_oracle") as check:
             corpus.main()
         check.assert_called_once_with(self.manifest, self.root, "j", "p", self.root / "out", False)

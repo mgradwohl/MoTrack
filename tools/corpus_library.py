@@ -911,6 +911,7 @@ def native_open(probe, path, output, cache):
 def compile_reference(java, cache):
     """Compile the existing TrackerReference once instead of per file (source-launcher compiles each run)."""
     manifest = corpus.load_manifest()
+    corpus.expect_reference_version(manifest["reference"]["version"])
     classes = cache / "library" / "classes"
     if classes.exists():
         shutil.rmtree(classes)
