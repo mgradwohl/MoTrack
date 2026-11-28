@@ -62,8 +62,8 @@ non-blocking indicator (status or diagnostics, no pop-up) naming the corrections
 
 ## Current status
 
-Snapshot **2026-11-21**, main at [`b22029b`](https://github.com/mgradwohl/MoTrack/commit/b22029b4e1bdf9eb5911d3a2ca53d3b779fb3edc)
-(after [#165](https://github.com/mgradwohl/MoTrack/pull/165)). Each listed PR passed review and the
+Snapshot **2026-11-28**, main at [`e456f02`](https://github.com/mgradwohl/MoTrack/commit/e456f02)
+(after [#394](https://github.com/mgradwohl/MoTrack/pull/394)). Each listed PR passed review and the
 required checks in force at its merged revision; its description records the evidence. The edited
 actual-Tracker round-trip suite has run on Linux CI for every writer PR since #45.
 
@@ -73,7 +73,10 @@ independent vector editing, undo/redo, distance calibration, axes, transient dis
 position/velocity/speed/acceleration/momentum/energy plots, a straight-line fit, CSV export,
 template-based AutoTracker off the UI thread, native save/reopen, audited standard `.trk`/`.trz` saving
 with a paired `.motrack` companion and recovery, portable archive export, a tabbed multi-experiment
-workspace and per-experiment Revert. English, French, German and Spanish catalogs exist.
+workspace and per-experiment Revert, Tracker tabsets and `.zip` experiments, opening from the command line,
+drops and macOS open requests, native camera capture and a catalog for every Tracker locale. Wave 0's
+libraries (the OSP layer, kernels K1–K8, the library model and the dependency core) are merged but mostly
+not yet used by the application; see [next slice and handoff](#next-slice-and-handoff).
 
 | Area | Merged PRs |
 | --- | --- |
@@ -90,8 +93,14 @@ workspace and per-experiment Revert. English, French, German and Spanish catalog
 | Workspace registry, shared services, bound editors, input preparation | [#160](https://github.com/mgradwohl/MoTrack/pull/160)–[#163](https://github.com/mgradwohl/MoTrack/pull/163) |
 | Tabbed desktop shell and per-experiment Revert | [#164](https://github.com/mgradwohl/MoTrack/pull/164), [#165](https://github.com/mgradwohl/MoTrack/pull/165) |
 | Wave 0 A1: lossless OSP XMLControl layer (`motrack_osp`) with O1/O2 oracles | [#197](https://github.com/mgradwohl/MoTrack/pull/197) |
+| Wave 0 A2 (library corpus and census) and A3 (loaded-state oracle, known-defect registry) | [#238](https://github.com/mgradwohl/MoTrack/pull/238), [#199](https://github.com/mgradwohl/MoTrack/pull/199) |
+| Wave 0 kernels K1–K8 | [#191](https://github.com/mgradwohl/MoTrack/pull/191), [#177](https://github.com/mgradwohl/MoTrack/pull/177), [#260](https://github.com/mgradwohl/MoTrack/pull/260), [#223](https://github.com/mgradwohl/MoTrack/pull/223), [#248](https://github.com/mgradwohl/MoTrack/pull/248), [#237](https://github.com/mgradwohl/MoTrack/pull/237), [#239](https://github.com/mgradwohl/MoTrack/pull/239), [#250](https://github.com/mgradwohl/MoTrack/pull/250) |
+| Wave 0 L1 library collection model; wave 2 C0 dependency core | [#318](https://github.com/mgradwohl/MoTrack/pull/318) (merge train), [#264](https://github.com/mgradwohl/MoTrack/pull/264) |
+| Wave 1 B1 typed loaders and export on `motrack_osp`; tabsets | [#294](https://github.com/mgradwohl/MoTrack/pull/294), [#169](https://github.com/mgradwohl/MoTrack/pull/169), [#363](https://github.com/mgradwohl/MoTrack/pull/363) |
+| Wave 1 B2 and B3 designs; B2.1 typed document, B2.2 commands and history, B2.3 descriptor composition | [#324](https://github.com/mgradwohl/MoTrack/pull/324), [#351](https://github.com/mgradwohl/MoTrack/pull/351), [#337](https://github.com/mgradwohl/MoTrack/pull/337), [#354](https://github.com/mgradwohl/MoTrack/pull/354), [#355](https://github.com/mgradwohl/MoTrack/pull/355) |
+| Locales and text policy, desktop opening, camera capture | [#270](https://github.com/mgradwohl/MoTrack/pull/270), [#298](https://github.com/mgradwohl/MoTrack/pull/298), [#371](https://github.com/mgradwohl/MoTrack/pull/371), [#259](https://github.com/mgradwohl/MoTrack/pull/259), [#360](https://github.com/mgradwohl/MoTrack/pull/360), [#285](https://github.com/mgradwohl/MoTrack/pull/285) |
 
-The [corpus](../tests/corpus/README.md) holds 80 distinct pinned cases. Its actual-Tracker acceptance
+The [corpus](../tests/corpus/README.md) manifest holds 84 pinned cases. Its actual-Tracker acceptance
 suite (237 edited load/save/fresh-reopen cases plus native reimport) runs in CI on every PR. Known
 Tracker 6.3.5 defects stay explicitly unaccepted with strict MoTrack guards and independent expected
 values: vector-sum member loss ([#63](https://github.com/mgradwohl/MoTrack/issues/63)), unvisited
@@ -104,6 +113,42 @@ Major current limits: standard writes cover only the audited schemas in the
 saved views and cross-tab import are unfinished; the track/coordinate models are reduced;
 AutoTracker and plotting are basic; there are no particle models, persistent measurement tools,
 video filters, Data Tool, Library Browser or video export. The README describes available interactions.
+
+### Next slice and handoff
+
+This section is the starting point for whoever continues the port, on any machine. Keep it to the next
+steps and in-flight state; requirements stay in the matrix and designs in their own documents.
+
+**Critical path (sequential, wave 1).** Every wave-2 family waits on it.
+
+1. **B2.4a, type switch** (next; not started): `WorkspaceDocument::project` becomes `model::TrackerDocument`,
+   with `LegacyProject` a read-only derived view ([design](tracker-document.md)).
+2. **B2.4b** (production export through the descriptor composition) and **B2.5** (native version 7), in
+   parallel after B2.4a.
+3. **B3**, the ID-based track list, selection and inspector, which deletes `LegacyProject` and the legacy
+   writer ([design](track-ui.md)), then **B4**, which makes O3–O8 required CI gates.
+
+**Side work that does not touch the critical path's files** may run in parallel, one PR each: the open
+MoTrack issues for merged kernels and workflows, upstream filings for confirmed reference defects, and the
+remaining A2 items (a source-built post-6.3.5 reference, a corpus file from 6.3.5 or later, the codec matrix).
+
+**Decisions taken (maintainer, 2026-11-28).** Native version 7 stores the import baseline with the full
+typed state, as the B2 design recommends; the Architecture table's native-format row is updated to match.
+Status documents get their factual errors fixed as they are found; the long history sections of the format,
+paired-saving, name-reference and corpus guides are trimmed only when their slice is touched.
+
+**Working on another machine.**
+
+- `tools/setup-dev.sh` automates Ubuntu 24.04 x86-64, macOS and (as `setup-dev.ps1`) Windows only; it stops
+  on any other Linux release. Nothing under `.dev-tools` or `build` is committed, so a new checkout needs
+  setup, including a several-minute FFmpeg build, before the first C++ build.
+- Actual-Tracker checks (`tools/corpus.py` session, round-trip and oracle commands) need Java 17 and Xvfb
+  and run on Linux only; the committed fixtures let every platform run the comparisons without Java.
+  The pinned JAR and real experiments download into `.dev-tools/tracker-reference` of each checkout.
+- These need a person at the machine and stay open until someone records the result: real-camera checks
+  ([steps](camera-capture.md#checking-with-a-real-camera)) and interactive file-manager opening (#68).
+- Agent tools may keep private notes outside the repository; anything another agent needs belongs here or
+  in [AGENTS.md](../AGENTS.md).
 
 ### Phase 4 remaining work
 
@@ -227,7 +272,7 @@ the standard writers patch the original XML through QDom with many layout guards
 | Identities and commands | `ObjectId` generalizes `TrackId` to every addressable object (tracks, functions, parameters, filters, views) with the same never-rewinding counter. Commands are `SetField`, `Insert`, `Remove` and `Batch` (AutoTracker runs, multi-selection); a removed object keeps its source binding, so undo restores its original bytes. Copy-on-write object sharing keeps saved baselines and worker snapshots cheap. |
 | Science (`motrack_science`, new) | Qt-free kernels on immutable snapshots: track data columns (Tracker's DatasetManager), coordinate systems and reference frames, derivatives and motion filters, an OSP-compatible expression parser, fitting, ODE solvers, statistics/integration/FFT, video filter kernels, template matching, RGB/line sampling. Each kernel is checked against the OSP/Tracker class it ports, called headless in Java. |
 | Media, workspace and views | The existing media pipeline, workspace sessions, paired save and recovery remain. Views (plot/table/world/page, track controls, inspectors, Data Tool, builders, Library Browser) consume the typed model and science results; only the GUI thread updates widgets. |
-| Native format | Proposed, not implemented; the [B2 design](tracker-document.md#7-open-questions) recommends storing the import baseline with the full typed state instead of re-rendered XML. Version 7 stores the current rendered Tracker XML, an identity sidecar (object ID ↔ node path), the ID counter and MoTrack-only extension data. Versions 2–6 still open: their original XML imports into `TrackerDocument` and the reduced JSON edits apply on top; unknown associations from versions 2–3 remain explicit. Version 1 retained no source XML, so its documents keep native-only editing and standard export stays refused, as today. Group envelopes keep their UUIDs. |
+| Native format | Decided (2026-11-28), not implemented (B2.5): version 7 stores the import baseline with the full typed state, the object identities and bindings, the ID counter and MoTrack-only extension data, as the [B2 design](tracker-document.md) specifies; it does not store re-rendered Tracker XML. Versions 2–6 still open: their original XML imports into `TrackerDocument` and the reduced JSON edits apply on top; unknown associations from versions 2–3 remain explicit. Version 1 retained no source XML, so its documents keep native-only editing and standard export stays refused, as today. Group envelopes keep their UUIDs. |
 | Dependencies | Explicit references and a checked dependency graph drive sums, centers of mass, reference frames, attachments, custom functions, filtered clones and models. Recompute only affected results, reject cycles and dangling references, and invalidate by document revision. Names are labels, not identity; see the [source name/reference design](tracker-name-references.md). The Qt-free [dependency graph](dependency-graph.md) core (C0) is a library that no family evaluates through yet. |
 | Saves and services | Stage and validate both outputs of a paired save, retain recoverable valid files and report partial failures; standard exports never depend on a `.motrack` reader. Filesystem dialogs, clipboard, network/library access and printing stay at adapters. User documents never execute imported code; external-model exchange uses a documented data boundary. |
 
@@ -293,7 +338,7 @@ numbers until each row is re-mapped with its slice.
 | 1 Reference and corpus | wave 0 (A2) | Partial: [#238](https://github.com/mgradwohl/MoTrack/pull/238) adds the hash-pinned real-world library corpus (Tracker 3.00–6.3.3) and its census. Gap: no file from 6.3.5 or a later upstream build yet, so the gate's "4.x–6.3.5 and later upstream builds" range is not covered. Open: post-6.3.5 reference build, inventory, provenance, source mapping, codec matrix. |
 | 2 Preserve documents and identities | waves 0–1 (A1, B2) | Audited slices merged; ObjectId generalization in B2. |
 | 3 Standard round trips | wave 1 | Audited slices merged; open until its gate above passes for the complete baseline. |
-| 4 Multi-document and shared UI | waves 1–2 (B3, C7) | Workspace, shell and Revert merged; Tracker tabsets (#150) on `motrack_osp` in [PR #169](https://github.com/mgradwohl/MoTrack/pull/169), stacked on B1; saved views and cross-tab import open. |
+| 4 Multi-document and shared UI | waves 1–2 (B3, C7) | Workspace, shell, Revert and Tracker tabsets (#150, [PR #169](https://github.com/mgradwohl/MoTrack/pull/169)) merged; saved views and cross-tab import open. |
 | 5 Coordinates and mechanical tracks | wave 2 (C0–C4) | Open. The C0 [dependency core](dependency-graph.md) exists as a library built ahead of B2; typed-model integration and every family remain. |
 | 6 Media and image transformations | waves 0, 2 (K6, C6) | Open: K6 video filter kernels ([video filters](video-filters.md)); media matrix, filter pipeline and saved filters in C6. |
 | 7 Automated and image-based measurement | wave 2 (C6) | Open. |

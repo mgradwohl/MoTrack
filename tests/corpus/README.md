@@ -1,6 +1,6 @@
 # Tracker compatibility corpus
 
-This is the first reproducible seed for [full-port phase 1](../../docs/migration-plan.md#implementation-order-and-exit-gates).
+This is the reproducible reference corpus for [slice A2 (former phase 1)](../../docs/migration-plan.md#implementation-order-and-exit-gates). The sections below were written slice by slice and keep their original wording and counts; [manifest.json](manifest.json) is the current case list (84 cases on 2026-11-28).
 It compares MoTrack's importer and coordinate calculations with snapshots produced by the actual OSP
 XML loader and `ImageCoordSystem` implementation bundled in the official **Tracker 6.3.5** JAR.
 

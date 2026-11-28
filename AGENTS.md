@@ -9,6 +9,8 @@ than maintaining competing copies. The user's instructions and authorization tak
 - [README.md](README.md): current user workflows, supported features, and setup entry points.
 - [CONTRIBUTING.md](CONTRIBUTING.md): C++ conventions, dependencies, build commands, coverage, and PR process.
 - [Migration plan](docs/migration-plan.md): architecture, Tracker compatibility, and unfinished milestones.
+  Start a session at its [next slice and handoff](docs/migration-plan.md#next-slice-and-handoff) section and
+  update that section when the next slice or an in-flight branch changes.
 - [Tracker issue triage](docs/upstream-issues.md): upstream reports, native filings, feature decisions,
   and regressions to address in the corresponding port phase.
 - [Review checklist](docs/code-review.md): apply to each proposed diff, including your own.
@@ -54,9 +56,10 @@ to it elsewhere. Do not describe planned functionality or unavailable tooling as
   A `.motrack` companion is allowed alongside standard files; native-only saving is not the compatibility
   target. Retain unknown source content and validate exported edits by reopening them in Java Tracker.
 - Follow the [full-port implementation order](docs/migration-plan.md#implementation-order-and-exit-gates)
-  and its [architecture](docs/migration-plan.md#architecture). The OSP XMLControl layer and typed
-  `TrackerDocument` are planned (waves 0–1), not yet implemented. New model work targets them rather than
-  growing `LegacyProject` or the QDom writers; until slice B3 retires those, fixes for data loss, crashes
+  and its [architecture](docs/migration-plan.md#architecture). The OSP XMLControl layer (`motrack_osp`) and
+  the typed `TrackerDocument` (`motrack_model`) are merged, but the application still edits and exports
+  through `LegacyProject` until B2.4. New model work targets the typed model rather than growing
+  `LegacyProject` or the legacy writer; until slice B3 retires those, fixes for data loss, crashes
   or incorrect science in the current code remain required, and workspace features may keep using them
   where the plan schedules their move (for example tabsets in B1).
   Update its requirement/status matrix with each completed slice. Keep status docs concise: the matrix
