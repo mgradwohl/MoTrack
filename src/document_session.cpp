@@ -40,14 +40,18 @@ void DocumentSession::replace(WorkspaceDocument incoming, const QString& source,
     SaveState state;
     state.reset(source, kind);
     const auto baseline = std::make_shared<const model::TrackerDocument>(incoming.project);
-    // The history installs the typed document, so that both revisions advance and no cached view survives. It either
-    // installs the document or throws before anything changed; the rest only moves.
+    // The history installs the typed document, so that both revisions advance and no cached view survives. Everything
+    // that allocates (the save state, the baseline, the installed value) has run or throws before the session changes;
+    // what follows only swaps and moves. Those moves do not throw with libc++ or libstdc++; MSVC's STL can allocate when
+    // it moves a hash table, and a failure there would leave the new project with the previous document's other fields.
     history.replace(document.project, std::move(incoming.project));
     incoming.project.swap(document.project);
     document = std::move(incoming);
     m_SaveState = std::move(state);
     m_SavedProjects.fill(baseline);
-    // The first legacy view is built here, on the thread that prepares the session (the open worker).
+    // The first legacy view is built here, on the thread that prepares the session: the open worker for the workspace,
+    // the GUI thread for the standalone editor. If building it fails, the session is replaced and the view is built on
+    // the next request.
     static_cast<void>(history.view(document.project));
 }
 

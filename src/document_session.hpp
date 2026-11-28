@@ -77,8 +77,9 @@ class DocumentSession
 };
 
 /// The read-only legacy view of the session's live document, for index-based consumers until B3. The session's
-/// history caches it by (runtime identity, document revision); the first one is built where the session is prepared
-/// (the open worker). Owner thread only; the returned view is immutable and may be handed to a worker.
+/// history caches it by (runtime identity, document revision); the first one is built where the session is prepared:
+/// on the open worker for the workspace (`prepareWorkspaceInput`), on the GUI thread for the standalone editor, whose
+/// `MainWindow::applyProject` replaces its session there. Owner thread only; the returned view is immutable.
 [[nodiscard]] std::shared_ptr<const LegacyProject> legacyView(const DocumentSession& session);
 
 } // namespace motrack

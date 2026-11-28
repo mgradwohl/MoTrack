@@ -738,6 +738,9 @@ bool LegacyViewCache::patch(DocumentStamp from, DocumentStamp to, const std::fun
 {
     // Two owners are this cache's own pointers. Only the owner thread hands the view out, so nobody can take a third
     // while this runs; a worker that releases its copy concurrently only makes the count look shared, which rebuilds.
+    // The test covers shared pointers only: a caller that keeps a reference or a raw pointer into the view (as the
+    // editor does on the owner thread) is not counted. That is sound while no view is handed to a worker by reference
+    // and no worker reads one that the owner thread may edit; B3 must replace this test before it does either.
     if (!m_Own || m_Stamp != from || m_Own.use_count() != 2)
     {
         return false;

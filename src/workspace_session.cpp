@@ -273,16 +273,14 @@ bool WorkspaceSession::applyMovieIndex(const WorkspaceJobToken& token,
     auto& session = entry.source->group ? *entry.source->group->findMember(entry.member).session : *entry.source->standalone;
     auto& document = session.document;
     // The discovered extent is not an edit: a document operation that leaves the history and its save heads alone.
-    // Prepared first, so that a failed allocation changes nothing.
-    std::optional<model::TrackerDocument> extended;
+    // It is installed first, because building and installing it can fail to allocate; nothing has changed then. The
+    // index fields after it are only moved or copied by value.
     if (const auto extent = indexedMediaExtent(document.project, frameCount))
-        extended = model::adoptMediaExtent(document.project, extent);
+        session.updateProject(model::adoptMediaExtent(document.project, extent));
     document.movie = true;
     document.movieTimeline = std::move(timeline);
     document.movieFrameTimes = std::move(frameTimes);
     document.movieTimeBase = timeBase;
-    if (extended)
-        session.updateProject(*std::move(extended));
     return true;
 }
 

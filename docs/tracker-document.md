@@ -208,7 +208,9 @@ a discovered movie extent survive restoration.
 - The live owner is `DocumentSession` (also inside each `ArchiveGroupSession` member). Its `TrackEdits` façade holds
   the `DocumentHistory` and the legacy view cache; `legacyView(session)`, `legacyView(group, member)` and
   `WorkspaceSession::legacyView(id)` return the cached view, and `DocumentSession::updateProject` installs an update
-  outside history. `DocumentSession::replace` builds the first view on the thread that prepares the session.
+  outside history. `DocumentSession::replace` builds the first view where the session is prepared: on the open worker
+  for the workspace, and on the GUI thread for the standalone editor, whose `MainWindow::applyProject` replaces its
+  session there.
 - Opening another document into a reused owner (`DocumentHistory::replace`, the standalone editor window) installs
   exactly the incoming value with its own allocators, so the identities and `nextTrackId` of an unrelated file do not
   depend on what the window held before; only Revert (`assign`) and updates carry the allocators forward.
@@ -594,12 +596,14 @@ R02–R04 rows of the migration plan and the status line of this document.
   Revert on typed baselines with owner-held revisions; non-edit updates as document operations. Export still
   runs B1's writer over the legacy view, and native files stay v5 and v6. `DocumentParts::trackOrder` stays, kept
   equal to the export order by B2.2's commands.
-- Files: `src/workspace_document.*`, `src/document_session.*`, `src/archive_group_session.*`,
-  `src/workspace_session.*`, `src/workspace_input.cpp`, `src/main_window.*`, `src/bound_workspace.cpp`,
-  `src/track_edits.*`, `src/track_identity.*`, `src/tracker_archive.*`, `src/tracker_image_package.cpp`,
-  `src/paired_save.cpp`, `src/measurements.*`, `src/model/tracker_document.*`, `src/model/commands.*`,
-  `src/legacy_view.cpp`; `docs/workspace-sessions.md`. Existing tests change only where they build a
-  `LegacyProject` directly.
+- Files, as built: `src/workspace_document.*`, `src/workspace_document_codec.hpp`, `src/document_session.*`,
+  `src/archive_group_session.*`, `src/archive_group.cpp`, `src/workspace_session.*`, `src/workspace_input.cpp`,
+  `src/workspace_window.cpp`, `src/main_window.*`, `src/bound_workspace.cpp`, `src/track_edits.*`,
+  `src/track_identity.*`, `src/tracker_archive.*`, `src/tracker_image_package.cpp`, `src/tracker_writer.cpp`,
+  `src/paired_save.cpp`, `src/legacy_project.*`, `src/legacy_view.*`, `src/model/tracker_document.*`,
+  `src/model/commands.*`, `src/model/document_history.*`; `benchmarks/autotracker_benchmark.cpp`;
+  `docs/workspace-sessions.md`. `measurements.cpp` reads the legacy view and did not change. Existing tests change
+  only where they build a `LegacyProject` directly.
 - Exit: the full wave-1 gate on Windows, macOS and Linux CI with no user-visible change; the two-document
   isolation tests pass.
 
