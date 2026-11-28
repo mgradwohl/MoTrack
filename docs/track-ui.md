@@ -2,12 +2,15 @@
 
 This is the design and implementation plan for slice B3 of wave 1 in the
 [full-port plan](migration-plan.md#implementation-order-and-exit-gates): "ID-based track list/selection and
-descriptor-driven inspector; delete `LegacyProject` and the QDom writer." **Status:** design only; nothing here is
-implemented. B3 follows B2 ([design](tracker-document.md)): B2.1 has landed
-([PR #337](https://github.com/mgradwohl/MoTrack/pull/337)); B2.2 (commands and history) and B2.3 (export
-composition) are being built; B2.4a, B2.4b and B2.5 are not started. Names this document takes from the B2
-design, such as `SetField`, `Batch`, `DocumentHistory` and the document revision, mean what that design says;
-they are not merged code. Wave 2 lands each family's interface PR after B3 (the plan in
+descriptor-driven inspector; delete `LegacyProject` and the QDom writer." **Status:** B3.1 is implemented
+([PR #408](https://github.com/mgradwohl/MoTrack/pull/408), [as built](#b31-as-built)): the field semantics,
+`validateField` and `trackRows` exist in `motrack_model`, and nothing in the application uses them yet. The rest is
+design only. B3 follows B2 ([design](tracker-document.md)): B2.1, B2.2 (commands and history) and B2.3 (export
+composition) have landed ([PR #337](https://github.com/mgradwohl/MoTrack/pull/337),
+[#354](https://github.com/mgradwohl/MoTrack/pull/354), [#355](https://github.com/mgradwohl/MoTrack/pull/355));
+B2.4a, B2.4b and B2.5 are not merged. Names this document takes from the B2 design, such as `SetField`, `Batch`,
+`DocumentHistory` and the document revision, mean what that design says. Wave 2 lands each
+family's interface PR after B3 (the plan in
 [#172](https://github.com/mgradwohl/MoTrack/issues/172)), so the inspector must take any family's descriptors
 without a widget written for that family.
 
@@ -386,6 +389,32 @@ Each PR depends on merged PRs only and updates the R04, R06, R21 and R25 rows an
   `tests/model/descriptor_semantics_test.cpp`, `tests/model/track_rows_test.cpp`, `CMakeLists.txt`. B2.3 also
   adds to `descriptors.*`; separate members and functions keep that conflict textual.
 - Exit: every typed field has semantics; `validateField` agrees with `SetField` on every sample; coverage holds.
+
+#### B3.1 as built
+
+Decisions where the merged code differed from what this design assumed, or the design was silent:
+
+- **Semantics beside the descriptors.** `fieldSemantics(family, id)` returns a `FieldSemantics` (quantity, domain,
+  reference slots, components, key policy) from tables parallel to B2.1's, which stay unchanged; a `static_assert`
+  pairs every descriptor with its entry. The slots member is `referenceSlots`, because Qt defines `slots` as a macro,
+  and `slotSemantics` gives the layout of a reference-only descriptor. Only the variants B2's fields need exist:
+  choices, colours and variable-length elements come with the wave-2 fields that use them.
+- **Refusals.** `validateField(family, field, value)` returns `std::expected<void, FieldRefusal>` and takes the value
+  type of `SetField` (`FieldInput`, which is `CommandValue`). It reads no document, so stale values, element keys and
+  family invariants stay with the command. A refused command carries the code in `CommandError::refusal`.
+- **Follow-up after B2.4a: `keyFrames` and the single check.** PointMass `keyFrames` is the one typed field without
+  semantics: B2.4a gives it an element-addressed form, and its semantics follow that merge. `validateField` refuses it
+  as an unknown field, and the tests list the exception by name. For the same reason `SetField` still decides with
+  B2.2's own domain check and takes only the refusal code from `validateField`; the tests require both to agree on
+  every sample, for the synthetic fixture and every typed object of the corpus. The follow-up makes `SetField` call
+  `validateField` and deletes the second check.
+- **Rows.** `trackRows` returns user tracks, then tools, as Tracker's Select menu lists them, each group in export
+  order; unbound Unknown tracks (the class-only placeholders of a document without a usable baseline, which standard
+  export never writes) come last in document order. The kind is `Typed` for a typed family and `Preserved` for an
+  Unknown object, whatever its class. The class table follows `TrackerPanel.addTrack`: `CoordAxes`, `TapeMeasure`
+  (a calibration or a measuring tool by its `readonly` flag, a tool either way), `Protractor`, `CircleFitter`,
+  `Calibration`, `OffsetOrigin` and `PerspectiveTrack` are tools, and every other class is a user track. A row's
+  reference dangles only when it is bound to a deleted object; a saved name that never resolved is not counted.
 
 **B3.2 — ID-based track list and selection** (after B2.4a and B3.1; parallel with B2.4b and B2.5)
 - Content: `TrackListModel` and the list dock, `TrackSelection` with its keys and rules, the enablement table,
