@@ -191,26 +191,29 @@ needed to compile.
 **Harness results for the candidate**, compared with the committed 6.3.5 baselines
 (`tools/reference/run_upstream_reference.py --jar <JAR> --java <java> COMMAND…`; nothing is recorded). The
 runner redirects one run of `tools/corpus.py` to the given JAR with only the Xuggle and SLF4J runtime jars,
-so `MovieFactory` uses Xuggle as in 6.3.5.
+so `MovieFactory` uses Xuggle as in 6.3.5. The harness programs run unmodified (issue #399).
 
 | Command | Result |
 | --- | --- |
 | `reference` (XML/coordinate API) | 84 of 84 cases agree |
 | `ode-`, `expression-`, `filter-`, `analysis-`, `motion-`, `match-oracle` | all agree |
-| `fit-oracle`, `sampling-oracle` | agree after a one-line adaptation each; unadapted, neither program runs (below) |
+| `fit-oracle`, `sampling-oracle` | agree |
 | `state-oracle` (Xvfb, application loader) | 83 loaded-state dumps agree; the 26 registered known defects still reproduce |
 | `session` (Xvfb, load/save/reopen) | 74 cases: 71 pass and the 3 registered known-defect cases still reproduce |
 
 No difference from 6.3.5 is visible in the current corpus. It was assembled for 6.3.5 behavior, so this
 result does not test the U1–U24 and F1–F7 items.
 
-**Harness drift found.**
+**Harness drift found and fixed (issue #399).** One set of programs in `tools/reference/` now runs against both JARs.
 
-- Every program in `tools/reference/` refuses a JAR whose `OSPRuntime.VERSION` is not exactly `6.3.5`, and the
-  baselines carry that label. The runner substitutes the literal in scratch copies; a re-pin needs a real
-  version field in the manifest and the programs.
-- `FitOracle.java` loads `DatasetCurveFitter$NumberField` reflectively; OSP renamed it `DCFNumberField`.
-- `SamplingOracle.java` subclasses `TrackerPanel` through `TrackerPanel(boolean)`, which no longer exists.
+- Version guard: each program required `OSPRuntime.VERSION` to be the literal `6.3.5`. It now requires the
+  version the harness expects (`MOTRACK_REFERENCE_VERSION`: the manifest's version from `tools/corpus.py`, the
+  JAR's own from the runner), still refuses any other JAR, and labels its output with the JAR's real version.
+  The committed baselines keep the `6.3.5` label, so the runner reads the candidate's label as the pinned one
+  when comparing; nothing on disk is relabelled.
+- `FitOracle.java` loads `DatasetCurveFitter$NumberField` or its later name `DCFNumberField`.
+- `SamplingOracle.java` subclasses `TrackerPanel` through the `(TFrame, TrackerPanel)` constructor, which both
+  versions have, instead of the removed `TrackerPanel(boolean)`. The constructor never runs.
 
 **The prebuilt jar in the repo is still not a pinnable reference.** At the audited tip, `distribution/tracker.jar`
 (10,693,757 bytes, SHA-256 `afc0caee1bcbd2796acb53ca936be7dd27ff17b0aaea1f1e2209c240754f7046`) was built on
@@ -221,8 +224,9 @@ and four OSP commits of the audited pair [I].
 
 1. Choose the pair to pin; upstream moved again within a week, and the choice sets which U/F items apply.
 2. Corpus cases and expected values for the post-6.3.5 items, which is the reason for the newer reference.
-3. A manifest entry for a built reference (source revisions, JDK build, build script) and version handling in
-   the harness programs, including the two oracle adaptations.
+3. A manifest entry for a built reference (source revisions, JDK build, build script). The harness programs
+   already take the expected version from the manifest; baselines recorded from the new reference would carry
+   its version.
 4. GUI and media stack: only Xuggle on Linux was run. The JavaCV path (U2/F2) has natives for macOS and
    Windows x86-64 only in the Tracker repository, so it cannot run on the Linux reference host as shipped.
 5. The `roundtrip` (MoTrack exports reopened in Tracker), `xml-oracle` and `library-oracle` commands were not

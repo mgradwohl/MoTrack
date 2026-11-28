@@ -683,7 +683,7 @@ public final class AnalysisOracle {
     public static void main(String[] args) {
         try {
             if (args.length != 1) throw new IllegalArgumentException("Usage: AnalysisOracle output.json");
-            if (!OSPRuntime.VERSION.equals("6.3.5")) throw new IllegalStateException("Expected Tracker 6.3.5");
+            if (!OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION"))) throw new IllegalStateException("Expected Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION"));
             columns();
             series();
             Harness harness = new Harness();

@@ -8,11 +8,12 @@ recorded. The pinned runs of corpus.py are unaffected.
 How one run is redirected, all in memory or in the ignored work directory:
 - the manifest's reference entry names the given JAR (size and SHA-256 computed here);
 - a separate cache directory holds that JAR and links to the pinned cache's fixtures/ and runtime/;
-- the Java harness programs are run from copies in which `OSPRuntime.VERSION` is replaced by the pinned
-  version literal, because every program refuses a JAR whose version string is not exactly "6.3.5" and
-  the baselines carry that label. Reports written under the work directory therefore say 6.3.5; the
-  JAR's own version is printed first and in the summary;
-- for a JAR of another version, ADAPTATIONS below are applied to those copies.
+- the harness programs in tools/reference run unmodified and are told to expect the JAR's own
+  `OSPRuntime.VERSION` (read here with javap) instead of the manifest's, so the reports written under the
+  work directory carry the real version;
+- the committed baselines carry the pinned version label, so that one label is read as the pinned one
+  when corpus.py parses a report (RelabelledJson); the files on disk are not changed. The JAR's own
+  version is printed first and in the summary.
 
 Run as: python -I -X utf8 tools/reference/run_upstream_reference.py --jar <JAR> --java <JDK 17+ java> COMMAND...
 """
@@ -22,7 +23,6 @@ import copy
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 import re
 import shutil
@@ -36,15 +36,6 @@ JAVA_SOURCES = ROOT / "tools/reference"
 # set, so both always run over every case; only the XML/coordinate `reference` path can take a subset.
 WHOLE_COMMANDS = ("session", "state-oracle")
 MAX_LISTED = 40
-# Harness programs that reach into Tracker/OSP internals which changed after 6.3.5. Each (program, old,
-# new) is applied to the scratch copy only for a JAR whose version is not the pinned one; without them the
-# program does not compile or load, which is harness drift rather than a difference in results.
-ADAPTATIONS = (
-    # OSP renamed the nested DatasetCurveFitter.NumberField to DCFNumberField.
-    ("FitOracle.java", 'FITTER.getName() + "$NumberField"', 'FITTER.getName() + "$DCFNumberField"'),
-    # TrackerPanel(boolean) is gone; the constructor is never run (instances come from Unsafe.allocateInstance).
-    ("SamplingOracle.java", "super(true);", "super(null, null);"),
-)
 
 
 def differences(expected, actual, tolerance, location="", limit=MAX_LISTED):
@@ -81,32 +72,29 @@ def differences(expected, actual, tolerance, location="", limit=MAX_LISTED):
     return found[:limit]
 
 
-def neutralized(source, version):
-    """A harness program whose reads of OSPRuntime.VERSION are the pinned version literal."""
-    if not re.fullmatch(r"[0-9.]+", version):
-        raise ValueError("Unexpected pinned version")
-    return re.sub(r"\bOSPRuntime\.VERSION\b", f'"{version}"', source)
+def relabelled(value, own, pinned):
+    """A parsed JSON value in which each string that is exactly the version `own` reads `pinned`."""
+    if isinstance(value, dict):
+        return {key: relabelled(item, own, pinned) for key, item in value.items()}
+    if isinstance(value, list):
+        return [relabelled(item, own, pinned) for item in value]
+    return pinned if isinstance(value, str) and value == own else value
 
 
-def adapted(name, source, adaptations=ADAPTATIONS):
-    """`source` with the adaptations for program `name`; each must apply exactly once."""
-    for program, old, new in adaptations:
-        if program == name:
-            if source.count(old) != 1:
-                raise ValueError(f"Adaptation for {name} no longer applies: {old}")
-            source = source.replace(old, new)
-    return source
+class RelabelledJson:
+    """The json module as corpus.py uses it, whose loads() reads the JAR's version label as the pinned one.
 
+    Only the comparison in memory is affected: a JAR of another version labels its reports with its own
+    version, while the committed baselines and the checks in corpus.py carry the pinned label."""
 
-def redirected(command, copies):
-    """`command` with each harness program under tools/reference replaced by its neutralized copy."""
-    result = []
-    for argument in command:
-        path = Path(str(argument))
-        if path.suffix == ".java" and path.is_absolute() and path.parent == JAVA_SOURCES:
-            argument = type(argument)(copies / path.name)
-        result.append(argument)
-    return result
+    def __init__(self, own, pinned):
+        self.own, self.pinned = own, pinned
+
+    def __getattr__(self, name):
+        return getattr(json, name)
+
+    def loads(self, text, **options):
+        return relabelled(json.loads(text, **options), self.own, self.pinned)
 
 
 def alternate_manifest(manifest, jar_name, size, digest):
@@ -154,17 +142,6 @@ def prepare_cache(work, pinned, jar):
     return target
 
 
-def prepare_sources(work, version, adapt):
-    copies = work / "java"
-    if copies.exists():
-        shutil.rmtree(copies)
-    copies.mkdir(parents=True)
-    for source in sorted(JAVA_SOURCES.glob("*.java")):
-        text = neutralized(source.read_text(encoding="utf-8"), version)
-        (copies / source.name).write_text(adapted(source.name, text) if adapt else text, encoding="utf-8", newline="\n")
-    return copies
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("commands", nargs="+", help="reference, session, state-oracle or a kernel oracle such as ode-oracle")
@@ -174,7 +151,6 @@ def main():
                         help="Cache already filled by tools/corpus.py fetch")
     parser.add_argument("--work", type=Path, help="Separate cache for this JAR (default: PINNED_CACHE/upstream/harness)")
     parser.add_argument("--case", action="append", help="Limit `reference` to this case ID (repeatable)")
-    parser.add_argument("--no-adaptations", action="store_true", help="Run the harness programs without ADAPTATIONS")
     args = parser.parse_intermixed_args()
 
     sys.path.insert(0, str(ROOT / "tools"))
@@ -193,17 +169,14 @@ def main():
     print(f"Compared with the committed Tracker {manifest['reference']['version']} baselines; nothing is recorded")
     target = prepare_cache(work, pinned, jar)
     alternate = alternate_manifest(manifest, target.name, size, digest)
-    adapt = version != manifest["reference"]["version"] and not args.no_adaptations
-    copies = prepare_sources(work, manifest["reference"]["version"], adapt)
-    if adapt:
-        print("Harness adaptations for changed internals: " + ", ".join(sorted({item[0] for item in ADAPTATIONS})))
     if args.case:
         missing = set(args.case) - {case["id"] for case in manifest["cases"]}
         if missing:
             parser.error(f"unknown case(s): {', '.join(sorted(missing))}")
 
-    pinned_run = corpus.run
-    corpus.run = lambda command, **options: pinned_run(redirected(command, copies), **options)
+    corpus.expect_reference_version(version)
+    labels = RelabelledJson(version, manifest["reference"]["version"])
+    corpus.json = labels
     failures = (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.TimeoutExpired)
     summary = {}
     for command in args.commands:
@@ -220,7 +193,7 @@ def main():
                     report = work / "reports" / (case["id"] + "-java.json")
                     if report.is_file():
                         expected = json.loads(corpus.expected_path(case).read_text(encoding="utf-8"))
-                        detail = differences(expected, json.loads(report.read_text(encoding="utf-8")),
+                        detail = differences(expected, labels.loads(report.read_text(encoding="utf-8")),
                                              manifest["tolerance"], case["id"]) or detail
                     results[case["id"]] = detail
                     print(f"{case['id']}: DIFFERS\n  " + "\n  ".join(detail))

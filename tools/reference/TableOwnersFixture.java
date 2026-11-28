@@ -44,8 +44,8 @@ public final class TableOwnersFixture {
             boolean legacyFormats = args.length == 2 && args[1].equals("legacy-formats");
             boolean safe = args.length == 2 && args[1].equals("default-formats");
             boolean modern = !subset && !defaults && !legacyFormats;
-            if ((args.length != 1 && !subset && !defaults && !legacyFormats && !safe) || !OSPRuntime.VERSION.equals("6.3.5"))
-                throw new IllegalArgumentException("Expected Tracker 6.3.5, one fresh output path and optional subset/defaults/legacy-formats/default-formats mode");
+            if ((args.length != 1 && !subset && !defaults && !legacyFormats && !safe) || !OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION")))
+                throw new IllegalArgumentException("Expected Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION") + ", one fresh output path and optional subset/defaults/legacy-formats/default-formats mode");
             Path path = Path.of(args[0]).toAbsolutePath();
             if (Files.exists(path)) throw new IllegalArgumentException("Fixture output already exists");
             Locale.setDefault(Locale.US);
