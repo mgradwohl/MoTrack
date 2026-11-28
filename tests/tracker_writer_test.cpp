@@ -9,6 +9,7 @@
 #include "osp_layout.hpp"
 #include "reduced_documents.hpp"
 #include "track_edits.hpp"
+#include "tracker_compose.hpp"
 #include "tracker_references.hpp"
 #include "workspace_document.hpp"
 
@@ -111,6 +112,28 @@ motrack::TrackerSource& retainedSource(motrack::test::ReducedWorkspaceDocument& 
     if (!document.trackerSource)
         throw motrack::ProjectError("Test document lost its Tracker source.");
     return *document.trackerSource;
+}
+
+/// B1's composition refuses a reduced state when given it directly. Since B2.4a a state that no typed document holds
+/// reaches the composition only this way: the application's writers take typed documents, whose conversion refuses it
+/// first. The guards stay exercised here until B3 deletes B1's composition with `LegacyProject`.
+void expectCompositionRefuses(const motrack::test::ReducedWorkspaceDocument& document)
+{
+    if (!document.trackerSource)
+    {
+        FAIL() << "The reduced document has no source to compose against.";
+    }
+    else
+    {
+        auto project = document.project;
+        project.clip.sourceFrameCount.reset(); // Runtime metadata, which the document writer drops before composing.
+        const auto kind = document.movie                         ? motrack::LinkedMedia::Movie
+                          : project.clip.mediaReferences.empty() ? motrack::LinkedMedia::None
+                                                                 : motrack::LinkedMedia::Images;
+        const motrack::ExportMedia media{.kind = kind, .frameTimes = document.movieFrameTimes};
+        EXPECT_THROW(static_cast<void>(motrack::detail::composeLegacyExport(project, *document.trackerSource, media)),
+                     motrack::ProjectError);
+    }
 }
 
 motrack::test::ReducedWorkspaceDocument indexedMovieDocument(const QString& source)
@@ -491,6 +514,7 @@ TEST(TrackerWriter, MediaVectorsRetainSnappingPrecisionIdentityFrameAndAtomicSav
         ASSERT_TRUE(file.open(QIODevice::WriteOnly));
         ASSERT_EQ(file.write("existing"), 8);
         file.close();
+        std::vector<std::size_t> unrepresentable;
         for (std::size_t i = 0; i < mutations.size(); ++i)
         {
             SCOPED_TRACE(movie);
@@ -499,9 +523,19 @@ TEST(TrackerWriter, MediaVectorsRetainSnappingPrecisionIdentityFrameAndAtomicSav
             motrack::test::LegacyTrackEdits edits;
             ASSERT_NO_THROW(editMediaVectors(document.project, edits, "samples"));
             mutations[i](document);
-            EXPECT_THROW(motrack::writeTrackerDocument(target, document, source), motrack::ProjectError);
+            const auto refused = motrack::test::refusedBy(
+                document, [&](const motrack::WorkspaceDocument& typed) { motrack::writeTrackerDocument(target, typed, source); });
+            ASSERT_TRUE(refused);
+            if (*refused == motrack::test::RefusedBy::Document)
+            {
+                unrepresentable.push_back(i);
+                expectCompositionRefuses(document);
+            }
             EXPECT_EQ(readBytes(target), "existing");
         }
+        // These states no typed document holds, so since B2.4a the conversion refuses them and the writer's guards for
+        // them cannot be reached from a document; every other state reaches the writer, which refuses it.
+        EXPECT_EQ(unrepresentable, (std::vector<std::size_t>{0, 5, 7}));
     }
 }
 
@@ -640,6 +674,7 @@ TEST(TrackerWriter, MovieAuthoringRetainsIdentitySchemaFrameAndAtomicSaveGuards)
         },
         [](auto& doc) { doc.project.vectors.push_back({.name = "vector", .samples = {}, .id = doc.project.nextTrackId++}); },
     };
+    std::vector<std::size_t> unrepresentable;
     for (std::size_t i = 0; i < mutations.size(); ++i)
     {
         SCOPED_TRACE(i);
@@ -647,9 +682,18 @@ TEST(TrackerWriter, MovieAuthoringRetainsIdentitySchemaFrameAndAtomicSaveGuards)
         motrack::test::LegacyTrackEdits edits;
         ASSERT_TRUE(edits.createPointMass(document.project, "created"));
         mutations[i](document);
-        EXPECT_THROW(motrack::writeTrackerDocument(target, document, source), motrack::ProjectError);
+        const auto refused = motrack::test::refusedBy(
+            document, [&](const motrack::WorkspaceDocument& typed) { motrack::writeTrackerDocument(target, typed, source); });
+        ASSERT_TRUE(refused);
+        if (*refused == motrack::test::RefusedBy::Document)
+        {
+            unrepresentable.push_back(i);
+            expectCompositionRefuses(document);
+        }
         EXPECT_EQ(readBytes(target), "existing");
     }
+    // No typed document holds these states, so the conversion refuses them before the writer; the rest reach the writer.
+    EXPECT_EQ(unrepresentable, (std::vector<std::size_t>{1, 2}));
 }
 
 TEST(TrackerWriter, SavesFixedMovieCalibrationAndUnitsThroughHistoryNativeReopenAndClipSaving)
@@ -807,6 +851,7 @@ TEST(TrackerWriter, RefusesUnsafeMovingMovieCalibrationBeforeReplacingOutput)
         EXPECT_THROW(motrack::writeTrackerDocument(target, document, source), motrack::ProjectError);
         EXPECT_EQ(readBytes(target), preserved);
     }
+    std::vector<std::optional<motrack::test::RefusedBy>> refusals;
     for (const std::string replacement :
          {R"(<property name="[3]" type="string">null</property>)", R"(<property name="[3]" type="object">missing</property>)"})
     {
@@ -818,9 +863,17 @@ TEST(TrackerWriter, RefusesUnsafeMovingMovieCalibrationBeforeReplacingOutput)
         xml.replace(at, placeholder.size(), replacement);
         motrack::test::LegacyTrackEdits edits;
         ASSERT_TRUE(edits.setCoordinateAxes(document.project, {.frame = 1, .originX = 6, .originY = 14, .positiveX = 6, .positiveY = 22}));
-        EXPECT_THROW(motrack::writeTrackerDocument(target, document, source), motrack::ProjectError);
+        const auto refused = motrack::test::refusedBy(
+            document, [&](const motrack::WorkspaceDocument& typed) { motrack::writeTrackerDocument(target, typed, source); });
+        refusals.push_back(refused);
+        if (refused == motrack::test::RefusedBy::Document)
+        {
+            expectCompositionRefuses(document);
+        }
         EXPECT_EQ(readBytes(target), preserved);
     }
+    EXPECT_EQ(refusals,
+              (std::vector<std::optional<motrack::test::RefusedBy>>{motrack::test::RefusedBy::Writer, motrack::test::RefusedBy::Document}));
 }
 
 TEST(TrackerWriter, SavesStridedAndSingleFrameMovieClipsAfterNativeReopenWithoutDroppingMarks)
@@ -977,14 +1030,24 @@ TEST(TrackerWriter, RejectsUnsupportedMovieStateBeforeReplacingExistingOutput)
             ASSERT_NE(at, std::string::npos);
             xml.insert(at, "<property name=\"filters\" type=\"collection\" class=\"java.util.ArrayList\"/>\n");
         }};
+    std::vector<std::size_t> unrepresentable;
     for (std::size_t index = 0; index < mutations.size(); ++index)
     {
         SCOPED_TRACE(index);
         auto document = original;
         ASSERT_NO_FATAL_FAILURE(mutations[index](document));
-        EXPECT_THROW(motrack::writeTrackerDocument(output, document, source), motrack::ProjectError);
+        const auto refused = motrack::test::refusedBy(
+            document, [&](const motrack::WorkspaceDocument& typed) { motrack::writeTrackerDocument(output, typed, source); });
+        ASSERT_TRUE(refused);
+        if (*refused == motrack::test::RefusedBy::Document)
+        {
+            unrepresentable.push_back(index);
+            expectCompositionRefuses(document);
+        }
         EXPECT_EQ(readBytes(output), "existing");
     }
+    // No typed document holds these states, so the conversion refuses them before the writer; the rest reach the writer.
+    EXPECT_EQ(unrepresentable, (std::vector<std::size_t>{15}));
 }
 
 TEST(TrackerWriter, SavesLinkedImagesAfterNativeReopenSourceRemovalAndRelocation)
@@ -1295,14 +1358,24 @@ TEST(TrackerWriter, RejectsUnsafeLinkedImageExportsBeforeReplacingTheDestination
             ASSERT_NE(position, std::string::npos);
             retainedSource(doc).xml.replace(position, previous.size(), R"(<property name="delta_t" type="double">250.0)");
         }};
+    std::vector<std::size_t> unrepresentable;
     for (std::size_t index = 0; index < mutations.size(); ++index)
     {
         SCOPED_TRACE(index);
         auto document = original;
         ASSERT_NO_FATAL_FAILURE(mutations[index](document));
-        EXPECT_THROW(motrack::writeTrackerDocument(destination, document, input), motrack::ProjectError);
+        const auto refused = motrack::test::refusedBy(
+            document, [&](const motrack::WorkspaceDocument& typed) { motrack::writeTrackerDocument(destination, typed, input); });
+        ASSERT_TRUE(refused);
+        if (*refused == motrack::test::RefusedBy::Document)
+        {
+            unrepresentable.push_back(index);
+            expectCompositionRefuses(document);
+        }
         EXPECT_EQ(readBytes(destination), "existing");
     }
+    // No typed document holds these states, so the conversion refuses them before the writer; the rest reach the writer.
+    EXPECT_EQ(unrepresentable, (std::vector<std::size_t>{17}));
     EXPECT_THROW(motrack::writeTrackerDocument(destination, original, {}), motrack::ProjectError);
     EXPECT_THROW(motrack::writeTrackerDocument(destination, original, "relative.trk"), motrack::ProjectError);
     EXPECT_THROW(motrack::writeTrackerDocument(temporary.filePath("missing/output.trk"), original, input), motrack::ProjectError);

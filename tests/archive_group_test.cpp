@@ -212,14 +212,16 @@ TEST(ArchiveGroup, RejectsInvalidOptionalFrameDurationsWithoutReplacingExistingO
                                -1.0})
     {
         SCOPED_TRACE(invalid);
-        // A typed document cannot hold such a duration, so building the member is what refuses.
-        EXPECT_THROW(
+        // No typed document holds such a duration: since B2.4a building the member refuses it, and the group writer's
+        // own duration guard cannot be reached, because the writer takes typed documents only.
+        const auto refused = motrack::test::refusedBy(
+            [&]
             {
                 motrack::test::changeProject(snapshot.members[1],
                                              [&](motrack::LegacyProject& project) { project.clip.frameDurationMs = invalid; });
-                motrack::writeArchiveGroup(path, snapshot);
             },
-            motrack::ProjectError);
+            [&] { motrack::writeArchiveGroup(path, snapshot); });
+        EXPECT_EQ(refused, std::optional(motrack::test::RefusedBy::Document));
         EXPECT_TRUE(readBytes(path) == before);
     }
     motrack::test::changeProject(snapshot.members[1], [&](motrack::LegacyProject& project) { project.clip.frameDurationMs.reset(); });
@@ -277,19 +279,21 @@ TEST(ArchiveGroup, RejectsInvalidSnapshotsWithoutReplacingExistingOutput)
                                          { project.clip.startTimeMs = std::numeric_limits<double>::quiet_NaN(); });
         },
     };
+    std::vector<std::size_t> unrepresentable;
     for (std::size_t index = 0; index < mutations.size(); ++index)
     {
         SCOPED_TRACE(index);
         auto invalid = valid;
-        // A typed document cannot hold some of these states at all: then building the invalid member is what refuses.
-        EXPECT_THROW(
-            {
-                mutations[index](invalid);
-                motrack::writeArchiveGroup(path, invalid);
-            },
-            motrack::ProjectError);
+        const auto refused =
+            motrack::test::refusedBy([&] { mutations[index](invalid); }, [&] { motrack::writeArchiveGroup(path, invalid); });
+        ASSERT_TRUE(refused);
+        if (*refused == motrack::test::RefusedBy::Document)
+            unrepresentable.push_back(index);
         EXPECT_EQ(readBytes(path), before);
     }
+    // The last two states (a zero identity, a start time that is not a number) no typed document holds: building the
+    // member refuses them, and the writer's guards for them cannot be reached. Every other state reaches the writer.
+    EXPECT_EQ(unrepresentable, (std::vector<std::size_t>{mutations.size() - 2, mutations.size() - 1}));
     const std::atomic_bool cancelled{true};
     EXPECT_THROW(motrack::writeArchiveGroup(path, valid, &cancelled), motrack::ProjectError);
     EXPECT_THROW((void)motrack::readArchiveGroup(path, &cancelled), motrack::ProjectError);

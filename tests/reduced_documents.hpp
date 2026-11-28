@@ -8,6 +8,7 @@
 #include <QHash>
 #include <QString>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -177,6 +178,46 @@ struct ReducedWorkspaceDocument
             .trackerReadingMigrated = document.trackerReadingMigrated,
             .trackerSourceRefusal = document.trackerSourceRefusal,
             .movieTimeline = document.movieTimeline};
+}
+
+/// Where a state that must not be saved is refused since B2.4a.
+enum class RefusedBy : std::uint8_t
+{
+    /// No typed document can hold the reduced state: building the document refuses, and no writer ever sees it.
+    Document,
+    /// The typed document holds the state and the writer refuses it.
+    Writer,
+};
+
+/// Builds a document with `build` and, when that succeeds, hands it to a writer with `write`: which of the two refused
+/// with a ProjectError, or nothing when the state was written. Tests of writer guards use it so that an assertion
+/// never passes on the conversion's refusal while claiming the writer's.
+template <typename Build, typename Write> std::optional<RefusedBy> refusedBy(Build build, Write write)
+{
+    try
+    {
+        build();
+    }
+    catch (const ProjectError&)
+    {
+        return RefusedBy::Document;
+    }
+    try
+    {
+        write();
+    }
+    catch (const ProjectError&)
+    {
+        return RefusedBy::Writer;
+    }
+    return std::nullopt;
+}
+
+/// `refusedBy` for a reduced document handed to a writer of typed documents.
+template <typename Write> std::optional<RefusedBy> refusedBy(const ReducedWorkspaceDocument& document, Write write)
+{
+    WorkspaceDocument typed;
+    return refusedBy([&] { typed = document; }, [&] { write(std::as_const(typed)); });
 }
 
 /// Runs an application function that changes a document on the typed form of a reduced one.
