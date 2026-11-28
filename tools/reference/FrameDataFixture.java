@@ -24,8 +24,8 @@ import org.opensourcephysics.media.core.VideoClip;
 public final class FrameDataFixture {
     public static void main(String[] args) {
         try {
-            if (args.length != 2 || !OSPRuntime.VERSION.equals("6.3.5"))
-                throw new IllegalArgumentException("Usage (Tracker 6.3.5): FrameDataFixture frame-shift|duplicate-coords|empty-units fresh-output.trk");
+            if (args.length != 2 || !OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION")))
+                throw new IllegalArgumentException("Usage (Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION") + "): FrameDataFixture frame-shift|duplicate-coords|empty-units fresh-output.trk");
             String mode = args[0];
             if (!List.of("frame-shift", "duplicate-coords", "empty-units").contains(mode)) throw new IllegalArgumentException("Unknown fixture mode");
             Path path = Path.of(args[1]).toAbsolutePath();

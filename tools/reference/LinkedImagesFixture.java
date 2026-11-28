@@ -33,9 +33,9 @@ public final class LinkedImagesFixture {
 
     public static void main(String[] args) {
         try {
-            if ((args.length != 1 && args.length != 2) || !OSPRuntime.VERSION.equals("6.3.5")
+            if ((args.length != 1 && args.length != 2) || !OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION"))
                     || (args.length == 2 && !args[1].equals("secondary")))
-                throw new IllegalArgumentException("Expected Tracker 6.3.5 and one fresh output directory [secondary]");
+                throw new IllegalArgumentException("Expected Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION") + " and one fresh output directory [secondary]");
             boolean secondary = args.length == 2;
             Path directory = Path.of(args[0]).toAbsolutePath();
             if (Files.exists(directory)) throw new IllegalArgumentException("Output directory already exists");

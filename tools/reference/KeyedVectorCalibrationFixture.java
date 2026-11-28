@@ -11,8 +11,8 @@ import org.opensourcephysics.media.core.ImageCoordSystem;
 public final class KeyedVectorCalibrationFixture {
     public static void main(String[] args) {
         try {
-            if (args.length != 3 || !OSPRuntime.VERSION.equals("6.3.5") || !List.of("images", "movie").contains(args[2]))
-                throw new IllegalArgumentException("Expected Tracker 6.3.5, vector source directory, fresh output directory, images|movie");
+            if (args.length != 3 || !OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION")) || !List.of("images", "movie").contains(args[2]))
+                throw new IllegalArgumentException("Expected Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION") + ", vector source directory, fresh output directory, images|movie");
             Path source = Path.of(args[0]).toAbsolutePath();
             Path output = Path.of(args[1]).toAbsolutePath();
             Files.createDirectory(output);

@@ -20,7 +20,7 @@ public final class TrackerReference {
     public static void main(String[] args) {
         try {
             if (args.length != 2) throw new IllegalArgumentException("Usage: TrackerReference input.trk output.json");
-            if (!OSPRuntime.VERSION.equals("6.3.5")) throw new IllegalStateException("Expected Tracker 6.3.5");
+            if (!OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION"))) throw new IllegalStateException("Expected Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION"));
             // Use Tracker's resource reader. The File constructor decodes with the platform default
             // charset instead, which corrupts UTF-8 labels on Java 17 Windows.
             XMLControlElement root = new XMLControlElement(Path.of(args[0]).toString());

@@ -39,7 +39,7 @@ public final class MotionOracle {
     public static void main(String[] args) {
         try {
             if (args.length != 1) throw new IllegalArgumentException("Usage: MotionOracle output.json");
-            if (!OSPRuntime.VERSION.equals("6.3.5")) throw new IllegalStateException("Expected Tracker 6.3.5");
+            if (!OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION"))) throw new IllegalStateException("Expected Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION"));
             StringBuilder json = new StringBuilder();
             json.append("{\"schema_version\":1,\"reference_version\":").append(string(OSPRuntime.VERSION));
             json.append(",\"tracker\":").append(trackerSettings());

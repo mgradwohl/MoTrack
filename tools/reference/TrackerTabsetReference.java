@@ -37,7 +37,7 @@ public final class TrackerTabsetReference {
         int status = 1;
         try {
             if (args.length != 3) throw new IllegalArgumentException("Usage: TrackerTabsetReference tabset.trk output-directory expected-tabs");
-            if (!OSPRuntime.VERSION.equals("6.3.5")) throw new IllegalStateException("Expected Tracker 6.3.5");
+            if (!OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION"))) throw new IllegalStateException("Expected Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION"));
             Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
                 FAILURE.compareAndSet(null, error);
                 DONE.countDown();

@@ -63,7 +63,7 @@ public final class TrackerStateDump {
         try {
             if (args.length < 2 || args.length > 3)
                 throw new IllegalArgumentException("Usage: TrackerStateDump input.trk|trz output.json [archive-member.trk]");
-            if (!OSPRuntime.VERSION.equals("6.3.5")) throw new IllegalStateException("Expected Tracker 6.3.5");
+            if (!OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION"))) throw new IllegalStateException("Expected Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION"));
             Locale.setDefault(Locale.US);
             Path input = Path.of(args[0]).toAbsolutePath().normalize();
             Path output = Path.of(args[1]).toAbsolutePath();

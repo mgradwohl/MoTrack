@@ -45,7 +45,7 @@ public final class LibraryDump {
             boolean generate = args.length == 2 && args[0].equals("--generate");
             if (args.length != 1 && !generate)
                 throw new IllegalArgumentException("Usage: LibraryDump pairs.txt | --generate directory");
-            if (!OSPRuntime.VERSION.equals("6.3.5")) throw new IllegalStateException("Expected Tracker 6.3.5");
+            if (!OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION"))) throw new IllegalStateException("Expected Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION"));
             Locale.setDefault(Locale.US);
             XML.NEW_LINE = "\n";
             headlessLog();

@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import org.opensourcephysics.display.OSPRuntime;
 import org.opensourcephysics.media.core.TPoint;
 import org.opensourcephysics.media.core.TemplateMatcher;
 
@@ -709,8 +710,10 @@ public final class MatchOracle {
 
     public static void main(String[] args) throws Exception {
         if (args.length != 1) throw new IllegalArgumentException("usage: MatchOracle <output.json>");
+        if (!OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION")))
+            throw new IllegalStateException("Expected Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION"));
         StringBuilder json = new StringBuilder("{\n");
-        json.append("  \"schema_version\": 1,\n  \"reference_version\": \"6.3.5\",\n");
+        json.append("  \"schema_version\": 1,\n  \"reference_version\": \"").append(OSPRuntime.VERSION).append("\",\n");
         json.append("  \"composite\": [\n    ").append(composite()).append("\n  ],\n");
         List<String> masks = new ArrayList<>();
         for (Object[] mask : masks()) masks.add(maskCase((String) mask[0], (Mask) mask[1]));
