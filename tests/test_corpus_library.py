@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -723,6 +724,20 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(library._diagnostic("==4242==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x6020", self.root, 1),
                          "memory error: <n>ERROR: AddressSanitizer: heap-buffer-overflow on address <n>")
         self.assertEqual(library._diagnostic("", self.root, None), "exit None")
+
+
+class IsolatedModeTests(unittest.TestCase):
+    def test_library_commands_find_their_module_in_isolated_mode(self):
+        """CONTRIBUTING runs the Python tools as `python -I`, which leaves tools/ off sys.path; corpus.py must still
+        import corpus_library. An empty cache makes verify-library fail on a missing file, after the import."""
+        script = Path(__file__).resolve().parents[1] / "tools" / "corpus.py"
+        with tempfile.TemporaryDirectory() as cache:
+            result = subprocess.run([sys.executable, "-I", "-X", "utf8", str(script), "verify-library", "--cache", cache],
+                                    capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+        output = result.stdout + result.stderr
+        self.assertNotIn("ModuleNotFoundError", output)
+        self.assertIn("Missing or wrong-sized artifact", output)
+        self.assertEqual(result.returncode, 1)
 
 
 if __name__ == "__main__":

@@ -21,6 +21,9 @@ import xml.dom.minidom as minidom
 import xml.etree.ElementTree as ET
 import zipfile
 
+# tools/, for corpus_library: python -I leaves the script's directory off sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "tests/corpus"
