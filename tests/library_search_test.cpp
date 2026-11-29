@@ -455,6 +455,11 @@ TEST(LibrarySearch, BoundsTheQueryLength)
     EXPECT_EQ(parsed(repeated("é", 2048)), "[" + repeated("é", 2048) + "]");
     EXPECT_EQ(parsed(repeated("é", 2049)), "QueryTooLong@4096");
     EXPECT_EQ(parsed(std::string(1U << 20U, '"')), "QueryTooLong@4096");
+
+    // The canonical spelling adds quotes, so that of a query at the bound is too long to be a query.
+    EXPECT_EQ(parsed(library::formatSearchQuery(mustParse(longest))), "QueryTooLong@4096");
+    const std::string quotable(library::MAX_SEARCH_QUERY_BYTES - 2, 'a');
+    EXPECT_EQ(parsed(library::formatSearchQuery(mustParse(quotable))), "[" + quotable + "]");
 }
 
 TEST(LibrarySearch, BoundsTheNumberOfTerms)

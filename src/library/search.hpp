@@ -169,7 +169,8 @@ class SearchQuery
 };
 
 /// The query in canonical spelling: every term quoted, `AND`, `OR` and `NOT` in upper case, single spaces and
-/// only the parentheses the structure needs; "" for the blank query. Parsing the result gives an equal query.
+/// only the parentheses the structure needs; "" for the blank query. Parsing the result gives an equal query,
+/// unless it is longer than `MAX_SEARCH_QUERY_BYTES`: the quotes and the longer operators can make it so.
 [[nodiscard]] std::string formatSearchQuery(const SearchQuery& query);
 
 /// Normalizes text for comparison. `searchResources` applies it once to each term and once to each searched
