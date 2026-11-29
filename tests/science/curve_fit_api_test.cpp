@@ -1,11 +1,13 @@
 #include "science/expression.hpp"
 #include "science/fit/curve_fit.hpp"
+#include "science/fit/fit_internal.hpp"
 #include "science/fit/minimizers.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -1027,6 +1029,467 @@ TEST(CurveFit, CorrectedSineGuessKeepsTrackersCrossingsOnCleanData)
             expectNear(c.truth, canonicalSine(result.parameters), 1e-5);
         }
     }
+}
+
+/// The root-mean-square deviation of A*exp(B*x)+C, calculated without the fitter.
+double exponentialRms(std::span<const double> x, std::span<const double> y, std::span<const double> p)
+{
+    double sum = 0;
+    for (std::size_t i = 0; i < x.size(); ++i)
+    {
+        const double difference = y[i] - ((p[0] * std::exp(p[1] * x[i])) + p[2]);
+        sum += difference * difference;
+    }
+    return std::sqrt(sum / static_cast<double>(x.size()));
+}
+
+double lineRms(std::span<const double> x, std::span<const double> y)
+{
+    const auto count = static_cast<double>(x.size());
+    double meanX = 0;
+    double meanY = 0;
+    for (std::size_t i = 0; i < x.size(); ++i)
+    {
+        meanX += x[i] / count;
+        meanY += y[i] / count;
+    }
+    double squares = 0;
+    double products = 0;
+    for (std::size_t i = 0; i < x.size(); ++i)
+    {
+        squares += (x[i] - meanX) * (x[i] - meanX);
+        products += (x[i] - meanX) * (y[i] - meanY);
+    }
+    double sum = 0;
+    for (std::size_t i = 0; i < x.size(); ++i)
+    {
+        const double difference = (y[i] - meanY) - (products / squares * (x[i] - meanX));
+        sum += difference * difference;
+    }
+    return std::sqrt(sum / count);
+}
+
+FitFunction exponentialWith(const std::vector<double>& values)
+{
+    FitFunction f = builtInFit(BuiltInFit::Exponential);
+    for (std::size_t i = 0; i < values.size(); ++i)
+    {
+        f.parameters[i].value = values[i];
+    }
+    return f;
+}
+
+/// The least rms that A*exp(B*x)+C reaches with some parameters fixed: every rate on a fine grid, refined, with the
+/// free ones of A and C from their normal equations.
+double
+bestRmsWithFixed(std::span<const double> x, std::span<const double> y, const std::vector<double>& values, const std::vector<bool>& fixed)
+{
+    const auto at = [&](double rate)
+    {
+        double ee = 0;
+        double e = 0;
+        double sumY = 0;
+        double ey = 0;
+        const auto n = static_cast<double>(x.size());
+        for (std::size_t i = 0; i < x.size(); ++i)
+        {
+            const double value = std::exp(rate * x[i]);
+            ee += value * value;
+            e += value;
+            sumY += y[i];
+            ey += value * y[i];
+        }
+        double a = values[0];
+        double c = values[2];
+        if (fixed[0] && !fixed[2])
+        {
+            c = (sumY - (a * e)) / n;
+        }
+        else if (!fixed[0] && fixed[2])
+        {
+            a = (ey - (c * e)) / ee;
+        }
+        else if (!fixed[0] && !fixed[2])
+        {
+            a = ((n * ey) - (e * sumY)) / ((n * ee) - (e * e));
+            c = (sumY - (a * e)) / n;
+        }
+        return exponentialRms(x, y, std::array{a, rate, c});
+    };
+    if (fixed[1])
+    {
+        return at(values[1]);
+    }
+    double best = INFINITE;
+    double where = 0;
+    for (int step = -2500; step <= 2500; ++step)
+    {
+        const double rate = (step + 0.5) * 0.01;
+        if (const double rms = at(rate); rms < best)
+        {
+            best = rms;
+            where = rate;
+        }
+    }
+    for (double width = 0.01; width > 1e-11; width *= 0.7)
+    {
+        for (const double rate : {where - width, where + width})
+        {
+            if (const double rms = at(rate); rms < best)
+            {
+                best = rms;
+                where = rate;
+            }
+        }
+    }
+    return best;
+}
+
+TEST(CurveFit, CorrectedExponentialFindsKnownCurvesInAnyUnits)
+{
+    // Tracker's guess keeps the offset below the data (osp#71) and takes its margin from the range of x (osp#70), so
+    // it misses every curve whose offset is above the data and every curve of small values (MoTrack #426).
+    const FitFunction f = builtInFit(BuiltInFit::Exponential);
+    const std::vector<std::vector<double>> curves = {
+        {2, -1.5, 0.5}, {-9.8, -1, 9.8}, {-50, -4, 50}, {-1, -0.5, 1}, {0.5, 1.2, -1}, {-0.5, 0.8, 3}, {2, -1.5, -1000}, {-2, 0.3, 1000}};
+    for (const auto& curve : curves)
+    {
+        for (const double unitX : {1e-3, 1.0, 1e3})
+        {
+            for (const double unitY : {1e-12, 1e-6, 1e-3, 1.0, 1e3})
+            {
+                SCOPED_TRACE(testing::Message()
+                             << curve[0] << ' ' << curve[1] << ' ' << curve[2] << ", x * " << unitX << ", y * " << unitY);
+                const std::vector<double> truth{curve[0] * unitY, curve[1] / unitX, curve[2] * unitY};
+                const auto x = grid(0, 0.1 * unitX, 31);
+                const FitResult result = fitCurve(f, x, evaluate(f, truth, x));
+                EXPECT_EQ(result.status, FitStatus::Fitted);
+                for (std::size_t i = 0; i < truth.size(); ++i)
+                {
+                    // Rounding in y, which an offset dominates, limits how well the other two can be found.
+                    const double scale = std::max(1.0, std::abs(curve[2] / curve[0]));
+                    EXPECT_NEAR(result.parameters[i] / truth[i], 1, 1e-9 * scale) << i;
+                }
+            }
+        }
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialFindsAlmostStraightCurves)
+{
+    // Slower than the slowest rate the guess tries, and where three noisy points bend the wrong way.
+    const FitFunction f = builtInFit(BuiltInFit::Exponential);
+    const auto x = grid(0, 0.1, 31);
+    for (const double size : {0.5, 0.1, 0.01, 0.003, 0.001, 3e-4})
+    {
+        for (const double sign : {1.0, -1.0})
+        {
+            SCOPED_TRACE(sign * size);
+            const std::vector<double> truth{2, sign * size / 3, 1};
+            const FitResult result = fitCurve(f, x, evaluate(f, truth, x));
+            EXPECT_EQ(result.status, FitStatus::Fitted);
+            EXPECT_NEAR(result.parameters[1] / truth[1], 1, 1e-4);
+        }
+    }
+    const std::vector<double> truth{0.9, -0.5, 0.05};
+    const auto noisy = wiggle(evaluate(f, truth, x), 0.05);
+    const FitResult result = fitCurve(f, x, noisy);
+    EXPECT_EQ(result.status, FitStatus::Fitted);
+    EXPECT_LE(result.rmsDeviation, bestRmsWithFixed(x, noisy, truth, {false, false, false}) * (1 + 1e-6));
+}
+
+TEST(CurveFit, CorrectedExponentialGuessFitsTheFixedValues)
+{
+    // A guess that ignores the fixed values starts the free ones far from where they belong, and several of these fits
+    // then end at a wrong curve that is reported as Fitted. The fixed values are right, too small or large, and of the
+    // wrong sign.
+    const FitFunction f = builtInFit(BuiltInFit::Exponential);
+    const auto x = grid(0, 0.1, 31);
+    const std::vector<std::vector<double>> curves = {{2, -1.5, 0.5}, {-9.8, -1, 9.8}, {0.5, 1.2, -1}, {-0.5, 0.8, 3}};
+    for (const auto& truth : curves)
+    {
+        const auto y = wiggle(evaluate(f, truth, x), 0.02);
+        for (unsigned mask = 1; mask < 7; ++mask)
+        {
+            const std::vector<bool> fixed{(mask & 1U) != 0, (mask & 2U) != 0, (mask & 4U) != 0};
+            for (const double factor : {1.0, 0.5, 2.0, 10.0, -1.0})
+            {
+                SCOPED_TRACE(testing::Message() << truth[0] << ' ' << truth[1] << ' ' << truth[2] << ", fixed " << mask << " * " << factor);
+                std::vector<double> start{1, -1, 0};
+                for (std::size_t i = 0; i < 3; ++i)
+                {
+                    start[i] = fixed[i] ? truth[i] * factor : start[i];
+                }
+                FitOptions settings;
+                settings.fixed = fixed;
+                const FitResult result = fitCurve(exponentialWith(start), x, y, settings);
+                // With A and C fixed far from the data the minimizers can stop short of their tolerance at the best B.
+                EXPECT_TRUE(result.status == FitStatus::Fitted || (mask == 5 && result.status == FitStatus::NotConverged));
+                EXPECT_LE(exponentialRms(x, y, result.parameters), (bestRmsWithFixed(x, y, start, fixed) * (1 + 1e-6)) + 1e-9);
+                for (std::size_t i = 0; i < 3; ++i)
+                {
+                    EXPECT_TRUE(!fixed[i] || result.parameters[i] == start[i]) << i;
+                }
+            }
+        }
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialLeavesWhatTheDataCannotDetermine)
+{
+    const FitFunction f = builtInFit(BuiltInFit::Exponential);
+    const auto x = grid(0, 0.1, 31);
+    const auto y = wiggle(evaluate(f, std::vector<double>{2, -1.5, 0.5}, x), 0.02);
+    double mean = 0;
+    for (const double value : y)
+    {
+        mean += value / static_cast<double>(y.size());
+    }
+    double spread = 0;
+    for (const double value : y)
+    {
+        spread += (value - mean) * (value - mean) / static_cast<double>(y.size());
+    }
+    // With B = 0 only A + C can be found: it is the mean, and neither A nor C has an uncertainty.
+    FitOptions settings;
+    settings.fixed = {false, true, false};
+    const FitResult level = fitCurve(exponentialWith({1, 0, 0}), x, y, settings);
+    EXPECT_NEAR(level.parameters[0] + level.parameters[2], mean, 1e-9);
+    EXPECT_NEAR(level.rmsDeviation, std::sqrt(spread), 1e-9);
+    ASSERT_EQ(level.uncertaintyStatus.size(), 3u);
+    EXPECT_EQ(level.uncertaintyStatus[0], UncertaintyStatus::Undetermined);
+    EXPECT_EQ(level.uncertaintyStatus[2], UncertaintyStatus::Undetermined);
+    // With A = 0 every B fits equally well, so it keeps its starting value.
+    for (const double start : {-1.0, 0.7})
+    {
+        settings.fixed = {true, false, false};
+        const FitResult constant = fitCurve(exponentialWith({0, start, 0}), x, y, settings);
+        EXPECT_EQ(constant.parameters[1], start);
+        EXPECT_NEAR(constant.parameters[2], mean, 1e-9);
+        ASSERT_EQ(constant.uncertaintyStatus.size(), 3u);
+        EXPECT_EQ(constant.uncertaintyStatus[1], UncertaintyStatus::Undetermined);
+    }
+    // Where the fixed rate overflows there is no guess, and the starting values stay.
+    settings.fixed = {false, true, false};
+    const FitResult overflow = fitCurve(exponentialWith({1, 1000, 0}), x, y, settings);
+    EXPECT_EQ(overflow.status, FitStatus::UndefinedAtStart);
+    EXPECT_EQ(overflow.parameters, (std::vector<double>{1, 1000, 0}));
+}
+
+TEST(CurveFit, CorrectedExponentialHasNoBestFitToAStraightLine)
+{
+    const auto x = grid(0, 0.1, 31);
+    const std::vector<double> start{5, -0.5, 7};
+    const auto lineThrough = [](const std::vector<double>& u, double slope, double intercept)
+    {
+        std::vector<double> y;
+        for (const double value : u)
+        {
+            y.push_back(intercept + (slope * value));
+        }
+        return y;
+    };
+    for (const double slope : {1.0, -1.0, 0.3})
+    {
+        for (const double intercept : {0.0, 1.0, 1e3})
+        {
+            for (const double unit : {1e-3, 1.0, 1e9})
+            {
+                const auto u = grid(unit == 1e9 ? 1e9 : 0, 0.1 * (unit == 1e9 ? 1 : unit), 31);
+                for (const FitStart from : {FitStart::FromScratch, FitStart::FromCurrent})
+                {
+                    FitOptions settings;
+                    settings.start = from;
+                    const FitResult result = fitCurve(exponentialWith(start), u, lineThrough(u, slope, intercept), settings);
+                    EXPECT_EQ(result.status, FitStatus::DegenerateData) << slope << ' ' << intercept << ' ' << unit;
+                    EXPECT_EQ(result.parameters, start);
+                    EXPECT_EQ(result.method, FitMethod::None);
+                    EXPECT_TRUE(result.uncertainties.empty());
+                    EXPECT_NEAR(result.correlation, 1, 1e-6);
+                }
+            }
+        }
+    }
+    // The limit is 8 epsilon * (|y| + |slope * x|), here 8 epsilon * (4 + 3), for a point between the ends.
+    const auto line = lineThrough(x, 1, 1);
+    for (const auto& [steps, degenerate] : std::vector<std::pair<double, bool>>{{7, true}, {-7, true}, {9, false}, {-9, false}})
+    {
+        auto y = line;
+        y[15] += steps * std::numeric_limits<double>::epsilon() * 7;
+        EXPECT_EQ(fitCurve(exponentialWith(start), x, y).status == FitStatus::DegenerateData, degenerate) << steps;
+    }
+    // Where several points share the smallest or largest x, their order does not matter.
+    const std::vector<double> repeatedX{0, 0, 1, 2, 2};
+    for (const auto& y : {std::vector<double>{1, 1, 2, 3, 3}, std::vector<double>{1, 1.5, 2, 3, 3}, std::vector<double>{1, 1, 2, 3, 3.5}})
+    {
+        const std::vector<double> reversedX(repeatedX.rbegin(), repeatedX.rend());
+        const std::vector<double> reversedY(y.rbegin(), y.rend());
+        const bool straight = y[0] == y[1] && y[3] == y[4];
+        EXPECT_EQ(fitCurve(exponentialWith(start), repeatedX, y).status == FitStatus::DegenerateData, straight);
+        EXPECT_EQ(fitCurve(exponentialWith(start), reversedX, reversedY).status == FitStatus::DegenerateData, straight);
+    }
+    // Only with everything free and Autofit on; Tracker reports such a fit as Fitted.
+    FitOptions settings;
+    settings.autofit = false;
+    EXPECT_EQ(fitCurve(exponentialWith(start), x, line, settings).status, FitStatus::Manual);
+    settings = {};
+    settings.fixed = {true, true, true};
+    EXPECT_EQ(fitCurve(exponentialWith(start), x, line, settings).status, FitStatus::NothingToFit);
+    settings.fixed = {false, true, false};
+    EXPECT_EQ(fitCurve(exponentialWith(start), x, line, settings).status, FitStatus::Fitted);
+    EXPECT_EQ(fitCurve(exponentialWith(start), x, line, options(FitDialect::Tracker)).status, FitStatus::Fitted);
+    // Constant y is another case: A = 0 fits it exactly.
+    EXPECT_NE(fitCurve(exponentialWith(start), x, std::vector<double>(x.size(), 1.25)).status, FitStatus::DegenerateData);
+}
+
+TEST(CurveFit, CorrectedExponentialDoesNotTakeExtremeCurvesForLines)
+{
+    // Where the slope, the limit or a distance overflows, an infinite limit or an ignored NaN would accept any curve.
+    const std::vector<double> bent{0, 0.1, 0.4, 0.5, 1};
+    const double largest = std::numeric_limits<double>::max();
+    const double smallest = std::numeric_limits<double>::denorm_min();
+    for (const auto& [unitX, unitY, shift] : std::vector<std::array<double, 3>>{{1, largest, 0},
+                                                                                {1, largest, -0.5},
+                                                                                {1e-300, 1e300, 0},
+                                                                                {smallest * 1024, 1, 0},
+                                                                                {1, smallest * 1024, 0},
+                                                                                {largest, 1, -0.5},
+                                                                                {largest, largest, -0.5}})
+    {
+        SCOPED_TRACE(testing::Message() << unitX << ' ' << unitY << ' ' << shift);
+        std::vector<double> x;
+        std::vector<double> y;
+        for (std::size_t i = 0; i < bent.size(); ++i)
+        {
+            x.push_back(((0.25 * static_cast<double>(i)) + shift) * unitX);
+            y.push_back((bent[i] + shift) * unitY);
+        }
+        EXPECT_NE(fitCurve(exponentialWith({1, -1, 0}), x, y).status, FitStatus::DegenerateData);
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialIsNeverFittedWorseThanTheLine)
+{
+    // As B approaches 0 an exponential comes as close to the best line as one likes. Where doubles cannot hold the A
+    // and C of the best one, as for a line that was recorded with many decimals, the result must not be Fitted.
+    const FitFunction f = builtInFit(BuiltInFit::Exponential);
+    std::mt19937 random(6);
+    std::size_t fitted = 0;
+    std::size_t refused = 0;
+    for (const double unit : {1e-2, 1e-3, 1e-4, 1e-6, 1e-8, 1e-10, 1e-12})
+    {
+        for (int set = 0; set < 40; ++set)
+        {
+            // Enough digits that every unit below rounds them off.
+            const double slope = ((static_cast<double>(random()) / 4294967296.0) - 0.5) * 6;
+            const double intercept = ((static_cast<double>(random()) / 4294967296.0) - 0.5) * 10;
+            const auto x = grid(0, 0.1, 5 + (random() % 60));
+            std::vector<double> y;
+            for (const double value : x)
+            {
+                y.push_back(std::round((intercept + (slope * value)) / unit) * unit);
+            }
+            const FitResult result = fitCurve(f, x, y);
+            if (result.status == FitStatus::Fitted)
+            {
+                ++fitted;
+                EXPECT_LE(exponentialRms(x, y, result.parameters), (lineRms(x, y) * (1 + 1e-9)) + 1e-14) << unit << ' ' << set;
+            }
+            else if (result.status == FitStatus::NotConverged || result.status == FitStatus::NotImproved)
+            {
+                ++refused;
+                // Doubles hold the best A and C of these closely enough, so the guess must find them: it has to compare
+                // the rounded parameters, or three points that are almost on a line win with a useless A and C.
+                EXPECT_LT(unit, 1e-5) << set;
+                for (const auto status : result.uncertaintyStatus)
+                {
+                    EXPECT_EQ(status, UncertaintyStatus::Undetermined);
+                }
+            }
+        }
+    }
+    EXPECT_GT(fitted, 80u);
+    EXPECT_GT(refused, 40u);
+}
+
+TEST(CurveFit, CancellationStopsTheExponentialGuess)
+{
+    // The guess never evaluates the model, so a fit that was cancelled during the guess has not evaluated it either.
+    // The callback says so only once, as a button that is released would.
+    const FitFunction exponential = builtInFit(BuiltInFit::Exponential);
+    const auto x = grid(0, 1e-4, 30'000);
+    const auto y = wiggle(evaluate(exponential, std::vector<double>{2, -1.5, 0.5}, x), 0.02);
+    for (const std::size_t stopAt : {2U, 3U, 9U, 100U})
+    {
+        std::size_t calls = 0;
+        std::size_t evaluations = 0;
+        FitFunction counting = exponential;
+        counting.model = [&evaluations, model = exponential.model](double value, std::span<const double> parameters)
+        {
+            ++evaluations;
+            return model(value, parameters);
+        };
+        FitOptions settings;
+        settings.cancelled = [&calls, stopAt]
+        {
+            return ++calls == stopAt;
+        };
+        const FitResult result = fitCurve(counting, x, y, settings);
+        EXPECT_EQ(result.status, FitStatus::Cancelled) << stopAt;
+        EXPECT_EQ(calls, stopAt);
+        EXPECT_EQ(evaluations, 0u) << stopAt;
+    }
+}
+
+TEST(CurveFit, FixedValuesChangeOnlyCorrectedsExponentialGuess)
+{
+    using motrack::science::fit_detail::builtInDefaults;
+    using motrack::science::fit_detail::initialGuess;
+    // Compared bit for bit: a NaN, which Tracker's Gaussian guess can hold, never equals itself.
+    const auto bits = [](const std::optional<std::vector<double>>& guess)
+    {
+        std::vector<std::uint64_t> result;
+        for (const double value : guess.value_or(std::vector<double>{}))
+        {
+            result.push_back(std::bit_cast<std::uint64_t>(value));
+        }
+        return std::pair(guess.has_value(), result);
+    };
+    const auto x = grid(0.1, 0.1, 31);
+    const std::vector<std::vector<double>> data = {
+        wiggle(evaluate(builtInFit(BuiltInFit::Exponential), std::vector<double>{2, -1.5, 0.5}, x), 0.02),
+        wiggle(evaluate(builtInFit(BuiltInFit::Sinusoid), std::vector<double>{1.5, 4, 0.7, 2}, x), 0.02),
+        wiggle(evaluate(builtInFit(BuiltInFit::Gaussian), std::vector<double>{3, 1.2, 0.7}, x), 0.02)};
+    std::size_t changed = 0;
+    for (const auto& y : data)
+    {
+        for (const BuiltInFit kind : ALL_BUILT_IN_FITS)
+        {
+            const auto defaults = builtInDefaults(kind);
+            for (const FitDialect dialect : DIALECTS)
+            {
+                const auto free = bits(initialGuess(kind, x, y, defaults, dialect));
+                for (std::size_t mask = 1; mask < (std::size_t{1} << defaults.size()); ++mask)
+                {
+                    std::vector<std::optional<double>> fixed(defaults.size());
+                    for (std::size_t i = 0; i < fixed.size(); ++i)
+                    {
+                        fixed[i] = ((mask >> i) & 1U) != 0 ? std::optional(1.25) : std::nullopt;
+                    }
+                    const bool same = bits(initialGuess(kind, x, y, defaults, dialect, fixed)) == free;
+                    if (kind == BuiltInFit::Exponential && dialect == FitDialect::Corrected)
+                    {
+                        changed += same ? 0 : 1;
+                    }
+                    else
+                    {
+                        EXPECT_TRUE(same) << static_cast<int>(kind) << ' ' << static_cast<int>(dialect) << ' ' << mask;
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_GT(changed, 0u);
 }
 
 TEST(CurveFit, SubstitutionCollisions)
