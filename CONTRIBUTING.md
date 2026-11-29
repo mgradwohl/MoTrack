@@ -239,6 +239,20 @@ to cancel superseded or duplicate runs for the same pull request. Separate PRs r
 checks, including forks with matching branch names. Main-branch pushes use unique run IDs and are
 not canceled by this policy. Required checks still have to pass on the revision being merged.
 
+A pull request into `main` that changes only documentation skips CI's long steps (maintainer decision of
+2026-11-29). The seven required checks still report under their own names. The Ubuntu contributor-setup job still
+runs the text checks, and it checks the C++ formatting without building anything. In each job,
+`tools/ci_scope.py` compares GitHub's merge of the pull request with `main`. Only the files that the script lists
+count as documentation. A change to any other file, a link or an executable file runs every step, and so does a
+push to `main`. The Markdown files under `tests/` do not count. Before you add a file to the list, make sure that
+nothing that builds, tests or packages MoTrack reads it.
+
+Every job always starts, and each long step has the condition `steps.scope.outputs.docs_only != 'true'`, so a
+missing answer runs everything. **Do not put an `if` on a required job or a path filter on the workflow:** GitHub
+counts a job that its own `if` skips as passed, and never reports the checks of a workflow that a path filter
+skips. A new step needs the condition. If you add, rename or remove a job, ask the maintainer to update the
+required checks of `main`. `tests/test_check_ci_scope.py` tests the script and these rules.
+
 ## Pull requests and review
 
 Use a focused branch and the [PR template](.github/pull_request_template.md). Lead with the problem and resulting behavior, then describe validation and compatibility limits. Apply the [review checklist](docs/code-review.md) before opening a PR. Keep formatting-only or unrelated work separate; respond to concrete findings and distinguish blockers from suggestions.
