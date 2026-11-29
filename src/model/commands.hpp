@@ -1,6 +1,7 @@
 #pragma once
 
 #include "model/dependencies/dependency_graph.hpp"
+#include "model/descriptors.hpp"
 #include "model/families.hpp"
 #include "model/object_id.hpp"
 #include "model/tracker_document.hpp"
@@ -170,6 +171,12 @@ struct CommandError
 {
     CommandErrorCode code = CommandErrorCode::UnknownObject;
     std::string message{};
+    /// For `InvalidValue` from a new command's domain check: why `validateField` refuses the value, so that an editor
+    /// shows the same translated reason for a refused command as while typing. A new `SetField` (the refusal of its
+    /// `after`) and every field or element of an inserted object set it. It is absent when the value is not at fault:
+    /// an inserted element at a negative frame, or a `keyFrames` element command whose `before` is no boolean. Absent
+    /// for every other code, and in undo and redo.
+    std::optional<FieldRefusal> refusal{};
 
     bool operator==(const CommandError&) const = default;
 };

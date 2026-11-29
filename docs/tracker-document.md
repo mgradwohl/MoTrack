@@ -652,6 +652,14 @@ B2.4b and B2.5)
     packages and the paired saves, which all prepare their XML in `prepareTrackerDocument`) composes with
     `composeTrackerExport` from the snapshot's typed document, given the media extension the destination needs
     (rebased references, no native frame bound). No exported byte, decision or message changed.
+  - Whether a value changed is decided by what it loads as, as in B1. Before comparing, the composition works on a
+    private copy: a field that loads as the baseline's takes the baseline's reading again (a unit label, mass or clip
+    value edited back to an unsaved default, or a start frame that the frame shift clamps), and an inserted clip or
+    clip control that changes nothing is removed. A value the legacy view does not show, such as a movie's `delta_t`,
+    never counts as unchanged. The copy uses the commands' undo rules, so it keeps the graph; the live document is
+    untouched. Scenarios that convert a reduced model cannot cover this, because that conversion drops such values.
+    `TrackerCompose.LiveDocumentsWhoseValuesReturnExportAsB1Does` therefore edits live typed documents.
+    `TrackerCompose.UnobservedProductionExportIsNotB1s` fails if production composes with B1.
   - Production runs one composition and no comparison at run time: the comparison is a test, as this slice says.
     What protects a save is in the production path itself: the admission checks, O8 on every render and the typed
     reimport of the output against the intended state.
