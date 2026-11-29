@@ -1525,6 +1525,23 @@ group's native path. That file holds the group from before the damaged project j
 its damage is not protected, so a saved copy can be saved again. A file with no missing data has no `missing` key,
 and its bytes are unchanged.
 
+**Time and space.** Protecting a file reads it three more times: to hash it, to compare it, and to hash it again. It
+extracts nothing, so it needs no temporary space. These times are for one project with a 500 MiB archive, close to
+the 512 MiB limit for extracted members. It ran in a debug build on one Linux PC with an SSD, and most of the file
+was probably already in memory. Other computers will differ.
+
+| Step | Time | Temporary space |
+| --- | --- | --- |
+| Open it undamaged | 9.4–9.6 s | 1500 MiB |
+| Open it damaged, and protect it | 23.4–23.7 s | 1500 MiB |
+| Check a destination that is another file of the same size, with a permit or without | 4.6–4.7 s | none |
+| Take a permit for a destination of another size | less than 0.01 s | none |
+| Take a permit while nothing is protected | 0.2 µs | none |
+
+A destination is hashed only when its size is the same as the original's. This happens while the permit is held, and
+a thread that protects another file waits for the permit. A writer that asks for a permit waits only while a file is
+added to or updated in the list. Opening, protecting and checking should run on worker threads.
+
 ### Writing
 
 A save encodes the body and decodes it again before any file is replaced; a body that would not reopen as the

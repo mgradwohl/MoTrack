@@ -70,7 +70,15 @@ QString externalArchiveDestination(const QString& path, const TrackerArchive& so
     return physical;
 }
 
-WorkspaceStorage readBundle(const QString& path, const std::atomic_bool* cancelled)
+struct BundleContents
+{
+    QByteArray json;
+    QByteArray archiveDigest; ///< As `TrackerArchive::sourceDigest`. Empty when the archive was copied.
+};
+
+/// Reads a bundle and checks its members. Its archive is copied to `archivePath`, or only hashed when that is empty,
+/// which needs no temporary space.
+BundleContents readBundleMembers(const QString& path, const QString& archivePath, const std::atomic_bool* cancelled)
 {
     const ScopedUtf8ThreadLocale utf8Names; // libarchive converts names through the thread's LC_CTYPE on POSIX
     const std::unique_ptr<archive, decltype(&archive_read_free)> reader(archive_read_new(), &archive_read_free);
@@ -80,10 +88,9 @@ WorkspaceStorage readBundle(const QString& path, const std::atomic_bool* cancell
 #else
     require(archive_read_open_filename(reader.get(), QFile::encodeName(path).constData(), BLOCK_BYTES) == ARCHIVE_OK);
 #endif
-    QTemporaryDir payload;
-    require(payload.isValid());
-    const auto sourcePath = payload.filePath("source.trz");
-    WorkspaceStorage result;
+    BundleContents result;
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    const bool copy = !archivePath.isEmpty();
     bool hasJson = false;
     bool hasArchive = false;
     std::array<char, BLOCK_BYTES> buffer{};
@@ -100,8 +107,8 @@ WorkspaceStorage readBundle(const QString& path, const std::atomic_bool* cancell
         require((json && !hasJson) || (member == "tracker/source.trz" && !hasArchive));
         const auto expected = archive_entry_size(entry);
         require(expected >= 0 && expected <= (json ? MAX_WORKSPACE_JSON_BYTES : MAX_TRACKER_ARCHIVE_BYTES));
-        QFile output(sourcePath);
-        if (!json)
+        QFile output(archivePath);
+        if (!json && copy)
         {
             require(output.open(QIODevice::WriteOnly | QIODevice::NewOnly));
         }
@@ -119,20 +126,49 @@ WorkspaceStorage readBundle(const QString& path, const std::atomic_bool* cancell
             {
                 result.json.append(buffer.data(), static_cast<qsizetype>(count));
             }
-            else
+            else if (copy)
             {
                 require(output.write(buffer.data(), count) == count);
             }
+            else
+            {
+                digest.addData(QByteArrayView(buffer.data(), count));
+            }
             copied += count;
         }
-        require(copied == expected && (json || output.flush()));
+        require(copied == expected && (json || !copy || output.flush()));
         hasJson = hasJson || json;
         hasArchive = hasArchive || !json;
     }
     require(hasJson && hasArchive && archive_read_close(reader.get()) == ARCHIVE_OK);
-    // The archive takes its own bounded snapshot before this temporary extraction is removed.
-    result.archive = std::make_shared<TrackerArchive>(TrackerArchive::open(sourcePath, cancelled));
+    if (!copy)
+    {
+        result.archiveDigest = digest.result();
+    }
     return result;
+}
+
+WorkspaceStorage readBundle(const QString& path, const std::atomic_bool* cancelled)
+{
+    QTemporaryDir payload;
+    require(payload.isValid());
+    const auto sourcePath = payload.filePath("source.trz");
+    auto contents = readBundleMembers(path, sourcePath, cancelled);
+    // The archive takes its own bounded snapshot before this temporary extraction is removed.
+    return {.json = std::move(contents.json), .archive = std::make_shared<TrackerArchive>(TrackerArchive::open(sourcePath, cancelled))};
+}
+
+/// Whether a file still holds `storage`. It extracts nothing.
+bool holdsStorage(const QString& path, const WorkspaceStorage& storage, const std::atomic_bool* cancelled)
+{
+    if (storage.archive)
+    {
+        const auto contents = readBundleMembers(path, {}, cancelled);
+        return contents.json == storage.json && contents.archiveDigest == storage.archive->sourceDigest();
+    }
+    QFile input(path);
+    // One byte more than expected, so that a longer file differs.
+    return input.open(QIODevice::ReadOnly) && input.read(storage.json.size() + 1) == storage.json;
 }
 
 la_ssize_t writeBlock(archive*, void* context, const void* data, std::size_t size)
@@ -264,13 +300,10 @@ protectWorkspaceStorage(const QString& path, const WorkspaceStorage& storage, co
 {
     auto original = protectOriginal(path, cancelled);
     // The protected file itself: `path` can go through a link that changed since.
-    const auto again = readWorkspaceStorage(original->physicalPath, cancelled);
-    const bool sameArchive = again.archive && storage.archive ? again.archive->sourceDigest() == storage.archive->sourceDigest()
-                                                              : again.archive == storage.archive;
+    const bool holds = holdsStorage(original->physicalPath, storage, cancelled);
     // The contents are read once more: if the file changed while it was protected and then changed back, `original` has
     // the contents of the changed file. No test can change the file back at the right moment, so none needs this.
-    const bool same =
-        again.json == storage.json && sameArchive && readFileContents(original->physicalPath, cancelled) == original->contents;
+    const bool same = holds && readFileContents(original->physicalPath, cancelled) == original->contents;
     if (cancelled != nullptr && cancelled->load())
     {
         throw DestinationCheckCancelled();

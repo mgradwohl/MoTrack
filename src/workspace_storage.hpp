@@ -35,7 +35,8 @@ void requireWorkspaceJsonDepth(const QJsonObject& object);
 [[nodiscard]] WorkspaceStorage readWorkspaceStorage(const QString& path, const std::atomic_bool* cancelled);
 /// Protects a file in which `storage` was found to be damaged, until the last copy of the result is gone. It protects
 /// the file first, and then reads it again, so it fails if the file is no longer the one that was read: then the
-/// protection would be of another file. Throws ProjectError, or DestinationCheckCancelled.
+/// protection would be of another file. This needs no temporary space: an archive is hashed and not extracted again.
+/// Throws ProjectError, or DestinationCheckCancelled.
 [[nodiscard]] std::shared_ptr<const ProtectedOriginal>
 protectWorkspaceStorage(const QString& path, const WorkspaceStorage& storage, const std::atomic_bool* cancelled);
 enum class WorkspaceWriteProgress : std::uint8_t

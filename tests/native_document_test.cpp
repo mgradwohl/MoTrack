@@ -2068,6 +2068,21 @@ TEST(MissingData, OpeningADamagedFileProtectsIt)
     ASSERT_TRUE(writeBytes(path, bytes + "\n"));
     EXPECT_THROW(static_cast<void>(motrack::protectWorkspaceStorage(path, storage, nullptr)), motrack::ProjectError);
     EXPECT_EQ(check(), motrack::DestinationCheck::Different);
+    auto sameSize = bytes;
+    const auto at = sameSize.indexOf("renamed A");
+    if (at < 0)
+    {
+        sameSize[sameSize.size() / 2] = sameSize.at(sameSize.size() / 2) == 'x' ? 'y' : 'x';
+    }
+    else
+    {
+        sameSize.replace(at, 9, "changed A");
+    }
+    ASSERT_NE(sameSize, bytes);
+    ASSERT_EQ(sameSize.size(), bytes.size());
+    ASSERT_TRUE(writeBytes(path, sameSize));
+    EXPECT_THROW(static_cast<void>(motrack::protectWorkspaceStorage(path, storage, nullptr)), motrack::ProjectError);
+    EXPECT_EQ(check(), motrack::DestinationCheck::Different);
     // Opening an undamaged file protects nothing.
     ASSERT_TRUE(writeBytes(path, motrack::detail::nativeJson(encodeNativeDocument(document))));
     EXPECT_FALSE(motrack::readWorkspaceDocument(path).protectedOriginal);
@@ -2112,7 +2127,16 @@ TEST(MissingData, OneDamagedMemberProtectsAGroupThroughEveryMember)
     EXPECT_THROW(static_cast<void>(motrack::protectWorkspaceStorage(otherPath, storage, nullptr)), motrack::ProjectError);
     EXPECT_EQ(motrack::checkDestination(otherPath), motrack::DestinationCheck::Different);
 
-    // The second extraction can fail, for example when the disk is full. Then the file is not opened and not protected.
+    // Nor is the same archive with other JSON.
+    const auto otherJson = temporary.filePath("json.motrack");
+    ASSERT_TRUE(motrack::test::writeArchive(
+        otherJson,
+        {{.name = "project.json", .bytes = storage.json + "\n"}, {.name = "tracker/source.trz", .bytes = readBytes(archivePath)}}));
+    EXPECT_EQ(motrack::readWorkspaceStorage(otherJson, nullptr).archive->sourceDigest(), storage.archive->sourceDigest());
+    EXPECT_THROW(static_cast<void>(motrack::protectWorkspaceStorage(otherJson, storage, nullptr)), motrack::ProjectError);
+    EXPECT_EQ(motrack::checkDestination(otherJson), motrack::DestinationCheck::Different);
+
+    // Nothing is extracted again, so this needs no temporary space. Opening the file does.
     {
         constexpr std::array<const char*, 3> NAMES{"TMPDIR", "TMP", "TEMP"};
         std::vector<std::pair<const char*, std::optional<QByteArray>>> previous;
@@ -2141,18 +2165,15 @@ TEST(MissingData, OneDamagedMemberProtectsAGroupThroughEveryMember)
         {
             ASSERT_TRUE(qputenv(name, absent));
         }
-        EXPECT_THROW(static_cast<void>(motrack::protectWorkspaceStorage(whole, storage, nullptr)), motrack::ProjectError);
-    }
-    EXPECT_EQ(motrack::checkDestination(whole), motrack::DestinationCheck::Different);
-    // Nor after it was cancelled.
-    const std::atomic_bool cancelled = true;
-    EXPECT_THROW(static_cast<void>(motrack::protectWorkspaceStorage(whole, storage, &cancelled)), motrack::ProjectError);
-    EXPECT_EQ(motrack::checkDestination(whole), motrack::DestinationCheck::Different);
-    // Without either, the same file can be protected.
-    {
+        EXPECT_THROW(static_cast<void>(motrack::readWorkspaceStorage(whole, nullptr)), motrack::ProjectError);
         const auto original = motrack::protectWorkspaceStorage(whole, storage, nullptr);
         EXPECT_EQ(motrack::checkDestination(whole), motrack::DestinationCheck::Protected);
     }
+    EXPECT_EQ(motrack::checkDestination(whole), motrack::DestinationCheck::Different);
+    // A cancelled open does not protect the file.
+    const std::atomic_bool cancelled = true;
+    EXPECT_THROW(static_cast<void>(motrack::protectWorkspaceStorage(whole, storage, &cancelled)), motrack::ProjectError);
+    EXPECT_EQ(motrack::checkDestination(whole), motrack::DestinationCheck::Different);
 
     // Every member that cannot be opened is in the error.
     auto refusedMembers = body.value("members").toArray();
