@@ -425,8 +425,8 @@ const std::vector<Recipe>& recipes()
          .rate = {.num = 30000, .den = 1001},
          .timeBase = {.num = 1, .den = 90000},
          .ticks = every(3003)},
-        // Program streams in packs smaller than a picture, so that pictures start their own PES packets with their
-        // own timestamps, as in a DVD's or a camcorder's stream: all eight pictures of the MPEG-1 clip and seven of
+        // Program streams in PES packets smaller than a picture, so that pictures start packets of their own, with
+        // their own timestamps, as in a DVD's or a camcorder's stream: all eight pictures of the MPEG-1 clip and seven of
         // the MPEG-2 clip, the last among them. The two clips above are one pack each, with one timestamp for all
         // eight pictures.
         {.file = "mpeg2-ps-bframes-stamped.mpg",
@@ -1828,7 +1828,8 @@ TEST(MediaMatrix, OpensAnMp4WithItsIndexBeforeItsFrames)
             ASSERT_TRUE(frame.has_value());
             EXPECT_EQ(shownNumber(frame->image, 16, Turn::None), number);
         }
-        // Cut inside the fifth frame's data: the index promises more than the file holds.
+        // Cut at three quarters of the file, which is two bytes into the fourth H.264 frame's data: the index
+        // promises more than the file holds.
         const auto cut =
             writeFile(temporary, QString::fromUtf8("cut-index-first-") + QString::fromUtf8(file), movie.first(movie.size() * 3 / 4));
         ASSERT_FALSE(cut.isEmpty());
@@ -1840,9 +1841,9 @@ TEST(MediaMatrix, OpensAnMp4WithItsIndexBeforeItsFrames)
 // #415: a file cut short in a container that is read as a stream opens as a shorter movie, and its last frame can
 // repeat an earlier picture (Flash Video, AVI, H.264 in a transport stream) or a frame can be missing (MPEG-2 in a
 // transport stream). Whether to refuse such a file or to open it with a warning is that issue's decision; this
-// expects a refusal. Every cut here falls inside a frame's data or, for the movies with their index first,
-// leaves an index that promises more frames than the file holds, so each can be told from a whole movie. A
-// transport stream cut between two pictures cannot.
+// expects a refusal. Each cut here can be told from a whole movie: it ends inside a frame's data or inside a
+// box, or it leaves an index that promises more frames than the file holds. A transport stream cut between two
+// pictures cannot.
 TEST(MediaMatrix, DISABLED_DoesNotOpenAClipCutShortInAStreamingContainerAsAWholeMovie)
 {
     const QTemporaryDir temporary;
@@ -1864,8 +1865,8 @@ TEST(MediaMatrix, DISABLED_DoesNotOpenAClipCutShortInAStreamingContainerAsAWhole
         ASSERT_FALSE(path.isEmpty());
         EXPECT_EQ(indexOf(path).frameCount, 0);
     }
-    // With the index first: after the third H.264 frame exactly, inside the third Motion JPEG frame, and inside
-    // the last Motion JPEG frame, which opens as 3, 2 and all 8 frames.
+    // With the index first: after the third H.264 frame exactly, 60 bytes before the end of the second Motion
+    // JPEG frame, and 56 bytes before the end of the last one, which open as 3, 2 and all 8 frames.
     struct IndexFirstCut
     {
         const char* file = "";
