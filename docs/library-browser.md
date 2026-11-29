@@ -52,9 +52,11 @@ relative paths and documents intact; offline and interrupted transfers preserve 
   Only `trackerArchiveProjectNames` reads headers without extracting. There is no call that reads one member into
   memory. The rules themselves are in the
   [format guide](native-format.md#unsafe-and-non-project-archive-members): at most 544 MiB of archive, 4096 members
-  and 512 MiB expanded; member names that are absolute, have a drive or UNC prefix, a backslash, `.` or `..`, an
-  empty segment, a control or replacement character or a reserved device name are never extracted; names that are
-  not UTF-8 and encrypted members reject the archive.
+  and 512 MiB expanded; a member whose name is absolute, has a drive or UNC prefix, a backslash, `:` or another
+  reserved character, an empty, `.`, `..` or trailing-dot or trailing-space segment, a control or replacement
+  character or a reserved device name, or is longer than 512 characters, is never extracted; a name that is not
+  UTF-8, an encrypted member, a link or special entry, names that collide after normalization and an unsafe
+  `.trk` name reject the archive.
 - Camera capture is the precedent for content that arrives from outside a file dialog: it is saved to a visible,
   collision-free file in a MoTrack folder first and then opened through the ordinary path
   ([camera capture](camera-capture.md)).
@@ -139,9 +141,10 @@ relative paths and documents intact; offline and interrupted transfers preserve 
   become searchable. Targets are the web collections of every library, including the ones the user added, plus
   the documents in that folder; each can be switched off (`no_search_paths`) ([`loadSearchPathMap`][LB2544],
   [`chooseSearchTargets`][LB2601]).
-- For every web collection without a search document Tracker requests
-  `https://opensourcephysics.github.io/resources/Search/<file>`, where `<file>` is derived from the collection's
-  file name alone ([`loadSearchResourceMap`][LB2636], [`getSearchCacheFile`][RL884]). The code that would build
+- For every web path without a search document, the ComPADRE tree and the user's own web collections included
+  ([`getAllPaths`][LIB258-275]), Tracker requests `https://opensourcephysics.github.io/resources/Search/<file>`,
+  where `<file>` is derived from the last segment of the path alone, any query string included
+  ([`loadSearchResourceMap`][LB2636], [`getSearchCacheFile`][RL884]). The code that would build
   those documents locally by loading every node in the background is switched off in 6.3.5 and at the tip
   ([`allowBackgroundNodeLoading`][RT591], [its use][LTP2176]), although the published help still says that
   collections must be opened and cached before they can be searched.
@@ -234,6 +237,7 @@ is MoTrack's Library Browser window, "Manager" its Library Manager dialog.
 | Search field (Enter); Search targets button | The same; Ctrl+F focuses the field |
 | Search over OSP's collections, the user's own saved collections and collections added from other servers | The same targets; what is searched for each is in §7 |
 | Search result ▸ Show Original | The same |
+| A search that finds nothing: a beep and "Not found" shown in the search field for a second | "Not found" in the status bar and as the field's accessible description, no sound; a syntax error says where |
 | Refresh button | Refresh (F5) |
 | Status line that cancels on click or Escape | Status bar with progress and a Cancel button; Escape |
 | "Unable to connect" dialog with Retry and Don't show this again | An offline banner with Retry; no modal dialog |
@@ -281,9 +285,10 @@ is MoTrack's Library Browser window, "Manager" its Library Manager dialog.
     inherited base path pale green; MoTrack adds an icon and text.
 13. **A remote archive or video is not read to describe it.** Tracker downloads it to find a thumbnail and an
     in-archive page; MoTrack shows them after the user downloads the resource (open question 11).
-14. **Only web addresses and local PDF or HTML files are handed to the desktop**, after a question (§4). Tracker
+14. **Only web addresses and local PDF or HTML files are handed to the desktop**, under the rule of §4. Tracker
     hands over any URL-type target, which can start any registered handler.
-15. **Prebuilt search documents are requested only for OSP's own collections** (§7, open question 8). Tracker asks
+15. **Prebuilt search documents are requested only for collections on OSP's own host and for the built-in
+    ComPADRE tree** (§7, open question 8, [#422](https://github.com/mgradwohl/MoTrack/issues/422)). Tracker asks
     the OSP host for a document named after every web collection the user has, whoever hosts it.
 
 ## 3. Architecture
@@ -308,20 +313,31 @@ Qt-free file-name rule checks structure on text the service has already normaliz
 page, at most 1 MiB, or the thumbnail, at most 4 MiB); and verification of a download without unpacking it.
 `LibraryArchiveReader` in the service provides them directly on libarchive:
 
-- `list` reads headers only and applies the rules quoted under "Starting point": the archive size, member count and
-  declared expanded size, UTF-8 names, no encrypted members, and the member-name predicate, reporting unsafe
-  members instead of using them.
+- `list` reads headers only, with the workspace reader's settings (a seekable ZIP, UTF-8 header names, no
+  `__MACOSX` handling), and applies its rules: the archive size, member count and declared expanded size; names
+  that are not UTF-8, encrypted members, links and other non-regular entries, and names that collide after
+  normalization reject the archive; a member whose name fails the predicate of `safeMember` is reported as
+  unsafe and not used. The predicate refuses a name over 512 characters, a control or replacement character,
+  any of `\ : * ? " < > |`, an empty segment, a segment ending in a dot or a space, and a reserved device name.
 - `read` returns one safe member's bytes up to a caller's bound, reading to the member's end so its checksum is
-  checked.
+  checked. One narrow exception keeps a Tracker behavior: three ComPADRE archives hold their `_info.html` only
+  under an absolute member name, which Tracker's browser finds by file name
+  ([format guide](native-format.md#unsafe-and-non-project-archive-members)). When no safe member matches,
+  `read` may return an unsafe-named member chosen by its file name alone, for the description's info page and
+  thumbnail and nothing else. The name is never used as a path, the bytes stay in memory under the same bounds,
+  and the page goes through the sanitizer like any other.
 - `verify` streams every member to its end without writing anything, counting real expanded bytes against the
-  512 MiB bound, and reports whether a safe `.trk` member exists.
+  512 MiB bound, and reports whether a safe `.trk` member exists; an unsafe `.trk` name rejects the archive, and
+  an AppleDouble `.trk` is not a project, as in the workspace.
 
 This duplicates the member-name predicate and the three bounds of `src/tracker_archive.cpp`, deliberately: using
 `TrackerArchive` would make the library service link the project library and a header that B3 deletes, and would
 extract a 500 MiB download to disk once to check it and again when the workspace opens it. The duplication is
-guarded and temporary. A test builds one archive per unsafe-name class and per bound and requires the same verdict
-from `LibraryArchiveReader` and from `TrackerArchive::open`; the workspace still applies its own rules when it opens
-the file, so the reader is an early refusal, never the only check. After B3 has removed `legacy_project.hpp` from
+guarded and temporary. A test takes its classes from `src/tracker_archive.cpp` itself, not from the summary
+above: it builds one archive per rejected-name class, per archive-rejecting condition and per bound, and requires
+the same verdict from `LibraryArchiveReader` and from `TrackerArchive::open`, so the reader cannot refuse a download
+that the workspace would open. The workspace still applies its own rules when it opens the file, so the reader is
+an early refusal, never the only check. After B3 has removed `legacy_project.hpp` from
 `tracker_archive.hpp`, one follow-up PR, agreed with the model lane first, moves the predicate and bounds into a
 shared target that both readers use (I6.20). No I6 slice edits `src/tracker_archive.*`.
 
@@ -331,7 +347,7 @@ request for a checked `http(s)` target, receive headers, body chunks and a resul
 - The module is already in the pinned Qt SDK, so there is no new library to pin or build with vcpkg. The TLS
   backend is a separate question: the Windows SDK of this checkout has `Qt6Network` and the Schannel plugin;
   Qt's macOS and Linux packages were not inspected. The Linux backend is expected to be OpenSSL loaded at run
-  time; if so, it is a deployment dependency with its own notice for staged builds. I6.5 starts by
+  time; if so, it is a deployment dependency with its own notice for staged builds. I6.5a starts by
   extending the prerequisite probe to prove the module and a working TLS backend on all three platforms and
   records what each staged build must carry (§12).
 - It uses the platform's certificate store and proxy settings, which schools commonly configure.
@@ -365,11 +381,24 @@ bytes later live:
 - **Redirect target**: the `Location` of a response. It is judged as content of the *redirecting* URL, a remote
   origin, whatever the origin of the first URL was.
 
+**Where the origin is kept.** OSP's formats store recent entries, open tabs and library entries as plain strings,
+so MoTrack's own library document carries a parallel property that records, for each such string, its origin and,
+for a remote one, the URL of the document that named it. Entries imported from Tracker's library file are
+local-document origin. An entry without a record gets the strictest origin, a remote document with no host of its
+own, so a tab that was opened through a remote collection is never fetched as a user string after a restart. The
+record of downloads (file, hash, source URL) is kept with the library data, not in the cache, so clearing the
+cache does not change any file's origin; a file in the downloads folder without a record is treated the same
+strict way. Where MoTrack cannot follow a file, as with Save a copy… to a folder the user chose or a download
+the user moved, the file is a local document when it is next opened, and the local-document column is the
+backstop.
+
 ### Access policy
 
 `library::decideAccess(origin, target, purpose)` is a pure function returning allow, consent (per host), confirm
-(per target, with a reason code) or refuse (with a reason code). The purpose is *browse* (automatic: collection
-documents, pages, images, thumbnails) or *open* (the user asked for this target).
+(per target, with a reason code) or refuse (with a reason code). The origin carries its kind, the naming
+document's host and the class of the address that document was fetched from (public or private), which the
+caller records at fetch time. The purpose is *browse* (automatic: collection documents, pages, images,
+thumbnails) or *open* (the user asked for this target).
 
 **One canonical form, computed before classification and never changed after it.** The service parses a URL with
 `QUrl` in strict mode, lower-cases the scheme, converts the host to ASCII, and drops the fragment. A `file:` URL is
@@ -379,14 +408,16 @@ L1 does; the Windows prefixes `\\?\` and `\\?\UNC\` are removed, as the workspac
 classifies that string. `decideAccess` returns a `CheckedTarget` holding it, and the transport and the file layer
 accept nothing else and use the string as it is: no decoding, separator conversion, prefix removal or trimming
 happens after classification, and **classification happens before any file-system call**, because merely testing
-whether `\\server\share\x` exists starts an SMB session. The fixtures include `%5C%5Chost%5Cshare`,
-`file:////host/share`, `\\?\UNC\host\share`, mixed separators, short (8.3) names and trailing dots and spaces.
+whether `\\server\share\x` exists starts an SMB session. A path with a `:` anywhere after a drive prefix is
+refused, so a Windows alternate data stream such as `x.exe:y.html` is never a target. The fixtures include
+`%5C%5Chost%5Cshare`, `file:////host/share`, `\\?\UNC\host\share`, mixed separators, short (8.3) names, trailing
+dots and spaces, and stream names.
 
 | Target, as classified | User | Local document | Remote document | Redirect target |
 | --- | --- | --- | --- | --- |
 | `https:`, public host | browse, open | browse, open | browse, open | follow |
 | `http:`, public host | upgrade to `https:`; plain `http:` after consent for that host | the same | the same, and never when the document itself came over `https:` | never from `https:`; from `http:` only to a host with consent |
-| Private host (list below) | browse, open | consent for that host | only the document's own host; otherwise refuse | only the redirecting host itself |
+| Private host (list below) | browse, open | consent for that host | only when the document was itself fetched from a private address, and then only its own host; otherwise refuse | only the redirecting host itself, under the same condition |
 | Local relative or absolute path | browse, open | browse, open | browse: never; open: confirm, showing the resolved path | never |
 | UNC share, `file://host/…` | browse, open | browse: never; open: confirm | browse: never; open: confirm, default Cancel | never |
 | A result that left its origin without a new one (`../` past the host) | not applicable | refuse | refuse | never |
@@ -399,12 +430,14 @@ Further rules:
 - **Private hosts** are `localhost` and `*.localhost`, `*.local`, a trailing-dot form of any of these, IPv4 in
   `127/8`, `10/8`, `172.16/12`, `192.168/16`, `169.254/16` and `0.0.0.0` in every notation the connection layer
   accepts (dotted, decimal, hexadecimal, octal, shortened), and IPv6 `::1`, `fe80::/10`, `fc00::/7` and
-  IPv4-mapped forms of the IPv4 ranges. I6.1 tests these literal forms. A public name that *resolves* to such an
-  address is a separate matter: I6.5 resolves names itself, applies the rule to every address returned, and
-  connects to the address it checked while keeping the name for `Host` and certificate verification
-  (`QNetworkRequest::setPeerVerifyName`). Whether that works with HTTP/2 and server name indication, and what can
-  be done when a proxy resolves the name, is for I6.5 to establish; until then the rule covers literals and the
-  listed names only (§12).
+  IPv4-mapped forms of the IPv4 ranges. I6.1 tests these literal forms. "Its own host" is decided by the address
+  the document was fetched from, not by its name: a host that answered from a public address and later resolves
+  to a private one does not qualify, which matters for a plain-`http:` host the user consented to. A public name
+  that *resolves* to a private address is the other half: I6.5b resolves names itself, applies the rule to every
+  address returned, and connects to the address it checked while keeping the name for `Host` and certificate
+  verification (`QNetworkRequest::setPeerVerifyName`). Whether that works with HTTP/2 and server name
+  indication, and what can be done when a proxy resolves the name, is for I6.5b to establish; until then the
+  fetch-time class comes from the literal forms and listed names only (§12).
 - **Redirects** are followed by MoTrack, not by the transport, at most five. A target must be `http:` or `https:`;
   every other cell of the last column is "never", including for a URL the user typed. The final URL is recorded
   and shown for a download.
@@ -420,7 +453,7 @@ Further rules:
 - **Credentials**: no cookies are stored or sent, and an authentication challenge from a server fails the request
   without a prompt. The system proxy is used. MoTrack does not ask for or store proxy passwords; whether Qt
   answers a proxy's or a server's NTLM or Negotiate challenge with the signed-in user's credentials is established
-  in I6.5 with a test server, and a server must get none (§12).
+  in I6.5a with a test server, and a server must get none (§12).
 - **Logging.** The diagnostics log records, per request, the time, purpose, scheme, ASCII host, result code and
   byte counts. It does not record query strings, local paths or the user's library entries unless the user turns
   on verbose library logging, which says what it adds. User information in a URL is never stored, shown or logged.
@@ -442,16 +475,19 @@ codings it can decode, an `Accept-Language` built from the system locale, `User-
 | Cookies, `Referer`, `Authorization`, cache validators | never |
 
 - **Compression.** For documents and pages the limits and the SHA-256 apply to the decoded bytes, `Content-Length`
-  is not compared when a content coding was applied, and Qt's decompression safety threshold (10 MiB by default,
-  [Qt source][QR508]) is set to the document limit; the tests include a compression bomb. A download asks for
+  is not compared when a content coding was applied, and MoTrack's own count of decoded bytes is the limit. Qt's
+  decompression threshold is not a cap: it is the decoded size (10 MiB by default) above which Qt starts
+  checking the compression ratio and fails a reply that exceeds it ([Qt source][QR1013-1028]); it stays at its
+  default as a second check. The tests include a compression bomb. A download asks for
   `identity`, so its `Content-Length` is the file's length; a coded answer to that request is an error.
 - **No validators.** `If-None-Match` and `If-Modified-Since` send back a value the server chose on an earlier
   visit, which can identify the user. MoTrack sends neither: a refresh is a full request, which documents of at
   most 16 MiB fetched at most once a day afford, and downloaded resources are not re-requested at all.
 - **What identifies the user to a server** is therefore the IP address (or the proxy's), the MoTrack version and
-  the timing of requests. I6.5's exit asserts the exact header set on the wire.
+  the timing of requests. I6.5a's exit asserts the exact header set on the wire.
 - **Destinations** when the user opens the browser with the defaults: `opensourcephysics.github.io` (library lists,
-  the OSP collections, prebuilt search documents for those collections) and `www.compadre.org` (tree, records,
+  the OSP collections, prebuilt search documents for those collections and for the ComPADRE tree) and
+  `www.compadre.org` (tree, records,
   thumbnails, downloads), then whatever hosts the opened collections name. The user guide lists them. MoTrack makes
   no request at startup, no connectivity probe and no request for a node's target when the node is merely
   selected; selecting a node fetches only its description page and declared thumbnail under the rules below.
@@ -492,11 +528,15 @@ only two things, through `QDesktopServices::openUrl`:
   MoTrack first shows the full URL with the host in ASCII and asks; the answer can be remembered for that host
   until the browser closes (open question 14). The file is not downloaded by MoTrack.
 - **A local document**: a local file whose content MoTrack has sniffed as PDF or HTML and whose name ends in
-  `.pdf`, `.htm` or `.html`, when the policy allows the path (for a path named by a remote document, after its
-  confirmation). The question names the file and the program class ("your PDF viewer", "your web browser").
+  `.pdf`, `.htm` or `.html`, when the policy allows the path. Exactly the checked path is handed over. A file the
+  user named, or one inside a folder the user opened as a live collection, opens without a question; a file named
+  by a local document opens after a question that names the file and the program class ("your PDF viewer", "your
+  web browser"); a file named by a remote document opens after its confirmation if it is a PDF, and is not handed
+  over if it is HTML, because a script in it would run in the browser from a local address (open question 15).
 
 Nothing else is handed over: no other scheme, no other file type, no folder, no UNC path that was not confirmed.
-A URL-type resource whose target is not a web address is shown as text with the reason.
+A URL-type resource whose target is not a web address is shown as text with the reason. The network mark of
+"Downloads and archives" covers only files MoTrack saved, on Windows and macOS.
 
 ### Limits
 
@@ -548,7 +588,8 @@ A download is also refused when the destination volume lacks the declared size p
 | --- | --- | --- |
 | Browse cache: collection and library documents, ComPADRE responses, pages, images, thumbnails, prebuilt search documents | `QStandardPaths::CacheLocation` + `/library` | Manager ▸ Storage (per host or all); the size budget |
 | Opened or saved resources | The downloads folder, by default `MoTrack/Library` in the user's Documents folder (open question 3), or the file the user chose | The user; Manager ▸ Storage ▸ Delete unmodified downloads |
-| My Library, My Collection, Recent, search targets, open tabs | `QStandardPaths::AppDataLocation` + `/library`, as OSP documents | The user, in the Manager |
+| My Library, My Collection, Recent, search targets, open tabs, with the origin of each entry | `QStandardPaths::AppDataLocation` + `/library`, as OSP documents | The user, in the Manager |
+| The record of downloads (file, hash, source URL) and the metadata read from local pages for search | `QStandardPaths::AppDataLocation` + `/library` | With the download it describes; Manager ▸ Storage |
 | Window state, Work offline, per-host consents | The application's settings | Preferences (I8) |
 
 Nothing is written into Tracker's OSP folder (§1) or its cache unless the user opens and saves a collection file
@@ -665,14 +706,16 @@ so library work cannot delay decoding, tracking or saving, and I6 needs no chang
 - **Search.** The tip's grammar is the baseline (the plan tracks upstream; U20), including the tip's match on the
   display name. 6.3.5's left-to-right reading of mixed `AND` and `OR` is not reproduced; the user guide gives the
   precedence. Matching is Tracker's: a case-insensitive substring of the name, the type name or a metadata value.
-  What is searched for each target:
+  A result lists each matching record once, a matching collection contributes its records once, and the count
+  in the result's name is the number of distinct records ([#418](https://github.com/mgradwohl/MoTrack/issues/418)). What is searched for each
+  target:
 
   | Target | Searched data |
   | --- | --- |
-  | A local collection in My Library, My Collection included, or one saved or opened earlier | The file itself, read when the search runs, with the metadata it stores and the `<meta>` data of local pages beside it. Nothing like Tracker's search document is written, so there is nothing to delete; a remembered collection that is not in My Library can be removed from the targets. |
-  | A collection that a built-in OSP library lists | OSP's prebuilt search document, requested once per day at most, chosen by the collection's full URL as the OSP library gives it (open question 8); the cached collection when there is none. |
-  | A web collection from any other server | The cached collection as MoTrack last fetched it: names, types, the metadata the file stores and the metadata of pages the user has viewed. No request names it to the OSP host. |
-  | ComPADRE | The cached responses of the subjects the user has opened. |
+  | A local collection in My Library, My Collection included, or one saved or opened earlier | The file itself, read when the search runs, with the metadata it stores and the `<meta>` data of local pages beside it. Page metadata is kept per page file with its size and date, so a search rereads only pages that changed, within the folder-scan bounds and with cancellation. A remembered collection that is not in My Library can be removed from the targets. |
+  | A collection whose own URL is on OSP's host, `opensourcephysics.github.io` | OSP's prebuilt search document, requested once per day at most and only after the collection's full URL has qualified; the cached collection when there is none. |
+  | The built-in ComPADRE tree | OSP's prebuilt search document for that query, as Tracker requests it, so ComPADRE can be searched by author and keyword without opening its subjects; the cached responses of opened subjects as well. The query is a built-in address, so the request discloses nothing about the user's library. |
+  | A web collection on any other server, also one that an OSP library lists | The cached collection as MoTrack last fetched it: names, types, the metadata the file stores and the metadata of pages the user has viewed. Nothing derived from it is sent to OSP's host, and no OSP document is attached to it ([#422](https://github.com/mgradwohl/MoTrack/issues/422)). |
 
 - **Live collections.** A folder opens as Tracker builds it: `_`-prefixed names skipped, `<name>_info.html` as the
   page of a file or folder with its `<title>` as the name, archives typed as Tracker experiments when they hold a
@@ -771,54 +814,58 @@ strings to the catalogs. "Edits" lists the existing files a slice changes; every
 `CMakeLists.txt` source lists, CI steps and `translations/*.ts` are shared registration lines, rebased as PRs
 merge.
 
-**Lanes.** I6.1 to I6.17 edit no file of the model and persistence lane: nothing under `src/model/`, and none of
+**Lanes.** I6.1 to I6.17b edit no file of the model and persistence lane: nothing under `src/model/`, and none of
 `src/tracker_archive.*`, `src/legacy_project.*`, `src/main_window.*`, `src/workspace_window.*`,
-`src/document_session.*`, `tools/corpus.py` or `tools/reference/*`. They do not depend on B2.4a and can start now.
-Three slices are different and are marked: I6.18 edits `src/workspace_window.*`; its precondition, B2.4a, has
-merged (PR #409), and it has to be claimed and ordered against B3.2 and B3.3, which change the window code.
-I6.20 edits `src/tracker_archive.*` and waits for B3. I6.21 edits `tools/corpus.py` and `tools/reference/*` and
-needs the Linux-only Java harness, so it belongs to the reference lane.
+`src/document_session.*`, `tests/corpus_probe.cpp`, `tools/corpus.py` or `tools/reference/*`. They do not depend on
+B2.4a and can start now. Three slices are different and are marked: I6.18 edits `src/workspace_window.*`; its
+precondition, B2.4a, has merged (PR #409), and it has to be claimed and ordered against B3.2 and B3.3, which
+change the window code. I6.20 edits `src/tracker_archive.*` and waits for B3. I6.21 edits `tools/corpus.py`,
+`tools/reference/*` and `tests/corpus_probe.cpp` and needs the Linux-only Java harness, so it belongs to the
+reference lane.
 
 Pure rules, in `motrack_library` (Qt-free; tests in `motrack_tests`):
 
 | Slice | Content | Edits | After | Exit |
 | --- | --- | --- | --- | --- |
-| **I6.1** Access policy | Origins, `decideAccess` with its reason codes, `CheckedTarget`, the private-host forms, the limits (`src/library/access_policy.*`, `limits.hpp`) | `docs/library-collections.md` | — | Every cell of §4's table, the redirect column included, every canonical-form fixture and literal host form, and every fixture of #301 has a test. |
+| **I6.1** Access policy | Origins with their kind, host and fetch-time address class, `decideAccess` with its reason codes, `CheckedTarget`, the private-host forms, the limits (`src/library/access_policy.*`, `limits.hpp`) | `docs/library-collections.md` | — | Every cell of §4's table, the redirect column included, every canonical-form fixture and literal host form, and every fixture of #301 has a test. |
 | **I6.2** HTML sanitizer | `sanitizeHtml` with its bounds; the title, meta and redirect readers (`src/library/html.*`) | — | — | Allowlist and bounds tested; fuzz seeds; no input makes it exceed its bounds. |
-| **I6.3** Search grammar | The tip's grammar and its evaluation over a text predicate (`src/library/search.*`) | — | — | Tests for the tip's grammar, syntax errors with positions, and the 6.3.5 differences. |
-| **I6.4** Content kinds and names | Content sniffing, the structural file-name rule and extension list, ComPADRE parameter encoding (`src/library/content_kind.*`, `file_names.*`) | `src/library/compadre.*` | — | Every supported kind and each hostile name class tested; valid ComPADRE queries unchanged byte for byte. |
+| **I6.3** Search grammar | The tip's grammar and its evaluation over a text predicate; each matching record listed and counted once ([#418](https://github.com/mgradwohl/MoTrack/issues/418)) (`src/library/search.*`) | — | — | Tests for the tip's grammar, syntax errors with positions, the 6.3.5 differences and #418's case. |
+| **I6.4** Content kinds and names | Content sniffing, the structural file-name rule and extension list, ComPADRE parameter encoding applied when a request's query is composed (`src/library/content_kind.*`, `file_names.*`) | `src/library/compadre.*` | — | Every supported kind and each hostile name class tested; valid ComPADRE queries unchanged byte for byte; the targets `loadComPadreTree` stores are unchanged, so the library oracle and its known differences in `tools/corpus.py` are untouched. |
+| **I6.17a** Editing operations | Add, remove, move, paste, set a field, the type or metadata on a collection tree; the clipboard text format with Tracker's `base_path` rule (`src/library/edit_operations.*`, `clipboard_text.*`) | — | — | Each operation reloads equal through L1; committed Tracker-written clipboard text parses. |
 
 Services, in the new `motrack_library_service` (Qt Core and Qt Network; tests on the fake transport):
 
 | Slice | Content | Edits | After | Exit |
 | --- | --- | --- | --- | --- |
-| **I6.5** Transport | Qt Network in the build and the prerequisite probe with a TLS backend per platform; `Transport`, the Qt adapter with its scheme refusal, headers, redirects, name resolution, TLS, proxy and credential rules; error values; Work offline (`src/library_service/transport.*`, `qt_transport.*`, `library_error.*`, `tests/fake_transport.hpp`) | `tools/prereqs/*`, `.github/workflows/ci.yml` (staging), `CONTRIBUTING.md` | I6.1 | Adapter tests of §9 pass on Windows, macOS and Linux; the staged builds load a TLS backend; the open points of §12 on Qt are answered in this document. |
-| **I6.6** Cache store | The content-addressed store, index, freshness, budget, two-process safety (`cache_store.*`) | — | I6.5 | Corrupt index, hash mismatch, budget and shared-folder tests pass. |
-| **I6.7** Archive reader | `LibraryArchiveReader`: list, bounded read, verify (`archive_reader.*`) and its comparison test with `TrackerArchive` | — | I6.1 | Same verdict as `TrackerArchive` on one archive per rule; nothing is written to disk; cancellable. |
-| **I6.8** Downloads | The download manager: part files, verification by content, naming, the network mark, the downloads folder and its index (`download_manager.*`) | — | I6.4, I6.6, I6.7 | A cancelled or failed download leaves no destination file; every kind and every refusal is tested. |
-| **I6.9** Loaders | Loading a URL or file into a model tree; libraries with sub-libraries and imports under a visited set (#300); the `<url>/<name>.xml` rule (`collection_loader.*`, `library_service.*`) | — | I6.6 | Every L1 fixture loads off the GUI thread; cycles are reported; stale and cancelled results are dropped. |
+| **I6.5a** Transport | Qt Network in the build and the prerequisite probe with a TLS backend per platform; `Transport`, the Qt adapter with its scheme refusal, headers, redirects, TLS, proxy and credential rules; error values; Work offline; all requests off the GUI thread with a transfer timeout ([#420](https://github.com/mgradwohl/MoTrack/issues/420)) (`src/library_service/transport.*`, `qt_transport.*`, `library_error.*`, `tests/fake_transport.hpp`) | `tools/prereqs/*`, `.github/workflows/ci.yml` (staging), `CONTRIBUTING.md` | I6.1 | Adapter tests of §9 pass on Windows, macOS and Linux; the staged builds load a TLS backend; §12's points on TLS backends and credentials are answered in this document. |
+| **I6.5b** Address pinning | Name resolution by the transport, the private-address rule on resolved addresses, connecting to the checked address (`resolver.*`) | `src/library_service/qt_transport.*` | I6.5a | Either pinned connections are shown to work on all three platforms, with HTTP/2 and proxy behavior recorded, or the limit is recorded in §4 and §12 and the rule stays with literal forms. A negative result does not hold any other slice. |
+| **I6.6** Cache store | The content-addressed store keyed by the full normalized URL ([#419](https://github.com/mgradwohl/MoTrack/issues/419)), index, freshness, budget, two-process safety (`cache_store.*`) | — | I6.5a | Corrupt index, hash mismatch, budget and shared-folder tests pass; two URLs that differ only in the query never share an entry. |
+| **I6.7** Archive reader | `LibraryArchiveReader`: list, bounded read, verify (`archive_reader.*`) and its comparison test with `TrackerArchive` | — | I6.1 | Same verdict as `TrackerArchive` on one archive per rule taken from its source; the by-name read of an unsafe-named info page works and nothing else reads an unsafe member; nothing is written to disk; cancellable. |
+| **I6.8** Downloads | The download manager: part files, verification by content, naming, the network mark, the downloads folder and its record, kept by full URL (#419) (`download_manager.*`) | — | I6.4, I6.6, I6.7 | A cancelled or failed download leaves no destination file; every kind and every refusal is tested. |
+| **I6.9** Loaders | Loading a URL or file into a model tree; libraries with sub-libraries and imports under a visited set (#300); the `<url>/<name>.xml` rule; XML with a document type declaration stays refused ([#421](https://github.com/mgradwohl/MoTrack/issues/421)) (`collection_loader.*`, `library_service.*`) | — | I6.2, I6.6 | Every L1 fixture loads off the GUI thread; cycles are reported; stale and cancelled results are dropped. |
 | **I6.10** ComPADRE client | The tree, lazy record loading, the subject toggle (#213, #266, encoded parameters) (`compadre_client.*`) | — | I6.9 | The L1 samples load through the service; a failed subject leaves the tree usable. |
-| **I6.11** Live collections | The folder scan and the Qt-free builder (`directory_scan.*`, `src/library/directory_collection.*`) | — | I6.7, I6.9 | A fixture folder gives the tree §7 describes; bounds and cancellation tested. |
-| **I6.12** Library store | My Library, recent collections, Recent resources, open tabs, search exclusions; finding and importing Tracker's library (`library_store.*`) | — | I6.9 | Tracker's file is found in each folder of §7; `cache` is ignored; the saved document reloads equal. |
-| **I6.13** Search service | Targets and their data per §7, the prebuilt documents, cancellable search (`search_service.*`) | — | I6.3, I6.12 | Each row of §7's search table has a test; no request names a non-OSP collection; the format of OSP's real prebuilt documents is compared once locally (`--library-extra`) before the slice merges. |
+| **I6.11** Live collections | The folder scan and the Qt-free builder (`directory_scan.*`, `src/library/directory_collection.*`) | — | I6.2, I6.7, I6.9 | A fixture folder gives the tree §7 describes; bounds and cancellation tested. |
+| **I6.12** Library store | My Library, recent collections, Recent resources, open tabs, search exclusions, each entry's origin; finding and importing Tracker's library (`library_store.*`) | — | I6.9 | Tracker's file is found in each folder of §7; `cache` is ignored; an entry without an origin record gets the strictest origin; the saved document reloads equal. |
+| **I6.13** Search service | Targets and their data per §7, the prebuilt documents for OSP-hosted collections and the ComPADRE tree, cancellable search (`search_service.*`) | — | I6.3, I6.10, I6.12 | Each row of §7's search table has a test, the ComPADRE tree's document included; #422's regression test: with a collection on another server named `tracker_library.xml` among the targets, no request for it goes to OSP's host and no OSP document is attached to it, while the built-in targets still get theirs; the format of OSP's real prebuilt documents is compared once locally (`--library-extra`) before the slice merges. |
 
 Interface, in the new `motrack_library_ui` (tests in `motrack_library_ui_tests`):
 
 | Slice | Content | Edits | After | Exit |
 | --- | --- | --- | --- | --- |
-| **I6.14** Read-only browser | The window, tabs, `CollectionTreeModel`, the description view with images, the URL field, Refresh, Collections and Open recent, the status bar with Cancel, offline behavior, restored tabs; a test-only `motrack_library_preview` executable, not staged or installed (`src/library_ui/library_browser_window.*`, `collection_tree_model.*`, `description_view.*`) | — | I6.10, I6.12 | Offscreen tests on all three platforms, keyboard-only and right-to-left; the responsiveness tests of §9; the layout bounds measured and fixed. |
+| **I6.14** Read-only browser | The window, tabs, `CollectionTreeModel`, the description view with images, the URL field, Refresh, Collections and Open recent, the status bar with Cancel, offline behavior, restored tabs; a test-only `motrack_library_preview` executable, not staged or installed (`src/library_ui/library_browser_window.*`, `collection_tree_model.*`, `description_view.*`) | — | I6.2, I6.10, I6.12 | Offscreen tests on all three platforms, keyboard-only and right-to-left; the responsiveness tests of §9 (#420); the layout bounds measured and fixed. |
 | **I6.15** Opening resources | Policy prompts, downloads with progress, node descriptions from local archives and media, Save a copy…, the desktop hand-off, ending at a verified local file and `openRequested` (`library_prompts.*`, `open_controller.*`) | `src/library_ui/library_browser_window.*` | I6.8, I6.11, I6.14 | Every consent, confirm and refuse path is reachable and tested; nothing reaches the desktop except by the rule of §4. |
-| **I6.16** Search and the Manager | The search field and results, Add this to My Library, Recent with Remove, `LibraryManagerDialog` with its four pages, storage accounting, clearing and relocation, the import offer (`library_manager_dialog.*`, `storage_page.*`) | `src/library_ui/library_browser_window.*` | I6.13, I6.15 | Every Manager action has a test; clearing storage never deletes a modified download. |
-| **I6.17** Authoring | The editor with undo, the type menu and choosers, clipboard copy and paste in Tracker's text format, New, Save, Save As…, the changed-on-disk check, the save prompt on close, live collections saved as XML, Export My Library… (`src/library/edit_operations.*`, `clipboard_text.*`, `src/library_ui/collection_editor.*`) | `src/library_ui/library_browser_window.*`, `README.md` | I6.16 | Unedited saves are byte-identical; each operation reloads equal through L1; committed Tracker-written clipboard text pastes. |
+| **I6.16a** Search interface | The search field, the targets button, the results tab, Show Original, the "Not found" and syntax-error feedback (`search_panel.*`) | `src/library_ui/library_browser_window.*` | I6.13, I6.14 | Search, cancellation, results and both kinds of feedback tested with the keyboard alone. |
+| **I6.16b** My Library and the Manager | Add this to My Library, Recent with Remove, `LibraryManagerDialog` with its four pages, storage accounting, clearing and relocation, the import offer (`library_manager_dialog.*`, `storage_page.*`) | `src/library_ui/library_browser_window.*` | I6.15 | Every Manager action has a test; clearing storage never deletes a modified download or changes a file's origin. |
+| **I6.17b** Authoring | The editor with undo on I6.17a's operations, the type menu and choosers, clipboard copy and paste, New, Save, Save As…, the changed-on-disk check, the save prompt on close, live collections saved as XML, Export My Library… (`src/library_ui/collection_editor.*`) | `src/library_ui/library_browser_window.*` | I6.16b, I6.17a | Unedited saves are byte-identical; every editor command undoes and redoes; the close prompt keeps the window open on Cancel. |
 
 Marked slices:
 
 | Slice | Content | Edits | After | Exit |
 | --- | --- | --- | --- | --- |
-| **I6.18** Workspace integration | File ▸ Library Browser…; `openRequested` connected to `WorkspaceWindow::openFiles`; collection and library files routed from the open queue to the browser; opened local archives added to Recent; Quit asking about unsaved collections first, as Tracker does ([`Tracker.java`][TRK950]); the service owned by the application; the command map and the differences list in the user documentation | `src/workspace_window.*`, `src/desktop_launch.*`, `src/main.cpp`, `README.md`, `docs/workspace-sessions.md`, `docs/tracker-commands.md` if B3.3 has created it, workspace tests | B2.4a (merged) and I6.15; a claim ordered with B3.2 and B3.3 | A library resource opens as a tab from the menu in an offscreen test; the application starts and quits without any request when the browser was never opened (#86's library part). |
-| **I6.19** Acceptance | The manual checks and parity evidence of §9, the R24 row, and the closing evidence for #92, #213 (browser part), #300 and #301 | `docs/migration-plan.md` | I6.17, I6.18 | The former phase-11 gate holds with recorded evidence on Windows, macOS and Linux; open differences from Tracker are listed, not hidden. |
+| **I6.18** Workspace integration | File ▸ Library Browser…; `openRequested` connected to `WorkspaceWindow::openFiles`; collection and library files routed from the open queue to the browser; opened local archives added to Recent; Quit asking about unsaved collections first, as Tracker does ([`Tracker.java`][TRK950]); the service owned by the application; the user guide's text for the browser: the command map, the differences list, and making and sharing a collection | `src/workspace_window.*` (the action is inserted there, where the window already adds its own actions to each experiment's File menu; `src/main_window.*` is not edited), `src/desktop_launch.*`, `src/main.cpp`, `README.md`, `docs/workspace-sessions.md`, `docs/tracker-commands.md` if B3.3 has created it, workspace tests | B2.4a (merged) and I6.15; a claim ordered with B3.2 and B3.3 | A library resource opens as a tab from the menu in an offscreen test; the application starts and quits without any request when the browser was never opened (#86's library part). |
+| **I6.19** Acceptance | The manual checks and parity evidence of §9, the R24 row, and the closing evidence for #92, #213 (browser part), #300, #301 and #418 to #422 | `docs/migration-plan.md` | I6.17b, I6.18 | The former phase-11 gate holds with recorded evidence on Windows, macOS and Linux; open differences from Tracker are listed, not hidden. |
 | **I6.20** One archive rule | The member-name predicate and bounds moved to a target shared by `TrackerArchive` and `LibraryArchiveReader` | `src/tracker_archive.*`, `src/library_service/archive_reader.*` | B3 (which removes `legacy_project.hpp`); agreed with the model lane | One definition; the comparison test of I6.7 becomes a test of the shared rule. Not required to close R24. |
-| **I6.21** Reference cases | The Java oracle cases of §9 | `tools/corpus.py`, `tools/reference/*` | I6.11, I6.17; done in the reference lane, on Linux | The cases run on Linux CI; MoTrack's fixtures are replaced by, or checked against, the oracle's values. |
+| **I6.21** Reference cases | The Java oracle cases of §9 and MoTrack's side of each comparison | `tools/corpus.py`, `tools/reference/*`, `tests/corpus_probe.cpp` | I6.11, I6.17a; done in the reference lane, on Linux | The cases run on Linux CI; MoTrack's fixtures are replaced by, or checked against, the oracle's values. |
 
 ## 11. Open questions
 
@@ -847,10 +894,14 @@ Each needs the maintainer's decision; the design above assumes the recommendatio
 7. **Imported libraries and Export My Library.** Tracker's code and strings have them but 6.3.5's interface cannot
    reach them. Recommendation: provide them, since an imported library in an existing file is shown in the menu
    and could otherwise never be removed.
-8. **Prebuilt search documents: for which collections?** Recommendation: only for collections that the built-in
-   OSP libraries list, matched by full URL. Tracker asks for every web collection by file name, which tells the OSP
-   host the names of collections on other servers and can attach OSP's document to a foreign collection with the
-   same file name. Asking for none would leave OSP's collections searchable by name and type only.
+8. **Prebuilt search documents: for which collections, and how is ComPADRE searched?** Recommendation, the rule
+   of [#422](https://github.com/mgradwohl/MoTrack/issues/422): only for a collection whose own URL is on OSP's host and for the built-in ComPADRE
+   tree, each chosen by its full URL, so ComPADRE stays searchable by author and keyword without opening its
+   subjects, as in Tracker, and nothing derived from another server's collection reaches OSP's host. Tracker asks
+   for every web collection by the last segment of its URL, which tells the OSP host the names of collections on
+   other servers and can attach OSP's document to a foreign collection of the same name. Two alternatives: also
+   ask for collections on other hosts that OSP's own library lists name, whose addresses OSP already publishes;
+   or ask for none, which leaves OSP's collections and ComPADRE searchable only through what the user has opened.
 9. **A separate window or a dock in the workspace?** Recommendation: a separate window with its own menus, as in
    Tracker. It keeps the command map close, works beside any experiment, and keeps I6 out of the workspace files
    until I6.18.
@@ -870,6 +921,11 @@ Each needs the maintainer's decision; the design above assumes the recommendatio
 14. **Asking before the desktop opens a web address.** Recommendation: ask once per host per browser session,
     showing the full address. Never asking is Tracker's behavior; always asking makes a collection of links
     tedious.
+15. **Handing a local PDF or HTML file to the desktop.** Tracker never asks. Recommendation: no question for a
+    file the user named or one inside a folder the user opened as a live collection; one question for a file
+    named by a local collection document, which may have come from someone else; and for a local path named by a
+    remote document, a PDF only after the confirmation of §4 and no hand-off of HTML at all. The alternatives are
+    to ask every time, or to confirm HTML from a remote document like any other local target.
 
 ## 12. Not verified
 
@@ -886,7 +942,7 @@ Each needs the maintainer's decision; the design above assumes the recommendatio
   import looks in both places for that reason.
 - Qt: read from the 6.8.3 source were the headers Qt adds, the local-file, `qrc:` and `data:` handling, HTTP/2
   being allowed by default, the default redirect policy and the decompression threshold. Checked only in the
-  Windows SDK of this checkout: the module and the Schannel plugin. Not established, and I6.5's first task: the
+  Windows SDK of this checkout: the module and the Schannel plugin. Not established, and the first task of I6.5a and I6.5b: the
   macOS and Linux TLS backends and what staged builds must carry; whether Qt offers the signed-in user's
   credentials to a server or proxy that asks for NTLM or Negotiate; whether a connection can be pinned to a
   checked address with the right name in `Host`, server name indication and certificate verification, also under
@@ -894,24 +950,32 @@ Each needs the maintainer's decision; the design above assumes the recommendatio
 - The existing `motrack_media` reader's interface was not read for the movie thumbnail of §8; I6.15 confirms it or
   drops movie thumbnails to a recorded difference.
 
-**Reference observations** made while reading the source. None was reproduced by running Tracker. They are being
-recorded in the [triage](upstream-issues.md) with MoTrack issues in a separate change, not in this one; the slice
-named with each implements MoTrack's behavior and will cite that issue.
+**Reference observations** made while reading the source. None was reproduced in a running Tracker. Each now has
+a MoTrack issue with its evidence and, where filed, an upstream report; the triage rows are added in a separate
+change. The slice named with each implements MoTrack's rule. The permalinks below pin the revisions this design
+read; the OSP `swingJS` branch has since moved to `9457a54`, where the same code is a few lines further down.
 
-- At the OSP tip, `addWithAllChildren` has `if (resource.getResourceCount() == 0);` with a stray semicolon, so a
-  matching collection is always added to the search results with its children
-  ([tip source][TLB3951-3956]). I6.3.
+- [#418](https://github.com/mgradwohl/MoTrack/issues/418) ([osp#65](https://github.com/OpenSourcePhysics/osp/issues/65)). At the OSP tip, `addWithAllChildren` has
+  `if (resource.getResourceCount() == 0);` with a stray semicolon ([tip source][TLB3951-3956]). The matching
+  collection is added by `searchAddResource` in any case; the stray semicolon also adds every collection nested
+  in it, so the result's count includes collections and nested records are listed more than once. MoTrack's rule
+  is in §7. I6.3.
 - 6.3.5's cache path for a ComPADRE download is `osp-www_compadre_org/osp/document/<download_filename>`, without the
   query that identifies the document, and an existing file is returned without a request, so two records whose
   files share a name would open the same file ([`getCacheFile`][RL904], [`download`][RL1621]). The 73 ComPADRE
-  documents of the library corpus have distinct names today. I6.6 and I6.8.
+  documents of the library corpus have distinct names today. [#419](https://github.com/mgradwohl/MoTrack/issues/419) ([osp#66](https://github.com/OpenSourcePhysics/osp/issues/66)); MoTrack
+  keys the cache and downloads by the full URL (§5). I6.6 and I6.8.
 - Network requests run on the event thread when a node is selected and on Refresh, with a connect timeout only
-  ([`setCommandField`][LTP420], [`isURLAvailable`][RL1896]). I6.14.
+  ([`setCommandField`][LTP420], [`isURLAvailable`][RL1896]). [#420](https://github.com/mgradwohl/MoTrack/issues/420) ([osp#67](https://github.com/OpenSourcePhysics/osp/issues/67)); MoTrack's
+  rule is §6. I6.5a and I6.14.
 - ComPADRE responses are parsed with the XML parser's default settings ([`load`][CP68-72]); L1's parser already
-  refuses document type declarations.
-- Search documents are requested from the OSP host by file name for every web collection in the user's libraries
-  ([`loadSearchResourceMap`][LB2636]), which discloses the names of collections on other servers and can attach
-  OSP's document to a foreign collection of the same file name. I6.13.
+  refuses document type declarations, and the loaders keep that.
+  [#421](https://github.com/mgradwohl/MoTrack/issues/421), not filed upstream. I6.9.
+- Search documents are requested from the OSP host for every HTTP path in the user's libraries, named by the last
+  segment of its URL, any query string included ([`loadSearchResourceMap`][LB2636]). That discloses the names of
+  collections on other servers and can attach OSP's document to a foreign collection of the same name.
+  [#422](https://github.com/mgradwohl/MoTrack/issues/422)
+  ([osp#68](https://github.com/OpenSourcePhysics/osp/issues/68)); MoTrack's rule is in §7. I6.13.
 
 <!-- Reference permalinks, generated from the labels used above. -->
 
@@ -972,6 +1036,7 @@ named with each implements MoTrack's behavior and will cite that issue.
 [LM733]: https://github.com/OpenSourcePhysics/osp/blob/d56207b0ae737458a31365d368f1c28e4bd3202a/src/org/opensourcephysics/tools/LibraryManager.java#L733
 [LM878]: https://github.com/OpenSourcePhysics/osp/blob/d56207b0ae737458a31365d368f1c28e4bd3202a/src/org/opensourcephysics/tools/LibraryManager.java#L878
 [LIB115-130]: https://github.com/OpenSourcePhysics/osp/blob/d56207b0ae737458a31365d368f1c28e4bd3202a/src/org/opensourcephysics/tools/Library.java#L115-L130
+[LIB258-275]: https://github.com/OpenSourcePhysics/osp/blob/d56207b0ae737458a31365d368f1c28e4bd3202a/src/org/opensourcephysics/tools/Library.java#L258-L275
 [LIB320]: https://github.com/OpenSourcePhysics/osp/blob/d56207b0ae737458a31365d368f1c28e4bd3202a/src/org/opensourcephysics/tools/Library.java#L320
 [LIB437-439]: https://github.com/OpenSourcePhysics/osp/blob/d56207b0ae737458a31365d368f1c28e4bd3202a/src/org/opensourcephysics/tools/Library.java#L437-L439
 [LIB510-512]: https://github.com/OpenSourcePhysics/osp/blob/d56207b0ae737458a31365d368f1c28e4bd3202a/src/org/opensourcephysics/tools/Library.java#L510-L512
@@ -1009,4 +1074,4 @@ named with each implements MoTrack's behavior and will cite that issue.
 [PD1237-1359]: https://github.com/OpenSourcePhysics/tracker/blob/dc064f922fd924826fb42030b9cd5f5bbc720c9f/src/org/opensourcephysics/cabrillo/tracker/PrefsDialog.java#L1237-L1359
 [QH227-308]: https://github.com/qt/qtbase/blob/c07c2d5a527a644d36e7853d55132ae38921682f/src/network/access/qhttpnetworkconnection.cpp#L227-L308
 [QM1218-1231]: https://github.com/qt/qtbase/blob/c07c2d5a527a644d36e7853d55132ae38921682f/src/network/access/qnetworkaccessmanager.cpp#L1218-L1231
-[QR508]: https://github.com/qt/qtbase/blob/c07c2d5a527a644d36e7853d55132ae38921682f/src/network/access/qnetworkrequest.cpp#L508
+[QR1013-1028]: https://github.com/qt/qtbase/blob/c07c2d5a527a644d36e7853d55132ae38921682f/src/network/access/qnetworkrequest.cpp#L1013-L1028
