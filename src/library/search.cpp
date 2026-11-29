@@ -164,7 +164,7 @@ struct Token
     return tokens;
 }
 
-/// Recursive descent over the tokens. One parenthesis level costs four frames, and `m_Nesting` stops at
+/// Recursive descent over the tokens. One parenthesis level costs five frames, and `m_Nesting` stops at
 /// `MAX_SEARCH_NESTING`; a run of `NOT` is a loop.
 class Parser
 {
