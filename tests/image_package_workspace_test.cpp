@@ -508,19 +508,21 @@ TEST(ImagePackageWorkspace, MenuExportsAndRejectsAnObsoleteFilenameDialog)
                                  QMetaObject::invokeMethod(dialog, "accept");
                              }
                          });
+        // Closes only a file chooser that was left open. Closing the export's own progress dialog cancels the export,
+        // which can still be running on a slow machine when this fires (#431).
         QObject::connect(&watchdog,
                          &QTimer::timeout,
                          &window,
                          []
                          {
-                             if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
+                             if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget()))
                                  dialog->reject();
                          });
         poll.start(10);
         watchdog.start(3000);
         action->trigger();
         EXPECT_TRUE(selected);
-        EXPECT_EQ(QFileInfo::exists(target), !replaceDocument);
+        EXPECT_EQ(QFileInfo::exists(target), !replaceDocument) << window.statusBar()->currentMessage().toStdString();
         EXPECT_FALSE(window.isWindowModified());
     }
 }
