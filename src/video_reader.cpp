@@ -630,55 +630,69 @@ ContainerEnd asfMovieEnd(FileBytes& file)
     return {.cut = cut, .lastFrameWhole = packetSize > 0 && unfinished == 0};
 }
 
+// The header of a Flash Video tag: its type, the length of its content (3 bytes), a time (4) and the stream ID (3).
+constexpr qint64 FLASH_TAG_HEADER = 11;
+constexpr unsigned FLASH_VIDEO = 9;
+constexpr std::array FLASH_TAG_TYPES{8U, FLASH_VIDEO, 18U}; // Audio, video and script data.
+
+/// The type of the Flash Video tag that has this header, or 0 if this is not a whole header. The stream ID is always
+/// 0. Other data after a movie rarely has that, but 3 of 32 random bytes have a tag's type, and a random length
+/// usually goes beyond the end of the file.
+unsigned flashTagType(const QByteArray& header)
+{
+    if (header.size() != FLASH_TAG_HEADER || !header.endsWith(QByteArray(3, '\0')))
+    {
+        return 0;
+    }
+    const auto type = byteAt(header, 0) & 0x1FU; // The upper bits are reserved or mark encryption.
+    return std::ranges::contains(FLASH_TAG_TYPES, type) ? type : 0U;
+}
+
+/// Whether the last bytes of a file, too few for a header, start a Flash Video tag. Such a short piece of other data
+/// can look like one more easily, so this asks for more: at least two bytes, a type without its upper bits, a
+/// length below 1 MiB, and only zeros in the part of the stream ID that is there.
+bool startsFlashTag(const QByteArray& bytes)
+{
+    constexpr qsizetype STREAM_ID = 8;
+    return bytes.size() >= 2 && std::ranges::contains(FLASH_TAG_TYPES, byteAt(bytes, 0)) && byteAt(bytes, 1) < 0x10U &&
+           std::ranges::all_of(bytes.sliced(std::min(bytes.size(), STREAM_ID)), [](char byte) { return byte == '\0'; });
+}
+
 /// Flash Video. The file is a series of tags, and each is followed by its length. FFmpeg marks a frame that is cut,
 /// but does not say that the file ends inside another kind of tag, a tag's header or the length after it. This
 /// reads the tags to the end of the file, from `indexed` on if a video tag is there (the last frame in FFmpeg's
 /// index).
 bool flashMovieCut(FileBytes& file, std::optional<qint64> indexed)
 {
-    constexpr qint64 TAG_HEADER = 11;
     constexpr qint64 LENGTH_FIELD = 4;
-    constexpr unsigned AUDIO = 8;
-    constexpr unsigned VIDEO = 9;
-    constexpr unsigned SCRIPT = 18;
-    const auto typeOf = [](const QByteArray& tag)
-    {
-        return tag.isEmpty() ? 0U : byteAt(tag, 0) & 0x1FU; // The upper bits are reserved or mark encryption.
-    };
     const auto header = file.read(0, 9);
     if (header.size() < 9 || !header.startsWith("FLV"))
     {
         return false;
     }
     auto at = static_cast<qint64>(qFromBigEndian<quint32>(header.constData() + 5)) + LENGTH_FIELD;
-    if (indexed)
+    if (indexed && flashTagType(file.read(*indexed, FLASH_TAG_HEADER)) == FLASH_VIDEO)
     {
-        const auto tag = file.read(*indexed, TAG_HEADER);
-        // A video tag, with the stream ID that is always 0.
-        if (typeOf(tag) == VIDEO && tag.size() == TAG_HEADER && tag.endsWith(QByteArray(3, '\0')))
-        {
-            at = *indexed;
-        }
+        at = *indexed;
     }
-    for (auto tag = file.read(at, TAG_HEADER);;)
+    for (auto tag = file.read(at, FLASH_TAG_HEADER);;)
     {
-        const auto type = typeOf(tag);
-        if (type != AUDIO && type != VIDEO && type != SCRIPT)
+        if (tag.size() < FLASH_TAG_HEADER)
+        {
+            return startsFlashTag(tag);
+        }
+        if (flashTagType(tag) == 0)
         {
             return false;
         }
-        if (tag.size() < TAG_HEADER)
-        {
-            return true;
-        }
-        const auto length = TAG_HEADER + (qFromBigEndian<quint32>(tag.constData()) & 0xFFFFFFU);
+        const auto length = FLASH_TAG_HEADER + (qFromBigEndian<quint32>(tag.constData()) & 0xFFFFFFU);
         if (length > file.size() - at)
         {
             return true;
         }
         at += length;
         // The length after this tag and the header of the next one, in one read.
-        const auto next = file.read(at, LENGTH_FIELD + TAG_HEADER);
+        const auto next = file.read(at, LENGTH_FIELD + FLASH_TAG_HEADER);
         if (next.size() < LENGTH_FIELD)
         {
             std::array<char, LENGTH_FIELD> expected{};

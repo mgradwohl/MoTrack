@@ -2506,6 +2506,89 @@ TEST(MediaMatrix, ReportsNoCutInACompleteClipWithOrWithoutOtherDataAfterIt)
     }
 }
 
+/// Data that looks like the start of a Flash tag, except that its stream ID is not 0 or that it is too short to be
+/// sure. The tag would go on beyond the end of the file. None of it holds a frame in the codec of a Flash clip.
+std::vector<QByteArray> dataLikeFlashTags()
+{
+    const auto hex = [](const char* text)
+    {
+        return QByteArray::fromHex(text);
+    };
+    return {
+        // A type, a length, a time, a stream ID, and some content. The codec of the video is unknown.
+        hex("087fffff00014000000001") + "audio",
+        hex("097fffff00014000000100") + hex("2f") + "video",
+        hex("127fffff00014000010000") + "script data",
+        hex("0800000800014000000001"), // Nothing after the header.
+        "Hello, world",                // "H" has the type of audio in its lower bits.
+        // Too short for a header: one byte, upper bits, a length of 1 MiB or more, or a stream ID that is not 0.
+        hex("08"),
+        hex("09"),
+        hex("12"),
+        "Hello",
+        hex("2900000a"),
+        "\tA note",
+        hex("091000000001"),
+        hex("090000100001400001"),
+        hex("09000010000140000001"),
+    };
+}
+
+// Data after a complete Flash movie can look like another tag, whose content would go on beyond the end of the file.
+TEST(MediaMatrix, TakesNoOtherDataAfterAFlashMovieForATag)
+{
+    constexpr const char* CLIP = "flv1-flv.flv";
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto movie = fixtureBytes(CLIP);
+    const auto whole = wholeMovie(fixture(CLIP));
+    for (const auto& other : dataLikeFlashTags())
+    {
+        SCOPED_TRACE(other.toHex().toStdString());
+        expectCut(writeFile(temporary, "other.flv", movie + other), whole, std::nullopt, 8);
+    }
+}
+
+// What a Flash file's last bytes show, without FFmpeg: the tags before them are whole.
+TEST(ContainerParts, TellsACutFlashTagFromOtherData)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto movie = fixtureBytes("flv1-flv.flv");
+    ASSERT_FALSE(movie.isEmpty());
+    const auto showsCut = [&temporary, &movie](const QByteArray& after)
+    {
+        QFile file(writeFile(temporary, "tags.flv", movie + after));
+        if (!file.open(QIODevice::ReadOnly))
+        {
+            ADD_FAILURE() << "Could not open the file.";
+            return false;
+        }
+        motrack::detail::FileBytes bytes(file);
+        const bool cut = motrack::detail::partsShowCut(motrack::detail::PartsOf::Flash, bytes);
+        EXPECT_FALSE(bytes.failed());
+        return cut;
+    };
+    EXPECT_FALSE(showsCut({}));
+    for (const auto& other : dataLikeFlashTags())
+        EXPECT_FALSE(showsCut(other)) << other.toHex().toStdString();
+    // Real tags: audio, video, script data, and encrypted audio, whose header must be whole. Their content is cut.
+    for (const auto* header : {"0800001000014000000000", "0900001000014000000000", "1200001000014000000000", "2800001000014000000000"})
+    {
+        const auto tag = QByteArray::fromHex(header);
+        EXPECT_TRUE(showsCut(tag)) << header;
+        EXPECT_TRUE(showsCut(tag + "content")) << header;
+    }
+    // A header that is cut itself, from its second byte on.
+    for (const auto* header : {"0800001000014000000000", "0900001000014000000000", "1200001000014000000000"})
+    {
+        const auto tag = QByteArray::fromHex(header);
+        EXPECT_FALSE(showsCut(tag.first(1))) << header;
+        for (qsizetype size = 2; size < tag.size(); ++size)
+            EXPECT_TRUE(showsCut(tag.first(size))) << header << ", " << size << " bytes";
+    }
+}
+
 // A recording of a still scene. Its frames are all equal, and predicted ones hold almost nothing, as when FFmpeg
 // repeats a frame in place of a missing one. Only the incomplete frame may be left out when the file is cut short.
 TEST(MediaMatrix, KeepsIdenticalFramesOfAStillScene)

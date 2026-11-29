@@ -189,7 +189,7 @@ before the end changes nothing.
 | Matroska, WebM | The segment's size, or an element beyond the end of the file. FFmpeg passes on no part of an incomplete frame | If neither the segment nor its last cluster has a size: a cut between two blocks. With a size, a cut directly after the last cluster or in the first bytes after it is reported, although no frame may be missing |
 | AVI (and OpenDML) | The size of a list of frames, or an incomplete frame. The file counts as complete if it has exactly as many frames as its header promises | Without sizes (they are 0, or 2 GB or more), a cut between two frames. Between two OpenDML lists |
 | ASF, Windows Media | The size of the data object. A live broadcast gives none; there, a data packet at the end of the file that starts normally but is incomplete. **FFmpeg shortens the last frame without marking it**, so it is left out unless the file ends between two data packets | In a live broadcast, a cut between two data packets |
-| Flash Video | An incomplete frame. The file ends inside a tag, or inside the length after it | A cut between a tag's data and the length after it, or after that length |
+| Flash Video | An incomplete frame. The file ends inside a tag, whose stream ID must be 0, or inside the length after it. A header that is itself cut must have at least two bytes, a type of 8, 9 or 18, a length below 1 MiB and no other stream ID | A cut between a tag's data and the length after it, after that length, or one byte later. A cut in the header of a tag that is encrypted or has 1 MiB or more |
 | Transport stream (packets of 188, 192 or 204 bytes) | The file ends inside a packet, or the last picture is shorter than its PES header says. **The last frame is kept** only if its last packet is filled up with padding, as at the end of a picture | A cut between two packets, unless the picture gives its length, the decoder reports damage in it, or (MPEG-1 and MPEG-2) a frame is missing, as below |
 | Program stream (`.mpg`, `.vob`) | The file ends inside a pack, a system header or a packet. A picture can go on in the next packet, so **the last picture is left out** even if it happens to be whole | A cut between two packets, with the same exceptions, except that a picture gives no length |
 | Ogg, RealMedia, MXF, YUV4MPEG | Only an incomplete frame that FFmpeg marks. Not tested | Anything else |
@@ -200,8 +200,9 @@ before the end changes nothing.
   interval, so a gap means nothing for them. It is also not found if the file stops directly after a frame that was
   stored before its B-frames, because nothing stored later is left to compare with.
 - **Cuts that lose no frames.** A cut in what follows the frames loses none of them and is not reported: an AVI's
-  index, a Matroska file's index or tags, an ASF file's index, or a fragmented MP4's `mfra` box. Other data after a
-  complete movie is not taken for part of it.
+  index, a Matroska file's index or tags, an ASF file's index, or a fragmented MP4's `mfra` box.
+- **Other data after a complete movie** is not taken for part of it, unless it starts like the next part of the
+  container. One or two bytes can be enough for that, such as 9 and 0 after a Flash movie.
 - **What can still be wrong.** A file that is cut where nothing shows it, as the last column of the table says, is
   read as a complete movie, with no report:
   - In a transport or program stream, its last frame can still be damaged if the decoder reports nothing.
@@ -216,7 +217,7 @@ before the end changes nothing.
 
 Tests: `DecideEnd.*` for the rules on their own; `ContainerParts.*` and `ProgramStreamTail.*` for the work that a
 container check may do; `MediaMatrix.KeepsOnlyTheWholeFrames*`, `FindsACut*`,
-`LeavesOut*`, `OpensA*`, `ReportsNoCut*`, `KeepsIdenticalFrames*` and `NeverShowsAWrongFrame*` for movies. The tests
+`LeavesOut*`, `OpensA*`, `ReportsNoCut*`, `TakesNoOtherData*`, `KeepsIdenticalFrames*` and `NeverShowsAWrongFrame*` for movies. The tests
 that expect a certain number of frames from a cut movie read it in order, without converting its pictures, by the
 index, and after a seek to each frame of the whole movie. `NeverShowsAWrongFrame*` cuts every clip at 16 lengths
 and reads it in order and by the index. In both, every frame must be equal to the same frame of the whole movie.
