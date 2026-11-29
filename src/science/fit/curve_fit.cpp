@@ -764,60 +764,77 @@ bool straightWithinRounding(const Points& points)
     return std::isfinite(limit) && largestDistance <= limit;
 }
 
-/// Whether A*exp(B*x)+C with these parameters, as stored, fits worse than the least-squares line. As B approaches 0 an
-/// exponential comes as close to any line as one likes, so the best one is never worse than the line and such
-/// parameters are not a minimum. That happens when the best B is so small that doubles cannot hold A and C closely
-/// enough. Passing this check does not show that a fit is the best one. Only for fits with nothing fixed. Constant y
-/// does not count: A = 0 fits it exactly with any B.
+/// Whether A*exp(B*x)+C with these parameters fits worse than the least-squares line. As B approaches 0 an exponential
+/// comes as close to any line as one likes, so the best one is never worse than the line and such parameters are not a
+/// minimum. That happens when the best B is so small that doubles cannot hold A and C closely enough. Passing this
+/// check does not show that a fit is the best one. Only for fits with nothing fixed. The caller must ask whether the
+/// session was stopped, in which case the answer means nothing.
 ///
-/// Both rms deviations come from the same kind of sums. The limit allows for their rounding only, not for the rounding
-/// of A and C, which is what this finds: (n + 8) * EPSILON of the line's rms for a sum of n terms, and
-/// 8 * EPSILON * (|y| + |slope * x|) for the rounding of the differences that are summed.
-bool worseThanLine(const Points& points, std::span<const double> parameters)
+/// The parameters are used as stored, because they are the result. The line stays about its means: it is the limit of
+/// the exponentials, and not itself a result, and rounding its intercept would hide a worse fit at large offsets in x.
+///
+/// The limit allows for the rounding of the calculation only, not for that of A and C, which is what this finds.
+/// Adding n squares accounts for (n + 8) * EPSILON of the line's rms. With Y and X for the largest |y| and |x| and s for
+/// |slope|, the differences are at most 2Y and 2X, and each operation rounds by at most EPSILON / 2 of its result. For
+/// the line, y less the first y and less the mean gives 2 * EPSILON * Y, the same for x, times the slope,
+/// 2 * EPSILON * s * X, the product EPSILON * s * X and the last difference EPSILON * (Y + s * X). For the exponential,
+/// the last difference gives EPSILON * Y. Together that is 4 * EPSILON * (Y + s * X).
+bool worseThanLine(const Points& points, std::span<const double> parameters, Session& session)
 {
     constexpr double EPSILON = std::numeric_limits<double>::epsilon();
     const auto count = static_cast<double>(points.x.size());
     const double firstX = points.x.front();
     const double firstY = points.y.front();
-    if (std::ranges::all_of(points.y, [firstY](double y) { return y == firstY; }))
+    const auto forEachPoint = [&](const auto& visit)
     {
-        return false;
-    }
+        for (std::size_t begin = 0; begin < points.x.size() && !session.stopped; begin += CANCEL_POLL_EVALUATIONS)
+        {
+            const std::size_t end = std::min(points.x.size(), begin + CANCEL_POLL_EVALUATIONS);
+            for (std::size_t i = begin; i < end; ++i)
+            {
+                visit(points.x[i], points.y[i]);
+            }
+            static_cast<void>(session.poll(end - begin));
+        }
+    };
     double meanX = 0;
     double meanY = 0;
     double largestX = 0;
     double largestY = 0;
-    for (std::size_t i = 0; i < points.x.size(); ++i)
-    {
-        meanX += (points.x[i] - firstX) / count;
-        meanY += (points.y[i] - firstY) / count;
-        largestX = std::max(largestX, std::abs(points.x[i]));
-        largestY = std::max(largestY, std::abs(points.y[i]));
-    }
+    forEachPoint(
+        [&](double x, double y)
+        {
+            meanX += (x - firstX) / count;
+            meanY += (y - firstY) / count;
+            largestX = std::max(largestX, std::abs(x));
+            largestY = std::max(largestY, std::abs(y));
+        });
     double squares = 0;
     double products = 0;
-    for (std::size_t i = 0; i < points.x.size(); ++i)
-    {
-        const double x = (points.x[i] - firstX) - meanX;
-        squares += x * x;
-        products += x * ((points.y[i] - firstY) - meanY);
-    }
+    forEachPoint(
+        [&](double x, double y)
+        {
+            const double fromMean = (x - firstX) - meanX;
+            squares += fromMean * fromMean;
+            products += fromMean * ((y - firstY) - meanY);
+        });
     const double slope = products / squares;
     double line = 0;
     double exponential = 0;
-    for (std::size_t i = 0; i < points.x.size(); ++i)
+    forEachPoint(
+        [&](double x, double y)
+        {
+            const double fromLine = ((y - firstY) - meanY) - (slope * ((x - firstX) - meanX));
+            const double fromExponential = y - ((parameters[0] * std::exp(parameters[1] * x)) + parameters[2]);
+            line += fromLine * fromLine;
+            exponential += fromExponential * fromExponential;
+        });
+    if (session.stopped || !std::isfinite(line))
     {
-        const double fromLine = ((points.y[i] - firstY) - meanY) - (slope * ((points.x[i] - firstX) - meanX));
-        const double fromExponential = points.y[i] - ((parameters[0] * std::exp(parameters[1] * points.x[i])) + parameters[2]);
-        line += fromLine * fromLine;
-        exponential += fromExponential * fromExponential;
-    }
-    if (!std::isfinite(line))
-    {
-        return false; // There is no line to compare with.
+        return false; // Stopped, or there is no line to compare with.
     }
     const double lineRms = std::sqrt(line / count);
-    const double limit = (lineRms * (1 + ((count + 8) * EPSILON))) + (8 * EPSILON * (largestY + (std::abs(slope) * largestX)));
+    const double limit = (lineRms * (1 + ((count + 8) * EPSILON))) + (4 * EPSILON * (largestY + (std::abs(slope) * largestX)));
     // Not `>`: an exponential whose deviation is NaN is not better than the line either.
     return std::isfinite(limit) && !(std::sqrt(exponential / count) <= limit);
 }
@@ -983,10 +1000,23 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                                 : outcome.unconverged ? FitStatus::NotConverged
                                                       : FitStatus::Fitted;
                 if (result.status == FitStatus::Fitted && dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential &&
-                    !anyFixed && worseThanLine(points, fitted.values()))
+                    !anyFixed && worseThanLine(points, fitted.values(), session))
                 {
-                    // NotConverged promises an improvement on the start, so a start that is kept is NotImproved.
-                    result.status = outcome.deviation < previousDeviation ? FitStatus::NotConverged : FitStatus::NotImproved;
+                    // NotConverged promises an improvement on the start, and NotImproved exactly the start.
+                    if (outcome.deviation < previousDeviation)
+                    {
+                        result.status = FitStatus::NotConverged;
+                    }
+                    else
+                    {
+                        result.status = FitStatus::NotImproved;
+                        fitted.setValues(original);
+                        deviation = previousDeviation;
+                    }
+                }
+                if (session.stopped)
+                {
+                    return cancelledResult();
                 }
                 result.method = outcome.skipped              ? FitMethod::None
                                 : outcome.levenbergMarquardt ? FitMethod::LevenbergMarquardt
