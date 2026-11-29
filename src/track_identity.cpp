@@ -11,6 +11,11 @@ bool hasTrackIdCapacity(const LegacyProject& project)
     return project.nextTrackId > 0 && project.nextTrackId < std::numeric_limits<TrackId>::max();
 }
 
+bool hasTrackIdCapacity(const model::TrackerDocument& document)
+{
+    return document.hasCounterCapacity();
+}
+
 TrackId allocateTrackId(LegacyProject& project)
 {
     if (!hasTrackIdCapacity(project))

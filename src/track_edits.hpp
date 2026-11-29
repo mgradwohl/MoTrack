@@ -1,11 +1,17 @@
 #pragma once
 
 #include "legacy_project.hpp"
+#include "legacy_view.hpp"
+#include "model/commands.hpp"
+#include "model/document_history.hpp"
+#include "model/tracker_document.hpp"
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
-#include <variant>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
 
 namespace motrack
 {
@@ -48,167 +54,91 @@ struct ClipTiming
 [[nodiscard]] ClipRange clipRange(const Clip& clip);
 [[nodiscard]] ClipTiming clipTiming(const Clip& clip);
 
-enum class SaveTarget : std::uint8_t
-{
-    Native,
-    Tracker
-};
+using SaveTarget = model::SaveTarget;
 
-/// An edit history for one project. GUI indices are resolved to persistent IDs when commands are recorded.
-/// Undo/redo reject missing or ambiguous targets without advancing history. Clear on document replacement.
+/// The edit history of one live document: the index-based operations of the track list, marks table and dialogs as a
+/// façade over the typed document's ID-addressed commands and its `DocumentHistory` (docs/tracker-document.md, "What
+/// `LegacyProject` keeps until B3"). List positions are resolved to identities through the legacy view when an edit is
+/// made; undo and redo refuse a missing target without moving the history. The façade also owns the live owner's
+/// legacy view cache, keyed by (runtime identity, document revision).
+///
+/// A history belongs to the live document it is first given, which must stay at one address, and refuses any other.
+/// Owner (GUI) thread only. B3 replaces it with ID-based consumers.
 class TrackEdits
 {
   public:
+    TrackEdits() = default;
+    TrackEdits(const TrackEdits&) = delete;
+    TrackEdits& operator=(const TrackEdits&) = delete;
+    TrackEdits(TrackEdits&&) = delete;
+    TrackEdits& operator=(TrackEdits&&) = delete;
+    ~TrackEdits() = default;
+
+    /// Forgets every entry and marks the current state saved for every output.
     void clear();
     void markSaved(SaveTarget target = SaveTarget::Native);
     /// The file no longer represents a known history state (for example, a completed stale save).
     void invalidateSaved(SaveTarget target = SaveTarget::Native);
     [[nodiscard]] bool isModified(SaveTarget target = SaveTarget::Native) const;
-    /// Changes after each edit, undo, redo or document reset; detects stale asynchronous save snapshots.
+    /// Changes after each edit, undo, redo or document reset; detects stale asynchronous save snapshots. Updates outside
+    /// history leave it unchanged.
     [[nodiscard]] std::uint64_t revision() const;
-    bool createPointMass(LegacyProject& project, std::string name);
-    bool renamePointMass(LegacyProject& project, std::size_t track, std::string name);
-    bool setPointMassValue(LegacyProject& project, std::size_t track, double mass);
+    /// The key of this owner's caches: it also changes with every update outside history and every assignment.
+    [[nodiscard]] DocumentStamp stamp() const;
+
+    /// The read-only legacy view of `document`, which must be this history's live document. Built at most once per
+    /// document revision; frame-keyed edits made through this façade edit a view nobody else holds in place.
+    [[nodiscard]] std::shared_ptr<const LegacyProject> view(const model::TrackerDocument& document) const;
+
+    /// Installs a replacement or a reverted value (`DocumentHistory::assign`): the history is cleared, both revisions
+    /// advance and the identity allocators never rewind.
+    void assign(model::TrackerDocument& document, model::TrackerDocument incoming);
+    /// Installs another document in the owner's place (`DocumentHistory::replace`): exactly `incoming`, history cleared.
+    void replace(model::TrackerDocument& document, model::TrackerDocument incoming);
+    /// Installs a value changed outside history (`DocumentHistory::update`), such as `adoptMediaExtent`'s: the history,
+    /// its revision and the save heads stay, so the document is not marked modified.
+    void update(model::TrackerDocument& document, model::TrackerDocument next);
+
+    bool createPointMass(model::TrackerDocument& document, std::string name);
+    bool renamePointMass(model::TrackerDocument& document, std::size_t track, std::string name);
+    bool setPointMassValue(model::TrackerDocument& document, std::size_t track, double mass);
     /// Change the project-wide mass label without converting numerical mass values.
-    bool setMassUnit(LegacyProject& project, std::string unit);
+    bool setMassUnit(model::TrackerDocument& document, std::string unit);
     /// Change the time label without converting timing or derived numerical data.
-    bool setTimeUnit(LegacyProject& project, std::string unit);
-    bool removePointMass(LegacyProject& project, std::size_t track);
-    bool markPointMass(LegacyProject& project, std::size_t track, Mark mark);
-    bool removeMark(LegacyProject& project, std::size_t track, int frame);
-    bool createVector(LegacyProject& project, std::string name);
-    bool renameVector(LegacyProject& project, std::size_t track, std::string name);
-    bool removeVector(LegacyProject& project, std::size_t track);
+    bool setTimeUnit(model::TrackerDocument& document, std::string unit);
+    bool removePointMass(model::TrackerDocument& document, std::size_t track);
+    bool markPointMass(model::TrackerDocument& document, std::size_t track, Mark mark);
+    bool removeMark(model::TrackerDocument& document, std::size_t track, int frame);
+    bool createVector(model::TrackerDocument& document, std::string name);
+    bool renameVector(model::TrackerDocument& document, std::size_t track, std::string name);
+    bool removeVector(model::TrackerDocument& document, std::size_t track);
     /// Store image-pixel tail and components at an original video frame, independent of calibration.
-    bool markVector(LegacyProject& project, std::size_t track, VectorSample sample);
-    bool removeVectorSample(LegacyProject& project, std::size_t track, int frame);
-    bool calibrateDistance(LegacyProject& project, CalibrationDistance distance);
-    bool setCoordinateAxes(LegacyProject& project, AxesPlacement axes);
-    bool setClipRange(LegacyProject& project, int firstFrame, int lastFrame, int stepSize);
+    bool markVector(model::TrackerDocument& document, std::size_t track, VectorSample sample);
+    bool removeVectorSample(model::TrackerDocument& document, std::size_t track, int frame);
+    /// A calibration that changes nothing still records an undo step, as before the façade.
+    bool calibrateDistance(model::TrackerDocument& document, CalibrationDistance distance);
+    bool setCoordinateAxes(model::TrackerDocument& document, AxesPlacement axes);
+    bool setClipRange(model::TrackerDocument& document, int firstFrame, int lastFrame, int stepSize);
     /// Change an existing bounded media-free clip's constant timing, in milliseconds.
     /// Model/data and unknown track providers are refused without changing project or history.
-    bool setClipTiming(LegacyProject& project, double frameDurationMs, double startTimeMs);
+    bool setClipTiming(model::TrackerDocument& document, double frameDurationMs, double startTimeMs);
     [[nodiscard]] bool canUndo() const;
     [[nodiscard]] bool canRedo() const;
-    bool undo(LegacyProject& project);
-    bool redo(LegacyProject& project);
+    bool undo(model::TrackerDocument& document);
+    bool redo(model::TrackerDocument& document);
 
   private:
-    struct AddTrack
-    {
-        std::string name;
-        TrackId id;
-        std::size_t position;
-    };
+    bool apply(model::TrackerDocument& document, const model::Command& command);
+    bool set(model::TrackerDocument& document, model::ObjectId object, std::string field, model::CommandValue after);
+    /// Applies an edit of one frame-keyed element and brings an unshared cached view up to date in place.
+    bool applyFrameEdit(model::TrackerDocument& document, const model::Command& command, const std::function<void(LegacyProject&)>& patch);
+    bool writeVectorSample(model::TrackerDocument& document, TrackId id, int frame, const std::optional<VectorSample>& sample);
+    bool calibrate(model::TrackerDocument& document, const Calibration& next, const std::string& lengthUnit);
 
-    struct ChangeMark
-    {
-        TrackId id;
-        int frame;
-        std::optional<Mark> after;
-        std::optional<Mark> before;
-    };
-
-    struct RenameTrack
-    {
-        TrackId id;
-        std::string after;
-        std::string before;
-    };
-
-    struct RemoveTrack
-    {
-        std::size_t position;
-        PointMass before;
-    };
-
-    struct ChangeMass
-    {
-        TrackId id;
-        double after;
-        double before;
-    };
-
-    struct ChangeCalibration
-    {
-        Calibration after;
-        std::optional<Calibration> before;
-        std::string afterUnit;
-        std::string beforeUnit;
-    };
-
-    struct ChangeMassUnit
-    {
-        std::string after;
-        std::string before;
-    };
-
-    struct ChangeClip
-    {
-        ClipRange after;
-        ClipRange before;
-        ClipTiming originalTiming;
-    };
-
-    struct ChangeTimeUnit
-    {
-        std::string after;
-        std::string before;
-    };
-
-    struct ChangeClipTiming
-    {
-        ClipTiming after;
-        ClipTiming before;
-        ClipRange originalRange;
-    };
-
-    struct AddVector
-    {
-        std::string name;
-        TrackId id;
-        std::size_t position;
-    };
-    struct RenameVector
-    {
-        TrackId id;
-        std::string after;
-        std::string before;
-    };
-    struct RemoveVector
-    {
-        std::size_t position;
-        VectorTrack before;
-    };
-    struct ChangeVectorSample
-    {
-        TrackId id;
-        int frame;
-        std::optional<VectorSample> after;
-        std::optional<VectorSample> before;
-    };
-
-    using Edit = std::variant<AddTrack,
-                              RenameTrack,
-                              RemoveTrack,
-                              ChangeMass,
-                              ChangeMassUnit,
-                              ChangeTimeUnit,
-                              ChangeMark,
-                              ChangeCalibration,
-                              ChangeClip,
-                              ChangeClipTiming,
-                              AddVector,
-                              RenameVector,
-                              RemoveVector,
-                              ChangeVectorSample>;
-    static bool apply(LegacyProject& project, const Edit& edit, bool forward);
-    bool append(LegacyProject& project, Edit edit);
-
-    std::vector<Edit> m_Commands;
-    std::size_t m_Head = 0;
-    std::array<std::optional<std::size_t>, 2> m_SavedHeads{0, 0};
-    std::uint64_t m_Revision = 0;
+    model::DocumentHistory m_History;
+    mutable LegacyViewCache m_Views;
+    /// The document `m_Views` was last built for; never dereferenced.
+    mutable const model::TrackerDocument* m_Viewed = nullptr;
 };
 
 } // namespace motrack
