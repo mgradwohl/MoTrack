@@ -337,6 +337,34 @@ TEST(LibrarySearch, ABlankQueryIsNotASearch)
     EXPECT_NE(mustParse("a"), library::SearchQuery{});
 }
 
+TEST(LibrarySearch, AMovedFromQueryIsBlank)
+{
+    // NOT is the node that needs its operand: evaluating or printing one without it would be undefined.
+    const auto query = mustParse("NOT a AND (b OR c)");
+    const auto isBlank = [](const library::SearchQuery& moved)
+    {
+        return moved.blank() && moved.expression() == nullptr && library::formatSearchQuery(moved).empty() &&
+               !moved.matches([](std::string_view) { return true; }) && moved == library::SearchQuery{};
+    };
+    for (const auto text : {"NOT a"sv, "NOT a AND (b OR c)"sv, "a"sv})
+    {
+        auto source = mustParse(text);
+        const auto copy = source;
+        library::SearchQuery constructed(std::move(source));
+        EXPECT_EQ(constructed, copy) << text;
+        EXPECT_TRUE(isBlank(source)) << text; // NOLINT(bugprone-use-after-move): the point of the test.
+        auto assigned = query;
+        assigned = std::move(constructed);
+        EXPECT_EQ(assigned, copy) << text;
+        EXPECT_TRUE(isBlank(constructed)) << text; // NOLINT(bugprone-use-after-move)
+        auto& same = assigned;
+        assigned = std::move(same);
+        EXPECT_EQ(assigned, copy) << text;
+        source = assigned; // A moved-from query can be given a value again.
+        EXPECT_EQ(source, copy) << text;
+    }
+}
+
 struct ErrorCase
 {
     constexpr ErrorCase(std::string_view text, SearchSyntaxErrorCode expectedCode, std::size_t expectedOffset)

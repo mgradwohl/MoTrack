@@ -144,6 +144,17 @@ class SearchQuery
     /// The blank query, which Tracker does not search for (`doSearch`, 6.3.5 lines 2002-2005) and which matches
     /// no record.
     SearchQuery() = default;
+    SearchQuery(const SearchQuery&) = default;
+    SearchQuery& operator=(const SearchQuery&) = default;
+    /// Moving leaves the other query blank. A moved-from optional still holds a value, whose operands are gone.
+    SearchQuery(SearchQuery&& other) noexcept : m_Root(std::exchange(other.m_Root, std::nullopt))
+    {}
+    SearchQuery& operator=(SearchQuery&& other) noexcept
+    {
+        m_Root = std::exchange(other.m_Root, std::nullopt);
+        return *this;
+    }
+    ~SearchQuery() = default;
 
     [[nodiscard]] bool blank() const noexcept
     {
