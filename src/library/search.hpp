@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 /// The Library Browser's search grammar and its evaluation (slice I6.3 of docs/library-browser.md, §7). Pure
@@ -98,9 +99,9 @@ enum class SearchSyntaxErrorCode : std::uint8_t
 struct SearchSyntaxError
 {
     SearchSyntaxErrorCode code = SearchSyntaxErrorCode::MissingOperand;
-    /// Byte offset into the text given to `parseSearchQuery` (before trimming), at most its size. The first
-    /// error in reading order is reported. A problem found at the end of the query has the offset just after
-    /// its last character that is not trimmed.
+    /// Byte offset into the text given to `parseSearchQuery` (before trimming), at most its size. The error met
+    /// first when reading from the left is reported; a parenthesis that never closes is known only at the end. A
+    /// problem found at the end of the query has the offset just after its last character that is not trimmed.
     std::size_t offset = 0;
 
     friend bool operator==(const SearchSyntaxError&, const SearchSyntaxError&) = default;

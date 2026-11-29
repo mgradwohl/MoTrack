@@ -109,6 +109,7 @@ struct Token
         --last;
     }
 
+    text = text.substr(0, last);
     std::vector<Token> tokens;
     std::size_t position = first;
     while (position < last)
@@ -122,7 +123,7 @@ struct Token
         if (character == '"')
         {
             const auto closing = text.find('"', position + 1);
-            if (closing == std::string_view::npos || closing >= last)
+            if (closing == std::string_view::npos)
             {
                 tokens.push_back({.kind = TokenKind::UnterminatedQuote, .offset = position});
                 break;
@@ -208,7 +209,7 @@ class Parser
 
     [[nodiscard]] static ParseResult fail(SearchSyntaxErrorCode code, std::size_t offset)
     {
-        return osp::Unexpected(SearchSyntaxError{.code = code, .offset = offset});
+        return osp::makeUnexpected(SearchSyntaxError{.code = code, .offset = offset});
     }
 
     /// The error for an operand that follows another operand directly. A quote that never closes is reported as
@@ -323,9 +324,8 @@ class Parser
         case TokenKind::And:
         case TokenKind::Or:
         case TokenKind::End:
-            return fail(SearchSyntaxErrorCode::MissingOperand);
-        case TokenKind::Not:
-            break; // parseNegation consumed every NOT.
+        case TokenKind::Not: // Not reached: parseNegation consumed every NOT.
+            break;
         }
         return fail(SearchSyntaxErrorCode::MissingOperand);
     }
@@ -637,7 +637,7 @@ osp::Expected<SearchQuery, SearchSyntaxError> parseSearchQuery(std::string_view 
 {
     if (text.size() > MAX_SEARCH_QUERY_BYTES)
     {
-        return osp::Unexpected(SearchSyntaxError{.code = SearchSyntaxErrorCode::QueryTooLong, .offset = MAX_SEARCH_QUERY_BYTES});
+        return osp::makeUnexpected(SearchSyntaxError{.code = SearchSyntaxErrorCode::QueryTooLong, .offset = MAX_SEARCH_QUERY_BYTES});
     }
     const auto tokens = tokenize(text);
     if (tokens.front().kind == TokenKind::End)
@@ -647,7 +647,7 @@ osp::Expected<SearchQuery, SearchSyntaxError> parseSearchQuery(std::string_view 
     auto expression = Parser(text, tokens).parseQuery();
     if (!expression)
     {
-        return osp::Unexpected(expression.error());
+        return osp::makeUnexpected(expression.error());
     }
     return SearchQuery(std::move(*expression));
 }

@@ -1100,8 +1100,8 @@ class TipResult
             std::ranges::transform(out, out.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; });
             return out;
         };
-        return lower(resource.name).contains(lowerCaseTerm) ||
-               lower(library::resourceTypeName(library::effectiveType(resource))).contains(lowerCaseTerm);
+        return lower(resource.name).find(lowerCaseTerm) != std::string::npos ||
+               lower(library::resourceTypeName(library::effectiveType(resource))).find(lowerCaseTerm) != std::string::npos;
     }
 
     static void addWithAllChildren(const Resource& resource, Set& found)
