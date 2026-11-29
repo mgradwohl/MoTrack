@@ -468,6 +468,7 @@ struct VideoReader::Impl
                 .presentationTime = time,
                 .presentationTicks = stamp.ticks,
                 .timeDerived = stamp.derived,
+                .contradictsDerived = stamp.contradictsDerived,
                 .image = convertPixels ? convertFrame() : QImage{}};
     }
 
@@ -493,6 +494,7 @@ PresentationClock::Stamp PresentationClock::next(std::optional<std::int64_t> dec
     if (decoderTicks)
     {
         onCadence = m_PreviousEnd == decoderTicks;
+        stamp.contradictsDerived = m_PreviousDerived && !onCadence;
     }
     else if (m_PreviousEnd && m_PreviousOnCadence)
     {
@@ -500,6 +502,7 @@ PresentationClock::Stamp PresentationClock::next(std::optional<std::int64_t> dec
         onCadence = true;
     }
     m_PreviousOnCadence = onCadence;
+    m_PreviousDerived = stamp.derived;
     m_PreviousEnd.reset();
     if (stamp.ticks && durationTicks > 0 && *stamp.ticks <= std::numeric_limits<std::int64_t>::max() - durationTicks)
     {
@@ -512,6 +515,7 @@ void PresentationClock::reset() noexcept
 {
     m_PreviousEnd.reset();
     m_PreviousOnCadence = false;
+    m_PreviousDerived = false;
 }
 
 VideoReader::VideoReader(const QString& path, VideoOrientation orientation) : m_Impl(std::make_unique<Impl>(path, orientation))
@@ -605,6 +609,19 @@ MovieIndex buildMovieIndex(const QString& path, VideoOrientation orientation, co
         std::optional<double> latest;
         // Each time so far is later than the one before it. Times that are not contradict one another, so none is kept.
         bool ordered = true;
+        // How many frames directly before the current one have a derived time, and the latest time before them.
+        int derivedRun = 0;
+        std::optional<double> latestBeforeRun;
+        // Once a frame has no time, the complete series ends and knownTimes takes over the times found so far.
+        const auto endCompleteSeries = [&index]
+        {
+            if (index.untimedFrames.empty())
+            {
+                index.knownTimes.assign(index.presentationTimes.begin(), index.presentationTimes.end());
+                index.frameTimes.clear();
+                index.presentationTimes.clear();
+            }
+        };
         while (!cancelled)
         {
             const auto frame = index.frameCount == 0 ? reader.readNext() : reader.skipNext();
@@ -630,18 +647,25 @@ MovieIndex buildMovieIndex(const QString& path, VideoOrientation orientation, co
             {
                 continue;
             }
+            if (frame->contradictsDerived && derivedRun > 0)
+            {
+                // The derived times directly before this frame do not lead to its own timestamp, so they are unknown.
+                endCompleteSeries();
+                for (int number = ordinal - derivedRun; number < ordinal; ++number)
+                {
+                    index.knownTimes.at(static_cast<std::size_t>(number)).reset();
+                    index.untimedFrames.push_back(number);
+                }
+                index.derivedTimes -= derivedRun;
+                latest = latestBeforeRun;
+            }
             if (!frame->presentationTime || !frame->presentationTicks)
             {
-                // This frame's time is unknown; the others keep theirs (#414). The complete series ends here,
-                // and knownTimes takes over the times found so far.
-                if (index.untimedFrames.empty())
-                {
-                    index.knownTimes.assign(index.presentationTimes.begin(), index.presentationTimes.end());
-                    index.frameTimes.clear();
-                    index.presentationTimes.clear();
-                }
+                // This frame's time is unknown; the others keep theirs (#414).
+                endCompleteSeries();
                 index.untimedFrames.push_back(ordinal);
                 index.knownTimes.emplace_back();
+                derivedRun = 0;
                 continue;
             }
             const auto seconds = std::chrono::duration<double>(*frame->presentationTime).count();
@@ -657,8 +681,20 @@ MovieIndex buildMovieIndex(const QString& path, VideoOrientation orientation, co
                 index.derivedTimes = 0;
                 continue;
             }
+            if (!frame->timeDerived)
+            {
+                derivedRun = 0;
+            }
+            else
+            {
+                if (derivedRun == 0)
+                {
+                    latestBeforeRun = latest;
+                }
+                ++derivedRun;
+                ++index.derivedTimes;
+            }
             latest = relative;
-            index.derivedTimes += frame->timeDerived ? 1 : 0;
             if (index.untimedFrames.empty())
             {
                 index.frameTimes.push_back(relative);

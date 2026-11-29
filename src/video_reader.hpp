@@ -26,6 +26,9 @@ struct MovieFrame
     std::optional<std::int64_t> presentationTicks;
     /// The timestamp is the end of the previous frame, because the decoder had none for this frame (#414).
     bool timeDerived = false;
+    /// This frame's own timestamp is not where the derived times directly before it end, so the times of those
+    /// frames are not known after all. readNext() has already returned them; buildMovieIndex() withdraws them.
+    bool contradictsDerived = false;
     QImage image;
 };
 
@@ -44,6 +47,10 @@ struct MovieFrame
 /// itself have started exactly where its own predecessor ended. Otherwise, and when the previous frame has no
 /// timestamp or no duration, the frame has no timestamp. No frame rate is assumed, and a frame is never stamped
 /// from a later one.
+///
+/// A later frame can refute derived timestamps, though. When the decoder stamps the frame directly after them
+/// anywhere but at their end, as where frames are missing, the stamp says so and the derived ones do not hold.
+/// Derived timestamps at the end of the stream have no later frame to check them.
 class PresentationClock
 {
   public:
@@ -51,6 +58,8 @@ class PresentationClock
     {
         std::optional<std::int64_t> ticks;
         bool derived = false;
+        /// The decoder's timestamp for this frame is not the end of the derived ones directly before it.
+        bool contradictsDerived = false;
     };
 
     /// The timestamp of the next frame. `decoderTicks` is the decoder's timestamp for it, if it has one, and
@@ -64,6 +73,8 @@ class PresentationClock
     std::optional<std::int64_t> m_PreviousEnd;
     /// The previous frame started exactly where its predecessor ended.
     bool m_PreviousOnCadence = false;
+    /// The previous frame's timestamp is derived.
+    bool m_PreviousDerived = false;
 };
 
 class VideoError : public std::runtime_error

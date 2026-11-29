@@ -1345,8 +1345,8 @@ TEST(MediaMatrix, IndexesEveryFrameTimeWithItsTimeBaseAndPrecision)
 // Frames the decoder leaves without a timestamp (#414).
 // ---------------------------------------------------------------------------------------------------------
 
-/// What a clock makes of frames given as {decoder timestamp or nothing, duration}: each frame's timestamp, and
-/// which of them it derived.
+/// What a clock makes of frames given as {decoder timestamp or nothing, duration}: each frame's timestamp, which
+/// of them it derived, and which contradict the derived ones directly before them.
 struct Shown
 {
     std::optional<std::int64_t> ticks;
@@ -1357,6 +1357,7 @@ struct Clocked
 {
     std::vector<std::optional<std::int64_t>> ticks;
     std::vector<bool> derived;
+    std::vector<bool> contradicts;
 };
 
 Clocked clocked(const std::vector<Shown>& frames, motrack::PresentationClock clock = {})
@@ -1367,6 +1368,7 @@ Clocked clocked(const std::vector<Shown>& frames, motrack::PresentationClock clo
         const auto stamp = clock.next(frame.ticks, frame.duration);
         result.ticks.push_back(stamp.ticks);
         result.derived.push_back(stamp.derived);
+        result.contradicts.push_back(stamp.contradictsDerived);
     }
     return result;
 }
@@ -1441,6 +1443,49 @@ TEST(PresentationClock, LeavesAFrameUntimedRatherThanAssumeItsTime)
     EXPECT_EQ(result.derived, (std::vector<bool>{false, false, false, false, false, true}));
 }
 
+TEST(PresentationClock, ReportsATimestampThatContradictsTheDerivedOnesBeforeIt)
+{
+    // The frame after the derived one starts where it ends, so the derived time holds.
+    EXPECT_EQ(clocked({{.ticks = 0, .duration = 40},
+                       {.ticks = 40, .duration = 40},
+                       {.ticks = UNSTAMPED, .duration = 40},
+                       {.ticks = 120, .duration = 40}})
+                  .contradicts,
+              (std::vector<bool>{false, false, false, false}));
+    // Frames are missing, before or after the unstamped one: it may be shown at 80, 120 or 160. Only the first
+    // stamped frame after the derived ones reports it.
+    auto result = clocked({{.ticks = 0, .duration = 40},
+                           {.ticks = 40, .duration = 40},
+                           {.ticks = UNSTAMPED, .duration = 40},
+                           {.ticks = UNSTAMPED, .duration = 40},
+                           {.ticks = 240, .duration = 40},
+                           {.ticks = 300, .duration = 40}});
+    EXPECT_EQ(result.derived, (std::vector<bool>{false, false, true, true, false, false}));
+    EXPECT_EQ(result.contradicts, (std::vector<bool>{false, false, false, false, true, false}));
+    EXPECT_EQ(result.ticks.at(4), 240);
+    // It starts before they end.
+    EXPECT_TRUE(clocked({{.ticks = 0, .duration = 40},
+                         {.ticks = 40, .duration = 40},
+                         {.ticks = UNSTAMPED, .duration = 40},
+                         {.ticks = 100, .duration = 40}})
+                    .contradicts.back());
+    // The derived frame has no duration, so nothing confirms its time.
+    EXPECT_TRUE(clocked({{.ticks = 0, .duration = 40},
+                         {.ticks = 40, .duration = 40},
+                         {.ticks = UNSTAMPED, .duration = 0},
+                         {.ticks = 120, .duration = 40}})
+                    .contradicts.back());
+    // A gap between the decoder's own timestamps contradicts nothing.
+    EXPECT_FALSE(clocked({{.ticks = 0, .duration = 40}, {.ticks = 40, .duration = 40}, {.ticks = 200, .duration = 40}}).contradicts.back());
+    // Nor does a timestamp after a reset, as after a seek.
+    motrack::PresentationClock clock;
+    EXPECT_EQ(clock.next(0, 40).ticks, 0);
+    EXPECT_EQ(clock.next(40, 40).ticks, 40);
+    EXPECT_TRUE(clock.next(UNSTAMPED, 40).derived);
+    clock.reset();
+    EXPECT_FALSE(clock.next(500, 40).contradictsDerived);
+}
+
 TEST(PresentationClock, ForgetsTheEarlierFramesWhenReset)
 {
     motrack::PresentationClock clock;
@@ -1502,33 +1547,78 @@ TEST(MediaMatrix, TimesTheLastFrameThatTheDecoderLeavesUnstamped)
     EXPECT_EQ(checked, 3);
 }
 
+constexpr qsizetype PES_HEADER_BYTES = 9;
+
+unsigned char byteAt(const QByteArray& bytes, qsizetype at)
+{
+    return static_cast<unsigned char>(bytes.at(at));
+}
+
+/// Where the video PES packets start: the start code prefix, stream 0xE0, and the marker bits of an MPEG-2 PES
+/// header.
+std::vector<qsizetype> videoPesPackets(const QByteArray& bytes)
+{
+    std::vector<qsizetype> packets;
+    for (qsizetype at = 0; at + PES_HEADER_BYTES <= bytes.size(); ++at)
+    {
+        if (byteAt(bytes, at) == 0 && byteAt(bytes, at + 1) == 0 && byteAt(bytes, at + 2) == 1 && byteAt(bytes, at + 3) == 0xE0 &&
+            (byteAt(bytes, at + 6) & 0xC0) == 0x80)
+            packets.push_back(at);
+    }
+    return packets;
+}
+
 /// A transport stream clip in which one frame's PES packet no longer carries timestamps, or none does when
 /// `frame` is negative: the two bits that announce them are cleared and their bytes become stuffing, which the
 /// standard allows. The pictures are untouched.
 QByteArray withoutPesTimestamps(const char* file, int frame)
 {
-    constexpr qsizetype HEADER_BYTES = 9;
     auto bytes = fixtureBytes(file);
-    int packets = 0;
-    for (qsizetype at = 0; at + HEADER_BYTES <= bytes.size(); ++at)
+    const auto packets = videoPesPackets(bytes);
+    if (packets.size() != 8)
+        return {}; // One packet a frame, or the clip is not what this expects.
+    for (std::size_t number = 0; number < packets.size(); ++number)
     {
-        const auto byte = [&](qsizetype offset)
-        {
-            return static_cast<unsigned char>(bytes.at(at + offset));
-        };
-        // A video PES packet: the start code prefix, stream 0xE0, and the marker bits of an MPEG-2 PES header.
-        if (byte(0) != 0 || byte(1) != 0 || byte(2) != 1 || byte(3) != 0xE0 || (byte(6) & 0xC0) != 0x80)
+        if (frame >= 0 && std::cmp_not_equal(number, frame))
             continue;
-        if (frame < 0 || packets == frame)
-        {
-            const qsizetype optional = byte(8);
-            bytes[at + 7] = static_cast<char>(byte(7) & 0x3F);
-            for (qsizetype offset = 0; offset < optional && at + HEADER_BYTES + offset < bytes.size(); ++offset)
-                bytes[at + HEADER_BYTES + offset] = static_cast<char>(0xFF);
-        }
-        ++packets;
+        const auto at = packets.at(number);
+        const qsizetype optional = byteAt(bytes, at + 8);
+        bytes[at + 7] = static_cast<char>(byteAt(bytes, at + 7) & 0x3F);
+        for (qsizetype offset = 0; offset < optional && at + PES_HEADER_BYTES + offset < bytes.size(); ++offset)
+            bytes[at + PES_HEADER_BYTES + offset] = static_cast<char>(0xFF);
     }
-    return packets == 8 ? bytes : QByteArray(); // One packet a frame, or the clip is not what this expects.
+    return bytes;
+}
+
+/// Moves the timestamps of the PES packets from number `first` on by `ticks` of the 90 kHz clock. A timestamp is
+/// 33 bits in five bytes: four bits that say which it is, then 3, 15 and 15 bits, each followed by a marker bit.
+QByteArray withLaterPesTimestampsMoved(QByteArray bytes, std::size_t first, std::int64_t ticks)
+{
+    const auto packets = videoPesPackets(bytes);
+    for (std::size_t number = first; number < packets.size(); ++number)
+    {
+        const auto at = packets.at(number);
+        const int announced = byteAt(bytes, at + 7) >> 6; // 2: a presentation time; 3: a decoding time as well.
+        const qsizetype timestamps = announced == 3 ? 2 : announced == 2 ? 1 : 0;
+        for (qsizetype which = 0; which < timestamps; ++which)
+        {
+            const auto field = at + PES_HEADER_BYTES + (which * 5);
+            if (field + 5 > bytes.size())
+                return {};
+            const auto part = [&bytes, field](qsizetype offset)
+            {
+                return static_cast<std::int64_t>(byteAt(bytes, field + offset));
+            };
+            const auto value = (((part(0) >> 1) & 0x07) << 30) | (part(1) << 22) | ((part(2) >> 1) << 15) | (part(3) << 7) | (part(4) >> 1);
+            const auto moved = value + ticks;
+            bytes[field] = static_cast<char>((part(0) & 0xF1) | ((moved >> 29) & 0x0E));
+            bytes[field + 1] = static_cast<char>((moved >> 22) & 0xFF);
+            bytes[field + 2] = static_cast<char>(((moved >> 14) & 0xFE) | 1);
+            bytes[field + 3] = static_cast<char>((moved >> 7) & 0xFF);
+            bytes[field + 4] = static_cast<char>(((moved << 1) & 0xFE) | 1);
+        }
+    }
+    return bytes;
 }
 
 constexpr const char* TRANSPORT_CLIP = "h264-ts.ts";
@@ -1572,6 +1662,47 @@ TEST(MediaMatrix, TimesAFrameWhoseTimestampIsMissingInTheMiddleOrAtTheEnd)
     {
         SCOPED_TRACE(unstamped);
         expectDerivedTimeInTransportStream(temporary, unstamped);
+    }
+}
+
+// Frame 3 has no timestamp and the frames after it start later than it would end, as where frames are missing.
+// Nothing says on which side of the gap frame 3 is shown, so its time is not known.
+TEST(MediaMatrix, WithdrawsADerivedTimeThatTheNextTimestampContradicts)
+{
+    constexpr int UNTIMED = 3;
+    constexpr std::int64_t GAP = 9000; // 0.1 s of the 90 kHz clock, longer than a frame of the clip.
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto& clip = clipOf(TRANSPORT_CLIP);
+    const auto path =
+        writeFile(temporary,
+                  "gap-after-unstamped.ts",
+                  withLaterPesTimestampsMoved(withoutPesTimestamps(TRANSPORT_CLIP, UNTIMED), static_cast<std::size_t>(UNTIMED) + 1, GAP));
+    ASSERT_FALSE(path.isEmpty());
+    const auto index = indexOf(path);
+    EXPECT_EQ(index.frameCount, 8);
+    EXPECT_EQ(index.untimedFrames, (std::vector<int>{UNTIMED}));
+    EXPECT_EQ(index.derivedTimes, 0);
+    EXPECT_TRUE(index.frameTimes.empty());
+    EXPECT_TRUE(index.presentationTimes.empty());
+    EXPECT_FALSE(index.timeBase.known());
+    ASSERT_EQ(index.knownTimes.size(), 8U);
+    for (int number = 0; number < 8; ++number)
+    {
+        const auto at = static_cast<std::size_t>(number);
+        const auto expected = number == UNTIMED ? std::optional<std::chrono::nanoseconds>()
+                                                : std::optional(exactTime(clip.ticks.at(at) + (number > UNTIMED ? GAP : 0), clip.timeBase));
+        EXPECT_EQ(index.knownTimes.at(at), expected) << number;
+    }
+    // The reader has already returned the derived time when it finds the contradiction, and says so then.
+    motrack::VideoReader reader(path);
+    for (int number = 0; number < 8; ++number)
+    {
+        const auto frame = reader.readNext();
+        ASSERT_TRUE(frame.has_value());
+        EXPECT_EQ(frame->timeDerived, number == UNTIMED) << number;
+        EXPECT_EQ(frame->contradictsDerived, number == UNTIMED + 1) << number;
+        EXPECT_EQ(shownNumber(frame->image, clip.block, clip.turn), number);
     }
 }
 

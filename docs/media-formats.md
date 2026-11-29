@@ -103,6 +103,10 @@ MoTrack times such a frame from the frame before it ([#414](https://github.com/m
 - **Where it applies.** Only where the stream has just shown that duration to be exact: the previous frame must
   itself have started exactly where its own predecessor ended. A frame the decoder does stamp always keeps the
   decoder's timestamp, so no other movie's times change.
+- **A later timestamp can refute it.** The next frame the decoder stamps must start exactly where the derived
+  times directly before it end. If it does not, as where frames are missing, nothing says on which side of the
+  gap those frames are shown, so the index withdraws their times and lists them as untimed. A derived time at
+  the end of the movie has no later frame to check it.
 - **Otherwise the frame is untimed.** No frame rate is assumed, and a frame is never timed from a later one.
   The first frame of a movie, a frame with only one frame before it, and a frame after one that has no duration
   or did not start on the cadence stay without a time.
@@ -115,9 +119,9 @@ MoTrack times such a frame from the frame before it ([#414](https://github.com/m
   quantities are empty, playback steps every 40 ms, and saving as a Tracker file is refused. Using the known
   times of such a movie needs a change to the document model.
 
-Tests: `PresentationClock.*` for the rule on its own, and `MediaMatrix.Times*` and `MediaMatrix.Reports*` for
-the three clips and for a transport stream with the timestamp of its first, a middle, its last or every frame
-removed.
+Tests: `PresentationClock.*` for the rule on its own, and `MediaMatrix.Times*`, `MediaMatrix.Withdraws*` and
+`MediaMatrix.Reports*` for the three clips and for a transport stream with the timestamp of its first, a middle,
+its last or every frame removed, and with a gap after the frame whose timestamp is removed.
 
 Tracker 6.3.5 has no such case, for a different reason: it takes each frame time from the packet's decoding
 timestamp in reading order, not from the decoded picture, and it drops the frames a decoder returns only when
