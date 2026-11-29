@@ -2015,7 +2015,8 @@ TEST(NativeDocument, RemovingAnyStoredKeyIsRefusedOrLosesNothing)
     std::cout << "removed keys: " << refused << " refused, " << unchanged << " opened unchanged\n";
 }
 
-/// Runs `work` on a thread with the smallest stack that a worker has on a supported platform (macOS's default).
+/// Runs `work` on a thread that asks for a 512 KB stack, macOS's default for a worker and the smallest on a supported
+/// platform. Windows ignores the request and gives the program's 1 MB (measured), so only macOS and Linux test 512 KB.
 void onSmallStack(const std::function<void()>& work)
 {
     std::exception_ptr failure;
@@ -2065,7 +2066,9 @@ TEST(NativeDocument, SavesAndOpensTheDeepestDataOnASmallStackAndRefusesDeeper)
             EXPECT_TRUE(motrack::detail::sameNativeDocument(motrack::readWorkspaceDocument(path), document));
         });
     const auto saved = readBytes(path);
-    for (const int levels : {DEEPEST + 1, 1'100, 5'000})
+    // No deeper: freeing a value is recursive too. On Windows, 4,100 levels overflow the main thread's stack, in this
+    // test and not in MoTrack, which never opens a value that deep.
+    for (const int levels : {DEEPEST + 1, 1'100})
     {
         SCOPED_TRACE(levels);
         document.nativeExtensions = QJsonObject{{"example.test", nested(levels)}};
