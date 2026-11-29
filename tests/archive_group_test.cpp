@@ -606,13 +606,7 @@ TEST(ArchiveGroup, RejectsMixedNewerAndForeignVersionSevenEnvelopes)
     EXPECT_EQ(refusal(metadata.value("members").toArray().at(0).toObject().value("document").toObject()), "Invalid MoTrack archive group.");
     EXPECT_THROW((void)motrack::readWorkspaceDocument(path), motrack::ProjectError);
     // Without the payload the envelope cannot be read.
-    try
-    {
-        (void)motrack::detail::decodeArchiveGroup(metadata, nullptr, nullptr);
-        ADD_FAILURE() << "A group without its payload opened.";
-    }
-    catch (const motrack::ProjectError&)
-    {}
+    EXPECT_THROW((void)motrack::detail::decodeArchiveGroup(metadata, nullptr, nullptr), motrack::ProjectError);
 }
 
 TEST(ArchiveGroup, MigratesEachMemberSavedByTheFirstReader)

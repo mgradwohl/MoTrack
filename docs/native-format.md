@@ -1393,7 +1393,8 @@ the file itself:
 - a `state` entry that names no object, an unknown family or field id, a value of another type than its field, an
   integer that is fractional or out of range, a string that is not valid UTF-16 (a lone surrogate has no UTF-8 form),
   frame elements out of order, with a negative frame, the wrong number of values or a value that is not a finite
-  number, a reading that names no element, and readings or bound elements on an object without a baseline path;
+  number, a reading that names no element, readings or bound elements on an object without a baseline path, and a
+  clip the import never builds (a step size below 1, a negative step count);
 - a baseline that is not canonical Base64, exceeds 32 MiB, names an archive member other than the document's, or
   that the reader cannot parse (the typed document needs a parsed baseline, as before); associations that do not
   match the baseline; a baseline path on an object without known associations; `staleBindings` without stale

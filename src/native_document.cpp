@@ -254,9 +254,27 @@ std::optional<ElementParts> elementParts(const CommandValue& value)
     return std::nullopt;
 }
 
+/// The numbers of a value that is a frame element.
+std::vector<double> numbersOf(const CommandValue& element)
+{
+    auto parts = elementParts(element);
+    if (!parts)
+    {
+        throw ProjectError("A frame-keyed field holds a value that is no frame element.");
+    }
+    return std::move(parts->numbers);
+}
+
+/// The baseline node of a frame element; none for any other value.
+std::optional<osp::NodeId> nodeOf(const CommandValue& element)
+{
+    const auto parts = elementParts(element);
+    return parts ? parts->node : std::nullopt;
+}
+
 CommandValue withNode(const CommandValue& element, Family family, std::optional<osp::NodeId> node)
 {
-    return makeElement(family, elementParts(element)->numbers, node);
+    return makeElement(family, numbersOf(element), node);
 }
 
 /// The elements of a value's frame-keyed field in ascending frame order; none for a family without one.
@@ -356,11 +374,7 @@ QJsonValue writeScalar(const CommandValue& value)
             {
                 return QJsonObject{{"unread", text(UNREAD_NAMES.at(static_cast<std::size_t>(item)))}};
             }
-            else if constexpr (std::is_same_v<Item, bool>)
-            {
-                return item;
-            }
-            else if constexpr (std::is_same_v<Item, std::int32_t>)
+            else if constexpr (std::is_same_v<Item, bool> || std::is_same_v<Item, std::int32_t>)
             {
                 return item;
             }
@@ -422,7 +436,10 @@ void readScalar(TypedValue& target, const FieldDescriptor& field, const QJsonVal
                                              osp::DecodeError::Unsupported},
                                   readString(object.value("unread"), what),
                                   [](osp::DecodeError error) { return UNREAD_NAMES.at(static_cast<std::size_t>(error)); });
-        require(reason.has_value(), what);
+        if (!reason)
+        {
+            invalid(what);
+        }
         store(*reason);
         return;
     }
@@ -598,7 +615,10 @@ Entry readEntry(const QJsonValue& value)
     require(range == "counter" || range == "countdown", "an object's allocation range is invalid.");
     entry.range = range == "counter" ? AllocationRange::Counter : AllocationRange::Countdown;
     const auto role = named(ROLES, readString(object.value("role"), "an object's role is invalid."), model::roleName);
-    require(role.has_value(), "an object's role is invalid.");
+    if (!role)
+    {
+        invalid("an object's role is invalid.");
+    }
     entry.role = *role;
     const auto state = readString(object.value("state"), "an object's state is invalid.");
     require(state == "live" || state == "removed", "an object's state is invalid.");
@@ -677,16 +697,16 @@ QJsonObject writeState(const ObjectSlot& object, const TypedValue* reading)
             std::set<std::int32_t> held;
             for (const auto& [frame, element] : frameElements(value))
             {
-                const auto parts = *elementParts(element);
+                const auto node = nodeOf(element);
                 const auto read = reading != nullptr ? elementAt(*reading, frame) : CommandValue{};
-                const bool bound = boundToReading(parts.node, read);
-                if (parts.node && !bound)
+                const bool bound = boundToReading(node, read);
+                if (node && !bound)
                 {
                     // Commands keep an element on the node of its own frame; anything else cannot be stored.
                     throw ProjectError("This project cannot be saved: a frame element is bound to another frame's source node.");
                 }
                 QJsonArray row{frame, bound};
-                for (const auto& number : writeNumbers(parts.numbers))
+                for (const auto& number : writeNumbers(numbersOf(element)))
                 {
                     row.append(number);
                 }
@@ -694,8 +714,7 @@ QJsonObject writeState(const ObjectSlot& object, const TypedValue* reading)
                 held.insert(frame);
                 if (reading != nullptr && (absent(read) || !model::sameValue(element, read) || !bound))
                 {
-                    base.append(QJsonArray{
-                        frame, absent(read) ? QJsonValue(QJsonValue::Null) : QJsonValue(writeNumbers(elementParts(read)->numbers))});
+                    base.append(QJsonArray{frame, absent(read) ? QJsonValue(QJsonValue::Null) : QJsonValue(writeNumbers(numbersOf(read)))});
                 }
             }
             if (reading != nullptr)
@@ -705,7 +724,7 @@ QJsonObject writeState(const ObjectSlot& object, const TypedValue* reading)
                 {
                     if (!held.contains(frame))
                     {
-                        base.append(QJsonArray{frame, writeNumbers(elementParts(read)->numbers)});
+                        base.append(QJsonArray{frame, writeNumbers(numbersOf(read))});
                     }
                 }
             }
@@ -726,6 +745,18 @@ QJsonObject writeState(const ObjectSlot& object, const TypedValue* reading)
         fields.insert(text(field.id), stored);
     }
     return {{"family", text(model::familyName(family))}, {"fields", fields}};
+}
+
+/// What the import refuses holds for stored state too, so that no file gives the application a clip it never builds
+/// itself: a step size below 1 or a negative step count (the start frame is the file's, before the frame shift, and may
+/// be negative with a negative shift).
+void requireLoadable(const TypedValue& value)
+{
+    if (const auto* clip = std::get_if<model::ClipState>(&value))
+    {
+        require(!clip->stepSize || *clip->stepSize >= 1, "the clip's step size is below 1.");
+        require(!clip->stepCount || *clip->stepCount >= 0, "the clip's step count is negative.");
+    }
 }
 
 StoredObject readState(const QJsonValue& input)
@@ -811,6 +842,7 @@ StoredObject readState(const QJsonValue& input)
             }
         }
     }
+    requireLoadable(stored.value);
     return stored;
 }
 
@@ -1275,6 +1307,20 @@ std::optional<std::vector<TrackSourceBinding>> readTrackOrdinals(const QJsonValu
     return result;
 }
 
+/// Whether bindings of versions 4-6 still name exactly the tracks of the document's baseline. Stale bindings are
+/// ignored at run time, so ones that contradict the document, or a baseline the legacy import refuses, only say no.
+bool namesSourceTracks(const std::vector<TrackSourceBinding>& bindings, const model::TrackerDocument& document)
+{
+    try
+    {
+        return detail::trackerBindingsMatch(bindings, legacyProject(document), detail::importTracker(document.baseline()));
+    }
+    catch (const ProjectError&)
+    {
+        return false;
+    }
+}
+
 /// What a document stores as `staleBindings`: the bindings B1's writers still take, else the ones it keeps verbatim.
 QJsonValue storedStaleBindings(const WorkspaceDocument& document)
 {
@@ -1308,8 +1354,7 @@ bool sameSlot(const ObjectSlot& left, const ObjectSlot& right)
         }
         const auto same = [](const auto& a, const auto& b)
         {
-            return a.first == b.first && model::sameValue(a.second, b.second) &&
-                   elementParts(a.second)->node == elementParts(b.second)->node;
+            return a.first == b.first && model::sameValue(a.second, b.second) && nodeOf(a.second) == nodeOf(b.second);
         };
         if (!std::ranges::equal(frameElements(*left.value), frameElements(*right.value), same))
         {
@@ -1394,7 +1439,10 @@ QJsonObject detail::encodeNativeDocument(const WorkspaceDocument& document, cons
     {
         // B1's writers still take these bindings, so they must name the source's tracks completely and agree with the
         // document's identities, as the version-5 writer required before it stored them.
-        validateTrackerSource(trackerSourceView(document).value(), legacyProject(project));
+        if (const auto view = trackerSourceView(document))
+        {
+            validateTrackerSource(*view, legacyProject(project));
+        }
     }
     const bool known = project.associations() == Associations::Known;
     // The writer's reading of the baseline, which the edited fields of bound objects record.
@@ -1547,11 +1595,15 @@ detail::decodeNativeDocument(const QJsonObject& input, std::shared_ptr<const Tra
     }
 
     const auto associationsName = readString(input.value("associations"), "the associations are invalid.");
-    const auto associations = named(ASSOCIATIONS, associationsName, model::associationsName);
-    require(associations.has_value(), "the associations are invalid.");
-    require(*associations == Associations::Stale || !input.contains("staleBindings"),
+    const auto knownAssociations = named(ASSOCIATIONS, associationsName, model::associationsName);
+    if (!knownAssociations)
+    {
+        invalid("the associations are invalid.");
+    }
+    const auto associations = *knownAssociations;
+    require(associations == Associations::Stale || !input.contains("staleBindings"),
             "stale bindings are stored although the associations are not stale.");
-    if (*associations == Associations::Stale)
+    if (associations == Associations::Stale)
     {
         const auto stale = input.value("staleBindings");
         require(stale.isNull() || stale.isObject(), "the stale bindings are neither null nor an object.");
@@ -1579,7 +1631,7 @@ detail::decodeNativeDocument(const QJsonObject& input, std::shared_ptr<const Tra
             source = parseBaseline(decodeXml(object.value("xmlBase64")));
         }
     }
-    require((*associations == Associations::None) == !source, "the associations do not match the baseline.");
+    require((associations == Associations::None) == !source, "the associations do not match the baseline.");
 
     for (const auto& entry : readArray(input.value("objects"), "the objects are not a list."))
     {
@@ -1612,14 +1664,14 @@ detail::decodeNativeDocument(const QJsonObject& input, std::shared_ptr<const Tra
     }
     const bool sameRevision = body.readerRevision == reader.revision;
     model::DocumentParts parts{.baseline = source,
-                               .associations = *associations,
+                               .associations = associations,
                                .objects = {},
                                .nextObjectId = body.nextObjectId,
                                .countdownLowWater = body.countdownLowWater,
                                .media = body.media,
                                .readerRevision = body.readerRevision};
     std::optional<model::TrackerDocument> document;
-    if (*associations == Associations::Known)
+    if (associations == Associations::Known)
     {
         if (auto bound = reading ? boundObjects(body, *source, *reading, sameRevision) : std::nullopt)
         {
@@ -1660,8 +1712,8 @@ detail::decodeNativeDocument(const QJsonObject& input, std::shared_ptr<const Tra
     if (const auto count = result.project.media().sourceFrameCount)
     {
         const auto clip = model::clipTimeline(result.project);
-        const auto steps = clip.stepCount.value_or(1);
-        const auto last = static_cast<std::int64_t>(clip.firstFrame) + static_cast<std::int64_t>(steps - 1) * clip.stepSize;
+        const auto steps = std::int64_t{clip.stepCount.value_or(1)};
+        const auto last = std::int64_t{clip.firstFrame} + (steps - 1) * clip.stepSize;
         require(steps == 0 || last < *count, "the clip does not fit the source frame count.");
     }
     const bool stale = result.project.associations() == Associations::Stale;
@@ -1673,20 +1725,10 @@ detail::decodeNativeDocument(const QJsonObject& input, std::shared_ptr<const Tra
     {
         // Bindings of versions 4-6 that still name the baseline's tracks, though the typed document cannot hold them,
         // stay available to B1's writers, as before version 7 (WorkspaceDocument::trackerBindingsKept).
-        if (auto ordinals = readTrackOrdinals(result.staleBindings))
+        if (auto ordinals = readTrackOrdinals(result.staleBindings); ordinals && namesSourceTracks(*ordinals, result.project))
         {
-            try
-            {
-                if (detail::trackerBindingsMatch(*ordinals, legacyProject(result.project), detail::importTracker(source)))
-                {
-                    result.trackerBindingsKept = std::move(ordinals);
-                    result.staleBindings = QJsonValue::Null;
-                }
-            }
-            catch (const ProjectError&)
-            {
-                // Stale bindings are ignored at run time, so ones that contradict the document only stay stored.
-            }
+            result.trackerBindingsKept = std::move(ordinals);
+            result.staleBindings = QJsonValue::Null;
         }
     }
     validateDocumentArchive(result);

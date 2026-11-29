@@ -79,6 +79,16 @@ WorkspaceDocument baseline()
     return motrack::importTrackerDocument(fixture("native/baseline.trk"));
 }
 
+/// The value of an optional a test requires to hold one.
+template <typename T> T required(std::optional<T> value)
+{
+    if (!value)
+    {
+        throw std::runtime_error("A test value is missing.");
+    }
+    return std::move(*value);
+}
+
 TrackerDocument applied(const TrackerDocument& document, const Command& command)
 {
     auto prepared = motrack::model::prepare(document, command);
@@ -117,7 +127,7 @@ TrackerDocument withScalar(const TrackerDocument& document, ObjectId id, std::st
     return applied(
         document,
         motrack::model::SetField{
-            .object = id, .field = std::string(field), .frame = std::nullopt, .before = before.value(), .after = std::move(value)});
+            .object = id, .field = std::string(field), .frame = std::nullopt, .before = required(before), .after = std::move(value)});
 }
 
 /// The fixture edits on the typed document: a renamed, weighed, marked and unmarked mass A, a deleted mass B, a
@@ -133,7 +143,7 @@ WorkspaceDocument edited()
     project = withMark(project, "renamed A", 2, Mark{.x = 120.0, .y = 79.0});
     project = withMark(project, "renamed A", 3, std::nullopt);
     project = applied(project, motrack::model::Remove{.object = named(project, "mass B").id});
-    project = applied(project, motrack::model::createTrack(project, Family::PointMass, "created").value());
+    project = applied(project, required(motrack::model::createTrack(project, Family::PointMass, "created")));
     project = withMark(project, "created", 4, Mark{.x = 40.0, .y = 41.0});
     project = withScalar(project, project.singleton(Role::Panel)->id, "mass_unit", std::string("g"));
     return document;
@@ -406,7 +416,10 @@ std::vector<CommandValue> samples(const motrack::model::FieldDescriptor& field)
     case PropertyType::Boolean:
         return {true, false};
     case PropertyType::Int:
-        return {std::int32_t{7}, std::numeric_limits<std::int32_t>::min(), std::numeric_limits<std::int32_t>::max()};
+        // A clip's step size and count have the import's lower bounds; every other integer takes the whole range.
+        return {std::int32_t{7},
+                field.id == "stepsize" || field.id == "stepcount" ? std::int32_t{1} : std::numeric_limits<std::int32_t>::min(),
+                std::numeric_limits<std::int32_t>::max()};
     case PropertyType::Double:
         return {0.1,
                 -0.0,
@@ -601,7 +614,7 @@ TEST(NativeDocument, KeepsIdentitiesTheLowWaterMarkAndRemovedObjectsAcrossReopen
     const auto lowWater = project.countdownLowWater();
     motrack::model::CoordinatesState coords{.fixedOrigin = true, .fixedAngle = true, .fixedScale = true};
     coords.keys.set(0, {.value = {.xOrigin = 1, .yOrigin = 2, .angle = 0, .xScale = 10, .yScale = 10}, .node = std::nullopt});
-    const auto insert = motrack::model::createSingleton(project, Role::Coordinates, coords).value();
+    const auto insert = required(motrack::model::createSingleton(project, Role::Coordinates, coords));
     const auto inserted = insert.object.id;
     EXPECT_LT(inserted.value, lowWater);
     project = applied(project, insert);
@@ -612,7 +625,7 @@ TEST(NativeDocument, KeepsIdentitiesTheLowWaterMarkAndRemovedObjectsAcrossReopen
     EXPECT_EQ(reopened.project.countdownLowWater(), inserted.value);
     EXPECT_EQ(reopened.project, project);
     // So the next insertion never reuses the value, after undo and after reopen alike.
-    const auto next = motrack::model::createSingleton(reopened.project, Role::Coordinates, coords).value();
+    const auto next = required(motrack::model::createSingleton(reopened.project, Role::Coordinates, coords));
     EXPECT_LT(next.object.id.value, inserted.value);
     // Countdown identities of the baseline's objects are the stored ones, not derived again.
     for (const auto& object : project.objects())
@@ -718,7 +731,7 @@ TEST(NativeDocument, StaleBindingsPersistVerbatimAndTheNoteReturnsOnEveryOpen)
         EXPECT_EQ(reopened.project, opened.project);
         EXPECT_EQ(reopened.project.associations(), Associations::Stale);
         // Ignored at run time: nothing is bound, and standard export has no associations to use.
-        EXPECT_FALSE(motrack::trackerSourceView(reopened).value().bindings);
+        EXPECT_FALSE(required(motrack::trackerSourceView(reopened)).bindings);
         // An edit and another save keep them too.
         opened = reopened;
         opened.project = withScalar(opened.project, named(opened.project, "renamed A").id, "mass", 10.0 + save);
@@ -873,7 +886,7 @@ TEST(NativeDocument, AConflictingFieldKeepsEveryStoredValueAndMakesTheDocumentSt
         }
         EXPECT_EQ(static_cast<std::size_t>(kept.size()), bound);
         // Standard export refuses, and the note is derived from the saved state, so it returns after a save.
-        EXPECT_FALSE(motrack::trackerSourceView(opened).value().bindings);
+        EXPECT_FALSE(required(motrack::trackerSourceView(opened)).bindings);
         const auto resaved = decodeNativeDocument(motrack::detail::encodeWorkspaceDocument(opened), {});
         EXPECT_EQ(resaved.project.associations(), Associations::Stale);
         EXPECT_EQ(resaved.staleBindings, opened.staleBindings);
@@ -1649,6 +1662,152 @@ TEST(NativeDocument, RefusesTruncatedOversizedAndDeeplyNestedFiles)
     ASSERT_TRUE(large.resize(motrack::MAX_WORKSPACE_JSON_BYTES + 1));
     large.close();
     EXPECT_THROW(static_cast<void>(motrack::readWorkspaceDocument(path)), motrack::ProjectError);
+}
+
+/// Calls `visit` with `root` changed at one place, for every place: each value replaced by values of every JSON type,
+/// each object key removed, each array element removed or repeated.
+void forEachMutation(const QJsonValue& node,
+                     const std::function<QJsonValue(const QJsonValue&)>& rebuild,
+                     const std::function<void(const QJsonValue&)>& visit)
+{
+    static const std::vector<QJsonValue> replacements{QJsonValue(QJsonValue::Null),
+                                                      QJsonValue(true),
+                                                      QJsonValue(0),
+                                                      QJsonValue(-1),
+                                                      QJsonValue(0.5),
+                                                      QJsonValue(1e308),
+                                                      QJsonValue(4294967296.0),
+                                                      QJsonValue(QString()),
+                                                      QJsonValue(QStringLiteral("x")),
+                                                      QJsonValue(QStringLiteral("18446744073709551615")),
+                                                      QJsonValue(QJsonArray{}),
+                                                      QJsonValue(QJsonArray{QJsonArray{}}),
+                                                      QJsonValue(QJsonObject{}),
+                                                      QJsonValue(QJsonObject{{"unread", "missing"}})};
+    for (const auto& replacement : replacements)
+    {
+        if (replacement != node)
+        {
+            visit(rebuild(replacement));
+        }
+    }
+    if (node.isObject())
+    {
+        const auto object = node.toObject();
+        for (auto item = object.constBegin(); item != object.constEnd(); ++item)
+        {
+            auto without = object;
+            without.remove(item.key());
+            visit(rebuild(without));
+            const auto key = item.key();
+            forEachMutation(
+                item.value(),
+                [&](const QJsonValue& child)
+                {
+                    auto changed = object;
+                    changed.insert(key, child);
+                    return rebuild(changed);
+                },
+                visit);
+        }
+    }
+    else if (node.isArray())
+    {
+        const auto array = node.toArray();
+        for (qsizetype index = 0; index < array.size(); ++index)
+        {
+            auto without = array;
+            without.removeAt(index);
+            visit(rebuild(without));
+            auto repeated = array;
+            repeated.insert(index, array.at(index));
+            visit(rebuild(repeated));
+            forEachMutation(
+                array.at(index),
+                [&](const QJsonValue& child)
+                {
+                    auto changed = array;
+                    changed.replace(index, child);
+                    return rebuild(changed);
+                },
+                visit);
+        }
+    }
+}
+
+TEST(NativeDocument, EveryOnePlaceCorruptionIsRefusedOrOpensADocumentThatSavesAgain)
+{
+    // An adversarial sweep: every value of real version-7 bodies replaced by a value of each JSON type, every key and
+    // element removed, every element repeated. The reader must refuse with a ProjectError or open a document; it must
+    // never crash, throw anything else or open something the writer cannot store again.
+    std::size_t refused = 0;
+    std::size_t opened = 0;
+    std::size_t stale = 0;
+    std::size_t unsaved = 0;
+    for (const auto* name :
+         {"native/v7-plain.motrack", "native/v7-stale-ordinals.motrack", "native/v7-kept-ordinals.motrack", "native/v7-none.motrack"})
+    {
+        SCOPED_TRACE(name);
+        const auto body = QJsonDocument::fromJson(readBytes(fixture(name))).object();
+        ASSERT_FALSE(body.isEmpty());
+        WorkspaceDocument original;
+        ASSERT_NO_THROW(original = motrack::detail::decodeWorkspaceDocument(body, {}));
+        forEachMutation(
+            body,
+            [](const QJsonValue& changed) { return changed; },
+            [&](const QJsonValue& changed)
+            {
+                WorkspaceDocument document;
+                try
+                {
+                    document = motrack::detail::decodeWorkspaceDocument(changed.toObject(), {});
+                }
+                catch (const motrack::ProjectError&)
+                {
+                    ++refused;
+                    return;
+                }
+                ++opened;
+                stale += document.project.associations() == Associations::Stale && original.project.associations() == Associations::Known;
+                // Whatever opened is a document the application can hold: it has a view, and it is stored again as a body
+                // that reopens equal (the writer checks that itself) or is refused cleanly.
+                static_cast<void>(motrack::legacyProject(document.project));
+                try
+                {
+                    static_cast<void>(motrack::detail::encodeWorkspaceDocument(document));
+                }
+                catch (const motrack::ProjectError&)
+                {
+                    ++unsaved;
+                }
+            });
+    }
+    // The writer stores everything the reader opened.
+    EXPECT_EQ(unsaved, 0u);
+    EXPECT_GT(refused, 5000u);
+    EXPECT_GT(opened, 100u);
+    EXPECT_GT(stale, 20u);
+}
+
+TEST(NativeDocument, RefusesAClipTheImportNeverBuilds)
+{
+    const auto document = baseline();
+    const auto body = encodeNativeDocument(document);
+    const auto clip = document.project.singleton(Role::Clip)->id;
+    EXPECT_REFUSED(withField(body, clip, "stepsize", [](QJsonObject& field) { field = QJsonObject{{"value", 0}, {"base", 1}}; }),
+                   "the clip's step size is below 1");
+    EXPECT_REFUSED(withField(body, clip, "stepsize", [](QJsonObject& field) { field = QJsonObject{{"value", -2147483647}, {"base", 1}}; }),
+                   "the clip's step size is below 1");
+    EXPECT_REFUSED(withField(body, clip, "stepcount", [](QJsonObject& field) { field = QJsonObject{{"value", -1}, {"base", 10}}; }),
+                   "the clip's step count is negative");
+    // Extreme but well-formed values open without overflow.
+    const auto extreme =
+        withField(withField(body, clip, "stepsize", [](QJsonObject& field) { field = QJsonObject{{"value", 2147483647}, {"base", 1}}; }),
+                  clip,
+                  "stepcount",
+                  [](QJsonObject& field) { field = QJsonObject{{"value", 2147483647}, {"base", 10}}; });
+    EXPECT_EQ(refusal(extreme), "");
+    EXPECT_REFUSED(withMedia(extreme, "sourceFrameCount", 2147483647), "the clip does not fit the source frame count");
 }
 
 TEST(NativeDocument, WritesAtomicallyAndHonoursCancellation)
