@@ -510,10 +510,12 @@ bool correctedExponentialGuess(const SortedData& data,
         static_cast<void>(deviationAt(*fixedRate * rangeX));
         return !stopped && std::isfinite(smallest);
     }
-    for (double size = SLOWEST; size <= FASTEST && !stopped; size *= RATIO)
+    double size = SLOWEST;
+    while (size <= FASTEST && !stopped)
     {
         static_cast<void>(deviationAt(-size));
         static_cast<void>(deviationAt(size));
+        size *= RATIO;
     }
     const auto [mid, tail, offset] = threePoints(data);
     const double threePointRate = std::log((data.y[tail] - offset) / (data.y[0] - offset)) / (sx[tail] - sx[0]);

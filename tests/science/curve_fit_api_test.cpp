@@ -1131,7 +1131,8 @@ bestRmsWithFixed(std::span<const double> x, std::span<const double> y, const std
             where = rate;
         }
     }
-    for (double width = 0.01; width > 1e-11; width *= 0.7)
+    double width = 0.01;
+    while (width > 1e-11)
     {
         for (const double rate : {where - width, where + width})
         {
@@ -1141,6 +1142,7 @@ bestRmsWithFixed(std::span<const double> x, std::span<const double> y, const std
                 where = rate;
             }
         }
+        width *= 0.7;
     }
     return best;
 }
@@ -1285,6 +1287,7 @@ TEST(CurveFit, CorrectedExponentialHasNoBestFitToAStraightLine)
     const auto lineThrough = [](const std::vector<double>& u, double slope, double intercept)
     {
         std::vector<double> y;
+        y.reserve(u.size());
         for (const double value : u)
         {
             y.push_back(intercept + (slope * value));
@@ -1375,7 +1378,8 @@ TEST(CurveFit, CorrectedExponentialIsNeverFittedWorseThanTheLine)
     // As B approaches 0 an exponential comes as close to the best line as one likes. Where doubles cannot hold the A
     // and C of the best one, as for a line that was recorded with many decimals, the result must not be Fitted.
     const FitFunction f = builtInFit(BuiltInFit::Exponential);
-    std::mt19937 random(6);
+    constexpr std::uint32_t SEED = 6;
+    std::mt19937 random(SEED); // NOLINT(bugprone-random-generator-seed): the same lines on every run
     std::size_t fitted = 0;
     std::size_t refused = 0;
     for (const double unit : {1e-2, 1e-3, 1e-4, 1e-6, 1e-8, 1e-10, 1e-12})
@@ -1387,6 +1391,7 @@ TEST(CurveFit, CorrectedExponentialIsNeverFittedWorseThanTheLine)
             const double intercept = ((static_cast<double>(random()) / 4294967296.0) - 0.5) * 10;
             const auto x = grid(0, 0.1, 5 + (random() % 60));
             std::vector<double> y;
+            y.reserve(x.size());
             for (const double value : x)
             {
                 y.push_back(std::round((intercept + (slope * value)) / unit) * unit);
@@ -1426,6 +1431,7 @@ TEST(CurveFit, CorrectedExponentialKeepsTheBendOfSlowRates)
         const double intercept = 1 + (line * 0.0041421356237);
         const auto x = grid(0, 0.1, count);
         std::vector<double> y;
+        y.reserve(x.size());
         for (const double value : x)
         {
             y.push_back(std::round((intercept + (slope * value)) * 1e4) / 1e4);
@@ -1513,6 +1519,7 @@ TEST(CurveFit, CorrectedExponentialThatIsNotImprovedKeepsItsStart)
     {
         const auto x = grid(0, 0.1, 31);
         std::vector<double> y;
+        y.reserve(x.size());
         for (const double value : x)
         {
             y.push_back(std::round((1 + (line * 0.0041421356237) + (line * 0.0061803398875 * value)) * 1e9) / 1e9);
