@@ -144,6 +144,29 @@ sub-libraries and imports with a visited set (#300). The browser design keeps a 
 in every library file; #301's narrower rule, honoring it only in the user's own library, would apply only if
 Tracker's cache were shared ([design, open question 1](library-browser.md#11-open-questions)).
 
+## Search
+
+`search.hpp` is slice I6.3 of the [Library Browser design](library-browser.md#7-compatibility): the search
+grammar and its evaluation, without the search service, its targets or the interface.
+`parseSearchQuery` reads the expressions of OSP's `swingJS` tip (upstream delta U20): terms joined by `AND`, `OR`
+and `NOT` in any ASCII case or by `&`, `|` and `!`, parentheses, and quoted terms. `NOT` binds tighter than `AND`
+and `AND` tighter than `OR`; `a NOT b` means `a AND NOT b`; unquoted words separated by spaces form one phrase;
+only the space separates. The result is an immutable `SearchQuery` or a `SearchSyntaxError` with a reason code and
+a byte offset, within fixed bounds (4096 bytes, 64 terms, 32 levels of parentheses and negations); a blank query
+is not a search. `SearchQuery::matches` evaluates a query for one record through the caller's term predicate.
+`searchResources` walks a `Resource` tree: a record contains a term when its name, its type name or one of its
+metadata values does, or when an enclosing collection does. Text is compared after a folding function that
+defaults to ASCII lower case, where Java's `toLowerCase()` also lowers other letters and follows the user's
+locale; the service will supply Unicode folding. Each matching record is listed once, in document order, up to
+5,000, and all are counted; collections are never results, where the tip counts and lists them too and repeats
+nested records (#418). Tracker 6.3.5 differs from the tip: it knows only upper-case ` AND ` and ` OR `, applies
+mixed operators from left to right, and lists a matching collection instead of its records. MoTrack follows the
+tip except for defects of its scanner: the tip drops a last term of one character, reads a query that starts with
+the letters of an operator (`android`, `notebook`) as that operator, skips the character after a closing quote,
+fails on an operator character directly after a word, and reports several malformed queries as "not found";
+MoTrack reads those queries as written and reports every malformed one as a syntax error with its position.
+`tests/library_search_test.cpp` holds the reference's result beside MoTrack's for each difference.
+
 ## Oracle
 
 [`LibraryDump.java`](../tools/reference/LibraryDump.java) loads each document with the pinned OSP classes
