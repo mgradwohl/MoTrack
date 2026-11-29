@@ -829,6 +829,32 @@ std::vector<std::pair<std::string, std::string>> sourceVariants(const std::strin
     return variants;
 }
 
+/// The source variants and the edits that write what they omit (or clamp). An explicit default is what such a return
+/// leaves behind, so these must export, alone and with another edit.
+const std::set<std::pair<std::string, std::string>>& returnsOfOmittedValues()
+{
+    static const std::set<std::pair<std::string, std::string>> pairs{{"without mass", "mass"},
+                                                                     {"without mass_unit", "mass unit"},
+                                                                     {"without time_unit", "time unit"},
+                                                                     {"without length_unit", "length unit"},
+                                                                     {"without startframe", "clip range"},
+                                                                     {"without stepsize", "clip range"},
+                                                                     {std::string(CLAMPED_START), "clip range"},
+                                                                     {"without starttime", "clip timing"},
+                                                                     {"without keyFrames", "moved mark"},
+                                                                     {"without keyFrames", "added mark"}};
+    return pairs;
+}
+
+/// Pairs that have nothing to return to, so the edit never applies: no façade edit returns to an unsaved step count,
+/// and a saved clip control without `delta_t` loads no frame duration. They must stay unused.
+const std::set<std::pair<std::string, std::string>>& inapplicableReturns()
+{
+    static const std::set<std::pair<std::string, std::string>> pairs{{"without stepcount", "clip range"},
+                                                                     {"without delta_t", "clip timing"}};
+    return pairs;
+}
+
 } // namespace
 
 TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
@@ -843,10 +869,11 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
     };
     constexpr std::size_t COMPARISONS_PER_CASE = 4;
     const bool everyRun = qEnvironmentVariableIsSet("MOTRACK_ALL_LIVE_EDITS");
-    std::map<std::tuple<std::string, std::string, motrack::LinkedMedia>, Sample> samples;
+    std::map<std::tuple<std::string, std::string, motrack::LinkedMedia, bool>, Sample> samples;
     std::map<motrack::LinkedMedia, std::size_t> exportedRoutes;
     std::map<std::string, std::size_t> exportedVariants;
-    std::map<std::pair<std::string, std::string>, std::size_t> exportedCases;
+    std::map<std::tuple<std::string, std::string, bool>, std::size_t> exportedCases;
+    std::map<std::pair<std::string, std::string>, std::size_t> comparedCases;
     std::size_t differences = 0;
     std::size_t nativeDifferences = 0;
     std::size_t reopenedRuns = 0;
@@ -875,11 +902,13 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
                 for (const bool alsoRenamesUnit : {false, true})
                 {
                     // Every saved file runs. A modified copy runs only until its edit, variant and route have exported
-                    // once or been compared a few times, and without the second edit, because all of them take about
-                    // 110 s on Windows. MOTRACK_ALL_LIVE_EDITS runs them all.
-                    auto& sampled = samples[{name, variant, route.kind}];
+                    // once or been compared a few times, because all of them take about 110 s on Windows. The second
+                    // edit runs there too where the first one writes the value that the copy omits.
+                    // MOTRACK_ALL_LIVE_EDITS runs them all.
+                    auto& sampled = samples[{name, variant, route.kind, alsoRenamesUnit}];
                     if (!everyRun && variant != "as saved" &&
-                        (alsoRenamesUnit || sampled.exported > 0 || sampled.compared >= COMPARISONS_PER_CASE))
+                        ((alsoRenamesUnit && !returnsOfOmittedValues().contains({variant, name})) || sampled.exported > 0 ||
+                         sampled.compared >= COMPARISONS_PER_CASE))
                     {
                         continue;
                     }
@@ -890,6 +919,7 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
                         continue;
                     }
                     ++sampled.compared;
+                    ++comparedCases[{variant, name}];
                     const auto kept = live;
                     const auto source = motrack::trackerSourceView(live).value_or(TrackerSource{});
                     const auto view = motrack::legacyProject(live);
@@ -907,7 +937,7 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
                         ++sampled.exported;
                         ++exportedRoutes[route.kind];
                         ++exportedVariants[variant];
-                        ++exportedCases[{variant, name}];
+                        ++exportedCases[{variant, name, alsoRenamesUnit}];
                     }
                     // Version 7 stores the typed values, explicit defaults included: a save and reopen must keep both
                     // them and the export (O5, native route). The returned value alone is enough, and refusals write
@@ -946,10 +976,19 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
         EXPECT_GT(exportedVariants[variant], 0u) << "No export compared " << variant;
         std::cout << variant << ": " << exportedVariants[variant] << " exports compared\n";
     }
-    for (const auto* const edit : {"moved mark", "added mark"})
+    const auto& writers = returnsOfOmittedValues();
+    for (const auto& [variant, edit] : writers)
     {
-        EXPECT_GT((exportedCases[{"without keyFrames", edit}]), 0u) << edit;
-        std::cout << "without keyFrames, " << edit << ": " << exportedCases[{"without keyFrames", edit}] << " exports compared\n";
+        for (const bool second : {false, true})
+        {
+            const auto count = exportedCases[{variant, edit, second}];
+            EXPECT_GT(count, 0u) << variant << ", " << edit << (second ? " with an edit" : "");
+            std::cout << variant << ", " << edit << (second ? " with an edit" : "") << ": " << count << " exports compared\n";
+        }
+    }
+    for (const auto& pair : inapplicableReturns())
+    {
+        EXPECT_EQ(comparedCases[pair], 0u) << pair.first << ", " << pair.second << " now applies: require its export instead";
     }
     for (const auto kind : {motrack::LinkedMedia::None, motrack::LinkedMedia::Images, motrack::LinkedMedia::Movie})
     {
