@@ -35,6 +35,8 @@ source tools/dev-env.sh
 cmake --workflow --preset dev
 ```
 
+The workflow runs the test groups one after another. After a build, `ctest --test-dir build/dev -j 6` runs six at a time. `motrack_tests` is split into groups by suite in `CMakeLists.txt`; a suite that no group names runs in `legacy_project`.
+
 The checks report each tool's path and version against the pins, print how to fix anything missing or out of range, and then compile and link a Qt, FFmpeg and libarchive probe without fetching project dependencies. On Linux the probe also rejects a standard library other than GCC 14's libstdc++, and on macOS one other than Apple's libc++. Pass `-ToolsOnly` or `--tools-only` to skip the probe.
 
 ### Pinned toolchain
