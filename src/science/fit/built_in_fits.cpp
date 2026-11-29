@@ -307,8 +307,15 @@ int hysteresisCrossings(const SortedData& data, std::vector<double>& params)
     return crossings;
 }
 
-/// Offset from three points equally spaced in x, then rate and magnitude through the end points.
-void exponentialGuess(const SortedData& data, std::vector<double>& params)
+/// Three points equally spaced in x, or as nearly as the data allow.
+struct ThreePoints
+{
+    std::size_t mid;
+    std::size_t tail;
+    double offset; ///< Of the exponential through them; not finite when they lie on a line.
+};
+
+ThreePoints threePoints(const SortedData& data)
 {
     const auto& sx = data.x;
     const auto& sy = data.y;
@@ -332,9 +339,18 @@ void exponentialGuess(const SortedData& data, std::vector<double>& params)
     {
         --tail;
     }
-    params[2] = ((sy[mid] * sy[mid]) - (sy[0] * sy[tail])) / (((2 * sy[mid]) - sy[0]) - sy[tail]);
+    return {.mid = mid, .tail = tail, .offset = ((sy[mid] * sy[mid]) - (sy[0] * sy[tail])) / (((2 * sy[mid]) - sy[0]) - sy[tail])};
+}
+
+/// Offset from three points equally spaced in x, then rate and magnitude through the end points.
+void exponentialGuess(const SortedData& data, std::vector<double>& params)
+{
+    const auto& sx = data.x;
+    const auto& sy = data.y;
+    const double range = sx.back() - sx[0];
+    const auto [mid, tail, estimate] = threePoints(data);
     // The offset stays below the data so that the logarithm below is defined.
-    params[2] = java::min(data.minimum - (0.001 * range), params[2]);
+    params[2] = java::min(data.minimum - (0.001 * range), estimate);
     const double offset = params[2];
     params[1] = std::log((sy[tail] - offset) / (sy[0] - offset)) / (sx[tail] - sx[0]);
     params[0] = (sy[mid] - offset) / std::exp(params[1] * sx[mid]);
@@ -345,12 +361,13 @@ void exponentialGuess(const SortedData& data, std::vector<double>& params)
 /// range of x, so it is far off for small y (osp#70). Three noisy points can also bend the wrong way (#426).
 ///
 /// For a fixed rate, A and C are a linear least-squares problem, so only the rate has to be searched. This tries rates
-/// of both signs, keeps the one that leaves the smallest deviation from all the data and refines it. The rates are
-/// multiples of 1 / (range of x), so the guess does not depend on the units of x or y, and nothing decides on which
+/// of both signs and the rate through Tracker's three points, which is exact for evenly spaced data without noise,
+/// keeps the one that leaves the smallest deviation from all the data and refines it. The other rates are multiples of
+/// 1 / (range of x), so the guess does not depend on the units of x or y, and nothing decides on which
 /// side of the data the offset is. False when no rate gives a finite guess, as for constant y.
 bool correctedExponentialGuess(const SortedData& data, std::vector<double>& params)
 {
-    constexpr double SLOWEST = 0.05;
+    constexpr double SLOWEST = 1e-3;
     constexpr double FASTEST = 100.0;
     constexpr double RATIO = 1.35;
     constexpr int REFINEMENTS = 40;
@@ -371,9 +388,10 @@ bool correctedExponentialGuess(const SortedData& data, std::vector<double>& para
     // The deviation with the best A and C for a rate of size / rangeX; keeps the smallest one's parameters.
     const auto deviationAt = [&](double size)
     {
-        // Measured from the end where the exponential is largest, so that it cannot overflow.
+        // exp - 1, which keeps its digits at slow rates; the 1 goes into the offset. Measured from the end where the
+        // exponential is largest, so that it cannot overflow.
         const double reference = size > 0 ? sx.back() : sx.front();
-        std::ranges::transform(sx, basis.begin(), [&](double x) { return std::exp(size * ((x - reference) / rangeX)); });
+        std::ranges::transform(sx, basis.begin(), [&](double x) { return std::expm1(size * ((x - reference) / rangeX)); });
         const double meanBasis = std::accumulate(basis.begin(), basis.end(), 0.0) / count;
         double squares = 0;
         double products = 0;
@@ -391,7 +409,7 @@ bool correctedExponentialGuess(const SortedData& data, std::vector<double>& para
         }
         const double rate = size / rangeX;
         const double magnitude = scale * rangeY * std::exp(-rate * reference);
-        const double offset = data.minimum + (rangeY * (meanY - (scale * meanBasis)));
+        const double offset = data.minimum + (rangeY * (meanY - (scale * (meanBasis + 1))));
         if (!std::isfinite(rate) || !std::isfinite(magnitude) || !std::isfinite(offset) || !std::isfinite(deviation))
         {
             return std::numeric_limits<double>::infinity();
@@ -408,6 +426,12 @@ bool correctedExponentialGuess(const SortedData& data, std::vector<double>& para
     {
         static_cast<void>(deviationAt(-size));
         static_cast<void>(deviationAt(size));
+    }
+    const auto [mid, tail, offset] = threePoints(data);
+    const double threePointRate = std::log((data.y[tail] - offset) / (data.y[0] - offset)) / (sx[tail] - sx[0]);
+    if (std::isfinite(threePointRate) && threePointRate != 0)
+    {
+        static_cast<void>(deviationAt(threePointRate * rangeX));
     }
     if (!std::isfinite(smallest))
     {
