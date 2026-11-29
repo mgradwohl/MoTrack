@@ -1,6 +1,10 @@
 #pragma once
 
-// FFmpeg-facing pieces of video_reader.cpp, exposed so tests can drive swscale with synthetic frames.
+// Pieces of video_reader.cpp, exposed so tests can drive them, and swscale, with synthetic frames.
+
+#include "frame_time_base.hpp"
+#include "science/motion/timestamp_precision.hpp"
+#include "video_reader.hpp"
 
 #include <QImage>
 
@@ -74,6 +78,52 @@ class RgbaFrameConverter
     std::unique_ptr<SwsContext, FreeScale> m_Scale;
     Key m_Key;
     std::uint64_t m_ContextsCreated = 0;
+};
+
+/// Collects a movie's frames, in presentation order, into its index, and decides which derived times it keeps
+/// (#414). A run is the frames with a derived time directly before a frame that has none.
+///
+/// A run is kept when the decoder stamps the next frame exactly at its end. That checks where the run ends; the
+/// spacing inside it rests on the frames' durations. A run is withdrawn, and its frames are untimed, when that
+/// timestamp does not confirm it or when the next frame has no time. At the end of the movie nothing can check a
+/// run, and an error, from a gap or from rounded durations, would grow with its length. So only a run of one
+/// frame is kept there, which is what a decoder leaves unstamped when it is flushed. That frame's time is still
+/// wrong if frames are missing just before it.
+class MovieIndexBuilder
+{
+  public:
+    /// The most frames at the end of a movie that keep a derived time.
+    static constexpr int MAX_UNCHECKED_DERIVED_FRAMES = 1;
+
+    explicit MovieIndexBuilder(FrameTimeBase timeBase);
+
+    [[nodiscard]] int frameCount() const noexcept
+    {
+        return m_Index.frameCount;
+    }
+
+    /// Adds the next frame. Only its times are used.
+    void add(const MovieFrame& frame);
+    /// Ends the movie and returns its index. Call it once, after the last frame.
+    [[nodiscard]] MovieIndex finish();
+
+  private:
+    /// Once a frame has no time, the complete series ends and knownTimes takes over the times found so far.
+    void endCompleteSeries();
+    /// Makes the derived times directly before the next frame unknown.
+    void withdrawDerivedRun();
+
+    MovieIndex m_Index;
+    FrameTimeBase m_TimeBase;
+    science::TimestampPrecision m_Precision;
+    std::optional<double> m_Start;
+    /// The latest frame time so far, in seconds from the first timed frame.
+    std::optional<double> m_Latest;
+    /// Each time so far is later than the one before it. Times that are not contradict one another, so none is kept.
+    bool m_Ordered = true;
+    /// How many frames directly before the next one have a derived time, and the latest time before them.
+    int m_DerivedRun = 0;
+    std::optional<double> m_LatestBeforeRun;
 };
 
 } // namespace motrack::detail
