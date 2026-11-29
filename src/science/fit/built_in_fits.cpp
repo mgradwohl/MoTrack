@@ -385,6 +385,10 @@ bool correctedExponentialGuess(const SortedData& data,
     const std::optional<double> fixedMagnitude = given(0);
     const std::optional<double> fixedRate = given(1);
     const std::optional<double> fixedOffset = given(2);
+    if (fixedMagnitude && *fixedMagnitude == 0 && !fixedRate)
+    {
+        return false; // Every rate fits equally well, so the starting one stays.
+    }
     const double rangeX = sx.back() - sx.front();
     const double rangeY = data.maximum - data.minimum;
     if (!(rangeX > 0) || !std::isfinite(rangeX) || !(rangeY > 0) || !std::isfinite(rangeY))
