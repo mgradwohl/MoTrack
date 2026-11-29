@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <span>
@@ -39,6 +41,34 @@ constexpr std::size_t CANCEL_POLL_EVALUATIONS = 4096;
 /// Corrected restarts LevenbergMarquardt from its best point while it keeps lowering the deviation
 /// without reaching its tolerance (each run stops after about three accepted steps), at most this often.
 constexpr int LEVENBERG_MARQUARDT_RUNS = 100;
+/// Corrected reports a minimum only after minimizing once more in normalized units (see `refineToMinimum`) without
+/// finding a materially lower deviation, and repeats that at most this often while it does find one. A linear
+/// parameter 300 orders of magnitude from its minimum needs 16 rounds: each gains about 20 orders, the resolution
+/// of a central difference with a relative step of 2e-5.
+constexpr int VERIFICATION_ROUNDS = 24;
+/// A deviation (sum of squares) is materially lower when it is lower by more than this fraction: a parameter
+/// then lies within 0.001 sqrt(N - free) standard errors of its least-squares value.
+constexpr double MATERIAL_DECREASE = 1e-6;
+/// ... or, for a fit that reproduces the data to their resolution, by more than this fraction of the sum of squared
+/// y (an rms deviation of 1e-6 of the rms of y). The finite-difference minimizers end exact data at deviations of up
+/// to 1e-8 of the data, which a refit lowers by a large fraction of almost nothing.
+constexpr double DATA_RESOLUTION = 1e-12;
+/// A deviation is unresolved when setting one parameter to zero, or doubling it, multiplies the sum of squares by
+/// more than this, that is the deviations by 1e13: they are then within about 500 rounding errors of the model's
+/// own terms, which cancel (A*exp(B*x)+C with B = 1e-17 and C = -A), and rounding, not the data, decides which
+/// vector is lower. A fit with a signal-to-residual ratio that high is within DATA_RESOLUTION instead.
+constexpr double CANCELLATION = 1e26;
+/// A sum of squares below this may consist of subnormal squares (deviations below about 1e-146) and is then
+/// computed from deviations divided by the largest one, like one that overflows.
+constexpr double SMALLEST_NORMAL_SUM = std::numeric_limits<double>::min() / std::numeric_limits<double>::epsilon();
+/// A round of `refineToMinimum` moves no parameter by more than this many of its scale units. The minimum of a
+/// well-scaled valley lies within about one unit; Newton's crude guess can jump much further along a direction
+/// without curvature.
+constexpr double LOCAL_REACH = 100.0;
+/// Factor between two steps of the search for a parameter's scale.
+constexpr double SCALE_STEP = 10.0;
+/// The step of the minimizers' central differences relative to |parameter| + 1.
+constexpr double DERIVATIVE_STEP = 1e-5;
 
 struct Points
 {
@@ -287,9 +317,278 @@ struct UserFitOutcome
     bool skipped = false;
     bool restored = false;
     bool levenbergMarquardt = false;
-    /// Corrected: the deviation decreased, but the minimizer whose result is kept did not reach its tolerance.
+    /// Corrected: the deviation decreased, but the returned vector is not a verified minimum.
     bool unconverged = false;
 };
+
+struct Minimized
+{
+    double deviation = 0.0;
+    /// The minimizer whose vector is kept reached its step tolerance.
+    bool converged = false;
+    bool levenbergMarquardt = false;
+};
+
+/// Corrected step 3 (docs/curve-fitting.md) on `objective`, whose deviation at a vector `measure` returns and is
+/// `deviation` at `params`: Levenberg-Marquardt, restarted from its best point while it lowers the deviation without
+/// reaching its tolerance.
+template <typename Measure>
+Minimized levenbergMarquardtRuns(
+    const MultiVarObjective& objective, std::span<double> params, double deviation, const Measure& measure, const Session& session)
+{
+    Minimized result{.deviation = deviation, .converged = false, .levenbergMarquardt = true};
+    for (int run = 0; run < LEVENBERG_MARQUARDT_RUNS && !session.stopped; ++run)
+    {
+        const double before = result.deviation;
+        result.converged = levenbergMarquardtMinimize(objective, params, TRACKER_FIT_ITERATIONS, TRACKER_FIT_TOLERANCE).reachedTolerance;
+        result.deviation = measure(params);
+        if (result.converged || !(result.deviation < before))
+        {
+            break;
+        }
+    }
+    return result;
+}
+
+/// Corrected steps 1 to 3: Newton's best vector, then Levenberg-Marquardt from it unless Newton reached its
+/// tolerance with its last iterate kept and a lower deviation than `previousDeviation`.
+template <typename Measure>
+Minimized minimizeCorrected(
+    const MultiVarObjective& objective, std::span<double> params, double previousDeviation, const Measure& measure, const Session& session)
+{
+    const HessianMinimizeResult hessian = hessianMinimize(objective, params, TRACKER_FIT_ITERATIONS, TRACKER_FIT_TOLERANCE);
+    const double deviation = measure(params);
+    // Newton converged only if the vector it kept is its last iterate, not the start or the crude guess.
+    if (hessian.reachedTolerance && hessian.keptLastIterate && deviation < previousDeviation)
+    {
+        return {.deviation = deviation, .converged = true, .levenbergMarquardt = false};
+    }
+    return levenbergMarquardtRuns(objective, params, deviation, measure, session);
+}
+
+/// Sum of the squares of y / `scale`: the size of the data in the units of a scaled deviation.
+double dataSquares(const Points& points, double scale)
+{
+    double total = 0;
+    for (const double y : points.y)
+    {
+        total += (y / scale) * (y / scale);
+    }
+    return total;
+}
+
+struct ParameterScale
+{
+    double scale = 1.0;
+    /// The larger deviation of the two vectors that move the parameter by its magnitude (to zero and to twice its
+    /// value) or, for a parameter below the minimizers' step, by the smallest step tried; 0 where both are undefined.
+    double widest = 0.0;
+};
+
+/// The scale of free parameter `index` at `params`: the larger of its magnitude and the distance over which the
+/// deviation `start` at least doubles, searched in decades from the minimizers' own step. The minimizers assume
+/// that scale to be |p| + 1, which hides a parameter whose effect begins many orders above its value (a slope of 1
+/// on data of 1e170) and misjudges one far below 1 (data of 1e-20). A parameter that never doubles the deviation
+/// inside the model's domain (one without effect, or a frequency) keeps |p| + 1.
+ParameterScale
+parameterScale(const MultiVarObjective& objective, std::span<const double> params, std::size_t index, double start, const Session& session)
+{
+    enum class Response : std::uint8_t
+    {
+        /// Neither side changes the deviation by its own size.
+        None,
+        Doubles,
+        /// The model is undefined on both sides.
+        Outside,
+    };
+    const double value = params[index];
+    const double magnitude = std::abs(value);
+    const double derivativeStep = (magnitude + 1.0) * DERIVATIVE_STEP;
+    std::vector<double> trial(params.begin(), params.end());
+    double widest = 0;
+    const auto respond = [&](double step)
+    {
+        widest = 0;
+        bool doubles = false;
+        int undefined = 0;
+        for (const double sign : {-1.0, 1.0})
+        {
+            trial[index] = value + (sign * step);
+            const double deviation = std::isfinite(trial[index]) ? objective(trial) : NOT_A_NUMBER;
+            if (std::isnan(deviation))
+            {
+                ++undefined;
+                continue;
+            }
+            widest = std::max(widest, deviation);
+            doubles = doubles || std::abs(deviation - start) >= start;
+        }
+        return doubles ? Response::Doubles : undefined == 2 ? Response::Outside : Response::None;
+    };
+    // Larger steps until the deviation doubles; beyond the model's domain (or once cancelled) there is nothing to find.
+    const auto grow = [&](double step, double fallback)
+    {
+        while (std::isfinite(step))
+        {
+            const Response response = respond(step);
+            if (response == Response::Doubles)
+            {
+                return step;
+            }
+            if (response == Response::Outside)
+            {
+                break;
+            }
+            step *= SCALE_STEP;
+        }
+        return fallback;
+    };
+    if (magnitude >= derivativeStep)
+    {
+        // Zero and twice the value: a change by the parameter's own magnitude.
+        const Response response = respond(magnitude);
+        const double atMagnitude = widest;
+        const double scale = response == Response::None ? grow(magnitude * SCALE_STEP, magnitude + 1.0) : magnitude;
+        return {.scale = scale, .widest = atMagnitude};
+    }
+    // A parameter at or near zero: its scale lies above or below the minimizers' step.
+    double step = derivativeStep;
+    if (respond(step) == Response::None)
+    {
+        return {.scale = grow(step * SCALE_STEP, magnitude + 1.0), .widest = widest};
+    }
+    while (step / SCALE_STEP > magnitude && step / SCALE_STEP >= std::numeric_limits<double>::min() && !session.stopped &&
+           respond(step / SCALE_STEP) != Response::None)
+    {
+        step /= SCALE_STEP;
+    }
+    return {.scale = step, .widest = widest};
+}
+
+struct Refined
+{
+    /// `params` is a verified minimum.
+    bool minimum = false;
+    /// `params` changed, to a vector with a strictly lower deviation.
+    bool lowered = false;
+    /// The minimization that produced the changed `params` ran Levenberg-Marquardt.
+    bool levenbergMarquardt = false;
+};
+
+/// Corrected step 4: decides whether `params` is a minimum and continues from it when it is not (#406). `converged`
+/// says whether the minimizers reported it as converged; otherwise it is a start they could not improve.
+///
+/// The minimizers' own tests are not that decision. They accept a step below 1e-12 or below 1e-12 |p|^2, take
+/// derivatives with steps of (|p| + 1) / 1e5 and add an absolute damping to the Hessian, all of which assume
+/// parameters and deviations of order one: at |A| = 1e20 any step counts as small, at |A| = 1e-13 every step does,
+/// and data of 1e13 do not respond to a step of 1e-5 at all, so the start itself "converges".
+///
+/// Each round therefore repeats the same minimization (steps 1 to 3) in normalized units: every free parameter
+/// divided by its scale (`parameterScale`) and every deviation by the largest one, so that the vector and the
+/// objective are of order one whatever the units of the data, and within LOCAL_REACH units of where the round
+/// begins. `params` is a minimum when
+///  - the deviation is within DATA_RESOLUTION of the squared data, where nothing can be materially lower; or
+///  - the minimization that produced it reached its step tolerance, a round starting from it lowers the deviation
+///    by no more than MATERIAL_DECREASE of its value (or DATA_RESOLUTION of the squared data), and the deviation is
+///    resolved: no parameter's term exceeds the deviations by CANCELLATION, beyond which the rounding of the
+///    model's own terms decides every comparison.
+/// Otherwise the round's result replaces `params` and the next round judges it, at most VERIFICATION_ROUNDS times.
+/// A vector that passes at once is returned bit for bit, so fits that were minima before are unchanged.
+Refined refineToMinimum(Curve& curve, std::vector<double>& params, const MultiVarObjective& objective, Session& session, bool converged)
+{
+    const double outerScale = session.residualScale;
+    const std::size_t count = params.size();
+    Refined result;
+    std::vector<double> units(count);
+    std::vector<double> natural(count);
+    std::vector<double> normalized(count);
+    const auto toNatural = [&units, &natural, count](std::span<const double> values)
+    {
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            natural[i] = values[i] * units[i];
+        }
+    };
+    // A round is local: a vector more than LOCAL_REACH scale units from where the round began is undefined to the
+    // minimizers, which reject it and shorten their step, so a lower vector in a distant valley is not a descent.
+    std::vector<double> origin(count);
+    const MultiVarObjective normalizedObjective = [&objective, &toNatural, &natural, &origin, count](std::span<const double> values)
+    {
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            if (!(std::abs(values[i] - origin[i]) <= LOCAL_REACH))
+            {
+                return NOT_A_NUMBER;
+            }
+        }
+        toNatural(values);
+        return objective(natural);
+    };
+    const auto measure = [&curve, &session, &toNatural, &natural](std::span<const double> values)
+    {
+        toNatural(values);
+        curve.setFreeValues(natural);
+        return deviationSquared(curve, session);
+    };
+    for (int round = 0; round < VERIFICATION_ROUNDS && !session.stopped; ++round)
+    {
+        curve.setFreeValues(params);
+        const double scale = largestDeviation(curve, session);
+        if (!(scale > 0))
+        {
+            // Every deviation is exactly zero, which nothing can lower; or one is not finite, which nothing can judge.
+            session.residualScale = 1.0;
+            result.minimum = deviationSquared(curve, session) == 0;
+            break;
+        }
+        session.residualScale = scale;
+        const double start = deviationSquared(curve, session);
+        const double resolution = DATA_RESOLUTION * dataSquares(session.points, scale);
+        if (start <= resolution)
+        {
+            result.minimum = true;
+            break;
+        }
+        double widest = 0;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const ParameterScale unit = parameterScale(objective, params, i, start, session);
+            units[i] = unit.scale;
+            widest = std::max(widest, unit.widest);
+            normalized[i] = params[i] / unit.scale;
+            origin[i] = normalized[i];
+        }
+        const Minimized pass = minimizeCorrected(normalizedObjective, normalized, start, measure, session);
+        if (session.stopped)
+        {
+            break;
+        }
+        if (!(pass.deviation < start - std::max(MATERIAL_DECREASE * start, resolution)))
+        {
+            result.minimum = converged && !(widest > CANCELLATION * start);
+            // The round found nothing materially lower. Its own vector matters only if it is an equivalent one,
+            // slightly lower and reached within tolerance: a verified minimum then keeps the lower of the two, unless
+            // it is the vector the fit arrived with, and the next round judges an unverified one.
+            const bool equivalent = pass.deviation < start && pass.converged;
+            if (!equivalent || (result.minimum && !result.lowered))
+            {
+                break;
+            }
+        }
+        toNatural(normalized);
+        params = natural;
+        converged = pass.converged;
+        result.lowered = true;
+        result.levenbergMarquardt = pass.levenbergMarquardt;
+        if (result.minimum)
+        {
+            break;
+        }
+    }
+    curve.setFreeValues(params);
+    session.residualScale = outerScale;
+    return result;
+}
 
 /// The UserFunction branch of fit(): HessianMinimize, then LevenbergMarquardt from the Hessian result
 /// when that is worse than the start, restoring the start when neither improves.
@@ -299,9 +598,10 @@ struct UserFitOutcome
 /// undefined anywhere on the data undefined, and falls back to LevenbergMarquardt whenever Newton stopped
 /// short of its tolerance, kept an earlier vector or did not lower the deviation, restarting it from its best point while it keeps
 /// lowering the deviation without reaching its tolerance. It keeps a result that lowered the deviation, or
-/// one at the start when LevenbergMarquardt's shrinking steps found nothing lower (a minimum already), and
-/// marks it unconverged unless the minimizer it came from reached its tolerance.
-UserFitOutcome minimizeUserFunction(Curve& curve, double previousDeviation, Session& session)
+/// one at the start when LevenbergMarquardt's shrinking steps found nothing lower, and marks it unconverged unless
+/// the minimizer it came from reached its tolerance and, for the main fit (`verify`), `refineToMinimum` confirms
+/// or reaches a minimum. The refits of the uncertainty estimate start one step from such a minimum and skip that.
+UserFitOutcome minimizeUserFunction(Curve& curve, double previousDeviation, Session& session, bool verify)
 {
     const std::size_t count = curve.free().size();
     if (count == 0 || count > session.points.size())
@@ -329,69 +629,63 @@ UserFitOutcome minimizeUserFunction(Curve& curve, double previousDeviation, Sess
         }
         return session.corrected() && undefined ? NOT_A_NUMBER : sum;
     };
-    // Corrected: a start whose deviations are finite but whose squares overflow would leave every comparison at
-    // infinity, so nothing could improve on it. Deviations are then divided by the largest one while minimizing,
-    // which changes neither the minimum nor the order of any two vectors (#372).
-    const double startDeviation = previousDeviation;
-    bool scaled = false;
-    if (session.corrected() && std::isinf(previousDeviation))
-    {
-        if (const double scale = largestDeviation(curve, session); scale > 0)
-        {
-            scaled = true;
-            session.residualScale = scale;
-            previousDeviation = deviationSquared(curve, session);
-        }
-    }
-    // The outcome's deviation is the plain sum of squares again, which may still be infinite.
-    const auto plain = [&curve, &session, scaled](double deviation)
-    {
-        if (!scaled)
-        {
-            return deviation;
-        }
-        session.residualScale = 1.0;
-        return deviationSquared(curve, session);
-    };
-    const HessianMinimizeResult hessian = hessianMinimize(objective, params, TRACKER_FIT_ITERATIONS, TRACKER_FIT_TOLERANCE);
     if (session.corrected())
     {
-        curve.setFreeValues(params);
-        double deviation = deviationSquared(curve, session);
-        bool usedLevenbergMarquardt = false;
-        // Newton converged only if the vector it kept is its last iterate, not the start or the crude guess.
-        bool converged = hessian.reachedTolerance && hessian.keptLastIterate;
-        if (!converged || !(deviation < previousDeviation))
+        // A start whose deviations are finite but whose squares overflow would leave every comparison at infinity, so
+        // nothing could improve on it. Deviations are then divided by the largest one while minimizing, which changes
+        // neither the minimum nor the order of any two vectors (#372).
+        const double startDeviation = previousDeviation;
+        if (std::isinf(previousDeviation))
         {
-            usedLevenbergMarquardt = true;
-            for (int run = 0; run < LEVENBERG_MARQUARDT_RUNS && !session.stopped; ++run)
+            if (const double scale = largestDeviation(curve, session); scale > 0)
             {
-                const double before = deviation;
-                converged = levenbergMarquardtMinimize(objective, params, TRACKER_FIT_ITERATIONS, TRACKER_FIT_TOLERANCE).reachedTolerance;
-                curve.setFreeValues(params);
-                deviation = deviationSquared(curve, session);
-                if (converged || !(deviation < before))
-                {
-                    break;
-                }
+                session.residualScale = scale;
+                previousDeviation = deviationSquared(curve, session);
             }
         }
-        if (deviation < previousDeviation || (deviation == previousDeviation && converged))
+        const auto measure = [&curve, &session](std::span<const double> values)
         {
-            return {.deviation = plain(deviation),
+            curve.setFreeValues(values);
+            return deviationSquared(curve, session);
+        };
+        const Minimized minimized = minimizeCorrected(objective, params, previousDeviation, measure, session);
+        const bool lowered = minimized.deviation < previousDeviation;
+        bool kept = lowered || (minimized.deviation == previousDeviation && minimized.converged);
+        bool unconverged = !minimized.converged;
+        bool usedLevenbergMarquardt = minimized.levenbergMarquardt;
+        // A vector the minimizers call converged is verified, and a start they could not improve is minimized in
+        // normalized units, where a derivative step too small for the data no longer hides the descent. A lower vector
+        // that stopped short of its tolerance stays what it is (NotConverged).
+        if (verify && (!kept || minimized.converged))
+        {
+            if (!kept)
+            {
+                params = previous;
+            }
+            const Refined refined = refineToMinimum(curve, params, objective, session, kept);
+            unconverged = !refined.minimum;
+            usedLevenbergMarquardt = refined.lowered ? refined.levenbergMarquardt : usedLevenbergMarquardt;
+            // A vector that is neither a minimum nor lower than the start is no result: the start is kept.
+            kept = refined.minimum || (kept && lowered) || refined.lowered;
+        }
+        // The outcome's deviation is the plain sum of squares again, which may still be infinite.
+        session.residualScale = 1.0;
+        if (kept)
+        {
+            return {.deviation = deviationSquared(curve, session),
                     .skipped = false,
                     .restored = false,
                     .levenbergMarquardt = usedLevenbergMarquardt,
-                    .unconverged = !converged};
+                    .unconverged = unconverged};
         }
         curve.setFreeValues(previous);
-        session.residualScale = 1.0;
-        return {.deviation = scaled ? startDeviation : previousDeviation,
+        return {.deviation = startDeviation,
                 .skipped = false,
                 .restored = true,
                 .levenbergMarquardt = usedLevenbergMarquardt,
                 .unconverged = false};
     }
+    static_cast<void>(hessianMinimize(objective, params, TRACKER_FIT_ITERATIONS, TRACKER_FIT_TOLERANCE));
     double deviation = deviationSquared(curve, session);
     bool success = true;
     bool usedLevenbergMarquardt = false;
@@ -417,7 +711,7 @@ void fitTestFunction(Curve& test, Session& session)
     double deviation = 0;
     if (!std::isnan(previous))
     {
-        deviation = minimizeUserFunction(test, previous, session).deviation;
+        deviation = minimizeUserFunction(test, previous, session, false).deviation;
     }
     if (deviation == 0)
     {
@@ -501,9 +795,10 @@ std::optional<Uncertainties> curvatureUncertainties(const Curve& fitted, std::sp
         }
         const bool determined = session.corrected() ? twiceDeltaChiSquared >= SMALLEST_CURVATURE && std::isfinite(twiceDeltaChiSquared)
                                                     : twiceDeltaChiSquared > 0;
-        if (determined)
+        const double sigma = determined ? delta * std::sqrt(2 / twiceDeltaChiSquared) : 0.0;
+        // Corrected never reports a standard error that overflowed as an estimate.
+        if (determined && (!session.corrected() || std::isfinite(sigma)))
         {
-            const double sigma = delta * std::sqrt(2 / twiceDeltaChiSquared);
             result.sigmas[i] = sigma;
             if (session.cancel())
             {
@@ -680,15 +975,17 @@ PolynomialFit scaledPolynomialFit(const Points& points, std::span<const double> 
     {
         return fit;
     }
+    std::vector<double> residuals(n);
+    double largest = 0;
     double residualSquares = 0;
     for (std::size_t i = 0; i < n; ++i)
     {
-        const double residual = points.y[i] - evaluatePolynomial(scaled, u[i]);
-        residualSquares += residual * residual;
+        residuals[i] = points.y[i] - evaluatePolynomial(scaled, u[i]);
+        largest = std::max(largest, std::abs(residuals[i]));
+        residualSquares += residuals[i] * residuals[i];
     }
-    const double variance = residualSquares / static_cast<double>(n - count);
-    // covariance of the power coefficients, indexed by power.
-    std::vector<double> covariance(count * count, 0.0);
+    // T (V'^T V')^-1 T^T, indexed by power: the covariance of the power coefficients for unit variance.
+    std::vector<double> shape(count * count, 0.0);
     for (std::size_t a = 0; a < count; ++a)
     {
         for (std::size_t b = 0; b < count; ++b)
@@ -701,29 +998,71 @@ PolynomialFit scaledPolynomialFit(const Points& points, std::span<const double> 
                     sum += transform[(a * count) + k] * (*inverse)[(k * count) + l] * transform[(b * count) + l];
                 }
             }
-            covariance[(a * count) + b] = variance * sum;
+            shape[(a * count) + b] = sum;
         }
+    }
+    double variance = residualSquares / static_cast<double>(n - count);
+    const auto overflows = [&shape, count](double factor)
+    {
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            if (std::isfinite(shape[(i * count) + i]) && !std::isfinite(factor * shape[(i * count) + i]))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    // Squares of finite residuals overflow for data of about 1e154 and lose their digits below about 1e-146, and a
+    // finite variance can overflow in a coefficient's. The residuals are then summed in units of the largest one,
+    // which every standard error gets back as a factor (#406).
+    double unit = 1.0;
+    if (largest > 0 && std::isfinite(largest) &&
+        (std::isinf(residualSquares) || residualSquares < SMALLEST_NORMAL_SUM || overflows(variance)))
+    {
+        unit = largest;
+        residualSquares = 0;
+        for (const double residual : residuals)
+        {
+            residualSquares += (residual / unit) * (residual / unit);
+        }
+        variance = residualSquares / static_cast<double>(n - count);
+    }
+    // covariance of the power coefficients, indexed by power, in units of `unit` squared.
+    std::vector<double> covariance(count * count, 0.0);
+    for (std::size_t i = 0; i < covariance.size(); ++i)
+    {
+        covariance[i] = variance * shape[i];
     }
     Uncertainties uncertainties{.sigmas = std::vector<double>(count, 0.0), .band = {}};
     for (std::size_t i = 0; i < count; ++i)
     {
         const std::size_t powerIndex = count - 1 - i;
-        const double sigma = std::sqrt(covariance[(powerIndex * count) + powerIndex]);
-        if (!(sigma > 0))
+        const double root = std::sqrt(covariance[(powerIndex * count) + powerIndex]);
+        const double sigma = unit * root;
+        // A standard error that is not a finite positive number is undetermined, not an estimate.
+        if (!(sigma > 0) || !std::isfinite(sigma))
         {
             continue;
         }
         uncertainties.sigmas[i] = sigma;
         // Holding coefficient i at value -/+ sigma, least squares moves the others along its covariance column.
+        std::vector<std::vector<double>> sets;
         for (const double sign : {-1.0, 1.0})
         {
             std::vector<double> set = fit.parameters;
             for (std::size_t k = 0; k < count; ++k)
             {
-                set[count - 1 - k] += sign * covariance[(k * count) + powerIndex] / sigma;
+                set[count - 1 - k] += (sign * covariance[(k * count) + powerIndex] / root) * unit;
             }
             set[i] = fit.parameters[i] + (sign * sigma);
-            uncertainties.band.push_back(std::move(set));
+            sets.push_back(std::move(set));
+        }
+        // No band is drawn from a set that overflowed.
+        if (std::ranges::all_of(
+                sets, [](const std::vector<double>& set) { return std::ranges::all_of(set, [](double v) { return std::isfinite(v); }); }))
+        {
+            std::ranges::move(sets, std::back_inserter(uncertainties.band));
         }
     }
     fit.uncertainties = std::move(uncertainties);
@@ -873,7 +1212,7 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                 {
                     return cancelledResult();
                 }
-                const UserFitOutcome outcome = minimizeUserFunction(fitted, previousDeviation, session);
+                const UserFitOutcome outcome = minimizeUserFunction(fitted, previousDeviation, session, true);
                 if (session.stopped)
                 {
                     return cancelledResult();
@@ -927,9 +1266,11 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
     result.nonRealValues = session.nonReal;
     result.rmsDeviation =
         count > points.size() && options.autofit ? NOT_A_NUMBER : std::sqrt(deviation / static_cast<double>(points.size()));
-    if (dialect == FitDialect::Corrected && std::isinf(result.rmsDeviation) && !session.nonReal)
+    if (dialect == FitDialect::Corrected && !session.nonReal &&
+        (std::isinf(result.rmsDeviation) || (!std::isnan(result.rmsDeviation) && deviation < SMALLEST_NORMAL_SUM)))
     {
-        // The squares overflowed although the deviations are finite: the rms itself is representable (#372).
+        // The squares overflowed although the deviations are finite (#372), or lost their digits to underflow (#406):
+        // the rms itself is representable.
         result.rmsDeviation = scaledRmsDeviation(final, session);
     }
     if (uncertainties)
