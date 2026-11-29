@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
 #include <numbers>
@@ -364,13 +365,14 @@ void exponentialGuess(const SortedData& data, std::vector<double>& params)
 /// of both signs and the rate through Tracker's three points, which is exact for evenly spaced data without noise,
 /// keeps the one that leaves the smallest deviation from all the data and refines it. The other rates are multiples of
 /// 1 / (range of x), so the guess does not depend on the units of x or y, and nothing decides on which
-/// side of the data the offset is. False when no rate gives a finite guess, as for constant y.
-bool correctedExponentialGuess(const SortedData& data, std::vector<double>& params)
+/// side of the data the offset is. False when no rate gives a finite guess, as for constant y, or when `poll` stops it.
+bool correctedExponentialGuess(const SortedData& data, std::vector<double>& params, const std::function<bool(std::size_t)>& poll)
 {
     constexpr double SLOWEST = 1e-3;
     constexpr double FASTEST = 100.0;
     constexpr double RATIO = 1.35;
     constexpr int REFINEMENTS = 40;
+    constexpr std::size_t BLOCK = 4096;
     const auto& sx = data.x;
     const double rangeX = sx.back() - sx.front();
     const double rangeY = data.maximum - data.minimum;
@@ -385,27 +387,53 @@ bool correctedExponentialGuess(const SortedData& data, std::vector<double>& para
     std::vector<double> basis(sx.size());
     double smallest = std::numeric_limits<double>::infinity();
     double best = 0;
+    bool stopped = false;
+    // Every pass goes through the data in blocks, so that long data can be cancelled during a pass too.
+    const auto forEachPoint = [&](const auto& visit)
+    {
+        for (std::size_t begin = 0; begin < y.size() && !stopped; begin += BLOCK)
+        {
+            const std::size_t end = std::min(y.size(), begin + BLOCK);
+            for (std::size_t i = begin; i < end; ++i)
+            {
+                visit(i);
+            }
+            stopped = poll && poll(end - begin);
+        }
+    };
     // The deviation with the best A and C for a rate of size / rangeX; keeps the smallest one's parameters.
     const auto deviationAt = [&](double size)
     {
         // exp - 1, which keeps its digits at slow rates; the 1 goes into the offset. Measured from the end where the
         // exponential is largest, so that it cannot overflow.
         const double reference = size > 0 ? sx.back() : sx.front();
-        std::ranges::transform(sx, basis.begin(), [&](double x) { return std::expm1(size * ((x - reference) / rangeX)); });
-        const double meanBasis = std::accumulate(basis.begin(), basis.end(), 0.0) / count;
+        double meanBasis = 0;
+        forEachPoint(
+            [&](std::size_t i)
+            {
+                basis[i] = std::expm1(size * ((sx[i] - reference) / rangeX));
+                meanBasis += basis[i];
+            });
+        meanBasis /= count;
         double squares = 0;
         double products = 0;
-        for (std::size_t i = 0; i < y.size(); ++i)
-        {
-            squares += (basis[i] - meanBasis) * (basis[i] - meanBasis);
-            products += (basis[i] - meanBasis) * (y[i] - meanY);
-        }
+        forEachPoint(
+            [&](std::size_t i)
+            {
+                squares += (basis[i] - meanBasis) * (basis[i] - meanBasis);
+                products += (basis[i] - meanBasis) * (y[i] - meanY);
+            });
         const double scale = products / squares;
         double deviation = 0;
-        for (std::size_t i = 0; i < y.size(); ++i)
+        forEachPoint(
+            [&](std::size_t i)
+            {
+                const double difference = (y[i] - meanY) - (scale * (basis[i] - meanBasis));
+                deviation += difference * difference;
+            });
+        if (stopped)
         {
-            const double difference = (y[i] - meanY) - (scale * (basis[i] - meanBasis));
-            deviation += difference * difference;
+            return std::numeric_limits<double>::infinity();
         }
         const double rate = size / rangeX;
         const double magnitude = scale * rangeY * std::exp(-rate * reference);
@@ -416,13 +444,25 @@ bool correctedExponentialGuess(const SortedData& data, std::vector<double>& para
         }
         if (deviation < smallest)
         {
-            smallest = deviation;
-            best = size;
-            params = {magnitude, rate, offset};
+            // At a very slow rate A and C are huge and nearly cancel, so the rounded parameters can be far from the
+            // data although the exact ones are close. What counts is the deviation of the parameters that are kept.
+            double rounded = 0;
+            forEachPoint(
+                [&](std::size_t i)
+                {
+                    const double difference = (data.y[i] - ((magnitude * std::exp(rate * sx[i])) + offset)) / rangeY;
+                    rounded += difference * difference;
+                });
+            if (!stopped && rounded < smallest)
+            {
+                smallest = rounded;
+                best = size;
+                params = {magnitude, rate, offset};
+            }
         }
         return deviation;
     };
-    for (double size = SLOWEST; size <= FASTEST; size *= RATIO)
+    for (double size = SLOWEST; size <= FASTEST && !stopped; size *= RATIO)
     {
         static_cast<void>(deviationAt(-size));
         static_cast<void>(deviationAt(size));
@@ -440,13 +480,16 @@ bool correctedExponentialGuess(const SortedData& data, std::vector<double>& para
     // Golden-section search between the neighbouring rates. The minimizers' steps are absolute, so from a start that is
     // only near the minimum they can stop early at unusual scales.
     const double golden = (std::sqrt(5.0) - 1) / 2;
-    double low = best / RATIO;
-    double high = best * RATIO;
+    // Below the slowest rate tried, the deviation is a smooth function of the rate down to 0, so the search goes all the
+    // way there and the slowest rate decides nothing.
+    const bool slow = std::abs(best) <= SLOWEST;
+    double low = slow ? 0 : best / RATIO;
+    double high = slow ? std::copysign(SLOWEST * RATIO, best) : best * RATIO;
     double left = high - (golden * (high - low));
     double right = low + (golden * (high - low));
     double leftDeviation = deviationAt(left);
     double rightDeviation = deviationAt(right);
-    for (int i = 0; i < REFINEMENTS; ++i)
+    for (int i = 0; i < REFINEMENTS && !stopped; ++i)
     {
         if (leftDeviation < rightDeviation)
         {
@@ -465,7 +508,7 @@ bool correctedExponentialGuess(const SortedData& data, std::vector<double>& para
             rightDeviation = deviationAt(right);
         }
     }
-    return true;
+    return !stopped;
 }
 
 /// Jean Jacquelin's integral-equation regression for a Gaussian (Regressions et equations integrales, p. 7).
@@ -659,8 +702,12 @@ std::vector<double> builtInDefaults(BuiltInFit kind)
     return values;
 }
 
-std::optional<std::vector<double>>
-initialGuess(BuiltInFit kind, std::span<const double> x, std::span<const double> y, std::span<const double> fallback, FitDialect dialect)
+std::optional<std::vector<double>> initialGuess(BuiltInFit kind,
+                                                std::span<const double> x,
+                                                std::span<const double> y,
+                                                std::span<const double> fallback,
+                                                FitDialect dialect,
+                                                const std::function<bool(std::size_t)>& poll)
 {
     if (kind == BuiltInFit::Line || kind == BuiltInFit::Parabola || kind == BuiltInFit::Cubic)
     {
@@ -683,7 +730,7 @@ initialGuess(BuiltInFit kind, std::span<const double> x, std::span<const double>
         {
             exponentialGuess(data, params);
         }
-        else if (!correctedExponentialGuess(data, params))
+        else if (!correctedExponentialGuess(data, params, poll))
         {
             return std::nullopt;
         }

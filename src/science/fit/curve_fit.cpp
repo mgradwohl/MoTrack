@@ -714,6 +714,38 @@ bool validRequest(const FitFunction& function, std::span<const double> x, std::s
            (function.polynomialDegree == 0 || count == static_cast<std::size_t>(function.polynomialDegree) + 1);
 }
 
+/// Whether the points lie on a straight line that is not level, apart from rounding. A*exp(B*x)+C has no best fit to
+/// them: as B approaches 0 with growing A and C it comes ever closer to the line, so any B would only show where the
+/// search stopped. Data that were rounded when they were recorded, or that are noisy, do not count.
+///
+/// The line goes through the points with the smallest and largest x. Unlike a least-squares line it needs no sums,
+/// whose rounding would grow with the number of points. A point between them is at most 2e from it when no point is
+/// further than e from the true line. e covers four rounded operations for each column, half a unit in the last place
+/// (EPSILON / 2) each, so 2 * EPSILON * (|y| + |slope * x|) and twice that for the line. Computing a distance from the
+/// differences adds at most about as much again.
+bool straightWithinRounding(const Points& points)
+{
+    constexpr double ROUNDING = 8 * std::numeric_limits<double>::epsilon();
+    const auto [first, last] = std::ranges::minmax_element(points.x);
+    const auto begin = static_cast<std::size_t>(first - points.x.begin());
+    const auto end = static_cast<std::size_t>(last - points.x.begin());
+    const double slope = (points.y[end] - points.y[begin]) / (points.x[end] - points.x[begin]);
+    if (!std::isfinite(slope) || slope == 0)
+    {
+        return false;
+    }
+    double largestX = 0;
+    double largestY = 0;
+    double distance = 0;
+    for (std::size_t i = 0; i < points.x.size(); ++i)
+    {
+        largestX = std::max(largestX, std::abs(points.x[i]));
+        largestY = std::max(largestY, std::abs(points.y[i]));
+        distance = std::max(distance, std::abs((points.y[i] - points.y[begin]) - (slope * (points.x[i] - points.x[begin]))));
+    }
+    return distance <= ROUNDING * (largestY + (std::abs(slope) * largestX));
+}
+
 } // namespace
 
 FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::span<const double> y, const FitOptions& options)
@@ -765,9 +797,18 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                 }
                 return start;
             };
-            if (const auto guess = fit_detail::initialGuess(*function.builtIn, points.x, points.y, fallback, dialect))
+            if (const auto guess = fit_detail::initialGuess(*function.builtIn,
+                                                            points.x,
+                                                            points.y,
+                                                            fallback,
+                                                            dialect,
+                                                            [&session](std::size_t evaluations) { return session.poll(evaluations); }))
             {
                 values = startFrom(*guess);
+            }
+            if (session.stopped)
+            {
+                return cancelledResult();
             }
             // Corrected also tries crossings counted with hysteresis (#310). Tracker's count is right for clean,
             // sparse or strongly damped data, where swings stay inside the hysteresis band, and wrong on dense
@@ -807,6 +848,13 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
         if (!options.autofit)
         {
             result.status = FitStatus::Manual;
+        }
+        else if (dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential && !anyFixed && points.size() >= count &&
+                 straightWithinRounding(points))
+        {
+            // As for a degenerate polynomial, the given values stay, without uncertainties.
+            result.status = FitStatus::DegenerateData;
+            fitted.setValues(result.parameters);
         }
         else if (std::isnan(previousDeviation))
         {

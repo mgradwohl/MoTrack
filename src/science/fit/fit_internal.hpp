@@ -3,6 +3,7 @@
 #include "science/fit/curve_fit.hpp"
 
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <span>
 #include <vector>
@@ -44,9 +45,15 @@ class LupDecomposition
 
 /// `DatasetCurveFitter.getScratchParams`: the built-in fit's initial guess for every parameter from the
 /// valid points, or nothing (polynomials, user fits, too few points, or an unusable heuristic). `fallback`
-/// supplies values the heuristic does not estimate.
-[[nodiscard]] std::optional<std::vector<double>>
-initialGuess(BuiltInFit kind, std::span<const double> x, std::span<const double> y, std::span<const double> fallback, FitDialect dialect);
+/// supplies values the heuristic does not estimate. Corrected's Exponential guess calls `poll` with the number of model
+/// evaluations since the last call and stops when it returns true. Its result is then nothing, as for an unusable
+/// heuristic, so the caller must ask whether it was cancelled.
+[[nodiscard]] std::optional<std::vector<double>> initialGuess(BuiltInFit kind,
+                                                              std::span<const double> x,
+                                                              std::span<const double> y,
+                                                              std::span<const double> fallback,
+                                                              FitDialect dialect,
+                                                              const std::function<bool(std::size_t)>& poll = {});
 
 /// Corrected only: the Sinusoid or DampedSine guess with zero crossings counted with hysteresis (MoTrack #310),
 /// or nothing when it finds fewer than two crossings, a value is not finite, or `kind` is not a sine fit.
