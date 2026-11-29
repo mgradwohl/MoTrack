@@ -125,6 +125,7 @@ class ToolchainPinTests(unittest.TestCase):
     def test_pins_are_consistent(self):
         self.assertEqual(PINS["MOTRACK_LLVM_VERSION"].split(".")[0], PINS["MOTRACK_LLVM_MAJOR"])
         self.assertRegex(PINS["MOTRACK_LLVM_WIN64_SHA256"], r"^[0-9a-f]{64}$")
+        self.assertRegex(PINS["MOTRACK_CCACHE_WIN64_SHA256"], r"^[0-9a-f]{64}$")
         self.assertRegex(PINS["MOTRACK_LLVM_APT_KEY_FINGERPRINT"], r"^[0-9A-F]{40}$")
         self.assertTrue(PINS["MOTRACK_QT_VERSION"].startswith(PINS["MOTRACK_QT_MIN"] + "."))
         self.assertTrue(PINS["MOTRACK_PYTHON_WINDOWS_VERSION"].startswith(PINS["MOTRACK_PYTHON_VERSION"] + "."))
@@ -139,8 +140,12 @@ class ToolchainPinTests(unittest.TestCase):
 
     def test_ci_reads_the_pins_instead_of_repeating_them(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        for key in ("MOTRACK_LLVM_VERSION", "MOTRACK_LLVM_WIN64_SHA256", "MOTRACK_QT_VERSION"):
+        for key in ("MOTRACK_LLVM_VERSION", "MOTRACK_LLVM_WIN64_SHA256", "MOTRACK_QT_VERSION", "MOTRACK_CCACHE_VERSION",
+                    "MOTRACK_CCACHE_WIN64_SHA256"):
             self.assertTrue(PINS[key] not in workflow, f"ci.yml repeats {key}; read it from tools/toolchain.env")
+        # A download from one package feed, without retries, must not be able to stop the Windows build (#451).
+        self.assertIn("python -X utf8 tools/dev_sdk.py ccache --directory", workflow)
+        self.assertNotIn("choco", workflow)
         self.assertNotRegex(workflow, r"\b(clang|llvm|clang-format|clang-tidy)-1\d\b")
         self.assertIn("tools/toolchain.env", workflow)
 
@@ -433,6 +438,45 @@ class DownloadRetryTests(unittest.TestCase):
             refused.exception.close()
         self.assertEqual(requests, ["/file"] * 3)
         self.assertEqual(self.delays, [5])
+
+    CCACHE = "ccache-1.2.3-windows-x86_64"
+
+    def ccache_archive(self):
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as files:
+            files.writestr(f"{self.CCACHE}/LICENSE.md", "license")
+            files.writestr(f"{self.CCACHE}/ccache.exe", b"program")
+        return archive.getvalue()
+
+    def install_ccache(self, url, checksum):
+        pins = {"MOTRACK_CCACHE_VERSION": "1.2.3", "MOTRACK_CCACHE_WIN64_SHA256": checksum}
+        with redirect_stdout(self.output):
+            return dev_sdk.install_ccache(self.target.parent / "ccache", url.removesuffix("/file"), pins)
+
+    def test_ccache_is_installed_after_a_failed_download(self):
+        # What stopped the Windows build in CI: the server answered 504 (#451).
+        archive = self.ccache_archive()
+        url, requests = self.serve((504, b"", 0), (200, archive, len(archive)))
+        program = self.install_ccache(url, hashlib.sha256(archive).hexdigest())
+        self.assertEqual(program.read_bytes(), b"program")
+        self.assertEqual([path.name for path in program.parent.iterdir()], ["ccache.exe"])
+        self.assertEqual(requests, [f"/v1.2.3/{self.CCACHE}.zip"] * 2)
+        self.assertEqual(self.delays, [5])
+
+    def test_ccache_is_not_installed_without_a_download(self):
+        url, requests = self.serve(*[(504, b"", 0)] * 4)
+        with self.assertRaisesRegex(SystemExit, "could not be downloaded in 3 attempts"):
+            self.install_ccache(url, "0" * 64)
+        self.assertEqual(len(requests), dev_sdk.DOWNLOAD_ATTEMPTS)
+        self.assertEqual(list((self.target.parent / "ccache").iterdir()), [])
+
+    def test_a_ccache_archive_with_another_checksum_installs_nothing(self):
+        archive = self.ccache_archive()
+        url, requests = self.serve((200, archive, len(archive)))
+        with self.assertRaisesRegex(SystemExit, "but tools/toolchain.env pins " + "0" * 64):
+            self.install_ccache(url, "0" * 64)
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(list((self.target.parent / "ccache").iterdir()), [])
 
     def test_which_errors_are_temporary(self):
         def status(code):
