@@ -769,6 +769,17 @@ bool straightWithinRounding(const Points& points)
     return true;
 }
 
+/// Whether x has exactly two different values and y is not constant. The best curve then goes through the mean of y at
+/// both. With different means, an exponential with any rate other than 0 does, as long as its values stay finite. With
+/// equal means, A is 0 and no rate matters. So the data says nothing about B, however much y varies. Constant y is left
+/// out because it has an exact answer, which the fit from scratch finds.
+bool twoDifferentX(const Points& points)
+{
+    const auto [low, high] = std::ranges::minmax(points.x);
+    const auto [lowY, highY] = std::ranges::minmax(points.y);
+    return low < high && lowY < highY && std::ranges::all_of(points.x, [low, high](double x) { return x == low || x == high; });
+}
+
 /// Whether A*exp(B*x)+C with these parameters fits worse than the least-squares line. As B approaches 0 an exponential
 /// comes as close to any line as one likes, so the best one is never worse than the line and such parameters are not a
 /// minimum. That happens when the best B is so small that doubles cannot hold A and C closely enough. Passing this
@@ -1081,7 +1092,7 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
             result.status = FitStatus::Manual;
         }
         else if (dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential && !anyFixed && points.size() >= count &&
-                 straightWithinRounding(points))
+                 (twoDifferentX(points) || straightWithinRounding(points)))
         {
             // As for a degenerate polynomial, the given values stay, without uncertainties.
             result.status = FitStatus::DegenerateData;

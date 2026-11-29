@@ -2092,14 +2092,47 @@ TEST(CurveFit, CorrectedExponentialWithOneOrTwoDifferentX)
             EXPECT_NEAR((result.parameters[0] * std::exp(result.parameters[1] * value)) + result.parameters[2], 2.75, 1e-9);
         }
     }
-    // With two, the line through both means is the best curve there is. Every exponential through them is as good, so
-    // the data does not determine one, as for data without a bend.
-    for (const FitStart start : {FitStart::FromScratch, FitStart::FromCurrent})
+    // With two, the best curve goes through both means, and almost every rate gives one. So the data does not determine
+    // B, also when the means are equal and A is 0. The order of the points does not matter.
+    struct Data
     {
-        const FitResult result =
-            fitCurve(f, std::vector<double>{0, 0, 1, 1}, std::vector<double>{1, 2, 4, 5}, options(FitDialect::Corrected, start));
-        EXPECT_NE(result.status, FitStatus::Fitted);
+        std::vector<double> x;
+        std::vector<double> y;
+        bool determined = false;
+    };
+    const std::vector<double> given{1.5, -0.25, 3};
+    for (const auto& [x, y, determined] : {Data{.x = {0, 0, 1, 1}, .y = {1, 2, 4, 5}},
+                                           Data{.x = {1, 0, 1, 0}, .y = {5, 1, 4, 2}},
+                                           Data{.x = {-7, 1e9, 1e9}, .y = {1, 4, 5}},
+                                           Data{.x = {0, 0, 1, 1}, .y = {1, 2, 1, 2}},
+                                           // Constant y has an exact answer, and a third x can determine a rate.
+                                           Data{.x = {0, 0, 1, 1}, .y = {2, 2, 2, 2}, .determined = true},
+                                           Data{.x = {0, 0, 1, 1, 2, 2}, .y = {5, 5.1, 3, 3.1, 2, 2.1}, .determined = true}})
+    {
+        for (const FitStart start : {FitStart::FromScratch, FitStart::FromCurrent})
+        {
+            SCOPED_TRACE(testing::Message() << x.size() << " points from " << x.front() << ", y from " << y.front());
+            const FitResult result = fitCurve(exponentialWith(given), x, y, options(FitDialect::Corrected, start));
+            EXPECT_EQ(result.status == FitStatus::DegenerateData, !determined);
+            if (determined && start == FitStart::FromScratch)
+            {
+                EXPECT_EQ(result.status, FitStatus::Fitted); // From the user's values, constant y can be NotConverged.
+            }
+            if (!determined)
+            {
+                EXPECT_EQ(result.parameters, given);
+                EXPECT_TRUE(result.uncertainties.empty());
+            }
+        }
     }
+    // A fixed value can make the others unique, so the rule is only for fits with nothing fixed. Nor does Tracker have it.
+    const std::vector<double> x{0, 0, 1, 1};
+    const std::vector<double> y{1, 2, 4, 5};
+    auto fixedRate = options(FitDialect::Corrected, FitStart::FromScratch);
+    fixedRate.fixed = {false, true, false};
+    EXPECT_NE(fitCurve(exponentialWith(given), x, y, fixedRate).status, FitStatus::DegenerateData);
+    EXPECT_NE(fitCurve(exponentialWith(given), x, y, options(FitDialect::Tracker, FitStart::FromScratch)).status,
+              FitStatus::DegenerateData);
 }
 
 TEST(CurveFit, CorrectedExponentialKeepsExactCurves)

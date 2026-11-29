@@ -154,6 +154,13 @@ This is a deliberate change from before #426, when such a fit was `Fitted`. In 4
 points, with whole numbers for y and a fit from the worse of two minima, all 400 were `Fitted` before and 226 are now.
 The other 174 are 0.009 % to 10.2 % worse than the line. A fit that is better than the line need not be the best one.
 
+**An Exponential with nothing fixed is not fitted to exactly two different x, unless y is constant.**
+The best curve goes through the mean of y at both x, and almost every rate gives such a curve, so the data
+does not determine B. The result is `DegenerateData`: the given values stay, without uncertainties. This is a deliberate
+change from before #426. For x = 0, 0, 1, 1 and y = 1, 2, 4, 5, the result was a level line at 3 with an rms of 1.58,
+reported as `Fitted`, but the line through the means has 0.5. **With a single x, the curve is still `Fitted`:** it goes
+through the mean of y, but A, B and C are arbitrary there, as before.
+
 | Tracker 6.3.5 | Corrected | Issue |
 | --- | --- | --- |
 | Fixed parameters and uncertainty refits replace the parameter's name in the expression text, so `c` in `cos`, or `E` after a fixed value written `1.0E-4`, corrupts the function (uncertainties ≈ 1e−16, fixed fits that do not move) | Values are passed to the model structurally in both dialects; `trackerSubstitutionCollisions()` reports where Tracker computes something else | [#240](https://github.com/mgradwohl/MoTrack/issues/240) |
