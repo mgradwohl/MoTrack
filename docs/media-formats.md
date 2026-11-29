@@ -37,17 +37,20 @@ MoTrack keeps times in whole nanoseconds.
 | MP4 | MPEG-4 Part 2, 8-bit 4:2:0, **B-frames** | Constant 25 fps | 1/12800 s → 1 ms | Supported | `mpeg4-mp4-bframes.mp4` |
 | MP4 | MPEG-4 Part 2, 8-bit 4:2:0 | Whole milliseconds in 1/16000 s ticks, as a remux from Matroska leaves them | 1/16000 s → 1 ms | Supported | `mpeg4-mp4-millisecond-times.mp4` |
 | AVI | MPEG-4 Part 2, 8-bit 4:2:0 | Constant 24 fps | 1/24 s → 1/24 s | Supported | `mpeg4-avi.avi` |
-| AVI | MPEG-4 Part 2, 8-bit 4:2:0, **B-frames** (DivX and Xvid) | Constant 30 fps | 1/30 s | **Fails: opens with every frame but no frame times** ([#414](https://github.com/mgradwohl/MoTrack/issues/414)) | `mpeg4-avi-bframes.avi` |
+| AVI | MPEG-4 Part 2, 8-bit 4:2:0, **B-frames** (DivX and Xvid) | Constant 30 fps | 1/30 s → 1/30 s | Supported. The last frame has no timestamp of its own; its time is [the end of the frame before it](#frames-without-a-timestamp) | `mpeg4-avi-bframes.avi` |
 | AVI | MS-MPEG-4 version 3, 8-bit 4:2:0 | Constant 15 fps | 1/15 s → 1/15 s | Supported | `msmpeg4v3-avi.avi` |
 | ASF (`.wmv`) | Windows Media Video 8, 8-bit 4:2:0 | Constant 25 fps | 1 ms → 1 ms | Supported | `wmv2-asf.wmv` |
 | Flash Video | Sorenson Spark, 8-bit 4:2:0 | Constant 25 fps | 1 ms → 1 ms | Supported | `flv1-flv.flv` |
 | 3GP | H.263, 8-bit 4:2:0, 128 × 96 | Constant 15 fps | 1/15360 s → 1/15360 s | Supported | `h263-3gp.3gp` |
-| MPEG program stream (`.mpg`, `.vob`) | MPEG-2, 8-bit 4:2:0, **B-frames** | Constant 25 fps | 1/90000 s | **Fails: every frame but no frame times** ([#414](https://github.com/mgradwohl/MoTrack/issues/414)) | `mpeg2-ps-bframes.mpg` |
-| MPEG-1 system stream (`.mpg`) | MPEG-1, 8-bit 4:2:0 | Constant 30000/1001 fps | 1/90000 s | **Fails: every frame but no frame times** ([#414](https://github.com/mgradwohl/MoTrack/issues/414)) | `mpeg1-ps-ntsc.mpg` |
+| MPEG program stream (`.mpg`, `.vob`), all eight pictures in one PES packet with one timestamp | MPEG-2, 8-bit 4:2:0, **B-frames** | Constant 25 fps | 1/90000 s → 1 ms | Supported. The last frame has no timestamp of its own; its time is [the end of the frame before it](#frames-without-a-timestamp) | `mpeg2-ps-bframes.mpg` |
+| MPEG-1 system stream (`.mpg`), all eight pictures in one PES packet with one timestamp | MPEG-1, 8-bit 4:2:0 | Constant 30000/1001 fps | 1/90000 s → 1/90000 s | Supported. The last frame has no timestamp of its own; its time is [the end of the frame before it](#frames-without-a-timestamp) | `mpeg1-ps-ntsc.mpg` |
+| MPEG program stream in packs smaller than a picture: seven of the eight pictures, the last among them, have their own timestamp | MPEG-2, 8-bit 4:2:0, **B-frames**, 128 × 96 | Constant 25 fps | 1/90000 s → 1 ms | Supported | `mpeg2-ps-bframes-stamped.mpg` |
+| MPEG-1 system stream in packs smaller than a picture: every picture has its own timestamp | MPEG-1, 8-bit 4:2:0, 128 × 96 | Constant 30000/1001 fps | 1/90000 s → 1/90000 s | Supported | `mpeg1-ps-ntsc-stamped.mpg` |
 | MPEG transport stream | MPEG-2, 8-bit 4:2:0, **B-frames** | Constant 25 fps, first frame at 0.7 s | 1/90000 s → 1 ms | Supported | `mpeg2-ts-bframes.ts` |
 | QuickTime | ProRes 422 Proxy, **10-bit** 4:2:2, tagged BT.709 | Constant 24 fps | 1/24000 s → 1/24000 s | Supported | `prores-mov-10bit.mov` |
 | Matroska | FFV1, 8-bit RGB, lossless | Constant 50 fps | 1 ms → 1 ms | Supported, pixels exact | `ffv1-mkv-bgr0.mkv` |
-| AVI | Uncompressed 8-bit BGR, rows stored bottom-up, 32 × 24, 4 frames | Constant 10 fps | 1/10 s → 1/10 s | Supported, pixels exact, right way up | `rawvideo-avi-bgr24.avi` |
+| AVI | Uncompressed 8-bit BGR, rows stored top-down (a negative height in the header, as FFmpeg writes it), 32 × 24, 4 frames | Constant 10 fps | 1/10 s → 1/10 s | Supported, pixels exact | `rawvideo-avi-bgr24.avi` |
+| AVI | Uncompressed 8-bit BGR, rows stored **bottom-up** (a positive height, as Windows software writes it), 32 × 24, 4 frames | Constant 10 fps | 1/10 s → 1/10 s | Supported, pixels exact, right way up | `rawvideo-avi-bgr24-bottom-up.avi` |
 | QuickTime | Animation (QuickTime RLE), 8-bit RGB, lossless | Constant 15 fps | 1/600 s → 1/600 s | Supported, pixels exact | `qtrle-mov.mov` |
 | AVI | Cinepak, 8-bit RGB | Constant 15 fps | 1/15 s → 1/15 s | Supported | `cinepak-avi.avi` |
 | QuickTime | Sorenson Video 1, 8-bit 4:1:0 | Constant 15 fps | 1/600 s → 1/600 s | Supported | `svq1-mov.mov` |
@@ -66,15 +69,60 @@ For every "Supported" row the tests check:
   8 bits differently by different converters), and equal for lossless ones;
 - the displayed size and orientation, and that a Tracker project's encoded orientation leaves the stored
   picture unturned;
-- that a frame found by seeking to its time is that frame. In the two transport-stream clips most seeks do
-  not land on the frame; the movie worker's code then decodes from the start, which this test does not cover.
+- that seeking to the first frame's time finds that frame, and that any frame found by seeking to its time
+  is that frame. Two clips are excepted from the first: in the MPEG-2 clips with B-frames in a transport stream
+  and in the stamped program stream, no seek lands on a frame the reader can show. In the H.264 transport
+  stream only the seeks to its two key frames land. Where a seek does not land, the movie worker's code decodes
+  from the first frame instead, which this test does not cover.
 
-The three "Fails" rows have the same checks for frames and pictures, which pass; their timing test is disabled
-with the issue number.
+Three rows have a last frame without a timestamp of its own: the AVI with B-frames, and the two program
+streams that are a single pack whose one PES packet holds all eight pictures, so that only the first picture is
+stamped. Their tests check the frame times against the generator's frame rate, and that only the last time is
+derived. The two stamped program streams show that a stream whose last picture has its own timestamp needs no
+derived time.
 
 `tests/fixtures/vfr.mp4` (H.264 with a B-frame and an AAC track, variable timing) and the Tracker corpus's
 `constant-rate.avi` and `constant-rate.mov` are older clips with their own tests in
 `tests/video_reader_test.cpp`.
+
+## Frames without a timestamp
+
+FFmpeg's decoders stamp most frames with a presentation time. They leave a frame unstamped when its packet
+carried no presentation time and no later packet lends it a decoding time. That is the last frame of a B-frame
+codec in AVI, which stores no presentation times, and of an MPEG program stream whose last picture has no
+timestamp of its own: the decoder returns that frame only when it is flushed. It is also any frame whose
+timestamp is missing from a transport stream.
+
+MoTrack times such a frame from the frame before it ([#414](https://github.com/mgradwohl/MoTrack/issues/414)):
+
+- **The rule.** The frame is shown when the previous frame ends: at the previous frame's timestamp plus the
+  previous frame's duration, in whole ticks of the stream's time base. The duration is the one the container or
+  the codec's headers give that frame: one tick of an AVI's frame rate, the frame period of an MPEG sequence
+  header.
+- **Where it applies.** Only where the stream has just shown that duration to be exact: the previous frame must
+  itself have started exactly where its own predecessor ended. A frame the decoder does stamp always keeps the
+  decoder's timestamp, so no other movie's times change.
+- **Otherwise the frame is untimed.** No frame rate is assumed, and a frame is never timed from a later one.
+  The first frame of a movie, a frame with only one frame before it, and a frame after one that has no duration
+  or did not start on the cadence stay without a time.
+- **Precision.** A derived time is a whole number of ticks like every other, so the time base and the reported
+  precision are the stream's. The index counts derived times (`MovieIndex::derivedTimes`) and the reader marks
+  them (`MovieFrame::timeDerived`); the workspace does not show which times are derived.
+- **An untimed frame** is listed by the index (`MovieIndex::untimedFrames`), which keeps the times of the
+  other frames (`knownTimes`). A document holds a time for every frame or for none, so a movie with an untimed
+  frame still opens without a time axis, as before: plots use the frame number, velocity and the other derived
+  quantities are empty, playback steps every 40 ms, and saving as a Tracker file is refused. Using the known
+  times of such a movie needs a change to the document model.
+
+Tests: `PresentationClock.*` for the rule on its own, and `MediaMatrix.Times*` and `MediaMatrix.Reports*` for
+the three clips and for a transport stream with the timestamp of its first, a middle, its last or every frame
+removed.
+
+Tracker 6.3.5 has no such case, for a different reason: it takes each frame time from the packet's decoding
+timestamp in reading order, not from the decoded picture, and it drops the frames a decoder returns only when
+flushed ([Tracker #77](https://github.com/OpenSourcePhysics/tracker/issues/77)), which MoTrack keeps. For the
+constant-rate clips here both give the same intervals. This is read from Tracker's source; Tracker was not run
+on the clips.
 
 ## Not verified
 
@@ -84,9 +132,11 @@ supported.
 - **Decoders without a clip.** The pinned FFmpeg has no encoder for VP8 and VP9 (WebM), Theora (Ogg), Windows
   Media Video 9 and VC-1, Sorenson Video 3, Indeo 3 and 5, or VVC, so no clip could be generated. Its DV and
   DNxHD encoders need frames too large for a fixture (a DV frame is 120 kB), and Apple Graphics (SMC) and
-  Microsoft RLE need a palette, which the generator does not paint. The test
-  `MediaMatrix.BuildHasTheDemuxersAndDecodersTheMatrixNames` only confirms that the build has these decoders
-  and the verified ones. The build has 245 video decoders; this page names only the common ones.
+  Microsoft RLE need a palette, which the generator does not paint. These names come from the pinned build's
+  own decoder list (the generator's report). No test asserts them, because MoTrack can also be built against a
+  system FFmpeg from 6.1, which lacks some: `MediaMatrix.BuildHasTheDemuxersAndDecodersOfTheSupportedRows`
+  checks only the containers and decoders of the supported rows. The pinned build has 245 video decoders; this
+  page names only the common ones.
 - **Variants of verified codecs:** 10-bit HEVC (HDR phone clips), 10-bit or 4:2:2 H.264, interlaced video,
   non-square pixels, B-frames in HEVC, and realistic picture sizes (the clips are at most 192 × 144).
 - **Containers the reader accepts but no clip uses:** Ogg, RealMedia, MXF and YUV4MPEG.
@@ -106,7 +156,13 @@ supported.
 | Animated GIF, raw DV (`.dv`), SWF, NUT, IVF, and bare video streams without a container (`.h264`, `.m2v`, `.mjpeg`) | The reader accepts only the containers listed below | A BMP picture named `.mp4` is refused; the other formats follow from the same list and have no clip |
 | Text, pictures, empty files and other files that are not movies | | `MediaMatrix.RefusesFilesThatAreNotMovies` |
 | Playlists and network locations | The reader opens one local file and nothing it refers to | `VideoReader.DoesNotOpenSecondaryInputsFromAPlaylist` |
-| An MP4, QuickTime or 3GP file cut short | Its index is at the end of the file | `MediaMatrix.RefusesAnMp4OrQuickTimeMovieCutShort`: six clips, each cut to 50%, 75% and 90% |
+| An MP4, QuickTime or 3GP file cut short, when its index is at the end of the file, as cameras and FFmpeg write it | The index is lost | `MediaMatrix.RefusesAnMp4OrQuickTimeMovieCutShort`: six clips, each cut to 50%, 75% and 90%. Every possible length of `h264-mp4-ntsc.mp4`, `mpeg4-mp4-bframes.mp4` and `mjpeg-mov-capture.mov` was also tried once by hand: none opened as a shorter movie |
+
+A file with its index first ("fast start", as files prepared for the web have it) is different. Cut short,
+it keeps its index, and MoTrack can open it as a shorter movie
+([#415](https://github.com/mgradwohl/MoTrack/issues/415)): an H.264 clip did so only when cut exactly between
+two frames and was refused otherwise, and a Motion JPEG clip did so over wide ranges of lengths.
+`MediaMatrix.OpensAnMp4WithItsIndexBeforeItsFrames` makes such files from two clips.
 
 **What the user sees.** Whatever the reason, the workspace reports `Could not open: The movie could not be
 indexed.` (read from the code, not checked in the running application). The reader knows more ("The file has no
@@ -118,8 +174,7 @@ use an unsupported movie, convert it to H.264 in MP4 with another program.
 
 | Issue | What happens |
 | --- | --- |
-| [#414](https://github.com/mgradwohl/MoTrack/issues/414) | A movie whose last frame has no timestamp opens with every frame but no frame times, so it has no time axis. Seen with MPEG-4 B-frames in AVI and with MPEG-1 and MPEG-2 program streams. |
-| [#415](https://github.com/mgradwohl/MoTrack/issues/415) | A file cut short in Matroska, MPEG-TS, Flash Video, AVI or fragmented MP4 can open as a shorter movie with no warning. Its last frame can repeat an earlier picture (Flash Video, AVI), and an MPEG-2 transport stream lost a frame from the middle. |
+| [#415](https://github.com/mgradwohl/MoTrack/issues/415) | A file cut short in Matroska, MPEG-TS, Flash Video, AVI, fragmented MP4, or MP4 and QuickTime with the index first can open as a shorter movie with no warning. Its last frame can repeat an earlier picture (Flash Video, AVI, H.264 in MPEG-TS), and an MPEG-2 transport stream lost a frame from the middle. |
 | [#416](https://github.com/mgradwohl/MoTrack/issues/416) | The message for a movie that cannot be opened does not say why. |
 
 ## What the pinned build contains
@@ -170,5 +225,5 @@ For [#73](https://github.com/mgradwohl/MoTrack/issues/73):
 - Real phone and camera recordings, and clips for the [unverified](#not-verified) decoders and variants. That
   needs an encoder this machine does not have (for example an FFmpeg command-line build with libvpx and an
   AV1 encoder) or redistributable sample files.
-- The three defects above.
+- The two defects above.
 - A test that a failed open leaves the current document usable and the window responsive.

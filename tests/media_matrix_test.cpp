@@ -17,6 +17,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QtEndian>
 #include <QtEnvironmentVariables>
 #include <gtest/gtest.h>
 
@@ -222,6 +223,8 @@ struct Recipe
     Turn turn = Turn::None;
     bool fullRange = false;
     bool bt709 = false;
+    /// The picture's rows are painted last row first, for a container that stores them bottom-up.
+    bool bottomUp = false;
     const char* encoderOptions = "";
     const char* muxerOptions = "";
 };
@@ -421,6 +424,30 @@ const std::vector<Recipe>& recipes()
          .rate = {.num = 30000, .den = 1001},
          .timeBase = {.num = 1, .den = 90000},
          .ticks = every(3003)},
+        // Program streams in packs smaller than a picture, so that pictures start their own PES packets with their
+        // own timestamps, as in a DVD's or a camcorder's stream: all eight pictures of the MPEG-1 clip and seven of
+        // the MPEG-2 clip, the last among them. The two clips above are one pack each, with one timestamp for all
+        // eight pictures.
+        {.file = "mpeg2-ps-bframes-stamped.mpg",
+         .muxer = "vob",
+         .encoder = "mpeg2video",
+         .format = AV_PIX_FMT_YUV420P,
+         .block = 32,
+         .rate = {.num = 25, .den = 1},
+         .timeBase = {.num = 1, .den = 90000},
+         .ticks = every(3600),
+         .bFrames = 2,
+         .keyInterval = 8,
+         .muxerOptions = "packetsize=64"},
+        {.file = "mpeg1-ps-ntsc-stamped.mpg",
+         .muxer = "mpeg",
+         .encoder = "mpeg1video",
+         .format = AV_PIX_FMT_YUV420P,
+         .block = 32,
+         .rate = {.num = 30000, .den = 1001},
+         .timeBase = {.num = 1, .den = 90000},
+         .ticks = every(3003),
+         .muxerOptions = "packetsize=64"},
         {.file = "mpeg2-ts-bframes.ts",
          .muxer = "mpegts",
          .encoder = "mpeg2video",
@@ -447,7 +474,7 @@ const std::vector<Recipe>& recipes()
          .rate = {.num = 50, .den = 1},
          .timeBase = {.num = 1, .den = 50},
          .ticks = every(1)},
-        // Uncompressed AVI, which stores its rows bottom-up.
+        // Uncompressed AVI as FFmpeg writes it: the rows top-down, which a negative height in the header says.
         {.file = "rawvideo-avi-bgr24.avi",
          .muxer = "avi",
          .encoder = "rawvideo",
@@ -456,6 +483,19 @@ const std::vector<Recipe>& recipes()
          .rate = {.num = 10, .den = 1},
          .timeBase = {.num = 1, .den = 10},
          .ticks = every(1, 4)},
+        // Uncompressed AVI as Windows software writes it: a positive height and the rows bottom-up. The muxer's
+        // flipped_raw_rgb option writes that header and stores the rows as they are given, so they are painted
+        // last row first.
+        {.file = "rawvideo-avi-bgr24-bottom-up.avi",
+         .muxer = "avi",
+         .encoder = "rawvideo",
+         .format = AV_PIX_FMT_BGR24,
+         .block = 8,
+         .rate = {.num = 10, .den = 1},
+         .timeBase = {.num = 1, .den = 10},
+         .ticks = every(1, 4),
+         .bottomUp = true,
+         .muxerOptions = "flipped_raw_rgb=1"},
         {.file = "qtrle-mov.mov",
          .muxer = "mov",
          .encoder = "qtrle",
@@ -694,7 +734,8 @@ void paint(AVFrame& frame, const Recipe& recipe, int number)
         {
             for (int x = 0; x < frame.width >> shiftX; ++x)
             {
-                const auto colour = authoredBlock((x << shiftX) / recipe.block, (y << shiftY) / recipe.block, number);
+                const int row = recipe.bottomUp ? frame.height - 1 - (y << shiftY) : y << shiftY;
+                const auto colour = authoredBlock((x << shiftX) / recipe.block, row / recipe.block, number);
                 const auto sample = authoredSample(colour, component, *descriptor, recipe) << layout.shift;
                 auto* target = frame.data[layout.plane] + static_cast<std::ptrdiff_t>(y) * frame.linesize[layout.plane] +
                                static_cast<std::ptrdiff_t>(x) * layout.step + layout.offset;
@@ -1027,6 +1068,8 @@ struct Clip
     /// the ticks count from the first frame, because only the intervals are specified.
     std::vector<std::int64_t> ticks;
     int tolerance = LOSSY;
+    /// Seeking to the first frame's time finds that frame. Where it does not, no seek in the clip does.
+    bool seekLands = true;
     /// The decoder has no timestamp for the last frame, which is shown when the frame before it ends (#414).
     bool lastTimeDerived = false;
     /// The MoTrack issue that keeps this clip's frame times from being reported, or 0.
@@ -1086,10 +1129,30 @@ const std::vector<Clip>& clips()
          .precision = per(90000),
          .ticks = every(3003, 8, 45000),
          .lastTimeDerived = true},
-        {.file = "mpeg2-ts-bframes.ts", .timeBase = per(90000), .precision = MILLISECOND, .ticks = every(3600, 8, 63000)},
+        // The same streams with a timestamp for the last picture: every time is the decoder's own.
+        {.file = "mpeg2-ps-bframes-stamped.mpg",
+         .block = 32,
+         .timeBase = per(90000),
+         .precision = MILLISECOND,
+         .ticks = every(3600, 8, 45000 + 3600),
+         .seekLands = false},
+        {.file = "mpeg1-ps-ntsc-stamped.mpg", .block = 32, .timeBase = per(90000), .precision = per(90000), .ticks = every(3003, 8, 45000)},
+        // A seek in this stream, as in the program stream above, does not land on a frame the reader can show; the
+        // movie worker then decodes from the first frame.
+        {.file = "mpeg2-ts-bframes.ts",
+         .timeBase = per(90000),
+         .precision = MILLISECOND,
+         .ticks = every(3600, 8, 63000),
+         .seekLands = false},
         {.file = "prores-mov-10bit.mov", .timeBase = per(24000), .precision = per(24000), .ticks = every(1000)},
         {.file = "ffv1-mkv-bgr0.mkv", .timeBase = MILLISECOND, .precision = MILLISECOND, .ticks = every(20), .tolerance = LOSSLESS},
         {.file = "rawvideo-avi-bgr24.avi",
+         .block = 8,
+         .timeBase = per(10),
+         .precision = per(10),
+         .ticks = every(1, 4),
+         .tolerance = LOSSLESS},
+        {.file = "rawvideo-avi-bgr24-bottom-up.avi",
          .block = 8,
          .timeBase = per(10),
          .precision = per(10),
@@ -1583,26 +1646,32 @@ TEST(MediaMatrix, KeepsTheStoredPictureWhenAskedForTheEncodedOrientation)
 }
 
 /// Seeks as the movie worker does: to the frame's own time, then forward to the frame with exactly that time.
-void expectSeek(const Clip& clip, std::size_t target)
+/// Returns whether the seek landed, that is, whether a frame with that time came and was checked. When it does
+/// not land, the worker decodes from the first frame instead.
+bool seekLands(const Clip& clip, std::size_t target)
 {
     motrack::VideoReader reader(fixture(clip.file));
     const auto time = exactTime(clip.ticks.at(target), clip.timeBase);
     if (!reader.seekTo(time))
-        return; // The worker then decodes from the first frame.
+        return false;
     for (std::size_t read = 0; read <= clip.ticks.size(); ++read)
     {
         const auto frame = reader.readNext();
         if (!frame || !frame->presentationTime || *frame->presentationTime > time)
-            return;
+            return false;
         if (*frame->presentationTime == time)
         {
             // A frame offered at the requested time must be the requested frame.
-            ASSERT_EQ(frame->image.size(), displayedSize(clip.block, clip.turn));
-            EXPECT_EQ(shownNumber(frame->image, clip.block, clip.turn), static_cast<int>(target));
-            EXPECT_LE(worstDifference(frame->image, clip.block, clip.turn, static_cast<int>(target)), clip.tolerance);
-            return;
+            EXPECT_EQ(frame->image.size(), displayedSize(clip.block, clip.turn));
+            if (frame->image.size() == displayedSize(clip.block, clip.turn))
+            {
+                EXPECT_EQ(shownNumber(frame->image, clip.block, clip.turn), static_cast<int>(target));
+                EXPECT_LE(worstDifference(frame->image, clip.block, clip.turn, static_cast<int>(target)), clip.tolerance);
+            }
+            return true;
         }
     }
+    return false;
 }
 
 TEST(MediaMatrix, AFrameFoundBySeekingToItsTimeIsThatFrame)
@@ -1611,10 +1680,17 @@ TEST(MediaMatrix, AFrameFoundBySeekingToItsTimeIsThatFrame)
     {
         if (clip.issue != 0)
             continue;
+        int landed = 0;
         for (std::size_t target = 0; target < clip.ticks.size(); ++target)
         {
             SCOPED_TRACE(std::string(clip.file) + " frame " + std::to_string(target));
-            expectSeek(clip, target);
+            landed += seekLands(clip, target) ? 1 : 0;
+        }
+        // The first frame at least, so that a reader whose seeks never land does not pass unnoticed.
+        if (clip.seekLands)
+        {
+            EXPECT_GT(landed, 0) << clip.file;
+            EXPECT_TRUE(seekLands(clip, 0)) << clip.file;
         }
     }
 }
@@ -1665,6 +1741,43 @@ QString cutShort(const QTemporaryDir& directory, const Cut& cut)
                      bytes.first(bytes.size() * cut.percent / 100));
 }
 
+/// An MP4 or QuickTime clip with its index moved in front of the frames ("fast start"), as files prepared for
+/// the web have it: the `moov` box before `mdat`, and every chunk offset larger by the size of the moved box.
+/// Nothing if the clip is not laid out as the fixtures are.
+QByteArray indexFirst(const char* file)
+{
+    constexpr qsizetype BOX_HEADER = 8;
+    const auto movie = fixtureBytes(file);
+    const auto word = [](const QByteArray& bytes, qsizetype at)
+    {
+        return qFromBigEndian<quint32>(bytes.constData() + at);
+    };
+    qsizetype frames = -1;
+    qsizetype index = -1;
+    for (qsizetype at = 0; at + BOX_HEADER <= movie.size() && word(movie, at) >= BOX_HEADER; at += word(movie, at))
+    {
+        const auto type = movie.mid(at + 4, 4);
+        if (type == "mdat")
+            frames = at;
+        else if (type == "moov")
+            index = at;
+    }
+    if (frames < 0 || index < frames || index + word(movie, index) > movie.size())
+        return {};
+    const qsizetype indexSize = word(movie, index);
+    auto moved = movie.mid(index, indexSize);
+    for (auto table = moved.indexOf("stco"); table >= 0; table = moved.indexOf("stco", table + 4))
+    {
+        const auto count = word(moved, table + 8);
+        for (quint32 entry = 0; entry < count; ++entry)
+        {
+            const auto at = table + 12 + 4 * static_cast<qsizetype>(entry);
+            qToBigEndian<quint32>(word(moved, at) + static_cast<quint32>(indexSize), moved.data() + at);
+        }
+    }
+    return movie.first(frames) + moved + movie.mid(frames, index - frames) + movie.mid(index + indexSize);
+}
+
 // An MP4, QuickTime or 3GP movie keeps its index after the frames, so a file that stops early has no usable
 // index and cannot be read as a shorter movie.
 TEST(MediaMatrix, RefusesAnMp4OrQuickTimeMovieCutShort)
@@ -1689,16 +1802,53 @@ TEST(MediaMatrix, RefusesAnMp4OrQuickTimeMovieCutShort)
     }
 }
 
+// The same clip with its index first opens like the original, so the cuts of it below are cuts of a valid movie.
+TEST(MediaMatrix, OpensAnMp4WithItsIndexBeforeItsFrames)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    for (const auto* file : {"h264-mp4-ntsc.mp4", "mjpeg-mov-capture.mov"})
+    {
+        SCOPED_TRACE(file);
+        const auto movie = indexFirst(file);
+        ASSERT_EQ(movie.size(), fixtureBytes(file).size());
+        ASSERT_LT(movie.indexOf("moov"), movie.indexOf("mdat"));
+        const auto path = writeFile(temporary, QString::fromUtf8("index-first-") + QString::fromUtf8(file), movie);
+        ASSERT_FALSE(path.isEmpty());
+        const auto index = indexOf(path);
+        const auto original = indexOf(fixture(file));
+        EXPECT_EQ(index.frameCount, 8);
+        EXPECT_EQ(index.frameTimes, original.frameTimes);
+        EXPECT_EQ(index.presentationTimes, original.presentationTimes);
+        motrack::VideoReader reader(path);
+        for (int number = 0; number < 8; ++number)
+        {
+            const auto frame = reader.readNext();
+            ASSERT_TRUE(frame.has_value());
+            EXPECT_EQ(shownNumber(frame->image, 16, Turn::None), number);
+        }
+        // Cut inside the fifth frame's data: the index promises more than the file holds.
+        const auto cut =
+            writeFile(temporary, QString::fromUtf8("cut-index-first-") + QString::fromUtf8(file), movie.first(movie.size() * 3 / 4));
+        ASSERT_FALSE(cut.isEmpty());
+        if (std::string_view(file) == "h264-mp4-ntsc.mp4")
+            EXPECT_EQ(indexOf(cut).frameCount, 0); // Refused: the H.264 decoder rejects the incomplete frame.
+    }
+}
+
 // #415: a file cut short in a container that is read as a stream opens as a shorter movie, and its last frame can
-// repeat an earlier picture (Flash Video, AVI) or a frame can be missing (MPEG-2 in a transport stream). Whether to
-// refuse such a file or to open it with a warning is that issue's decision; this expects a refusal.
+// repeat an earlier picture (Flash Video, AVI, H.264 in a transport stream) or a frame can be missing (MPEG-2 in a
+// transport stream). Whether to refuse such a file or to open it with a warning is that issue's decision; this
+// expects a refusal. Every cut here falls inside a frame's data or, for the movies with their index first,
+// leaves an index that promises more frames than the file holds, so each can be told from a whole movie. A
+// transport stream cut between two pictures cannot.
 TEST(MediaMatrix, DISABLED_DoesNotOpenAClipCutShortInAStreamingContainerAsAWholeMovie)
 {
     const QTemporaryDir temporary;
     ASSERT_TRUE(temporary.isValid());
     constexpr std::array CUTS{Cut{.file = "h264-mkv.mkv", .percent = 90},
                               Cut{.file = "ffv1-mkv-bgr0.mkv", .percent = 50},
-                              Cut{.file = "h264-ts.ts", .percent = 75},
+                              Cut{.file = "h264-ts.ts", .percent = 72},
                               Cut{.file = "mpeg2-ts-bframes.ts", .percent = 75},
                               Cut{.file = "h264-mp4-fragmented.mp4", .percent = 75},
                               Cut{.file = "flv1-flv.flv", .percent = 90},
@@ -1710,6 +1860,25 @@ TEST(MediaMatrix, DISABLED_DoesNotOpenAClipCutShortInAStreamingContainerAsAWhole
     {
         SCOPED_TRACE(std::string(cut.file) + " at " + std::to_string(cut.percent) + "%");
         const auto path = cutShort(temporary, cut);
+        ASSERT_FALSE(path.isEmpty());
+        EXPECT_EQ(indexOf(path).frameCount, 0);
+    }
+    // With the index first: after the third H.264 frame exactly, inside the third Motion JPEG frame, and inside
+    // the last Motion JPEG frame, which opens as 3, 2 and all 8 frames.
+    struct IndexFirstCut
+    {
+        const char* file = "";
+        qsizetype bytes = 0;
+    };
+    constexpr std::array INDEX_FIRST{IndexFirstCut{.file = "h264-mp4-ntsc.mp4", .bytes = 1630},
+                                     IndexFirstCut{.file = "mjpeg-mov-capture.mov", .bytes = 1300},
+                                     IndexFirstCut{.file = "mjpeg-mov-capture.mov", .bytes = 3000}};
+    for (const auto& cut : INDEX_FIRST)
+    {
+        SCOPED_TRACE(std::string(cut.file) + " with its index first, " + std::to_string(cut.bytes) + " bytes");
+        const auto path = writeFile(temporary,
+                                    QString::fromUtf8("%1-bytes-of-%2").arg(cut.bytes).arg(QString::fromUtf8(cut.file)),
+                                    indexFirst(cut.file).first(cut.bytes));
         ASSERT_FALSE(path.isEmpty());
         EXPECT_EQ(indexOf(path).frameCount, 0);
     }
@@ -1750,24 +1919,22 @@ TEST(MediaMatrix, RefusesFilesThatAreNotMovies)
     }
 }
 
-// docs/media-formats.md names these. Whether the build has them is a property of the FFmpeg it links, so ask it.
-TEST(MediaMatrix, BuildHasTheDemuxersAndDecodersTheMatrixNames)
+// The containers and decoders of the rows docs/media-formats.md marks as supported, which any FFmpeg MoTrack can
+// be built against has: the pinned one and a system FFmpeg from 6.1. What else the pinned build contains is in the
+// generator's report, not asserted here.
+TEST(MediaMatrix, BuildHasTheDemuxersAndDecodersOfTheSupportedRows)
 {
     QByteArrayList demuxers;
     void* state = nullptr;
     while (const auto* demuxer = av_demuxer_iterate(&state))
         demuxers += QByteArray(demuxer->name).split(',');
-    // The containers the reader allows (the format whitelist in src/video_reader.cpp).
-    for (const auto& name : QByteArray("mov mp4 3gp matroska webm avi asf flv mpeg mpegts ogg rm mxf yuv4mpegpipe").split(' '))
+    for (const auto& name : QByteArray("mov mp4 3gp matroska avi asf flv mpeg mpegts").split(' '))
         EXPECT_TRUE(demuxers.contains(name)) << name.constData();
-    // Decoders a clip above verifies, then decoders that are in the build without a clip.
-    for (const auto* names : {"h264 hevc mjpeg mpeg4 msmpeg4v2 msmpeg4 wmv1 wmv2 flv h263 mpeg1video mpeg2video prores ffv1 rawvideo qtrle "
-                              "cinepak svq1 rpza msvideo1 huffyuv",
-                              "vp8 vp9 theora dvvideo wmv3 vc1 svq3 smc indeo3 indeo5 msrle dnxhd vvc"})
-    {
-        for (const auto& name : QByteArray(names).split(' '))
-            EXPECT_NE(avcodec_find_decoder_by_name(name.constData()), nullptr) << name.constData();
-    }
+    for (const auto& name :
+         QByteArray("h264 hevc mjpeg mpeg4 msmpeg4v2 msmpeg4 wmv1 wmv2 flv h263 mpeg1video mpeg2video prores ffv1 rawvideo "
+                    "qtrle cinepak svq1 rpza msvideo1 huffyuv")
+             .split(' '))
+        EXPECT_NE(avcodec_find_decoder_by_name(name.constData()), nullptr) << name.constData();
 }
 
 /// What the reader and the index report for a movie, as text for the generator's report.

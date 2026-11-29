@@ -19,7 +19,8 @@ function Add-MoTrackPath {
 function Invoke-MoTrackUtf8 {
     # Runs a native command whose output is parsed, decoding that output as UTF-8 rather than the OEM code page
     # (CONTRIBUTING.md, "Text encoding and locale"). This file is dot-sourced, so the user's console encoding is
-    # restored afterwards. The command must write UTF-8: python -X utf8, vswhere -utf8.
+    # restored afterwards. The command must write UTF-8: vswhere -utf8, and python -I -X utf8, where -I keeps a
+    # PYTHONIOENCODING in the user's environment from overriding -X utf8 for the standard streams.
     param([scriptblock]$Command)
     $previous = [Console]::OutputEncoding
     try {
@@ -80,9 +81,9 @@ function Initialize-MoTrackEnvironment {
     if ($python) {
         Add-MoTrackPath @(Split-Path -Parent $python)
         $sdk = Join-Path $repo 'tools\dev_sdk.py'
-        $tools = Invoke-MoTrackUtf8 { & $python -X utf8 $sdk tools-root }
+        $tools = Invoke-MoTrackUtf8 { & $python -I -X utf8 $sdk tools-root }
         if ($LASTEXITCODE -ne 0) { throw 'Could not locate the MoTrack tools directory.' }
-        $qt = Invoke-MoTrackUtf8 { & $python -X utf8 $sdk qt-prefix }
+        $qt = Invoke-MoTrackUtf8 { & $python -I -X utf8 $sdk qt-prefix }
         if ($LASTEXITCODE -ne 0) { throw 'Could not locate the MoTrack Qt SDK.' }
         $venv = Join-Path $tools 'venv\Scripts'
         if (Test-Path -LiteralPath $venv) { Add-MoTrackPath @($venv) }
@@ -91,7 +92,7 @@ function Initialize-MoTrackEnvironment {
             $prefixes = @($qt) + @($env:CMAKE_PREFIX_PATH -split ';')
             $env:CMAKE_PREFIX_PATH = (($prefixes | Where-Object { $_ } | Select-Object -Unique) -join ';')
         }
-        $media = Invoke-MoTrackUtf8 { & $python -X utf8 (Join-Path $repo 'tools\media_sdk.py') prefix }
+        $media = Invoke-MoTrackUtf8 { & $python -I -X utf8 (Join-Path $repo 'tools\media_sdk.py') prefix }
         if ($LASTEXITCODE -ne 0) { throw 'Could not locate the MoTrack FFmpeg SDK.' }
         if (Test-Path -LiteralPath (Join-Path $media 'share\ffmpeg\FindFFMPEG.cmake')) {
             $env:MOTRACK_FFMPEG_ROOT = $media
