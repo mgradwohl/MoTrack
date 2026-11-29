@@ -891,7 +891,10 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
     // The rounding in the differences above. A difference is rounded by its own size, which the ranges limit, and not by
     // the size of x and y. How x and y were rounded before does not matter: both curves are compared with the same
     // values. What is left out is the rounding of the first point's value and of its difference from y, which grow
-    // with x far from 0.
+    // with x far from 0. It changes the rms by about that error times the mean of the deviations, divided by the rms. In
+    // one of 12,900 recorded lines, with x from 1,000,000 to 1,000,003 and y to 6 decimals, A and C were above 3e8 and
+    // nearly cancelled. The error was 1.6e-10, where the limit allows 7e-15, and the mean was 1.8e-9. So a curve that was
+    // 1e-6 of the rms worse than the line looked 2e-6 better and was Fitted. Measuring x from its first value avoids it.
     //
     // The curve must be better than the line by more than that. Data without a bend has no best exponential: the closer
     // B is to 0, the closer the curve is to the line, so A and B would come from rounding alone. Nothing is better
