@@ -1600,6 +1600,30 @@ and its bytes are unchanged.
 
 A group keeps these limits after its damaged member is replaced with a whole one, until the group is opened again.
 
+**Limits of the protection.**
+
+- **Only this MoTrack process knows which files are protected.** Other programs, such as a sync client, and other
+  running copies of MoTrack can still replace or delete the file. After that, its old place stays protected, but the
+  data is gone unless there is another copy.
+- **It ends when the project is closed,** or MoTrack exits, because nothing about it is saved. Opening the damaged
+  file again protects it again.
+- **A recovery that was refused can be finished later.** It keeps its record and prepared files. If neither output
+  was replaced before, the refused recovery replaces neither. After the damaged project is closed, the same recovery
+  can be run again, and it can then replace the damaged file. To keep that file, copy it to another folder first.
+- **Windows has other ways to write a path.** Tests there cover short names, a dot or a space at the end, `::$DATA`,
+  junctions, `\\?\`, backslashes and upper case. These are refused while a file is in the original's place, also
+  after another program replaced it. Once the file is gone, the tests expect only junctions and the `\\?\`,
+  backslash and upper-case paths to be recognized as its place. Then there is no original left to replace. A hard
+  link to the original is also refused, but no test covers it after the original's path is replaced. `subst` drives
+  and network shares were not tested. If MoTrack cannot tell that an existing file is different, it refuses to
+  replace it, which can also refuse a file that is not the original.
+
+**A related limit of paired saves, also for undamaged projects:** before MoTrack replaces a `.motrack` companion
+that nobody chose, it asks. It looks for the companion when the user chooses the Tracker file, and the save records
+both files a little later. A companion that another program creates between these two steps is replaced without a
+question, unless it is protected. If one appears after both files were recorded and before the save replaces
+anything, the save stops.
+
 **Time and space.** Protecting a file reads it three more times: to hash it, to compare it, and to hash it again. It
 extracts nothing, so it needs no temporary space. These times are for one project with a 500 MiB archive, close to
 the 512 MiB limit for extracted members. It ran in a debug build on one Linux PC with an SSD, and most of the file
