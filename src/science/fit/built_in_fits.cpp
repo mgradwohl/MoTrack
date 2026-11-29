@@ -604,8 +604,16 @@ bool correctedExponentialGuess(const SortedData& data,
     {
         static_cast<void>(deviationAt(threePointRate * rangeX));
     }
+    const auto reportLowest = [&]
+    {
+        if (lowestRms != nullptr)
+        {
+            *lowestRms = std::sqrt(smallestOfAll / count);
+        }
+    };
     if (!std::isfinite(smallest))
     {
+        reportLowest();
         return false;
     }
     // Golden-section search between two rates. The minimizers' steps are absolute, so from a start that is only near
@@ -650,10 +658,7 @@ bool correctedExponentialGuess(const SortedData& data,
     {
         refine(best / RATIO, best * RATIO);
     }
-    if (lowestRms != nullptr)
-    {
-        *lowestRms = std::sqrt(smallestOfAll / count);
-    }
+    reportLowest();
     return chooseStored();
 }
 
@@ -898,6 +903,45 @@ double exponentialRmsAtRate(std::span<const double> x, std::span<const double> y
             deviation += difference * difference;
         });
     return std::sqrt(deviation / count);
+}
+
+double lowestExponentialRmsNear(
+    std::span<const double> x, std::span<const double> y, double rate, double own, const std::function<bool(std::size_t)>& poll)
+{
+    constexpr double FIRST_STEP = 1e-4;
+    constexpr int STEPS = 17; // Each one doubles, so the last one is 6.6, a factor of 700.
+    constexpr double RISE = 1e-9;
+    constexpr double FASTEST = 700; // Of |rate| * (range of x): no change is left by then between most points.
+    const auto [lowX, highX] = std::ranges::minmax(x);
+    bool stopped = false;
+    const auto remember = [&](std::size_t evaluations)
+    {
+        stopped = poll && poll(evaluations);
+        return stopped;
+    };
+    double lowest = own;
+    for (const double direction : {1.0, -1.0})
+    {
+        // From `own` again. Compared with the lowest one so far, the second direction would stop at once wherever the
+        // first one found anything lower, and miss a much better rate on its side.
+        double previous = own;
+        for (int i = 0; i < STEPS && !stopped; ++i)
+        {
+            const double next = rate * std::exp(direction * std::ldexp(FIRST_STEP, i));
+            if (std::abs(next) * (highX - lowX) > FASTEST)
+            {
+                break;
+            }
+            const double rms = exponentialRmsAtRate(x, y, next, remember);
+            if (!(rms <= previous * (1 + RISE)))
+            {
+                break;
+            }
+            previous = rms;
+            lowest = std::min(lowest, rms);
+        }
+    }
+    return lowest;
 }
 
 std::optional<std::vector<double>> initialGuess(BuiltInFit kind,

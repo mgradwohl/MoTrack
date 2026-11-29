@@ -50,7 +50,8 @@ class LupDecomposition
 /// puts the fixed values back for every fit. That guess also calls `poll` with the number of model
 /// evaluations since the last call and stops when it returns true. Its result is then nothing, as for an unusable
 /// heuristic, so the caller must ask whether it was cancelled. With nothing fixed, that guess also sets `lowestRms` to
-/// the lowest `exponentialRmsAtRate` of all the rates it tried, including those whose A or C cannot be stored.
+/// the lowest `exponentialRmsAtRate` of all the rates it tried, including those whose A or C cannot be stored, also when
+/// that is all of them and there is no guess.
 [[nodiscard]] std::optional<std::vector<double>> initialGuess(BuiltInFit kind,
                                                               std::span<const double> x,
                                                               std::span<const double> y,
@@ -66,6 +67,13 @@ class LupDecomposition
 /// `poll` returned true means nothing.
 [[nodiscard]] double
 exponentialRmsAtRate(std::span<const double> x, std::span<const double> y, double rate, const std::function<bool(std::size_t)>& poll);
+
+/// The lowest `exponentialRmsAtRate` near a rate, where the rms there is `own`. It goes away from the rate in both
+/// directions, each time from `own` and as long as the rms does not rise. So a result at a minimum gives `own`, also when
+/// there is a better minimum elsewhere. A minimum that is closer than the first step, or behind a small rise, is missed.
+/// `poll` works as for `exponentialRmsAtRate`.
+[[nodiscard]] double lowestExponentialRmsNear(
+    std::span<const double> x, std::span<const double> y, double rate, double own, const std::function<bool(std::size_t)>& poll);
 
 /// Corrected only: the Sinusoid or DampedSine guess with zero crossings counted with hysteresis (MoTrack #310),
 /// or nothing when it finds fewer than two crossings, a value is not finite, or `kind` is not a sine fit.

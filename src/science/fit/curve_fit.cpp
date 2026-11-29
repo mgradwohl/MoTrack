@@ -910,10 +910,8 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
 /// Whether an exponential's rate is not a minimum: another rate leaves a clearly smaller deviation. Such a result stopped
 /// where A would have become too large to store, or the minimizers moved away from the minimum. Only exact deviations are
 /// compared, with the best A and C for each rate, so it does not matter whether those can be stored. `lowestRms` is the
-/// lowest one of the guess. Without it, as from the user's values, this walks away from the rate in both directions as long
-/// as the deviation does not rise: the result has to be a minimum, but there may be a better one elsewhere, and choosing
-/// the start is how a user chooses between them. A minimum that is closer than the first step, or behind a small rise, is
-/// missed.
+/// lowest one of the guess. Without it, as from the user's values, the rates near this one are compared: the result has to
+/// be a minimum, but there may be a better one elsewhere, and choosing the start is how a user chooses between them.
 bool worseThanAnotherRate(const Points& points, double rate, double lowestRms, Session& session)
 {
     constexpr double EPSILON = std::numeric_limits<double>::epsilon();
@@ -921,40 +919,18 @@ bool worseThanAnotherRate(const Points& points, double rate, double lowestRms, S
     const auto [lowY, highY] = std::ranges::minmax(points.y);
     const double rangeX = highX - lowX;
     const double rangeY = highY - lowY;
-    if (!(rangeY > 0) || !std::isfinite(rangeY))
+    if (!(rangeX > 0) || !std::isfinite(rangeX) || !(rangeY > 0) || !std::isfinite(rangeY))
     {
-        return false; // Every rate fits constant data. A range that overflows has no guess either.
+        return false; // Every rate fits a single x or constant y equally well, and there is no guess if a range overflows.
     }
-    const auto rmsAt = [&](double value)
+    const auto poll = [&session](std::size_t evaluations)
     {
-        return fit_detail::exponentialRmsAtRate(
-            points.x, points.y, value, [&session](std::size_t evaluations) { return session.poll(evaluations); });
+        return session.poll(evaluations);
     };
-    const double own = rmsAt(rate);
+    const double own = fit_detail::exponentialRmsAtRate(points.x, points.y, rate, poll);
     if (!std::isfinite(lowestRms))
     {
-        constexpr double FIRST_STEP = 1e-4;
-        constexpr int STEPS = 17; // Each one doubles, so the last one is 6.6, a factor of 700.
-        constexpr double RISE = 1e-9;
-        constexpr double FASTEST = 700; // Of |rate| * (range of x): no change is left by then between most points.
-        lowestRms = own;
-        for (const double direction : {1.0, -1.0})
-        {
-            for (int i = 0; i < STEPS && !session.stopped; ++i)
-            {
-                const double next = rate * std::exp(direction * std::ldexp(FIRST_STEP, i));
-                if (std::abs(next) * rangeX > FASTEST)
-                {
-                    break;
-                }
-                const double rms = rmsAt(next);
-                if (!(rms <= lowestRms * (1 + RISE)))
-                {
-                    break;
-                }
-                lowestRms = std::min(lowestRms, rms);
-            }
-        }
+        lowestRms = fit_detail::lowestExponentialRmsNear(points.x, points.y, rate, own, poll);
     }
     if (session.stopped)
     {

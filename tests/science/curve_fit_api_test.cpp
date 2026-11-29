@@ -1886,6 +1886,57 @@ TEST(CurveFit, CorrectedExponentialThatCannotBeStoredIsNotFitted)
     }
 }
 
+TEST(CurveFit, CorrectedExponentialSearchesBothSidesOfARate)
+{
+    // A rate where the rms has a maximum: it falls on both sides. The second direction must start from the rms at the
+    // rate, and not from the lower one that the first direction found. This cannot be seen in a fit, because the
+    // minimizers do not stay at a maximum, so the search itself is tested.
+    const auto x = grid(0, 1, 7);
+    const std::vector<double> y{9, 1, 0, 1, 4, 3, 7};
+    constexpr double RATE = -0.061561774394013564;
+    const auto never = [](std::size_t)
+    {
+        return false;
+    };
+    const double own = motrack::science::fit_detail::exponentialRmsAtRate(x, y, RATE, never);
+    EXPECT_NEAR(own, 0.34558, 1e-4);
+    EXPECT_NEAR(motrack::science::fit_detail::lowestExponentialRmsNear(x, y, RATE, own, never), 0.24246, 1e-4);
+
+    // Cancelling stops it, and it does not go on to the other direction.
+    std::size_t polls = 0;
+    const auto atOnce = [&polls](std::size_t)
+    {
+        ++polls;
+        return true;
+    };
+    static_cast<void>(motrack::science::fit_detail::lowestExponentialRmsNear(x, y, RATE, own, atOnce));
+    EXPECT_EQ(polls, 1u);
+}
+
+TEST(CurveFit, CorrectedExponentialWithOneOrTwoDifferentX)
+{
+    // With a single x, every curve through the mean is equally good, and no rate is better than another.
+    const FitFunction f = builtInFit(BuiltInFit::Exponential);
+    for (const double value : {0.0, 2.0})
+    {
+        for (const FitStart start : {FitStart::FromScratch, FitStart::FromCurrent})
+        {
+            const FitResult result =
+                fitCurve(f, std::vector<double>(4, value), std::vector<double>{1, 2, 3, 5}, options(FitDialect::Corrected, start));
+            EXPECT_EQ(result.status, FitStatus::Fitted) << value;
+            EXPECT_NEAR((result.parameters[0] * std::exp(result.parameters[1] * value)) + result.parameters[2], 2.75, 1e-9);
+        }
+    }
+    // With two, the line through both means is the best curve there is. Every exponential through them is as good, so
+    // the data does not determine one, as for data without a bend.
+    for (const FitStart start : {FitStart::FromScratch, FitStart::FromCurrent})
+    {
+        const FitResult result =
+            fitCurve(f, std::vector<double>{0, 0, 1, 1}, std::vector<double>{1, 2, 4, 5}, options(FitDialect::Corrected, start));
+        EXPECT_NE(result.status, FitStatus::Fitted);
+    }
+}
+
 TEST(CurveFit, CorrectedExponentialKeepsExactCurves)
 {
     // Where the smallest deviation is within the rounding of y, every rate within that rounding is compared as it is
