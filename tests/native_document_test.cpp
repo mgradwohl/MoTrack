@@ -1938,6 +1938,14 @@ TEST(MissingData, ARemovedTrackWithDamagedDataIsListedAndStaysRemoved)
     EXPECT_REFUSED(with(body, "missing", saved.value("missing")), "with known associations");
     EXPECT_REFUSED(with(with(saved, "associations", "unknown"), "staleBindings", QJsonValue::Undefined), "without stale associations");
 
+    // Only known associations have paths, so a removed entry cannot be damaged without them.
+    for (const auto& damaged : {withoutField(body, mass, "mass"), withoutField(body, mass, "name"), withoutState(body, mass)})
+    {
+        EXPECT_REFUSED(with(damaged, "associations", "unknown"), "although the associations are not known");
+        EXPECT_REFUSED(with(with(damaged, "associations", "stale"), "staleBindings", QJsonValue::Null),
+                       "although the associations are not known");
+    }
+
     // The writer refuses a record of a removed track that is in the document.
     auto inDocument = both;
     for (auto& data : inDocument.missingData)

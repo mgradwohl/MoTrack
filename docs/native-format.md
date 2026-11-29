@@ -1321,6 +1321,8 @@ of its own version only.
 | `objects` | The identity sidecar: one entry per object, in document order. |
 | `state` | The typed state: an object keyed by identity for every typed object, live or removed. |
 | `media` | The media extension and the document's media fields. |
+| `checksum` | In the file's own JSON object, always first: the [checksum](#checksum). A group's members have none. |
+| `unverified` | Only `true`, and only when a checksum did not match, now or earlier ([checksum](#checksum)). |
 | `missing` | Only in a file that has lost data: what it has lost ([missing data](#missing-data)). Never an empty list. |
 | `extensions` | Optional object of named MoTrack data. A reader that does not know an entry writes it back unchanged; this build knows none. Data that holds identities or depends on typed state must be named in `requires` instead. |
 
@@ -1463,6 +1465,53 @@ back verbatim as `staleBindings.trackOrdinals` with stale associations, and the 
 Bindings that still name the source's tracks although the typed import cannot hold the stored model stay available
 to B1's writers after a version-7 reopen, as after a version-5 one.
 
+### Checksum
+
+Every version-7 file has a checksum, so that MoTrack can warn about damage that nothing else shows. **It finds
+accidental changes. It is not a signature:** anyone who changes a file can write a new one. It cannot say what
+changed, and cannot repair it.
+
+**The form.** Let `B` be the exact bytes of the JSON object without its checksum. The file's JSON is
+`{"checksum":"<64 lowercase hexadecimal digits>",` and then `B` without its first character, `{`. That is 78 bytes
+more than `B`, and the 128 MiB limit applies to the result. The checksum is the SHA-256 of these bytes:
+
+1. `MoTrack native checksum 1` and a line feed;
+2. `none`, or, for a file with `tracker/source.trz`, the 64 lowercase hexadecimal digits of that member's SHA-256; and
+   a line feed;
+3. `B`.
+
+The second part has one of two fixed forms without a line feed, so two different pairs of an archive and `B` never
+give the same input. **It covers bytes and not values,** so it does not depend on how a JSON library reads or writes
+numbers and text. Any other start, such as spaces, uppercase digits or another key first, is not a valid checksum. A
+second `checksum` key with another value is refused, also when the checksum covers it.
+
+**What it covers:** everything in the JSON, with the baseline, and the embedded archive. A group has one for its
+envelope, its members and their order. It does not cover media files, an external archive that the project only
+names, or the rest of a bundle's ZIP data, such as times. Their own checks are unchanged.
+
+**When it does not match,** or a version-7 file has no valid one, the project still opens, unless something else
+refuses it. **Its values are used as they are, so results can be wrong,** and the window must say so each time the
+project opens. No track is hidden only for this. Lost data is still found and listed. Files that were edited outside
+MoTrack, and files from development builds before the checksum, get this warning too. As for
+[missing data](#missing-data):
+- Known associations become stale, so no changed value can be taken for an edit of the Tracker source. Other
+  associations do not change. To export to Tracker, the Tracker file has to be imported again, without the edits.
+- No Tracker file can be exported (`DamagedProjectExportError`), and the same rules for save paths apply.
+- **The original is protected** when the open finds the mismatch.
+
+A saved copy has its own right checksum, and `"unverified": true` in each document. In a group, that is every member,
+because the checksum cannot say which one changed. **No edit, undo or Revert removes the record,** and a member keeps
+it when it leaves its group. A file with the record is protected only if its checksum does not match again. Any other
+value of `unverified`, or the record with known associations, is refused.
+
+**Versions 1–6 have no checksum, are never checked and never get this warning.** One that has a `checksum` key is
+refused. Otherwise, damage to the `version` of a version-7 file could have it read as an older one without a check. A
+higher version is refused first, as newer, whatever its checksum is.
+
+The check runs on the worker that reads or writes the file, and a cancelled one has no result. An archive's SHA-256 is
+already known. For JSON of 128 MiB, the checksum added about 1.2 s to opening and 1.1–1.3 s to sealing, in a debug
+build on one Linux PC. The writer reads back its final bytes, with the checksum, before it replaces a file.
+
 ### Missing data
 
 Two kinds of damage do not always stop a file from opening: an object with `typed: true` and no `state` entry, and a
@@ -1566,8 +1615,9 @@ added to or updated in the list. Opening, protecting and checking should run on 
 A save encodes the body and decodes it again before any file is replaced; a body that would not reopen as the
 document it was written from is refused, and the existing file stays. The writer also refuses a frame element bound
 to another frame's node, a frame time that is not finite, an archive member that no longer matches the baseline, and
-bindings kept for B1's writers that contradict the document. Paired saving, recovery journals and the group writer
-use the same body, so companions are version 7.
+bindings kept for B1's writers that contradict the document. Paired saving and the group writer
+use the same body, so companions are version 7. The final bytes have the [checksum](#checksum). Recovery journals are
+not native files, and have none.
 
 The check parses and decodes the exact bytes that will be stored, because parsing can change or refuse what the JSON
 objects in memory hold. A group is checked as a whole: its envelope adds nesting levels, so a document that reopens

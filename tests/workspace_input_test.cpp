@@ -197,6 +197,40 @@ TEST(WorkspaceInput, OpeningDamagedProjectsProtectsTheirFiles)
         EXPECT_EQ(motrack::checkDestination(groupPath), motrack::DestinationCheck::Protected);
     }
     EXPECT_EQ(motrack::checkDestination(groupPath), motrack::DestinationCheck::Different);
+
+    // A checksum that does not match, for one project and for a group. Each has a line break at its end.
+    const auto mismatch = temporary.filePath("mismatch.motrack");
+    ASSERT_TRUE(save(mismatch, motrack::test::sealedFile(whole) + "\n"));
+    {
+        const auto input = motrack::prepareWorkspaceInput(mismatch);
+        ASSERT_TRUE(input.document);
+        EXPECT_EQ(input.document->document.verification, motrack::Verification::FoundUnverified);
+        EXPECT_TRUE(input.document->document.missingData.empty());
+        EXPECT_EQ(input.document->nativeSavePath(), "");
+        EXPECT_FALSE(input.document->isModified());
+        EXPECT_EQ(motrack::checkDestination(mismatch), motrack::DestinationCheck::Protected);
+    }
+    const auto groupMismatch = temporary.filePath("group-mismatch.motrack");
+    const auto storage = motrack::readWorkspaceStorage(wholeGroup, nullptr);
+    QFile payloadFile(archivePath);
+    ASSERT_TRUE(payloadFile.open(QIODevice::ReadOnly));
+    ASSERT_TRUE(motrack::test::writeArchive(
+        groupMismatch,
+        {{.name = "project.json", .bytes = storage.json + "\n"}, {.name = "tracker/source.trz", .bytes = payloadFile.readAll()}}));
+    {
+        const auto input = motrack::prepareWorkspaceInput(groupMismatch);
+        ASSERT_TRUE(input.group);
+        for (const auto& id : input.group->memberIds())
+        {
+            EXPECT_EQ(input.group->document(id).verification, motrack::Verification::FoundUnverified);
+        }
+        EXPECT_EQ(input.group->nativeSavePath(), "");
+        EXPECT_EQ(motrack::checkDestination(groupMismatch), motrack::DestinationCheck::Protected);
+    }
+    EXPECT_EQ(motrack::checkDestination(groupMismatch), motrack::DestinationCheck::Different);
+    // Without the change, neither is damaged.
+    EXPECT_EQ(motrack::prepareWorkspaceInput(wholeGroup).group->document(group.members.at(0).id).verification,
+              motrack::Verification::Verified);
 }
 
 TEST(WorkspaceInput, StandaloneTrackerAndNativeInputsRetainPhysicalMediaAndIndependentHistory)

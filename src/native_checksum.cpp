@@ -17,7 +17,7 @@ namespace
 {
 
 // A sealed file starts with PREFIX, the digest and SUFFIX. These replace the first character of the JSON object, "{".
-constexpr QByteArrayView PREFIX("{\"checksum\":\"");
+constexpr QByteArrayView PREFIX(R"({"checksum":")");
 constexpr QByteArrayView SUFFIX("\",");
 constexpr qsizetype DIGEST_SIZE = 64;
 constexpr qsizetype START_SIZE = PREFIX.size() + DIGEST_SIZE + SUFFIX.size();
@@ -80,7 +80,9 @@ NativeContents parseNativeStorage(const WorkspaceStorage& storage, const std::at
     const auto version = object.value("version").toInt();
     if (version > NATIVE_DOCUMENT_VERSION)
     {
-        return result; // The decoders refuse it, and say that a newer MoTrack saved it.
+        // The decoders refuse it, and say that a newer MoTrack saved it, whatever its checksum is.
+        object.remove("checksum");
+        return result;
     }
     if (version < NATIVE_DOCUMENT_VERSION)
     {
