@@ -52,6 +52,7 @@ add_library(motrack_dependencies STATIC src/model/dependencies/dependency_graph.
 target_include_directories(motrack_dependencies PUBLIC src)
 # Digital Library collections, libraries and ComPADRE responses on motrack_osp; no Qt, network or file I/O.
 add_library(motrack_library STATIC src/library/collection.cpp src/library/compadre.cpp src/library/java_string.cpp src/library/library.cpp
+    src/library/search.cpp
     src/library/osp_values.cpp src/library/paths.cpp src/library/resource.cpp src/library/xml_dom.cpp)
 target_include_directories(motrack_library PUBLIC src)
 target_link_libraries(motrack_library PUBLIC motrack_osp)
@@ -319,6 +320,7 @@ if(BUILD_TESTING)
         tests/science/ode_solver_test.cpp tests/science/data_analysis_test.cpp tests/science/fft_test.cpp tests/science/analysis_reference_test.cpp
         tests/model/dependency_graph_test.cpp tests/model/name_binding_test.cpp tests/model/tracker_document_test.cpp tests/model/legacy_view_parity_test.cpp
         tests/model/commands_test.cpp tests/model/history_parity_test.cpp tests/model/command_sequence_test.cpp
+        tests/library_search_test.cpp
         tests/library_paths_test.cpp tests/library_collection_test.cpp tests/library_compadre_test.cpp tests/library_limits_test.cpp)
     target_link_libraries(motrack_tests PRIVATE motrack_osp motrack_library motrack_model motrack_project motrack_dependencies motrack_java_math motrack_expression motrack_ode motrack_analysis
         motrack_image_package GTest::gtest_main motrack_archive Qt6::Xml Qt6::Gui)
