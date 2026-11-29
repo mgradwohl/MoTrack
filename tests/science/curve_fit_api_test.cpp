@@ -1419,26 +1419,40 @@ TEST(CurveFit, CorrectedExponentialIsNeverFittedWorseThanTheLine)
     EXPECT_GT(refused, 40u);
 }
 
-TEST(CurveFit, CorrectedExponentialKeepsTheBendOfSlowRates)
+TEST(CurveFit, CorrectedExponentialFindsSlowRatesDespiteRounding)
 {
-    // Lines recorded to 4 decimals whose best rates are so slow that exp - 1 loses the bend: the rate it finds is
-    // another one, whose curve is worse than the line. With expm1 the stored curve is better than the line.
-    const FitFunction f = builtInFit(BuiltInFit::Exponential);
-    for (const auto& [line, count] : std::vector<std::pair<int, std::size_t>>{{93, 31}, {114, 40}, {142, 20}})
+    // Lines recorded to 4 or 5 decimals, whose best curves have A and C near 1e7. Rounding A and C then changes the
+    // curve enough that a rate on the wrong side of 0 can look best as stored, and so can one found with exp - 1. The
+    // expected values come from a search of both sides with 50 digits.
+    struct Case
     {
-        SCOPED_TRACE(line);
-        const double slope = line * 0.0061803398875;
-        const double intercept = 1 + (line * 0.0041421356237);
-        const auto x = grid(0, 0.1, count);
+        double digits;
+        int line;
+        std::size_t count;
+        std::vector<double> expected;
+    };
+    const std::vector<Case> cases = {{.digits = 1e5, .line = 74, .count = 31, .expected = {8273704.171, 5.527689050e-08, -8273702.865}},
+                                     {.digits = 1e4, .line = 167, .count = 40, .expected = {-15103119.09, -6.833815377e-08, 15103120.78}},
+                                     {.digits = 1e4, .line = 123, .count = 31, .expected = {4571705.517, 1.662794893e-07, -4571704.008}}};
+    const FitFunction f = builtInFit(BuiltInFit::Exponential);
+    for (const Case& c : cases)
+    {
+        SCOPED_TRACE(c.line);
+        const auto x = grid(0, 0.1, c.count);
         std::vector<double> y;
         y.reserve(x.size());
         for (const double value : x)
         {
-            y.push_back(std::round((intercept + (slope * value)) * 1e4) / 1e4);
+            y.push_back(std::round((1 + (c.line * 0.0041421356237) + (c.line * 0.0061803398875 * value)) * c.digits) / c.digits);
         }
         const FitResult result = fitCurve(f, x, y);
         EXPECT_EQ(result.status, FitStatus::Fitted);
-        EXPECT_LT(exponentialRms(x, y, result.parameters), lineRms(x, y));
+        for (std::size_t i = 0; i < c.expected.size(); ++i)
+        {
+            // The deviation is flat around the best rate, so the search for it ends about 0.1 % away. A wrong rate is
+            // off by more than 100 %.
+            EXPECT_NEAR(result.parameters[i] / c.expected[i], 1, 0.01) << i;
+        }
     }
 }
 

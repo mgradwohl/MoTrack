@@ -419,9 +419,9 @@ bool correctedExponentialGuess(const SortedData& data,
     // The deviation with the best A and C for a rate of size / rangeX; keeps the smallest one's parameters.
     const auto deviationAt = [&](double size)
     {
-        // exp - 1, whose bend at slow rates is lost when 1 is subtracted from exp, so that the rate found is not the
-        // best one; the 1 goes into the offset. Measured from the end where the
-        // exponential is largest, so that it cannot overflow.
+        // exp - 1; the 1 goes into the offset. At slow rates, subtracting 1 from exp would lose most of the digits, and
+        // the rate with the smallest deviation would then come from that rounding, even on the wrong side of 0. Measured
+        // from the end where the exponential is largest, so that it cannot overflow.
         const double reference = size > 0 ? sx.back() : sx.front();
         double meanBasis = 0;
         forEachPoint(
@@ -487,8 +487,11 @@ bool correctedExponentialGuess(const SortedData& data,
         }
         if (deviation < smallest)
         {
-            // At a very slow rate A and C are huge and nearly cancel, so the rounded parameters can be far from the
-            // data although the exact ones are close. What counts is the deviation of the parameters that are kept.
+            // At a very slow rate A and C are huge and nearly cancel, so each point of the curve with the rounded
+            // parameters is off by up to about EPSILON * |A|. That can make the curve much worse than the exact one, and
+            // by luck also better than the best curve there is, at a rate that has nothing to do with the data. So a
+            // rate counts as the worse of the two: its exact curve keeps luck from winning, and the rounded one keeps
+            // out parameters that cannot be used.
             double rounded = 0;
             forEachPoint(
                 [&](std::size_t i)
@@ -496,9 +499,11 @@ bool correctedExponentialGuess(const SortedData& data,
                     const double difference = (data.y[i] - ((magnitude * std::exp(rate * sx[i])) + offset)) / rangeY;
                     rounded += difference * difference;
                 });
+            // The deviation is below the smallest one already. A rounded one that is NaN, where the curve is undefined,
+            // is not, and std::max would leave it out.
             if (!stopped && rounded < smallest)
             {
-                smallest = rounded;
+                smallest = std::max(deviation, rounded);
                 best = size;
                 params = {magnitude, rate, offset};
             }
