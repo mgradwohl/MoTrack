@@ -419,9 +419,10 @@ bool correctedExponentialGuess(const SortedData& data,
     // The deviation with the best A and C for a rate of size / rangeX; keeps the smallest one's parameters.
     const auto deviationAt = [&](double size)
     {
-        // exp - 1; the 1 goes into the offset. At slow rates, subtracting 1 from exp would lose most of the digits, and
-        // the rate with the smallest deviation would then come from that rounding, even on the wrong side of 0. Measured
-        // from the end where the exponential is largest, so that it cannot overflow.
+        // exp - 1; the 1 goes into the offset. Subtracting 1 from exp would leave a relative error of about
+        // EPSILON / |size|. Storing A and C causes one as large, so the exact deviation below would be as noisy as the
+        // rounded one and could not keep a lucky rate from winning, even one on the wrong side of 0. Measured from the
+        // end where the exponential is largest, so that it cannot overflow.
         const double reference = size > 0 ? sx.back() : sx.front();
         double meanBasis = 0;
         forEachPoint(

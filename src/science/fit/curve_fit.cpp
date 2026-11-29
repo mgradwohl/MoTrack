@@ -838,8 +838,16 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
             products += fromMean * ((std::ldexp(y, -exponentY) - firstY) - meanY);
         });
     const double slope = products / squares;
+    // At a slow rate A and C are huge and nearly cancel, so A * exp(B * x) + C is off by up to about EPSILON * |A| at
+    // each point. By luck that can make a curve that is worse than the line look better. (A + C) + A * expm1(B * x)
+    // does not lose those digits: A + C is then exact, and the rest is only as large as the change in y. The plain form
+    // must pass too, because it is what is drawn. Only for a small B * x: otherwise A * expm1(B * x) can be as large as
+    // A while A * exp(B * x) is ordinary, as for a decay far from x = 0, and this form is the one that loses digits.
+    constexpr double SMALL_EXPONENT = 0.5;
+    const bool slow = std::abs(parameters[1]) * std::ldexp(largestX, exponentX) <= SMALL_EXPONENT;
     double line = 0;
     double exponential = 0;
+    double accurate = 0;
     forEachPoint(
         [&](double x, double y)
         {
@@ -849,6 +857,12 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
             const double fromExponential = scaledY - std::ldexp(curve, -exponentY);
             line += fromLine * fromLine;
             exponential += fromExponential * fromExponential;
+            if (slow)
+            {
+                const double value = (parameters[0] + parameters[2]) + (parameters[0] * std::expm1(parameters[1] * x));
+                const double fromAccurate = scaledY - std::ldexp(value, -exponentY);
+                accurate += fromAccurate * fromAccurate;
+            }
         });
     if (session.stopped || !std::isfinite(line))
     {
@@ -857,7 +871,7 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
     const double lineRms = std::sqrt(line / count);
     const double limit = (lineRms * (1 + ((count + 8) * EPSILON))) + (4 * EPSILON * (largestY + (std::abs(slope) * largestX)));
     // Not `>`: an exponential whose deviation is NaN is not better than the line either.
-    return std::isfinite(limit) && !(std::sqrt(exponential / count) <= limit);
+    return std::isfinite(limit) && (!(std::sqrt(exponential / count) <= limit) || !(std::sqrt(accurate / count) <= limit));
 }
 
 } // namespace

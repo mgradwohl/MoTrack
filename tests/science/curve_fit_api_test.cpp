@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <limits>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <span>
@@ -1069,6 +1070,37 @@ double lineRms(std::span<const double> x, std::span<const double> y)
     return std::sqrt(sum / count);
 }
 
+/// How much of the deviations from the best line is a bend: their correlation with the part of x squared that is not
+/// itself on a line. As B approaches 0, only a bend lets an exponential become better than the line.
+double bend(std::span<const double> x, std::span<const double> y)
+{
+    const auto product = [](std::span<const double> a, std::span<const double> b)
+    {
+        return std::inner_product(a.begin(), a.end(), b.begin(), 0.0);
+    };
+    const auto centered = [](std::span<const double> values)
+    {
+        const double mean = std::accumulate(values.begin(), values.end(), 0.0) / static_cast<double>(values.size());
+        std::vector<double> result(values.size());
+        std::ranges::transform(values, result.begin(), [mean](double value) { return value - mean; });
+        return result;
+    };
+    const auto centeredX = centered(x);
+    const auto fromLine = [&](std::span<const double> values)
+    {
+        auto result = centered(values);
+        const double slope = product(centeredX, result) / product(centeredX, centeredX);
+        std::ranges::transform(
+            result, centeredX, result.begin(), [slope](double value, double fromMean) { return value - (slope * fromMean); });
+        return result;
+    };
+    std::vector<double> squared(x.size());
+    std::ranges::transform(x, squared.begin(), [](double value) { return value * value; });
+    const auto a = fromLine(y);
+    const auto b = fromLine(squared);
+    return product(a, b) / std::sqrt(product(a, a) * product(b, b));
+}
+
 FitFunction exponentialWith(const std::vector<double>& values)
 {
     FitFunction f = builtInFit(BuiltInFit::Exponential);
@@ -1405,9 +1437,13 @@ TEST(CurveFit, CorrectedExponentialIsNeverFittedWorseThanTheLine)
             else if (result.status == FitStatus::NotConverged || result.status == FitStatus::NotImproved)
             {
                 ++refused;
-                // Doubles hold the best A and C of these closely enough, so the guess must find them: it has to compare
-                // the rounded parameters, or three points that are almost on a line win with a useless A and C.
-                EXPECT_LT(unit, 1e-5) << set;
+                // Where doubles hold the best A and C closely enough, the guess must find them. Some of these lines have
+                // no best exponential, because their rounding has no bend: B = 0 is then the closest, and no exponential
+                // is better than the line. A search with 50 digits finds none on either side.
+                if (unit > 1e-5)
+                {
+                    EXPECT_LT(std::abs(bend(x, y)), 1e-9) << unit << ' ' << set;
+                }
                 for (const auto status : result.uncertaintyStatus)
                 {
                     EXPECT_EQ(status, UncertaintyStatus::Undetermined);
@@ -1563,22 +1599,31 @@ TEST(CurveFit, CorrectedExponentialSearchesBothSidesOfZero)
     struct Case
     {
         std::vector<double> y;
-        double size;  ///< B times the range of x.
-        double ratio; ///< The rms over the line's.
+        std::vector<double> expected; ///< A, B and C.
+        double ratio;                 ///< The rms over the line's.
+        double tolerance;             ///< Relative, for A, B and C.
     };
-    const std::vector<Case> cases = {
-        {.y = {0.9463, 1.7180, 2.4897, 3.2614, 4.0330, 4.8047, 5.5764, 6.3481, 7.1198, 7.8914}, .size = -1.767e-5, .ratio = 0.9808778},
-        {.y = {-0.40594, -1.11793, -1.82992, -2.54190, -3.25389, -3.96588, -4.67787, -5.38985}, .size = -2.341e-6, .ratio = 0.9805807}};
+    // The best curve's sum of squares is 3.8 % below the line's, and it grows with the square of the relative change in
+    // B. From the rounding of A and of exp, that lets the stored rate move by about 0.4 % with 10 points and 3.6 % with
+    // 8, where A is larger and the rms smaller. A and C move with 1 / B. The limits are three times that.
+    const std::vector<Case> cases = {{.y = {0.9463, 1.7180, 2.4897, 3.2614, 4.0330, 4.8047, 5.5764, 6.3481, 7.1198, 7.8914},
+                                      .expected = {-3.9302719601556e5, -1.9634438176863e-6, 3.9302814232647e5},
+                                      .ratio = 0.98087779151547,
+                                      .tolerance = 0.012},
+                                     {.y = {-0.40594, -1.11793, -1.82992, -2.54190, -3.25389, -3.96588, -4.67787, -5.38985},
+                                      .expected = {2.1290925326398e6, -3.3440923932180e-7, -2.1290929385806e6},
+                                      .ratio = 0.98058068225036,
+                                      .tolerance = 0.11}};
     for (const Case& c : cases)
     {
-        SCOPED_TRACE(c.size);
+        SCOPED_TRACE(c.y.size());
         const auto x = grid(0, 1, c.y.size());
         const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, c.y);
         EXPECT_EQ(result.status, FitStatus::Fitted);
-        // The deviation is flat around so slow a rate, and storing A and C, which are near 1e6, rounds each point by
-        // about 1e-10, 1e-4 of the rms. That moves the best stored rate by up to about 1 %.
-        const double size = result.parameters[1] * x.back();
-        EXPECT_NEAR(size / c.size, 1, 0.02);
+        for (std::size_t i = 0; i < c.expected.size(); ++i)
+        {
+            EXPECT_NEAR(result.parameters[i] / c.expected[i], 1, c.tolerance) << i;
+        }
         // At this rate the slope of the curve is the line's, so A * B is, and A + C is the curve at x = 0.
         const double slope = (c.y.back() - c.y.front()) / x.back();
         EXPECT_NEAR(result.parameters[0] * result.parameters[1] / slope, 1, 1e-4);
@@ -1587,35 +1632,117 @@ TEST(CurveFit, CorrectedExponentialSearchesBothSidesOfZero)
     }
 }
 
-TEST(CurveFit, CorrectedExponentialIsComparedWithTheLineAtAnySize)
+TEST(CurveFit, CorrectedExponentialIsNotFittedByLuckyRounding)
 {
-    // From a start where B makes the curve a level line, the minimizers stay there. Where the squares of the
-    // deviations vanish or overflow, such a curve must not pass for one as good as the sloping line.
-    const auto x = grid(1, 1, 12);
-    for (const double unit : {1e-300, 1e-170, 1e-150, 1e-100, 1e-6, 1.0, 1e6, 1e100, 1e150, 1e160, 1e300})
+    // Lines recorded to 5 or 7 decimals. Storing A and C can make the curve worse than the line while rounding in
+    // A * exp(B * x) + C makes it look better, and the other way round. (A + C) + A * expm1(B * x) shows what A, B and C
+    // mean: with 50 digits it agrees with the exact curve. The plain form is what is drawn. A Fitted result must be no
+    // worse than the line in both. Which lines are affected depends on exp, so this checks many of them.
+    for (const double digits : {1e5, 1e7})
     {
+        std::size_t fitted = 0;
+        for (const std::size_t count : {20U, 40U})
+        {
+            for (int line = 101; line <= 200; ++line)
+            {
+                const auto x = grid(0, 0.1, count);
+                std::vector<double> y;
+                y.reserve(x.size());
+                for (const double value : x)
+                {
+                    y.push_back(std::round((1 + (line * 0.0041421356237) + (line * 0.0061803398875 * value)) * digits) / digits);
+                }
+                const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
+                if (result.status != FitStatus::Fitted)
+                {
+                    continue;
+                }
+                ++fitted;
+                const double atZero = result.parameters[0] + result.parameters[2];
+                double sum = 0;
+                for (std::size_t i = 0; i < x.size(); ++i)
+                {
+                    const double difference = y[i] - (atZero + (result.parameters[0] * std::expm1(result.parameters[1] * x[i])));
+                    sum += difference * difference;
+                }
+                const double rms = std::sqrt(sum / static_cast<double>(x.size()));
+                const double limit = (lineRms(x, y) * (1 + 1e-8)) + 1e-14;
+                EXPECT_LE(rms, limit) << digits << ' ' << line << ' ' << count;
+                EXPECT_LE(exponentialRms(x, y, result.parameters), limit) << digits << ' ' << line << ' ' << count;
+            }
+        }
+        // Refusing them all would be wrong too.
+        EXPECT_GT(fitted, 20u) << digits;
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialFitsCurvesFarFromZero)
+{
+    // Far from x = 0, A can be huge while A * exp(B * x) is ordinary. (A + C) + A * expm1(B * x) then loses every digit,
+    // so the check against the line must not use it there.
+    struct Case
+    {
+        double rate;
+        double shift;
+    };
+    for (const Case& c : {Case{.rate = 1.2, .shift = -100}, Case{.rate = 0.3, .shift = -300}, Case{.rate = -0.3, .shift = 300}})
+    {
+        SCOPED_TRACE(c.shift);
+        const auto x = grid(c.shift, 0.1, 31);
         std::vector<double> y;
-        double mean = 0;
+        y.reserve(x.size());
         for (const double value : x)
         {
-            y.push_back(unit * (3 + (0.5 * value) + (0.1 * std::sin(1.7 * value))));
-            mean += y.back() / static_cast<double>(x.size());
+            y.push_back((2 * std::exp(c.rate * (value - c.shift))) + 0.5);
         }
-        const FitResult result =
-            fitCurve(exponentialWith({unit, -1000, mean}), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
-        if (result.status != FitStatus::Fitted)
+        const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, wiggle(y, 0.001));
+        EXPECT_EQ(result.status, FitStatus::Fitted);
+        EXPECT_NEAR(result.parameters[1], c.rate, 0.01);
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialIsComparedWithTheLineAtAnySize)
+{
+    // From a start where B makes the curve a level line, the minimizers stay near there. Where the squares of the
+    // deviations vanish or overflow, such a curve must not pass for one as good as the sloping line. None of these
+    // fits gets better than the line, so none may be Fitted.
+    for (const bool ofX : {false, true})
+    {
+        for (const double unit : {1e-300, 1e-170, 1e-150, 1e-100, 1e-6, 1.0, 1e6, 1e100, 1e150, 1e160, 1e300})
         {
-            continue;
+            SCOPED_TRACE(testing::Message() << (ofX ? "x " : "y ") << unit);
+            const double unitX = ofX ? unit : 1;
+            const double unitY = ofX ? 1 : unit;
+            std::vector<double> x;
+            std::vector<double> y;
+            double mean = 0;
+            for (const double value : grid(1, 1, 12))
+            {
+                x.push_back(unitX * value);
+                y.push_back(unitY * (3 + (0.5 * value) + (0.1 * std::sin(1.7 * value))));
+                mean += y.back() / 12;
+            }
+            const std::vector<double> level{unitY, -1000 / unitX, mean};
+            const FitResult current = fitCurve(exponentialWith(level), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
+            EXPECT_TRUE(current.status == FitStatus::NotImproved || current.status == FitStatus::NotConverged);
+
+            // From scratch the curve is the same at every size, and better than the line. For large x the minimizers'
+            // absolute steps in B cannot improve on the guess, so the result is NotImproved, but the guess is the best
+            // curve.
+            const FitResult scratch = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
+            EXPECT_EQ(scratch.status, ofX && unit > 1 ? FitStatus::NotImproved : FitStatus::Fitted);
+            // Compared in units of the data, so that this check cannot vanish or overflow either.
+            std::vector<double> scaledX;
+            std::vector<double> scaledY;
+            for (std::size_t i = 0; i < x.size(); ++i)
+            {
+                scaledX.push_back(x[i] / unitX);
+                scaledY.push_back(y[i] / unitY);
+            }
+            const std::vector<double> parameters{
+                scratch.parameters[0] / unitY, scratch.parameters[1] * unitX, scratch.parameters[2] / unitY};
+            EXPECT_LT(exponentialRms(scaledX, scaledY, parameters), lineRms(scaledX, scaledY));
         }
-        // Compared in units of the data, so that this check cannot vanish or overflow either.
-        std::vector<double> scaled;
-        scaled.reserve(y.size());
-        for (const double value : y)
-        {
-            scaled.push_back(value / unit);
-        }
-        const std::vector<double> parameters{result.parameters[0] / unit, result.parameters[1], result.parameters[2] / unit};
-        EXPECT_LE(exponentialRms(x, scaled, parameters), lineRms(x, scaled) * (1 + 1e-12)) << unit;
     }
 }
 
@@ -1674,8 +1801,9 @@ TEST(CurveFit, CancellationStopsTheCheckAgainstTheLine)
     const FitFunction exponential = builtInFit(BuiltInFit::Exponential);
     const auto x = grid(0, 1e-4, 30'000);
     const auto y = wiggle(evaluate(exponential, std::vector<double>{2, -1.5, 0.5}, x), 0.02);
-    // The check makes three passes of eight blocks, so 24 polls.
-    for (const std::size_t stopAfter : {3U, 12U, 20U})
+    // The check makes four passes over 30,000 points and polls after every 4,096 of them, counted across passes: 29
+    // polls, with one stop in each pass.
+    for (const std::size_t stopAfter : {3U, 12U, 18U, 25U})
     {
         std::size_t evaluations = 0;
         std::size_t evaluationsAtLastPoll = 0;
