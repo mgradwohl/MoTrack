@@ -308,7 +308,7 @@ TEST(WorkspaceDocument, MigratesOldIdentitiesAndKeepsThemAcrossEditedNativeReope
     }
 }
 
-TEST(WorkspaceDocument, RetainsSourceBindingsAfterRenameReorderDeleteUndoAndReopen)
+TEST(WorkspaceDocument, RetainsSourceBindingsAfterRenameDeleteUndoAndReopen)
 {
     QTemporaryDir temporary;
     const auto original = temporary.filePath("original.trk");
@@ -327,10 +327,10 @@ TEST(WorkspaceDocument, RetainsSourceBindingsAfterRenameReorderDeleteUndoAndReop
     EXPECT_EQ(expected.at(0).trackId, document.project.pointMasses.front().id);
     EXPECT_EQ(expected.at(1).trackId, document.project.vectors.front().id);
     EXPECT_EQ(expected.at(2).trackId, document.project.pointMasses.back().id);
-    std::swap(document.project.pointMasses.front(), document.project.pointMasses.back());
+    // The same edits as when this test first reordered the list: the last point mass is renamed, the first deleted.
     motrack::test::LegacyTrackEdits edits;
-    ASSERT_TRUE(edits.renamePointMass(document.project, 0, "renamed"));
-    ASSERT_TRUE(edits.removePointMass(document.project, 1));
+    ASSERT_TRUE(edits.renamePointMass(document.project, 1, "renamed"));
+    ASSERT_TRUE(edits.removePointMass(document.project, 0));
     ASSERT_TRUE(edits.undo(document.project));
     ASSERT_TRUE(edits.redo(document.project));
     ASSERT_TRUE(edits.removeVector(document.project, 0));
@@ -1126,6 +1126,64 @@ TEST(WorkspaceDocument, ConvertsNativeFilesThatStoreEmptyUnitLabels)
     const auto unsourced = motrack::typedDocumentFromReduced(document.project, std::nullopt);
     EXPECT_EQ(motrack::legacyProject(unsourced), document.project);
 }
+TEST(WorkspaceDocument, OpensTracksStoredInAnotherOrder)
+{
+    // A document stores no track order: the list follows the export order (tracks of the source in source order, then
+    // created ones by identity). This build always wrote its lists in that order, but a native file of versions 1-6 can
+    // store them in any order. Such a file opens with every track's data under its own identity, the conversion matching
+    // tracks by identity (typedDocumentFromReduced); the view then lists them in export order, and saving writes that.
+    QTemporaryDir temporary;
+    const auto original = temporary.filePath("original.trk");
+    ASSERT_TRUE(writeBytes(original, boundXml()));
+    auto sourced = motrack::test::reducedDocument(motrack::importTrackerDocument(original));
+    motrack::test::LegacyTrackEdits edits;
+    ASSERT_TRUE(edits.createPointMass(sourced.project, "created"));
+    ASSERT_TRUE(edits.markPointMass(sourced.project, 2, {.frame = 5, .x = 50, .y = 55}));
+    ASSERT_TRUE(edits.setPointMassValue(sourced.project, 0, 7.5));
+    ASSERT_TRUE(edits.createVector(sourced.project, "arrow"));
+    ASSERT_TRUE(edits.markVector(sourced.project, 1, {.frame = 2, .tailX = 1, .tailY = 2, .componentX = 3, .componentY = 4}));
+    motrack::test::ReducedWorkspaceDocument unsourced;
+    for (const auto* name : {"first", "second", "third"})
+    {
+        ASSERT_TRUE(edits.createPointMass(unsourced.project, name));
+        ASSERT_TRUE(edits.markPointMass(
+            unsourced.project, unsourced.project.pointMasses.size() - 1, {.frame = 1, .x = 10.0 * unsourced.project.nextTrackId, .y = 1}));
+    }
+    int index = 0;
+    for (const auto* document : {&sourced, &unsourced})
+    {
+        SCOPED_TRACE(index);
+        const auto body = motrack::detail::encodeWorkspaceDocument(*document);
+        auto reordered = body;
+        for (const auto* list : {"pointMasses", "vectors"})
+        {
+            const auto tracks = body.value(list).toArray();
+            QJsonArray reversed;
+            for (auto entry = tracks.size(); entry > 0; --entry)
+            {
+                reversed.append(tracks.at(entry - 1));
+            }
+            reordered.insert(list, reversed);
+        }
+        ASSERT_NE(reordered, body);
+        const auto path = temporary.filePath(QString("reordered-%1.motrack").arg(index++));
+        ASSERT_TRUE(writeBytes(path, QJsonDocument(reordered).toJson(QJsonDocument::Compact)));
+        motrack::WorkspaceDocument opened;
+        ASSERT_NO_THROW(opened = motrack::readWorkspaceDocument(path));
+        // The same typed document as the file in export order gives, source associations included.
+        const auto straight = motrack::detail::decodeWorkspaceDocument(body, {});
+        EXPECT_EQ(opened.project, straight.project);
+        EXPECT_EQ(opened.project.associations(), straight.project.associations());
+        EXPECT_FALSE(motrack::trackerBindingsReset(opened));
+        // The view lists the export order, and every track holds the data stored under its identity.
+        const auto view = motrack::legacyProject(opened.project);
+        EXPECT_EQ(view, document->project);
+        EXPECT_EQ(motrack::test::listedTracks(view), motrack::test::listedTracks(document->project));
+        // Saved again, the lists are in export order: the body this build writes for the document.
+        EXPECT_EQ(motrack::detail::encodeWorkspaceDocument(opened), body);
+    }
+}
+
 TEST(WorkspaceDocument, OpensAndResavesAnEmptyEntryAmongTheUnsupportedTrackTypes)
 {
     // A native file may list an unsupported track without a class name (an empty string). It opened before the type

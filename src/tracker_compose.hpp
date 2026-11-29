@@ -36,8 +36,8 @@ struct ExportMedia
 };
 
 /// The order in which the live elements of `tracks` are exported, which is B1's: bound objects in baseline order, then
-/// created point masses and created vectors, each in ascending identity. It is derived, not stored; the track list's
-/// presentation order is separate.
+/// created point masses and created vectors, each in ascending identity. It is derived, not stored, and the track list
+/// has no other order: the legacy view lists each family's tracks in it.
 [[nodiscard]] std::vector<model::ObjectId> exportOrder(const model::TrackerDocument& document);
 
 /// The standard export of a typed document with known associations: its baseline with the edits its state implies.

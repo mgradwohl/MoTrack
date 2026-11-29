@@ -512,26 +512,6 @@ std::expected<void, DocumentError> validate(const DocumentParts& parts)
             return invalid("A known document binds every addressable baseline object exactly once.");
         }
     }
-    std::unordered_set<ObjectId> ordered;
-    for (const auto id : parts.trackOrder)
-    {
-        const auto found = std::ranges::find(parts.objects, id, &ObjectSlot::id);
-        if (found == parts.objects.end() || found->role != Role::Track || found->state != ObjectState::Live ||
-            (found->family() != Family::PointMass && found->family() != Family::Vector) || !ordered.insert(id).second)
-        {
-            return invalid("Invalid document track order.");
-        }
-    }
-    const auto typedTracks = std::ranges::count_if(parts.objects,
-                                                   [](const ObjectSlot& object)
-                                                   {
-                                                       return object.role == Role::Track && object.state == ObjectState::Live &&
-                                                              (object.family() == Family::PointMass || object.family() == Family::Vector);
-                                                   });
-    if (std::cmp_not_equal(typedTracks, parts.trackOrder.size()))
-    {
-        return invalid("Invalid document track order.");
-    }
     return {};
 }
 
@@ -765,17 +745,6 @@ std::expected<TrackerDocument, DocumentError> TrackerDocument::importBaseline(st
             object.id = ObjectId{parts.nextObjectId++};
         }
     }
-    // The track list shows point masses, then vectors, each in source order.
-    for (const auto family : {Family::PointMass, Family::Vector})
-    {
-        for (const auto& object : objects)
-        {
-            if (object.role == Role::Track && object.family() == family)
-            {
-                parts.trackOrder.push_back(object.id);
-            }
-        }
-    }
     return assemble(std::move(parts));
 }
 
@@ -913,11 +882,6 @@ const ObjectSlot* TrackerDocument::singleton(Role role) const
     return findSingleton(m_Parts.objects, role);
 }
 
-std::span<const ObjectId> TrackerDocument::trackOrder() const noexcept
-{
-    return m_Parts.trackOrder;
-}
-
 std::uint64_t TrackerDocument::nextObjectId() const noexcept
 {
     return m_Parts.nextObjectId;
@@ -985,8 +949,7 @@ bool operator==(const TrackerDocument& left, const TrackerDocument& right)
     const auto& b = right.m_Parts;
     const bool sameBaseline = a.baseline == b.baseline || (a.baseline && b.baseline && a.baseline->bytes() == b.baseline->bytes());
     return sameBaseline && a.associations == b.associations && a.readerRevision == b.readerRevision && a.objects == b.objects &&
-           a.trackOrder == b.trackOrder && a.nextObjectId == b.nextObjectId && a.countdownLowWater == b.countdownLowWater &&
-           a.media == b.media;
+           a.nextObjectId == b.nextObjectId && a.countdownLowWater == b.countdownLowWater && a.media == b.media;
 }
 
 void TrackerDocument::swap(TrackerDocument& other) noexcept

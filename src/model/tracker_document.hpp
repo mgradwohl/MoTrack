@@ -113,8 +113,6 @@ struct DocumentParts
     Associations associations = Associations::None;
     /// Imported objects in baseline order (singletons, then the elements of `tracks`), then objects MoTrack added.
     std::vector<ObjectSlot> objects{};
-    /// Presentation order of the live point masses and vectors (the track list), separate from export order.
-    std::vector<ObjectId> trackOrder{};
     /// The next counter identity (today's `nextTrackId`).
     std::uint64_t nextObjectId = 1;
     /// The lowest countdown identity handed out; it never rises.
@@ -160,7 +158,7 @@ class TrackerDocument // NOLINT(bugprone-exception-escape)
     [[nodiscard]] static std::expected<TrackerDocument, DocumentError> importBaseline(std::shared_ptr<const osp::Source> baseline);
     /// Validates the parts (identity ranges and uniqueness, roles and families, bindings to baseline objects of the
     /// recorded class at their role's place, exactly one object per addressable baseline object with known
-    /// associations, the track order and the reader revision) and derives the index and the graph. Countdown objects
+    /// associations and the reader revision) and derives the index and the graph. Countdown objects
     /// without an identity receive one, in baseline order.
     [[nodiscard]] static std::expected<TrackerDocument, DocumentError> assemble(DocumentParts parts);
 
@@ -171,7 +169,6 @@ class TrackerDocument // NOLINT(bugprone-exception-escape)
     [[nodiscard]] const ObjectSlot* object(ObjectId id) const;
     /// The live typed object of a singleton role, else its live Unknown object; null when there is none.
     [[nodiscard]] const ObjectSlot* singleton(Role role) const;
-    [[nodiscard]] std::span<const ObjectId> trackOrder() const noexcept;
     [[nodiscard]] std::uint64_t nextObjectId() const noexcept;
     [[nodiscard]] std::uint64_t countdownLowWater() const noexcept;
     /// Whether creation can still take a counter identity: the counter stays below the countdown low-water mark.
@@ -185,7 +182,7 @@ class TrackerDocument // NOLINT(bugprone-exception-escape)
     [[nodiscard]] std::vector<std::string> unknownTrackClasses() const;
     [[nodiscard]] const DocumentParts& parts() const noexcept;
 
-    /// Compares the baseline (pointer first, then bytes), associations, reader revision, objects, track order, counters
+    /// Compares the baseline (pointer first, then bytes), associations, reader revision, objects, counters
     /// and media extension; never the graph, which is derived.
     friend bool operator==(const TrackerDocument& left, const TrackerDocument& right);
 
