@@ -1618,7 +1618,7 @@ TEST(NativeDocument, KeepsTextThatStartsWithAByteOrderMark)
     xml.insert(found + 1, mark);
     const std::string coords = R"(    <property name="coords")";
     ASSERT_NE(xml.find(coords), std::string::npos);
-    xml.insert(xml.find(coords), "    <property name=\"mass_unit\" type=\"string\">" + mark + "kg</property>\n");
+    xml.insert(xml.find(coords), R"(    <property name="mass_unit" type="string">)" + mark + "kg</property>\n");
     QTemporaryDir temporary;
     const auto source = temporary.filePath("marked.trk");
     ASSERT_TRUE(writeBytes(source, QByteArray::fromStdString(xml)));
