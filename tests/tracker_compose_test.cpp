@@ -11,6 +11,7 @@
 #include "legacy_view.hpp"
 #include "model/commands.hpp"
 #include "model/tracker_loaders.hpp"
+#include "native_document.hpp"
 #include "reduced_documents.hpp"
 #include "track_edits.hpp"
 #include "tracker_writer.hpp"
@@ -703,6 +704,11 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
     // keeps it, so production must compare what the values load as. These edit the typed document itself.
     std::map<std::string, std::size_t> exportedRuns;
     std::size_t differences = 0;
+    std::size_t nativeDifferences = 0;
+    std::size_t reopenedRuns = 0;
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto native = temporary.filePath("live.motrack");
     for (const auto& item : motrack::test::corpusDocuments())
     {
         for (const auto& [variant, xml] : sourceVariants(item.bytes))
@@ -741,11 +747,32 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
                     {
                         ++exportedRuns[name];
                     }
+                    // Version 7 stores the typed values, explicit defaults included: a save and reopen must keep both
+                    // them and the export (O5, native route). The returned value alone is enough, and refusals write
+                    // nothing, so the other runs are skipped to bound the file writes.
+                    if (alsoRenamesUnit || !std::holds_alternative<std::string>(comparison.legacy))
+                    {
+                        continue;
+                    }
+                    motrack::WorkspaceDocument saved;
+                    saved.project = live;
+                    motrack::writeWorkspaceDocument(native, saved);
+                    const auto reopened = motrack::readWorkspaceDocument(native);
+                    ++reopenedRuns;
+                    if ((!motrack::detail::sameTypedState(reopened.project, live) || composed(reopened.project) != comparison.descriptor) &&
+                        ++nativeDifferences <= 20)
+                    {
+                        ADD_FAILURE() << item.label << ", " << variant << ", " << name << (alsoRenamesUnit ? " with an edit" : "")
+                                      << ": a version-7 save and reopen changed the document or its export";
+                    }
                 }
             }
         }
     }
     EXPECT_EQ(differences, 0u);
+    EXPECT_EQ(nativeDifferences, 0u);
+    EXPECT_GT(reopenedRuns, 500u);
+    std::cout << "version-7 reopens compared: " << reopenedRuns << '\n';
     for (const auto& [name, edit] : returningEdits())
     {
         EXPECT_GT(exportedRuns[name], 0u) << name << " was never exported, so this test compares no bytes for it";
