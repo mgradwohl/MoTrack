@@ -5,6 +5,8 @@
 #include "legacy_project.hpp"
 #include "template_tracker.hpp"
 #include "track_edits.hpp"
+#include "track_list_model.hpp"
+#include "track_selection.hpp"
 #include "tracker_archive.hpp"
 #include "video_reader.hpp"
 #include "workspace_context.hpp"
@@ -21,12 +23,17 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <span>
+#include <string>
 
 class QLabel;
 class QAction;
 class QCloseEvent;
 class QCheckBox;
 class QComboBox;
+class QListView;
+class QPoint;
 class QSlider;
 class QTableWidget;
 class QToolButton;
@@ -65,12 +72,26 @@ class MainWindow final : public QMainWindow
 
   private:
     [[nodiscard]] const WorkspaceDocument& viewDocument() const;
-    /// The read-only legacy view of the document, which the track list, marks table, plots and dialogs index into.
+    /// The read-only legacy view of the document, which the marks table, the plot and the canvas still show.
     /// The owner caches it for one document revision: do not keep the reference across an edit, undo or redo.
     [[nodiscard]] const LegacyProject& viewProject() const;
     /// The live typed document, changed only through `viewHistory()`.
     [[nodiscard]] model::TrackerDocument& liveProject();
     [[nodiscard]] TrackEdits& viewHistory();
+    /// The document and assignment that the editor shows now. A deferred action keeps the one it started on.
+    [[nodiscard]] DocumentKey documentKey();
+    /// The live track that a key names, borrowed until the document changes. Null when the key belongs to another
+    /// document or assignment, whatever track has its identity there, or when the track is gone.
+    [[nodiscard]] const model::ObjectSlot* trackOf(const TrackKey& key);
+    /// What the selected track allows: nothing without one.
+    [[nodiscard]] TrackActions selectedActions();
+    /// The track that a key names when it allows `action`. Otherwise null, with the reason in the status bar: no track
+    /// is selected, the track is gone or it cannot be edited.
+    [[nodiscard]] const model::ObjectSlot* requireTrack(const std::optional<TrackKey>& key, bool TrackActions::* action);
+    /// Why a command was refused, for the user. Never the command's own text, which is not translated.
+    [[nodiscard]] static QString refusalText(const model::CommandError& error);
+    /// What the status bar says when an action's document, track or value has changed since the action started.
+    [[nodiscard]] static QString staleText();
     [[nodiscard]] bool viewModified() const;
     [[nodiscard]] bool viewRequiresPairedSave() const;
     [[nodiscard]] QString viewSourcePath() const;
@@ -113,15 +134,24 @@ class MainWindow final : public QMainWindow
     bool saveTrackerWithRecoveryPrompt(const QString& path);
     void finishSaving();
     bool saveCsv(const QString& path, const std::string& csv);
-    void refreshEditViews(int track);
+    /// Brings every view to the live document. After an undo or redo, `replayed` is what the step affected, so that a
+    /// track it restored becomes the selected one.
+    void refreshEditViews(std::span<const model::AffectedObject> replayed = {});
     void refreshPlot();
+    /// Creates a track, selects it and shows `hint`, or says why it could not and changes nothing.
+    void createTrack(model::Family family, const std::string& name, const QString& hint);
     void markAt(const QPointF& position);
-    [[nodiscard]] std::optional<std::size_t> selectedVector() const;
     void cancelVectorMark();
-    void markVectorAt(const QPointF& position);
-    void renameSelectedPointMass();
-    void setSelectedPointMassValue();
-    void removeSelectedPointMass();
+    void markVectorAt(const TrackKey& key, const QPointF& position);
+    /// Gives a track's frame the mark or sample `after`, or none, when it still holds `before`. False, with the reason in
+    /// the status bar and nothing changed, when the edit is refused. True without an edit when it holds `after` already.
+    bool writeFrame(const TrackKey& key, int frame, const model::CommandValue& before, const model::CommandValue& after);
+    // Each takes its key by value: the menu or dialog that asks for it can be gone before it returns.
+    void renameTrack(std::optional<TrackKey> key);
+    void setTrackMass(std::optional<TrackKey> key);
+    void removeTrack(std::optional<TrackKey> key);
+    /// Opens the menu of the list's row at a position in the list. Its actions keep the key of that row's track.
+    void showTrackMenu(const QPoint& position);
     void removeCurrentMark();
     void updatePointMassActions();
     void repeatPreviousMark();
@@ -166,7 +196,8 @@ class MainWindow final : public QMainWindow
     QAction* m_EditAxes;
     QAction* m_MeasureDistance;
     QAction* m_MeasureAngle;
-    QComboBox* m_TrackPicker;
+    TrackSelection* m_Tracks; ///< The rows and the selected track, shown by the list and the toolbar's track box.
+    QListView* m_TrackList;
     QComboBox* m_PlotQuantity;
     QCheckBox* m_FitLine;
     QLabel* m_FitSummary;
@@ -180,14 +211,41 @@ class MainWindow final : public QMainWindow
     std::optional<WorkspaceJobToken> m_PlaybackJob;
     std::optional<ImageSequence> m_Sequence;
     std::optional<ImageFrame> m_DisplayedFrame;
-    std::optional<QPointF> m_CalibrationFirst;
-    std::optional<QPointF> m_VectorTail;
-    std::optional<QPointF> m_AxesOrigin;
+    /// What a calibration or axes tool starts from and its result replaces. The result is dropped unless all of it is
+    /// still so, and while another frame is requested.
+    struct CalibrationStart
+    {
+        DocumentKey document;
+        std::optional<Calibration> calibration;
+        std::string lengthUnit;
+        quint64 request = 0;
+
+        bool operator==(const CalibrationStart&) const = default;
+    };
+    [[nodiscard]] CalibrationStart calibrationStart();
+    /// The first point of such a tool, in image pixels.
+    struct PickedPoint
+    {
+        QPointF position;
+        CalibrationStart start;
+    };
+    std::optional<PickedPoint> m_CalibrationFirst;
+    std::optional<PickedPoint> m_AxesOrigin;
+    /// The tail of a vector whose tip is still to come: its track, the frame, what the frame held, and the position.
+    struct VectorTail
+    {
+        TrackKey track;
+        int frame = 0;
+        model::CommandValue before;
+        QPointF position;
+    };
+    std::optional<VectorTail> m_VectorTail;
     QList<QPointF> m_MeasurementPoints;
+    std::optional<TrackKey> m_PlottedTrack;
     struct AutoTrackSession
     {
         TemplateTracker pattern;
-        std::size_t track;
+        TrackKey track;
         int lastFrame;
         QPoint predicted;
     };

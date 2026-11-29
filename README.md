@@ -60,7 +60,7 @@ This differs from Tracker on purpose ([#261](https://github.com/mgradwohl/MoTrac
 
 Use File → Open images to start from an image sequence. Enter its frame rate when known, or enter zero to analyze by frame number.
 
-Choose a point mass from the toolbar or create one in the Tracks menu. Shift-click an image to mark the selected point mass and advance one clip step. Shift+Enter repeats the previous mark. The Tracks menu also lets you rename a point mass, delete it, or remove its mark on the current frame. A new name is refused when Tracker files cannot store it: one that contains a comma, a semicolon, `]]>` or a control or invisible formatting character, that is exactly `null`, or that is longer than 4096 characters; the same rule applies to vectors and to MoTrack-only documents, and the message does not yet say which of these applies ([#401](https://github.com/mgradwohl/MoTrack/issues/401)). Use File → Export measurements to save the current marks as CSV, or File → Export plot data to save the selected series with its frame numbers, times when available, and units. Use File → Save MoTrack copy as to keep the current tracks, calibration, and media references in a `.motrack` project. Keep externally linked media in place when reopening it.
+Choose a point mass in the [track list](#track-list) or the toolbar, or create one in the Tracks menu. Shift-click an image to mark the selected point mass and advance one clip step. Shift+Enter repeats the previous mark. The Tracks menu also lets you rename a point mass, delete it, or remove its mark on the current frame. Within an experiment, every track needs its own name, as in Tracker: a name that any other track has is refused, including one of a vector, a measuring tool or a track MoTrack cannot edit. A name is also refused when Tracker files cannot store it: one that contains a comma, a semicolon, `]]>` or a control or invisible formatting character, that is exactly `null`, or that is longer than 4096 characters. The same rules apply to vectors and to MoTrack-only documents. A refused name stays in the dialog with the reason, so you can correct it. One message covers all the names that Tracker files cannot store, and doesn't say which of those limits a name breaks ([#401](https://github.com/mgradwohl/MoTrack/issues/401)). A file that already has tracks with the same name still opens. Use File → Export measurements to save the current marks as CSV, or File → Export plot data to save the selected series with its frame numbers, times when available, and units. Use File → Save MoTrack copy as to keep the current tracks, calibration, and media references in a `.motrack` project. Keep externally linked media in place when reopening it.
 
 Open a Tracker `.trz` experiment archive from the same project chooser. Every experiment gets a tab, and each can be edited independently. Unopened tabs create their full editor only when selected. Saving the archive includes all member edits and retains its media and unknown files. A `.motrack` copy embeds the complete archive, so it can reopen after the original archive is removed. MoTrack never extracts archive members with unsafe names, such as the absolute `C:/Users/…` files some Tracker 6.1 exports contain, and the status bar reports them. Saved `.trz` files leave out the ones that only duplicate another member and keep the rest unchanged; their names can show the original author's folder or user name. Unlike Tracker, MoTrack refuses an archive whose project name is unsafe, and does not open a project that uses an unsafe-named file. macOS `__MACOSX` files are not shown as experiments. A project that cannot be read is reported while the others open, and the **Experiments** menu lists it with the reason ([details](docs/native-format.md#unsafe-and-non-project-archive-members)).
 
@@ -117,6 +117,35 @@ project replaces the earlier one ([#255](https://github.com/mgradwohl/MoTrack/is
 Choose Tracks → New vector to create an independent vector track, or select an imported vector in the toolbar. Shift-click the tail, then Shift-click the tip to create or replace its arrow on the current frame and advance one clip step. Escape cancels a pending tail; switching frames, tracks, or tools also cancels it. Shift+Enter copies the preceding arrow to the current frame. Rename track, Delete track, Delete mark on this frame, and Undo/Redo work with vectors as well as point masses. Vector tails and components are saved in image pixels and survive reopening a `.motrack` project. Motion plots and measurement CSV export still cover point masses; dependent vector sums are not yet supported.
 
 New Tracker imports also keep their original XML inside the saved `.motrack` file, including settings MoTrack cannot yet edit. Supported imported projects can also be saved back to standard Tracker files as described below; full interchange coverage remains unfinished. Standalone movies and images still use external files. Older native projects still open; archive-backed ones need their original `.trz` until resaved with this version. A project saved by this version uses native format version 7, which earlier MoTrack versions refuse to open; the Tracker file saved beside it stays readable everywhere. Data discarded by earlier versions cannot be recovered. See [native document compatibility](docs/native-format.md#version-7).
+
+### Track list
+
+The list at the side of each experiment and the toolbar's track box show the same tracks and share one selection. **View → Tracks** shows or hides the list. Point masses, vectors and the other tracks come first, then the axes and the calibration and measuring tools. Each experiment keeps its own selection, which isn't saved. Opening a file selects the track that was selected when Tracker saved it. If the file names none, MoTrack selects the first point mass or vector.
+
+MoTrack keeps tracks it cannot edit yet, such as a center of mass, the axes or a tape measure. You can select them, but not rename, mark, plot, track or delete them. Commands for editing them are disabled, or the status bar says why nothing happened. Point to a track in the list to see its Tracker class, why it can't be edited, and whether it uses a deleted track, which prevents saving Tracker files.
+
+After you delete the selected track, nothing is selected, so the next Shift-click cannot mark its neighbor. Undoing a deletion or redoing a creation selects that track. Any other undo or redo keeps your selection, and the status bar names the track that changed. If a track or the experiment changes while a dialog, menu, vector or AutoTracker match is waiting, the result is not applied to another track. Usually the status bar says why; opening another experiment just ends a waiting vector or AutoTracker run.
+
+| Tracker command | MoTrack |
+| --- | --- |
+| Track ▸ New ▸ Point Mass or Vector; the track control's New button | Tracks → New point mass or New vector; **New** in the track list; the toolbar |
+| Track ▸ Select; the track bar's Select button | The track list; the toolbar's track box |
+| A track's own menu | Right-click a track in the list: Rename track…, Set mass… (point masses) and Delete track |
+| Show or hide the track control | View → Tracks |
+| Name… | Tracks → Rename track…; F2 in the list; the list's right-click menu |
+| The track bar's mass field | Tracks → Set mass…; the list's right-click menu |
+| Delete; Edit ▸ Delete ▸ *track* | Tracks → Delete track; the Delete key in the list; the list's right-click menu |
+| Edit ▸ Delete ▸ Selected Step | Tracks → Delete mark on this frame |
+
+These differences from Tracker are intentional:
+
+- A docked list replaces Tracker's floating track control. It can be moved to another side of the window, but it doesn't float. Right-clicking a track opens its menu without selecting the track.
+- The list shows created point masses before created vectors. Tracker lists both in the order you created them.
+- Undoing a deletion restores the same track in its old place, with its links to other tracks. Tracker adds a new copy at the end of its list ([#287](https://github.com/mgradwohl/MoTrack/issues/287)). MoTrack also selects the restored track.
+- When a file names no selected track, MoTrack selects one; Tracker selects none.
+- Like Tracker's Select menu, the list leaves out perspective tracks. MoTrack keeps them in the file. If the saved selection is one, MoTrack selects the first point mass or vector instead.
+- A file can turn off some of Tracker's features, and Tracker then leaves the axes or calibration tools for those features out of its menu. MoTrack doesn't read that setting, so it still lists them.
+- An empty name, or a mass below 1E-30, is refused with a message. Tracker ignores an empty name, and raises a typed mass below 1E-30, including a negative one, to 1E-30.
 
 ### Record a clip from a camera
 

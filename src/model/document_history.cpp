@@ -2,8 +2,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <ranges>
 #include <stdexcept>
+#include <unordered_map>
 #include <utility>
+#include <variant>
 
 namespace motrack::model
 {
@@ -41,6 +44,11 @@ std::uint64_t DocumentHistory::documentRevision() const noexcept
     return m_DocumentRevision;
 }
 
+std::uint64_t DocumentHistory::assignmentCount() const noexcept
+{
+    return m_AssignmentCount;
+}
+
 bool DocumentHistory::canUndo() const noexcept
 {
     return m_Head != 0;
@@ -49,6 +57,50 @@ bool DocumentHistory::canUndo() const noexcept
 bool DocumentHistory::canRedo() const noexcept
 {
     return m_Head < m_Entries.size();
+}
+
+std::vector<AffectedObject> DocumentHistory::affectedObjects(HistoryStep step) const
+{
+    const bool undo = step == HistoryStep::Undo;
+    if (undo ? !canUndo() : !canRedo())
+    {
+        return {};
+    }
+    std::vector<AffectedObject> affected;
+    struct Touched
+    {
+        std::size_t place;
+        bool liveBefore;
+    };
+    std::unordered_map<ObjectId, Touched> touched;
+    // Members in the order they apply, without recursion however deeply batches are nested.
+    std::vector<const Command*> pending{&m_Entries[undo ? m_Head - 1 : m_Head].next};
+    while (!pending.empty())
+    {
+        const auto* command = pending.back();
+        pending.pop_back();
+        if (const auto* batch = std::get_if<Batch>(command))
+        {
+            for (const auto& member : std::views::reverse(batch->commands))
+            {
+                pending.push_back(&member);
+            }
+            continue;
+        }
+        const auto* insert = std::get_if<Insert>(command);
+        const auto* remove = std::get_if<Remove>(command);
+        const auto id = insert != nullptr ? insert->object.id : remove != nullptr ? remove->object : std::get<SetField>(*command).object;
+        // Only an insertion addresses an object that is not live, so the first command tells whether it was.
+        const auto [found, added] = touched.try_emplace(id, Touched{.place = affected.size(), .liveBefore = insert == nullptr});
+        if (added)
+        {
+            affected.push_back({.object = id});
+        }
+        affected[found->second.place].change = remove != nullptr          ? ObjectChange::Removed
+                                               : found->second.liveBefore ? ObjectChange::Edited
+                                                                          : ObjectChange::Restored;
+    }
+    return affected;
 }
 
 void DocumentHistory::reserveEntry()
@@ -218,6 +270,7 @@ void DocumentHistory::assign(TrackerDocument& live, TrackerDocument incoming)
 {
     install(live, std::move(incoming));
     clear();
+    ++m_AssignmentCount;
 }
 
 void DocumentHistory::replace(TrackerDocument& live, TrackerDocument incoming)
@@ -229,6 +282,7 @@ void DocumentHistory::replace(TrackerDocument& live, TrackerDocument incoming)
     auto installed = replacementValue(std::move(incoming), live);
     live.swap(installed);
     clear();
+    ++m_AssignmentCount;
 }
 
 void DocumentHistory::update(TrackerDocument& live, TrackerDocument next)
