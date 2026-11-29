@@ -79,6 +79,9 @@ add to the merge requirements above and waive none of them.
   only after all reviews, for a PR that shares nothing with an open PR or an announced merge. If `main` then changes
   something that the PR uses, turn it off and check the rule again. Merge shared code by hand. GitHub deletes the
   remote branch after a merge; the local branch and worktree still need cleanup.
+- **Both agents may change the project's GitHub settings** to make the project better, safer or faster (maintainer
+  decision of 2026-11-29). Post every change and the old setting on #404 before making it. This allows no weaker
+  checks, administrator bypasses, releases or signing.
 - **A PR that changes only documentation** skips CI's long steps
   ([how it is decided](CONTRIBUTING.md#checks-before-a-pull-request)). It still needs its review and all seven checks.
 - **Announce merges to shared code** with `MERGE-INTENT: #n — <areas>` on #404: `src/model/*`,
