@@ -1,5 +1,6 @@
 #include "document_session.hpp"
 
+#include "reduced_documents.hpp"
 #include "save_observation.hpp"
 #include "tracker_archive.hpp"
 
@@ -67,11 +68,11 @@ TEST(DocumentSession, IsolatesDataHistoriesAndSaveCheckpointsBetweenDocuments)
     EXPECT_EQ(first.sourcePath(), QFileInfo(source).absoluteFilePath());
     ASSERT_TRUE(first.history.undo(first.document.project));
     EXPECT_TRUE(first.history.isModified());
-    EXPECT_EQ(second.document.project.pointMasses.front().name, "second");
+    EXPECT_EQ(motrack::test::reduced(second.document.project).pointMasses.front().name, "second");
     EXPECT_FALSE(second.history.canRedo());
     ASSERT_TRUE(first.history.redo(first.document.project));
     EXPECT_FALSE(first.history.isModified());
-    EXPECT_EQ(first.document.project.pointMasses.front().name, "first");
+    EXPECT_EQ(motrack::test::reduced(first.document.project).pointMasses.front().name, "first");
 }
 
 TEST(DocumentSession, RejectsOldCompletionsAfterReplacementAndResetsOnlyTheReplacedDocument)
@@ -85,7 +86,7 @@ TEST(DocumentSession, RejectsOldCompletionsAfterReplacementAndResetsOnlyTheRepla
     session.replace({}, destination);
     EXPECT_FALSE(session.history.canUndo());
     EXPECT_FALSE(session.history.isModified());
-    EXPECT_TRUE(session.document.project.pointMasses.empty());
+    EXPECT_TRUE(motrack::test::reduced(session.document.project).pointMasses.empty());
     EXPECT_EQ(session.nativeSavePath(), destination);
     for (const bool success : {false, true})
     {
@@ -140,7 +141,7 @@ TEST(DocumentSession, AnOwnedSaveSnapshotOutlivesReplacementAndRetainsArchiveAnd
     const auto extracted = archive->root();
     archive.reset();
     session.replace({}, temporary.filePath("replacement.trk"));
-    EXPECT_FALSE(session.document.trackerSource);
+    EXPECT_FALSE(motrack::test::source(session.document));
     EXPECT_FALSE(session.document.archivePayload);
     EXPECT_FALSE(session.document.archiveMember);
     ASSERT_TRUE(QFileInfo::exists(ownedPath));
@@ -152,8 +153,8 @@ TEST(DocumentSession, AnOwnedSaveSnapshotOutlivesReplacementAndRetainsArchiveAnd
     EXPECT_FALSE(QFileInfo::exists(ownedPath));
     EXPECT_FALSE(QFileInfo::exists(extracted));
     const auto reopened = motrack::readWorkspaceDocument(destination);
-    EXPECT_EQ(reopened.project.pointMasses.front().name, "saved snapshot");
-    EXPECT_TRUE(reopened.trackerSource);
+    EXPECT_EQ(motrack::test::reduced(reopened.project).pointMasses.front().name, "saved snapshot");
+    EXPECT_TRUE(motrack::test::source(reopened));
     EXPECT_TRUE(reopened.archivePayload);
     EXPECT_EQ(reopened.archiveMember, "image-sequence.trk");
 }
@@ -344,7 +345,7 @@ TEST(DocumentSession, RecoveryPreservesANativeOnlySaveAsTarget)
     EXPECT_EQ(session.standardSavePath(), partial.standardPath);
     EXPECT_TRUE(session.recoveryPath().isEmpty());
     EXPECT_TRUE(session.isModified());
-    EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(copy).project.pointMasses.at(0).mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(copy).project).pointMasses.at(0).mass, 7);
 }
 
 TEST(DocumentSession, DelayedRecoveryCannotRemoveANewerTransactionAtTheSamePath)
@@ -734,7 +735,7 @@ TEST(DocumentSession, OlderWriteCallbacksCannotReplaceNewerMediaBindingsOrDestin
                 ASSERT_TRUE(QFile::remove(alias));
             ASSERT_TRUE(QFile::link(temporary.filePath(directory), alias));
 #endif
-            for (const auto& reference : snapshot.project.clip.mediaReferences)
+            for (const auto& reference : motrack::test::reduced(snapshot.project).clip.mediaReferences)
             {
                 const auto name = QFileInfo(QString::fromStdString(reference)).fileName();
                 const auto path = temporary.filePath(directory + '/' + name);
@@ -759,13 +760,13 @@ TEST(DocumentSession, OlderWriteCallbacksCannotReplaceNewerMediaBindingsOrDestin
         ASSERT_TRUE(QFile::remove(temporary.filePath("images")));
 #endif
         ASSERT_TRUE(QFile::remove(source));
-        for (const auto& reference : snapshot.project.clip.mediaReferences)
+        for (const auto& reference : motrack::test::reduced(snapshot.project).clip.mediaReferences)
             ASSERT_TRUE(QFile::remove(temporary.filePath("first/" + QFileInfo(QString::fromStdString(reference)).fileName())));
         ASSERT_TRUE(QDir(temporary.path()).rmdir("first"));
         const auto saved = motrack::writePairedDocuments(temporary.filePath("final.trk"), session.document, source);
         ASSERT_EQ(saved.status, motrack::PairedSaveStatus::Saved);
         const auto reopened = motrack::readWorkspaceDocument(saved.nativePath);
-        EXPECT_EQ(reopened.project.clip.mediaReferences.front(), "second/frame0.png");
+        EXPECT_EQ(motrack::test::reduced(reopened.project).clip.mediaReferences.front(), "second/frame0.png");
         EXPECT_EQ(session.completePairedSave(session.saveCheckpoint(), saved), motrack::SaveOutcome::Saved);
         EXPECT_FALSE(session.isModified());
     }
@@ -790,7 +791,7 @@ TEST(DocumentSession, MixedNativeAndPairedCallbacksKeepTheLatestNativeDestinatio
             {
                 const auto directory = index == 0 ? QString("first-images") : QString("second-images");
                 ASSERT_TRUE(QDir(temporary.path()).mkpath(directory));
-                for (const auto& reference : snapshots.at(index).project.clip.mediaReferences)
+                for (const auto& reference : motrack::test::reduced(snapshots.at(index).project).clip.mediaReferences)
                 {
                     const auto name = QFileInfo(QString::fromStdString(reference)).fileName();
                     const auto path = temporary.filePath(directory + '/' + name);
@@ -830,13 +831,14 @@ TEST(DocumentSession, MixedNativeAndPairedCallbacksKeepTheLatestNativeDestinatio
             EXPECT_EQ(session.standardSavePath(), standard);
             EXPECT_EQ(session.document.mediaLocations, snapshots.back().mediaLocations);
             EXPECT_FALSE(session.isModified());
-            EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(native).project.pointMasses.front().mass, 5);
-            EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(paired.nativePath).project.pointMasses.front().mass, 5);
+            EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).pointMasses.front().mass, 5);
+            EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(paired.nativePath).project).pointMasses.front().mass, 5);
             for (const auto& location : snapshots.front().mediaLocations)
                 ASSERT_TRUE(QFile::remove(location));
             const auto saved = motrack::writePairedDocuments(session.standardSavePath(), session.document, source);
             ASSERT_EQ(saved.status, motrack::PairedSaveStatus::Saved);
-            EXPECT_EQ(motrack::readWorkspaceDocument(saved.nativePath).project.clip.mediaReferences.front(), "second-images/frame0.png");
+            EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(saved.nativePath).project).clip.mediaReferences.front(),
+                      "second-images/frame0.png");
             EXPECT_EQ(session.completePairedSave(session.saveCheckpoint(), saved), motrack::SaveOutcome::Saved);
             EXPECT_FALSE(session.isModified());
         }
@@ -858,7 +860,7 @@ TEST(DocumentSession, NewerStandardOnlyCompletionRetainsItsMediaWhenAdoptingAnOl
         const auto nativeResult = motrack::writeNativeDocument(native, snapshot);
         ASSERT_TRUE(QDir(temporary.path()).mkpath("new-images"));
         snapshot = session.document;
-        for (const auto& reference : snapshot.project.clip.mediaReferences)
+        for (const auto& reference : motrack::test::reduced(snapshot.project).clip.mediaReferences)
         {
             const auto name = QFileInfo(QString::fromStdString(reference)).fileName();
             const auto path = temporary.filePath("new-images/" + name);
@@ -894,7 +896,8 @@ TEST(DocumentSession, NewerStandardOnlyCompletionRetainsItsMediaWhenAdoptingAnOl
         ASSERT_EQ(session.completePairedRecovery(recoveryCheckpoint, paired.recoveryPath, recovered), motrack::SaveOutcome::Recovered);
         const auto saved = motrack::writePairedDocuments(paired.standardPath, session.document, source);
         ASSERT_EQ(saved.status, motrack::PairedSaveStatus::Saved);
-        EXPECT_EQ(motrack::readWorkspaceDocument(saved.nativePath).project.clip.mediaReferences.front(), "new-images/frame0.png");
+        EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(saved.nativePath).project).clip.mediaReferences.front(),
+                  "new-images/frame0.png");
         EXPECT_EQ(session.completePairedSave(session.saveCheckpoint(), saved), motrack::SaveOutcome::Saved);
         EXPECT_FALSE(session.isModified());
     }
@@ -1052,14 +1055,14 @@ TEST(DocumentSession, RecoveryOfAnOlderRecordedSnapshotCannotClearNewEdits)
     const auto recovery = motrack::recoverPairedDocuments(partial.recoveryPath);
     ASSERT_EQ(recovery.status, motrack::PairedSaveStatus::Saved);
     EXPECT_EQ(session.completePairedRecovery(session.saveCheckpoint(), partial.recoveryPath, recovery), motrack::SaveOutcome::Recovered);
-    EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(recovery.nativePath).project.pointMasses.at(0).mass, 5);
-    EXPECT_DOUBLE_EQ(session.document.project.pointMasses.at(0).mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(recovery.nativePath).project).pointMasses.at(0).mass, 5);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(session.document.project).pointMasses.at(0).mass, 7);
     EXPECT_TRUE(session.isModified());
     const auto current = motrack::writePairedDocuments(recovery.standardPath, session.document, source);
     ASSERT_EQ(current.status, motrack::PairedSaveStatus::Saved);
     EXPECT_EQ(session.completePairedSave(session.saveCheckpoint(), current), motrack::SaveOutcome::Saved);
     EXPECT_FALSE(session.isModified());
-    EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(current.nativePath).project.pointMasses.at(0).mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(current.nativePath).project).pointMasses.at(0).mass, 7);
 }
 
 TEST(DocumentSession, NativeCommitHoldsTheDestinationLockUntilItsObservationIsStamped)
@@ -1091,7 +1094,7 @@ TEST(DocumentSession, NativeCommitHoldsTheDestinationLockUntilItsObservationIsSt
                 EXPECT_EQ(progress, motrack::PairedSaveProgress::NativeSaved);
                 observed = true;
                 // Force the competing old write precisely after replacement, before stamping.
-                EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(native).project.pointMasses.at(0).mass, 7);
+                EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).pointMasses.at(0).mass, 7);
                 if (paired)
                 {
                     const auto blocked = motrack::writePairedDocuments(target, oldSnapshot, native);
@@ -1112,20 +1115,20 @@ TEST(DocumentSession, NativeCommitHoldsTheDestinationLockUntilItsObservationIsSt
                         EXPECT_EQ(error.conflict(), motrack::SaveDestinationConflict::Busy);
                     }
                 }
-                EXPECT_EQ(motrack::readWorkspaceDocument(native).project, snapshot.project);
+                EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project), motrack::test::reduced(snapshot.project));
             });
         ASSERT_TRUE(observed);
         ASSERT_TRUE(current.saved);
         EXPECT_GT(current.observation, 0);
         EXPECT_EQ(session.completeSave(currentCheckpoint, native, current), motrack::SaveOutcome::Saved);
         EXPECT_FALSE(session.isModified());
-        EXPECT_EQ(motrack::readWorkspaceDocument(native).project, snapshot.project);
+        EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project), motrack::test::reduced(snapshot.project));
 
         const auto old = motrack::writeNativeDocument(native, oldSnapshot);
         EXPECT_GT(old.observation, current.observation);
         EXPECT_EQ(session.completeSave(oldCheckpoint, native, old), motrack::SaveOutcome::Stale);
         EXPECT_TRUE(session.isModified());
-        EXPECT_EQ(motrack::readWorkspaceDocument(native).project, oldSnapshot.project);
+        EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project), motrack::test::reduced(oldSnapshot.project));
     }
 }
 
@@ -1154,7 +1157,7 @@ TEST(DocumentSession, ReorderedSuccessfulWritesCannotClearAStaleDiskSnapshot)
             EXPECT_EQ(session.completePairedSave(oldCheckpoint, old), motrack::SaveOutcome::Stale);
             EXPECT_EQ(session.completePairedSave(currentCheckpoint, current), motrack::SaveOutcome::Stale);
             EXPECT_TRUE(session.history.isModified(motrack::SaveTarget::Tracker));
-            EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(target).project.pointMasses.at(0).mass, 5);
+            EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).pointMasses.at(0).mass, 5);
         }
         else
         {
@@ -1164,7 +1167,7 @@ TEST(DocumentSession, ReorderedSuccessfulWritesCannotClearAStaleDiskSnapshot)
             EXPECT_EQ(session.completeSave(currentCheckpoint, native, current), motrack::SaveOutcome::Superseded);
         }
         EXPECT_TRUE(session.isModified());
-        EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(native).project.pointMasses.at(0).mass, 5);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).pointMasses.at(0).mass, 5);
         const auto freshCheckpoint = session.saveCheckpoint();
         if (paired)
         {
@@ -1177,7 +1180,7 @@ TEST(DocumentSession, ReorderedSuccessfulWritesCannotClearAStaleDiskSnapshot)
             EXPECT_EQ(session.completeSave(freshCheckpoint, native, fresh), motrack::SaveOutcome::Saved);
         }
         EXPECT_FALSE(session.isModified());
-        EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(native).project.pointMasses.at(0).mass, 7);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).pointMasses.at(0).mass, 7);
     }
 }
 
@@ -1441,18 +1444,18 @@ TEST(DocumentSession, RestoreSavedModelSurvivesBranchedHistoryAndNeverRecyclesTr
     ASSERT_EQ(session.completeSave(session.saveCheckpoint(), "saved.motrack", nativeCompletion()), motrack::SaveOutcome::Saved);
     ASSERT_TRUE(session.history.undo(project));
     ASSERT_TRUE(session.history.createPointMass(project, "discarded"));
-    const auto discardedId = project.pointMasses.back().id;
+    const auto discardedId = motrack::test::reduced(project).pointMasses.back().id;
     ASSERT_TRUE(session.history.setPointMassValue(project, 0, 11));
     ASSERT_TRUE(session.restoreSavedProject());
-    EXPECT_DOUBLE_EQ(project.pointMasses.front().mass, 7);
-    EXPECT_EQ(project.pointMasses.size(), 1u);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(project).pointMasses.front().mass, 7);
+    EXPECT_EQ(motrack::test::reduced(project).pointMasses.size(), 1u);
     EXPECT_EQ(session.saveCheckpoint().identity, identity);
     EXPECT_FALSE(session.history.canUndo());
     EXPECT_FALSE(session.history.canRedo());
     EXPECT_FALSE(session.isModified());
     EXPECT_TRUE(session.history.isModified(motrack::SaveTarget::Tracker));
     ASSERT_TRUE(session.history.createPointMass(project, "new"));
-    EXPECT_GT(project.pointMasses.back().id, discardedId);
+    EXPECT_GT(motrack::test::reduced(project).pointMasses.back().id, discardedId);
 }
 
 TEST(DocumentSession, RestoreUsesLatestPublishedSnapshotEvenWithNewerEditsAndReversedCallbacks)
@@ -1473,7 +1476,7 @@ TEST(DocumentSession, RestoreUsesLatestPublishedSnapshotEvenWithNewerEditsAndRev
     EXPECT_EQ(session.completeSave(oldCheckpoint, "old.motrack", oldResult, &oldSnapshot), motrack::SaveOutcome::Superseded);
     EXPECT_TRUE(session.isModified());
     ASSERT_TRUE(session.restoreSavedProject());
-    EXPECT_DOUBLE_EQ(project.pointMasses.front().mass, 9);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(project).pointMasses.front().mass, 9);
     EXPECT_EQ(QFileInfo(session.nativeSavePath()).fileName(), "latest.motrack");
     EXPECT_FALSE(session.isModified());
 }
@@ -1489,13 +1492,13 @@ TEST(DocumentSession, RestoreRefusesUnknownStaleBaselineUntilFreshSaveAndIgnores
     EXPECT_EQ(session.completeSave(checkpoint, "unknown.motrack", nativeCompletion()), motrack::SaveOutcome::Stale);
     EXPECT_FALSE(session.canRestoreSavedProject());
     EXPECT_FALSE(session.restoreSavedProject());
-    EXPECT_DOUBLE_EQ(project.pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(project).pointMasses.front().mass, 7);
     EXPECT_EQ(session.completeSave(session.saveCheckpoint(), "failed.motrack", nativeCompletion(false)), motrack::SaveOutcome::Failed);
     EXPECT_FALSE(session.canRestoreSavedProject());
     EXPECT_EQ(session.completeSave(session.saveCheckpoint(), "fresh.motrack", nativeCompletion()), motrack::SaveOutcome::Saved);
     ASSERT_TRUE(session.history.setPointMassValue(project, 0, 9));
     ASSERT_TRUE(session.restoreSavedProject());
-    EXPECT_DOUBLE_EQ(project.pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(project).pointMasses.front().mass, 7);
     session.replace({.project = original, .movieFrameTimes = {}}, "replacement.motrack");
     EXPECT_EQ(session.completeSave(checkpoint, "old.motrack", nativeCompletion(), &original), motrack::SaveOutcome::Replaced);
     ASSERT_TRUE(session.history.setPointMassValue(project, 0, 13));

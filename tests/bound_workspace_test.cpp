@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include "reduced_documents.hpp"
 #include "template_tracker.hpp"
 #include "track_identity.hpp"
 #include "tracker_archive.hpp"
@@ -74,14 +75,24 @@ motrack::WorkspaceSession::OpenedSource addGroup(motrack::WorkspaceContext& work
 motrack::WorkspaceSession::OpenedSource addTrackingExperiment(motrack::WorkspaceContext& workspace, const QTemporaryDir& temporary)
 {
     motrack::WorkspaceDocument document;
-    document.project.pointMasses.push_back(
-        {.name = "Ball", .marks = {{.frame = 0, .x = 22, .y = 22}}, .id = motrack::allocateTrackId(document.project)});
-    document.project.clip.frameDurationMs = 50;
-    document.project.lengthUnit = "cm";
+    motrack::test::changeProject(document,
+                                 [&](motrack::LegacyProject& project)
+                                 {
+                                     project.pointMasses.push_back({.name = "Ball",
+                                                                    .marks = {{.frame = 0, .x = 22, .y = 22}},
+                                                                    .id = motrack::allocateTrackId(project)});
+                                 });
+    motrack::test::changeProject(document,
+                                 [&](motrack::LegacyProject& project)
+                                 {
+                                     project.clip.frameDurationMs = 50;
+                                     project.lengthUnit = "cm";
+                                 });
     for (int frame = 0; frame < 3; ++frame)
     {
         const auto name = QString("frame%1.png").arg(frame);
-        document.project.clip.mediaReferences.push_back(name.toStdString());
+        motrack::test::changeProject(document,
+                                     [&](motrack::LegacyProject& project) { project.clip.mediaReferences.push_back(name.toStdString()); });
         QImage image(64, 48, QImage::Format_Grayscale8);
         image.fill(30);
         for (int y = -5; y <= 5; ++y)
@@ -150,7 +161,7 @@ TEST(BoundWorkspace, IndependentViewsKeepPlayheadsHistoriesAndSaveDestinations)
     EXPECT_EQ(aSlider->value(), 2);
     EXPECT_EQ(bSlider->value(), 1);
     first.findChild<QAction*>("undoEdit")->trigger();
-    EXPECT_DOUBLE_EQ(workspace->session().project(b.documents[0]).pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace->session().project(b.documents[0])).pointMasses.front().mass, 7);
     first.findChild<QAction*>("redoEdit")->trigger();
     const auto native = temporary.filePath("first.motrack");
     const auto standard = temporary.filePath("second.trk");
@@ -161,8 +172,8 @@ TEST(BoundWorkspace, IndependentViewsKeepPlayheadsHistoriesAndSaveDestinations)
     EXPECT_FALSE(second.isWindowModified());
     EXPECT_EQ(workspace->session().nativeSavePath(a.source), native);
     EXPECT_EQ(workspace->session().standardSavePath(b.source), standard);
-    EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(native).project.pointMasses.front().mass, 6);
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(standard).project.pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).pointMasses.front().mass, 6);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(standard).project).pointMasses.front().mass, 7);
     ASSERT_TRUE(editMass(second, 9));
     ASSERT_TRUE(second.saveWorkspace(temporary.filePath("second-copy.motrack")));
     EXPECT_TRUE(second.isWindowModified()); // Native-only copy cannot clear the established Tracker obligation.
@@ -171,7 +182,7 @@ TEST(BoundWorkspace, IndependentViewsKeepPlayheadsHistoriesAndSaveDestinations)
     first.openMovie("missing.mov");
     first.openProject("missing.trk");
     EXPECT_FALSE(first.findChild<QAction*>("openProject")->isEnabled());
-    EXPECT_DOUBLE_EQ(workspace->session().project(a.documents[0]).pointMasses.front().mass, 6);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace->session().project(a.documents[0])).pointMasses.front().mass, 6);
     EXPECT_FALSE(first.saveWorkspace(temporary.filePath("wrong.trk")));
     EXPECT_FALSE(first.saveTrackerProject(temporary.filePath("wrong.trz")));
     EXPECT_FALSE(first.saveWorkspace(temporary.filePath("missing/child.motrack")));
@@ -195,8 +206,8 @@ TEST(BoundWorkspace, HiddenArchiveMemberEditsAndUndoSurviveViewDestructionAndWho
     ASSERT_TRUE(second.saveWorkspace(native));
     const auto reopened = motrack::readArchiveGroup(native);
     ASSERT_EQ(reopened.members.size(), 2u);
-    EXPECT_DOUBLE_EQ(reopened.members[0].document.project.pointMasses.front().mass, 6);
-    EXPECT_DOUBLE_EQ(reopened.members[1].document.project.pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(reopened.members[0].document.project).pointMasses.front().mass, 6);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(reopened.members[1].document.project).pointMasses.front().mass, 7);
     first = std::make_unique<motrack::MainWindow>(workspace, source.documents[0]);
     EXPECT_EQ(workspace->session().documentCheckpoint(source.documents[0]).identity, firstCheckpoint.identity);
     EXPECT_TRUE(first->findChild<QAction*>("undoEdit")->isEnabled());
@@ -208,13 +219,15 @@ TEST(BoundWorkspace, HiddenArchiveMemberEditsAndUndoSurviveViewDestructionAndWho
     EXPECT_FALSE(first->isWindowModified());
     ASSERT_TRUE(QTest::qWaitFor([&] { return !second.isWindowModified(); }));
     const auto archive = motrack::TrackerArchive::open(standard);
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(archive.projectPath("experiment.trk")).project.pointMasses.front().mass, 6);
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(archive.projectPath("second.trk")).project.pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::importTrackerDocument(archive.projectPath("experiment.trk")).project).pointMasses.front().mass, 6);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::importTrackerDocument(archive.projectPath("second.trk")).project).pointMasses.front().mass, 7);
     ASSERT_TRUE(editMass(*first, 8));
     ASSERT_TRUE(first->close()); // View close retains unsaved edits; the future shell owns explicit source discard.
-    EXPECT_DOUBLE_EQ(workspace->session().project(source.documents[0]).pointMasses.front().mass, 8);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace->session().project(source.documents[0])).pointMasses.front().mass, 8);
     ASSERT_TRUE(second.saveTrackerProject(standard));
-    EXPECT_DOUBLE_EQ(motrack::readArchiveGroup(native).members[0].document.project.pointMasses.front().mass, 8);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readArchiveGroup(native).members[0].document.project).pointMasses.front().mass, 8);
 }
 
 QByteArray fileBytes(const QString& path)
@@ -322,12 +335,13 @@ TEST(BoundWorkspace, ZipExperimentsSaveToANewTrzPairAndNeverReplaceTheZip)
     EXPECT_EQ(fileBytes(zip), original);
     const auto standard = motrack::TrackerArchive::open(trz);
     EXPECT_EQ(standard.projects(), (QStringList{"experiment.trk", "second.trk"}));
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(standard.projectPath("experiment.trk")).project.pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::importTrackerDocument(standard.projectPath("experiment.trk")).project).pointMasses.front().mass, 7);
     // The companion embeds the original .zip bytes and reopens with the edit.
     const auto native = motrack::readArchiveGroup(companion);
     EXPECT_EQ(native.archive->sourceDigest(), QCryptographicHash::hash(original, QCryptographicHash::Sha256));
     ASSERT_EQ(native.members.size(), 2u);
-    EXPECT_DOUBLE_EQ(native.members[0].document.project.pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(native.members[0].document.project).pointMasses.front().mass, 7);
 }
 
 TEST(BoundWorkspace, ZipExperimentsOfferAFreeNameWhenTheTrzOrItsCompanionExists)
@@ -550,8 +564,8 @@ TEST(BoundWorkspace, NewerLiveEditsStayDirtyWhenAnOlderViewSaveFinishes)
     const auto path = temporary.filePath("older.motrack");
     EXPECT_FALSE(view.saveWorkspace(path));
     EXPECT_TRUE(view.isWindowModified());
-    EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(path).project.pointMasses.front().mass, 8);
-    EXPECT_DOUBLE_EQ(workspace->session().project(source.documents[0]).pointMasses.front().mass, 9);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(path).project).pointMasses.front().mass, 8);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace->session().project(source.documents[0])).pointMasses.front().mass, 9);
     ASSERT_TRUE(view.saveWorkspace(path));
     EXPECT_FALSE(view.isWindowModified());
 }
@@ -609,7 +623,9 @@ TEST(BoundWorkspace, RecoversWholeGroupBeforeCapturingFreshEditsAndRetainsCancel
     ASSERT_TRUE(view.saveTrackerProject(path, true));
     EXPECT_TRUE(workspace->session().recoveryPath(source.source).isEmpty());
     EXPECT_FALSE(view.isWindowModified());
-    EXPECT_DOUBLE_EQ(motrack::readArchiveGroup(temporary.filePath("recover.motrack")).members[0].document.project.pointMasses.front().mass,
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readArchiveGroup(temporary.filePath("recover.motrack")).members[0].document.project)
+                         .pointMasses.front()
+                         .mass,
                      9);
 }
 
@@ -658,11 +674,14 @@ TEST(BoundWorkspace, TrackingContinuesThroughSavingAndClosingAnotherRetainedView
     EXPECT_EQ(marks->item(1, 2)->text(), "28");
     EXPECT_EQ(marks->item(2, 2)->text(), "34");
     EXPECT_TRUE(first.isWindowModified());
-    EXPECT_EQ(workspace->session().project(a.documents[0]).lengthUnit, "cm");
-    EXPECT_EQ(workspace->session().project(a.documents[0]).clip.frameDurationMs, 50);
+    EXPECT_EQ(motrack::test::reduced(workspace->session().project(a.documents[0])).lengthUnit, "cm");
+    EXPECT_EQ(motrack::test::reduced(workspace->session().project(a.documents[0])).clip.frameDurationMs, 50);
     EXPECT_DOUBLE_EQ(workspace->session().document(b.documents[0]).movieFrameTimes.at(1), .125);
     ASSERT_TRUE(first.saveWorkspace(temporary.filePath("finished.motrack")));
-    EXPECT_EQ(motrack::readWorkspaceDocument(temporary.filePath("finished.motrack")).project.pointMasses.front().marks.size(), 3u);
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(temporary.filePath("finished.motrack")).project)
+                  .pointMasses.front()
+                  .marks.size(),
+              3u);
 }
 
 TEST(BoundWorkspace, CancelledPendingMatchesResetControlsAndAllowTrackingToRestart)
@@ -743,13 +762,23 @@ TEST(BoundWorkspace, CancellingPendingMovieFramesResetsTrackingAndPlaybackWithou
                 FAIL() << "Movie fixture has no textured tracking patch.";
             motrack::WorkspaceDocument movie;
             movie.movie = true;
-            movie.project.clip.stepCount = 4;
-            movie.project.clip.sourceFrameCount = 4;
-            movie.project.clip.mediaReferences.push_back(moviePath.toStdString());
-            movie.project.pointMasses.push_back(
-                {.name = "Movie point",
-                 .marks = {{.frame = 0, .x = static_cast<double>(center->x()), .y = static_cast<double>(center->y())}},
-                 .id = motrack::allocateTrackId(movie.project)});
+            motrack::test::changeProject(movie,
+                                         [&](motrack::LegacyProject& project)
+                                         {
+                                             project.clip.stepCount = 4;
+                                             project.clip.sourceFrameCount = 4;
+                                         });
+            motrack::test::changeProject(
+                movie, [&](motrack::LegacyProject& project) { project.clip.mediaReferences.push_back(moviePath.toStdString()); });
+            motrack::test::changeProject(
+                movie,
+                [&](motrack::LegacyProject& project)
+                {
+                    project.pointMasses.push_back(
+                        {.name = "Movie point",
+                         .marks = {{.frame = 0, .x = static_cast<double>(center->x()), .y = static_cast<double>(center->y())}},
+                         .id = motrack::allocateTrackId(project)});
+                });
             auto incoming = std::make_unique<motrack::DocumentSession>();
             const auto path = temporary.filePath("movie.motrack");
             incoming->replace(std::move(movie), path);

@@ -1,5 +1,6 @@
 #include "tracker_writer.hpp"
 
+#include "legacy_view.hpp"
 #include "local_media_path.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_archive_writer.hpp"
@@ -123,7 +124,9 @@ std::string prepareTrackerDocument(const QString& path,
                                    const QString& mediaProjectPath,
                                    const ReferenceSpelling& spelling = {})
 {
-    if (!document.trackerSource)
+    // B1's composition still exports the reduced model: the legacy view of this snapshot and its source view.
+    const auto sourceView = trackerSourceView(document);
+    if (!sourceView)
         throw ProjectError("Tracker export requires its original source.");
     if (!document.trackerSourceRefusal.empty())
         throw ProjectError("Tracker export is unavailable: this MoTrack cannot read the copy of the original Tracker file kept in the "
@@ -133,10 +136,10 @@ std::string prepareTrackerDocument(const QString& path,
         throw ProjectError("Tracker export is unavailable: an earlier MoTrack read the Tracker file's frame shift, calibration keys, "
                            "frame data or mass unit differently, and the measurements it saved could not be updated safely. Import "
                            "the Tracker file again.");
-    const auto& source = *document.trackerSource;
+    const auto& source = *sourceView;
     require(!document.useDisplayOrientation && !document.archivePayload && !document.archiveMember && document.archiveReference.empty());
     require(document.movie ? document.alignMovieToClip && !document.movieFrameTimes.empty() : document.movieFrameTimes.empty());
-    auto project = document.project;
+    auto project = legacyProject(document.project);
     const auto media = document.movie ? LinkedMedia::Movie : project.clip.mediaReferences.empty() ? LinkedMedia::None : LinkedMedia::Images;
     if (media != LinkedMedia::None)
     {
@@ -192,15 +195,15 @@ namespace
 std::string prepareArchiveMember(const WorkspaceDocument& document, const std::atomic_bool* cancelled)
 {
     require(!cancelled || !cancelled->load());
-    if (!document.archivePayload || !document.archiveMember || !document.trackerSource)
+    const auto& source = document.project.baseline();
+    if (!document.archivePayload || !document.archiveMember || !source)
         throw ProjectError("Tracker archive export requires its original archive and selected project.");
+    const auto& references = document.project.media().references;
     // Tracker 6.3.5 does not extract archived AVI files for Xuggle (#140). Limit this
     // adapter to the MOV container covered by actual archive load/save/reopen acceptance.
     if (document.movie)
-        require(
-            document.project.clip.mediaReferences.size() == 1 &&
-            QFileInfo(QString::fromStdString(document.project.clip.mediaReferences.front())).suffix().compare("mov", Qt::CaseInsensitive) ==
-                0);
+        require(references.size() == 1 &&
+                QFileInfo(QString::fromStdString(references.front())).suffix().compare("mov", Qt::CaseInsensitive) == 0);
     require(document.archiveReference.empty());
     const auto& archive = *document.archivePayload;
     const auto member = QString::fromStdString(*document.archiveMember);
@@ -209,8 +212,8 @@ std::string prepareArchiveMember(const WorkspaceDocument& document, const std::a
     const auto originalPath = archive.projectPath(member);
     QFile original(originalPath);
     require(original.open(QIODevice::ReadOnly) && original.size() <= static_cast<qint64>(MAX_TRACKER_XML_BYTES) &&
-            original.readAll().toStdString() == document.trackerSource->xml);
-    auto baseline = parseLegacyProject(document.trackerSource->xml);
+            original.readAll().toStdString() == source->bytes());
+    auto baseline = parseLegacyProject(source->bytes());
     // Tracker finds an archived file only when the reference spells the member's stored name exactly: OSP looks the
     // name up among java.util.zip's entry names, which are never normalized. MoTrack's member identities are NFC
     // (#308), and a reference rebuilt from an identity can differ from the stored bytes (a decomposed name from
@@ -218,9 +221,9 @@ std::string prepareArchiveMember(const WorkspaceDocument& document, const std::a
     // written back exactly as the source spells it.
     const auto sourceReferences = baseline.clip.mediaReferences;
     archive.resolveMedia(baseline, member);
-    require(baseline.clip.mediaReferences == document.project.clip.mediaReferences);
+    require(baseline.clip.mediaReferences == references);
     std::unordered_set<std::string> checkedMedia;
-    for (const auto& reference : document.project.clip.mediaReferences)
+    for (const auto& reference : references)
         if (checkedMedia.insert(reference).second && !archive.memberMatchesSource(QString::fromStdString(reference), cancelled))
             throw ProjectError("Tracker archive media changed after import; unchanged-media export cannot preserve these edits.");
     auto snapshot = document;

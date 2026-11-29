@@ -65,8 +65,11 @@ class MainWindow final : public QMainWindow
 
   private:
     [[nodiscard]] const WorkspaceDocument& viewDocument() const;
-    [[nodiscard]] LegacyProject& viewProject();
+    /// The read-only legacy view of the document, which the track list, marks table, plots and dialogs index into.
+    /// The owner caches it for one document revision: do not keep the reference across an edit, undo or redo.
     [[nodiscard]] const LegacyProject& viewProject() const;
+    /// The live typed document, changed only through `viewHistory()`.
+    [[nodiscard]] model::TrackerDocument& liveProject();
     [[nodiscard]] TrackEdits& viewHistory();
     [[nodiscard]] bool viewModified() const;
     [[nodiscard]] bool viewRequiresPairedSave() const;

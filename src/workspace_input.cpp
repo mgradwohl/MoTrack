@@ -2,6 +2,7 @@
 
 #include "archive_group_codec.hpp"
 #include "local_media_path.hpp"
+#include "model/commands.hpp"
 #include "tracker_archive.hpp"
 #include "video_reader.hpp"
 #include "workspace_document_codec.hpp"
@@ -31,10 +32,10 @@ void checkCancellation(const std::atomic_bool* cancelled)
 void prepareMovieMetadata(WorkspaceDocument& document, const QString& mediaProjectPath, const std::atomic_bool* cancelled)
 {
     checkCancellation(cancelled);
-    auto& clip = document.project.clip;
-    if (!document.movieFrameTimes.empty() || clip.mediaReferences.size() != 1)
+    const auto& references = document.project.media().references;
+    if (!document.movieFrameTimes.empty() || references.size() != 1)
         return;
-    const auto path = workspaceMediaPath(document, mediaProjectPath, clip.mediaReferences.front());
+    const auto path = workspaceMediaPath(document, mediaProjectPath, references.front());
     const QFileInfo media(path);
     if (!media.isFile() || (!document.movie && (QImageReader::supportedImageFormats().contains(media.suffix().toLatin1().toLower()) ||
                                                 QImageReader(path).canRead())))
@@ -50,11 +51,10 @@ void prepareMovieMetadata(WorkspaceDocument& document, const QString& mediaProje
         retainMovieTimeline(path, document.useDisplayOrientation ? VideoOrientation::Display : VideoOrientation::Encoded, index);
     document.movieFrameTimes = std::move(index.frameTimes);
     document.movieTimeBase = index.timeBase;
-    // Match desktop index adoption: retain the saved clip and never shrink its source-frame extent.
-    const auto steps = clip.stepCount.value_or(0);
-    const auto last = static_cast<std::int64_t>(clip.firstFrame) + static_cast<std::int64_t>(steps - 1) * clip.stepSize;
-    if (steps == 0 || last < index.frameCount)
-        clip.sourceFrameCount = std::max(clip.sourceFrameCount.value_or(0), index.frameCount);
+    // Match desktop index adoption: retain the saved clip and never shrink its source-frame extent. Nothing owns the
+    // document yet, so the operation's result simply replaces it.
+    if (const auto extent = indexedMediaExtent(document.project, index.frameCount))
+        document.project = model::adoptMediaExtent(std::move(document.project), extent);
 }
 
 } // namespace
@@ -179,15 +179,16 @@ PreparedWorkspaceInput prepareWorkspaceMovie(const QString& path, const std::ato
     checkCancellation(cancelled);
     if (index.frameCount <= 0)
         throw ProjectError("The movie could not be indexed.");
-    WorkspaceDocument document;
+    LegacyProject project;
+    project.clip.stepCount = index.frameCount;
+    project.clip.sourceFrameCount = index.frameCount;
+    project.clip.mediaReferences.push_back(QFileInfo(physical).fileName().toStdString());
+    auto document = workspaceDocument(project);
     document.movie = true;
     document.useDisplayOrientation = true;
     document.movieTimeline = retainMovieTimeline(physical, VideoOrientation::Display, index);
     document.movieFrameTimes = std::move(index.frameTimes);
     document.movieTimeBase = index.timeBase;
-    document.project.clip.stepCount = index.frameCount;
-    document.project.clip.sourceFrameCount = index.frameCount;
-    document.project.clip.mediaReferences.push_back(QFileInfo(physical).fileName().toStdString());
     retainWorkspaceMediaLocations(document, physical);
     PreparedWorkspaceInput result;
     result.mediaProjectPath = physical;
@@ -206,8 +207,8 @@ PreparedWorkspaceInput prepareWorkspaceImages(const QStringList& paths, double f
     if (physical.isEmpty())
         throw ProjectError("An image file is unavailable.");
     const QDir directory(localProjectDirectory(physical));
-    WorkspaceDocument document;
-    auto& clip = document.project.clip;
+    LegacyProject project;
+    auto& clip = project.clip;
     clip.stepCount = static_cast<int>(paths.size());
     clip.sourceFrameCount = clip.stepCount;
     if (duration > 0.0)
@@ -223,6 +224,7 @@ PreparedWorkspaceInput prepareWorkspaceImages(const QStringList& paths, double f
     if (QImageReader(physical).read().isNull())
         throw ProjectError("The first image could not be decoded.");
     checkCancellation(cancelled);
+    auto document = workspaceDocument(project);
     retainWorkspaceMediaLocations(document, physical);
     PreparedWorkspaceInput result;
     result.mediaProjectPath = physical;
