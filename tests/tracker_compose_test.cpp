@@ -10,6 +10,7 @@
 #include "legacy_track_edits.hpp"
 #include "legacy_view.hpp"
 #include "model/tracker_loaders.hpp"
+#include "reduced_documents.hpp"
 #include "track_edits.hpp"
 #include "tracker_writer.hpp"
 
@@ -251,18 +252,22 @@ TEST(TrackerCompose, TracksExportInB1sOrder)
     ASSERT_TRUE(edits.createPointMass(imported.project, "second created"));
     const auto document = motrack::typedDocumentFromReduced(imported.project, imported.source);
     // Bound objects in baseline order (the Unknown axes included, the removed vector not), then created tracks by
-    // identity; the track list's presentation order is separate.
+    // identity. The track list has no other order: the legacy view lists each family's tracks as they are exported.
     std::vector<std::string> names;
+    std::vector<motrack::TrackId> exportedMasses;
     for (const auto id : motrack::exportOrder(document))
     {
         const auto* object = document.object(id);
         ASSERT_NE(object, nullptr);
+        if (object->family() == motrack::model::Family::PointMass)
+            exportedMasses.push_back(id.value);
         if (const auto* mass = std::get_if<motrack::model::PointMassState>(object->value.get()))
             names.push_back(motrack::model::loadedName(mass->name));
         else
             names.push_back(std::get<motrack::model::UnknownState>(*object->value).label.value_or("?"));
     }
     EXPECT_EQ(names, (std::vector<std::string>{"mass A", "axes", "mass B", "first created", "second created"}));
+    EXPECT_EQ(motrack::test::listedTracks(motrack::legacyProject(document)), exportedMasses);
     const auto output = composed(document);
     ASSERT_TRUE(std::holds_alternative<std::string>(output)) << refusal(output);
     EXPECT_EQ(legacyOutcome(imported.project, imported.source, {}), output);

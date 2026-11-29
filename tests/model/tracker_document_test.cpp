@@ -1,6 +1,7 @@
 #include "model/tracker_document.hpp"
 
 #include "../osp_layout.hpp"
+#include "legacy_view.hpp"
 #include "model/codecs.hpp"
 #include "model/descriptors.hpp"
 
@@ -184,8 +185,13 @@ TEST(TrackerDocument, TypesEveryFamilyWithCounterIdentitiesForTypedTracksAndCoun
     EXPECT_EQ(named(document, cls("Vector")).id, ObjectId{2});
     EXPECT_EQ(named(document, cls("PointMass"), 1).id, ObjectId{3});
     EXPECT_EQ(document.nextObjectId(), 4u);
-    EXPECT_EQ(std::vector<ObjectId>(document.trackOrder().begin(), document.trackOrder().end()),
-              (std::vector<ObjectId>{ObjectId{1}, ObjectId{3}, ObjectId{2}})); // Point masses, then vectors.
+    // No track order is stored: the legacy view lists each family in export order, here the baseline's.
+    const auto view = motrack::legacyProject(document);
+    ASSERT_EQ(view.pointMasses.size(), 2u);
+    EXPECT_EQ(view.pointMasses[0].id, 1u);
+    EXPECT_EQ(view.pointMasses[1].id, 3u);
+    ASSERT_EQ(view.vectors.size(), 1u);
+    EXPECT_EQ(view.vectors[0].id, 2u);
     // Everything else counts down from 2^64 - 1 in source order.
     std::vector<std::uint64_t> countdown;
     for (const auto& object : document.objects())
@@ -328,7 +334,7 @@ TEST(TrackerDocument, PresentsWhatB1CannotReadAsUnknownObjects)
     EXPECT_EQ(vector.range, AllocationRange::Countdown);
     EXPECT_EQ(document.unknownTrackClasses(), std::vector<std::string>{cls("Vector")});
     EXPECT_EQ(document.nextObjectId(), 1u);
-    EXPECT_TRUE(document.trackOrder().empty());
+    EXPECT_TRUE(motrack::legacyProject(document).vectors.empty());
 }
 
 TEST(TrackerDocument, ReadsTrackersFrameShiftAndJavasArraySlots)
@@ -455,7 +461,6 @@ TEST(TrackerDocument, AssemblyValidatesIdentitiesRolesBindingsAndTheTrackOrder)
     parts.objects[0].id = ObjectId{1};
     parts.objects[1].id = ObjectId{2};
     parts.nextObjectId = 3;
-    parts.trackOrder = {ObjectId{2}};
     EXPECT_EQ(assembleError(parts), "Document singletons take countdown identities.");
     parts = sampleParts();
     parts.objects.push_back(parts.objects[0]);
@@ -494,15 +499,6 @@ TEST(TrackerDocument, AssemblyValidatesIdentitiesRolesBindingsAndTheTrackOrder)
     parts = sampleParts();
     parts.associations = Associations::None;
     EXPECT_EQ(assembleError(parts), "Document associations do not match its baseline.");
-    parts = sampleParts();
-    parts.trackOrder.push_back(parts.trackOrder.front());
-    EXPECT_EQ(assembleError(parts), "Invalid document track order.");
-    parts = sampleParts();
-    parts.trackOrder.clear();
-    EXPECT_EQ(assembleError(parts), "Invalid document track order.");
-    parts = sampleParts();
-    parts.trackOrder = {parts.objects[2].id};
-    EXPECT_EQ(assembleError(parts), "Invalid document track order.");
 }
 
 TEST(TrackerDocument, RemovedObjectsKeepTheirBindingAndReferencesToThemDangle)
@@ -510,7 +506,6 @@ TEST(TrackerDocument, RemovedObjectsKeepTheirBindingAndReferencesToThemDangle)
     auto parts = sampleParts();
     auto& mass = *std::ranges::find(parts.objects, ObjectId{1}, &ObjectSlot::id);
     mass.state = ObjectState::Removed;
-    parts.trackOrder.clear();
     const auto document = TrackerDocument::assemble(parts).value();
     EXPECT_FALSE(document.graph().contains(ObjectId{1}));
     EXPECT_TRUE(document.graph().wasRemoved(ObjectId{1}));
@@ -540,7 +535,6 @@ TEST(TrackerDocument, CountdownIdentitiesSkipCounterValuesAndTheLowWaterMarkNeve
                                  .role = Role::Track,
                                  .className = cls("PointMass"),
                                  .value = std::make_shared<const motrack::model::TypedValue>(motrack::model::PointMassState{})});
-        parts.trackOrder.push_back(ObjectId{id});
     }
     const auto document = TrackerDocument::assemble(parts).value();
     std::vector<std::uint64_t> countdown;

@@ -227,7 +227,9 @@ real-file journal matrices whose cumulative runtime caused the intermittent Wind
 
 Run tests through CTest. On Windows every test prepends the Qt and FFmpeg `bin` directories to its `PATH`, so CTest
 works from any shell. A test executable started directly needs an activated developer shell; without one, Windows
-stops it at a modal "DLL was not found" dialog before any test runs.
+stops it at a modal "DLL was not found" dialog before any test runs. `configure_path_with_space` configures the
+project again, without building it, into a build directory whose name has a space and a non-ASCII character, and
+fails if that fails or changes the source tree ([#413](https://github.com/mgradwohl/MoTrack/issues/413)).
 
 CI uses [workflow concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
 to cancel superseded or duplicate runs for the same pull request. Separate PRs retain independent

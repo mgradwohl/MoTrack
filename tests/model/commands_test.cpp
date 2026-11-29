@@ -360,13 +360,15 @@ TEST(Commands, InsertionTakesFreshIdentitiesAndUndoNeverRewindsTheAllocators)
     auto created = motrack::model::createTrack(document, Family::PointMass, "C");
     ASSERT_TRUE(created);
     EXPECT_EQ(created->object.id, ObjectId{next});
-    EXPECT_EQ(created->trackPosition, std::optional<std::size_t>(2)); // After the point masses, before the vector.
+    // A created track carries no list position: the list follows the export order, its family's bound tracks first.
+    EXPECT_EQ(created->position, document.objects().size());
     const auto before = snapshot(document, history);
     history.markSaved();
     ASSERT_TRUE(history.apply(document, *created));
     const auto afterCreation = motrack::test::documentDumpText(document);
     EXPECT_EQ(document.nextObjectId(), next + 1);
-    EXPECT_EQ(document.trackOrder()[2], ObjectId{next});
+    EXPECT_EQ(motrack::legacyProject(document).pointMasses.back().id, next);
+    EXPECT_EQ(motrack::legacyProject(document).pointMasses.size(), 3u); // After the two imported point masses.
     EXPECT_EQ(document.graph().object(ObjectId{next})->label, std::optional<std::string>("C"));
     EXPECT_EQ(motrack::legacyProject(document).pointMasses.back().name, "C");
     EXPECT_EQ(motrack::legacyProject(document).pointMasses.back().mass, 1.0);
@@ -418,21 +420,15 @@ TEST(Commands, InsertionTakesFreshIdentitiesAndUndoNeverRewindsTheAllocators)
     };
     expectRefused([](Insert& item) { item.object.binding = motrack::osp::NodeId{1}; }, CommandErrorCode::InvalidObject);
     expectRefused([](Insert& item) { item.object.className = cls("PointMass"); }, CommandErrorCode::InvalidObject);
-    expectRefused(
-        [](Insert& item)
-        {
-            item.object.value = std::make_shared<const motrack::model::TypedValue>(motrack::model::UnknownState{});
-            item.trackPosition.reset();
-        },
-        CommandErrorCode::InvalidObject);
+    expectRefused([](Insert& item)
+                  { item.object.value = std::make_shared<const motrack::model::TypedValue>(motrack::model::UnknownState{}); },
+                  CommandErrorCode::InvalidObject);
     expectRefused([](Insert& item) { item.object.role = Role::Panel; }, CommandErrorCode::InvalidObject);
     expectRefused([](Insert& item) { item.object.state = ObjectState::Removed; }, CommandErrorCode::InvalidObject);
     expectRefused([](Insert& item) { item.object.id = ObjectId{item.object.id.value + 1}; }, CommandErrorCode::InvalidIdentity);
     expectRefused([](Insert& item) { item.object.id = A; }, CommandErrorCode::InvalidIdentity);
     expectRefused([](Insert& item) { item.object.range = AllocationRange::Countdown; }, CommandErrorCode::InvalidIdentity);
     expectRefused([](Insert& item) { item.position = 1000; }, CommandErrorCode::InvalidPosition);
-    expectRefused([](Insert& item) { item.trackPosition.reset(); }, CommandErrorCode::InvalidPosition);
-    expectRefused([](Insert& item) { item.trackPosition = 1000; }, CommandErrorCode::InvalidPosition);
     expectRefused([](Insert& item) { item.restores = motrack::model::RemovedObject{.id = item.object.id}; },
                   CommandErrorCode::InvalidObject);
     expectRefused(
@@ -487,7 +483,7 @@ TEST(Commands, RemovalKeepsBoundSlotsWhileReferencesDangleAndUndoBindsThemAgain)
     ASSERT_NE(removed, nullptr);
     EXPECT_EQ(removed->state, ObjectState::Removed);
     EXPECT_EQ(removed->binding, original.object(A)->binding);
-    EXPECT_EQ(std::ranges::count(document.trackOrder(), A), 0);
+    EXPECT_TRUE(std::ranges::none_of(motrack::legacyProject(document).pointMasses, [](const auto& mass) { return mass.id == A.value; }));
     EXPECT_FALSE(document.graph().contains(A));
     EXPECT_TRUE(document.graph().wasRemoved(A));
     for (const auto& reference : references)
@@ -1107,7 +1103,7 @@ TEST(DocumentHistory, RestorationsSurviveAGraphRebuiltByAnUpdate)
 
     DocumentHistory second;
     ASSERT_TRUE(second.apply(document, required(motrack::model::createTrack(document, Family::Vector, "x"))));
-    const auto id = document.trackOrder().back();
+    const ObjectId id{motrack::legacyProject(document).vectors.back().id};
     ASSERT_TRUE(second.undo(document));
     second.update(document, *TrackerDocument::assemble(document.parts()));
     ASSERT_TRUE(second.redo(document));
