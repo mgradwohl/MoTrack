@@ -11,12 +11,16 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <numeric>
 #include <optional>
 #include <system_error>
+#include <thread>
+#include <utility>
 
 namespace
 {
@@ -183,6 +187,16 @@ TEST_F(ProtectedOriginals, ProtectsBothPlacesWhenTheFileIsRenamed)
     EXPECT_GE(checkDestination(path("moved.motrack")), DestinationCheck::SameContents);
 }
 
+TEST_F(ProtectedOriginals, APlaceIsWrittenTheSameWayWithAndWithoutItsFile)
+{
+    const auto existing = motrack::detail::filePlace(path("lab.motrack"));
+    ASSERT_TRUE(QFile::remove(path("lab.motrack")));
+    EXPECT_EQ(motrack::detail::filePlace(path("lab.motrack")), existing);
+    EXPECT_EQ(motrack::detail::filePlace(QDir::toNativeSeparators(path("lab.motrack"))), existing);
+    EXPECT_EQ(motrack::detail::filePlace(path("sub/../lab.motrack")), existing);
+    EXPECT_FALSE(existing.isEmpty());
+}
+
 TEST_F(ProtectedOriginals, KeepsThePlaceWhenTheFileIsDeleted)
 {
     const auto original = protectOriginal(path("lab.motrack"));
@@ -285,7 +299,8 @@ TEST(ProtectedOriginalsDecision, FindsAMovedOriginalByItsContents)
 TEST_F(ProtectedOriginals, FindsTheOriginalByItsContentsWhateverItsIdentity)
 {
     const auto original = protectOriginal(path("lab.motrack"));
-    EXPECT_EQ(original->contents.size, 7);
+    ASSERT_TRUE(original->contents);
+    EXPECT_EQ(original->contents->size, 7);
     // A copy has another identity and the same bytes, as a renamed original can have on FAT. It is refused while the
     // original is in its place, while another file is there, and while nothing is.
     ASSERT_TRUE(QFile::copy(path("lab.motrack"), path("copy.motrack")));
@@ -332,7 +347,7 @@ TEST_F(ProtectedOriginals, TheMostImportantAnswerCountsInAnyOrder)
 
 TEST_F(ProtectedOriginals, CannotCompareWhatItCannotRead)
 {
-    const auto original = protectOriginal(path("lab.motrack"));
+    auto original = protectOriginal(path("lab.motrack"));
     ASSERT_TRUE(QDir(path(".")).mkdir("folder.motrack"));
     EXPECT_EQ(checkDestination(path("folder.motrack")), DestinationCheck::Unknown);
 }
@@ -350,20 +365,125 @@ TEST_F(ProtectedOriginals, CancellingSaysNothingAboutTheFile)
     EXPECT_NO_THROW(motrack::requireUnprotectedDestination(path("other.motrack"), &cancelled));
 }
 
-TEST(LocalFileEquivalence, DoesNotTrustASameAnswerWithoutBothIdentities)
+TEST(LocalFileEquivalence, TakesOnlyCertainAnswers)
 {
     const std::optional<QString> one = "file:1:1";
     const std::optional<QString> two = "file:1:2";
-    for (const auto fileSystem : {std::optional<bool>(), std::optional(false), std::optional(true)})
+    const std::optional<bool> none;
+    const std::optional<bool> same = true;
+    const std::optional<bool> different = false;
+    using motrack::equivalentFiles;
+    // Identities that match, whatever the file system says.
+    EXPECT_EQ(equivalentFiles(one, one, none), same);
+    EXPECT_EQ(equivalentFiles(one, one, same), same);
+    EXPECT_EQ(equivalentFiles(one, one, different), same);
+    // Identities that differ are no proof: each was read with only its own file open.
+    EXPECT_EQ(equivalentFiles(one, two, none), none);
+    EXPECT_EQ(equivalentFiles(one, two, same), same);
+    EXPECT_EQ(equivalentFiles(one, two, different), different);
+    // Where every file has id 0, the file system can call any two of them the same.
+    for (const auto& [first, second] : {std::pair(std::optional<QString>(), std::optional<QString>()), {one, {}}, {{}, two}})
     {
-        EXPECT_EQ(motrack::equivalentFiles(one, one, fileSystem), std::optional(true));
-        EXPECT_EQ(motrack::equivalentFiles(one, two, fileSystem), std::optional(false));
-        // Where every file has id 0, the file system can call any two of them the same.
-        const auto expected = fileSystem == std::optional(false) ? std::optional(false) : std::nullopt;
-        EXPECT_EQ(motrack::equivalentFiles(std::nullopt, std::nullopt, fileSystem), expected);
-        EXPECT_EQ(motrack::equivalentFiles(one, std::nullopt, fileSystem), expected);
-        EXPECT_EQ(motrack::equivalentFiles(std::nullopt, two, fileSystem), expected);
+        EXPECT_EQ(equivalentFiles(first, second, none), none);
+        EXPECT_EQ(equivalentFiles(first, second, same), none);
+        EXPECT_EQ(equivalentFiles(first, second, different), different);
     }
+}
+
+/// What the observer should do, since it is a plain function. It runs on the test's thread.
+std::function<void(motrack::detail::ProtectionStep, const QString&)> onStep;
+
+class ProtectionSteps : public ProtectedOriginals
+{
+  protected:
+    void SetUp() override
+    {
+        ProtectedOriginals::SetUp();
+        motrack::detail::setProtectionObserver([](motrack::detail::ProtectionStep step, const QString& file) { onStep(step, file); });
+    }
+
+    void TearDown() override
+    {
+        motrack::detail::setProtectionObserver(nullptr);
+        onStep = nullptr;
+    }
+};
+
+TEST_F(ProtectionSteps, AFileIsProtectedBeforeItIsRead)
+{
+    int listed = 0;
+    onStep = [&](motrack::detail::ProtectionStep step, const QString&)
+    {
+        if (step != motrack::detail::ProtectionStep::Listed)
+            return;
+        ++listed;
+        EXPECT_EQ(checkDestination(path("lab.motrack")), DestinationCheck::Protected);
+        // Nothing is known about its contents yet, so every other file could be it under another name. A new file could not.
+        EXPECT_EQ(checkDestination(path("other.motrack")), DestinationCheck::Unknown);
+        EXPECT_EQ(checkDestination(path("new.motrack")), DestinationCheck::Different);
+    };
+    auto original = protectOriginal(path("lab.motrack"));
+    EXPECT_EQ(listed, 1);
+    ASSERT_TRUE(original->contents);
+    EXPECT_EQ(checkDestination(path("lab.motrack")), DestinationCheck::Protected);
+    EXPECT_EQ(checkDestination(path("other.motrack")), DestinationCheck::Different); // The first entry has ended.
+    original.reset();
+    EXPECT_EQ(checkDestination(path("lab.motrack")), DestinationCheck::Different);
+}
+
+TEST_F(ProtectionSteps, AFailedOrCancelledReadProtectsNothing)
+{
+    std::atomic_bool cancelled = false;
+    onStep = [&](motrack::detail::ProtectionStep, const QString&)
+    {
+        cancelled = true;
+    };
+    EXPECT_THROW(static_cast<void>(protectOriginal(path("lab.motrack"), &cancelled)), motrack::DestinationCheckCancelled);
+    EXPECT_EQ(checkDestination(path("lab.motrack")), DestinationCheck::Different);
+
+    // Another program replaces it just before it is read, or deletes it.
+    onStep = [&](motrack::detail::ProtectionStep step, const QString&)
+    {
+        if (step != motrack::detail::ProtectionStep::Listed)
+            return;
+        // The old file is kept, so that the new one cannot get its identity.
+        ASSERT_TRUE(QFile::rename(path("lab.motrack"), path("old.motrack")));
+        write("lab.motrack", "another");
+    };
+    EXPECT_THROW(static_cast<void>(protectOriginal(path("lab.motrack"))), motrack::ProjectError);
+    onStep = [&](motrack::detail::ProtectionStep step, const QString&)
+    {
+        if (step == motrack::detail::ProtectionStep::Listed)
+            ASSERT_TRUE(QFile::remove(path("lab.motrack")));
+    };
+    EXPECT_THROW(static_cast<void>(protectOriginal(path("lab.motrack"))), motrack::ProjectError);
+    EXPECT_EQ(checkDestination(path("old.motrack")), DestinationCheck::Different);
+    EXPECT_EQ(checkDestination(path("other.motrack")), DestinationCheck::Different);
+}
+
+TEST_F(ProtectedOriginals, WaitsForAWriterThatMayAlreadyReplaceTheFile)
+{
+    std::atomic_bool protectedNow = false;
+    std::shared_ptr<const motrack::ProtectedOriginal> original;
+    auto permit = std::make_optional<motrack::ReplacementPermit>(path("lab.motrack"));
+    std::jthread opener(
+        [&]
+        {
+            original = protectOriginal(path("lab.motrack"));
+            protectedNow = true;
+        });
+    // It cannot be listed while the writer may replace it. The wait only gives a wrong order time to show.
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    EXPECT_FALSE(protectedNow);
+    write("lab.motrack", "replaced by the writer");
+    permit.reset();
+    opener.join();
+    // So it is the writer's file that was read and is protected, and not one that has gone.
+    ASSERT_NE(original, nullptr);
+    EXPECT_EQ(original->contents.value_or(motrack::FileContents{}).size, 22);
+    EXPECT_THROW(motrack::ReplacementPermit{path("lab.motrack")}, motrack::ProtectedDestinationError);
+    // A refused permit holds nothing, or this would wait for ever.
+    EXPECT_TRUE(protectOriginal(path("other.motrack")));
 }
 
 TEST_F(ProtectedOriginals, ComparesFilesOnlyThroughTheFileSystem)

@@ -221,9 +221,11 @@ std::optional<bool> fileSystemEquivalent(const QString& first, const QString& se
 std::optional<bool>
 equivalentFiles(const std::optional<QString>& first, const std::optional<QString>& second, std::optional<bool> fileSystem)
 {
-    if (first && second)
-        return *first == *second;
-    return fileSystem == std::optional(true) ? std::nullopt : fileSystem;
+    const bool identities = first && second;
+    const bool match = identities && *first == *second;
+    if (match || (identities && fileSystem == std::optional(true)))
+        return true;
+    return fileSystem == std::optional(false) ? fileSystem : std::nullopt;
 }
 
 std::optional<bool> equivalentLocalFiles(const QString& first, const QString& second)

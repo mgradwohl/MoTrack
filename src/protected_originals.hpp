@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <shared_mutex>
 
 namespace motrack
 {
@@ -28,8 +29,9 @@ struct ProtectedOriginal
 {
     QString physicalPath;
     /// Its bytes when it was protected. They are the only sure way to find it after it was moved: an identity is only
-    /// guaranteed while a file is open, and on FAT it can change when a file is renamed.
-    FileContents contents;
+    /// guaranteed while a file is open, and on FAT it can change when a file is renamed. Empty only while
+    /// `protectOriginal` still reads the file, never in what it returns.
+    std::optional<FileContents> contents;
     /// `localFileIdentity` when the file was protected. Empty where the file system has no identity for it. The same one
     /// means that a file could be the original. A different one means nothing.
     std::optional<QString> identity;
@@ -43,9 +45,13 @@ struct ProtectedOriginal
 /// can write to its file, and paired-save recovery has no document at all. Other programs, and another running copy of
 /// MoTrack, do not see it.
 ///
-/// It reads the whole file. A caller that read the file before must compare `contents` with what it read, because
-/// another program can replace the file in between. Throws ProjectError for a path that does not name a readable file,
-/// and DestinationCheckCancelled when `cancelled` is set.
+/// The file is protected before this reads it, so that no writer of this process can replace it meanwhile. It waits for
+/// writers that already have a `ReplacementPermit`, so do not call it with one. Until the contents are known, the check
+/// is Unknown for every other existing file.
+///
+/// It reads the whole file. A caller that read the file before must compare `contents` with what it read, because the
+/// file can have been replaced in between. Throws ProjectError for a path that does not name a readable file, or a file
+/// that changes while it is read, and DestinationCheckCancelled when `cancelled` is set. Nothing is protected then.
 [[nodiscard]] std::shared_ptr<const ProtectedOriginal> protectOriginal(const QString& path, const std::atomic_bool* cancelled = nullptr);
 
 /// In order of importance: with several protected files, the last one of their answers counts.
@@ -69,6 +75,11 @@ enum class DestinationCheck : std::uint8_t
 
 namespace detail
 {
+
+/// Where `path` leads, in a form that is the same for an existing and a missing file. `physicalLocalFilePath` is not:
+/// on Windows it gives a missing file backslashes and an existing one slashes. Empty for a path that cannot be
+/// resolved.
+[[nodiscard]] QString filePlace(const QString& path);
 
 /// What is known about one protected file and a destination. Empty answers mean that the file system cannot tell.
 struct DestinationFacts
@@ -113,8 +124,37 @@ class ProtectedDestinationError final : public ProjectError
 };
 
 /// Throws ProtectedDestinationError unless `path` is `Different`, and DestinationCheckCancelled when `cancelled` is set.
-/// A writer calls it for the path that it really replaces, before it starts, and again just before it replaces the
-/// file. Another program can still change the file between that check and the replacement.
+/// For a check before the work of writing starts. It says nothing about later, so a writer also needs a
+/// `ReplacementPermit`.
 void requireUnprotectedDestination(const QString& path, const std::atomic_bool* cancelled = nullptr);
+
+/// Permission to replace one file now. Every writer that can replace a file that a user chose, or that follows from one,
+/// takes it for the path that it really replaces, just before it does, and keeps it until that is done. While any
+/// permit exists, `protectOriginal` waits, so a file cannot become protected between the check and its replacement.
+/// Other programs can still change the file. Keep it short, and take no second one on the same thread.
+class [[nodiscard]] ReplacementPermit
+{
+  public:
+    /// The check of `requireUnprotectedDestination`, with its errors.
+    explicit ReplacementPermit(const QString& path, const std::atomic_bool* cancelled = nullptr);
+
+  private:
+    std::shared_lock<std::shared_mutex> m_Lock;
+};
+
+namespace detail
+{
+
+enum class ProtectionStep : std::uint8_t
+{
+    Checking, ///< A destination will be checked. A permit has not been taken yet.
+    Listed    ///< `protectOriginal` has listed the file and will read it.
+};
+using ProtectionObserver = void (*)(ProtectionStep step, const QString& path);
+/// Only for tests: called on the thread of each step, until it is set to null. It may call `protectOriginal` at
+/// `Checking`.
+void setProtectionObserver(ProtectionObserver observer) noexcept;
+
+} // namespace detail
 
 } // namespace motrack

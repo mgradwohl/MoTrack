@@ -1,6 +1,7 @@
 #include "local_media_path.hpp"
 #include "model/commands.hpp"
 #include "paired_save.hpp"
+#include "protected_originals.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
 #include "utf8_thread_locale.hpp"
@@ -273,6 +274,7 @@ void writeTrackerMediaPackage(
     QSaveFile finalOutput(destination);
     require(finalOutput.open(QIODevice::WriteOnly));
     static_cast<void>(copyFile(staged, finalOutput, MAX_TRACKER_ARCHIVE_BYTES, cancelled));
+    const ReplacementPermit permit(destination, cancelled);
     checkCancelled(cancelled);
     require(finalOutput.commit());
 }

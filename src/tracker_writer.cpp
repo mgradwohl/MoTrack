@@ -4,6 +4,7 @@
 #include "local_media_path.hpp"
 #include "model/commands.hpp"
 #include "model/tracker_document.hpp"
+#include "protected_originals.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_archive_writer.hpp"
 #include "tracker_compose.hpp"
@@ -113,7 +114,9 @@ void writeXml(const QString& path, const std::string& xml)
     require(path.endsWith(".trk", Qt::CaseInsensitive));
     QSaveFile output(path);
     const auto size = static_cast<qint64>(xml.size());
-    if (!output.open(QIODevice::WriteOnly) || output.write(xml.data(), size) != size || !output.commit())
+    const bool written = output.open(QIODevice::WriteOnly) && output.write(xml.data(), size) == size;
+    const ReplacementPermit permit(path);
+    if (!written || !output.commit())
     {
         throw ProjectError("Could not write Tracker project: " + output.errorString().toStdString());
     }

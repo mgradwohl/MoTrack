@@ -34,9 +34,12 @@ namespace motrack
 /// unreadable file. It never compares the spelling of the paths. Both files must exist at the time, so this is no
 /// comparison with a file as it was earlier.
 [[nodiscard]] std::optional<bool> equivalentLocalFiles(const QString& first, const QString& second);
-/// The decision of equivalentLocalFiles, from both identities and what std::filesystem::equivalent says. Without both
-/// identities, a "same" of the file system is no answer: some network drives give id 0 for every file, and MSVC's
-/// equivalent compares the ids as they are. Its "different" still counts.
+/// The decision of equivalentLocalFiles, from both identities and what std::filesystem::equivalent says. Identities
+/// that match, or a "same" of the file system where both exist, mean the same file: each identity was read with only
+/// its own file open, and the file system can compare both while they are open, which is when Windows guarantees them.
+/// So identities that differ are no proof. Without both, a "same" of the file system is no answer either: some network
+/// drives give id 0 for every file, and MSVC's equivalent compares the ids as they are. Only a "different" of the file
+/// system, without identities that match, means different files.
 [[nodiscard]] std::optional<bool>
 equivalentFiles(const std::optional<QString>& first, const std::optional<QString>& second, std::optional<bool> fileSystem);
 /// Compare existing file identities using the actual filesystem, preserving distinct case/Unicode spellings.

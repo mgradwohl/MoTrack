@@ -6,6 +6,7 @@
 #include "model/tracker_loaders.hpp"
 #include "osp/render.hpp"
 #include "osp/value.hpp"
+#include "protected_originals.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_import.hpp"
 
@@ -887,11 +888,21 @@ std::expected<void, std::string> saveTrackerTabset(const QString& path, std::spa
     auto xml = existing ? renderTrackerTabset(*existing, entries) : writeTrackerTabset(entries);
     if (!xml)
         return std::unexpected(std::move(xml).error());
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly))
-        return std::unexpected("Could not create the tabset.");
-    if (file.write(xml->data(), static_cast<qint64>(xml->size())) != static_cast<qint64>(xml->size()) || !file.commit())
-        return std::unexpected("Could not write the tabset.");
+    try
+    {
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly))
+            return std::unexpected("Could not create the tabset.");
+        if (file.write(xml->data(), static_cast<qint64>(xml->size())) != static_cast<qint64>(xml->size()))
+            return std::unexpected("Could not write the tabset.");
+        const ReplacementPermit permit(path);
+        if (!file.commit())
+            return std::unexpected("Could not write the tabset.");
+    }
+    catch (const ProtectedDestinationError& error)
+    {
+        return std::unexpected(std::string(error.what()));
+    }
     return {};
 }
 

@@ -1,6 +1,7 @@
 #include "workspace_storage.hpp"
 
 #include "local_media_path.hpp"
+#include "protected_originals.hpp"
 #include "tracker_archive.hpp"
 #include "utf8_thread_locale.hpp"
 
@@ -265,12 +266,15 @@ void writeWorkspaceStorage(const QString& path,
                            const std::function<void(WorkspaceWriteProgress)>& progress)
 {
     require((!cancelled || !*cancelled) && json.size() <= MAX_WORKSPACE_JSON_BYTES);
-    QSaveFile output(source ? externalArchiveDestination(path, *source) : path);
+    const auto destination = source ? externalArchiveDestination(path, *source) : path;
+    requireUnprotectedDestination(destination, cancelled);
+    QSaveFile output(destination);
     if (!source)
     {
         require(output.open(QIODevice::WriteOnly) && output.write(json) == json.size());
         if (progress)
             progress(WorkspaceWriteProgress::ReadyToCommit);
+        const ReplacementPermit permit(destination, cancelled);
         require((!cancelled || !*cancelled) && output.commit());
         return;
     }
@@ -294,6 +298,7 @@ void writeWorkspaceStorage(const QString& path,
     writer.reset();
     if (progress)
         progress(WorkspaceWriteProgress::ReadyToCommit);
+    const ReplacementPermit permit(destination, cancelled);
     require((!cancelled || !*cancelled) && output.commit());
 }
 
