@@ -363,7 +363,26 @@ if(BUILD_TESTING)
     # The fit models must round like the Java oracle's.
     set_source_files_properties(tests/science/curve_fit_test.cpp tests/science/curve_fit_api_test.cpp
         PROPERTIES COMPILE_OPTIONS "${MOTRACK_JAVA_FP_OPTIONS}")
-    add_test(NAME legacy_project COMMAND motrack_tests)
+    # motrack_tests runs as several CTest groups, so `ctest -j` can use the cores and a failure names its family
+    # (#433). Each group is one process with a --gtest_filter; `legacy_project` takes every suite that no group
+    # names, so a new suite runs there until it is given a group, and no test can fall between groups.
+    set(motrack_test_groups
+        "project_writer|TrackerWriter.*"
+        "project_references|TrackerReferences.*:TrackerArchiveWriter.*"
+        "project_corpus|TrackerCompose.*:CommandSequences.*:OspCorpus.*:LegacyViewParity.*"
+        "archive_sessions|ArchiveGroupSession.*:ArchiveGroupSave.*"
+        "paired_sessions|WorkspaceSession.*:PairedSave.*"
+        "curve_fit|CurveFit.*:CurveFitReference.*")
+    set(motrack_grouped_suites "")
+    foreach(group IN LISTS motrack_test_groups)
+        string(REPLACE "|" ";" group "${group}")
+        list(GET group 0 group_name)
+        list(GET group 1 group_filter)
+        add_test(NAME ${group_name} COMMAND motrack_tests "--gtest_filter=${group_filter}")
+        list(APPEND motrack_grouped_suites "${group_filter}")
+    endforeach()
+    list(JOIN motrack_grouped_suites ":" motrack_grouped_suites)
+    add_test(NAME legacy_project COMMAND motrack_tests "--gtest_filter=-${motrack_grouped_suites}")
     target_sources(motrack_tests PRIVATE tests/science/sampling_test.cpp tests/science/sampling_reference_test.cpp)
     target_link_libraries(motrack_tests PRIVATE motrack_sampling)
     target_compile_definitions(motrack_tests PRIVATE

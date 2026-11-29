@@ -5,6 +5,7 @@
 
 #include "capture_encoder.hpp"
 #include "video_reader.hpp"
+#include "video_reader_detail.hpp"
 
 #include <QBuffer>
 #include <QByteArray>
@@ -41,6 +42,7 @@ extern "C" {
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -367,7 +369,8 @@ const std::vector<Recipe>& recipes()
          .rate = {.num = 24, .den = 1},
          .timeBase = {.num = 1, .den = 24},
          .ticks = every(1)},
-        // DivX and Xvid movies: B-frames in a container that stores no presentation times.
+        // B-frames in a container that stores no presentation times, one frame in each chunk. DivX and Xvid
+        // usually pack a P-frame and a B-frame into one chunk instead, which FFmpeg does not write.
         {.file = "mpeg4-avi-bframes.avi",
          .muxer = "avi",
          .encoder = "mpeg4",
@@ -423,8 +426,8 @@ const std::vector<Recipe>& recipes()
          .rate = {.num = 30000, .den = 1001},
          .timeBase = {.num = 1, .den = 90000},
          .ticks = every(3003)},
-        // Program streams in packs smaller than a picture, so that pictures start their own PES packets with their
-        // own timestamps, as in a DVD's or a camcorder's stream: all eight pictures of the MPEG-1 clip and seven of
+        // Program streams in PES packets smaller than a picture, so that pictures start packets of their own, with
+        // their own timestamps, as in a DVD's or a camcorder's stream: all eight pictures of the MPEG-1 clip and seven of
         // the MPEG-2 clip, the last among them. The two clips above are one pack each, with one timestamp for all
         // eight pictures.
         {.file = "mpeg2-ps-bframes-stamped.mpg",
@@ -1053,9 +1056,6 @@ constexpr int LOSSY = 8;
 /// converter may widen five bits to eight with or without repeating the high bits (7 apart at white).
 constexpr int FIFTEEN_BIT = 20;
 
-/// #414: the index keeps no frame times for a movie whose last frame has no timestamp.
-constexpr int LAST_FRAME_UNTIMED = 414;
-
 struct Clip
 {
     const char* file = "";
@@ -1072,6 +1072,8 @@ struct Clip
     int tolerance = LOSSY;
     /// Seeking to the first frame's time finds that frame. Where it does not, no seek in the clip does.
     bool seekLands = true;
+    /// The decoder has no timestamp for the last frame, which is shown when the frame before it ends (#414).
+    bool lastTimeDerived = false;
     /// The MoTrack issue that keeps this clip's frame times from being reported, or 0.
     int issue = 0;
 };
@@ -1110,19 +1112,26 @@ const std::vector<Clip>& clips()
          .precision = MILLISECOND,
          .ticks = {0, 528, 1072, 1600, 2128, 2672, 3200, 3728}},
         {.file = "mpeg4-avi.avi", .timeBase = per(24), .precision = per(24), .ticks = every(1)},
-        {.file = "mpeg4-avi-bframes.avi", .timeBase = per(30), .precision = per(30), .ticks = every(1), .issue = LAST_FRAME_UNTIMED},
+        // An AVI stores decoding times only, one tick apart. FFmpeg stamps each frame with the decoding time of the
+        // packet after it, so the timestamps start at tick 1; the index counts from the first frame.
+        {.file = "mpeg4-avi-bframes.avi", .timeBase = per(30), .precision = per(30), .ticks = every(1, 8, 1), .lastTimeDerived = true},
         {.file = "msmpeg4v3-avi.avi", .timeBase = per(15), .precision = per(15), .ticks = every(1)},
         {.file = "wmv2-asf.wmv", .timeBase = MILLISECOND, .precision = MILLISECOND, .ticks = every(40)},
         {.file = "flv1-flv.flv", .timeBase = MILLISECOND, .precision = MILLISECOND, .ticks = every(40)},
         {.file = "h263-3gp.3gp", .block = 32, .timeBase = per(15360), .precision = per(15360), .ticks = every(1024)},
+        // FFmpeg's program stream muxer starts half a second in (45000 ticks). With B-frames the first picture is
+        // decoded one frame period before it is shown, and decoding times cannot be negative.
         {.file = "mpeg2-ps-bframes.mpg",
          .timeBase = per(90000),
          .precision = MILLISECOND,
-         .ticks = every(3600),
-         .issue = LAST_FRAME_UNTIMED},
-        {.file = "mpeg1-ps-ntsc.mpg", .timeBase = per(90000), .precision = per(90000), .ticks = every(3003), .issue = LAST_FRAME_UNTIMED},
-        // FFmpeg's program stream muxer starts half a second in (45000 ticks). With B-frames the first picture is
-        // decoded one frame period before it is shown, and decoding times cannot be negative.
+         .ticks = every(3600, 8, 45000 + 3600),
+         .lastTimeDerived = true},
+        {.file = "mpeg1-ps-ntsc.mpg",
+         .timeBase = per(90000),
+         .precision = per(90000),
+         .ticks = every(3003, 8, 45000),
+         .lastTimeDerived = true},
+        // The same streams with a timestamp for the last picture: every time is the decoder's own.
         {.file = "mpeg2-ps-bframes-stamped.mpg",
          .block = 32,
          .timeBase = per(90000),
@@ -1278,6 +1287,8 @@ void expectFrames(const Clip& clip)
         ASSERT_TRUE(frame->presentationTime.has_value());
         EXPECT_EQ(*frame->presentationTicks, clip.ticks.at(number));
         EXPECT_EQ(*frame->presentationTime, exactTime(clip.ticks.at(number), clip.timeBase));
+        // Every timestamp is the decoder's own, except the last of the clips that say otherwise.
+        EXPECT_EQ(frame->timeDerived, clip.lastTimeDerived && number + 1 == clip.ticks.size());
     }
     EXPECT_FALSE(reader.readNext().has_value());
     EXPECT_FALSE(reader.readNext().has_value());
@@ -1314,6 +1325,9 @@ void expectIndexedTimes(const Clip& clip)
                                       .denominator = clip.timeBase.denominator,
                                       .precisionNumerator = clip.precision.numerator,
                                       .precisionDenominator = clip.precision.denominator}));
+    EXPECT_EQ(index.derivedTimes, clip.lastTimeDerived ? 1 : 0);
+    EXPECT_TRUE(index.untimedFrames.empty());
+    EXPECT_TRUE(index.knownTimes.empty());
 }
 
 TEST(MediaMatrix, IndexesEveryFrameTimeWithItsTimeBaseAndPrecision)
@@ -1328,16 +1342,608 @@ TEST(MediaMatrix, IndexesEveryFrameTimeWithItsTimeBaseAndPrecision)
     }
 }
 
-// #414: B-frames in AVI and MPEG program streams. The decoder returns the last frame only when it is
-// flushed, and FFmpeg has no timestamp for it when its packet carried none; the index then drops every frame time.
-TEST(MediaMatrix, DISABLED_IndexesFrameTimesWhenTheLastFrameHasNoTimestamp)
+// ---------------------------------------------------------------------------------------------------------
+// Frames the decoder leaves without a timestamp (#414).
+// ---------------------------------------------------------------------------------------------------------
+
+/// What a clock makes of frames given as {decoder timestamp or nothing, duration}: each frame's timestamp, which
+/// of them it derived, and which contradict the derived ones directly before them.
+struct Shown
 {
+    std::optional<std::int64_t> ticks;
+    std::int64_t duration = 0;
+};
+
+struct Clocked
+{
+    std::vector<std::optional<std::int64_t>> ticks;
+    std::vector<bool> derived;
+    std::vector<bool> contradicts;
+};
+
+Clocked clocked(const std::vector<Shown>& frames, motrack::PresentationClock clock = {})
+{
+    Clocked result;
+    for (const auto& frame : frames)
+    {
+        const auto stamp = clock.next(frame.ticks, frame.duration);
+        result.ticks.push_back(stamp.ticks);
+        result.derived.push_back(stamp.derived);
+        result.contradicts.push_back(stamp.contradictsDerived);
+    }
+    return result;
+}
+
+using Ticks = std::vector<std::optional<std::int64_t>>;
+constexpr std::nullopt_t UNSTAMPED = std::nullopt;
+
+TEST(PresentationClock, KeepsEveryDecoderTimestampWhateverTheDurationsSay)
+{
+    const auto result = clocked({{.ticks = 0, .duration = 10},
+                                 {.ticks = 10, .duration = 99},
+                                 {.ticks = 25, .duration = 0},
+                                 {.ticks = 30, .duration = -5},
+                                 {.ticks = 7, .duration = 1}});
+    EXPECT_EQ(result.ticks, (Ticks{0, 10, 25, 30, 7}));
+    EXPECT_EQ(result.derived, (std::vector<bool>{false, false, false, false, false}));
+}
+
+TEST(PresentationClock, ShowsAnUnstampedFrameWhenThePreviousFrameEnds)
+{
+    // At the end, as a decoder flushes it: an AVI's ticks and a program stream's frame periods.
+    auto result = clocked(
+        {{.ticks = 1, .duration = 1}, {.ticks = 2, .duration = 1}, {.ticks = 3, .duration = 1}, {.ticks = UNSTAMPED, .duration = 1}});
+    EXPECT_EQ(result.ticks, (Ticks{1, 2, 3, 4}));
+    EXPECT_EQ(result.derived, (std::vector<bool>{false, false, false, true}));
+    // In the middle; the stamped frame after it then confirms the cadence for the next unstamped one.
+    result = clocked({{.ticks = 0, .duration = 3003},
+                      {.ticks = 3003, .duration = 3003},
+                      {.ticks = UNSTAMPED, .duration = 3003},
+                      {.ticks = 9009, .duration = 3003},
+                      {.ticks = UNSTAMPED, .duration = 3003}});
+    EXPECT_EQ(result.ticks, (Ticks{0, 3003, 6006, 9009, 12012}));
+    EXPECT_EQ(result.derived, (std::vector<bool>{false, false, true, false, true}));
+    // Several in a row, each lasting as long as it says: the durations need not be equal.
+    result = clocked({{.ticks = 0, .duration = 20},
+                      {.ticks = 20, .duration = 21},
+                      {.ticks = UNSTAMPED, .duration = 19},
+                      {.ticks = UNSTAMPED, .duration = 7},
+                      {.ticks = UNSTAMPED, .duration = 5}});
+    EXPECT_EQ(result.ticks, (Ticks{0, 20, 41, 60, 67}));
+    EXPECT_EQ(result.derived, (std::vector<bool>{false, false, true, true, true}));
+}
+
+TEST(PresentationClock, LeavesAFrameUntimedRatherThanAssumeItsTime)
+{
+    // The first frame: there is no previous frame, and a later one never stamps an earlier one.
+    EXPECT_EQ(clocked({{.ticks = UNSTAMPED, .duration = 5}, {.ticks = 5, .duration = 5}, {.ticks = 10, .duration = 5}}).ticks,
+              (Ticks{UNSTAMPED, 5, 10}));
+    // One frame before it: its duration has not been seen to hold.
+    EXPECT_EQ(clocked({{.ticks = 0, .duration = 5}, {.ticks = UNSTAMPED, .duration = 5}}).ticks, (Ticks{0, UNSTAMPED}));
+    // The previous frame did not start where its predecessor ended, so the durations are not exact here.
+    EXPECT_EQ(clocked({{.ticks = 0, .duration = 5}, {.ticks = 7, .duration = 5}, {.ticks = UNSTAMPED, .duration = 5}}).ticks,
+              (Ticks{0, 7, UNSTAMPED}));
+    // The previous frame has no duration, or a senseless one.
+    EXPECT_EQ(clocked({{.ticks = 0, .duration = 5}, {.ticks = 5, .duration = 0}, {.ticks = UNSTAMPED, .duration = 5}}).ticks,
+              (Ticks{0, 5, UNSTAMPED}));
+    EXPECT_EQ(clocked({{.ticks = 0, .duration = 5}, {.ticks = 5, .duration = -5}, {.ticks = UNSTAMPED, .duration = 5}}).ticks,
+              (Ticks{0, 5, UNSTAMPED}));
+    // The end of the previous frame is not a representable timestamp.
+    constexpr auto LARGEST = std::numeric_limits<std::int64_t>::max();
+    EXPECT_EQ(
+        clocked({{.ticks = LARGEST - 7, .duration = 5}, {.ticks = LARGEST - 2, .duration = 5}, {.ticks = UNSTAMPED, .duration = 5}}).ticks,
+        (Ticks{LARGEST - 7, LARGEST - 2, UNSTAMPED}));
+    // An untimed frame gives the next unstamped frame nothing to start from; timestamps that resume do.
+    const auto result = clocked({{.ticks = 0, .duration = 5},
+                                 {.ticks = UNSTAMPED, .duration = 5},
+                                 {.ticks = UNSTAMPED, .duration = 5},
+                                 {.ticks = 100, .duration = 5},
+                                 {.ticks = 105, .duration = 5},
+                                 {.ticks = UNSTAMPED, .duration = 5}});
+    EXPECT_EQ(result.ticks, (Ticks{0, UNSTAMPED, UNSTAMPED, 100, 105, 110}));
+    EXPECT_EQ(result.derived, (std::vector<bool>{false, false, false, false, false, true}));
+}
+
+TEST(PresentationClock, ReportsATimestampThatContradictsTheDerivedOnesBeforeIt)
+{
+    // The frame after the derived one starts where it ends, so the derived time holds.
+    EXPECT_EQ(clocked({{.ticks = 0, .duration = 40},
+                       {.ticks = 40, .duration = 40},
+                       {.ticks = UNSTAMPED, .duration = 40},
+                       {.ticks = 120, .duration = 40}})
+                  .contradicts,
+              (std::vector<bool>{false, false, false, false}));
+    // Frames are missing, before or after the unstamped one: it may be shown at 80, 120 or 160. Only the first
+    // stamped frame after the derived ones reports it.
+    auto result = clocked({{.ticks = 0, .duration = 40},
+                           {.ticks = 40, .duration = 40},
+                           {.ticks = UNSTAMPED, .duration = 40},
+                           {.ticks = UNSTAMPED, .duration = 40},
+                           {.ticks = 240, .duration = 40},
+                           {.ticks = 300, .duration = 40}});
+    EXPECT_EQ(result.derived, (std::vector<bool>{false, false, true, true, false, false}));
+    EXPECT_EQ(result.contradicts, (std::vector<bool>{false, false, false, false, true, false}));
+    EXPECT_EQ(result.ticks.at(4), 240);
+    // It starts before they end.
+    EXPECT_TRUE(clocked({{.ticks = 0, .duration = 40},
+                         {.ticks = 40, .duration = 40},
+                         {.ticks = UNSTAMPED, .duration = 40},
+                         {.ticks = 100, .duration = 40}})
+                    .contradicts.back());
+    // The derived frame has no duration, so nothing confirms its time.
+    EXPECT_TRUE(clocked({{.ticks = 0, .duration = 40},
+                         {.ticks = 40, .duration = 40},
+                         {.ticks = UNSTAMPED, .duration = 0},
+                         {.ticks = 120, .duration = 40}})
+                    .contradicts.back());
+    // A gap between the decoder's own timestamps contradicts nothing.
+    EXPECT_FALSE(clocked({{.ticks = 0, .duration = 40}, {.ticks = 40, .duration = 40}, {.ticks = 200, .duration = 40}}).contradicts.back());
+    // Nor does a timestamp after a reset, as after a seek.
+    motrack::PresentationClock clock;
+    EXPECT_EQ(clock.next(0, 40).ticks, 0);
+    EXPECT_EQ(clock.next(40, 40).ticks, 40);
+    EXPECT_TRUE(clock.next(UNSTAMPED, 40).derived);
+    clock.reset();
+    EXPECT_FALSE(clock.next(500, 40).contradictsDerived);
+}
+
+/// What the index makes of frames timed in milliseconds. `derived` and `contradicts` are what the clock reported.
+struct Added
+{
+    std::optional<std::int64_t> time;
+    bool derived = false;
+    bool contradicts = false;
+};
+
+motrack::MovieIndex built(const std::vector<Added>& frames)
+{
+    motrack::detail::MovieIndexBuilder builder({.numerator = 1, .denominator = 1000});
+    std::uint64_t ordinal = 0;
+    for (const auto& frame : frames)
+    {
+        builder.add({.ordinal = ordinal++,
+                     .presentationTime =
+                         frame.time ? std::optional<std::chrono::nanoseconds>(std::chrono::milliseconds(*frame.time)) : std::nullopt,
+                     .presentationTicks = frame.time,
+                     .timeDerived = frame.derived,
+                     .contradictsDerived = frame.contradicts,
+                     .image = {}});
+    }
+    EXPECT_EQ(builder.frameCount(), static_cast<int>(frames.size()));
+    return builder.finish();
+}
+
+/// The index has every time, in milliseconds, and `derived` of them are derived.
+void expectComplete(const motrack::MovieIndex& index, const std::vector<std::int64_t>& times, int derived)
+{
+    std::vector<std::chrono::nanoseconds> expected;
+    expected.reserve(times.size());
+    for (const auto time : times)
+        expected.emplace_back(std::chrono::milliseconds(time));
+    EXPECT_EQ(index.presentationTimes, expected);
+    EXPECT_EQ(index.frameTimes.size(), times.size());
+    EXPECT_EQ(index.derivedTimes, derived);
+    EXPECT_TRUE(index.untimedFrames.empty());
+    EXPECT_TRUE(index.knownTimes.empty());
+    EXPECT_TRUE(index.timeBase.known());
+}
+
+/// The index has no complete series, only these times in milliseconds; the other frames are untimed.
+void expectPartial(const motrack::MovieIndex& index, const std::vector<std::optional<std::int64_t>>& times, int derived)
+{
+    std::vector<std::optional<std::chrono::nanoseconds>> expected;
+    std::vector<int> untimed;
+    expected.reserve(times.size());
+    for (const auto& time : times)
+    {
+        if (!time)
+            untimed.push_back(static_cast<int>(expected.size()));
+        expected.push_back(time ? std::optional<std::chrono::nanoseconds>(std::chrono::milliseconds(*time)) : std::nullopt);
+    }
+    EXPECT_EQ(index.knownTimes, expected);
+    EXPECT_EQ(index.untimedFrames, untimed);
+    EXPECT_EQ(index.derivedTimes, derived);
+    EXPECT_TRUE(index.frameTimes.empty());
+    EXPECT_TRUE(index.presentationTimes.empty());
+    EXPECT_FALSE(index.timeBase.known());
+}
+
+TEST(MovieIndexBuilder, KeepsOneUncheckedDerivedTimeAtTheEnd)
+{
+    expectComplete(built({{.time = 0}, {.time = 40}, {.time = 80, .derived = true}}), {0, 40, 80}, 1);
+    // An earlier run that a timestamp confirmed does not count towards the limit.
+    expectComplete(built({{.time = 0},
+                          {.time = 40},
+                          {.time = 80, .derived = true},
+                          {.time = 120, .derived = true},
+                          {.time = 160},
+                          {.time = 200, .derived = true}}),
+                   {0, 40, 80, 120, 160, 200},
+                   3);
+}
+
+TEST(MovieIndexBuilder, WithdrawsALongerUncheckedRunAtTheEnd)
+{
+    expectPartial(built({{.time = 0}, {.time = 40}, {.time = 80, .derived = true}, {.time = 120, .derived = true}}),
+                  {0, 40, std::nullopt, std::nullopt},
+                  0);
+    // The confirmed run before it keeps its times.
+    expectPartial(built({{.time = 0},
+                         {.time = 40},
+                         {.time = 80, .derived = true},
+                         {.time = 120},
+                         {.time = 160, .derived = true},
+                         {.time = 200, .derived = true}}),
+                  {0, 40, 80, 120, std::nullopt, std::nullopt},
+                  1);
+}
+
+TEST(MovieIndexBuilder, KeepsARunOfAnyLengthThatTheNextTimestampConfirms)
+{
+    expectComplete(
+        built({{.time = 0}, {.time = 40}, {.time = 80, .derived = true}, {.time = 120, .derived = true}, {.time = 160}, {.time = 200}}),
+        {0, 40, 80, 120, 160, 200},
+        2);
+}
+
+TEST(MovieIndexBuilder, WithdrawsARunThatAnUntimedFrameEnds)
+{
+    // 70 is earlier than the withdrawn 80 but later than every time that is kept, so the times are in order.
+    expectPartial(
+        built({{.time = 0}, {.time = 40}, {.time = 80, .derived = true}, {}, {.time = 70}}), {0, 40, std::nullopt, std::nullopt, 70}, 0);
+}
+
+TEST(MovieIndexBuilder, WithdrawsAContradictedRunAfterAnUntimedFrame)
+{
+    // The same for 110, which is earlier than the withdrawn 130, with a frame that was untimed before the run.
+    expectPartial(built({{},
+                         {.time = 10},
+                         {.time = 50},
+                         {.time = 90, .derived = true},
+                         {.time = 130, .derived = true},
+                         {.time = 110, .contradicts = true},
+                         {.time = 150}}),
+                  {std::nullopt, 10, 50, std::nullopt, std::nullopt, 110, 150},
+                  0);
+}
+
+TEST(MovieIndexBuilder, KeepsNoTimesThatAreOutOfOrder)
+{
+    const auto expectNothing = [](const motrack::MovieIndex& index, int frames)
+    {
+        EXPECT_EQ(index.frameCount, frames);
+        EXPECT_TRUE(index.frameTimes.empty());
+        EXPECT_TRUE(index.presentationTimes.empty());
+        EXPECT_TRUE(index.untimedFrames.empty());
+        EXPECT_TRUE(index.knownTimes.empty());
+        EXPECT_EQ(index.derivedTimes, 0);
+        EXPECT_FALSE(index.timeBase.known());
+    };
+    // The timestamp is earlier than the run and than the last time before it.
+    expectNothing(built({{.time = 0}, {.time = 40}, {.time = 80, .derived = true}, {.time = 30, .contradicts = true}, {.time = 200}}), 5);
+    // Derived times at the end, after times that were already out of order, and a run that was open when they were.
+    expectNothing(built({{.time = 0}, {.time = 0}, {.time = 40, .derived = true}, {.time = 80, .derived = true}}), 4);
+    expectNothing(built({{.time = 0}, {.time = 40, .derived = true}, {.time = 80, .derived = true}, {.time = 80}}), 4);
+}
+
+TEST(PresentationClock, ForgetsTheEarlierFramesWhenReset)
+{
+    motrack::PresentationClock clock;
+    EXPECT_EQ(clock.next(0, 5).ticks, 0);
+    EXPECT_EQ(clock.next(5, 5).ticks, 5);
+    clock.reset();
+    EXPECT_FALSE(clock.next(UNSTAMPED, 5).ticks.has_value());
+    // The frames before the reset do not vouch for the durations after it either.
+    EXPECT_EQ(clock.next(20, 5).ticks, 20);
+    EXPECT_FALSE(clock.next(UNSTAMPED, 5).ticks.has_value());
+}
+
+const Recipe& recipeOf(std::string_view file)
+{
+    const auto found = std::ranges::find_if(recipes(), [file](const Recipe& recipe) { return file == recipe.file; });
+    if (found == recipes().end())
+        throw std::runtime_error("No recipe has this file name.");
+    return *found;
+}
+
+const Clip& clipOf(std::string_view file)
+{
+    const auto found = std::ranges::find_if(clips(), [file](const Clip& clip) { return file == clip.file; });
+    if (found == clips().end())
+        throw std::runtime_error("No clip has this file name.");
+    return *found;
+}
+
+/// The frame times of a clip as its recipe authored them: seconds from the first frame, from the generator's
+/// frame times and time base alone.
+void expectAuthoredFrameTimes(const Clip& clip)
+{
+    const auto& recipe = recipeOf(clip.file);
+    const auto index = indexOf(fixture(clip.file));
+    ASSERT_EQ(index.frameTimes.size(), recipe.ticks.size());
+    for (std::size_t number = 0; number < recipe.ticks.size(); ++number)
+    {
+        const auto authored = static_cast<double>((recipe.ticks.at(number) - recipe.ticks.front()) * recipe.timeBase.num) /
+                              static_cast<double>(recipe.timeBase.den);
+        // The index keeps whole nanoseconds.
+        EXPECT_NEAR(index.frameTimes.at(number), authored, 1e-9) << number;
+    }
+    EXPECT_EQ(index.derivedTimes, 1);
+}
+
+// The clips of #414: B-frames in AVI and MPEG program streams. FFmpeg's decoder returns their last frame only
+// when it is flushed and has no timestamp for it, and the index used to drop every frame time for that.
+TEST(MediaMatrix, TimesTheLastFrameThatTheDecoderLeavesUnstamped)
+{
+    int checked = 0;
     for (const auto& clip : clips())
     {
+        if (!clip.lastTimeDerived)
+            continue;
         SCOPED_TRACE(clip.file);
-        if (clip.issue == LAST_FRAME_UNTIMED)
-            expectIndexedTimes(clip);
+        ++checked;
+        expectAuthoredFrameTimes(clip);
     }
+    EXPECT_EQ(checked, 3);
+}
+
+constexpr qsizetype PES_HEADER_BYTES = 9;
+
+unsigned char byteAt(const QByteArray& bytes, qsizetype at)
+{
+    return static_cast<unsigned char>(bytes.at(at));
+}
+
+/// Where the video PES packets start: the start code prefix, stream 0xE0, and the marker bits of an MPEG-2 PES
+/// header.
+std::vector<qsizetype> videoPesPackets(const QByteArray& bytes)
+{
+    std::vector<qsizetype> packets;
+    for (qsizetype at = 0; at + PES_HEADER_BYTES <= bytes.size(); ++at)
+    {
+        if (byteAt(bytes, at) == 0 && byteAt(bytes, at + 1) == 0 && byteAt(bytes, at + 2) == 1 && byteAt(bytes, at + 3) == 0xE0 &&
+            (byteAt(bytes, at + 6) & 0xC0) == 0x80)
+            packets.push_back(at);
+    }
+    return packets;
+}
+
+/// A transport stream clip in which the PES packets of the frames from `first` up to, not including, `end` no
+/// longer carry timestamps: the two bits that announce them are cleared and their bytes become stuffing, which
+/// the standard allows. The pictures are untouched.
+QByteArray withoutPesTimestamps(QByteArray bytes, std::size_t first, std::size_t end)
+{
+    const auto packets = videoPesPackets(bytes);
+    if (packets.size() != 8 || end > packets.size())
+        return {}; // One packet a frame, or the clip is not what this expects.
+    for (std::size_t number = first; number < end; ++number)
+    {
+        const auto at = packets.at(number);
+        const qsizetype optional = byteAt(bytes, at + 8);
+        bytes[at + 7] = static_cast<char>(byteAt(bytes, at + 7) & 0x3F);
+        for (qsizetype offset = 0; offset < optional && at + PES_HEADER_BYTES + offset < bytes.size(); ++offset)
+            bytes[at + PES_HEADER_BYTES + offset] = static_cast<char>(0xFF);
+    }
+    return bytes;
+}
+
+/// The same for one frame of a clip, or for every frame when `frame` is negative.
+QByteArray withoutPesTimestamps(const char* file, int frame)
+{
+    const auto first = frame < 0 ? std::size_t{0} : static_cast<std::size_t>(frame);
+    return withoutPesTimestamps(fixtureBytes(file), first, frame < 0 ? std::size_t{8} : first + 1);
+}
+
+/// Moves the timestamps of the PES packets from number `first` on by `ticks` of the 90 kHz clock. A timestamp is
+/// 33 bits in five bytes: four bits that say which it is, then 3, 15 and 15 bits, each followed by a marker bit.
+QByteArray withLaterPesTimestampsMoved(QByteArray bytes, std::size_t first, std::int64_t ticks)
+{
+    const auto packets = videoPesPackets(bytes);
+    for (std::size_t number = first; number < packets.size(); ++number)
+    {
+        const auto at = packets.at(number);
+        const int announced = byteAt(bytes, at + 7) >> 6; // 2: a presentation time; 3: a decoding time as well.
+        const qsizetype timestamps = announced == 3 ? 2 : announced == 2 ? 1 : 0;
+        for (qsizetype which = 0; which < timestamps; ++which)
+        {
+            const auto field = at + PES_HEADER_BYTES + (which * 5);
+            if (field + 5 > bytes.size())
+                return {};
+            const auto part = [&bytes, field](qsizetype offset)
+            {
+                return static_cast<std::int64_t>(byteAt(bytes, field + offset));
+            };
+            const auto value = (((part(0) >> 1) & 0x07) << 30) | (part(1) << 22) | ((part(2) >> 1) << 15) | (part(3) << 7) | (part(4) >> 1);
+            const auto moved = value + ticks;
+            bytes[field] = static_cast<char>((part(0) & 0xF1) | ((moved >> 29) & 0x0E));
+            bytes[field + 1] = static_cast<char>((moved >> 22) & 0xFF);
+            bytes[field + 2] = static_cast<char>(((moved >> 14) & 0xFE) | 1);
+            bytes[field + 3] = static_cast<char>((moved >> 7) & 0xFF);
+            bytes[field + 4] = static_cast<char>(((moved << 1) & 0xFE) | 1);
+        }
+    }
+    return bytes;
+}
+
+constexpr const char* TRANSPORT_CLIP = "h264-ts.ts";
+
+void expectDerivedTimeInTransportStream(const QTemporaryDir& directory, int unstamped)
+{
+    const auto& clip = clipOf(TRANSPORT_CLIP);
+    const auto path =
+        writeFile(directory, QString::fromUtf8("frame-%1-unstamped.ts").arg(unstamped), withoutPesTimestamps(TRANSPORT_CLIP, unstamped));
+    ASSERT_FALSE(path.isEmpty());
+    // Removing a timestamp does not change when the frame is shown: the times are still the clip's.
+    const auto index = indexOf(path);
+    ASSERT_EQ(index.frameCount, 8);
+    ASSERT_EQ(index.presentationTimes.size(), 8U);
+    ASSERT_EQ(index.frameTimes.size(), 8U);
+    const auto first = exactTime(clip.ticks.front(), clip.timeBase);
+    for (std::size_t number = 0; number < 8; ++number)
+    {
+        const auto time = exactTime(clip.ticks.at(number), clip.timeBase);
+        EXPECT_EQ(index.presentationTimes.at(number), time) << number;
+        EXPECT_NEAR(index.frameTimes.at(number), seconds(time - first), 1e-12) << number;
+    }
+    EXPECT_EQ(index.derivedTimes, 1);
+    EXPECT_TRUE(index.untimedFrames.empty());
+    EXPECT_EQ(index.timeBase, indexOf(fixture(TRANSPORT_CLIP)).timeBase);
+    motrack::VideoReader reader(path);
+    for (int number = 0; number < 8; ++number)
+    {
+        const auto frame = reader.readNext();
+        ASSERT_TRUE(frame.has_value());
+        EXPECT_EQ(frame->timeDerived, number == unstamped) << number;
+        EXPECT_EQ(shownNumber(frame->image, clip.block, clip.turn), number);
+    }
+}
+
+TEST(MediaMatrix, TimesAFrameWhoseTimestampIsMissingInTheMiddleOrAtTheEnd)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    for (const int unstamped : {3, 7})
+    {
+        SCOPED_TRACE(unstamped);
+        expectDerivedTimeInTransportStream(temporary, unstamped);
+    }
+}
+
+// Two frames in a row, and the next timestamp is exactly where they end.
+TEST(MediaMatrix, TimesSeveralFramesThatTheNextTimestampConfirms)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto& clip = clipOf(TRANSPORT_CLIP);
+    const auto path = writeFile(temporary, "two-unstamped.ts", withoutPesTimestamps(fixtureBytes(TRANSPORT_CLIP), 3, 5));
+    ASSERT_FALSE(path.isEmpty());
+    const auto index = indexOf(path);
+    ASSERT_EQ(index.presentationTimes.size(), 8U);
+    for (std::size_t number = 0; number < 8; ++number)
+        EXPECT_EQ(index.presentationTimes.at(number), exactTime(clip.ticks.at(number), clip.timeBase)) << number;
+    EXPECT_EQ(index.derivedTimes, 2);
+    EXPECT_TRUE(index.untimedFrames.empty());
+}
+
+// The timestamps stop before the end of the stream, so nothing checks the times of the frames after them. With
+// the timestamps that show a gap gone, a movie with the gap is the same file as one without it.
+TEST(MediaMatrix, LeavesSeveralUnstampedFramesAtTheEndUntimed)
+{
+    constexpr std::int64_t GAP = 9000; // 0.1 s of the 90 kHz clock.
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto& clip = clipOf(TRANSPORT_CLIP);
+    for (const std::size_t first : {std::size_t{3}, std::size_t{6}})
+    {
+        SCOPED_TRACE(first);
+        const auto bytes = withoutPesTimestamps(fixtureBytes(TRANSPORT_CLIP), first, 8);
+        const auto moved = withLaterPesTimestampsMoved(fixtureBytes(TRANSPORT_CLIP), first, GAP);
+        ASSERT_NE(moved, fixtureBytes(TRANSPORT_CLIP));
+        ASSERT_EQ(withoutPesTimestamps(moved, first, 8), bytes);
+        const auto path = writeFile(temporary, QString::fromUtf8("unstamped-from-%1.ts").arg(first), bytes);
+        ASSERT_FALSE(path.isEmpty());
+        const auto index = indexOf(path);
+        EXPECT_EQ(index.frameCount, 8);
+        EXPECT_TRUE(index.frameTimes.empty());
+        EXPECT_TRUE(index.presentationTimes.empty());
+        EXPECT_EQ(index.derivedTimes, 0);
+        EXPECT_EQ(index.untimedFrames.size(), 8 - first);
+        ASSERT_EQ(index.knownTimes.size(), 8U);
+        for (std::size_t number = 0; number < 8; ++number)
+        {
+            const auto expected = number < first ? std::optional(exactTime(clip.ticks.at(number), clip.timeBase)) : std::nullopt;
+            EXPECT_EQ(index.knownTimes.at(number), expected) << number;
+        }
+    }
+}
+
+// Frame 3 has no timestamp and the frames after it start later than it would end, as where frames are missing.
+// Nothing says on which side of the gap frame 3 is shown, so its time is not known.
+TEST(MediaMatrix, WithdrawsADerivedTimeThatTheNextTimestampContradicts)
+{
+    constexpr int UNTIMED = 3;
+    constexpr std::int64_t GAP = 9000; // 0.1 s of the 90 kHz clock, longer than a frame of the clip.
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto& clip = clipOf(TRANSPORT_CLIP);
+    const auto path =
+        writeFile(temporary,
+                  "gap-after-unstamped.ts",
+                  withLaterPesTimestampsMoved(withoutPesTimestamps(TRANSPORT_CLIP, UNTIMED), static_cast<std::size_t>(UNTIMED) + 1, GAP));
+    ASSERT_FALSE(path.isEmpty());
+    const auto index = indexOf(path);
+    EXPECT_EQ(index.frameCount, 8);
+    EXPECT_EQ(index.untimedFrames, (std::vector<int>{UNTIMED}));
+    EXPECT_EQ(index.derivedTimes, 0);
+    EXPECT_TRUE(index.frameTimes.empty());
+    EXPECT_TRUE(index.presentationTimes.empty());
+    EXPECT_FALSE(index.timeBase.known());
+    ASSERT_EQ(index.knownTimes.size(), 8U);
+    for (int number = 0; number < 8; ++number)
+    {
+        const auto at = static_cast<std::size_t>(number);
+        const auto expected = number == UNTIMED ? std::optional<std::chrono::nanoseconds>()
+                                                : std::optional(exactTime(clip.ticks.at(at) + (number > UNTIMED ? GAP : 0), clip.timeBase));
+        EXPECT_EQ(index.knownTimes.at(at), expected) << number;
+    }
+    // The reader has already returned the derived time when it finds the contradiction, and says so then.
+    motrack::VideoReader reader(path);
+    for (int number = 0; number < 8; ++number)
+    {
+        const auto frame = reader.readNext();
+        ASSERT_TRUE(frame.has_value());
+        EXPECT_EQ(frame->timeDerived, number == UNTIMED) << number;
+        EXPECT_EQ(frame->contradictsDerived, number == UNTIMED + 1) << number;
+        EXPECT_EQ(shownNumber(frame->image, clip.block, clip.turn), number);
+    }
+}
+
+// The first frame has no previous frame to end, so its time cannot be determined. It is reported as untimed and
+// the other frames keep their times; nothing is assumed for it.
+TEST(MediaMatrix, ReportsAnUntimedFirstFrameAndKeepsTheTimesOfTheOthers)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto& clip = clipOf(TRANSPORT_CLIP);
+    const auto path = writeFile(temporary, "first-frame-unstamped.ts", withoutPesTimestamps(TRANSPORT_CLIP, 0));
+    ASSERT_FALSE(path.isEmpty());
+    const auto index = indexOf(path);
+    EXPECT_EQ(index.frameCount, 8);
+    EXPECT_EQ(index.untimedFrames, (std::vector<int>{0}));
+    ASSERT_EQ(index.knownTimes.size(), 8U);
+    EXPECT_FALSE(index.knownTimes.front().has_value());
+    for (std::size_t number = 1; number < 8; ++number)
+        EXPECT_EQ(index.knownTimes.at(number), exactTime(clip.ticks.at(number), clip.timeBase)) << number;
+    EXPECT_EQ(index.derivedTimes, 0);
+    // A document has a time for every frame or for none, so the complete series is empty.
+    EXPECT_TRUE(index.frameTimes.empty());
+    EXPECT_TRUE(index.presentationTimes.empty());
+    EXPECT_FALSE(index.timeBase.known());
+    // The frames are all there, in order.
+    motrack::VideoReader reader(path);
+    for (int number = 0; number < 8; ++number)
+    {
+        const auto frame = reader.readNext();
+        ASSERT_TRUE(frame.has_value());
+        EXPECT_EQ(frame->presentationTime.has_value(), number > 0) << number;
+        EXPECT_FALSE(frame->timeDerived);
+        EXPECT_EQ(shownNumber(frame->image, clip.block, clip.turn), number);
+    }
+}
+
+TEST(MediaMatrix, ReportsEveryFrameAsUntimedWhenTheStreamHasNoTimestamps)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto path = writeFile(temporary, "no-timestamps.ts", withoutPesTimestamps(TRANSPORT_CLIP, -1));
+    ASSERT_FALSE(path.isEmpty());
+    const auto index = indexOf(path);
+    EXPECT_EQ(index.frameCount, 8);
+    EXPECT_EQ(index.untimedFrames, (std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7}));
+    EXPECT_EQ(index.knownTimes, (std::vector<std::optional<std::chrono::nanoseconds>>(8)));
+    EXPECT_TRUE(index.frameTimes.empty());
+    EXPECT_TRUE(index.presentationTimes.empty());
+    EXPECT_FALSE(index.timeBase.known());
 }
 
 TEST(MediaMatrix, KeepsTheStoredPictureWhenAskedForTheEncodedOrientation)
@@ -1545,7 +2151,8 @@ TEST(MediaMatrix, OpensAnMp4WithItsIndexBeforeItsFrames)
             ASSERT_TRUE(frame.has_value());
             EXPECT_EQ(shownNumber(frame->image, 16, Turn::None), number);
         }
-        // Cut inside the fifth frame's data: the index promises more than the file holds.
+        // Cut at three quarters of the file, which is two bytes into the fourth H.264 frame's data: the index
+        // promises more than the file holds.
         const auto cut =
             writeFile(temporary, QString::fromUtf8("cut-index-first-") + QString::fromUtf8(file), movie.first(movie.size() * 3 / 4));
         ASSERT_FALSE(cut.isEmpty());
@@ -1557,9 +2164,9 @@ TEST(MediaMatrix, OpensAnMp4WithItsIndexBeforeItsFrames)
 // #415: a file cut short in a container that is read as a stream opens as a shorter movie, and its last frame can
 // repeat an earlier picture (Flash Video, AVI, H.264 in a transport stream) or a frame can be missing (MPEG-2 in a
 // transport stream). Whether to refuse such a file or to open it with a warning is that issue's decision; this
-// expects a refusal. Every cut here falls inside a frame's data or, for the movies with their index first,
-// leaves an index that promises more frames than the file holds, so each can be told from a whole movie. A
-// transport stream cut between two pictures cannot.
+// expects a refusal. Each cut here can be told from a whole movie: it ends inside a frame's data or inside a
+// box, or it leaves an index that promises more frames than the file holds. A transport stream cut between two
+// pictures cannot.
 TEST(MediaMatrix, DISABLED_DoesNotOpenAClipCutShortInAStreamingContainerAsAWholeMovie)
 {
     const QTemporaryDir temporary;
@@ -1581,8 +2188,8 @@ TEST(MediaMatrix, DISABLED_DoesNotOpenAClipCutShortInAStreamingContainerAsAWhole
         ASSERT_FALSE(path.isEmpty());
         EXPECT_EQ(indexOf(path).frameCount, 0);
     }
-    // With the index first: after the third H.264 frame exactly, inside the third Motion JPEG frame, and inside
-    // the last Motion JPEG frame, which opens as 3, 2 and all 8 frames.
+    // With the index first: after the third H.264 frame exactly, 60 bytes before the end of the second Motion
+    // JPEG frame, and 56 bytes before the end of the last one, which open as 3, 2 and all 8 frames.
     struct IndexFirstCut
     {
         const char* file = "";

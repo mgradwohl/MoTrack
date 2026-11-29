@@ -32,8 +32,8 @@ Three clips exist for how they are stored rather than for their codec:
   paints them last row first. Its first stored row is the blue and yellow one.
 - `mpeg2-ps-bframes.mpg` and `mpeg1-ps-ntsc.mpg` are one 2048-byte pack each: one PES packet holds all eight
   pictures, and only the first has a timestamp. `mpeg2-ps-bframes-stamped.mpg` and `mpeg1-ps-ntsc-stamped.mpg`
-  use the muxer's `packetsize=64`, so a picture spans several packs and starts its own PES packet with its own
-  timestamp: all eight pictures of the MPEG-1 clip and seven of the MPEG-2 clip, the last among them.
+  use the muxer's `packetsize=64`, so a picture spans several PES packets and starts one of its own, with its
+  own timestamp: all eight pictures of the MPEG-1 clip and seven of the MPEG-2 clip, the last among them.
 
 ## How the clips were produced
 
