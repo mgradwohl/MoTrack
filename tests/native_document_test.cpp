@@ -2567,6 +2567,10 @@ TEST(NativeDocument, RemovingAnyStoredKeyIsRefusedListedOrLosesNothing)
                     const auto state = storedState(opened);
                     for (const auto& reference : references)
                     {
+                        for (const auto& id : state.keys())
+                        {
+                            EXPECT_TRUE(reference.state.contains(id)) << path << " added object " << id.toStdString();
+                        }
                         for (const auto& id : reference.state.keys())
                         {
                             const bool changed = id == QString::number(data.object.value);
@@ -2575,20 +2579,23 @@ TEST(NativeDocument, RemovingAnyStoredKeyIsRefusedListedOrLosesNothing)
                                 EXPECT_FALSE(state.contains(id)) << path;
                                 continue;
                             }
-                            auto expected = reference.state.value(id).toObject().value("fields").toObject();
-                            auto actual = state.value(id).toObject().value("fields").toObject();
-                            if (id == QString::number(reference.object.value))
+                            const auto without = [&](const QJsonObject& all)
                             {
-                                expected.remove(QLatin1StringView(reference.field));
-                                actual.remove(QLatin1StringView(reference.field));
-                            }
-                            if (changed)
-                            {
-                                expected.remove(QString::fromStdString(lost));
-                                actual.remove(QString::fromStdString(lost));
-                            }
-                            EXPECT_FALSE(expected.isEmpty()) << path;
-                            EXPECT_EQ(actual, expected) << path << " changed object " << id.toStdString();
+                                auto entry = all.value(id).toObject();
+                                auto fields = entry.value("fields").toObject();
+                                if (id == QString::number(reference.object.value))
+                                {
+                                    fields.remove(QLatin1StringView(reference.field));
+                                }
+                                if (changed)
+                                {
+                                    fields.remove(QString::fromStdString(lost));
+                                }
+                                EXPECT_FALSE(fields.isEmpty()) << path;
+                                entry.insert("fields", fields);
+                                return entry;
+                            };
+                            EXPECT_EQ(without(state), without(reference.state)) << path << " changed object " << id.toStdString();
                         }
                     }
                 }

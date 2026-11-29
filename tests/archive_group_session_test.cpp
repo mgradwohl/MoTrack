@@ -418,6 +418,21 @@ TEST(ArchiveGroupSession, AnEarlierPairCannotMakeAGroupWithLostDataSaveAsAPair)
     }
 }
 
+TEST(ArchiveGroupSession, AGroupFromAnArchiveLosesItsTrackerPathOnceAMemberHasLostData)
+{
+    motrack::ArchiveGroupSession live;
+    live.replace(group(), fixturePath(), motrack::ArchiveGroupSource::Tracker);
+    EXPECT_FALSE(live.standardSavePath().isEmpty());
+    const auto id = live.memberIds().front();
+    auto replacement = live.document(id);
+    replacement.missingData.push_back(
+        {.object = motrack::model::ObjectId{1}, .className = "a class", .name = {}, .withheld = false, .fields = {}, .kept = {}});
+    live.replaceMember(id, std::move(replacement));
+    EXPECT_TRUE(live.standardSavePath().isEmpty());
+    EXPECT_TRUE(live.nativeSavePath().isEmpty());
+    EXPECT_FALSE(live.requiresPairedSave());
+}
+
 TEST(ArchiveGroupSession, AGroupThatWasSavedAsAPairIsNativeOnlyOnceAMemberHasLostData)
 {
     for (const bool inherited : {false, true})

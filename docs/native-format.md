@@ -1522,8 +1522,9 @@ group, every member holds the protection. A protected file is not the project's 
 file. While anything is listed, the project never needs a paired save and has no Tracker save path, even if it was
 saved as a pair before. A paired save is refused before anything is written, and recovery gives the project no save
 path. If a damaged project joins a group while a pair of that group is being saved, that save can still set the
-group's native path. A file that lists all of its damage is not protected, so a saved copy can be saved again. A
-file with no missing data has no `missing` key, and its bytes are unchanged.
+group's native path. That file holds the group from before the damaged project joined it. A file that lists all of
+its damage is not protected, so a saved copy can be saved again. A file with no missing data has no `missing` key,
+and its bytes are unchanged.
 
 ### Writing
 

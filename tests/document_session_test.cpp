@@ -341,7 +341,15 @@ TEST(DocumentSession, AnEarlierPairCannotGiveAProjectWithLostDataASavePath)
         auto refused = undamaged;
         refused.missingData.push_back(
             {.object = motrack::model::ObjectId{1}, .className = "a class", .name = {}, .withheld = false, .fields = {}, .kept = {}});
+        const auto record = [&partial]
+        {
+            QFile file(partial.recoveryPath);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        const auto recordBefore = record();
+        ASSERT_FALSE(recordBefore.isEmpty());
         const auto pair = motrack::writePairedDocuments(temporary.filePath(name + ".trk"), refused, source);
+        EXPECT_EQ(record(), recordBefore); // It is finished below.
         EXPECT_EQ(pair.status, motrack::PairedSaveStatus::Failed);
         EXPECT_TRUE(pair.lostData);
         EXPECT_TRUE(pair.recoveryPath.isEmpty());
