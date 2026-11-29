@@ -453,15 +453,21 @@ struct VideoReader::Impl
     MovieFrame takeFrame(bool convertPixels)
     {
         std::optional<std::chrono::nanoseconds> time;
-        std::optional<std::int64_t> ticks;
+        std::optional<std::int64_t> decoderTicks;
         if (decoded->best_effort_timestamp != AV_NOPTS_VALUE)
         {
-            ticks = decoded->best_effort_timestamp;
-            time.emplace(av_rescale_q(*ticks, timeBase, AVRational{.num = 1, .den = 1'000'000'000}));
+            decoderTicks = decoded->best_effort_timestamp;
+        }
+        // AVFrame::duration is the frame's packet duration in ticks of the time base, or 0 when unknown.
+        const auto stamp = clock.next(decoderTicks, decoded->duration);
+        if (stamp.ticks)
+        {
+            time.emplace(av_rescale_q(*stamp.ticks, timeBase, AVRational{.num = 1, .den = 1'000'000'000}));
         }
         return {.ordinal = nextOrdinal++,
                 .presentationTime = time,
-                .presentationTicks = ticks,
+                .presentationTicks = stamp.ticks,
+                .timeDerived = stamp.derived,
                 .image = convertPixels ? convertFrame() : QImage{}};
     }
 
@@ -474,10 +480,39 @@ struct VideoReader::Impl
     detail::RgbaFrameConverter converter;
     AVRational timeBase{};
     std::optional<QTransform> orientation;
+    PresentationClock clock;
     int streamIndex = -1;
     std::uint64_t nextOrdinal = 0;
     bool draining = false;
 };
+
+PresentationClock::Stamp PresentationClock::next(std::optional<std::int64_t> decoderTicks, std::int64_t durationTicks) noexcept
+{
+    Stamp stamp{.ticks = decoderTicks};
+    bool onCadence = false;
+    if (decoderTicks)
+    {
+        onCadence = m_PreviousEnd == decoderTicks;
+    }
+    else if (m_PreviousEnd && m_PreviousOnCadence)
+    {
+        stamp = {.ticks = m_PreviousEnd, .derived = true};
+        onCadence = true;
+    }
+    m_PreviousOnCadence = onCadence;
+    m_PreviousEnd.reset();
+    if (stamp.ticks && durationTicks > 0 && *stamp.ticks <= std::numeric_limits<std::int64_t>::max() - durationTicks)
+    {
+        m_PreviousEnd = *stamp.ticks + durationTicks;
+    }
+    return stamp;
+}
+
+void PresentationClock::reset() noexcept
+{
+    m_PreviousEnd.reset();
+    m_PreviousOnCadence = false;
+}
 
 VideoReader::VideoReader(const QString& path, VideoOrientation orientation) : m_Impl(std::make_unique<Impl>(path, orientation))
 {}
@@ -492,6 +527,7 @@ bool VideoReader::seekTo(std::chrono::nanoseconds time)
         return false;
     }
     avcodec_flush_buffers(m_Impl->codec.get());
+    m_Impl->clock.reset();
     m_Impl->draining = false;
     m_Impl->nextOrdinal = 0;
     return true;
@@ -565,12 +601,21 @@ MovieIndex buildMovieIndex(const QString& path, VideoOrientation orientation, co
         const auto timeBase = reader.timeBase();
         science::TimestampPrecision precision({.numerator = timeBase.numerator, .denominator = timeBase.denominator});
         std::optional<double> start;
-        bool hasTiming = true;
+        // The latest frame time so far, in seconds from the first timed frame.
+        std::optional<double> latest;
+        // Each time so far is later than the one before it. Times that are not contradict one another, so none is kept.
+        bool ordered = true;
         while (!cancelled)
         {
             const auto frame = index.frameCount == 0 ? reader.readNext() : reader.skipNext();
             if (!frame)
             {
+                if (!index.untimedFrames.empty())
+                {
+                    // The complete series stops at the first untimed frame; knownTimes has every known time.
+                    index.frameTimes.clear();
+                    index.presentationTimes.clear();
+                }
                 // The time base and the precision inferred from the timestamps (#335) describe the frame times, so
                 // they are known exactly when the frame times are.
                 if (!index.frameTimes.empty() && timeBase.known())
@@ -586,28 +631,46 @@ MovieIndex buildMovieIndex(const QString& path, VideoOrientation orientation, co
             {
                 return {};
             }
-            ++index.frameCount;
-            if (hasTiming)
+            const auto ordinal = index.frameCount++;
+            if (!ordered)
             {
-                if (frame->presentationTime && frame->presentationTicks)
+                continue;
+            }
+            if (!frame->presentationTime || !frame->presentationTicks)
+            {
+                // This frame's time is unknown; the others keep theirs (#414).
+                if (index.untimedFrames.empty())
                 {
-                    const auto seconds = std::chrono::duration<double>(*frame->presentationTime).count();
-                    start = start.value_or(seconds);
-                    const auto relative = seconds - *start;
-                    hasTiming = index.frameTimes.empty() || relative > index.frameTimes.back();
-                    index.frameTimes.push_back(relative);
-                    index.presentationTimes.push_back(*frame->presentationTime);
-                    precision.add(*frame->presentationTicks);
+                    index.knownTimes.assign(index.presentationTimes.begin(), index.presentationTimes.end());
                 }
-                else
-                {
-                    hasTiming = false;
-                }
-                if (!hasTiming)
-                {
-                    index.frameTimes.clear();
-                    index.presentationTimes.clear();
-                }
+                index.untimedFrames.push_back(ordinal);
+                index.knownTimes.emplace_back();
+                continue;
+            }
+            const auto seconds = std::chrono::duration<double>(*frame->presentationTime).count();
+            start = start.value_or(seconds);
+            const auto relative = seconds - *start;
+            if (latest && !(relative > *latest))
+            {
+                ordered = false;
+                index.frameTimes.clear();
+                index.presentationTimes.clear();
+                index.untimedFrames.clear();
+                index.knownTimes.clear();
+                index.derivedTimes = 0;
+                continue;
+            }
+            latest = relative;
+            index.derivedTimes += frame->timeDerived ? 1 : 0;
+            if (index.untimedFrames.empty())
+            {
+                index.frameTimes.push_back(relative);
+                index.presentationTimes.push_back(*frame->presentationTime);
+                precision.add(*frame->presentationTicks);
+            }
+            else
+            {
+                index.knownTimes.emplace_back(*frame->presentationTime);
             }
         }
     }
