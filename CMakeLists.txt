@@ -443,6 +443,8 @@ if(BUILD_TESTING)
     add_test(NAME probe_temp_cleanup COMMAND Python3::Interpreter -I -X utf8
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/temp_cleanup_check.py" probe "$<TARGET_FILE:motrack_corpus_probe>"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    # Six runs of at most 60 s each (tests/temp_cleanup_check.py).
+    set_tests_properties(probe_temp_cleanup PROPERTIES TIMEOUT 420)
     add_test(NAME desktop_smoke COMMAND motrack --smoke-test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/point-mass.trk")
     add_test(NAME desktop_invalid_project COMMAND motrack --smoke-test
@@ -468,14 +470,13 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/point-mass.trk")
         add_test(NAME autotracker_benchmark_smoke COMMAND motrack_autotracker_benchmark
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native/baseline.trk" 300)
-        # The benchmarks, too, leave nothing in the temporary directory (#340).
-        add_test(NAME import_benchmark_temp_cleanup COMMAND Python3::Interpreter -I -X utf8
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/temp_cleanup_check.py" command "$<TARGET_FILE:motrack_import_benchmark>"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/point-mass.trk")
+        # The autotracker benchmark extracts an archive to the temporary directory and leaves nothing there
+        # (#340). The import benchmark creates no temporary files, so there is nothing to check for it.
         add_test(NAME autotracker_benchmark_temp_cleanup COMMAND Python3::Interpreter -I -X utf8
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/temp_cleanup_check.py" command
             "$<TARGET_FILE:motrack_autotracker_benchmark>"
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native/baseline.trk" 300)
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/archive.trz!image-sequence.trk" 300)
+        set_tests_properties(autotracker_benchmark_temp_cleanup PROPERTIES TIMEOUT 150)
     endif()
 
     # Windows loads Qt's and FFmpeg's DLLs from PATH. Prepend their directories for every test, so CTest also
