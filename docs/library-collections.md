@@ -87,6 +87,32 @@ choice (`file:/` on Windows, `file://` elsewhere) is a parameter.
 levels, unrooted paths unchanged) but matches the base on whole segments: OSP turns `C:/library/a.html` relative
 to `C:/lib` into `rary/a.html` (#265).
 
+## Access policy
+
+`decideAccess` (`access_policy.hpp`, slice I6.1) decides what a collection, a library file, a page or a redirect may
+make MoTrack fetch or open. The [Library Browser design](library-browser.md#access-policy) has its table, and
+`tests/library_access_policy_test.cpp` repeats that table cell by cell. Its inputs are the origin of the content that
+named the target (a user string; a local document; a remote document with the scheme and host of its URL and the
+class, public or private, of the address it was fetched from; or a redirecting response), the reference with its
+base path, the purpose (browse or open) and the per-host consents in effect. Its result is one of four: allowed,
+consent needed for a host, confirmation needed for this target, or refused with a reason code. It resolves the
+reference with `resolvePathChecked`, brings the result into one canonical form and classifies that with
+`classifyPath`: backslashes become slashes, one `jar:` is unwrapped, a `file:` URL is decoded once into the path it
+names (`file://host/x` is the share `//host/x`), one `\\?\` or `\\?\UNC\` prefix is removed, and an http(s) URL gets
+a lower-case scheme and host, a dotted-decimal or RFC 5952 address, no default port or fragment and a
+percent-encoded path and query. Nothing is decoded or trimmed afterwards, so a `%5C` outside a `file:` URL is never
+a backslash. An allowed target is a `CheckedTarget`, which only the policy can make and which later layers use as it
+is. A host is private by its spelling: loopback, link-local and private-use IPv4 and IPv6 addresses in every notation
+(`127.1`, `0x7f000001`, `2130706433`, `[::ffff:7f00:1]`), `localhost`, `*.localhost` and `*.local`; resolving names
+belongs to the transport (I6.5b). Three choices go beyond `classifyPath`: a path with a `:` outside a drive prefix
+(an alternate data stream) and device names (`\\.\`, `NUL`, `COM1`, in any segment) are refused for every origin, and
+`C:x`, which is relative to a drive's current directory, counts as relative. Also refused are other schemes, user
+information, a host name that is not ASCII (an internationalized name has to arrive in its ASCII form; this library
+has no Unicode tables), text that is not UTF-8 or holds control characters, and references longer than
+`limits::MAX_TARGET_BYTES`; `limits.hpp` holds the browser's other bounds for the slices that enforce them. The
+policy reads no file and opens no connection. Nothing calls it yet, so #301's rules take effect with the transport
+and interface slices.
+
 ## Saving
 
 `saveCollection` renders a `Patch` against the parsed baseline, so an unedited document is reproduced byte for

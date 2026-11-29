@@ -989,7 +989,7 @@ Decision confirm(ConfirmReason reason, ConfirmDefault defaultChoice, CheckedTarg
     return ConfirmationNeeded{.reason = reason, .defaultChoice = defaultChoice, .target = TargetFactory::pending(std::move(target))};
 }
 
-/// Rows "Local relative or absolute path" and "A result that left its origin without a new one".
+/// Row "Local relative or absolute path". (A path that left its origin was refused before this is asked.)
 Decision decideLocalPath(const Origin& origin, CheckedTarget target, Purpose purpose)
 {
     switch (origin.kind())
