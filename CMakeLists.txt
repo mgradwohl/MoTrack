@@ -66,7 +66,7 @@ add_library(motrack_model STATIC src/model/codecs.cpp src/model/commands.cpp src
 target_include_directories(motrack_model PUBLIC src)
 target_link_libraries(motrack_model PUBLIC motrack_osp motrack_dependencies PRIVATE Qt6::Core)
 
-add_library(motrack_project STATIC src/archive_group.cpp src/archive_group_session.cpp src/document_session.cpp src/legacy_project.cpp src/legacy_view.cpp src/local_media_path.cpp src/protected_originals.cpp src/paired_save.cpp src/save_state.cpp src/save_observation.cpp src/measurements.cpp src/missing_data.cpp src/native_document.cpp src/track_edits.cpp src/track_identity.cpp
+add_library(motrack_project STATIC src/archive_group.cpp src/archive_group_session.cpp src/document_session.cpp src/legacy_project.cpp src/legacy_view.cpp src/local_media_path.cpp src/protected_originals.cpp src/paired_save.cpp src/save_state.cpp src/save_observation.cpp src/measurements.cpp src/missing_data.cpp src/native_checksum.cpp src/native_document.cpp src/track_edits.cpp src/track_identity.cpp
     src/tracker_archive.cpp src/tracker_archive_writer.cpp src/tracker_compose.cpp src/tracker_references.cpp src/tracker_rename.cpp src/tracker_tabset.cpp src/tracker_writer.cpp src/workspace_document.cpp src/workspace_session.cpp src/workspace_storage.cpp)
 target_include_directories(motrack_project PUBLIC src)
 # Tracker import/export reads and patches XML through motrack_osp only; QtXml is a test diagnostic dependency.

@@ -1,16 +1,12 @@
 #pragma once
 
+#include "native_checksum.hpp"
 #include "workspace_document.hpp"
 
 #include <QJsonObject>
 
 #include <memory>
 #include <optional>
-
-namespace motrack
-{
-struct WorkspaceStorage;
-}
 
 namespace motrack::detail
 {
@@ -40,11 +36,14 @@ void protectDamagedOriginal(WorkspaceDocument& document,
                             const QString& path,
                             const WorkspaceStorage& storage,
                             const std::atomic_bool* cancelled);
-[[nodiscard]] WorkspaceDocument decodeWorkspaceDocument(const QJsonObject& input, std::shared_ptr<const TrackerArchive> archive);
+[[nodiscard]] WorkspaceDocument
+decodeWorkspaceDocument(const QJsonObject& input, std::shared_ptr<const TrackerArchive> archive, ChecksumResult checksum);
 /// Produces the version-7 body (native_document.hpp) without serializing or duplicating the archive payload, and
 /// decodes it again: a body that would not reopen as the document it was written from throws ProjectError, so no
 /// writer stores it.
 [[nodiscard]] QJsonObject encodeWorkspaceDocument(const WorkspaceDocument& document);
+/// The exact JSON bytes of a version-7 file, with its checksum, after the same check of these bytes.
+[[nodiscard]] QByteArray encodeWorkspaceFile(const WorkspaceDocument& document, const std::atomic_bool* cancelled = nullptr);
 /// The archive rules of a document: an embedded payload excludes an external reference, and a known member exists in
 /// the payload with exactly the baseline's bytes. Throws ProjectError.
 void validateDocumentArchive(const WorkspaceDocument& document);

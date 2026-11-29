@@ -5,6 +5,7 @@
 #include "legacy_view.hpp"
 #include "main_window.hpp"
 #include "measurements.hpp"
+#include "native_files.hpp"
 #include "native_version5.hpp"
 #include "paired_save.hpp"
 #include "reduced_documents.hpp"
@@ -1199,7 +1200,7 @@ TEST(WorkspaceDocument, OpensTracksStoredInAnotherOrder)
         motrack::WorkspaceDocument opened;
         ASSERT_NO_THROW(opened = motrack::readWorkspaceDocument(path));
         // The same typed document as the file in export order gives, source associations included.
-        const auto straight = motrack::detail::decodeWorkspaceDocument(body, {});
+        const auto straight = motrack::detail::decodeWorkspaceDocument(body, {}, motrack::detail::ChecksumResult::Matches);
         EXPECT_EQ(opened.project, straight.project);
         EXPECT_EQ(opened.project.associations(), straight.project.associations());
         EXPECT_FALSE(motrack::trackerBindingsReset(opened));

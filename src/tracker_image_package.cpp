@@ -170,7 +170,7 @@ void writeTrackerMediaPackage(
     const QString& path, const WorkspaceDocument& document, const QString& mediaProjectPath, bool movie, const std::atomic_bool* cancelled)
 {
     checkCancelled(cancelled);
-    requireNoMissingData(document.missingData); // Before the media are copied.
+    requireUndamaged(document); // Before the media are copied.
     require(path.endsWith(".trz", Qt::CaseInsensitive) && !QFileInfo(path).isSymbolicLink());
     const auto& references = document.project.media().references;
     require(document.project.baseline() && !document.archivePayload && !document.archiveMember && document.archiveReference.empty() &&

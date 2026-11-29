@@ -76,7 +76,9 @@ struct WorkspaceDocument // NOLINT(bugprone-exception-escape)
     /// What the project has lost, in ascending order of the identities. It is saved, no edit removes a record, and
     /// while there is one, the document has no known associations and cannot be exported to Tracker.
     std::vector<MissingData> missingData = {};
-    /// Runtime: this open found lost data that the file did not list, so MoTrack must not replace that file. Every
+    /// Whether the checksum of the file matched, now and earlier. Anything else is saved, and no edit changes it.
+    Verification verification = Verification::Verified;
+    /// Runtime: this open found damage that the file did not list, so MoTrack must not replace that file. Every
     /// copy of the document protects it, also after the project was saved to another file. Never serialized.
     std::shared_ptr<const ProtectedOriginal> protectedOriginal = {};
     /// Native version 7's `extensions`: named MoTrack data this build does not know, written back unchanged.
@@ -130,6 +132,13 @@ void retainWorkspaceMediaLocations(WorkspaceDocument& document, const QString& s
 void refreshWorkspaceMediaLocations(WorkspaceDocument& document, const QString& sourcePath);
 /// Resolves a retained reference, falling back to the supplied base for uncaptured references.
 [[nodiscard]] QString workspaceMediaPath(const WorkspaceDocument& document, const QString& sourcePath, const std::string& reference);
+
+/// Whether the project has lost data or its checksum did not match, now or earlier. Every rule for damaged projects
+/// asks this, so that none covers only one kind: no known associations, no Tracker export, and no Tracker save path.
+[[nodiscard]] bool hasDamage(const WorkspaceDocument& document);
+/// Throws DamagedProjectExportError if the project has damage. Every Tracker writer of a document calls it first, also
+/// for one that its associations would refuse anyway: one with no Tracker source has none to refuse it later.
+void requireUndamaged(const WorkspaceDocument& document);
 
 /// Imports a standalone Tracker XML file (or one already extracted archive member), retaining its source.
 [[nodiscard]] WorkspaceDocument importTrackerDocument(const QString& path);

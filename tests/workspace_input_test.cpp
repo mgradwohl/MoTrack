@@ -4,6 +4,7 @@
 #include "archive_group.hpp"
 #include "main_window.hpp"
 #include "native_document.hpp"
+#include "native_files.hpp"
 #include "native_version5.hpp"
 #include "protected_originals.hpp"
 #include "reduced_documents.hpp"
@@ -141,7 +142,7 @@ TEST(WorkspaceInput, OpeningDamagedProjectsProtectsTheirFiles)
     };
     const auto path = temporary.filePath("damaged.motrack");
     const auto whole = motrack::detail::encodeWorkspaceDocument(motrack::importTrackerDocument(fixture()));
-    ASSERT_TRUE(save(path, motrack::detail::nativeJson(damaged(whole))));
+    ASSERT_TRUE(save(path, motrack::test::sealedFile(damaged(whole))));
     {
         const auto input = motrack::prepareWorkspaceInput(path);
         ASSERT_TRUE(input.document);
@@ -172,7 +173,7 @@ TEST(WorkspaceInput, OpeningDamagedProjectsProtectsTheirFiles)
     static_cast<void>(motrack::appendArchiveGroupDocument(group, member("b.trk")));
     const auto wholeGroup = temporary.filePath("whole.motrack");
     motrack::writeArchiveGroup(wholeGroup, group);
-    auto body = motrack::parseWorkspaceJson(motrack::readWorkspaceStorage(wholeGroup, nullptr).json);
+    auto body = motrack::test::nativeBody(motrack::readWorkspaceStorage(wholeGroup, nullptr).json);
     auto members = body.value("members").toArray();
     ASSERT_EQ(members.size(), 2);
     auto second = members.at(1).toObject();
@@ -183,7 +184,7 @@ TEST(WorkspaceInput, OpeningDamagedProjectsProtectsTheirFiles)
     QFile archive(archivePath);
     ASSERT_TRUE(archive.open(QIODevice::ReadOnly));
     ASSERT_TRUE(motrack::test::writeArchive(groupPath,
-                                            {{.name = "project.json", .bytes = motrack::detail::nativeJson(body)},
+                                            {{.name = "project.json", .bytes = motrack::test::sealedFile(body, payload)},
                                              {.name = "tracker/source.trz", .bytes = archive.readAll()}}));
     {
         const auto input = motrack::prepareWorkspaceInput(groupPath);

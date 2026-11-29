@@ -14,6 +14,7 @@
 #include "model/descriptors.hpp"
 #include "model/document_dump.hpp"
 #include "model/document_history.hpp"
+#include "native_files.hpp"
 #include "native_version5.hpp"
 #include "protected_originals.hpp"
 #include "tracker_archive.hpp"
@@ -57,7 +58,6 @@ namespace
 {
 
 using motrack::WorkspaceDocument;
-using motrack::detail::decodeNativeDocument;
 using motrack::detail::encodeNativeDocument;
 using motrack::detail::NativeReader;
 using motrack::model::AllocationRange;
@@ -74,6 +74,14 @@ using motrack::model::ObjectState;
 using motrack::model::Role;
 using motrack::model::TrackerDocument;
 using motrack::model::TypedValue;
+
+/// A body of a file whose checksum matches, as most tests need. `nativeBody` and `sealedFile` are for whole files.
+WorkspaceDocument decodeNativeDocument(const QJsonObject& body,
+                                       std::shared_ptr<const motrack::TrackerArchive> archive,
+                                       const NativeReader& reader = motrack::detail::currentNativeReader())
+{
+    return motrack::detail::decodeNativeDocument(body, std::move(archive), motrack::detail::ChecksumResult::Matches, reader);
+}
 
 QString fixture(const char* name)
 {
@@ -244,7 +252,7 @@ std::string refusal(const QJsonObject& body, const std::shared_ptr<const motrack
 {
     try
     {
-        static_cast<void>(motrack::detail::decodeWorkspaceDocument(body, archive));
+        static_cast<void>(motrack::detail::decodeWorkspaceDocument(body, archive, motrack::detail::ChecksumResult::Matches));
     }
     catch (const motrack::ProjectError& error)
     {
@@ -1678,7 +1686,7 @@ TEST(MissingData, FieldsThatNoResultNeedsStayWithoutAValueUntilTheyAreSet)
         ASSERT_EQ(opened.missingData.size(), 1u);
         EXPECT_FALSE(opened.missingData.front().withheld);
         EXPECT_EQ(opened.missingData.front().fields, (std::vector{motrack::MissingField{.id = field, .kind = kind, .foundNow = true}}));
-        EXPECT_TRUE(motrack::detail::foundMissingData(opened));
+        EXPECT_TRUE(motrack::detail::foundDamage(opened));
         // Not a default, and not the baseline's value.
         const auto value = required(motrack::model::fieldValue(*opened.project.object(object)->value, field));
         EXPECT_EQ(value,
@@ -1696,11 +1704,11 @@ TEST(MissingData, FieldsThatNoResultNeedsStayWithoutAValueUntilTheyAreSet)
         const auto saved = motrack::detail::encodeWorkspaceDocument(opened);
         EXPECT_EQ(fieldOf(saved, object, field), (QJsonObject{{"lost", true}}));
         const auto again = decodeNativeDocument(saved, {});
-        EXPECT_FALSE(motrack::detail::foundMissingData(again));
+        EXPECT_FALSE(motrack::detail::foundDamage(again));
         EXPECT_TRUE(motrack::detail::sameNativeDocument(again, opened));
         EXPECT_EQ(motrack::detail::encodeWorkspaceDocument(again), saved);
         // Lost again: the marker itself is missing, so this is new damage although the field is listed.
-        EXPECT_TRUE(motrack::detail::foundMissingData(decodeNativeDocument(withoutField(saved, object, field), {})));
+        EXPECT_TRUE(motrack::detail::foundDamage(decodeNativeDocument(withoutField(saved, object, field), {})));
         // A file that lost its list is not read as if the value had never been saved.
         EXPECT_REFUSED(with(saved, "missing", QJsonValue::Undefined), "a field is marked as lost and not listed");
     }
@@ -1762,7 +1770,7 @@ TEST(MissingData, OnlyUndoCanTakeAwayTheNewValueOfALostField)
         EXPECT_EQ(fieldOf(saved, mass, "name"), stored);
         const auto again = decodeNativeDocument(saved, {});
         ASSERT_EQ(again.missingData.size(), 1u);
-        EXPECT_FALSE(motrack::detail::foundMissingData(again));
+        EXPECT_FALSE(motrack::detail::foundDamage(again));
     };
     check({{"value", "new name"}});
     ASSERT_TRUE(history.undo(opened.project));
@@ -1803,7 +1811,7 @@ TEST(MissingData, ARemovedTrackWithDamagedDataIsListedAndStaysRemoved)
         EXPECT_FALSE(data.withheld);
         EXPECT_TRUE(data.kept.isEmpty());
         EXPECT_EQ(data.name, name);
-        EXPECT_TRUE(motrack::detail::foundMissingData(opened));
+        EXPECT_TRUE(motrack::detail::foundDamage(opened));
         std::vector<std::string> listed;
         listed.reserve(data.fields.size());
         for (const auto& field : data.fields)
@@ -1825,7 +1833,7 @@ TEST(MissingData, ARemovedTrackWithDamagedDataIsListedAndStaysRemoved)
         const auto saved = motrack::detail::encodeWorkspaceDocument(opened);
         EXPECT_TRUE(stateOf(saved, id).isEmpty());
         const auto again = decodeNativeDocument(saved, {});
-        EXPECT_FALSE(motrack::detail::foundMissingData(again));
+        EXPECT_FALSE(motrack::detail::foundDamage(again));
         EXPECT_TRUE(motrack::detail::sameNativeDocument(again, opened));
         EXPECT_EQ(motrack::detail::encodeWorkspaceDocument(again), saved);
         EXPECT_EQ(again.missingData.front().name, "");
@@ -1845,7 +1853,7 @@ TEST(MissingData, ARemovedTrackWithDamagedDataIsListedAndStaysRemoved)
         EXPECT_TRUE(same());
         ASSERT_TRUE(session.restoreSavedProject());
         EXPECT_TRUE(same());
-        EXPECT_THROW(motrack::requireNoMissingData(opened.missingData), motrack::MissingDataExportError);
+        EXPECT_THROW(motrack::requireUndamaged(opened), motrack::DamagedProjectExportError);
     };
     for (const auto& [id, family, name] :
          {std::tuple{mass, Family::PointMass, std::string("mass B")}, std::tuple{vector, Family::Vector, vectorName}})
@@ -1966,7 +1974,7 @@ TEST(MissingData, ATrackWithoutItsEntryAndItsStateNeverComesBackFromTheBaseline)
         const auto opened = decodeNativeDocument(damaged, {});
         EXPECT_EQ(opened.project.associations(), motrack::model::Associations::Stale);
         EXPECT_TRUE(opened.missingData.empty());
-        EXPECT_FALSE(motrack::detail::foundMissingData(opened));
+        EXPECT_FALSE(motrack::detail::foundDamage(opened));
         EXPECT_EQ(opened.project.object(id), nullptr);
         for (const auto& object : opened.project.objects())
         {
@@ -1995,7 +2003,7 @@ TEST(MissingData, ATrackWithoutItsMarksIsWithheldAndKeepsTheRest)
     const auto saved = motrack::detail::encodeWorkspaceDocument(opened);
     EXPECT_FALSE(saved.value("state").toObject().contains(QString::number(mass.value)));
     const auto again = decodeNativeDocument(saved, {});
-    EXPECT_FALSE(motrack::detail::foundMissingData(again));
+    EXPECT_FALSE(motrack::detail::foundDamage(again));
     EXPECT_TRUE(motrack::detail::sameNativeDocument(again, opened));
     EXPECT_EQ(motrack::detail::encodeWorkspaceDocument(again), saved);
     EXPECT_EQ(again.missingData.front().kept, data.kept);
@@ -2029,12 +2037,12 @@ TEST(MissingData, ATrackWithoutItsMarksIsWithheldAndKeepsTheRest)
     EXPECT_EQ(more.missingData.front().fields.back(), (motrack::MissingField{.id = "name", .kind = Kind::TrackName, .foundNow = true}));
     EXPECT_FALSE(more.missingData.front().fields.front().foundNow);
     EXPECT_EQ(more.missingData.front().name, "");
-    EXPECT_FALSE(motrack::detail::foundMissingData(decodeNativeDocument(motrack::detail::encodeWorkspaceDocument(more), {})));
+    EXPECT_FALSE(motrack::detail::foundDamage(decodeNativeDocument(motrack::detail::encodeWorkspaceDocument(more), {})));
     const auto none = decodeNativeDocument(withWithheld([](QJsonObject& withheld) { withheld.remove("kept"); }), {});
     EXPECT_EQ(none.missingData.front().fields, (std::vector{motrack::MissingField{.id = {}, .kind = Kind::WholeObject, .foundNow = true}}));
     const auto noneSaved = motrack::detail::encodeWorkspaceDocument(none);
     EXPECT_EQ(noneSaved.value("missing").toArray().at(0).toObject().value("withheld").toObject(), (QJsonObject{{"all", true}}));
-    EXPECT_FALSE(motrack::detail::foundMissingData(decodeNativeDocument(noneSaved, {})));
+    EXPECT_FALSE(motrack::detail::foundDamage(decodeNativeDocument(noneSaved, {})));
 
     // Contradictions are refused.
     EXPECT_REFUSED(withWithheld([](QJsonObject& withheld) { withheld.insert("fields", QJsonArray{"mass"}); }), "which it keeps");
@@ -2183,7 +2191,7 @@ TEST(MissingData, ATrackThatLostAnyFieldButItsNameIsWithheldAndKeepsTheRest)
                 EXPECT_TRUE(stateOf(saved, id).isEmpty());
                 const auto again = decodeNativeDocument(saved, {});
                 EXPECT_TRUE(motrack::detail::sameNativeDocument(again, opened));
-                EXPECT_FALSE(motrack::detail::foundMissingData(again));
+                EXPECT_FALSE(motrack::detail::foundDamage(again));
                 EXPECT_EQ(motrack::detail::encodeWorkspaceDocument(again), saved);
             }
         }
@@ -2285,12 +2293,12 @@ TEST(MissingData, EveryTrackerWriterRefusesAProjectWithLostData)
         {
             return temporary.filePath(QString::fromLatin1(name));
         };
-        EXPECT_THROW(motrack::writeTrackerDocument(out("a.trk"), project, out("a.motrack")), motrack::MissingDataExportError);
-        EXPECT_THROW(motrack::writeTrackerArchiveDocument(out("a.trz"), project), motrack::MissingDataExportError);
+        EXPECT_THROW(motrack::writeTrackerDocument(out("a.trk"), project, out("a.motrack")), motrack::DamagedProjectExportError);
+        EXPECT_THROW(motrack::writeTrackerArchiveDocument(out("a.trz"), project), motrack::DamagedProjectExportError);
         const std::vector documents{document, project};
-        EXPECT_THROW(motrack::writeTrackerArchiveDocuments(out("b.trz"), documents), motrack::MissingDataExportError);
-        EXPECT_THROW(motrack::writeTrackerImagePackage(out("c.trz"), project, out("a.motrack")), motrack::MissingDataExportError);
-        EXPECT_THROW(motrack::writeTrackerMoviePackage(out("d.trz"), project, out("a.motrack")), motrack::MissingDataExportError);
+        EXPECT_THROW(motrack::writeTrackerArchiveDocuments(out("b.trz"), documents), motrack::DamagedProjectExportError);
+        EXPECT_THROW(motrack::writeTrackerImagePackage(out("c.trz"), project, out("a.motrack")), motrack::DamagedProjectExportError);
+        EXPECT_THROW(motrack::writeTrackerMoviePackage(out("d.trz"), project, out("a.motrack")), motrack::DamagedProjectExportError);
     }
     EXPECT_TRUE(QDir(temporary.path()).entryList(QDir::Files).isEmpty());
 }
@@ -2300,7 +2308,7 @@ TEST(MissingData, OpeningADamagedFileProtectsIt)
     QTemporaryDir temporary;
     const auto document = edited();
     const auto mass = named(document.project, "renamed A").id;
-    const auto bytes = motrack::detail::nativeJson(withoutField(encodeNativeDocument(document), mass, "name"));
+    const auto bytes = motrack::test::sealedFile(withoutField(encodeNativeDocument(document), mass, "name"));
     const auto path = temporary.filePath("damaged.motrack");
     ASSERT_TRUE(writeBytes(path, bytes));
     const auto copy = temporary.filePath("copy.motrack");
@@ -2347,7 +2355,7 @@ TEST(MissingData, OpeningADamagedFileProtectsIt)
     EXPECT_THROW(static_cast<void>(motrack::protectWorkspaceStorage(path, storage, nullptr)), motrack::ProjectError);
     EXPECT_EQ(check(), motrack::DestinationCheck::Different);
     // Opening an undamaged file protects nothing.
-    ASSERT_TRUE(writeBytes(path, motrack::detail::nativeJson(encodeNativeDocument(document))));
+    ASSERT_TRUE(writeBytes(path, motrack::test::sealedFile(encodeNativeDocument(document))));
     EXPECT_FALSE(motrack::readWorkspaceDocument(path).protectedOriginal);
 }
 
@@ -2372,7 +2380,7 @@ TEST(MissingData, OneDamagedMemberProtectsAGroupThroughEveryMember)
     motrack::writeArchiveGroup(whole, group);
     // Damage only the second member's track name.
     const auto storage = motrack::readWorkspaceStorage(whole, nullptr);
-    auto body = motrack::parseWorkspaceJson(storage.json);
+    auto body = motrack::test::nativeBody(storage.json);
     auto members = body.value("members").toArray();
     ASSERT_EQ(members.size(), 2);
     auto second = members.at(1).toObject();
@@ -2446,7 +2454,7 @@ TEST(MissingData, OneDamagedMemberProtectsAGroupThroughEveryMember)
         project = applied(project, motrack::model::Remove{.object = removed});
         const auto removedWhole = temporary.filePath("removed-whole.motrack");
         motrack::writeArchiveGroup(removedWhole, removedGroup);
-        auto removedBody = motrack::parseWorkspaceJson(motrack::readWorkspaceStorage(removedWhole, nullptr).json);
+        auto removedBody = motrack::test::nativeBody(motrack::readWorkspaceStorage(removedWhole, nullptr).json);
         auto entries = removedBody.value("members").toArray();
         auto entry = entries.at(1).toObject();
         entry.insert("document", withoutState(entry.value("document").toObject(), removed));
@@ -2454,7 +2462,7 @@ TEST(MissingData, OneDamagedMemberProtectsAGroupThroughEveryMember)
         removedBody.insert("members", entries);
         const auto removedPath = temporary.filePath("removed.motrack");
         ASSERT_TRUE(motrack::test::writeArchive(removedPath,
-                                                {{.name = "project.json", .bytes = motrack::detail::nativeJson(removedBody)},
+                                                {{.name = "project.json", .bytes = motrack::test::sealedFile(removedBody, payload)},
                                                  {.name = "tracker/source.trz", .bytes = readBytes(archivePath)}}));
         const auto opened = motrack::readArchiveGroup(removedPath);
         EXPECT_TRUE(opened.members.at(0).document.missingData.empty());
@@ -2486,7 +2494,8 @@ TEST(MissingData, OneDamagedMemberProtectsAGroupThroughEveryMember)
     std::vector<std::string> found;
     try
     {
-        static_cast<void>(motrack::detail::decodeArchiveGroup(with(body, "members", refusedMembers), storage.archive, nullptr));
+        static_cast<void>(motrack::detail::decodeArchiveGroup(
+            with(body, "members", refusedMembers), storage.archive, motrack::detail::ChecksumResult::Matches, nullptr));
     }
     catch (const motrack::MissingDataError& error)
     {
@@ -2503,7 +2512,7 @@ TEST(MissingData, OneDamagedMemberProtectsAGroupThroughEveryMember)
 
     const auto path = temporary.filePath("group.motrack");
     ASSERT_TRUE(motrack::test::writeArchive(path,
-                                            {{.name = "project.json", .bytes = motrack::detail::nativeJson(body)},
+                                            {{.name = "project.json", .bytes = motrack::test::sealedFile(body, payload)},
                                              {.name = "tracker/source.trz", .bytes = readBytes(archivePath)}}));
 
     {
@@ -2614,7 +2623,7 @@ TEST(NativeDocument, ArchiveBackedDocumentsStoreTheirBaselineOnceAsTheMember)
     const auto native = temporary.filePath("saved.motrack");
     motrack::writeWorkspaceDocument(native, document);
     const auto storage = motrack::readWorkspaceStorage(native, nullptr);
-    const auto body = QJsonDocument::fromJson(storage.json).object();
+    const auto body = motrack::test::nativeBody(storage.json);
     // The bytes are that member of `tracker/source.trz`, so they are not stored a second time.
     EXPECT_EQ(body.value("baseline"), QJsonValue(QJsonObject{{"archiveMember", "tabs/selected.trk"}}));
     EXPECT_FALSE(storage.json.contains("xmlBase64"));
@@ -2655,7 +2664,7 @@ TEST(NativeDocument, ArchiveBackedDocumentsStoreTheirBaselineOnceAsTheMember)
     auto swapped = withMedia(body, "archiveMember", "other.trk");
     swapped.insert("baseline", QJsonObject{{"archiveMember", "other.trk"}});
     WorkspaceDocument wrong;
-    ASSERT_NO_THROW(wrong = motrack::detail::decodeWorkspaceDocument(swapped, storage.archive));
+    ASSERT_NO_THROW(wrong = motrack::detail::decodeWorkspaceDocument(swapped, storage.archive, motrack::detail::ChecksumResult::Matches));
     EXPECT_EQ(wrong.project.associations(), Associations::Stale);
     EXPECT_EQ(massOf(wrong.project, "mass A"), 3.5);
 
@@ -2665,7 +2674,8 @@ TEST(NativeDocument, ArchiveBackedDocumentsStoreTheirBaselineOnceAsTheMember)
     const auto unknownBody = motrack::detail::encodeWorkspaceDocument(unknownMember);
     EXPECT_TRUE(unknownBody.value("baseline").toObject().contains("xmlBase64"));
     EXPECT_TRUE(unknownBody.value("media").toObject().value("archiveMember").isNull());
-    EXPECT_EQ(motrack::detail::decodeWorkspaceDocument(unknownBody, payload).project, document.project);
+    EXPECT_EQ(motrack::detail::decodeWorkspaceDocument(unknownBody, payload, motrack::detail::ChecksumResult::Matches).project,
+              document.project);
 }
 
 TEST(NativeDocument, KeepsTextThatStartsWithAByteOrderMark)
@@ -2727,7 +2737,8 @@ TEST(NativeDocument, ReopensADocumentWithManyObjects)
     WorkspaceDocument document;
     document.project = *std::move(assembled);
     const auto body = motrack::detail::encodeNativeDocument(document);
-    EXPECT_TRUE(motrack::detail::sameNativeDocument(motrack::detail::decodeWorkspaceDocument(body, {}), document));
+    EXPECT_TRUE(motrack::detail::sameNativeDocument(
+        motrack::detail::decodeWorkspaceDocument(body, {}, motrack::detail::ChecksumResult::Matches), document));
 }
 
 TEST(NativeDocument, RefusesTruncatedOversizedAndDeeplyNestedFiles)
@@ -2871,10 +2882,10 @@ TEST(NativeDocument, EveryOnePlaceCorruptionIsRefusedOrOpensADocumentThatSavesAg
          {"native/v7-plain.motrack", "native/v7-stale-ordinals.motrack", "native/v7-kept-ordinals.motrack", "native/v7-none.motrack"})
     {
         SCOPED_TRACE(name);
-        const auto body = QJsonDocument::fromJson(readBytes(fixture(name))).object();
+        const auto body = motrack::test::nativeBody(readBytes(fixture(name)));
         ASSERT_FALSE(body.isEmpty());
         WorkspaceDocument original;
-        ASSERT_NO_THROW(original = motrack::detail::decodeWorkspaceDocument(body, {}));
+        ASSERT_NO_THROW(original = motrack::detail::decodeWorkspaceDocument(body, {}, motrack::detail::ChecksumResult::Matches));
         forEachMutation(
             body,
             [](const QJsonValue& changed) { return changed; },
@@ -2883,7 +2894,7 @@ TEST(NativeDocument, EveryOnePlaceCorruptionIsRefusedOrOpensADocumentThatSavesAg
                 WorkspaceDocument document;
                 try
                 {
-                    document = motrack::detail::decodeWorkspaceDocument(changed.toObject(), {});
+                    document = motrack::detail::decodeWorkspaceDocument(changed.toObject(), {}, motrack::detail::ChecksumResult::Matches);
                 }
                 catch (const motrack::ProjectError&)
                 {

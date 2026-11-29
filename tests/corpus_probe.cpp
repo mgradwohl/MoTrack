@@ -16,6 +16,7 @@
 #include "model/document_history.hpp"
 #include "model/tracker_document.hpp"
 #include "movie_authoring.hpp"
+#include "native_checksum.hpp"
 #include "native_document.hpp"
 #include "osp/java_text.hpp"
 #include "osp/render.hpp"
@@ -291,6 +292,17 @@ std::pair<motrack::ImportedTrackerProject, motrack::model::TrackerDocument> read
     throw motrack::ProjectError("The typed document accepts what B1 refuses: " + refusal);
 }
 
+/// The JSON of a native file this build saved, without its checksum, which must match.
+QJsonObject verifiedNative(const motrack::WorkspaceStorage& storage, const std::string& label)
+{
+    auto contents = motrack::detail::parseNativeStorage(storage);
+    if (contents.checksum != motrack::detail::ChecksumResult::Matches)
+    {
+        throw motrack::ProjectError("The checksum of the native file " + label + " does not match.");
+    }
+    return std::move(contents.object);
+}
+
 /// A native document this build saved must store exactly the document it opens as. A version-7 body is the typed
 /// document: written again from the opened document it must be the stored body, so nothing was dropped, defaulted or
 /// left unbound on the way in (a body whose bindings did not hold would open stale and be written differently). A body
@@ -325,7 +337,8 @@ motrack::WorkspaceDocument reopenNative(const QString& path)
 {
     auto document = motrack::readWorkspaceDocument(path);
     const auto storage = motrack::readWorkspaceStorage(path, nullptr);
-    requireTypedNative(document, QJsonDocument::fromJson(storage.json).object(), storage.archive, QFileInfo(path).fileName().toStdString());
+    const auto label = QFileInfo(path).fileName().toStdString();
+    requireTypedNative(document, verifiedNative(storage, label), storage.archive, label);
     return document;
 }
 
@@ -333,7 +346,7 @@ motrack::ArchiveGroup reopenGroup(const QString& path)
 {
     auto group = motrack::readArchiveGroup(path);
     const auto storage = motrack::readWorkspaceStorage(path, nullptr);
-    const auto members = QJsonDocument::fromJson(storage.json).object().value("members").toArray();
+    const auto members = verifiedNative(storage, QFileInfo(path).fileName().toStdString()).value("members").toArray();
     if (std::cmp_not_equal(members.size(), group.members.size()))
     {
         throw motrack::ProjectError("The native group does not list the members it opened.");

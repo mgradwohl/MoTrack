@@ -166,7 +166,7 @@ std::string prepareTrackerDocument(const QString& path,
                                    const QString& mediaProjectPath,
                                    const ReferenceSpelling& spelling = {})
 {
-    requireNoMissingData(document.missingData);
+    requireUndamaged(document);
     // The source view carries the bindings a document without known associations kept, for the refusal's wording.
     const auto sourceView = trackerSourceView(document);
     if (!sourceView)
@@ -306,7 +306,7 @@ void writeTrackerArchiveDocuments(const QString& path, std::span<const Workspace
     require(!cancelled || !cancelled->load());
     // All of them are written, so one is enough to refuse the archive.
     for (const auto& document : documents)
-        requireNoMissingData(document.missingData);
+        requireUndamaged(document);
     require(!documents.empty() && documents.front().archivePayload);
     const auto& source = *documents.front().archivePayload;
     require(documents.size() <= static_cast<std::size_t>(source.projects().size()));

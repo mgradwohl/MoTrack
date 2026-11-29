@@ -69,8 +69,8 @@ struct PairedSaveResult
     /// Nothing is replaced, unless the file became protected after the first output was. A recovery record stays.
     std::optional<DestinationCheck> refusal;
     QString refusedPath;
-    /// Set when the project, or a member of the group, has lost data. Nothing is written, and no record is read.
-    bool lostData = false;
+    /// Set when the project, or a member of the group, is damaged (`hasDamage`). Nothing is written, and no record is read.
+    bool damaged = false;
     bool standardCurrent = false;
     bool nativeCurrent = false;
     // Process-local order shared with native writes, assigned before releasing the journal lock; never persisted.

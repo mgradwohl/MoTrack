@@ -3,6 +3,7 @@
 #include "archive_fixture.hpp"
 #include "archive_group_codec.hpp"
 #include "native_document.hpp"
+#include "native_files.hpp"
 #include "native_version5.hpp"
 #include "reduced_documents.hpp"
 #include "track_edits.hpp"
@@ -429,7 +430,7 @@ TEST(ArchiveGroup, NormalizesNfdMemberNamesSavedBeforeNfcIdentities)
 
     // Rewrite the companion as the earlier macOS build would have saved it.
     const auto storage = motrack::readWorkspaceStorage(path, nullptr);
-    auto metadata = QJsonDocument::fromJson(storage.json).object();
+    auto metadata = motrack::test::nativeBody(storage.json);
     auto members = metadata.value("members").toArray();
     auto saved = members.at(0).toObject();
     ASSERT_EQ(saved.value("member").toString(), nfc);
@@ -466,7 +467,7 @@ TEST(ArchiveGroup, RejectsAmbiguousGroupMetadataAndMissingPayload)
     const auto valid = group();
     motrack::test::writeVersion6Group(path, valid);
     const auto storage = motrack::readWorkspaceStorage(path, nullptr);
-    const auto metadata = QJsonDocument::fromJson(storage.json).object();
+    const auto metadata = motrack::test::nativeBody(storage.json);
     const auto archiveBytes = readBytes(storage.archive->sourcePath());
     const std::vector<std::function<void(QJsonObject&)>> mutations{
         [](auto& value) { value.insert("format", "Foreign"); },
@@ -556,7 +557,7 @@ TEST(ArchiveGroup, WritesVersionSevenBodiesWithoutASecondCopyOfEachMember)
     ASSERT_TRUE(edits.setPointMassValue(original.members[1].document.project, 0, 7));
     motrack::writeArchiveGroup(path, original);
     const auto storage = motrack::readWorkspaceStorage(path, nullptr);
-    const auto metadata = QJsonDocument::fromJson(storage.json).object();
+    const auto metadata = motrack::test::nativeBody(storage.json);
     EXPECT_EQ(metadata.value("version"), 7);
     EXPECT_EQ(metadata.value("kind"), "archive-group");
     EXPECT_EQ(metadata.value("groupId"), original.id.toString(QUuid::WithoutBraces));
@@ -610,12 +611,12 @@ TEST(ArchiveGroup, RejectsMixedNewerAndForeignVersionSevenEnvelopes)
     const auto valid = group();
     motrack::writeArchiveGroup(path, valid);
     const auto storage = motrack::readWorkspaceStorage(path, nullptr);
-    const auto metadata = QJsonDocument::fromJson(storage.json).object();
+    const auto metadata = motrack::test::nativeBody(storage.json);
     const auto refusal = [&](const QJsonObject& changed) -> std::string
     {
         try
         {
-            (void)motrack::detail::decodeArchiveGroup(changed, storage.archive, nullptr);
+            (void)motrack::detail::decodeArchiveGroup(changed, storage.archive, motrack::detail::ChecksumResult::Matches, nullptr);
         }
         catch (const motrack::ProjectError& error)
         {
@@ -687,11 +688,13 @@ TEST(ArchiveGroup, RejectsMixedNewerAndForeignVersionSevenEnvelopes)
                   })),
               "");
     // Standalone and group readers refuse each other's envelopes.
-    EXPECT_THROW((void)motrack::detail::decodeWorkspaceDocument(metadata, storage.archive), motrack::ProjectError);
+    EXPECT_THROW((void)motrack::detail::decodeWorkspaceDocument(metadata, storage.archive, motrack::detail::ChecksumResult::Matches),
+                 motrack::ProjectError);
     EXPECT_EQ(refusal(metadata.value("members").toArray().at(0).toObject().value("document").toObject()), "Invalid MoTrack archive group.");
     EXPECT_THROW((void)motrack::readWorkspaceDocument(path), motrack::ProjectError);
     // Without the payload the envelope cannot be read.
-    EXPECT_THROW((void)motrack::detail::decodeArchiveGroup(metadata, nullptr, nullptr), motrack::ProjectError);
+    EXPECT_THROW((void)motrack::detail::decodeArchiveGroup(metadata, nullptr, motrack::detail::ChecksumResult::Matches, nullptr),
+                 motrack::ProjectError);
 }
 
 TEST(ArchiveGroup, MigratesEachMemberSavedByTheFirstReader)
@@ -730,7 +733,7 @@ TEST(ArchiveGroup, MigratesEachMemberSavedByTheFirstReader)
                                {"groupId", QUuid::createUuid().toString(QUuid::WithoutBraces)},
                                {"sourceDigest", QString::fromLatin1(archive->sourceDigest().toHex())},
                                {"members", members}};
-    const auto group = motrack::detail::decodeArchiveGroup(envelope, archive, nullptr);
+    const auto group = motrack::detail::decodeArchiveGroup(envelope, archive, motrack::detail::ChecksumResult::Matches, nullptr);
     ASSERT_EQ(group.members.size(), 2u);
     const auto& migrated = group.members[0].document;
     EXPECT_TRUE(migrated.trackerReadingMigrated);

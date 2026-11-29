@@ -32,7 +32,7 @@ void ArchiveGroupSession::replace(ArchiveGroup incoming, const QString& path, Ar
     for (const auto& member : incoming.members)
     {
         const auto own = saveLimits(member.document);
-        limits = {.protectedSource = limits.protectedSource || own.protectedSource, .lostData = limits.lostData || own.lostData};
+        limits = {.protectedSource = limits.protectedSource || own.protectedSource, .damaged = limits.damaged || own.damaged};
     }
     SaveState state;
     state.reset(path, DocumentSourceKind::Project, limits);
@@ -92,7 +92,7 @@ QUuid ArchiveGroupSession::append(std::unique_ptr<DocumentSession>& incoming)
     // Allocate before transferring ownership, so a refused/failed append cannot discard the incoming edits.
     m_Members.push_back({.id = id, .member = member.member, .session = {}});
     m_InheritedPairedSaving = m_InheritedPairedSaving || incoming->requiresPairedSave();
-    if (saveLimits(incoming->document).lostData)
+    if (saveLimits(incoming->document).damaged)
         m_SaveState.limitToNative();
     m_Members.back().session = std::move(incoming);
     ++m_MembershipRevision;
@@ -104,9 +104,9 @@ void ArchiveGroupSession::replaceMember(QUuid id, WorkspaceDocument incoming)
     auto& member = findMember(id);
     auto prepared = makeArchiveGroup(std::move(incoming));
     require(prepared.archive == m_Archive && archiveMemberKey(prepared.members.front().member) == archiveMemberKey(member.member));
-    const bool lostData = saveLimits(prepared.members.front().document).lostData;
+    const bool damaged = saveLimits(prepared.members.front().document).damaged;
     member.session->replace(std::move(prepared.members.front().document), sourcePath());
-    if (lostData)
+    if (damaged)
         m_SaveState.limitToNative();
     ++m_MembershipRevision;
 }

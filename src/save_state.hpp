@@ -27,7 +27,7 @@ struct SaveLimits
     /// The project cannot be exported to Tracker. It never needs a paired save and has no Tracker save path, also if it
     /// was saved as a pair before: otherwise, every later save would be an export, which is always refused. Recovery
     /// gives it no save path.
-    bool lostData = false;
+    bool damaged = false;
 };
 
 enum class SaveOutcome : std::uint8_t
@@ -117,7 +117,7 @@ class SaveState
     void forgetRecovery(const QString& path, const QString& transaction, std::uint64_t observation, bool cleared);
     // Tokens retain the identity object, preventing reuse after replacement or destruction, even across sessions.
     std::shared_ptr<const Identity> m_Identity = std::make_shared<const Identity>();
-    bool m_LostData = false;
+    bool m_Damaged = false;
     QString m_SourcePath;
     QString m_NativeSavePath;
     QString m_StandardSavePath;

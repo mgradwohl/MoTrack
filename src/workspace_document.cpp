@@ -520,6 +520,19 @@ std::optional<std::int32_t> indexedMediaExtent(const model::TrackerDocument& pro
     return clip.sourceFrameCount == extent ? std::nullopt : std::optional<std::int32_t>(extent);
 }
 
+bool hasDamage(const WorkspaceDocument& document)
+{
+    return !document.missingData.empty() || document.verification != Verification::Verified;
+}
+
+void requireUndamaged(const WorkspaceDocument& document)
+{
+    if (hasDamage(document))
+    {
+        throw DamagedProjectExportError();
+    }
+}
+
 WorkspaceDocument importTrackerDocument(const QString& path)
 {
     // One bounded snapshot of the file, typed with B1's import policy and its refusals.
@@ -529,7 +542,8 @@ WorkspaceDocument importTrackerDocument(const QString& path)
 WorkspaceDocument readWorkspaceDocument(const QString& path, const std::atomic_bool* cancelled)
 {
     const auto storage = readWorkspaceStorage(path, cancelled);
-    auto document = detail::decodeWorkspaceDocument(parseWorkspaceJson(storage.json), storage.archive);
+    const auto contents = detail::parseNativeStorage(storage, cancelled);
+    auto document = detail::decodeWorkspaceDocument(contents.object, storage.archive, contents.checksum);
     detail::protectDamagedOriginal(document, path, storage, cancelled);
     return document;
 }
@@ -539,14 +553,17 @@ void detail::protectDamagedOriginal(WorkspaceDocument& document,
                                     const WorkspaceStorage& storage,
                                     const std::atomic_bool* cancelled)
 {
-    if (foundMissingData(document))
+    if (foundDamage(document))
     {
         document.protectedOriginal = protectWorkspaceStorage(path, storage, cancelled);
     }
 }
 
-WorkspaceDocument detail::decodeWorkspaceDocument(const QJsonObject& input, std::shared_ptr<const TrackerArchive> payload)
+WorkspaceDocument
+detail::decodeWorkspaceDocument(const QJsonObject& input, std::shared_ptr<const TrackerArchive> payload, ChecksumResult checksum)
 {
+    // A file's own checksum is not part of `input`, and the members of a group have none.
+    require(!input.contains("checksum"));
     if (input.value("format") == "MoTrack" && !input.contains("kind"))
     {
         const auto version = input.value("version").toInt();
@@ -558,7 +575,7 @@ WorkspaceDocument detail::decodeWorkspaceDocument(const QJsonObject& input, std:
         }
         if (version == NATIVE_DOCUMENT_VERSION)
         {
-            return decodeNativeDocument(input, std::move(payload));
+            return decodeNativeDocument(input, std::move(payload), checksum);
         }
     }
     auto reduced = decodeReducedDocument(input, std::move(payload));
@@ -860,21 +877,38 @@ void writeWorkspaceDocument(const QString& path, const WorkspaceDocument& docume
 {
     if (cancelled && *cancelled)
         throw ProjectError("Project save canceled.");
-    const auto bytes = detail::nativeJson(detail::encodeWorkspaceDocument(document));
-    writeWorkspaceStorage(path, bytes, document.archivePayload, cancelled);
+    writeWorkspaceStorage(path, detail::encodeWorkspaceFile(document, cancelled), document.archivePayload, cancelled);
+}
+
+namespace
+{
+
+QByteArray checkedFile(const QJsonObject& body, const WorkspaceDocument& document, const std::atomic_bool* cancelled)
+{
+    // The writer reads its output back before a file is replaced: bytes that would not reopen as the document they were
+    // written from are never stored. The JSON objects in memory are not enough, because parsing can change or refuse
+    // what they hold. These are the exact bytes that are stored, with their checksum.
+    auto bytes = detail::sealNativeJson(detail::nativeJson(body), document.archivePayload.get(), cancelled);
+    const auto contents = detail::parseNativeStorage({.json = bytes, .archive = document.archivePayload}, cancelled);
+    if (contents.checksum != detail::ChecksumResult::Matches || contents.object.isEmpty() ||
+        !detail::sameNativeDocument(detail::decodeNativeDocument(contents.object, document.archivePayload, contents.checksum), document))
+    {
+        throw ProjectError("This project cannot be saved: its native document would not reopen with the same content.");
+    }
+    return bytes;
+}
+
+} // namespace
+
+QByteArray detail::encodeWorkspaceFile(const WorkspaceDocument& document, const std::atomic_bool* cancelled)
+{
+    return checkedFile(encodeNativeDocument(document), document, cancelled);
 }
 
 QJsonObject detail::encodeWorkspaceDocument(const WorkspaceDocument& document)
 {
     auto body = encodeNativeDocument(document);
-    // The writer parses and decodes its output before a file is replaced: bytes that would not reopen as the document
-    // they were written from are never stored. The JSON objects in memory are not enough, because parsing can change or
-    // refuse what they hold. `nativeJson` gives the same bytes for the same body, so these are the bytes stored.
-    const auto parsed = parseWorkspaceJson(nativeJson(body));
-    if (parsed.isEmpty() || !sameNativeDocument(decodeNativeDocument(parsed, document.archivePayload), document))
-    {
-        throw ProjectError("This project cannot be saved: its native document would not reopen with the same content.");
-    }
+    static_cast<void>(checkedFile(body, document, nullptr));
     return body;
 }
 

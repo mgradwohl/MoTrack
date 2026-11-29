@@ -482,7 +482,7 @@ TEST(ArchiveGroupSession, AGroupThatWasSavedAsAPairIsNativeOnlyOnceAMemberHasLos
         const auto request = live.prepareSave();
         const auto refused = motrack::writePairedArchiveGroup(temporary.filePath("refused.trz"), request.snapshot);
         EXPECT_EQ(refused.status, motrack::PairedSaveStatus::Failed);
-        EXPECT_TRUE(refused.lostData);
+        EXPECT_TRUE(refused.damaged);
         EXPECT_FALSE(QFileInfo::exists(temporary.filePath("refused.trz")));
         EXPECT_EQ(live.completePairedSave(request.checkpoint, refused, &request.snapshot), motrack::SaveOutcome::Failed);
         // A native save is enough.

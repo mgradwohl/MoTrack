@@ -16,7 +16,7 @@ namespace motrack
 /// What a session with this document must not save to.
 [[nodiscard]] inline SaveLimits saveLimits(const WorkspaceDocument& document)
 {
-    return {.protectedSource = document.protectedOriginal != nullptr, .lostData = !document.missingData.empty()};
+    return {.protectedSource = document.protectedOriginal != nullptr, .damaged = hasDamage(document)};
 }
 
 /// One live document, its undo history and per-output save checkpoints. GUI-thread owned; workers receive copies.

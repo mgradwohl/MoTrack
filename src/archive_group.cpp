@@ -110,7 +110,8 @@ QUuid appendArchiveGroupDocument(ArchiveGroup& group, WorkspaceDocument document
 ArchiveGroup readArchiveGroup(const QString& path, const std::atomic_bool* cancelled)
 {
     const auto storage = readWorkspaceStorage(path, cancelled);
-    auto group = detail::decodeArchiveGroup(parseWorkspaceJson(storage.json), storage.archive, cancelled);
+    const auto contents = detail::parseNativeStorage(storage, cancelled);
+    auto group = detail::decodeArchiveGroup(contents.object, storage.archive, contents.checksum, cancelled);
     detail::protectDamagedOriginal(group, path, storage, cancelled);
     return group;
 }
@@ -120,7 +121,7 @@ void detail::protectDamagedOriginal(ArchiveGroup& group,
                                     const WorkspaceStorage& storage,
                                     const std::atomic_bool* cancelled)
 {
-    if (std::ranges::any_of(group.members, [](const auto& member) { return foundMissingData(member.document); }))
+    if (std::ranges::any_of(group.members, [](const auto& member) { return foundDamage(member.document); }))
     {
         // One damaged member protects the file, so every member keeps it: any of them can be the last one open.
         const auto original = protectWorkspaceStorage(path, storage, cancelled);
@@ -131,8 +132,10 @@ void detail::protectDamagedOriginal(ArchiveGroup& group,
     }
 }
 
-ArchiveGroup
-detail::decodeArchiveGroup(const QJsonObject& input, std::shared_ptr<const TrackerArchive> archive, const std::atomic_bool* cancelled)
+ArchiveGroup detail::decodeArchiveGroup(const QJsonObject& input,
+                                        std::shared_ptr<const TrackerArchive> archive,
+                                        ChecksumResult checksum,
+                                        const std::atomic_bool* cancelled)
 {
     checkCancellation(cancelled);
     require(input.value("format") == "MoTrack" && input.value("kind") == "archive-group");
@@ -167,7 +170,8 @@ detail::decodeArchiveGroup(const QJsonObject& input, std::shared_ptr<const Track
         const auto name = archiveMemberKey(member.value("member").toString().toStdString());
         try
         {
-            result.members.push_back({.id = id, .member = name, .document = detail::decodeWorkspaceDocument(document, result.archive)});
+            result.members.push_back(
+                {.id = id, .member = name, .document = detail::decodeWorkspaceDocument(document, result.archive, checksum)});
         }
         catch (const MissingDataError& error)
         {
@@ -193,11 +197,11 @@ namespace
 /// do so in a group, whose envelope adds nesting levels, and JSON text has a depth limit.
 void requireReopens(const QByteArray& bytes, const ArchiveGroup& group, const std::atomic_bool* cancelled)
 {
-    const auto parsed = parseWorkspaceJson(bytes);
-    bool same = !parsed.isEmpty();
+    const auto contents = detail::parseNativeStorage({.json = bytes, .archive = group.archive}, cancelled);
+    bool same = contents.checksum == detail::ChecksumResult::Matches && !contents.object.isEmpty();
     if (same)
     {
-        const auto reopened = detail::decodeArchiveGroup(parsed, group.archive, cancelled);
+        const auto reopened = detail::decodeArchiveGroup(contents.object, group.archive, contents.checksum, cancelled);
         same = reopened.id == group.id && std::ranges::equal(reopened.members,
                                                              group.members,
                                                              [](const auto& left, const auto& right)
@@ -224,7 +228,7 @@ void writeArchiveGroup(const QString& path, const ArchiveGroup& group, const std
                        {"groupId", group.id.toString(QUuid::WithoutBraces)},
                        {"sourceDigest", QString::fromLatin1(group.archive->sourceDigest().toHex())},
                        {"members", QJsonArray{}}};
-    qint64 metadataSize = detail::nativeJson(output).size();
+    qint64 metadataSize = detail::nativeJson(output).size() + detail::NATIVE_CHECKSUM_BYTES;
     QJsonArray members;
     for (const auto& member : group.members)
     {
@@ -244,7 +248,7 @@ void writeArchiveGroup(const QString& path, const ArchiveGroup& group, const std
     }
     checkCancellation(cancelled);
     output.insert("members", members);
-    const auto bytes = detail::nativeJson(output);
+    const auto bytes = detail::sealNativeJson(detail::nativeJson(output), group.archive.get(), cancelled);
     requireReopens(bytes, group, cancelled);
     checkCancellation(cancelled);
     writeWorkspaceStorage(path, bytes, group.archive, cancelled);

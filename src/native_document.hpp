@@ -22,6 +22,8 @@
 namespace motrack::detail
 {
 
+enum class ChecksumResult : std::uint8_t;
+
 inline constexpr int NATIVE_DOCUMENT_VERSION = 7;
 
 /// Whether the first version-7 writer stores this field. The list is fixed: never add a field to it, because earlier
@@ -50,13 +52,15 @@ struct NativeReader
 /// member that no longer matches the baseline. Does not serialize the archive payload.
 [[nodiscard]] QJsonObject encodeNativeDocument(const WorkspaceDocument& document, const NativeReader& reader = currentNativeReader());
 
-/// Reads a version-7 body. `archive` is the immutable payload the container owns, or null for plain JSON. Throws
-/// ProjectError for anything that is not a valid body (docs/native-format.md lists the rules) and for a `requires`
+/// Reads a version-7 body, without the file's checksum, whose result is `checksum` (native_checksum.hpp). When it does
+/// not match, the values are still read, but the document is native-only. `archive` is the immutable payload the container owns, or null
+/// for plain JSON. Throws ProjectError for anything that is not a valid body (docs/native-format.md lists the rules) and for a `requires`
 /// entry this build does not implement. A body whose bindings do not hold with `reader` (a path that no longer names
 /// an object of the recorded class, an object without an entry, a conflicting edited field, a refused baseline) opens
 /// with every stored value, native-only, and stale associations instead of failing.
 [[nodiscard]] WorkspaceDocument decodeNativeDocument(const QJsonObject& input,
                                                      std::shared_ptr<const TrackerArchive> archive,
+                                                     ChecksumResult checksum,
                                                      const NativeReader& reader = currentNativeReader());
 
 /// Bindings of native versions 4-6 in the form `staleBindings` keeps them: `{"trackOrdinals": [...]}` with each
@@ -71,8 +75,8 @@ struct NativeReader
 /// a string unless the string is escaped, so this writes the character as the escape `\\ufeff`.
 [[nodiscard]] QByteArray nativeJson(const QJsonObject& object);
 
-/// Whether the open that gave this document found lost data that its file did not list.
-[[nodiscard]] bool foundMissingData(const WorkspaceDocument& document);
+/// Whether the open that gave this document found damage that its file did not list.
+[[nodiscard]] bool foundDamage(const WorkspaceDocument& document);
 
 /// Whether a body read back holds what `document` holds: the typed state, the media fields, the archive association,
 /// the stale bindings and the extension data. The writers check it before they replace a file.

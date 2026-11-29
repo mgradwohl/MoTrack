@@ -702,8 +702,8 @@ void writePairNative(const QString& path, const ArchiveGroup& snapshot, const QS
 
 void requireComplete(const WorkspaceDocument& document, PairedSaveResult& result)
 {
-    result.lostData = result.lostData || !document.missingData.empty();
-    requireNoMissingData(document.missingData);
+    result.damaged = result.damaged || hasDamage(document);
+    requireUndamaged(document);
 }
 
 void requireComplete(const ArchiveGroup& group, PairedSaveResult& result)

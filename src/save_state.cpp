@@ -32,7 +32,7 @@ void SaveState::reset(const QString& source, DocumentSourceKind kind, SaveLimits
     m_NativeInvalidation = 0;
     m_TrackerInvalidation = 0;
     m_PairedSaving = false;
-    m_LostData = limits.lostData;
+    m_Damaged = limits.damaged;
     m_MediaObservation = 0;
     m_NativeDestinationObservation = 0;
     m_StandardDestinationObservation = 0;
@@ -41,12 +41,12 @@ void SaveState::reset(const QString& source, DocumentSourceKind kind, SaveLimits
 
 void SaveState::limitToNative() noexcept
 {
-    m_LostData = true;
+    m_Damaged = true;
 }
 
 bool SaveState::isNativeOnly() const noexcept
 {
-    return m_LostData;
+    return m_Damaged;
 }
 
 const QString& SaveState::sourcePath() const
@@ -62,7 +62,7 @@ const QString& SaveState::nativeSavePath() const
 const QString& SaveState::standardSavePath() const
 {
     static const QString none;
-    return m_LostData ? none : m_StandardSavePath;
+    return m_Damaged ? none : m_StandardSavePath;
 }
 
 const QString& SaveState::recoveryPath() const
@@ -73,7 +73,7 @@ const QString& SaveState::recoveryPath() const
 
 bool SaveState::requiresPairedSave() const
 {
-    return m_PairedSaving && !m_LostData;
+    return m_PairedSaving && !m_Damaged;
 }
 
 SaveState::Checkpoint SaveState::saveCheckpoint(std::uint64_t revision) const
@@ -310,7 +310,7 @@ SaveState::completePairedRecovery(const Checkpoint& checkpoint, const QString& r
         return finish(SaveOutcome::Partial);
     if (!absent && !transaction.isEmpty() && result.transactionId != transaction)
         return finish(SaveOutcome::Stale);
-    if (!absent && !newerObservation && !m_LostData)
+    if (!absent && !newerObservation && !m_Damaged)
     {
         const auto recoveredStandard = QFileInfo(result.standardPath).absoluteFilePath();
         if (m_StandardSavePath.isEmpty())

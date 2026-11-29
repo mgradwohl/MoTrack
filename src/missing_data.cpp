@@ -44,16 +44,8 @@ MissingDataError::MissingDataError(std::vector<MissingData> missing)
       m_Missing(std::move(missing))
 {}
 
-MissingDataExportError::MissingDataExportError()
-    : ProjectError("Tracker export is unavailable: this project has lost data, so the Tracker file would be incomplete.")
+DamagedProjectExportError::DamagedProjectExportError()
+    : ProjectError("Tracker export is unavailable: this project is damaged, so the Tracker file could be incomplete or wrong.")
 {}
-
-void requireNoMissingData(const std::vector<MissingData>& missing)
-{
-    if (!missing.empty())
-    {
-        throw MissingDataExportError();
-    }
-}
 
 } // namespace motrack

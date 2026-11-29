@@ -1,5 +1,6 @@
 #include "../corpus_documents.hpp"
 #include "../legacy_track_edits.hpp"
+#include "../native_files.hpp"
 #include "../native_version5.hpp"
 #include "../reduced_documents.hpp"
 #include "archive_group.hpp"
@@ -523,7 +524,8 @@ TEST(LegacyViewParity, NativeFixturesOpenToTheirDocumentDumpsAndExports)
             SCOPED_TRACE(stem.toStdString());
             const auto body = motrack::detail::encodeWorkspaceDocument(document);
             EXPECT_EQ(body.value("version"), 7);
-            const auto reopened = motrack::detail::decodeWorkspaceDocument(body, document.archivePayload);
+            const auto reopened =
+                motrack::detail::decodeWorkspaceDocument(body, document.archivePayload, motrack::detail::ChecksumResult::Matches);
             EXPECT_TRUE(motrack::detail::sameNativeDocument(reopened, document));
             EXPECT_EQ(motrack::test::documentDumpText(reopened.project), motrack::test::documentDumpText(document.project));
             EXPECT_EQ(nativeExport(reopened).toStdString(), nativeExport(document).toStdString());
@@ -604,7 +606,7 @@ TEST(LegacyViewParity, ReportsABoundConversionFailureOfAFileThisBuildSaved)
     // An unchanged save keeps its associations; a file whose associations opening dropped, or whose values follow an
     // earlier reading, records none to keep.
     const auto intactStored = motrack::detail::decodeReducedDocument(intactBody, {});
-    const auto intact = motrack::detail::decodeWorkspaceDocument(intactBody, {});
+    const auto intact = motrack::detail::decodeWorkspaceDocument(intactBody, {}, motrack::detail::ChecksumResult::Matches);
     EXPECT_EQ(intact.project.associations(), motrack::model::Associations::Known);
     EXPECT_FALSE(motrack::trackerBindingsReset(intact));
     EXPECT_FALSE(intact.trackerBindingsKept);
@@ -616,7 +618,8 @@ TEST(LegacyViewParity, ReportsABoundConversionFailureOfAFileThisBuildSaved)
 
 // Native version 7 fixtures (slice B2.5). They pin how this build's reader opens version-7 files, so that a later
 // reader change cannot alter it unnoticed: each opens to its committed document dump, export and notes. The files were
-// written once by WriteNativeVersion7Fixtures; their bytes are never rewritten.
+// written once by WriteNativeVersion7Fixtures. Version 7 was not released when the checksum was added to them, which
+// changed nothing else. Their bytes are never rewritten now.
 
 /// A version-7 fixture and where it comes from: an earlier fixture opened and saved by the version-7 writer, or
 /// `v7-plain.motrack` with one documented change made by hand to its JSON.
@@ -753,8 +756,8 @@ TEST(LegacyViewParity, NativeVersion7FixturesOpenAsRecorded)
         // Whatever it opens as, a save and reopen gives the same document again.
         for (const auto& [stem, document] : documents)
         {
-            const auto reopened =
-                motrack::detail::decodeWorkspaceDocument(motrack::detail::encodeWorkspaceDocument(document), document.archivePayload);
+            const auto reopened = motrack::detail::decodeWorkspaceDocument(
+                motrack::detail::encodeWorkspaceDocument(document), document.archivePayload, motrack::detail::ChecksumResult::Matches);
             EXPECT_TRUE(motrack::detail::sameNativeDocument(reopened, document)) << stem.toStdString();
         }
     }
@@ -816,10 +819,10 @@ TEST(LegacyViewParity, WriteNativeVersion7Fixtures)
         }
         if (fixture.source.isEmpty())
         {
-            auto body = QJsonDocument::fromJson(readBytes(directory.filePath("v7-plain.motrack"))).object();
+            auto body = motrack::test::nativeBody(readBytes(directory.filePath("v7-plain.motrack")));
             ASSERT_FALSE(body.isEmpty());
             fixture.change(body);
-            ASSERT_TRUE(writeBytes(path, QJsonDocument(body).toJson(QJsonDocument::Compact)));
+            ASSERT_TRUE(writeBytes(path, motrack::test::sealedFile(body)));
         }
         else if (fixture.name.contains("-group"))
         {

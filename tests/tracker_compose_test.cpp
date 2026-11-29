@@ -12,6 +12,7 @@
 #include "model/commands.hpp"
 #include "model/tracker_loaders.hpp"
 #include "native_document.hpp"
+#include "native_files.hpp"
 #include "reduced_documents.hpp"
 #include "track_edits.hpp"
 #include "tracker_writer.hpp"
@@ -947,8 +948,9 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
                     motrack::WorkspaceDocument saved;
                     saved.project = live;
                     // The bytes a save stores, parsed as opening does, without a file for each case.
-                    const auto bytes = motrack::detail::nativeJson(motrack::detail::encodeNativeDocument(saved));
-                    const auto reopened = motrack::detail::decodeNativeDocument(motrack::parseWorkspaceJson(bytes), {});
+                    const auto bytes = motrack::test::sealedFile(motrack::detail::encodeNativeDocument(saved));
+                    const auto contents = motrack::detail::parseNativeStorage({.json = bytes, .archive = {}});
+                    const auto reopened = motrack::detail::decodeNativeDocument(contents.object, {}, contents.checksum);
                     ++reopenedRuns;
                     ++reopenedRoutes[route.kind];
                     if ((!motrack::detail::sameTypedState(reopened.project, live) ||

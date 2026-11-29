@@ -4,6 +4,7 @@
 #include "model/commands.hpp"
 #include "model/descriptors.hpp"
 #include "model/tracker_loaders.hpp"
+#include "native_checksum.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_import.hpp"
 #include "workspace_document_codec.hpp"
@@ -1901,9 +1902,10 @@ QByteArray detail::nativeJson(const QJsonObject& object)
     return bytes;
 }
 
-bool detail::foundMissingData(const WorkspaceDocument& document)
+bool detail::foundDamage(const WorkspaceDocument& document)
 {
-    return std::ranges::any_of(document.missingData,
+    return document.verification == Verification::FoundUnverified ||
+           std::ranges::any_of(document.missingData,
                                [](const MissingData& data) { return std::ranges::any_of(data.fields, &MissingField::foundNow); });
 }
 
@@ -1929,7 +1931,9 @@ bool detail::sameNativeDocument(const WorkspaceDocument& left, const WorkspaceDo
            left.alignMovieToClip == right.alignMovieToClip && left.archiveReference == right.archiveReference &&
            left.archivePayload == right.archivePayload && member(left) == member(right) &&
            storedStaleBindings(left) == storedStaleBindings(right) && left.nativeExtensions == right.nativeExtensions &&
-           sameMissing(left.missingData, right.missingData);
+           sameMissing(left.missingData, right.missingData) &&
+           // Found now or listed: both are saved alike.
+           (left.verification == Verification::Verified) == (right.verification == Verification::Verified);
 }
 
 QJsonObject detail::encodeNativeDocument(const WorkspaceDocument& document, const NativeReader& reader)
@@ -1952,9 +1956,9 @@ QJsonObject detail::encodeNativeDocument(const WorkspaceDocument& document, cons
     {
         missing.emplace(data.object, &data);
     }
-    if (known && !missing.empty())
+    if (known && hasDamage(document))
     {
-        throw ProjectError("This project cannot be saved: it has lost data, and its values could be taken from its Tracker source.");
+        throw ProjectError("This project cannot be saved: it is damaged, and its values could be taken from its Tracker source.");
     }
     // The writer's reading of the baseline, which the edited fields of bound objects record.
     std::unordered_map<std::size_t, std::shared_ptr<const TypedValue>> readings;
@@ -2062,6 +2066,10 @@ QJsonObject detail::encodeNativeDocument(const WorkspaceDocument& document, cons
     {
         output.insert("extensions", document.nativeExtensions);
     }
+    if (document.verification != Verification::Verified)
+    {
+        output.insert("unverified", true);
+    }
     if (!document.missingData.empty())
     {
         QJsonArray records;
@@ -2074,8 +2082,10 @@ QJsonObject detail::encodeNativeDocument(const WorkspaceDocument& document, cons
     return output;
 }
 
-WorkspaceDocument
-detail::decodeNativeDocument(const QJsonObject& input, std::shared_ptr<const TrackerArchive> archive, const NativeReader& reader)
+WorkspaceDocument detail::decodeNativeDocument(const QJsonObject& input,
+                                               std::shared_ptr<const TrackerArchive> archive,
+                                               ChecksumResult checksum,
+                                               const NativeReader& reader)
 {
     require(input.value("format") == "MoTrack" && input.value("version").isDouble() &&
                 input.value("version").toDouble() == NATIVE_DOCUMENT_VERSION && !input.contains("kind"),
@@ -2094,7 +2104,8 @@ detail::decodeNativeDocument(const QJsonObject& input, std::shared_ptr<const Tra
                  QLatin1StringView("state"),
                  QLatin1StringView("media"),
                  QLatin1StringView("extensions"),
-                 QLatin1StringView("missing")},
+                 QLatin1StringView("missing"),
+                 QLatin1StringView("unverified")},
                 "the document");
     for (const auto& feature : readArray(input.value("requires"), "the required features are not a list."))
     {
@@ -2184,6 +2195,13 @@ detail::decodeNativeDocument(const QJsonObject& input, std::shared_ptr<const Tra
         body.state.emplace(id, readState(item.value(), reader));
     }
     requireIdentities(body);
+    const bool listed = input.contains("unverified");
+    require(!listed || readBool(input.value("unverified"), "the record of an earlier mismatch is invalid."),
+            "the record of an earlier mismatch is invalid.");
+    require(!listed || associations != Associations::Known, "an earlier mismatch is listed with known associations.");
+    result.verification = checksum != ChecksumResult::Matches ? Verification::FoundUnverified
+                          : listed                            ? Verification::ListedUnverified
+                                                              : Verification::Verified;
     // Before anything uses the values, and before an object that has lost its state could leave the document.
     result.missingData = resolveMissing(
         body, associations, input.contains("missing") ? readMissing(input.value("missing"), reader) : std::vector<MissingRecord>{}, reader);
@@ -2216,8 +2234,8 @@ detail::decodeNativeDocument(const QJsonObject& input, std::shared_ptr<const Tra
     std::optional<model::TrackerDocument> document;
     if (associations == Associations::Known)
     {
-        // With lost data, nothing may take a value of the baseline, so the document opens native-only.
-        if (auto bound = reading && result.missingData.empty() ? boundObjects(body, *source, *reading, sameRevision) : std::nullopt)
+        // In a damaged project, nothing may take a value of the baseline or be merged with it, so it opens native-only.
+        if (auto bound = reading && !hasDamage(result) ? boundObjects(body, *source, *reading, sameRevision) : std::nullopt)
         {
             auto candidate = parts;
             candidate.objects = std::move(bound->objects);
@@ -2265,8 +2283,8 @@ detail::decodeNativeDocument(const QJsonObject& input, std::shared_ptr<const Tra
     result.trackerReading = static_cast<TrackerReading>(std::min(revision, model::CURRENT_READER_REVISION));
     // Values of another reading that could not follow this reader: explained on every open.
     result.trackerReadingOutdated = stale && result.trackerSourceRefusal.empty() && revision != reader.revision;
-    // With lost data no Tracker writer may run, so the bindings stay as they are stored.
-    if (stale && result.trackerSourceRefusal.empty() && !result.trackerReadingOutdated && result.missingData.empty())
+    // No Tracker writer may run for a damaged project, so the bindings stay as they are stored.
+    if (stale && result.trackerSourceRefusal.empty() && !result.trackerReadingOutdated && !hasDamage(result))
     {
         // Bindings of versions 4-6 that still name the baseline's tracks, though the typed document cannot hold them,
         // stay available to B1's writers, as before version 7 (WorkspaceDocument::trackerBindingsKept).

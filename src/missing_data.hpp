@@ -14,6 +14,15 @@
 namespace motrack
 {
 
+/// Whether the checksum of a native file matched (docs/native-format.md, "Checksum"). When it did not, MoTrack cannot
+/// say what changed. The values are used as they are, so results can be wrong.
+enum class Verification : std::uint8_t
+{
+    Verified,         ///< Also for versions 1-6 and Tracker files, which have no checksum.
+    ListedUnverified, ///< It did not match earlier, and the file says so.
+    FoundUnverified   ///< This open found that it does not match. Saved like `ListedUnverified`.
+};
+
 /// What was lost, for messages that should not need the ids of fields.
 enum class MissingKind : std::uint8_t
 {
@@ -92,15 +101,11 @@ class MissingDataError final : public ProjectError
     std::vector<MissingData> m_Missing;
 };
 
-/// A Tracker file would be incomplete, and nothing in it could say so.
-class MissingDataExportError final : public ProjectError
+/// A Tracker file of a damaged project could be incomplete or wrong, and nothing in it could say so.
+class DamagedProjectExportError final : public ProjectError
 {
   public:
-    MissingDataExportError();
+    DamagedProjectExportError();
 };
-
-/// Throws MissingDataExportError unless the list is empty. Every Tracker writer of a document calls it first, also for
-/// a document that its associations would refuse anyway: one with no Tracker source has none to refuse it later.
-void requireNoMissingData(const std::vector<MissingData>& missing);
 
 } // namespace motrack
