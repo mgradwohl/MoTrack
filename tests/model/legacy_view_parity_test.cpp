@@ -7,10 +7,12 @@
 #include "legacy_view.hpp"
 #include "track_edits.hpp"
 #include "tracker_archive.hpp"
+#include "tracker_compose.hpp"
 #include "tracker_import.hpp"
 #include "tracker_writer.hpp"
 #include "workspace_document.hpp"
 #include "workspace_document_codec.hpp"
+#include "workspace_storage.hpp"
 
 #include <QDir>
 #include <QFile>
@@ -270,6 +272,34 @@ TEST(LegacyViewParity, ConvertsSourcesWithoutAssociationsToNativeOnlyObjects)
     EXPECT_EQ(motrack::legacyProject(motrack::typedDocumentFromReduced(project, std::nullopt)), project);
 }
 
+TEST(LegacyViewParity, AReducedModelInAnyListOrderConvertsToTheSameDocumentInExportOrder)
+{
+    // A typed document stores no track order, so a list order other than the export order cannot be built: the
+    // conversion from the reduced model matches each family's tracks by identity, and the legacy view lists the
+    // result in export order (the baseline's tracks in baseline order, then created ones by identity).
+    auto imported = importedBaseline();
+    motrack::test::LegacyTrackEdits edits;
+    ASSERT_TRUE(edits.createPointMass(imported.project, "created"));
+    ASSERT_TRUE(edits.markPointMass(imported.project, imported.project.pointMasses.size() - 1, {.frame = 4, .x = 1.0, .y = 2.0}));
+    ASSERT_TRUE(edits.createVector(imported.project, "arrow"));
+    ASSERT_GE(imported.project.pointMasses.size(), 3u);
+    ASSERT_GE(imported.project.vectors.size(), 2u);
+    for (const bool withSource : {true, false})
+    {
+        SCOPED_TRACE(withSource);
+        const auto source = withSource ? std::optional(imported.source) : std::nullopt;
+        const auto straight = motrack::typedDocumentFromReduced(imported.project, source);
+        auto reordered = imported.project;
+        std::ranges::reverse(reordered.pointMasses);
+        std::ranges::rotate(reordered.vectors, reordered.vectors.begin() + 1);
+        ASSERT_NE(reordered, imported.project);
+        const auto document = motrack::typedDocumentFromReduced(reordered, source);
+        EXPECT_EQ(document, straight);
+        EXPECT_EQ(document.associations(), withSource ? motrack::model::Associations::Known : motrack::model::Associations::None);
+        EXPECT_EQ(motrack::legacyProject(document), imported.project);
+    }
+}
+
 TEST(LegacyViewParity, KeepsStoredValuesWithStaleAssociationsWhenTheBaselineCannotHoldThemAndRefusesOtherwise)
 {
     // Bound values that the baseline's typed import cannot hold (here a calibration removed, which no MoTrack edit
@@ -438,6 +468,45 @@ TEST(LegacyViewParity, NativeFixturesOpenToTheirDocumentDumpsAndExports)
             const auto expected = readBytes(nativeFixture(file));
             ASSERT_FALSE(expected.isEmpty()) << "Missing golden; regenerate with MOTRACK_WRITE_NATIVE_FIXTURES.";
             EXPECT_EQ(actual.toStdString(), expected.toStdString());
+        }
+        // No committed fixture stores its tracks in another order than the export order, so every one of them shows the
+        // list it stores (a file that stores another order still opens: WorkspaceDocument.OpensTracksStoredInAnotherOrder).
+        {
+            const auto storage = motrack::readWorkspaceStorage(nativeFixture(name), nullptr);
+            const auto root = QJsonDocument::fromJson(storage.json).object();
+            std::vector<QJsonObject> bodies;
+            if (name.startsWith("v6-"))
+            {
+                for (const auto& member : root.value("members").toArray())
+                {
+                    bodies.push_back(member.toObject().value("document").toObject());
+                }
+            }
+            else
+            {
+                bodies.push_back(root);
+            }
+            const auto documents = nativeDocuments(name);
+            ASSERT_EQ(bodies.size(), documents.size());
+            for (std::size_t index = 0; index < bodies.size(); ++index)
+            {
+                const auto stored = motrack::detail::decodeReducedDocument(bodies[index], storage.archive);
+                const auto& document = documents[index].second.project;
+                EXPECT_EQ(motrack::test::listedTracks(motrack::legacyProject(document)), motrack::test::listedTracks(stored.project));
+                // The same order as the export's, each family taken from it.
+                std::vector<motrack::TrackId> exported;
+                for (const auto family : {motrack::model::Family::PointMass, motrack::model::Family::Vector})
+                {
+                    for (const auto id : motrack::exportOrder(document))
+                    {
+                        if (document.object(id)->family() == family)
+                        {
+                            exported.push_back(id.value);
+                        }
+                    }
+                }
+                EXPECT_EQ(motrack::test::listedTracks(motrack::legacyProject(document)), exported);
+            }
         }
         // The converted document's key frames are the ones B1's export writes, edited, created and unedited alike.
         for (const auto& [stem, document] : nativeDocuments(name))
