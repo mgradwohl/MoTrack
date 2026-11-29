@@ -100,7 +100,7 @@ enum class MovieCutReason : std::uint8_t
     /// that frame was damaged in another way. Used only for MPEG transport and program streams.
     LastFrameDamaged,
     /// Only the frames show it: one that comes before the last one is missing. The file was cut short there, or
-    /// the missing frame was lost in another way. Used only for MPEG-1 and MPEG-2.
+    /// the missing frame was lost in another way. Used only for MPEG-1 and MPEG-2 in program and transport streams.
     FrameMissing,
 };
 

@@ -263,6 +263,22 @@ std::optional<std::int64_t> endTicks(std::optional<std::int64_t> ticks, std::int
     return *ticks + duration;
 }
 
+/// The latest that a frame can end. Its duration may or may not include its repeated fields, so this adds them to
+/// it, at half the duration for each, and one tick for rounding.
+std::optional<std::int64_t> latestEndTicks(const detail::EndFrame& frame) noexcept
+{
+    const auto end = endTicks(frame.ticks, frame.duration);
+    if (!end || frame.repeatedFields <= 0)
+    {
+        return end;
+    }
+    if (frame.duration > std::numeric_limits<std::int64_t>::max() / frame.repeatedFields)
+    {
+        return std::nullopt;
+    }
+    return endTicks(end, (frame.duration * frame.repeatedFields / 2) + 1);
+}
+
 // What a container's own structure shows about the end of its file (#415). FFmpeg reads a file that was cut short
 // as one that ends there, and marks only a packet whose data is cut (AV_PKT_FLAG_CORRUPT), and not in every
 // container. These checks read only the container's structure, at most once for each reader, and only once the
@@ -1216,9 +1232,9 @@ struct VideoReader::Impl
     {
         ended = true;
         const auto container = readContainerEnd();
-        detail::MovieEnd end{.framesHaveSizes = !isProgramStream && !isTransportStream,
-                             .fixedFrameRate = codec->codec_id == AV_CODEC_ID_MPEG1VIDEO || codec->codec_id == AV_CODEC_ID_MPEG2VIDEO,
-                             .afterSeek = afterSeek};
+        const bool isMpegStream = isProgramStream || isTransportStream;
+        const bool isMpegVideo = codec->codec_id == AV_CODEC_ID_MPEG1VIDEO || codec->codec_id == AV_CODEC_ID_MPEG2VIDEO;
+        detail::MovieEnd end{.framesHaveSizes = !isMpegStream, .fixedFrameRate = isMpegStream && isMpegVideo, .afterSeek = afterSeek};
         if (newestIsOtherData())
         {
             av_packet_unref(newest.get());
@@ -1306,7 +1322,8 @@ struct VideoReader::Impl
                 .duration = frame.duration,
                 .packet = std::bit_cast<std::uintptr_t>(frame.opaque),
                 .damaged = frame.decode_error_flags != 0 || (frame.flags & AV_FRAME_FLAG_CORRUPT) != 0,
-                .heldBack = heldBack};
+                .heldBack = heldBack,
+                .repeatedFields = frame.repeat_pict};
     }
 
     MovieFrame takeFrame(const AVFrame& frame, bool convertPixels)
@@ -1439,9 +1456,14 @@ detail::EndDecision detail::decideEnd(std::span<const EndFrame> frames, const st
             {
                 missing = end.afterSeek && frame.packet != end.lastPacket;
             }
-            else if (const auto nextEnd = endTicks(earlierEnd, earlier->duration); nextEnd && earlierEnd && frame.ticks)
+            else
             {
-                missing = earlier->packet > frame.packet && *frame.ticks > *earlierEnd && *frame.ticks >= *nextEnd - 1;
+                const auto latestEnd = latestEndTicks(*earlier);
+                const auto nextEnd = endTicks(latestEnd, earlier->duration);
+                if (latestEnd && nextEnd && frame.ticks)
+                {
+                    missing = earlier->packet > frame.packet && *frame.ticks > *latestEnd && *frame.ticks >= *nextEnd - 1;
+                }
             }
             if (missing)
             {

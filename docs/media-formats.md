@@ -169,7 +169,8 @@ before the end changes nothing.
   only if its own timestamp is exactly where the frame before it ends. So **up to as many good frames as the decoder
   holds back can be left out** (one for MPEG-1, MPEG-2 and MPEG-4 Part 2): when they have no timestamp of their own,
   as in AVI and in many program streams, or when their times do not follow exactly, as where Matroska rounds them
-  to milliseconds. If that leaves no frame, the movie is refused.
+  to milliseconds, or after a frame with repeated fields whose duration leaves them out or is rounded down. If that
+  leaves no frame, the movie is refused.
 - **A decoder's error report** (`decode_error_flags`, `AV_FRAME_FLAG_CORRUPT`) counts only for the last packet of a
   transport or program stream, where the container does not give the size of a frame. The frame before it must be
   undamaged: some streams make FFmpeg report errors in every frame. A last packet that the decoder rejects there is
@@ -194,11 +195,18 @@ before the end changes nothing.
 | Program stream (`.mpg`, `.vob`) | The file ends inside a pack, a system header or a packet. A picture can go on in the next packet, so **the last picture is left out** even if it happens to be whole | A cut between two packets, with the same exceptions, except that a picture gives no length |
 | Ogg, RealMedia, MXF, YUV4MPEG | Only an incomplete frame that FFmpeg marks. Not tested | Anything else |
 
-- **A missing frame at a fixed frame rate.** MPEG-1 and MPEG-2 show frames at a fixed rate. If a frame was stored
-  after a held-back frame but is shown before it, and leaves room for at least one frame between them, a frame is
-  missing there. This also finds a cut between two packets, with no other sign of it. Other codecs allow any
-  interval, so a gap means nothing for them. It is also not found if the file stops directly after a frame that was
-  stored before its B-frames, because nothing stored later is left to compare with.
+- **A missing frame at a fixed frame rate.** This applies only to MPEG-1 and MPEG-2 in transport and program
+  streams. They show frames at a fixed rate. If a frame was stored after a held-back frame but is shown before it,
+  and leaves room for at least one more of its own duration between them, a frame is missing there. This also finds
+  a cut between two packets, with no other sign of it. It is not found if the file stops directly after a frame
+  that was stored before its B-frames, because nothing stored later is left to compare with. Other codecs allow any
+  interval, so a gap means nothing for them.
+  - **MPEG-2 can repeat a frame's fields** to show it for longer, as films often do. In these streams, FFmpeg works
+    out a frame's duration from the video itself and includes the repeats, unless the stream gives no valid frame
+    rate. Other containers give the duration themselves, and it may leave them out (in Matroska and MP4, for
+    example), so a gap there does not show that a frame is missing.
+  - After a frame with repeated fields, the reader allows for them twice, in case its duration leaves them out. So
+    only a longer gap counts there, and a missing frame may not be found.
 - **Cuts that lose no frames.** A cut in what follows the frames loses none of them and is not reported: an AVI's
   index, a Matroska file's index or tags, an ASF file's index, or a fragmented MP4's `mfra` box.
 - **Other data after a complete movie** is not taken for part of it, unless it starts like the next part of the
@@ -210,20 +218,20 @@ before the end changes nothing.
   - In a transport or program stream, its last frame can still be damaged if the decoder reports nothing.
   - With B-frames, the last frames can still be out of place: frames before them are missing, so their frame
     numbers are wrong. A frame with its own timestamp has the right time. One without, as in AVI, has a
-    [derived time](#frames-without-a-timestamp) that is wrong too. For MPEG-1 and MPEG-2 this can only happen if
-    the file stops directly after a frame stored before its B-frames, or if the timestamps that show the gap are
-    missing.
+    [derived time](#frames-without-a-timestamp) that is wrong too. For MPEG-1 and MPEG-2 in a transport or program
+    stream, this can only happen if the file stops directly after a frame stored before its B-frames, if the
+    timestamps that show the gap are missing, or if the gap follows a frame with repeated fields.
 - **After a seek** to the last frame of a cut movie, the reader may not return it, because nothing then shows what
   comes before it. The movie worker then reads from the first frame. A frame that the index has is always returned
   when it is read after the frame before it.
 
 Tests: `DecideEnd.*` for the rules on their own; `ContainerParts.*` and `ProgramStreamTail.*` for the work that a
 container check may do and for a Flash file's last bytes; `MediaMatrix.KeepsOnlyTheWholeFrames*`, `FindsACut*`,
-`LeavesOut*`, `OpensA*`, `ReportsNoCut*`, `TakesNoOtherData*`, `KeepsIdenticalFrames*` and
+`LeavesOut*`, `OpensA*`, `ReportsNoCut*`, `ReportsNoMissingFrame*`, `TakesNoOtherData*`, `KeepsIdenticalFrames*` and
 `NeverShowsAWrongFrame*` for movies. The tests that expect a certain number of frames from a cut movie read it in
 order, without converting its pictures, by the index, and after a seek to each frame of the whole movie.
 `NeverShowsAWrongFrame*` cuts every clip at 16 lengths and reads it in order and by the index. In both, every frame
-must be equal to the same frame of the whole movie.
+must be equal to the same frame of the whole movie. No program stream with repeated fields is tested.
 
 ## Not verified
 

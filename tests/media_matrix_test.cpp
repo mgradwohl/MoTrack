@@ -230,6 +230,8 @@ struct Recipe
     const char* muxerOptions = "";
     /// Every frame shows frame 0's picture, as in a recording of a still scene. For tests only, not for a clip.
     bool still = false;
+    /// Every frame is given the first one's duration, whatever its ticks say. For tests only, not for a clip.
+    bool sameDurations = false;
 };
 
 std::vector<std::int64_t> every(std::int64_t step, int count = 8, std::int64_t first = 0)
@@ -851,6 +853,8 @@ class Muxer
         const auto last = static_cast<std::int64_t>(m_Recipe.ticks.size()) - 1;
         packet.duration = presentation < last ? authoredTicks(m_Recipe, presentation + 1) - authoredTicks(m_Recipe, presentation)
                                               : authoredTicks(m_Recipe, last) - authoredTicks(m_Recipe, last - 1);
+        if (m_Recipe.sameDurations)
+            packet.duration = authoredTicks(m_Recipe, 1) - authoredTicks(m_Recipe, 0);
         packet.pts = authoredTicks(m_Recipe, presentation);
         packet.dts = authoredTicks(m_Recipe, packet.dts);
         av_packet_rescale_ts(&packet, m_Recipe.timeBase, m_Stream->time_base);
@@ -1738,8 +1742,28 @@ QByteArray withoutPesTimestamps(const char* file, int frame)
     return withoutPesTimestamps(fixtureBytes(file), first, frame < 0 ? std::size_t{8} : first + 1);
 }
 
-/// Moves the timestamps of the PES packets from number `first` on by `ticks` of the 90 kHz clock. A timestamp is
-/// 33 bits in five bytes: four bits that say which it is, then 3, 15 and 15 bits, each followed by a marker bit.
+/// Moves the timestamp at `field` in a PES header by `ticks` of the 90 kHz clock, unless the bytes end inside it. A
+/// timestamp is 33 bits in five bytes: four bits that say which it is, then 3, 15 and 15 bits, each followed by a
+/// marker bit.
+bool movePesTimestamp(QByteArray& bytes, qsizetype field, std::int64_t ticks)
+{
+    if (field + 5 > bytes.size())
+        return false;
+    const auto part = [&bytes, field](qsizetype offset)
+    {
+        return static_cast<std::int64_t>(byteAt(bytes, field + offset));
+    };
+    const auto value = (((part(0) >> 1) & 0x07) << 30) | (part(1) << 22) | ((part(2) >> 1) << 15) | (part(3) << 7) | (part(4) >> 1);
+    const auto moved = value + ticks;
+    bytes[field] = static_cast<char>((part(0) & 0xF1) | ((moved >> 29) & 0x0E));
+    bytes[field + 1] = static_cast<char>((moved >> 22) & 0xFF);
+    bytes[field + 2] = static_cast<char>(((moved >> 14) & 0xFE) | 1);
+    bytes[field + 3] = static_cast<char>((moved >> 7) & 0xFF);
+    bytes[field + 4] = static_cast<char>(((moved << 1) & 0xFE) | 1);
+    return true;
+}
+
+/// Moves the timestamps of the PES packets from number `first` on by `ticks` of the 90 kHz clock.
 QByteArray withLaterPesTimestampsMoved(QByteArray bytes, std::size_t first, std::int64_t ticks)
 {
     const auto packets = videoPesPackets(bytes);
@@ -1750,22 +1774,36 @@ QByteArray withLaterPesTimestampsMoved(QByteArray bytes, std::size_t first, std:
         const qsizetype timestamps = announced == 3 ? 2 : announced == 2 ? 1 : 0;
         for (qsizetype which = 0; which < timestamps; ++which)
         {
-            const auto field = at + PES_HEADER_BYTES + (which * 5);
-            if (field + 5 > bytes.size())
+            if (!movePesTimestamp(bytes, at + PES_HEADER_BYTES + (which * 5), ticks))
                 return {};
-            const auto part = [&bytes, field](qsizetype offset)
-            {
-                return static_cast<std::int64_t>(byteAt(bytes, field + offset));
-            };
-            const auto value = (((part(0) >> 1) & 0x07) << 30) | (part(1) << 22) | ((part(2) >> 1) << 15) | (part(3) << 7) | (part(4) >> 1);
-            const auto moved = value + ticks;
-            bytes[field] = static_cast<char>((part(0) & 0xF1) | ((moved >> 29) & 0x0E));
-            bytes[field + 1] = static_cast<char>((moved >> 22) & 0xFF);
-            bytes[field + 2] = static_cast<char>(((moved >> 14) & 0xFE) | 1);
-            bytes[field + 3] = static_cast<char>((moved >> 7) & 0xFF);
-            bytes[field + 4] = static_cast<char>(((moved << 1) & 0xFE) | 1);
         }
     }
+    return bytes;
+}
+
+/// Moves only the presentation time, which comes first, of PES packet `number`.
+QByteArray withPresentationTimeMoved(QByteArray bytes, std::size_t number, std::int64_t ticks)
+{
+    const auto packets = videoPesPackets(bytes);
+    if (number >= packets.size() || (byteAt(bytes, packets.at(number) + 7) & 0x80) == 0 ||
+        !movePesTimestamp(bytes, packets.at(number) + PES_HEADER_BYTES, ticks))
+        return {};
+    return bytes;
+}
+
+/// Shows the MPEG-2 picture in PES packet `number` for two or three frame periods instead of one. That is what
+/// repeat_first_field means in a progressive sequence, such as the clip's, and three with top_field_first as well.
+QByteArray withRepeatedPicture(QByteArray bytes, std::size_t number, std::int64_t periods)
+{
+    constexpr qsizetype FLAGS = 7; // After the start of the picture coding extension, whose ID (8) is at 4.
+    constexpr int TOP_FIELD_FIRST = 0x80;
+    constexpr int REPEAT_FIRST_FIELD = 0x02;
+    const auto packets = videoPesPackets(bytes);
+    const auto extension = number < packets.size() ? bytes.indexOf(QByteArray::fromHex("000001b5"), packets.at(number)) : -1;
+    if (extension < 0 || extension + FLAGS >= bytes.size() || (byteAt(bytes, extension + 4) & 0xF0) != 0x80)
+        return {};
+    const int flags = REPEAT_FIRST_FIELD | (periods == 3 ? TOP_FIELD_FIRST : 0);
+    bytes[extension + FLAGS] = static_cast<char>(byteAt(bytes, extension + FLAGS) | flags);
     return bytes;
 }
 
@@ -2901,6 +2939,94 @@ TEST(MediaMatrix, FindsACutInEveryLayoutOfATransportStream)
     }
 }
 
+// A film can show a frame for two or three periods, which only the video says. This complete stream ends with such a
+// frame, or with the one after it, and then with frame 6, which was stored before both. FFmpeg's durations include
+// the repeats in a transport stream, so no frame is missing.
+TEST(MediaMatrix, ReportsNoMissingFrameAfterARepeatedOneInATransportStream)
+{
+    constexpr const char* CLIP = "mpeg2-ts-bframes.ts";
+    constexpr qsizetype CLIP_SIZE = 2820;
+    constexpr qsizetype SEVEN_FRAMES = 2632; // Stored as 0, 3, 1, 2, 6, 4 and 5.
+    constexpr std::size_t FRAME_6 = 4;       // Where these frames are stored.
+    constexpr std::size_t FRAME_4 = 5;
+    constexpr std::size_t FRAME_5 = 6;
+    constexpr std::int64_t PERIOD = 3600;
+    constexpr std::int64_t TIME_5 = 81'000;
+    constexpr std::int64_t TIME_6 = TIME_5 + PERIOD;
+    struct Film
+    {
+        const char* name = "";
+        std::size_t repeated = 0;
+        std::int64_t periods = 0;
+        /// Frame 5 has no timestamp. FFmpeg gives it one, from how long frame 4 is shown.
+        bool inferred = false;
+    };
+    constexpr std::array FILMS{
+        Film{.name = "frame 5 for two periods", .repeated = FRAME_5, .periods = 2},
+        Film{.name = "frame 5 for three periods", .repeated = FRAME_5, .periods = 3},
+        Film{.name = "frame 4 for two periods, and frame 5 without a timestamp", .repeated = FRAME_4, .periods = 2, .inferred = true},
+    };
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    auto whole = wholeMovie(fixture(CLIP));
+    ASSERT_EQ(whole.size(), 8U);
+    whole.pop_back();
+    for (const auto& film : FILMS)
+    {
+        SCOPED_TRACE(film.name);
+        const auto longer = (film.periods - 1) * PERIOD;
+        auto stream = fixtureBytes(CLIP);
+        if (film.inferred)
+            stream = withoutPesTimestamps(stream, FRAME_5, FRAME_5 + 1);
+        stream = withPresentationTimeMoved(withRepeatedPicture(stream, film.repeated, film.periods), FRAME_6, longer);
+        ASSERT_EQ(stream.size(), CLIP_SIZE);
+        const auto path = writeFile(temporary, "film.ts", stream.first(SEVEN_FRAMES));
+        const auto frames = wholeMovie(path);
+        ASSERT_EQ(frames.size(), 7U);
+        EXPECT_EQ(frames.at(5).presentationTicks, film.inferred ? TIME_5 + longer : TIME_5);
+        EXPECT_FALSE(frames.at(5).timeDerived);
+        EXPECT_EQ(frames.at(6).presentationTicks, TIME_6 + longer);
+        EXPECT_FALSE(frames.at(6).timeDerived);
+        for (std::size_t number = 0; number < frames.size(); ++number)
+            EXPECT_EQ(frames.at(number).image, whole.at(number).image) << number;
+        expectCut(path, frames, std::nullopt, 7); // With the film's own times, which differ from the clip's.
+    }
+    // Without a repeat, the same gap before frame 6 is a missing frame.
+    const auto gap = withPresentationTimeMoved(fixtureBytes(CLIP), FRAME_6, PERIOD);
+    ASSERT_EQ(gap.size(), CLIP_SIZE);
+    expectCut(writeFile(temporary, "gap.ts", gap.first(SEVEN_FRAMES)), whole, cutReport(6, 1, motrack::MovieCutReason::FrameMissing), 6);
+}
+
+// In other containers, the container gives a frame's duration, which may leave out repeats. Here, frame 5 is shown
+// for two periods, but its duration is one. FFmpeg's encoder cannot mark it as repeated, so nothing explains the
+// gap before frame 6, which was stored before frame 5. The file is still complete.
+TEST(MediaMatrix, ReportsNoMissingFrameWhereTheContainerGivesTheDurations)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    auto recipe = recipeOf("mpeg2-ts-bframes.ts");
+    recipe.timeBase = {.num = 1, .den = 1000};
+    recipe.ticks = {0, 40, 80, 120, 160, 200, 280};
+    recipe.sameDurations = true;
+    for (const auto* muxer : {"matroska", "mp4"})
+    {
+        SCOPED_TRACE(muxer);
+        recipe.muxer = muxer;
+        const auto movie = generate(recipe);
+        if (!movie)
+            GTEST_SKIP() << "This FFmpeg has no MPEG-2 encoder.";
+        const auto path = writeFile(temporary, QString::fromUtf8(muxer), *movie);
+        const auto whole = wholeMovie(path);
+        ASSERT_EQ(whole.size(), 7U);
+        for (std::size_t number = 0; number < whole.size(); ++number)
+            EXPECT_EQ(shownNumber(whole.at(number).image, recipe.block, Turn::None), static_cast<int>(number));
+        const auto times = indexOf(path).presentationTimes;
+        ASSERT_EQ(times.size(), 7U);
+        EXPECT_EQ(times.back() - times.front(), std::chrono::milliseconds(280));
+        expectCut(path, whole, std::nullopt, 7);
+    }
+}
+
 // A picture in a transport stream can give its length. One that is shorter was cut, even between two packets, where
 // the container shows nothing else. A picture as long as it says is whole.
 TEST(MediaMatrix, FindsACutBetweenTwoPacketsOfAPictureThatGivesItsLength)
@@ -3374,6 +3500,40 @@ TEST(DecideEnd, FindsAMissingFrameAtAFixedFrameRateFromTheOrderOfStorage)
     expectDecision({endFrame(50, 5)}, std::nullopt, SOUGHT, 0, MISSING);
     expectDecision({endFrame(50, 6)}, std::nullopt, SOUGHT, 1, std::nullopt);
     expectDecision({endFrame(40, 5)}, endFrame(30, 6), SOUGHT, 1, std::nullopt);
+}
+
+// MPEG-2 can repeat a frame's fields, to show it for 1.5, 2 or 3 frame periods of 10 ticks here. Whether or not its
+// duration includes that, the frame that follows it directly is not taken to follow a gap.
+TEST(DecideEnd, TakesNoRepeatedFieldsForAMissingFrame)
+{
+    constexpr auto MISSING = MovieCutReason::FrameMissing;
+    constexpr MovieEnd FIXED{.lastPacket = 6, .fixedFrameRate = true};
+    constexpr std::int64_t PERIOD = 10;
+    const auto repeated = [](std::int64_t ticks, std::int64_t duration, int fields)
+    {
+        return EndFrame{.ticks = ticks, .duration = duration, .packet = 6, .repeatedFields = fields};
+    };
+    for (const int fields : {1, 2, 4})
+    {
+        SCOPED_TRACE(fields);
+        const auto shown = PERIOD * (2 + fields) / 2;
+        expectDecision({endFrame(30 + shown, 5)}, repeated(30, PERIOD, fields), FIXED, 1, std::nullopt);
+        expectDecision({endFrame(30 + shown, 5)}, repeated(30, shown, fields), FIXED, 1, std::nullopt);
+    }
+    // A gap that is long enough even if the duration leaves out the repeats, and one tick less. The frame ends at 51
+    // or 71 at the latest, and the gap must have room for one more of its own duration.
+    expectDecision({endFrame(60, 5)}, repeated(30, PERIOD, 2), FIXED, 0, MISSING);
+    expectDecision({endFrame(59, 5)}, repeated(30, PERIOD, 2), FIXED, 1, std::nullopt);
+    expectDecision({endFrame(90, 5)}, repeated(30, 2 * PERIOD, 2), FIXED, 0, MISSING);
+    expectDecision({endFrame(89, 5)}, repeated(30, 2 * PERIOD, 2), FIXED, 1, std::nullopt);
+    // The latest end cannot be represented.
+    constexpr auto LATEST = std::numeric_limits<std::int64_t>::max();
+    expectDecision({endFrame(LATEST, 5)}, repeated(0, LATEST / 2, 4), FIXED, 1, std::nullopt);
+    expectDecision({endFrame(LATEST, 5)}, repeated(LATEST - 30, PERIOD, 4), FIXED, 1, std::nullopt);
+    // In a cut movie, the next frame must still start exactly where the duration says.
+    constexpr MovieEnd CUT{.cut = true, .lastPacket = 6};
+    expectDecision({endFrame(50, 5)}, repeated(30, 2 * PERIOD, 2), CUT, 1, MovieCutReason::FileEndsEarly);
+    expectDecision({endFrame(50, 5)}, repeated(30, PERIOD, 2), CUT, 0, MovieCutReason::FileEndsEarly);
 }
 
 TEST(MediaMatrix, RefusesFilesThatAreNotMovies)

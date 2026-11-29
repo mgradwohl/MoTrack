@@ -177,6 +177,10 @@ struct EndFrame
     /// The decoder returned the frame only when it was flushed. Until then it kept the frame back for frames that
     /// are shown earlier but stored later.
     bool heldBack = false;
+    /// How many fields are shown again after the frame's own two (AVFrame::repeat_pict). MPEG-2 films use this to
+    /// show a frame for longer. `duration` includes them in program and transport streams, if FFmpeg knows the
+    /// video's frame rate, but may not in other containers.
+    int repeatedFields = 0;
 };
 
 /// What is known about the end of a movie file besides its last frames (#415).
@@ -191,7 +195,9 @@ struct MovieEnd
     bool lastPacketRejected = false;
     /// The last packet that was decoded, or 0.
     std::uint64_t lastPacket = 0;
-    /// The codec shows frames at a fixed rate, so a gap between two of its frames is a missing frame.
+    /// This is MPEG-1 or MPEG-2 video, which has a fixed frame rate, in a program or transport stream. There, FFmpeg
+    /// works out how long a frame is shown from the video itself, so a gap between two frames is a missing frame.
+    /// Elsewhere, the container gives the duration, which may leave out repeated fields.
     bool fixedFrameRate = false;
     /// The frames were read after a seek.
     bool afterSeek = false;
@@ -213,10 +219,11 @@ struct EndDecision
 ///   before it must not be damaged too: some streams make FFmpeg report damage in every frame.
 /// - Once the file is known to be cut short, a frame that the decoder held back may follow a missing frame. It is
 ///   shown only when its own timestamp is exactly where the frame before it ends.
-/// - Otherwise, for a codec with a fixed frame rate, a held-back frame is not shown when a frame that was stored
-///   after it but is shown before it ends at least one frame before it starts, to within one tick of rounding. The
-///   frames for that gap were to be stored next. Right after a seek there is nothing to compare with, so a
-///   held-back frame that other packets followed is not shown.
+/// - Otherwise, at a fixed frame rate, a held-back frame is not shown when a frame that was stored after it but is
+///   shown before it leaves room for at least one more of its own duration between them, to within one tick of
+///   rounding. The frames for that gap were to be stored next. If that earlier frame has repeated fields, they are
+///   taken to be missing from its duration, so the gap must be longer. Right after a seek there is nothing to
+///   compare with, so a held-back frame that other packets followed is not shown.
 ///
 /// Apart from a seek, only the frame directly before counts, so a frame that the index keeps is also returned when
 /// it is read after its predecessor.
