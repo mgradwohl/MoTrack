@@ -26,8 +26,8 @@ struct MovieFrame
     std::optional<std::int64_t> presentationTicks;
     /// The timestamp is the end of the previous frame, because the decoder had none for this frame (#414).
     bool timeDerived = false;
-    /// This frame's own timestamp is not where the derived times directly before it end, so the times of those
-    /// frames are not known after all. readNext() has already returned them; buildMovieIndex() withdraws them.
+    /// This frame's own timestamp is not known to be where the derived times directly before it end, so nothing
+    /// confirms them. readNext() has already returned them; buildMovieIndex() withdraws them.
     bool contradictsDerived = false;
     QImage image;
 };
@@ -48,9 +48,10 @@ struct MovieFrame
 /// timestamp or no duration, the frame has no timestamp. No frame rate is assumed, and a frame is never stamped
 /// from a later one.
 ///
-/// A later frame can refute derived timestamps, though. When the decoder stamps the frame directly after them
-/// anywhere but at their end, as where frames are missing, the stamp says so and the derived ones do not hold.
-/// Derived timestamps at the end of the stream have no later frame to check them.
+/// Derived timestamps need a later frame to confirm them. When the decoder stamps the frame directly after them
+/// anywhere but at their end, as where frames are missing, or the last of them has no duration and so no end, the
+/// stamp says so. The clock cannot see the end of the stream and sets no limit on how many frames in a row it
+/// derives: detail::MovieIndexBuilder decides which derived times are kept.
 class PresentationClock
 {
   public:
@@ -58,7 +59,7 @@ class PresentationClock
     {
         std::optional<std::int64_t> ticks;
         bool derived = false;
-        /// The decoder's timestamp for this frame is not the end of the derived ones directly before it.
+        /// The decoder's timestamp for this frame is not known to be the end of the derived ones directly before it.
         bool contradictsDerived = false;
     };
 
@@ -137,8 +138,9 @@ class VideoReader
 };
 
 /// Indexes presentation-order frames and monotonic timestamps in seconds from the movie's first frame. A frame
-/// the decoder leaves unstamped gets the end of the previous frame where that is exact (PresentationClock); one
-/// whose time cannot be determined is listed in MovieIndex::untimedFrames, and no time is made up for it.
+/// the decoder leaves unstamped gets the end of the previous frame where that is exact (PresentationClock) and a
+/// later timestamp confirms it, or where it is the last frame (detail::MovieIndexBuilder). One whose time cannot
+/// be determined is listed in MovieIndex::untimedFrames, and no time is made up for it.
 [[nodiscard]] MovieIndex buildMovieIndex(const QString& path, VideoOrientation orientation, const std::atomic_bool& cancelled);
 
 /// Retain the completed index's absolute timestamps without copying them into each view.

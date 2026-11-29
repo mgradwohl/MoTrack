@@ -591,6 +591,117 @@ bool matchesMovieTimeline(const MovieTimeline& timeline, const QString& path, Vi
            timeline.displayOrientation == (orientation == VideoOrientation::Display);
 }
 
+detail::MovieIndexBuilder::MovieIndexBuilder(FrameTimeBase timeBase)
+    : m_TimeBase(timeBase), m_Precision({.numerator = timeBase.numerator, .denominator = timeBase.denominator})
+{}
+
+void detail::MovieIndexBuilder::endCompleteSeries()
+{
+    if (m_Index.untimedFrames.empty())
+    {
+        m_Index.knownTimes.assign(m_Index.presentationTimes.begin(), m_Index.presentationTimes.end());
+        m_Index.frameTimes.clear();
+        m_Index.presentationTimes.clear();
+    }
+}
+
+void detail::MovieIndexBuilder::withdrawDerivedRun()
+{
+    if (m_DerivedRun == 0)
+    {
+        return;
+    }
+    endCompleteSeries();
+    for (int number = m_Index.frameCount - m_DerivedRun; number < m_Index.frameCount; ++number)
+    {
+        m_Index.knownTimes.at(static_cast<std::size_t>(number)).reset();
+        m_Index.untimedFrames.push_back(number);
+    }
+    m_Index.derivedTimes -= m_DerivedRun;
+    m_Latest = m_LatestBeforeRun;
+    m_DerivedRun = 0;
+}
+
+void detail::MovieIndexBuilder::add(const MovieFrame& frame)
+{
+    if (!m_Ordered)
+    {
+        ++m_Index.frameCount;
+        return;
+    }
+    const bool timed = frame.presentationTime && frame.presentationTicks;
+    if (!timed || frame.contradictsDerived)
+    {
+        // Nothing confirms the derived times directly before this frame.
+        withdrawDerivedRun();
+    }
+    const auto ordinal = m_Index.frameCount++;
+    if (!timed)
+    {
+        // This frame's time is unknown; the others keep theirs (#414).
+        endCompleteSeries();
+        m_Index.untimedFrames.push_back(ordinal);
+        m_Index.knownTimes.emplace_back();
+        return;
+    }
+    const auto seconds = std::chrono::duration<double>(*frame.presentationTime).count();
+    m_Start = m_Start.value_or(seconds);
+    const auto relative = seconds - *m_Start;
+    if (m_Latest && !(relative > *m_Latest))
+    {
+        m_Ordered = false;
+        m_DerivedRun = 0;
+        m_Index.frameTimes.clear();
+        m_Index.presentationTimes.clear();
+        m_Index.untimedFrames.clear();
+        m_Index.knownTimes.clear();
+        m_Index.derivedTimes = 0;
+        return;
+    }
+    if (!frame.timeDerived)
+    {
+        m_DerivedRun = 0;
+    }
+    else
+    {
+        if (m_DerivedRun == 0)
+        {
+            m_LatestBeforeRun = m_Latest;
+        }
+        ++m_DerivedRun;
+        ++m_Index.derivedTimes;
+    }
+    m_Latest = relative;
+    if (m_Index.untimedFrames.empty())
+    {
+        m_Index.frameTimes.push_back(relative);
+        m_Index.presentationTimes.push_back(*frame.presentationTime);
+        m_Precision.add(*frame.presentationTicks);
+    }
+    else
+    {
+        m_Index.knownTimes.emplace_back(*frame.presentationTime);
+    }
+}
+
+MovieIndex detail::MovieIndexBuilder::finish()
+{
+    if (m_DerivedRun > MAX_UNCHECKED_DERIVED_FRAMES)
+    {
+        withdrawDerivedRun();
+    }
+    // The time base and the precision inferred from the timestamps (#335) describe the frame times, so they are
+    // known exactly when the frame times are.
+    if (!m_Index.frameTimes.empty() && m_TimeBase.known())
+    {
+        const auto inferred = m_Precision.precision();
+        m_Index.timeBase = m_TimeBase;
+        m_Index.timeBase.precisionNumerator = inferred.numerator;
+        m_Index.timeBase.precisionDenominator = inferred.denominator;
+    }
+    return std::move(m_Index);
+}
+
 MovieIndex buildMovieIndex(const QString& path, VideoOrientation orientation, const std::atomic_bool& cancelled)
 {
     constexpr int MAX_INDEXED_FRAMES = 2'000'000;
@@ -601,110 +712,19 @@ MovieIndex buildMovieIndex(const QString& path, VideoOrientation orientation, co
     try
     {
         VideoReader reader(path, orientation);
-        MovieIndex index;
-        const auto timeBase = reader.timeBase();
-        science::TimestampPrecision precision({.numerator = timeBase.numerator, .denominator = timeBase.denominator});
-        std::optional<double> start;
-        // The latest frame time so far, in seconds from the first timed frame.
-        std::optional<double> latest;
-        // Each time so far is later than the one before it. Times that are not contradict one another, so none is kept.
-        bool ordered = true;
-        // How many frames directly before the current one have a derived time, and the latest time before them.
-        int derivedRun = 0;
-        std::optional<double> latestBeforeRun;
-        // Once a frame has no time, the complete series ends and knownTimes takes over the times found so far.
-        const auto endCompleteSeries = [&index]
-        {
-            if (index.untimedFrames.empty())
-            {
-                index.knownTimes.assign(index.presentationTimes.begin(), index.presentationTimes.end());
-                index.frameTimes.clear();
-                index.presentationTimes.clear();
-            }
-        };
+        detail::MovieIndexBuilder builder(reader.timeBase());
         while (!cancelled)
         {
-            const auto frame = index.frameCount == 0 ? reader.readNext() : reader.skipNext();
+            const auto frame = builder.frameCount() == 0 ? reader.readNext() : reader.skipNext();
             if (!frame)
             {
-                // The time base and the precision inferred from the timestamps (#335) describe the frame times, so
-                // they are known exactly when the frame times are.
-                if (!index.frameTimes.empty() && timeBase.known())
-                {
-                    const auto inferred = precision.precision();
-                    index.timeBase = timeBase;
-                    index.timeBase.precisionNumerator = inferred.numerator;
-                    index.timeBase.precisionDenominator = inferred.denominator;
-                }
-                return index;
+                return builder.finish();
             }
-            if (index.frameCount == MAX_INDEXED_FRAMES)
+            if (builder.frameCount() == MAX_INDEXED_FRAMES)
             {
                 return {};
             }
-            const auto ordinal = index.frameCount++;
-            if (!ordered)
-            {
-                continue;
-            }
-            if (frame->contradictsDerived && derivedRun > 0)
-            {
-                // The derived times directly before this frame do not lead to its own timestamp, so they are unknown.
-                endCompleteSeries();
-                for (int number = ordinal - derivedRun; number < ordinal; ++number)
-                {
-                    index.knownTimes.at(static_cast<std::size_t>(number)).reset();
-                    index.untimedFrames.push_back(number);
-                }
-                index.derivedTimes -= derivedRun;
-                latest = latestBeforeRun;
-            }
-            if (!frame->presentationTime || !frame->presentationTicks)
-            {
-                // This frame's time is unknown; the others keep theirs (#414).
-                endCompleteSeries();
-                index.untimedFrames.push_back(ordinal);
-                index.knownTimes.emplace_back();
-                derivedRun = 0;
-                continue;
-            }
-            const auto seconds = std::chrono::duration<double>(*frame->presentationTime).count();
-            start = start.value_or(seconds);
-            const auto relative = seconds - *start;
-            if (latest && !(relative > *latest))
-            {
-                ordered = false;
-                index.frameTimes.clear();
-                index.presentationTimes.clear();
-                index.untimedFrames.clear();
-                index.knownTimes.clear();
-                index.derivedTimes = 0;
-                continue;
-            }
-            if (!frame->timeDerived)
-            {
-                derivedRun = 0;
-            }
-            else
-            {
-                if (derivedRun == 0)
-                {
-                    latestBeforeRun = latest;
-                }
-                ++derivedRun;
-                ++index.derivedTimes;
-            }
-            latest = relative;
-            if (index.untimedFrames.empty())
-            {
-                index.frameTimes.push_back(relative);
-                index.presentationTimes.push_back(*frame->presentationTime);
-                precision.add(*frame->presentationTicks);
-            }
-            else
-            {
-                index.knownTimes.emplace_back(*frame->presentationTime);
-            }
+            builder.add(*frame);
         }
     }
     catch (const VideoError&)
