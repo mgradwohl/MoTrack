@@ -115,7 +115,10 @@ Opening a different project replaces the source; opening standalone media clears
 new media successfully opens. Failed and canceled opens leave the existing document intact.
 
 Source XML is limited to 32 MiB, including when read from the native envelope. The native document
-metadata limit remains 128 MiB. The reader checks the encoded length before decoding, requires strict canonical
+metadata limit remains 128 MiB, and its objects and arrays, the outermost and a group's own included, can be nested
+at most 128 deep (`MAX_WORKSPACE_JSON_DEPTH`; paired-save recovery records too). That depth is checked without
+recursion before Qt parses the text, because Qt's recursive parser can overflow a worker thread's stack
+([#441](https://github.com/mgradwohl/MoTrack/issues/441)). The reader checks the encoded length before decoding, requires strict canonical
 Base64, and validates decoded XML with the same bounded Tracker parser used for import: OSP's line-oriented
 reader ([`motrack_osp`](osp-xmlcontrol.md#tracker-import-and-export)), which requires UTF-8 and treats a document
 type as inert text, as Tracker does. The writer validates source data before opening its atomic replacement file, so
