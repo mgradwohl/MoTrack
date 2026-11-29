@@ -1090,4 +1090,14 @@
     <message><source>This is not a number. Type digits with “%1” as the decimal mark, such as %2.</source><translation type="unfinished"></translation></message>
     <message><source>Enter a number from %1 to %2.</source><translation type="unfinished"></translation></message>
   </context>
+  <context>
+    <name>TrackListModel</name>
+    <message><source>MoTrack does not edit this kind of track yet.</source><translation type="unfinished"></translation></message>
+    <message><source>%1 (no name)</source><translation type="unfinished"></translation></message>
+    <message><source>Point mass</source><translation type="unfinished"></translation></message>
+    <message><source>Vector</source><translation type="unfinished"></translation></message>
+    <message><source>%1: %2</source><translation type="unfinished"></translation></message>
+    <message><source>Tracker class: %1</source><translation type="unfinished"></translation></message>
+    <message><source>It refers to a deleted track. Tracker files cannot be saved until that track is restored.</source><translation type="unfinished"></translation></message>
+  </context>
 </TS>
