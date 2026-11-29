@@ -39,6 +39,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -835,6 +836,14 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
     // The scenarios above convert a reduced model, which drops a value that loads as the baseline's. A live document
     // keeps it, so production must compare what the values load as. These edit the typed document itself.
     std::map<std::string, std::size_t> exportedRuns;
+    struct Sample
+    {
+        std::size_t compared = 0;
+        std::size_t exported = 0;
+    };
+    constexpr std::size_t COMPARISONS_PER_CASE = 4;
+    const bool everyRun = qEnvironmentVariableIsSet("MOTRACK_ALL_LIVE_EDITS");
+    std::map<std::tuple<std::string, std::string, motrack::LinkedMedia>, Sample> samples;
     std::map<motrack::LinkedMedia, std::size_t> exportedRoutes;
     std::map<std::string, std::size_t> exportedVariants;
     std::map<std::pair<std::string, std::string>, std::size_t> exportedCases;
@@ -865,12 +874,22 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
             {
                 for (const bool alsoRenamesUnit : {false, true})
                 {
+                    // Every saved file runs. A modified copy runs only until its edit, variant and route have exported
+                    // once or been compared a few times, and without the second edit, because all of them take about
+                    // 110 s on Windows. MOTRACK_ALL_LIVE_EDITS runs them all.
+                    auto& sampled = samples[{name, variant, route.kind}];
+                    if (!everyRun && variant != "as saved" &&
+                        (alsoRenamesUnit || sampled.exported > 0 || sampled.compared >= COMPARISONS_PER_CASE))
+                    {
+                        continue;
+                    }
                     auto live = *imported;
                     motrack::TrackEdits edits;
                     if (!edit(edits, live) || (alsoRenamesUnit && !edits.setMassUnit(live, "gram")))
                     {
                         continue;
                     }
+                    ++sampled.compared;
                     const auto kept = live;
                     const auto source = motrack::trackerSourceView(live).value_or(TrackerSource{});
                     const auto view = motrack::legacyProject(live);
@@ -885,6 +904,7 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
                     if (std::holds_alternative<std::string>(comparison.legacy))
                     {
                         ++exportedRuns[name];
+                        ++sampled.exported;
                         ++exportedRoutes[route.kind];
                         ++exportedVariants[variant];
                         ++exportedCases[{variant, name}];

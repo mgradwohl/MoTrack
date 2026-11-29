@@ -14,8 +14,7 @@ used B1's composition until B2.4b. B2.4a is implemented ([PR #409](https://githu
 is the index-based façade over the commands, sessions and archive members hold typed baselines and owner-held
 revisions, and index-based consumers read the cached legacy view; export and native files keep their bytes
 ([as built](#as-built-in-b24a)). B2.4a's follow-up is implemented ([PR #428](https://github.com/mgradwohl/MoTrack/pull/428)): a document stores no track order, and
-the track list follows the export order ([as built](#implementation-slices-follow-up)). B2.4b is implemented (PR
-TBD): production export is the descriptor composition, and B1's composition is only the required comparison
+the track list follows the export order ([as built](#implementation-slices-follow-up)). B2.4b is implemented ([PR #437](https://github.com/mgradwohl/MoTrack/pull/437)): production export is the descriptor composition, and B1's composition is only the required comparison
 ([as built](#implementation-slices-b24b)). B2.5 is implemented (PR TBD): every native save writes version 7
 ([`native_document.hpp`](../src/native_document.hpp), [format](native-format.md#version-7)), versions 1–6 open as
 before, and the corpus round trip checks the native route ([as built](#as-built-in-b25)). The sections below describe
@@ -699,7 +698,7 @@ B2.4b and B2.5)
 - Files: `src/tracker_writer.*`, `src/tracker_compose.*`, `tools/corpus.py`, `.github/workflows/ci.yml`;
   `docs/native-format.md` (writer sections).
 - Exit: the 237 cases and the required comparison pass on all three platforms.
-- As built (PR TBD):
+- As built ([PR #437](https://github.com/mgradwohl/MoTrack/pull/437)):
   - Every production route (`writeTrackerDocument`, the archive member and multi-member writers, the image and movie
     packages and the paired saves, which all prepare their XML in `prepareTrackerDocument`) composes with
     `composeTrackerExport` from the snapshot's typed document, given the media extension the destination needs
@@ -713,7 +712,9 @@ B2.4b and B2.5)
     never counts as unchanged. The copy uses the commands' undo rules, so it keeps the graph; the live document is
     untouched. Scenarios that convert a reduced model cannot cover this, because that conversion drops such values.
     `TrackerCompose.LiveDocumentsWhoseValuesReturnExportAsB1Does` therefore edits live typed documents, on each
-    file's own media route.
+    file's own media route. CI runs every saved
+    file and a sample of the modified copies that covers each edit, source variant and media route;
+    `MOTRACK_ALL_LIVE_EDITS=1` runs them all.
     `TrackerCompose.UnobservedProductionExportIsNotB1s` fails if production composes with B1.
   - Production runs one composition and no comparison at run time: the comparison is a test, as this slice says.
     What protects a save is in the production path itself: the admission checks, O8 on every render and the typed
