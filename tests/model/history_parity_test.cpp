@@ -1398,6 +1398,7 @@ TEST(HistoryParity, BoundTracksFollowIdentityAndReturnToTheirPlaceInTheBaselineO
         const auto order = [&]
         {
             std::vector<motrack::TrackId> ids;
+            ids.reserve(count());
             for (std::size_t index = 0; index < count(); ++index)
             {
                 ids.push_back(id(index));

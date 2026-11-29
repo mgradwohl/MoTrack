@@ -40,6 +40,7 @@ namespace motrack::test
 [[nodiscard]] inline std::vector<TrackId> listedTracks(const LegacyProject& project)
 {
     std::vector<TrackId> ids;
+    ids.reserve(project.pointMasses.size() + project.vectors.size());
     for (const auto& track : project.pointMasses)
     {
         ids.push_back(track.id);
