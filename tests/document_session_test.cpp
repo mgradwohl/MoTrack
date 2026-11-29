@@ -360,6 +360,48 @@ TEST(DocumentSession, AnEarlierPairCannotGiveAProjectWithLostDataASavePath)
     }
 }
 
+TEST(DocumentSession, RevertKeepsAWithheldTrackAndItsRecord)
+{
+    auto document = motrack::importTrackerDocument(fixturePath("point-mass.trk"));
+    auto parts = document.project.parts();
+    parts.associations = motrack::model::Associations::Stale;
+    for (auto& object : parts.objects)
+        object.binding.reset();
+    parts.objects.push_back(
+        {.role = motrack::model::Role::Track,
+         .className = "org.opensourcephysics.cabrillo.tracker.Vector",
+         .value = std::make_shared<const motrack::model::TypedValue>(motrack::model::UnknownState{.label = "lost", .withheld = true})});
+    auto project = motrack::model::TrackerDocument::assemble(std::move(parts));
+    ASSERT_TRUE(project.has_value()) << project.error().message;
+    document.project = std::move(*project);
+    const auto id = document.project.objects().back().id;
+    document.missingData.push_back({.object = id,
+                                    .className = "org.opensourcephysics.cabrillo.tracker.Vector",
+                                    .name = "lost",
+                                    .withheld = true,
+                                    .fields = {{.id = {}, .kind = motrack::MissingKind::WholeObject, .foundNow = false}},
+                                    .kept = {}});
+    motrack::DocumentSession session;
+    session.replace(document, "damaged.motrack");
+    const auto missing = session.document.missingData;
+    const auto same = [&]
+    {
+        const auto* object = session.document.project.object(id);
+        return object != nullptr && *object->value == *document.project.object(id)->value && session.document.missingData == missing;
+    };
+    auto& live = session.document.project;
+    ASSERT_TRUE(session.history.setPointMassValue(live, 0, 7));
+    ASSERT_TRUE(session.history.createPointMass(live, "new"));
+    EXPECT_TRUE(same());
+    ASSERT_TRUE(session.history.undo(live));
+    EXPECT_TRUE(same());
+    ASSERT_TRUE(session.history.redo(live));
+    EXPECT_TRUE(same());
+    ASSERT_TRUE(session.restoreSavedProject());
+    EXPECT_TRUE(same());
+    EXPECT_FALSE(session.isModified());
+}
+
 TEST(DocumentSession, AProtectedSourceIsNotASavePath)
 {
     QTemporaryDir temporary;

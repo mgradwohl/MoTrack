@@ -1482,6 +1482,11 @@ a saved copy does not have them. Other associations do not change. **No Tracker 
 is listed** (`MissingDataExportError`), also from a project that has no baseline. One such project in an archive is
 enough to refuse the whole archive.
 
+**What cannot be found.** If an object has lost both its sidecar entry and its state, nothing in the file shows that
+it was there, so MoTrack cannot warn about it. For shared data, this can change results:
+- If the clip control is gone in a project without a video object, Tracker's default frame time is used.
+- If the axes are gone, the project has no calibration.
+
 **The list.** `missing` holds one record per object, in ascending order of identity: `object` (its identity), `class`
 and exactly one of:
 
@@ -1494,6 +1499,9 @@ and exactly one of:
   track's name comes only from `kept`.
 
 The list says what was lost, not what is missing now. Setting a listed field or deleting its track keeps the record.
+A record never goes away, but a field can leave it when the track is damaged again. If the track had a new name and
+now loses its marks, the new name is in `kept` and is no longer listed, because no field can be in both places. If
+`kept` is lost, the record becomes `{"all": true}`.
 Contradictions are refused, such as a field that is both listed and kept, another class, an unlisted `{"lost": true}`
 or a record that names no object. The only record that can outlive its object is one for a deleted track that had
 lost its name.

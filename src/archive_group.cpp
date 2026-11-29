@@ -153,6 +153,7 @@ detail::decodeArchiveGroup(const QJsonObject& input, std::shared_ptr<const Track
     const auto members = input.value("members").toArray();
     require(!members.isEmpty() && members.size() <= result.archive->projects().size());
     result.members.reserve(static_cast<std::size_t>(members.size()));
+    std::vector<MissingData> refused;
     for (const auto& entry : members)
     {
         checkCancellation(cancelled);
@@ -161,10 +162,25 @@ detail::decodeArchiveGroup(const QJsonObject& input, std::shared_ptr<const Track
         require(member.value("member").isString() && member.value("document").isObject());
         const auto document = member.value("document").toObject();
         require(document.value("version").toInt() == memberVersion);
-        result.members.push_back({.id = readId(member.value("documentId")),
-                                  // Companions saved before #308 may hold macOS's NFD spelling.
-                                  .member = archiveMemberKey(member.value("member").toString().toStdString()),
-                                  .document = detail::decodeWorkspaceDocument(document, result.archive)});
+        const auto id = readId(member.value("documentId"));
+        // Companions saved before #308 may hold macOS's NFD spelling.
+        const auto name = archiveMemberKey(member.value("member").toString().toStdString());
+        try
+        {
+            result.members.push_back({.id = id, .member = name, .document = detail::decodeWorkspaceDocument(document, result.archive)});
+        }
+        catch (const MissingDataError& error)
+        {
+            for (auto data : error.missing())
+            {
+                data.archiveMember = name;
+                refused.push_back(std::move(data));
+            }
+        }
+    }
+    if (!refused.empty())
+    {
+        throw MissingDataError(std::move(refused));
     }
     validateMembership(result, cancelled);
     return result;

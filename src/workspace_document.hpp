@@ -73,7 +73,7 @@ struct WorkspaceDocument // NOLINT(bugprone-exception-escape)
     /// `{"trackOrdinals": [...]}`; the identity sidecar of a version-7 file whose bindings no longer hold is
     /// `{"objects": [...]}`. Null without stale associations, and while `trackerBindingsKept` holds the bindings.
     QJsonValue staleBindings = QJsonValue::Null;
-    /// What the project has lost, in ascending order of the identities. It is saved, nothing removes a record, and
+    /// What the project has lost, in ascending order of the identities. It is saved, no edit removes a record, and
     /// while there is one, the document has no known associations and cannot be exported to Tracker.
     std::vector<MissingData> missingData = {};
     /// Runtime: this open found lost data that the file did not list, so MoTrack must not replace that file. Every

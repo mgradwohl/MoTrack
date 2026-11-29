@@ -7,6 +7,7 @@
 
 #include "archive_fixture.hpp"
 #include "archive_group.hpp"
+#include "archive_group_codec.hpp"
 #include "legacy_view.hpp"
 #include "model/commands.hpp"
 #include "model/descriptors.hpp"
@@ -1873,6 +1874,21 @@ TEST(MissingData, ANameThatIsStillLostIsNotKeptWhenTheTrackIsWithheldLater)
     EXPECT_TRUE(motrack::detail::sameNativeDocument(decodeNativeDocument(motrack::detail::encodeWorkspaceDocument(second), {}), second));
 }
 
+TEST(MissingData, ANameThatWasGivenAgainIsKeptWhenTheTrackIsWithheldLater)
+{
+    const auto document = edited();
+    const auto mass = named(document.project, "renamed A").id;
+    auto first = decodeNativeDocument(withoutField(encodeNativeDocument(document), mass, "name"), {});
+    first.project = withScalar(first.project, mass, "name", std::string("new name"));
+    const auto second = decodeNativeDocument(withoutField(motrack::detail::encodeWorkspaceDocument(first), mass, "framedata"), {});
+    ASSERT_EQ(second.missingData.size(), 1u);
+    EXPECT_EQ(second.missingData.front().name, "new name");
+    ASSERT_EQ(second.missingData.front().fields.size(), 1u);
+    EXPECT_EQ(second.missingData.front().fields.front().id, "framedata");
+    EXPECT_EQ(motrack::model::graphLabel(*second.project.object(mass)), std::optional(std::string("new name")));
+    EXPECT_TRUE(motrack::detail::sameNativeDocument(decodeNativeDocument(motrack::detail::encodeWorkspaceDocument(second), {}), second));
+}
+
 TEST(MissingData, DataThatCannotBeLeftOutIsRefusedWithAllThatIsMissing)
 {
     const auto document = edited();
@@ -2009,6 +2025,36 @@ TEST(MissingData, OneDamagedMemberProtectsAGroupThroughEveryMember)
     EXPECT_EQ(motrack::readWorkspaceStorage(otherPath, nullptr).json, storage.json);
     EXPECT_THROW(static_cast<void>(motrack::protectWorkspaceStorage(otherPath, storage, nullptr)), motrack::ProjectError);
     EXPECT_EQ(motrack::checkDestination(otherPath), motrack::DestinationCheck::Different);
+
+    // Every member that cannot be opened is in the error.
+    auto refusedMembers = body.value("members").toArray();
+    std::vector<std::string> expected;
+    for (qsizetype index = 0; index < refusedMembers.size(); ++index)
+    {
+        auto entry = refusedMembers.at(index).toObject();
+        const auto id = named(group.members.at(static_cast<std::size_t>(index)).document.project, "mass A").id;
+        entry.insert("document", withoutField(entry.value("document").toObject(), id, "mass"));
+        refusedMembers.replace(index, entry);
+        expected.push_back(entry.value("member").toString().toStdString() + ":mass");
+    }
+    std::vector<std::string> found;
+    try
+    {
+        static_cast<void>(motrack::detail::decodeArchiveGroup(with(body, "members", refusedMembers), storage.archive, nullptr));
+    }
+    catch (const motrack::MissingDataError& error)
+    {
+        for (const auto& data : error.missing())
+        {
+            for (const auto& field : data.fields)
+            {
+                found.push_back(data.archiveMember + ':' + field.id);
+            }
+        }
+    }
+    // The second member has lost its name too. It could be shown without it, but its own record lists all of it.
+    expected.push_back(expected.back().substr(0, expected.back().find(':')) + ":name");
+    EXPECT_EQ(found, expected);
 
     const auto path = temporary.filePath("group.motrack");
     ASSERT_TRUE(motrack::test::writeArchive(path,
@@ -2433,9 +2479,27 @@ TEST(NativeDocument, RemovingAnyStoredKeyIsRefusedListedOrLosesNothing)
     document.project = withScalar(document.project, created->object.id, "mass", 4.5);
     const auto body = encodeNativeDocument(document);
     const auto panel = document.project.singleton(Role::Panel)->id;
-    // Every other value as a damaged file gives it: the same, without the baseline's nodes.
+    const auto control = document.project.singleton(Role::ClipControl)->id;
+    // Every other value as two other damaged files give it: the same, without the baseline's nodes. Only the field that
+    // each of them lost is not compared with it, so the two compare every field that the test did not remove.
+    struct Reference
+    {
+        ObjectId object;
+        const char* field;
+        QJsonObject state;
+    };
+    const auto storedState = [](const WorkspaceDocument& project)
+    {
+        return motrack::detail::encodeWorkspaceDocument(project).value("state").toObject();
+    };
+    std::vector<Reference> references;
+    for (const auto& [id, field] : {std::pair{panel, "description"}, std::pair{control, "looping"}})
+    {
+        const auto reference = decodeNativeDocument(withoutField(body, id, field), {});
+        ASSERT_EQ(reference.project.associations(), motrack::model::Associations::Stale);
+        references.push_back({.object = id, .field = field, .state = storedState(reference)});
+    }
     const auto unbound = decodeNativeDocument(withoutField(body, panel, "description"), {});
-    ASSERT_EQ(unbound.project.associations(), motrack::model::Associations::Stale);
     EXPECT_TRUE(document.missingData.empty());
     std::size_t refused = 0;
     std::size_t unchanged = 0;
@@ -2483,21 +2547,48 @@ TEST(NativeDocument, RemovingAnyStoredKeyIsRefusedListedOrLosesNothing)
                     ++listed;
                     ASSERT_EQ(opened.missingData.size(), 1u) << path;
                     const auto& data = opened.missingData.front();
-                    EXPECT_TRUE(path.starts_with("state/" + std::to_string(data.object.value))) << path;
                     ASSERT_EQ(data.fields.size(), 1u) << path;
                     EXPECT_TRUE(data.fields.front().foundNow) << path;
-                    EXPECT_TRUE(
-                        path.ends_with('/' + (data.fields.front().id.empty() ? std::to_string(data.object.value) : data.fields.front().id)))
-                        << path;
+                    const auto& lost = data.fields.front().id;
+                    auto damaged = "state/" + std::to_string(data.object.value);
+                    if (!lost.empty())
+                    {
+                        damaged.append("/fields/").append(lost);
+                    }
+                    EXPECT_EQ(path, damaged);
                     EXPECT_EQ(opened.project.associations(), motrack::model::Associations::Stale) << path;
                     ASSERT_EQ(opened.project.objects().size(), unbound.project.objects().size()) << path;
                     for (const auto& other : unbound.project.objects())
                     {
                         const auto* object = opened.project.object(other.id);
                         ASSERT_NE(object, nullptr) << path;
-                        if (other.id != data.object && other.id != panel)
+                        EXPECT_EQ(object->role, other.role) << path;
+                    }
+                    const auto state = storedState(opened);
+                    for (const auto& reference : references)
+                    {
+                        for (const auto& id : reference.state.keys())
                         {
-                            EXPECT_EQ(*object->value, *other.value) << path << " changed another object";
+                            const bool changed = id == QString::number(data.object.value);
+                            if (changed && data.withheld)
+                            {
+                                EXPECT_FALSE(state.contains(id)) << path;
+                                continue;
+                            }
+                            auto expected = reference.state.value(id).toObject().value("fields").toObject();
+                            auto actual = state.value(id).toObject().value("fields").toObject();
+                            if (id == QString::number(reference.object.value))
+                            {
+                                expected.remove(QLatin1StringView(reference.field));
+                                actual.remove(QLatin1StringView(reference.field));
+                            }
+                            if (changed)
+                            {
+                                expected.remove(QString::fromStdString(lost));
+                                actual.remove(QString::fromStdString(lost));
+                            }
+                            EXPECT_FALSE(expected.isEmpty()) << path;
+                            EXPECT_EQ(actual, expected) << path << " changed object " << id.toStdString();
                         }
                     }
                 }

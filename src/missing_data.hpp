@@ -50,6 +50,8 @@ struct MissingField
 
 /// What native version 7 stored for one object and a file no longer holds (docs/native-format.md, "Missing data"). A
 /// record says what was lost, not what is missing now: setting a listed field later, or deleting its track, keeps it.
+/// A field leaves a record in two cases. When the track is withheld, a field that had a new value is in `kept`
+/// instead. When `kept` is lost too, the record says that everything is.
 /// Lost data is never replaced by a default or by the value in the Tracker baseline.
 struct MissingData
 {
@@ -64,6 +66,8 @@ struct MissingData
     std::vector<MissingField> fields;
     /// A withheld track's other stored state, as it was read and never used. Empty when all of it was lost.
     QJsonObject kept;
+    /// Only in the error of a group: the archive member that this belongs to.
+    std::string archiveMember{};
 
     bool operator==(const MissingData&) const = default;
 };
