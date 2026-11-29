@@ -610,12 +610,6 @@ MovieIndex buildMovieIndex(const QString& path, VideoOrientation orientation, co
             const auto frame = index.frameCount == 0 ? reader.readNext() : reader.skipNext();
             if (!frame)
             {
-                if (!index.untimedFrames.empty())
-                {
-                    // The complete series stops at the first untimed frame; knownTimes has every known time.
-                    index.frameTimes.clear();
-                    index.presentationTimes.clear();
-                }
                 // The time base and the precision inferred from the timestamps (#335) describe the frame times, so
                 // they are known exactly when the frame times are.
                 if (!index.frameTimes.empty() && timeBase.known())
@@ -638,10 +632,13 @@ MovieIndex buildMovieIndex(const QString& path, VideoOrientation orientation, co
             }
             if (!frame->presentationTime || !frame->presentationTicks)
             {
-                // This frame's time is unknown; the others keep theirs (#414).
+                // This frame's time is unknown; the others keep theirs (#414). The complete series ends here,
+                // and knownTimes takes over the times found so far.
                 if (index.untimedFrames.empty())
                 {
                     index.knownTimes.assign(index.presentationTimes.begin(), index.presentationTimes.end());
+                    index.frameTimes.clear();
+                    index.presentationTimes.clear();
                 }
                 index.untimedFrames.push_back(ordinal);
                 index.knownTimes.emplace_back();

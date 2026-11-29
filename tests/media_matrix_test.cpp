@@ -368,7 +368,8 @@ const std::vector<Recipe>& recipes()
          .rate = {.num = 24, .den = 1},
          .timeBase = {.num = 1, .den = 24},
          .ticks = every(1)},
-        // DivX and Xvid movies: B-frames in a container that stores no presentation times.
+        // B-frames in a container that stores no presentation times, one frame in each chunk. DivX and Xvid
+        // usually pack a P-frame and a B-frame into one chunk instead, which FFmpeg does not write.
         {.file = "mpeg4-avi-bframes.avi",
          .muxer = "avi",
          .encoder = "mpeg4",

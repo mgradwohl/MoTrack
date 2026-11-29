@@ -37,7 +37,7 @@ MoTrack keeps times in whole nanoseconds.
 | MP4 | MPEG-4 Part 2, 8-bit 4:2:0, **B-frames** | Constant 25 fps | 1/12800 s → 1 ms | Supported | `mpeg4-mp4-bframes.mp4` |
 | MP4 | MPEG-4 Part 2, 8-bit 4:2:0 | Whole milliseconds in 1/16000 s ticks, as a remux from Matroska leaves them | 1/16000 s → 1 ms | Supported | `mpeg4-mp4-millisecond-times.mp4` |
 | AVI | MPEG-4 Part 2, 8-bit 4:2:0 | Constant 24 fps | 1/24 s → 1/24 s | Supported | `mpeg4-avi.avi` |
-| AVI | MPEG-4 Part 2, 8-bit 4:2:0, **B-frames** (DivX and Xvid) | Constant 30 fps | 1/30 s → 1/30 s | Supported. The last frame has no timestamp of its own; its time is [the end of the frame before it](#frames-without-a-timestamp) | `mpeg4-avi-bframes.avi` |
+| AVI | MPEG-4 Part 2, 8-bit 4:2:0, **B-frames**, one frame in each chunk | Constant 30 fps | 1/30 s → 1/30 s | Supported. The last frame has no timestamp of its own; its time is [the end of the frame before it](#frames-without-a-timestamp) | `mpeg4-avi-bframes.avi` |
 | AVI | MS-MPEG-4 version 3, 8-bit 4:2:0 | Constant 15 fps | 1/15 s → 1/15 s | Supported | `msmpeg4v3-avi.avi` |
 | ASF (`.wmv`) | Windows Media Video 8, 8-bit 4:2:0 | Constant 25 fps | 1 ms → 1 ms | Supported | `wmv2-asf.wmv` |
 | Flash Video | Sorenson Spark, 8-bit 4:2:0 | Constant 25 fps | 1 ms → 1 ms | Supported | `flv1-flv.flv` |
@@ -138,7 +138,9 @@ supported.
   checks only the containers and decoders of the supported rows. The pinned build has 245 video decoders; this
   page names only the common ones.
 - **Variants of verified codecs:** 10-bit HEVC (HDR phone clips), 10-bit or 4:2:2 H.264, interlaced video,
-  non-square pixels, B-frames in HEVC, and realistic picture sizes (the clips are at most 192 × 144).
+  non-square pixels, B-frames in HEVC, and realistic picture sizes (the clips are at most 192 × 144). Also
+  MPEG-4 B-frames in AVI in the packed form that DivX and Xvid usually write, with a P-frame and a B-frame in
+  one chunk: the clip has one frame in each chunk, as FFmpeg writes it, and FFmpeg cannot write the packed form.
 - **Containers the reader accepts but no clip uses:** Ogg, RealMedia, MXF and YUV4MPEG.
 - **Other orientation metadata.** The reader applies quarter turns and reflections from a QuickTime or MP4 track
   header. Clips cover the three turns. Reflections, rotation stored in Matroska and rotation by other angles
