@@ -268,6 +268,11 @@ std::optional<std::int64_t> endTicks(std::optional<std::int64_t> ticks, std::int
 // container. These checks read only the container's structure, at most once for each reader, and only once the
 // demuxer has reached the end of the file. They report a cut only where the file itself shows one. Bytes that do
 // not belong to the container show nothing, so a complete file followed by other data stays complete.
+//
+// Each check follows the parts of the file through one FileBytes, which limits its reads. Once that has failed,
+// every read returns nothing, so every loop ends.
+
+using detail::FileBytes;
 
 struct ContainerEnd
 {
@@ -275,48 +280,6 @@ struct ContainerEnd
     bool cut = false;
     /// If so, the last packet is still known to hold all of its frame's data, unless it is marked as corrupt.
     bool lastFrameWhole = true;
-};
-
-/// Reads parts of a movie file beside FFmpeg, whose position in the file it puts back.
-class FileBytes
-{
-  public:
-    explicit FileBytes(QFile& file) : m_File(file), m_Size(file.size()), m_Position(file.pos())
-    {}
-    ~FileBytes()
-    {
-        static_cast<void>(m_File.seek(m_Position));
-    }
-    FileBytes(const FileBytes&) = delete;
-    FileBytes& operator=(const FileBytes&) = delete;
-
-    [[nodiscard]] qint64 size() const noexcept
-    {
-        return m_Size;
-    }
-    /// `count` bytes from `offset`, or fewer where the file ends.
-    [[nodiscard]] QByteArray read(qint64 offset, qint64 count)
-    {
-        const auto available = std::min(count, m_Size - offset);
-        if (offset < 0 || available <= 0)
-        {
-            return {};
-        }
-        auto bytes = m_File.seek(offset) ? m_File.read(available) : QByteArray();
-        m_Failed = m_Failed || bytes.size() != available;
-        return bytes;
-    }
-    /// The file could not be read, so what was read says nothing about where it ends.
-    [[nodiscard]] bool failed() const noexcept
-    {
-        return m_Failed;
-    }
-
-  private:
-    QFile& m_File;
-    qint64 m_Size;
-    qint64 m_Position;
-    bool m_Failed = false;
 };
 
 unsigned byteAt(QByteArrayView bytes, qsizetype at)
@@ -340,9 +303,8 @@ std::optional<qint64> lastIndexed(const FileBytes& file, AVStream* stream)
 }
 
 /// MP4 and QuickTime. The index gives the place of every frame, so a frame beyond the end of the file is missing.
-/// A fragmented movie describes its frames fragment by fragment, so it is cut short as well when the file ends
-/// inside a box that starts another fragment. FFmpeg marks a frame that is cut.
-bool isoMovieCut(FileBytes& file, AVStream* stream)
+/// FFmpeg marks a frame that is cut.
+bool indexedFrameMissing(const FileBytes& file, AVStream* stream)
 {
     for (int number = 0; number < avformat_index_get_entries_count(stream); ++number)
     {
@@ -352,6 +314,13 @@ bool isoMovieCut(FileBytes& file, AVStream* stream)
             return true;
         }
     }
+    return false;
+}
+
+/// A fragmented MP4 describes its frames fragment by fragment. So it is also cut short when the file ends inside a
+/// box that starts another fragment.
+bool fragmentedMp4Cut(FileBytes& file)
+{
     constexpr qint64 BOX_HEADER = 8;
     constexpr std::array<QByteArrayView, 5> FRAGMENT_BOXES{"moof", "styp", "sidx", "prft", "emsg"};
     bool fragmented = false;
@@ -463,9 +432,9 @@ std::expected<EbmlElement, EbmlError> ebmlElement(FileBytes& file, qint64 at)
 
 /// Matroska and WebM. The file holds one segment, whose frames are in clusters, with its index and tags before or
 /// after them. A segment normally gives its size. When the file ends before that, or when the segment or a cluster
-/// was never given a size, this reads the elements from the last cluster in FFmpeg's index to the end of the file.
-/// Once the index or tags after the clusters have started, no frames are missing.
-bool matroskaMovieCut(FileBytes& file, AVStream* stream)
+/// was never given a size, this reads the elements to the end of the file, from `indexed` on if a cluster is there
+/// (the last one in FFmpeg's index). Once the index or tags after the clusters have started, no frames are missing.
+bool matroskaMovieCut(FileBytes& file, std::optional<qint64> indexed)
 {
     constexpr quint32 EBML_HEADER = 0x1A45DFA3;
     constexpr quint32 SEGMENT = 0x18538067;
@@ -487,7 +456,7 @@ bool matroskaMovieCut(FileBytes& file, AVStream* stream)
     }
     const bool promisesMore = segment->end.has_value();
     auto at = segment->content;
-    if (const auto indexed = lastIndexed(file, stream))
+    if (indexed)
     {
         const auto cluster = ebmlElement(file, *indexed);
         if (cluster && cluster->id == CLUSTER)
@@ -663,8 +632,9 @@ ContainerEnd asfMovieEnd(FileBytes& file)
 
 /// Flash Video. The file is a series of tags, and each is followed by its length. FFmpeg marks a frame that is cut,
 /// but does not say that the file ends inside another kind of tag, a tag's header or the length after it. This
-/// reads the tags from the last frame in FFmpeg's index on.
-bool flashMovieCut(FileBytes& file, AVStream* stream)
+/// reads the tags to the end of the file, from `indexed` on if a video tag is there (the last frame in FFmpeg's
+/// index).
+bool flashMovieCut(FileBytes& file, std::optional<qint64> indexed)
 {
     constexpr qint64 TAG_HEADER = 11;
     constexpr qint64 LENGTH_FIELD = 4;
@@ -681,7 +651,7 @@ bool flashMovieCut(FileBytes& file, AVStream* stream)
         return false;
     }
     auto at = static_cast<qint64>(qFromBigEndian<quint32>(header.constData() + 5)) + LENGTH_FIELD;
-    if (const auto indexed = lastIndexed(file, stream))
+    if (indexed)
     {
         const auto tag = file.read(*indexed, TAG_HEADER);
         // A video tag, with the stream ID that is always 0.
@@ -690,9 +660,8 @@ bool flashMovieCut(FileBytes& file, AVStream* stream)
             at = *indexed;
         }
     }
-    for (;;)
+    for (auto tag = file.read(at, TAG_HEADER);;)
     {
-        const auto tag = file.read(at, TAG_HEADER);
         const auto type = typeOf(tag);
         if (type != AUDIO && type != VIDEO && type != SCRIPT)
         {
@@ -708,14 +677,16 @@ bool flashMovieCut(FileBytes& file, AVStream* stream)
             return true;
         }
         at += length;
-        const auto lengthField = file.read(at, LENGTH_FIELD);
-        if (lengthField.size() < LENGTH_FIELD)
+        // The length after this tag and the header of the next one, in one read.
+        const auto next = file.read(at, LENGTH_FIELD + TAG_HEADER);
+        if (next.size() < LENGTH_FIELD)
         {
             std::array<char, LENGTH_FIELD> expected{};
             qToBigEndian(static_cast<quint32>(length), expected.data());
-            return !lengthField.isEmpty() && QByteArrayView(expected).startsWith(lengthField);
+            return !next.isEmpty() && QByteArrayView(expected).startsWith(next);
         }
         at += LENGTH_FIELD;
+        tag = next.sliced(LENGTH_FIELD);
     }
 }
 
@@ -881,6 +852,54 @@ ContainerEnd transportStreamEnd(FileBytes& file, int videoId)
 
 namespace detail
 {
+
+FileBytes::FileBytes(QFile& file) : m_File(file), m_Size(file.size()), m_Position(file.pos())
+{}
+
+FileBytes::~FileBytes()
+{
+    static_cast<void>(m_File.seek(m_Position));
+}
+
+QByteArray FileBytes::read(qint64 offset, qint64 count)
+{
+    const auto available = std::min(count, m_Size - offset);
+    if (m_Failed || offset < 0 || available <= 0)
+    {
+        return {};
+    }
+    if (m_Reads == MAX_READS)
+    {
+        m_Failed = true;
+        return {};
+    }
+    ++m_Reads;
+    auto bytes = m_File.seek(offset) ? m_File.read(available) : QByteArray();
+    if (bytes.size() != available)
+    {
+        m_Failed = true;
+        return {};
+    }
+    return bytes;
+}
+
+bool partsShowCut(PartsOf container, FileBytes& file)
+{
+    switch (container)
+    {
+    case PartsOf::FragmentedMp4:
+        return fragmentedMp4Cut(file);
+    case PartsOf::Matroska:
+        return matroskaMovieCut(file, std::nullopt);
+    case PartsOf::Avi:
+        return aviMovieCut(file);
+    case PartsOf::Asf:
+        return asfMovieEnd(file).cut;
+    case PartsOf::Flash:
+        return flashMovieCut(file, std::nullopt);
+    }
+    return false;
+}
 
 std::optional<RgbaLayout> paddedRgbaLayout(int width, int height)
 {
@@ -1097,11 +1116,11 @@ struct VideoReader::Impl
             ContainerEnd end;
             if (name == "mov,mp4,m4a,3gp,3g2,mj2")
             {
-                end.cut = isoMovieCut(bytes, stream);
+                end.cut = indexedFrameMissing(bytes, stream) || fragmentedMp4Cut(bytes);
             }
             else if (name == "matroska,webm")
             {
-                end.cut = matroskaMovieCut(bytes, stream);
+                end.cut = matroskaMovieCut(bytes, lastIndexed(bytes, stream));
             }
             else if (name == "avi")
             {
@@ -1113,7 +1132,7 @@ struct VideoReader::Impl
             }
             else if (name == "flv")
             {
-                end.cut = flashMovieCut(bytes, stream);
+                end.cut = flashMovieCut(bytes, lastIndexed(bytes, stream));
             }
             else if (isProgramStream)
             {

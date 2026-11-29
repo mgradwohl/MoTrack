@@ -2985,6 +2985,128 @@ TEST(MediaMatrix, NeverShowsAWrongFrameWhereverAClipIsCut)
 }
 
 // ---------------------------------------------------------------------------------------------------------
+// How much work the checks of a file's end may do (#415). Nothing can cancel them.
+// ---------------------------------------------------------------------------------------------------------
+
+using motrack::detail::FileBytes;
+using motrack::detail::PartsOf;
+
+constexpr std::array ALL_PARTS{PartsOf::FragmentedMp4, PartsOf::Matroska, PartsOf::Avi, PartsOf::Asf, PartsOf::Flash};
+
+/// A file that the check of this container follows in `parts` small steps. At its end, one more part is complete, or
+/// says that it goes on beyond the end of the file.
+QByteArray fileOfParts(PartsOf container, qsizetype parts, bool cut)
+{
+    const auto hex = [](const char* text)
+    {
+        return QByteArray::fromHex(text);
+    };
+    const auto number = [](quint64 value)
+    {
+        QByteArray bytes(8, '\0');
+        qToLittleEndian(value, bytes.data());
+        return bytes;
+    };
+    switch (container)
+    {
+    case PartsOf::FragmentedMp4:
+        // Boxes that are only a size and a type: `moof`, then `free`, and `moof` again.
+        return hex("00000008") + "moof" + (hex("00000008") + "free").repeated(parts) + hex(cut ? "00000064" : "00000008") + "moof";
+    case PartsOf::Matroska:
+        // A segment and a cluster without sizes, padding without content, and a block of ten bytes that are missing.
+        return hex("1a45dfa380") + hex("1853806701ffffffffffffff") + hex("1f43b67501ffffffffffffff") + hex("ec80").repeated(parts) +
+               hex(cut ? "a38a" : "");
+    case PartsOf::Avi:
+        // A RIFF list without a size, padding without content, and a list of frames that is empty or too long.
+        return "RIFF" + hex("ffffffff") + "AVI " + ("JUNK" + hex("00000000")).repeated(parts) + "LIST" +
+               hex(cut ? "e8030000" : "04000000") + "movi";
+    case PartsOf::Asf:
+        // A header of objects without content, and a data object of 124 bytes that says so, or that it has 1000.
+        return hex("3026b2758e66cf11a6d900aa0062ce6c") + number(30 + 24 * static_cast<quint64>(parts)) + QByteArray(6, '\0') +
+               (QByteArray(16, '\0') + number(24)).repeated(parts) + hex("3626b2758e66cf11a6d900aa0062ce6c") + number(cut ? 1000 : 124) +
+               QByteArray(100, '\0');
+    case PartsOf::Flash:
+        // Audio tags without content, each followed by its length, and the header of one whose content is missing.
+        return "FLV" + hex("010500000009") + hex("00000000") + hex("08000000000000000000000000000b").repeated(parts) +
+               hex(cut ? "0800006400000000000000" : "");
+    }
+    return {};
+}
+
+// However small its parts are, a file cannot make a check read more than its limit. The check then shows nothing,
+// although this file is cut short.
+TEST(ContainerParts, StopsAtTheLimitOfReads)
+{
+    constexpr qsizetype PARTS = qsizetype{4} * FileBytes::MAX_READS;
+    constexpr qint64 POSITION = 5;
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    for (const auto container : ALL_PARTS)
+    {
+        SCOPED_TRACE(static_cast<int>(container));
+        QFile file(writeFile(temporary, "parts", fileOfParts(container, PARTS, true)));
+        ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+        ASSERT_TRUE(file.seek(POSITION));
+        {
+            FileBytes bytes(file);
+            static_cast<void>(motrack::detail::partsShowCut(container, bytes));
+            EXPECT_TRUE(bytes.failed());
+            EXPECT_EQ(bytes.reads(), FileBytes::MAX_READS);
+            EXPECT_TRUE(bytes.read(0, 1).isEmpty()); // Nothing more is read.
+        }
+        EXPECT_EQ(file.pos(), POSITION); // FFmpeg's position is put back.
+    }
+}
+
+// A file with many parts, but within the limit, is followed to its end.
+TEST(ContainerParts, FollowsEveryPartWithinTheLimitOfReads)
+{
+    constexpr int PARTS = 100'000;
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    for (const auto container : ALL_PARTS)
+    {
+        for (const bool cut : {true, false})
+        {
+            SCOPED_TRACE(std::to_string(static_cast<int>(container)) + (cut ? " cut" : " complete"));
+            QFile file(writeFile(temporary, "parts", fileOfParts(container, PARTS, cut)));
+            ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+            FileBytes bytes(file);
+            EXPECT_EQ(motrack::detail::partsShowCut(container, bytes), cut);
+            EXPECT_FALSE(bytes.failed());
+            // One read for each part, and a few for the rest of the file.
+            EXPECT_GE(bytes.reads(), PARTS);
+            EXPECT_LE(bytes.reads(), PARTS + 4);
+        }
+    }
+}
+
+// The same through the reader. The clip has no sizes, so its last cluster goes on to the end of the file: here with
+// padding that has no content, and then a block whose content is missing.
+TEST(MediaMatrix, ReportsNoCutWhenACheckReachesItsLimit)
+{
+    constexpr const char* CLIP = "h264-mkv.mkv";
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto movie = withUnknownElementSize(withUnknownElementSize(fixtureBytes(CLIP), "18538067"), "1f43b675");
+    ASSERT_FALSE(movie.isEmpty());
+    // The index after the cluster would end it. Its name is also in the seek head before the cluster.
+    const auto index = movie.indexOf(QByteArray::fromHex("1c53bb6b"), movie.indexOf(QByteArray::fromHex("1f43b675")));
+    ASSERT_GT(index, 0);
+    for (const bool withinLimit : {true, false})
+    {
+        SCOPED_TRACE(withinLimit ? "within the limit" : "beyond the limit");
+        const qsizetype padding = withinLimit ? 1000 : qsizetype{4} * FileBytes::MAX_READS;
+        const auto path = writeFile(
+            temporary, "padding.mkv", movie.first(index) + QByteArray::fromHex("ec80").repeated(padding) + QByteArray::fromHex("a38a"));
+        ASSERT_FALSE(path.isEmpty());
+        const auto result = indexOf(path);
+        EXPECT_EQ(result.frameCount, 8);
+        EXPECT_EQ(result.cut.has_value(), withinLimit);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------
 // Which of the frames at the end of a movie are shown (#415).
 // ---------------------------------------------------------------------------------------------------------
 

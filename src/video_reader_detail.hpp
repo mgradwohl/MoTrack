@@ -6,6 +6,7 @@
 #include "science/motion/timestamp_precision.hpp"
 #include "video_reader.hpp"
 
+#include <QByteArray>
 #include <QImage>
 
 #include <cstddef>
@@ -14,6 +15,7 @@
 #include <optional>
 #include <span>
 
+class QFile;
 struct AVFrame;
 struct SwsContext;
 
@@ -79,6 +81,73 @@ class RgbaFrameConverter
     Key m_Key;
     std::uint64_t m_ContextsCreated = 0;
 };
+
+/// Reads parts of a movie file beside FFmpeg, whose position in the file it puts back (#415). Each check of how a
+/// file ends has its own.
+///
+/// Nothing can cancel such a check, and the parts it follows can be as small as two bytes, so the number of reads is
+/// limited. Time is not, because the index and every reader must reach the same result. These numbers show how much
+/// of each format the limit covers. They are worked out from the formats, not measured:
+///
+/// - Fragmented MP4, one read for each box: 36 hours of one-second fragments of two boxes (`moof` and `mdat`), or
+///   14 hours with five boxes in each. If each of 30 frames a second is a fragment of its own, 72 minutes.
+/// - Flash Video, one read for each tag, from the last frame in FFmpeg's index. If it has none, from the start: 59
+///   minutes of 30 pictures and 43 audio tags a second.
+/// - Matroska without sizes, one read for each block, from the last cluster in FFmpeg's index. If it has none, from
+///   the start: 54 minutes of 80 blocks a second. With cluster sizes, one read for each cluster.
+/// - OpenDML AVI, two or three reads for each further list of about a gigabyte.
+/// - ASF, one read for each object in its header. MPEG streams need only one read.
+class FileBytes
+{
+  public:
+    static constexpr int MAX_READS = 262'144;
+
+    /// `file` must be open, and must outlive this.
+    explicit FileBytes(QFile& file);
+    ~FileBytes();
+    FileBytes(const FileBytes&) = delete;
+    FileBytes& operator=(const FileBytes&) = delete;
+
+    [[nodiscard]] qint64 size() const noexcept
+    {
+        return m_Size;
+    }
+    /// `count` bytes from `offset`, or fewer where the file ends. Nothing once it has failed.
+    [[nodiscard]] QByteArray read(qint64 offset, qint64 count);
+    /// How many times the file was read, at most MAX_READS.
+    [[nodiscard]] int reads() const noexcept
+    {
+        return m_Reads;
+    }
+    /// The file could not be read, or a check needed more than MAX_READS reads. What was read then says nothing
+    /// about where the file ends.
+    [[nodiscard]] bool failed() const noexcept
+    {
+        return m_Failed;
+    }
+
+  private:
+    QFile& m_File;
+    qint64 m_Size = 0;
+    qint64 m_Position = 0;
+    int m_Reads = 0;
+    bool m_Failed = false;
+};
+
+/// The containers whose parts a check follows one after another.
+enum class PartsOf : std::uint8_t
+{
+    FragmentedMp4,
+    Matroska,
+    Avi,
+    Asf,
+    Flash,
+};
+
+/// Whether a container's parts show that the file was cut short (#415), as the reader checks it, but always from the
+/// first part: the reader starts Matroska and Flash Video at the last place in FFmpeg's index. If `file` has failed()
+/// afterwards, the result means nothing, and the reader takes it that nothing shows a cut.
+[[nodiscard]] bool partsShowCut(PartsOf container, FileBytes& file);
 
 /// A frame at or just before the end of a movie, as far as it matters to whether the frame is shown (#415).
 struct EndFrame

@@ -153,6 +153,12 @@ before the end changes nothing.
   file, the last one is not decoded at all when it is incomplete, or when it cannot be shown to be whole. It
   cannot then affect another frame. No frame is decoded twice, and the container checks below read only the
   container's structure, at most once for each reader.
+- **The container checks have a limit.** Nothing can cancel them, so each stops after 262,144 reads of the file,
+  about one for each part it follows. It then shows nothing, as when the file cannot be read, so **a cut in a file
+  with more parts than that may not be reported**. Nor does it show that the last frame is not whole, so one that
+  FFmpeg does not mark can be shown. The limit covers 36 hours of fragmented MP4 with one-second fragments of two
+  boxes, but only 72 minutes when each of 30 frames a second is a fragment of its own. `FileBytes` in
+  `src/video_reader_detail.hpp` gives more examples, worked out and not measured.
 - **An incomplete packet is marked by FFmpeg** (`AV_PKT_FLAG_CORRUPT`) when the file ends before the data it asked
   for. FFmpeg splits MPEG-1 video in QuickTime into pictures itself, and so marks the picture before the incomplete
   one; MoTrack then leaves out the last one. In a transport stream, FFmpeg also marks a packet where data was lost.
