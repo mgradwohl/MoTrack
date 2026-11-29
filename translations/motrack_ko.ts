@@ -330,6 +330,22 @@
     <message><source>Tracker export unavailable: an earlier MoTrack read the Tracker file's frame shift, calibration keys, frame data or mass unit differently, and the measurements it saved could not be updated safely. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
     <message><source>Measurements an earlier MoTrack saved were updated to Tracker's frame shift, calibration keys, frame data and mass unit. Save the project to keep them.</source><translation type="unfinished"></translation></message>
     <message><source>Save this ZIP experiment as a .trz Tracker archive; %1 itself is never changed.</source><translation type="unfinished"></translation></message>
+    <message><source>No track selected</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">선택한 트랙 없음</translation></message>
+    <message><source>Tracks</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">트랙</translation></message>
+    <message><source>New</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">새로 만들기</translation></message>
+    <message><source>Redo changed %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">다시 실행으로 변경됨: %1.</translation></message>
+    <message><source>Undo changed %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">되돌리기로 변경됨: %1.</translation></message>
+    <message><source>Redo removed %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">다시 실행으로 제거됨: %1.</translation></message>
+    <message><source>Undo removed %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">되돌리기로 제거됨: %1.</translation></message>
+    <message><source>This edit could not be made.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">이 편집을 수행할 수 없습니다.</translation></message>
+    <message><source>Select a track first.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">먼저 트랙을 선택하십시오.</translation></message>
+    <message><source>The experiment changed in the meantime, so nothing was done.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">그사이 실험이 변경되어 아무 작업도 수행하지 않았습니다.</translation></message>
+    <message><source>Another track already has this name. Choose a different name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">다른 트랙이 이미 이 이름을 사용하고 있습니다. 다른 이름을 선택하십시오.</translation></message>
+    <message><source>Enter a track name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">트랙 이름을 입력하십시오.</translation></message>
+    <message><source>Tracker files cannot store this name. It must not be “null”, have more than 4096 characters, or contain commas, semicolons, “]]&gt;” or invisible characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tracker 파일에는 이 이름을 저장할 수 없습니다. 이름은 “null”이거나 4096자를 초과하거나 쉼표, 세미콜론, “]]&gt;” 또는 보이지 않는 문자를 포함할 수 없습니다.</translation></message>
+    <message><source>Enter a mass of at least %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 이상의 질량을 입력하십시오.</translation></message>
+    <message><source>This experiment cannot hold any more tracks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">이 실험에는 트랙을 더 추가할 수 없습니다.</translation></message>
+    <message><source>AutoTracker stopped because its track is no longer in this experiment.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">해당 트랙이 더 이상 이 실험에 없어 자동 찾기가 중지되었습니다.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
@@ -438,12 +454,12 @@
   </context>
   <context>
     <name>TrackListModel</name>
-    <message><source>MoTrack does not edit this kind of track yet.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 (no name)</source><translation type="unfinished"></translation></message>
-    <message><source>Point mass</source><translation type="unfinished"></translation></message>
-    <message><source>Vector</source><translation type="unfinished"></translation></message>
-    <message><source>%1: %2</source><translation type="unfinished"></translation></message>
-    <message><source>Tracker class: %1</source><translation type="unfinished"></translation></message>
-    <message><source>It refers to a deleted track. Tracker files cannot be saved until that track is restored.</source><translation type="unfinished"></translation></message>
+    <message><source>MoTrack does not edit this kind of track yet.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack은 아직 이 종류의 트랙을 편집하지 않습니다.</translation></message>
+    <message><source>%1 (no name)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (이름 없음)</translation></message>
+    <message><source>Point mass</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">질점</translation></message>
+    <message><source>Vector</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">벡터</translation></message>
+    <message><source>%1: %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: %2</translation></message>
+    <message><source>Tracker class: %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tracker 클래스: %1</translation></message>
+    <message><source>It refers to a deleted track. Tracker files cannot be saved until that track is restored.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">삭제된 트랙을 참조합니다. 해당 트랙을 복원할 때까지 Tracker 파일을 저장할 수 없습니다.</translation></message>
   </context>
 </TS>

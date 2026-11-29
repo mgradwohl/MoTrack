@@ -330,6 +330,22 @@
     <message><source>Tracker export unavailable: an earlier MoTrack read the Tracker file's frame shift, calibration keys, frame data or mass unit differently, and the measurements it saved could not be updated safely. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
     <message><source>Measurements an earlier MoTrack saved were updated to Tracker's frame shift, calibration keys, frame data and mass unit. Save the project to keep them.</source><translation type="unfinished"></translation></message>
     <message><source>Save this ZIP experiment as a .trz Tracker archive; %1 itself is never changed.</source><translation type="unfinished"></translation></message>
+    <message><source>No track selected</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ไม่ได้เลือกแทรค</translation></message>
+    <message><source>Tracks</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">แทรค</translation></message>
+    <message><source>New</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ใหม่</translation></message>
+    <message><source>Redo changed %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">การทำอีกครั้งได้เปลี่ยน %1</translation></message>
+    <message><source>Undo changed %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">การเลิกทำได้เปลี่ยน %1</translation></message>
+    <message><source>Redo removed %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">การทำอีกครั้งได้ลบ %1</translation></message>
+    <message><source>Undo removed %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">การเลิกทำได้ลบ %1</translation></message>
+    <message><source>This edit could not be made.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ไม่สามารถทำการแก้ไขนี้ได้</translation></message>
+    <message><source>Select a track first.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">โปรดเลือกแทรคก่อน</translation></message>
+    <message><source>The experiment changed in the meantime, so nothing was done.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">การทดลองเปลี่ยนไปในระหว่างนี้ จึงไม่ได้ดำเนินการใดๆ</translation></message>
+    <message><source>Another track already has this name. Choose a different name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">มีแทรคอื่นใช้ชื่อนี้อยู่แล้ว โปรดเลือกชื่ออื่น</translation></message>
+    <message><source>Enter a track name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">โปรดป้อนชื่อแทรค</translation></message>
+    <message><source>Tracker files cannot store this name. It must not be “null”, have more than 4096 characters, or contain commas, semicolons, “]]&gt;” or invisible characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ไฟล์ Tracker ไม่สามารถเก็บชื่อนี้ได้ ชื่อต้องไม่เป็น “null” ต้องไม่ยาวเกิน 4096 อักขระ และต้องไม่มีจุลภาค อัฒภาค “]]&gt;” หรืออักขระที่มองไม่เห็น</translation></message>
+    <message><source>Enter a mass of at least %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">โปรดป้อนมวลอย่างน้อย %1</translation></message>
+    <message><source>This experiment cannot hold any more tracks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">การทดลองนี้ไม่สามารถมีแทรคเพิ่มได้อีก</translation></message>
+    <message><source>AutoTracker stopped because its track is no longer in this experiment.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tracker อัตโนมัติหยุดทำงานเพราะแทรคของมันไม่อยู่ในการทดลองนี้แล้ว</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
@@ -438,12 +454,12 @@
   </context>
   <context>
     <name>TrackListModel</name>
-    <message><source>MoTrack does not edit this kind of track yet.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 (no name)</source><translation type="unfinished"></translation></message>
-    <message><source>Point mass</source><translation type="unfinished"></translation></message>
-    <message><source>Vector</source><translation type="unfinished"></translation></message>
-    <message><source>%1: %2</source><translation type="unfinished"></translation></message>
-    <message><source>Tracker class: %1</source><translation type="unfinished"></translation></message>
-    <message><source>It refers to a deleted track. Tracker files cannot be saved until that track is restored.</source><translation type="unfinished"></translation></message>
+    <message><source>MoTrack does not edit this kind of track yet.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack ยังไม่สามารถแก้ไขแทรคชนิดนี้ได้</translation></message>
+    <message><source>%1 (no name)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (ไม่มีชื่อ)</translation></message>
+    <message><source>Point mass</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">จุดมวล</translation></message>
+    <message><source>Vector</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">เวกเตอร์</translation></message>
+    <message><source>%1: %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: %2</translation></message>
+    <message><source>Tracker class: %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">คลาสของ Tracker: %1</translation></message>
+    <message><source>It refers to a deleted track. Tracker files cannot be saved until that track is restored.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">แทรคนี้อ้างอิงถึงแทรคที่ถูกลบ จะบันทึกไฟล์ Tracker ไม่ได้จนกว่าจะกู้คืนแทรคนั้น</translation></message>
   </context>
 </TS>
