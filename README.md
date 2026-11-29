@@ -50,6 +50,8 @@ all, because Qt Multimedia links it.
 
 Run `build/dev/motrack` (`motrack.exe` on Windows) from an [activated developer shell](CONTRIBUTING.md#developer-setup) and open `tests/fixtures/image-sequence.trk` or `tests/fixtures/movie.trk` from the File menu. Use the controls below the image to play, pause, or step through the clip. The interface follows the system's [preferred languages](#languages). Numbers are shown with the decimal mark of your regional format settings; Tracker instead follows the interface language chosen in it, or its own decimal-separator preference, so with German regional formats and Tracker set to English, MoTrack shows `0,75` where Tracker shows `0.75`. Saved files and CSV exports always use `.`.
 
+[Supported movie formats](docs/media-formats.md) lists the containers and codecs MoTrack opens, each verified with a test clip, the ones it does not open, and the known defects. MoTrack decodes with its own FFmpeg, so the list does not depend on the codecs installed on the computer.
+
 Directly opened movies use quarter-turn rotation and reflection metadata. Tracker project imports retain their encoded frame coordinates.
 
 Movie frames are converted to RGB with the colour range and YCbCr matrix (BT.601, BT.709, BT.2020, FCC or SMPTE 240M) that each frame declares. A YUV frame that declares no range is treated as limited range, and one that declares no matrix, or a matrix FFmpeg cannot convert such as YCgCo, as BT.601. BT.2020 constant-luminance frames use the BT.2020 non-constant-luminance matrix, and no HDR (PQ or HLG) transfer function is applied. The conversion decides the colours shown and the pixels that AutoTracker matches.

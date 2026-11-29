@@ -20,7 +20,7 @@ is used. A frame is a 4 × 3 grid of flat square blocks:
 A bit block is white when that bit of the frame number is set and black otherwise. A ramp block is the gray
 level 32 + 12 × frame number. So each picture says which frame it is, and the four corner colours say which
 way up it is. Blocks are 16 pixels square (a 64 × 48 picture) except where a codec needs another size:
-8 pixels for the uncompressed AVI, 32 for H.263 (128 × 96) and 48 for HEVC (192 × 144, the smallest the
+8 pixels for the uncompressed and HuffYUV AVI clips, 32 for H.263 (128 × 96) and 48 for HEVC (192 × 144, the smallest the
 encoder accepted). Clips have 8 frames, numbered 0 to 7; the uncompressed AVI has 4 and the PNG movie 2.
 
 ## How the clips were produced
@@ -58,7 +58,7 @@ frames were encoded in, and what MoTrack's reader makes of it. Without the varia
 | `h264-*` | Windows' software H.264 encoder ("H264 Encoder MFT", `mfh264enc.dll` 10.0.26100.9739) through FFmpeg's `h264_mf`, `rate_control=quality:quality=90`. `h264-mp4-bframes.mp4` adds `profile=100` (High) and two B-frames. |
 | `hevc-mp4.mp4` | The graphics driver's HEVC encoder ("NVIDIA HEVC Encoder MFT", GeForce RTX 2080 Ti, driver 32.0.16.1088) through FFmpeg's `hevc_mf` with `hw_encoding=1`. Windows' software HEVC encoder ("HEVCVideoExtensionEncoder") refused every frame. |
 | `mjpeg-mov-capture.mov` | `motrack::CaptureEncoder`, which MoTrack records camera clips with. |
-| `mjpeg-*`, `mpeg4-*`, `msmpeg4v3-*`, `wmv2-*`, `flv1-*`, `h263-*`, `mpeg1-*`, `mpeg2-*`, `prores-*`, `ffv1-*`, `rawvideo-*`, `qtrle-*`, `cinepak-*` | FFmpeg's own encoders: `mjpeg`, `mpeg4`, `msmpeg4`, `wmv2`, `flv`, `h263`, `mpeg1video`, `mpeg2video`, `prores_ks`, `ffv1`, `rawvideo`, `qtrle`, `cinepak`. |
+| Every other clip | FFmpeg's own encoder for the codec in the clip's name: `mjpeg`, `mpeg4`, `msmpeg4v2`, `msmpeg4` (version 3), `wmv1`, `wmv2`, `flv`, `h263`, `mpeg1video`, `mpeg2video`, `prores_ks`, `ffv1`, `rawvideo`, `qtrle`, `cinepak`, `svq1`, `rpza`, `msvideo1`, `huffyuv`. The `rpza` encoder marks no key frame; the generator marks the first. |
 | `png-mov-unsupported.mov` | Qt's PNG writer; the pictures are stored unchanged in a QuickTime movie under FFmpeg's PNG codec identifier. |
 
 ## Regenerating
@@ -72,4 +72,4 @@ new clip: add its recipe and its row in `clips()`, generate it, copy that one fi
 
 ## Sizes
 
-28 clips, 105,140 bytes in total; the largest is `rawvideo-avi-bgr24.avi` at 14,998 bytes.
+34 clips, 135,335 bytes in total; the largest is `rawvideo-avi-bgr24.avi` at 14,998 bytes.

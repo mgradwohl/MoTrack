@@ -465,6 +465,53 @@ const std::vector<Recipe>& recipes()
          .rate = {.num = 15, .den = 1},
          .timeBase = {.num = 1, .den = 15},
          .ticks = every(1)},
+        // Older QuickTime and Video for Windows codecs, as archived experiments have them.
+        {.file = "svq1-mov.mov",
+         .muxer = "mov",
+         .encoder = "svq1",
+         .format = AV_PIX_FMT_YUV410P,
+         .rate = {.num = 15, .den = 1},
+         .timeBase = {.num = 1, .den = 600},
+         .ticks = every(40),
+         .muxerOptions = "video_track_timescale=600"},
+        {.file = "rpza-mov.mov",
+         .muxer = "mov",
+         .encoder = "rpza",
+         .format = AV_PIX_FMT_RGB555LE,
+         .rate = {.num = 10, .den = 1},
+         .timeBase = {.num = 1, .den = 600},
+         .ticks = every(60),
+         .muxerOptions = "video_track_timescale=600"},
+        {.file = "msvideo1-avi.avi",
+         .muxer = "avi",
+         .encoder = "msvideo1",
+         .format = AV_PIX_FMT_RGB555LE,
+         .rate = {.num = 15, .den = 1},
+         .timeBase = {.num = 1, .den = 15},
+         .ticks = every(1)},
+        {.file = "huffyuv-avi.avi",
+         .muxer = "avi",
+         .encoder = "huffyuv",
+         .format = AV_PIX_FMT_YUV422P,
+         .block = 8,
+         .rate = {.num = 20, .den = 1},
+         .timeBase = {.num = 1, .den = 20},
+         .ticks = every(1)},
+        {.file = "msmpeg4v2-avi.avi",
+         .muxer = "avi",
+         .encoder = "msmpeg4v2",
+         .format = AV_PIX_FMT_YUV420P,
+         .rate = {.num = 12, .den = 1},
+         .timeBase = {.num = 1, .den = 12},
+         .ticks = every(1)},
+        // ASF stores milliseconds, so 30 frames per second are rounded as in Matroska.
+        {.file = "wmv1-asf.wmv",
+         .muxer = "asf",
+         .encoder = "wmv1",
+         .format = AV_PIX_FMT_YUV420P,
+         .rate = {.num = 30, .den = 1},
+         .timeBase = {.num = 1, .den = 30},
+         .ticks = every(1)},
         // QuickTime's PNG codec: the pinned FFmpeg is built without zlib and so has no PNG decoder.
         {.file = "png-mov-unsupported.mov",
          .muxer = "mov",
@@ -599,12 +646,13 @@ QImage authoredImage(int block, int number)
 int authoredSample(Rgb colour, int component, const AVPixFmtDescriptor& descriptor, const Recipe& recipe)
 {
     const int depth = descriptor.comp[component].depth;
-    const auto scale = static_cast<double>(1 << (depth - 8));
+    const int largest = (1 << depth) - 1;
     if ((descriptor.flags & AV_PIX_FMT_FLAG_RGB) != 0)
     {
         const std::array<int, 3> channels{colour.red, colour.green, colour.blue};
-        return static_cast<int>(std::lround(channels.at(static_cast<std::size_t>(component)) * scale));
+        return static_cast<int>(std::lround(channels.at(static_cast<std::size_t>(component)) * largest / 255.0));
     }
+    const auto scale = static_cast<double>(1 << (depth - 8));
     const double kr = recipe.bt709 ? 0.2126 : 0.299;
     const double kb = recipe.bt709 ? 0.0722 : 0.114;
     const double luma = (kr * colour.red + (1.0 - kr - kb) * colour.green + kb * colour.blue) / 255.0;
@@ -616,7 +664,7 @@ int authoredSample(Rgb colour, int component, const AVPixFmtDescriptor& descript
     const double sample =
         component == 0 ? (recipe.fullRange ? 255.0 * value : 16.0 + 219.0 * value) : 128.0 + (recipe.fullRange ? 255.0 : 224.0) * value;
     // Full-range chroma reaches 255.5 for pure red and blue; JFIF clamps it.
-    return std::min(static_cast<int>(std::lround(sample * scale)), (1 << depth) - 1);
+    return std::min(static_cast<int>(std::lround(sample * scale)), largest);
 }
 
 void paint(AVFrame& frame, const Recipe& recipe, int number)
@@ -625,6 +673,11 @@ void paint(AVFrame& frame, const Recipe& recipe, int number)
     if (descriptor == nullptr || (descriptor->flags & (AV_PIX_FMT_FLAG_BE | AV_PIX_FMT_FLAG_PAL | AV_PIX_FMT_FLAG_BITSTREAM)) != 0)
         throw std::runtime_error("The recipe's pixel format cannot be painted.");
     const bool rgb = (descriptor->flags & AV_PIX_FMT_FLAG_RGB) != 0;
+    for (auto* buffer : frame.buf)
+    {
+        if (buffer != nullptr)
+            std::memset(buffer->data, 0, buffer->size);
+    }
     for (int component = 0; component < std::min<int>(descriptor->nb_components, 3); ++component)
     {
         const auto& layout = descriptor->comp[component];
@@ -639,15 +692,13 @@ void paint(AVFrame& frame, const Recipe& recipe, int number)
                 const auto sample = authoredSample(colour, component, *descriptor, recipe) << layout.shift;
                 auto* target = frame.data[layout.plane] + static_cast<std::ptrdiff_t>(y) * frame.linesize[layout.plane] +
                                static_cast<std::ptrdiff_t>(x) * layout.step + layout.offset;
-                if (layout.depth > 8)
-                {
-                    const auto wide = static_cast<std::uint16_t>(sample);
-                    std::memcpy(target, &wide, sizeof(wide)); // Little-endian formats on little-endian hosts.
-                }
-                else
-                {
-                    *target = static_cast<std::uint8_t>(sample);
-                }
+                // A sample of more than 8 bits, or one of a 15-bit colour's three, lies in a 16-bit word. The
+                // formats are little-endian, as are the hosts.
+                const std::size_t bytes = layout.shift + layout.depth > 8 ? 2 : 1;
+                std::uint16_t word = 0;
+                std::memcpy(&word, target, bytes);
+                word = static_cast<std::uint16_t>(word | sample);
+                std::memcpy(target, &word, bytes);
             }
         }
     }
@@ -907,6 +958,12 @@ std::optional<QByteArray> generate(const Recipe& recipe)
     }
     require(avcodec_send_frame(codec.get(), nullptr), "Could not flush the encoder");
     drain();
+    if (packets.empty())
+        throw std::runtime_error("The encoder returned no packets.");
+    // FFmpeg's Apple Video encoder marks no packet as a key frame, and the QuickTime muxer would then record
+    // every frame as one, although each needs its predecessors. The first frame has none.
+    if (std::ranges::none_of(packets, [](const auto& packet) { return (packet->flags & AV_PKT_FLAG_KEY) != 0; }))
+        packets.front()->flags |= AV_PKT_FLAG_KEY;
 
     // Decoding times count packets, starting early enough that no frame is shown before it is decoded. They
     // do not depend on what each encoder reports.
@@ -946,6 +1003,8 @@ constexpr Ratio per(std::int32_t denominator)
 /// none for lossless codecs, and room for quantization and the platforms' different conversion code otherwise.
 constexpr int LOSSLESS = 0;
 constexpr int LOSSY = 8;
+/// Five bits a channel: a level is 8.2 of 255, and decoders widen it differently.
+constexpr int FIFTEEN_BIT = 12;
 
 /// #414: the index keeps no frame times for a movie whose last frame has no timestamp.
 constexpr int LAST_FRAME_UNTIMED = 414;
@@ -1024,6 +1083,12 @@ const std::vector<Clip>& clips()
          .tolerance = LOSSLESS},
         {.file = "qtrle-mov.mov", .timeBase = per(600), .precision = per(600), .ticks = every(40), .tolerance = LOSSLESS},
         {.file = "cinepak-avi.avi", .timeBase = per(15), .precision = per(15), .ticks = every(1)},
+        {.file = "svq1-mov.mov", .timeBase = per(600), .precision = per(600), .ticks = every(40)},
+        {.file = "rpza-mov.mov", .timeBase = per(600), .precision = per(600), .ticks = every(60), .tolerance = FIFTEEN_BIT},
+        {.file = "msvideo1-avi.avi", .timeBase = per(15), .precision = per(15), .ticks = every(1), .tolerance = FIFTEEN_BIT},
+        {.file = "huffyuv-avi.avi", .block = 8, .timeBase = per(20), .precision = per(20), .ticks = every(1)},
+        {.file = "msmpeg4v2-avi.avi", .timeBase = per(12), .precision = per(12), .ticks = every(1)},
+        {.file = "wmv1-asf.wmv", .timeBase = MILLISECOND, .precision = MILLISECOND, .ticks = {0, 33, 67, 100, 133, 167, 200, 233}},
     };
     return all;
 }
@@ -1396,57 +1461,24 @@ TEST(MediaMatrix, RefusesFilesThatAreNotMovies)
     }
 }
 
-// docs/media-formats.md lists these. Whether the build has them is a property of the FFmpeg it links, so ask it.
+// docs/media-formats.md names these. Whether the build has them is a property of the FFmpeg it links, so ask it.
 TEST(MediaMatrix, BuildHasTheDemuxersAndDecodersTheMatrixNames)
 {
-    QStringList demuxers;
+    QByteArrayList demuxers;
     void* state = nullptr;
     while (const auto* demuxer = av_demuxer_iterate(&state))
-        demuxers += QString::fromUtf8(demuxer->name).split(',');
-    // Those the reader allows (the format whitelist in src/video_reader.cpp).
-    for (const auto* name :
-         {"mov", "mp4", "3gp", "matroska", "webm", "avi", "asf", "flv", "mpeg", "mpegts", "ogg", "rm", "mxf", "yuv4mpegpipe"})
-        EXPECT_TRUE(demuxers.contains(QString::fromUtf8(name))) << name;
-    // Verified by a clip above.
-    constexpr std::array VERIFIED{AV_CODEC_ID_H264,
-                                  AV_CODEC_ID_HEVC,
-                                  AV_CODEC_ID_MJPEG,
-                                  AV_CODEC_ID_MPEG4,
-                                  AV_CODEC_ID_MSMPEG4V3,
-                                  AV_CODEC_ID_WMV2,
-                                  AV_CODEC_ID_FLV1,
-                                  AV_CODEC_ID_H263,
-                                  AV_CODEC_ID_MPEG1VIDEO,
-                                  AV_CODEC_ID_MPEG2VIDEO,
-                                  AV_CODEC_ID_PRORES,
-                                  AV_CODEC_ID_FFV1,
-                                  AV_CODEC_ID_RAWVIDEO,
-                                  AV_CODEC_ID_QTRLE,
-                                  AV_CODEC_ID_CINEPAK};
-    // In the build, but no clip verifies them: this FFmpeg has no encoder to make one with.
-    constexpr std::array UNVERIFIED{AV_CODEC_ID_VP8,
-                                    AV_CODEC_ID_VP9,
-                                    AV_CODEC_ID_THEORA,
-                                    AV_CODEC_ID_DVVIDEO,
-                                    AV_CODEC_ID_WMV1,
-                                    AV_CODEC_ID_WMV3,
-                                    AV_CODEC_ID_VC1,
-                                    AV_CODEC_ID_MSMPEG4V2,
-                                    AV_CODEC_ID_SVQ1,
-                                    AV_CODEC_ID_SVQ3,
-                                    AV_CODEC_ID_RPZA,
-                                    AV_CODEC_ID_SMC,
-                                    AV_CODEC_ID_INDEO3,
-                                    AV_CODEC_ID_INDEO5,
-                                    AV_CODEC_ID_MSVIDEO1,
-                                    AV_CODEC_ID_MSRLE,
-                                    AV_CODEC_ID_HUFFYUV,
-                                    AV_CODEC_ID_DNXHD,
-                                    AV_CODEC_ID_VVC};
-    for (const auto codec : VERIFIED)
-        EXPECT_NE(avcodec_find_decoder(codec), nullptr) << avcodec_get_name(codec);
-    for (const auto codec : UNVERIFIED)
-        EXPECT_NE(avcodec_find_decoder(codec), nullptr) << avcodec_get_name(codec);
+        demuxers += QByteArray(demuxer->name).split(',');
+    // The containers the reader allows (the format whitelist in src/video_reader.cpp).
+    for (const auto& name : QByteArray("mov mp4 3gp matroska webm avi asf flv mpeg mpegts ogg rm mxf yuv4mpegpipe").split(' '))
+        EXPECT_TRUE(demuxers.contains(name)) << name.constData();
+    // Decoders a clip above verifies, then decoders that are in the build without a clip.
+    for (const auto* names : {"h264 hevc mjpeg mpeg4 msmpeg4v2 msmpeg4 wmv1 wmv2 flv h263 mpeg1video mpeg2video prores ffv1 rawvideo qtrle "
+                              "cinepak svq1 rpza msvideo1 huffyuv",
+                              "vp8 vp9 theora dvvideo wmv3 vc1 svq3 smc indeo3 indeo5 msrle dnxhd vvc"})
+    {
+        for (const auto& name : QByteArray(names).split(' '))
+            EXPECT_NE(avcodec_find_decoder_by_name(name.constData()), nullptr) << name.constData();
+    }
 }
 
 /// What the reader and the index report for a movie, as text for the generator's report.
