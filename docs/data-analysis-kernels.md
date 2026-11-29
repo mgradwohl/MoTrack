@@ -269,15 +269,21 @@ is very large, very small or far from zero:
 4. **Centred:** the first value is subtracted, and then the mean of those differences. Each difference is rounded at
    most once, by half of its last bit. Where the values lie close together, the differences are small, and so is the
    error of their mean. Without this step, the mean of 1,000,000 nearly equal values gathers enough error to make R²
-   wrong by 0.08, even with sums that are corrected for the error of the mean.
-5. **R² = Sxy² / (Sxx·Syy),** and at most 1: rounding takes perfect lines up to 7e-16 above it. The tests require the
-   value before that limit to be within 4e-15 of 1 for perfect lines, so that the limit cannot hide a wrong result.
+   wrong by 0.08, even with sums that are corrected for the error of the mean. A first value far from the others does
+   no harm: it makes the differences large, but also the sum of their squares.
+5. **R² = Sxy² / (Sxx·Syy),** and at most 1, because rounding can take a perfect line slightly above it. For perfect
+   lines, the tests require the value before that limit to be within the accuracy below of 1, so that the limit cannot
+   hide a wrong result.
 
-**Accuracy.** The rounding that remains grows slowly with the number of pairs. The tests compare R² with exact
-arithmetic ([generator](../tests/science/correlation_reference.py)) and allow an absolute error of 2e-15 up to 1,000
-pairs and 2e-12 up to 1,000,000. Where the exact R² of a short case is at least 0.01, they also allow a relative error
-of only 4e-15. Near zero, R² is the result of large terms that nearly cancel, so its relative error has no bound, and
-the digits that a view shows for values below about 1e-16 can be only rounding.
+**Accuracy.** The tests compare R² with exact arithmetic ([generator](../tests/science/correlation_reference.py)) for
+ordinary, extreme and nearly constant data, and for data with one value far from the others, first or last. With n pairs,
+they allow an absolute error of 20 · 2⁻⁵³ · √n: 7.0e-15 for 10 pairs, 7.0e-14 for 1,000 and 2.2e-12 for 1,000,000.
+Independent rounding errors grow with √n, and those of long, regular series a little faster. The limit is 2.6 to 9.3
+times the largest error at each length in a separate measurement. That used the same steps in Python, 19 kinds of data
+and 3 to 1,000,000 pairs: 400 random sets of each kind for the shortest lengths, but only one for 300,000 and 1,000,000
+pairs. Where the exact R² of a short case is at least 0.01, the tests also allow a relative error of only 2e-14 (largest
+measured up to 100 pairs: 3.8e-15). Near zero, R² is the result of large terms that nearly cancel, so its relative error
+has no bound, and the digits that a view shows for values below about 1e-16 can be only rounding.
 
 **Compared with Tracker.** Ordinary data shows the same six digits. They can differ when x and y are both more than
 about 1e10 from zero, where Tracker's value is rounded too far. At the sizes where Tracker's squares overflow or

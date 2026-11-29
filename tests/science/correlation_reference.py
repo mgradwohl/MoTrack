@@ -44,6 +44,12 @@ def exact_integers(x, y):
     return float(Fraction(xy * xy, xx * yy))
 
 
+def replaced(values, at, value):
+    changed = list(values)
+    changed[at] = value
+    return changed
+
+
 def short_cases():
     """(Name, x, y) of every short case. A name's first word is its group."""
     rng = random.Random(426)
@@ -100,6 +106,17 @@ def short_cases():
         x = [i / 30 for i in range(n)]
         for slope, start in ((1.0, 0.0), (-0.1, 0.1), (1 / 3, 250.5)):
             yield f"perfect line, {n} points, slope {slope:.3g}", x, [start + slope * value for value in x]
+    # One value far from the others. When it is the first one, which is subtracted from all, every difference is large.
+    for n in (10, 40):
+        x, y = noisy_line(n, 0.5)
+        far_x, far_y = [1e12 + value for value in x], [1e12 + value for value in y]
+        for where, at in (("first", 0), ("last", n - 1)):
+            for distance in (1e3, 1e9, 1e15):
+                yield f"outlier: {where} x {distance:g} away, {n} points", replaced(x, at, distance), y
+            yield f"outlier: {where} y 1e+12 away, {n} points", x, replaced(y, at, 1e12)
+            yield f"outlier: {where} x and y 1e+09 away, {n} points", replaced(x, at, 1e9), replaced(y, at, -1e9)
+            yield f"outlier: {where} x and y 0, others near 1e+12, {n} points", replaced(far_x, at, 0.0), replaced(far_y, at, 0.0)
+            yield f"outlier: {where} x 0, others near 1e+12, {n} points", replaced(far_x, at, 0.0), y
     yield "few: two pairs", [0.0, 1.0], [3.0, 5.0]
     yield "few: two pairs of one value", [0.0, 0.0], [3.0, 3.0]
 
@@ -112,7 +129,12 @@ def long_cases():
         half = [2 * mantissa + (i >= n // 2) for i in index]
         yield "lastBit", n, exact_integers(index, half)
         yield "offset", n, exact_integers(index, [2 * i + i * i % 1009 for i in index])
-        yield "line", n, exact_integers(index, [2 * i + i * 7919 % 101 for i in index])
+        line = [2 * i + i * 7919 % 101 for i in index]
+        yield "line", n, exact_integers(index, line)
+        far_index, far_line = [10**12 + i for i in index], [10**12 + value for value in line]
+        for where, at in (("First", 0), ("Last", n - 1)):
+            yield f"opposite{where}", n, exact_integers(replaced(index, at, 10**9), replaced(line, at, -(10**9)))
+            yield f"zero{where}", n, exact_integers(replaced(far_index, at, 0), replaced(far_line, at, 0))
 
 
 def literal(value):

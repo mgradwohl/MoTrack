@@ -282,6 +282,11 @@ namespace
 /// error of their mean. The mean of the values themselves would gather errors of the values' size with every addition,
 /// which makes the result of a long series wrong (#426). Ordinary rounding of the mean, the squares, the products and
 /// their sums remains, and grows slowly with the number of values.
+///
+/// A first value far from the others makes the differences large, but does no harm. With D the largest difference, two
+/// values are D apart, so the sum of squares is at least D^2 / 2 whatever the mean. A plain sum of n differences gives
+/// the mean an error of about n * 2^-53 * D at most, which adds only about 2 * n^3 * 2^-106 of the sum of squares: 2.5e-14
+/// for a million values. Keep the sums plain and in order, so that every build gives the same bits.
 std::vector<double> scaledDeviations(std::span<const double> values)
 {
     double largest = 0.0;
@@ -289,8 +294,7 @@ std::vector<double> scaledDeviations(std::span<const double> values)
     {
         largest = std::max(largest, std::abs(value));
     }
-    int exponent = 0;
-    static_cast<void>(std::frexp(largest, &exponent));
+    const int exponent = binaryExponent(largest);
     // Each value is scaled on its own: the power of two that subnormal data needs does not fit in a double.
     const auto scaled = [exponent](double value)
     {

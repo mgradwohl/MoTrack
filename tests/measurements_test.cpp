@@ -1029,7 +1029,7 @@ TEST(LinearFit, ValuesOfAnySizeHaveTheirRSquared)
         }
         const auto fit = motrack::fitStraightLine(samples);
         ASSERT_TRUE(fit && fit->rSquared);
-        EXPECT_NEAR(*fit->rSquared, 144.0 / 212.0, 2e-15);
+        EXPECT_NEAR(*fit->rSquared, 144.0 / 212.0, 1e-14);
     }
 }
 

@@ -202,10 +202,20 @@ TEST(DataAnalysisCorrelation, SharedLinearCorrelationOfPairedValues)
     EXPECT_FALSE(overflow.constant);
 }
 
-// The corrected correlation (#426) may differ from the exact value by this much in absolute terms: near zero its
-// relative error has no bound. Rounding grows with the length; these limits are a little above the measured errors.
-constexpr double CORRELATION_LIMIT = 2e-15;      // Up to 1,000 pairs.
-constexpr double LONG_CORRELATION_LIMIT = 2e-12; // Up to 1,000,000 pairs.
+/// How far the corrected correlation (#426) may be from the exact value. The limit is absolute, because the relative
+/// error has no bound near zero. Rounding errors that are independent grow with the square root of the length; those of
+/// long, regular series grow a little faster. The same steps in Python, compared with exact integers for 19 kinds of data
+/// with 3 to 1,000,000 pairs (a first or last value far from the others included), differed by at most 3.3 of these units
+/// of 2^-53 * sqrt(points) up to 30,000 pairs, by 6.1 for 300,000 and by 7.6 for 1,000,000. There were 400 random sets of
+/// each kind for the shortest lengths, but only one for the two longest, hence the margin.
+double correlationLimit(std::size_t points)
+{
+    return 20 * 0x1p-53 * std::sqrt(static_cast<double>(points));
+}
+
+/// The relative error allowed where the exact value is at least 0.01. The same measurements found at most 3.8e-15 up to
+/// 100 pairs, and the short cases have fewer.
+constexpr double SHORT_RELATIVE_LIMIT = 2e-14;
 
 TEST(DataAnalysisCorrelation, CorrectedMatchesExactArithmetic)
 {
@@ -228,13 +238,14 @@ TEST(DataAnalysisCorrelation, CorrectedMatchesExactArithmetic)
             trackerDiffers += std::isfinite(tracker.rSquared) || tracker.constant != item.constant ? 1 : 0;
             continue;
         }
-        EXPECT_NEAR(actual.rSquared, item.rSquared, CORRELATION_LIMIT);
+        ASSERT_LE(item.x.size(), 100U);
+        EXPECT_NEAR(actual.rSquared, item.rSquared, correlationLimit(item.x.size()));
         EXPECT_EQ(exchanged.rSquared, actual.rSquared);
         EXPECT_GE(actual.rSquared, 0.0);
         EXPECT_LE(actual.rSquared, 1.0);
         if (item.rSquared >= 0.01)
         {
-            EXPECT_NEAR(actual.rSquared / item.rSquared, 1.0, 4e-15);
+            EXPECT_NEAR(actual.rSquared / item.rSquared, 1.0, SHORT_RELATIVE_LIMIT);
         }
         const bool close = std::isfinite(tracker.rSquared) && std::abs(tracker.rSquared - item.rSquared) <= 1e-9;
         trackerDiffers += close ? 0 : 1;
@@ -250,9 +261,9 @@ std::pair<std::vector<double>, std::vector<double>> longSeries(std::string_view 
     auto& [x, y] = series;
     x.reserve(points);
     y.reserve(points);
+    const double offset = name == "offset" || name.starts_with("zero") ? 1e12 : 0.0;
     for (std::size_t i = 0; i < points; ++i)
     {
-        const double offset = name == "offset" ? 1e12 : 0.0;
         x.push_back(offset + static_cast<double>(i));
         if (name == "lastBit")
         {
@@ -264,22 +275,34 @@ std::pair<std::vector<double>, std::vector<double>> longSeries(std::string_view 
             y.push_back(offset + static_cast<double>((2 * i) + variation));
         }
     }
+    const std::size_t outlier = name.ends_with("Last") ? points - 1 : 0;
+    if (name.starts_with("zero"))
+    {
+        x[outlier] = 0.0;
+        y[outlier] = 0.0;
+    }
+    else if (name.starts_with("opposite"))
+    {
+        x[outlier] = 1e9;
+        y[outlier] = -1e9;
+    }
     return series;
 }
 
 TEST(DataAnalysisCorrelation, CorrectedStaysAccurateInLongSeries)
 {
     // Errors of a mean of the values themselves would gather with every addition: in "lastBit" with 1,000,000 values,
-    // even sums corrected for that error are 0.08 from the exact 0.75 (#426).
+    // even sums corrected for that error are 0.08 from the exact 0.75 (#426). "opposite" and "zero" have one value far
+    // from the others, first or last.
     const auto cases = motrack::test::longCorrelationCases();
-    ASSERT_EQ(cases.size(), 9U);
+    ASSERT_EQ(cases.size(), 21U);
     for (const auto& item : cases)
     {
         SCOPED_TRACE(testing::Message() << item.name << ", " << item.points << " points");
         const auto [x, y] = longSeries(item.name, item.points);
         const auto actual = correctedLinearCorrelation(x, y);
         EXPECT_FALSE(actual.constant);
-        EXPECT_NEAR(actual.rSquared, item.rSquared, item.points <= 1'000 ? CORRELATION_LIMIT : LONG_CORRELATION_LIMIT);
+        EXPECT_NEAR(actual.rSquared, item.rSquared, correlationLimit(item.points));
     }
 }
 
@@ -301,7 +324,7 @@ TEST(DataAnalysisCorrelation, CorrectedLimitsOnlyTheRoundingAboveOne)
                     std::ranges::transform(x, std::back_inserter(y), [&](double value) { return start + (slope * value); });
                     // The limit must never hide a result that is wrong by more than rounding.
                     const double unlimited = detail::unlimitedCorrelation(x, y);
-                    EXPECT_NEAR(unlimited, 1.0, 4e-15);
+                    EXPECT_NEAR(unlimited, 1.0, correlationLimit(points));
                     EXPECT_EQ(correctedLinearCorrelation(x, y).rSquared, std::min(unlimited, 1.0));
                     above += unlimited > 1.0 ? 1 : 0;
                 }
