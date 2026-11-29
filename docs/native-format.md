@@ -161,7 +161,7 @@ as saved, the associations are dropped, the earlier `trackerReading` is kept, st
 names the reason on every open. A native save keeps the source bytes, which then only have to parse.
 
 Every standard output below (linked `.trk`, existing and portable archives, paired saves) composes its edits from
-the typed document through the field descriptors (`composeTrackerExport`, since B2.4b, PR TBD) and then runs the
+the typed document through the field descriptors (`composeTrackerExport`, since B2.4b, [PR #437](https://github.com/mgradwohl/MoTrack/pull/437)) and then runs the
 admission checks, the last being a typed reimport of the output. The earlier composition, which diffed the reduced
 model against a fresh import of the source (B1), no longer writes anything: tests and the corpus tools compose every
 export both ways and fail on a different decision or different bytes, and it still words the refusal of a document

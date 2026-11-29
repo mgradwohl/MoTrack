@@ -14,8 +14,7 @@ used B1's composition until B2.4b. B2.4a is implemented ([PR #409](https://githu
 is the index-based façade over the commands, sessions and archive members hold typed baselines and owner-held
 revisions, and index-based consumers read the cached legacy view; export and native files keep their bytes
 ([as built](#as-built-in-b24a)). B2.4a's follow-up is implemented ([PR #428](https://github.com/mgradwohl/MoTrack/pull/428)): a document stores no track order, and
-the track list follows the export order ([as built](#implementation-slices-follow-up)). B2.4b is implemented (PR
-TBD): production export is the descriptor composition, and B1's composition is only the required comparison
+the track list follows the export order ([as built](#implementation-slices-follow-up)). B2.4b is implemented ([PR #437](https://github.com/mgradwohl/MoTrack/pull/437)): production export is the descriptor composition, and B1's composition is only the required comparison
 ([as built](#implementation-slices-b24b)). B2.5 is not implemented. The sections below describe the intended behavior
 and name the existing code each part replaces. B3
 then moves the track list, selection and inspector to identities and deletes
@@ -647,7 +646,7 @@ B2.4b and B2.5)
 - Files: `src/tracker_writer.*`, `src/tracker_compose.*`, `tools/corpus.py`, `.github/workflows/ci.yml`;
   `docs/native-format.md` (writer sections).
 - Exit: the 237 cases and the required comparison pass on all three platforms.
-- As built (PR TBD):
+- As built ([PR #437](https://github.com/mgradwohl/MoTrack/pull/437)):
   - Every production route (`writeTrackerDocument`, the archive member and multi-member writers, the image and movie
     packages and the paired saves, which all prepare their XML in `prepareTrackerDocument`) composes with
     `composeTrackerExport` from the snapshot's typed document, given the media extension the destination needs
