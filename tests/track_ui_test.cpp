@@ -1,3 +1,6 @@
+#include "legacy_view.hpp"
+#include "main_window.hpp"
+#include "model/codecs.hpp"
 #include "model/command_checks.hpp"
 #include "model/commands.hpp"
 #include "model/document_history.hpp"
@@ -10,21 +13,50 @@
 #include "osp/value.hpp"
 #include "track_list_model.hpp"
 #include "track_selection.hpp"
+#include "video_canvas.hpp"
+#include "workspace_context.hpp"
+#include "workspace_input.hpp"
 
 #include <QAbstractItemModelTester>
+#include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QContextMenuEvent>
+#include <QDialog>
+#include <QDir>
+#include <QDockWidget>
+#include <QElapsedTimer>
+#include <QFile>
 #include <QIcon>
 #include <QImage>
+#include <QInputDialog>
 #include <QItemSelectionModel>
+#include <QLabel>
+#include <QLineEdit>
 #include <QListView>
 #include <QLoggingCategory>
+#include <QMenu>
+#include <QScopeGuard>
+#include <QSemaphore>
 #include <QSignalSpy>
+#include <QSlider>
+#include <QSpinBox>
+#include <QStatusBar>
 #include <QStringList>
+#include <QTableWidget>
+#include <QTemporaryDir>
 #include <QTest>
+#include <QThreadPool>
+#include <QTimer>
+#include <QToolButton>
+#include <QTranslator>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <random>
@@ -73,12 +105,19 @@ osp::PropertyValue track(std::string_view className, std::optional<std::string_v
     return osp::objectProperty("item", std::move(object));
 }
 
-TrackerDocument import(std::vector<osp::PropertyValue> tracks, std::optional<std::string_view> selected = std::nullopt)
+/// A Tracker file with these tracks, the name of the selected one and a clip, when given.
+std::string trackerXml(std::vector<osp::PropertyValue> tracks,
+                       std::optional<std::string_view> selected,
+                       const std::optional<osp::ObjectValue>& clip = std::nullopt)
 {
     osp::ObjectValue panel{.className = cls("TrackerPanel")};
     if (selected)
     {
         panel.properties.push_back(osp::stringProperty("selectedtrack", *selected));
+    }
+    if (clip)
+    {
+        panel.properties.push_back(osp::objectProperty("videoclip", *clip));
     }
     panel.properties.push_back(osp::collectionProperty("tracks", "java.util.ArrayList", std::move(tracks)));
     auto xml = osp::write(panel);
@@ -86,7 +125,12 @@ TrackerDocument import(std::vector<osp::PropertyValue> tracks, std::optional<std
     {
         throw std::runtime_error(xml.error().message);
     }
-    auto source = osp::parse(*std::move(xml));
+    return *std::move(xml);
+}
+
+TrackerDocument import(std::vector<osp::PropertyValue> tracks, std::optional<std::string_view> selected = std::nullopt)
+{
+    auto source = osp::parse(trackerXml(std::move(tracks), selected));
     if (!source)
     {
         throw std::runtime_error(source.error().message);
@@ -995,6 +1039,45 @@ TEST(TrackUi, EitherViewSelectsForBothAndFocusAloneSelectsNothing)
     EXPECT_TRUE(preserved.seen.empty());
 }
 
+TEST(TrackUi, TheListKeepsItsPlaceUntilARowOrTheSelectionChanges)
+{
+    std::vector<osp::PropertyValue> tracks;
+    tracks.reserve(40);
+    for (int number = 0; number < 40; ++number)
+    {
+        tracks.push_back(track("PointMass", "mass " + std::to_string(number)));
+    }
+    Editor editor(import(std::move(tracks)));
+    auto& list = editor.list;
+    list.resize(160, 120);
+    list.show();
+    ASSERT_TRUE(QTest::qWaitForWindowExposed(&list));
+    const auto row = [&](int number)
+    {
+        return list.viewport()->rect().intersects(list.visualRect(list.model()->index(number, 0)));
+    };
+    const auto first = idOf(editor.owner.document, "mass 0");
+    EXPECT_EQ(editor.label(), "mass 0");
+    EXPECT_TRUE(row(0));
+    list.scrollToBottom();
+    ASSERT_FALSE(row(0));
+
+    // Marks, as in a tracking run, and a mass change no row, so the list stays where the user scrolled it.
+    for (int frame = 0; frame < 3; ++frame)
+    {
+        editor.owner.apply(model::setMark(editor.owner.document, first, frame, model::Mark{.x = 1, .y = 2}).value());
+        editor.owner.refresh(editor.selection);
+        EXPECT_TRUE(row(39));
+        EXPECT_FALSE(row(0));
+    }
+    // A rename brings the selected row back into view.
+    editor.owner.rename(idOf(editor.owner.document, "mass 20"), "other");
+    editor.owner.refresh(editor.selection);
+    EXPECT_TRUE(row(0));
+    editor.choose("mass 39");
+    EXPECT_TRUE(row(39));
+}
+
 TEST(TrackUi, ASelectionAndItsViewsCanBeDestroyedInEitherOrder)
 {
     const Owner owner(threeMasses());
@@ -1022,6 +1105,1240 @@ TEST(TrackUi, ASelectionAndItsViewsCanBeDestroyedInEitherOrder)
     gone.reset();
     EXPECT_EQ(changes, 0);
     EXPECT_EQ(otherBox.count(), 0);
+}
+
+// The editor window: the same rules through its own actions, keys, clicks, dialogs and workers.
+
+constexpr auto NAME_IN_USE = "Another track already has this name. Choose a different name.";
+constexpr auto STALE = "The experiment changed in the meantime, so nothing was done.";
+constexpr auto SELECT_FIRST = "Select a track first.";
+
+osp::PropertyValue frameData(std::string_view frameClass, const std::map<int, std::vector<osp::PropertyValue>>& frames)
+{
+    std::vector<std::optional<osp::PropertyValue>> elements(frames.empty() ? 0 : static_cast<std::size_t>(frames.rbegin()->first) + 1);
+    for (const auto& [frame, fields] : frames)
+    {
+        elements.at(static_cast<std::size_t>(frame)) =
+            osp::objectProperty({}, osp::ObjectValue{.className = cls(frameClass), .properties = fields});
+    }
+    return osp::arrayProperty("framedata", "[L" + cls(frameClass) + ";", elements);
+}
+
+osp::PropertyValue massTrack(std::string_view name, const std::map<int, model::Mark>& marks = {})
+{
+    std::vector<osp::PropertyValue> fields;
+    if (!marks.empty())
+    {
+        std::map<int, std::vector<osp::PropertyValue>> frames;
+        for (const auto& [frame, mark] : marks)
+        {
+            frames[frame] = {osp::doubleProperty("x", mark.x), osp::doubleProperty("y", mark.y)};
+        }
+        fields.push_back(frameData("PointMass$FrameData", frames));
+    }
+    return track("PointMass", name, std::move(fields));
+}
+
+/// A vector with one sample, at frame 0.
+osp::PropertyValue vectorTrack(std::string_view name)
+{
+    return track("Vector",
+                 name,
+                 {frameData("Vector$FrameData",
+                            {{0,
+                              {osp::doubleProperty("xtail", 10),
+                               osp::doubleProperty("ytail", 12),
+                               osp::doubleProperty("xcomponent", 5),
+                               osp::doubleProperty("ycomponent", 6)}}})});
+}
+
+/// Writes an experiment of three frames, in which a textured patch moves 6 pixels to the right, from (22, 22).
+QString writeExperiment(const QTemporaryDir& folder,
+                        const QString& name,
+                        std::vector<osp::PropertyValue> tracks,
+                        std::optional<std::string_view> selectedTrack = std::nullopt)
+{
+    std::vector<std::optional<osp::PropertyValue>> paths;
+    paths.reserve(3);
+    for (int frame = 0; frame < 3; ++frame)
+    {
+        const auto image = QString("frame%1.png").arg(frame);
+        QImage pixels(64, 48, QImage::Format_Grayscale8);
+        pixels.fill(30);
+        for (int y = -5; y <= 5; ++y)
+        {
+            for (int x = -5; x <= 5; ++x)
+            {
+                pixels.scanLine(22 + y)[22 + frame * 6 + x] =
+                    static_cast<uchar>(((x + 5) * 71 + (y + 5) * 103 + (x * y + 25) * 19) % 190 + 30);
+            }
+        }
+        if (!pixels.save(folder.filePath(image)))
+        {
+            throw std::runtime_error("Could not write a frame.");
+        }
+        paths.emplace_back(osp::stringProperty({}, image.toStdString()));
+    }
+    const osp::ObjectValue video{
+        .className = "org.opensourcephysics.media.core.ImageVideo",
+        .properties = {osp::doubleProperty("delta_t", 50), osp::arrayProperty("paths", "[Ljava.lang.String;", paths)}};
+    const osp::ObjectValue clip{.className = "org.opensourcephysics.media.core.VideoClip",
+                                .properties = {osp::intProperty("startframe", 0),
+                                               osp::intProperty("stepsize", 1),
+                                               osp::intProperty("stepcount", 3),
+                                               osp::objectProperty("video", video)}};
+    QFile file(folder.filePath(name));
+    const auto xml = QByteArray::fromStdString(trackerXml(std::move(tracks), selectedTrack, clip));
+    if (!file.open(QIODevice::WriteOnly) || file.write(xml) != xml.size())
+    {
+        throw std::runtime_error("Could not write the experiment.");
+    }
+    return file.fileName();
+}
+
+template <typename T> T& child(const motrack::MainWindow& window, const char* name)
+{
+    auto* found = window.findChild<T*>(name);
+    if (found == nullptr)
+    {
+        throw std::runtime_error(std::string("The window has no ") + name);
+    }
+    return *found;
+}
+
+bool click(motrack::MainWindow& window, double x, double y, bool shift = true)
+{
+    auto* canvas = dynamic_cast<motrack::VideoCanvas*>(window.findChild<QWidget*>("videoCanvas"));
+    return canvas != nullptr && canvas->pick({x, y}, shift);
+}
+
+QString status(const motrack::MainWindow& window)
+{
+    return window.statusBar()->currentMessage();
+}
+
+QString chosen(const motrack::MainWindow& window)
+{
+    return child<QComboBox>(window, "trackPicker").currentText();
+}
+
+void choose(const motrack::MainWindow& window, const QString& name)
+{
+    auto& box = child<QComboBox>(window, "trackPicker");
+    box.setCurrentIndex(box.findText(name));
+    ASSERT_EQ(box.currentText(), name);
+}
+
+QStringList listed(const motrack::MainWindow& window)
+{
+    return shown(*child<QListView>(window, "trackList").model());
+}
+
+/// The menu of a listed row, opened as a right click opens it.
+QMenu& rowMenu(const motrack::MainWindow& window, const QString& name)
+{
+    auto& list = child<QListView>(window, "trackList");
+    const auto row = static_cast<int>(shown(*list.model()).indexOf(name));
+    const auto place = list.visualRect(list.model()->index(row, 0)).center();
+    QContextMenuEvent event(QContextMenuEvent::Mouse, place, list.viewport()->mapToGlobal(place));
+    QApplication::sendEvent(list.viewport(), &event);
+    return child<QMenu>(window, "trackRowMenu");
+}
+
+void close(QMenu& menu)
+{
+    menu.close();
+    QCoreApplication::sendPostedEvents(&menu, QEvent::DeferredDelete);
+}
+
+std::optional<model::Mark> markOf(const TrackerDocument& document, ObjectId id, int frame)
+{
+    const auto* object = document.object(id);
+    const auto* mass = object != nullptr ? std::get_if<model::PointMassState>(object->value.get()) : nullptr;
+    const auto* found = mass != nullptr ? mass->marks.find(frame) : nullptr;
+    return found != nullptr ? std::optional(found->value) : std::nullopt;
+}
+
+/// One experiment of a workspace: its editor, and the live document and history that the editor shows and edits.
+struct Bench
+{
+    explicit Bench(const QString& path, std::shared_ptr<motrack::WorkspaceContext> shared = {})
+        : workspace(shared ? std::move(shared) : std::make_shared<motrack::WorkspaceContext>())
+    {
+        auto input = motrack::prepareWorkspaceInput(path);
+        id = motrack::adoptWorkspaceInput(workspace->session(), input).documents.front();
+        open();
+    }
+
+    /// Creates the editor, again after it was hidden.
+    void open()
+    {
+        window.reset();
+        window = std::make_unique<motrack::MainWindow>(workspace, id);
+        window->show();
+    }
+
+    [[nodiscard]] TrackerDocument& document() const
+    {
+        return workspace->session().project(id);
+    }
+
+    /// A copy of the live document, to compare it with later. A reference would compare the document with itself.
+    [[nodiscard]] TrackerDocument snapshot() const
+    {
+        return document();
+    }
+
+    [[nodiscard]] motrack::TrackEdits& edits() const
+    {
+        return workspace->session().history(id);
+    }
+
+    /// Applies a command as something other than this editor would, so the editor does not know of it yet.
+    void elsewhere(const model::Command& command) const
+    {
+        const auto applied = edits().apply(document(), command);
+        ASSERT_TRUE(applied) << applied.error().message;
+    }
+
+    std::shared_ptr<motrack::WorkspaceContext> workspace;
+    QUuid id;
+    std::unique_ptr<motrack::MainWindow> window;
+};
+
+/// Answers the modal dialogs that open while it lives, one after another. A dialog without an answer, or one that its
+/// answer leaves open for five seconds, fails the test and is rejected, so that nothing hangs.
+class DialogAnswers
+{
+  public:
+    using Answer = std::function<void(QDialog&)>;
+
+    explicit DialogAnswers(std::vector<Answer> answers) : m_Answers(std::move(answers))
+    {
+        QObject::connect(&m_Timer, &QTimer::timeout, &m_Timer, [this] { answer(); });
+        m_Timer.start(1);
+    }
+
+    [[nodiscard]] std::size_t given() const
+    {
+        return m_Given;
+    }
+
+  private:
+    void answer()
+    {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (dialog == nullptr)
+        {
+            return;
+        }
+        if (!dialog->property("answered").toBool())
+        {
+            dialog->setProperty("answered", true);
+            m_Open.start();
+            if (m_Given < m_Answers.size())
+            {
+                m_Answers[m_Given++](*dialog);
+                return;
+            }
+            ADD_FAILURE() << "A dialog opened that the test does not answer.";
+        }
+        else if (m_Open.elapsed() < 5000)
+        {
+            return;
+        }
+        else
+        {
+            ADD_FAILURE() << "A dialog stayed open.";
+        }
+        dialog->reject();
+    }
+
+    std::vector<Answer> m_Answers;
+    std::size_t m_Given = 0;
+    QElapsedTimer m_Open;
+    QTimer m_Timer;
+};
+
+QInputDialog& nameDialog(QDialog& dialog)
+{
+    auto* input = qobject_cast<QInputDialog*>(&dialog);
+    if (input == nullptr)
+    {
+        throw std::runtime_error("This is not the rename dialog.");
+    }
+    return *input;
+}
+
+/// Types a name into the rename dialog and accepts it, after `before`.
+DialogAnswers::Answer typeName(const QString& name, std::function<void()> before = {})
+{
+    return [name, before = std::move(before)](QDialog& dialog)
+    {
+        if (before)
+        {
+            before();
+        }
+        nameDialog(dialog).setTextValue(name);
+        dialog.accept();
+    };
+}
+
+/// Types a mass into its dialog and accepts it, after `before`.
+DialogAnswers::Answer typeMass(const QString& mass, std::function<void()> before = {})
+{
+    return [mass, before = std::move(before)](QDialog& dialog)
+    {
+        if (before)
+        {
+            before();
+        }
+        auto* field = dialog.findChild<QLineEdit*>("numberInput");
+        if (field != nullptr)
+        {
+            field->setText(mass);
+        }
+        EXPECT_NE(field, nullptr);
+        dialog.accept();
+    };
+}
+
+TEST(TrackUi, TheWindowOffersWhatATrackAllowsAndSaysWhyItRefusesTheRest)
+{
+    const QTemporaryDir folder;
+    const Bench bench(writeExperiment(folder,
+                                      "kinds.trk",
+                                      {massTrack("A", {{0, {.x = 22, .y = 22}}}),
+                                       vectorTrack("v"),
+                                       track("CenterOfMass", "cm"),
+                                       track("CoordAxes", "axes"),
+                                       track("TapeMeasure", "tape")}));
+    auto& window = *bench.window;
+    window.activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&window));
+    auto& list = child<QListView>(window, "trackList");
+    const auto enabled = [&](const char* name)
+    {
+        return child<QAction>(window, name).isEnabled();
+    };
+    // Each way to edit the selected track. With a track or none that does not allow it, each gives the same reason and
+    // changes nothing.
+    const auto expectRefused = [&](const QString& reason)
+    {
+        const auto before = bench.snapshot();
+        const auto revision = bench.edits().revision();
+        list.setFocus();
+        ASSERT_TRUE(QTest::qWaitFor([&] { return list.hasFocus(); }));
+        const std::vector<std::pair<const char*, std::function<void()>>> ways{
+            {"Shift-click", [&] { EXPECT_TRUE(click(window, 5, 5)); }},
+            {"Repeat previous mark", [&] { child<QAction>(window, "repeatMark").trigger(); }},
+            {"F2", [&] { QTest::keyClick(&list, Qt::Key_F2); }},
+            {"Delete", [&] { QTest::keyClick(&list, Qt::Key_Delete); }},
+        };
+        for (const auto& [name, run] : ways)
+        {
+            window.statusBar()->clearMessage();
+            run();
+            EXPECT_EQ(status(window), reason) << name;
+        }
+        EXPECT_EQ(bench.document(), before);
+        EXPECT_EQ(bench.edits().revision(), revision);
+    };
+    for (const auto& [name, family] : std::vector<std::pair<QString, Family>>{{"A", Family::PointMass},
+                                                                              {"v (vector)", Family::Vector},
+                                                                              {"cm", Family::Unknown},
+                                                                              {"axes", Family::Unknown},
+                                                                              {"tape", Family::Unknown}})
+    {
+        SCOPED_TRACE(name.toStdString());
+        choose(window, name);
+        const auto actions = motrack::trackActions(family);
+        EXPECT_EQ(enabled("renamePointMass"), actions.edit);
+        EXPECT_EQ(enabled("removePointMass"), actions.edit);
+        EXPECT_EQ(enabled("removeMark"), actions.mark) << "Both typed tracks hold something on this frame.";
+        EXPECT_EQ(enabled("setPointMassValue"), actions.mass);
+        EXPECT_EQ(enabled("autoTracker"), actions.autoTrack);
+        EXPECT_EQ(enabled("exportPlotData"), actions.plot) << "Without data the plot says that it has none.";
+        EXPECT_EQ(child<QComboBox>(window, "plotQuantity").isEnabled(), actions.plot);
+        EXPECT_EQ(child<QCheckBox>(window, "linearFit").isEnabled(), actions.plot);
+
+        auto& menu = rowMenu(window, name);
+        EXPECT_EQ(menu.findChild<QAction*>("renameRowTrack")->isEnabled(), actions.edit);
+        EXPECT_EQ(menu.findChild<QAction*>("removeRowTrack")->isEnabled(), actions.edit);
+        EXPECT_EQ(menu.findChild<QAction*>("setRowMass") != nullptr, actions.mass);
+        EXPECT_EQ(menu.actions().front()->text() == TrackListModel::readOnlyReason(), !actions.edit);
+        close(menu);
+        if (!actions.edit)
+        {
+            expectRefused(TrackListModel::readOnlyReason());
+        }
+    }
+
+    child<QComboBox>(window, "trackPicker").setCurrentIndex(-1);
+    for (const auto* name : {"renamePointMass", "removePointMass", "removeMark", "setPointMassValue", "autoTracker", "exportPlotData"})
+    {
+        EXPECT_FALSE(enabled(name)) << name;
+    }
+    expectRefused(SELECT_FIRST);
+}
+
+TEST(TrackUi, AfterDeletingTheSelectedTrackNoClickMarksItsNeighbour)
+{
+    const QTemporaryDir folder;
+    const Bench bench(writeExperiment(folder, "three.trk", {massTrack("A"), massTrack("B", {{0, {.x = 5, .y = 6}}}), massTrack("C")}));
+    auto& window = *bench.window;
+    window.activateWindow();
+    ASSERT_TRUE(QTest::qWaitForWindowActive(&window));
+    auto& list = child<QListView>(window, "trackList");
+    const auto b = idOf(bench.document(), "B");
+    choose(window, "B");
+    list.setFocus();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return list.hasFocus(); }));
+    QTest::keyClick(&list, Qt::Key_Delete);
+    EXPECT_EQ(listed(window), (QStringList{"A", "C"}));
+    EXPECT_TRUE(chosen(window).isEmpty());
+    EXPECT_EQ(child<QComboBox>(window, "trackPicker").placeholderText(), "No track selected");
+
+    const auto deleted = bench.snapshot();
+    EXPECT_TRUE(click(window, 10, 11));
+    EXPECT_EQ(status(window), SELECT_FIRST);
+    child<QAction>(window, "repeatMark").trigger();
+    QTest::keyClick(&list, Qt::Key_Delete);
+    EXPECT_EQ(bench.document(), deleted) << "Nothing marked or deleted a neighbour.";
+
+    // Undo restores and selects the deleted track, and a click marks it alone.
+    child<QAction>(window, "undoEdit").trigger();
+    EXPECT_EQ(chosen(window), "B");
+    EXPECT_TRUE(click(window, 10, 11));
+    EXPECT_EQ(markOf(bench.document(), b, 0), (model::Mark{.x = 10, .y = 11}));
+    EXPECT_EQ(markOf(bench.document(), idOf(bench.document(), "A"), 0), std::nullopt);
+    EXPECT_EQ(markOf(bench.document(), idOf(bench.document(), "C"), 0), std::nullopt);
+}
+
+struct NewTrack
+{
+    const char* action;
+    const char* name; ///< The English pattern of its names, without the number.
+    Family family;
+    const char* suffix; ///< What the list adds to the name.
+    const char* hint;
+};
+
+const std::vector<NewTrack>& newTracks()
+{
+    static const std::vector<NewTrack> list{
+        {.action = "newPointMass",
+         .name = "Point Mass ",
+         .family = Family::PointMass,
+         .suffix = "",
+         .hint = "Shift-click the image to mark the selected point mass."},
+        {.action = "newVector",
+         .name = "Vector ",
+         .family = Family::Vector,
+         .suffix = " (vector)",
+         .hint = "Shift-click the vector tail, then its tip. Escape cancels."},
+    };
+    return list;
+}
+
+TEST(TrackUi, NewTakesTheNextNameThatNoKindOfTrackHas)
+{
+    for (const auto& created : newTracks())
+    {
+        // The other editable kind, a preserved track, a tool and the track that the list leaves out.
+        for (const auto* blocker :
+             {created.family == Family::PointMass ? "Vector" : "PointMass", "CenterOfMass", "TapeMeasure", "PerspectiveTrack"})
+        {
+            SCOPED_TRACE(std::string(created.action) + " with a " + blocker);
+            const QTemporaryDir folder;
+            // One track of the action's own kind, so its first choice is number 2, which the other track has already.
+            const auto first = std::string(created.name) + "2";
+            const Bench bench(writeExperiment(
+                folder, "names.trk", {created.family == Family::PointMass ? massTrack("own") : vectorTrack("own"), track(blocker, first)}));
+            auto& window = *bench.window;
+            ASSERT_TRUE(model::trackLabelInUse(bench.document(), first));
+            const auto before = bench.snapshot();
+            child<QAction>(window, created.action).trigger();
+
+            const auto name = std::string(created.name) + "3";
+            EXPECT_EQ(chosen(window), QString::fromStdString(name) + created.suffix);
+            EXPECT_EQ(bench.document().object(idOf(bench.document(), name))->family(), created.family);
+            EXPECT_EQ(bench.document().objects().size(), before.objects().size() + 1);
+            EXPECT_EQ(status(window), created.hint);
+            // One step, and a second track takes the number after it.
+            child<QAction>(window, created.action).trigger();
+            EXPECT_EQ(chosen(window), QString(created.name) + "4" + created.suffix);
+            child<QAction>(window, "undoEdit").trigger();
+            child<QAction>(window, "undoEdit").trigger();
+            EXPECT_FALSE(child<QAction>(window, "undoEdit").isEnabled());
+            EXPECT_EQ(motrack::listedTrackRows(bench.document()), motrack::listedTrackRows(before));
+        }
+    }
+}
+
+/// Runs a callback when the interface asks for the translation of one text, and translates nothing.
+class TextWatcher final : public QTranslator
+{
+  public:
+    TextWatcher(QString text, std::function<void()> run) : m_Text(std::move(text)), m_Run(std::move(run))
+    {
+        QCoreApplication::installTranslator(this);
+    }
+
+    ~TextWatcher() override
+    {
+        QCoreApplication::removeTranslator(this);
+    }
+
+    TextWatcher(const TextWatcher&) = delete;
+    TextWatcher& operator=(const TextWatcher&) = delete;
+    TextWatcher(TextWatcher&&) = delete;
+    TextWatcher& operator=(TextWatcher&&) = delete;
+
+    [[nodiscard]] bool isEmpty() const override
+    {
+        return false;
+    }
+
+    QString translate(const char* /*context*/, const char* source, const char* /*disambiguation*/, int /*n*/) const override
+    {
+        if (m_Run && m_Text == QString::fromUtf8(source))
+        {
+            std::exchange(m_Run, {})();
+        }
+        return {};
+    }
+
+    [[nodiscard]] bool ran() const
+    {
+        return !m_Run;
+    }
+
+  private:
+    QString m_Text;
+    mutable std::function<void()> m_Run;
+};
+
+TEST(TrackUi, NewSaysThatItsNameWasTakenMeanwhileAndChangesNothing)
+{
+    for (const auto& created : newTracks())
+    {
+        SCOPED_TRACE(created.action);
+        const QTemporaryDir folder;
+        const Bench bench(writeExperiment(folder, "taken.trk", {massTrack("A"), vectorTrack("v")}, "A"));
+        auto& window = *bench.window;
+        const auto name = std::string(created.name) + "2";
+        std::optional<TrackerDocument> taken;
+        std::uint64_t revision = 0;
+        {
+            // The action asks for its hint after it has chosen the name and before it creates the track. Just then, the
+            // other track takes that name.
+            const TextWatcher watcher(
+                created.hint,
+                [&]
+                {
+                    ASSERT_FALSE(model::trackLabelInUse(bench.document(), name));
+                    const auto* other = created.family == Family::PointMass ? "v" : "A";
+                    bench.elsewhere(
+                        SetField{.object = idOf(bench.document(), other), .field = "name", .before = std::string(other), .after = name});
+                    taken = bench.document();
+                    revision = bench.edits().revision();
+                });
+            child<QAction>(window, created.action).trigger();
+            EXPECT_TRUE(watcher.ran());
+        }
+        ASSERT_TRUE(taken);
+        EXPECT_EQ(status(window), NAME_IN_USE);
+        EXPECT_EQ(bench.document(), taken);
+        EXPECT_EQ(bench.edits().revision(), revision);
+        EXPECT_EQ(listed(window).size(), 2);
+
+        // The next attempt chooses again.
+        child<QAction>(window, created.action).trigger();
+        EXPECT_EQ(chosen(window), QString(created.name) + "3" + created.suffix);
+        EXPECT_EQ(status(window), created.hint);
+    }
+}
+
+TEST(TrackUi, TheNamesOfNewTracksAreValidAndDifferInEveryLanguage)
+{
+    const QDir catalogs(QString::fromUtf8(MOTRACK_TRANSLATIONS));
+    int loaded = 0;
+    for (const auto& file : catalogs.entryList({"motrack_*.qm"}))
+    {
+        SCOPED_TRACE(file.toStdString());
+        QTranslator translator;
+        ASSERT_TRUE(translator.load(catalogs.filePath(file)));
+        ASSERT_TRUE(QCoreApplication::installTranslator(&translator));
+        const auto remove = qScopeGuard([&] { QCoreApplication::removeTranslator(&translator); });
+        for (const auto* pattern : {"Point Mass %1", "Vector %1"})
+        {
+            const auto one = motrack::MainWindow::tr(pattern).arg(1).toStdString();
+            const auto two = motrack::MainWindow::tr(pattern).arg(2).toStdString();
+            EXPECT_TRUE(model::isTrackerTrackName(one)) << one;
+            EXPECT_TRUE(model::isTrackerTrackName(two)) << two;
+            EXPECT_NE(one, two) << "New would never find a free name.";
+        }
+        ++loaded;
+    }
+    EXPECT_GE(loaded, 31);
+}
+
+TEST(TrackUi, ARefusedRenameKeepsTheTypedNameAndSaysWhy)
+{
+    const QTemporaryDir folder;
+    const Bench bench(writeExperiment(folder,
+                                      "rename.trk",
+                                      {massTrack("A"),
+                                       massTrack("B"),
+                                       vectorTrack("v"),
+                                       track("CenterOfMass", "cm"),
+                                       track("TapeMeasure", "tape"),
+                                       track("PerspectiveTrack", "perspective")},
+                                      "A"));
+    auto& window = *bench.window;
+    const auto before = bench.snapshot();
+    const auto invalid = QString::fromUtf8("Tracker files cannot store this name. It must not be “null”, have more than 4096 "
+                                           "characters, or contain commas, semicolons, “]]>” or invisible characters.");
+    const std::vector<std::pair<QString, QString>> refused{
+        {"B", NAME_IN_USE},
+        {"v", NAME_IN_USE},
+        {"cm", NAME_IN_USE},
+        {"tape", NAME_IN_USE},
+        {"perspective", NAME_IN_USE},
+        {"  ", "Enter a track name."},
+        {"a,b", invalid},
+        {"null", invalid},
+    };
+    for (const auto& [name, reason] : refused)
+    {
+        SCOPED_TRACE(name.toStdString());
+        // The dialog opens again with the refused name and the reason. This time it is cancelled.
+        const DialogAnswers answers({typeName(name),
+                                     [&](QDialog& dialog)
+                                     {
+                                         EXPECT_EQ(nameDialog(dialog).textValue(), name);
+                                         EXPECT_TRUE(nameDialog(dialog).labelText().startsWith(reason))
+                                             << nameDialog(dialog).labelText().toStdString();
+                                         EXPECT_EQ(bench.document(), before);
+                                         dialog.reject();
+                                     }});
+        child<QAction>(window, "renamePointMass").trigger();
+        EXPECT_EQ(answers.given(), 2u);
+        EXPECT_EQ(bench.document(), before);
+        EXPECT_FALSE(bench.edits().canUndo());
+        EXPECT_EQ(chosen(window), "A");
+    }
+
+    // Corrected in the same dialog, the rename is one step. Its own name again is no edit, and no refusal.
+    const DialogAnswers answers({typeName("B"), typeName("Ball"), typeName("Ball")});
+    child<QAction>(window, "renamePointMass").trigger();
+    EXPECT_EQ(chosen(window), "Ball");
+    EXPECT_EQ(answers.given(), 2u);
+    const auto revision = bench.edits().revision();
+    child<QAction>(window, "renamePointMass").trigger();
+    EXPECT_EQ(answers.given(), 3u);
+    EXPECT_EQ(bench.edits().revision(), revision);
+    child<QAction>(window, "undoEdit").trigger();
+    EXPECT_FALSE(bench.edits().canUndo());
+    EXPECT_EQ(chosen(window), "A");
+}
+
+TEST(TrackUi, ARefusedMassKeepsTheTypedMassAndSaysWhy)
+{
+    const QTemporaryDir folder;
+    const Bench bench(writeExperiment(folder, "mass.trk", {massTrack("A")}));
+    auto& window = *bench.window;
+    const auto before = bench.snapshot();
+    const DialogAnswers answers({typeMass("1e-40"),
+                                 [&](QDialog& dialog)
+                                 {
+                                     QStringList texts;
+                                     for (const auto* label : dialog.findChildren<QLabel*>())
+                                     {
+                                         texts.push_back(label->text());
+                                     }
+                                     EXPECT_TRUE(texts.join('\n').contains("Enter a mass of at least 1")) << texts.join('\n').toStdString();
+                                     auto* field = dialog.findChild<QLineEdit*>("numberInput");
+                                     ASSERT_NE(field, nullptr);
+                                     EXPECT_DOUBLE_EQ(field->text().toDouble(), 1e-40);
+                                     EXPECT_EQ(bench.document(), before);
+                                     field->setText("2.5");
+                                     dialog.accept();
+                                 }});
+    child<QAction>(window, "setPointMassValue").trigger();
+    EXPECT_EQ(answers.given(), 2u);
+    EXPECT_EQ(std::get<model::PointMassState>(*bench.document().object(idOf(bench.document(), "A"))->value).mass, 2.5);
+    child<QAction>(window, "undoEdit").trigger();
+    EXPECT_FALSE(bench.edits().canUndo());
+}
+
+TEST(TrackUi, AnythingStartedBeforeAChangeElsewhereIsDroppedWithAMessage)
+{
+    const motrack::CalibrationDistance distance{
+        .frame = 0, .imageDeltaX = 10, .imageDeltaY = 0, .knownLength = 5, .defaultOriginX = 0, .defaultOriginY = 0, .unit = "cm"};
+    struct Case
+    {
+        const char* name;
+        std::function<void(Bench&)> elsewhere;                                   ///< The change made meanwhile.
+        std::function<void(Bench&, const std::function<void()>& meanwhile)> run; ///< The action, around that change.
+    };
+    const auto nameOfA = [](std::string name) -> std::function<void(Bench&)>
+    {
+        return [name = std::move(name)](Bench& bench)
+        {
+            bench.elsewhere(SetField{.object = idOf(bench.document(), "A"), .field = "name", .before = std::string("A"), .after = name});
+        };
+    };
+    const auto massOfA = [](Bench& bench)
+    {
+        const auto a = idOf(bench.document(), "A");
+        bench.elsewhere(SetField{.object = a, .field = "mass", .before = osp::DecodeError::Missing, .after = 9.0});
+    };
+    const auto removeA = [](Bench& bench)
+    {
+        bench.elsewhere(model::Remove{.object = idOf(bench.document(), "A")});
+    };
+    const auto sampleOfV = [](Bench& bench)
+    {
+        const auto v = idOf(bench.document(), "v");
+        bench.elsewhere(SetField{.object = v,
+                                 .field = "framedata",
+                                 .frame = 0,
+                                 .before = required(model::fieldValue(*bench.document().object(v)->value, "framedata", 0)),
+                                 .after = {}});
+    };
+    const auto calibrate = [&](Bench& bench)
+    {
+        ASSERT_TRUE(bench.edits().calibrateDistance(bench.document(), distance));
+    };
+    const auto clip = [](Bench& bench)
+    {
+        ASSERT_TRUE(bench.edits().setClipRange(bench.document(), 0, 1, 1));
+    };
+    const auto rename = [](Bench& bench, const std::function<void()>& meanwhile)
+    {
+        choose(*bench.window, "A");
+        const DialogAnswers answers({typeName("typed", meanwhile)});
+        child<QAction>(*bench.window, "renamePointMass").trigger();
+        EXPECT_EQ(answers.given(), 1u);
+    };
+    const auto mass = [](Bench& bench, const std::function<void()>& meanwhile)
+    {
+        choose(*bench.window, "A");
+        const DialogAnswers answers({typeMass("7", meanwhile)});
+        child<QAction>(*bench.window, "setPointMassValue").trigger();
+        EXPECT_EQ(answers.given(), 1u);
+    };
+    const auto vector = [](Bench& bench, const std::function<void()>& meanwhile)
+    {
+        choose(*bench.window, "v (vector)");
+        EXPECT_TRUE(click(*bench.window, 1, 2));
+        meanwhile();
+        EXPECT_TRUE(click(*bench.window, 3, 4));
+    };
+    const auto stick = [](Bench& bench, const std::function<void()>& meanwhile)
+    {
+        child<QAction>(*bench.window, "calibrationStick").trigger();
+        EXPECT_TRUE(click(*bench.window, 1, 2, false));
+        const DialogAnswers answers({[&](QDialog& dialog)
+                                     {
+                                         meanwhile();
+                                         dialog.accept();
+                                     }});
+        EXPECT_TRUE(click(*bench.window, 30, 2, false));
+        EXPECT_EQ(answers.given(), 1u);
+        EXPECT_FALSE(child<QAction>(*bench.window, "calibrationStick").isChecked());
+    };
+    const auto stickPoints = [](Bench& bench, const std::function<void()>& meanwhile)
+    {
+        child<QAction>(*bench.window, "calibrationStick").trigger();
+        EXPECT_TRUE(click(*bench.window, 1, 2, false));
+        meanwhile();
+        EXPECT_TRUE(click(*bench.window, 30, 2, false)); // No dialog opens: `DialogAnswers` would not be needed.
+        EXPECT_FALSE(child<QAction>(*bench.window, "calibrationStick").isChecked());
+    };
+    const auto axes = [](Bench& bench, const std::function<void()>& meanwhile)
+    {
+        child<QAction>(*bench.window, "setCoordinateAxes").trigger();
+        EXPECT_TRUE(click(*bench.window, 1, 2, false));
+        meanwhile();
+        EXPECT_TRUE(click(*bench.window, 30, 2, false));
+        EXPECT_FALSE(child<QAction>(*bench.window, "setCoordinateAxes").isChecked());
+    };
+    const auto settings = [](Bench& bench, const std::function<void()>& meanwhile)
+    {
+        const DialogAnswers answers({[&](QDialog& dialog)
+                                     {
+                                         meanwhile();
+                                         auto* stride = dialog.findChild<QSpinBox*>("clipStride");
+                                         ASSERT_NE(stride, nullptr);
+                                         stride->setValue(2);
+                                         dialog.accept();
+                                     }});
+        child<QAction>(*bench.window, "clipSettings").trigger();
+        EXPECT_EQ(answers.given(), 1u);
+    };
+    const auto menu = [](const char* item)
+    {
+        return [item](Bench& bench, const std::function<void()>& meanwhile)
+        {
+            auto& opened = rowMenu(*bench.window, "A");
+            meanwhile();
+            opened.findChild<QAction*>(item)->trigger();
+            close(opened);
+        };
+    };
+    const std::vector<Case> cases{
+        {.name = "rename, renamed", .elsewhere = nameOfA("other"), .run = rename},
+        {.name = "rename, removed", .elsewhere = removeA, .run = rename},
+        {.name = "mass, changed", .elsewhere = massOfA, .run = mass},
+        {.name = "mass, removed", .elsewhere = removeA, .run = mass},
+        {.name = "vector tip, sample changed", .elsewhere = sampleOfV, .run = vector},
+        {.name = "calibration dialog, calibrated", .elsewhere = calibrate, .run = stick},
+        {.name = "calibration endpoints, calibrated", .elsewhere = calibrate, .run = stickPoints},
+        {.name = "axes, calibrated", .elsewhere = calibrate, .run = axes},
+        {.name = "clip settings, changed", .elsewhere = clip, .run = settings},
+        {.name = "row menu rename, removed", .elsewhere = removeA, .run = menu("renameRowTrack")},
+        {.name = "row menu delete, removed", .elsewhere = removeA, .run = menu("removeRowTrack")},
+        {.name = "row menu mass, removed", .elsewhere = removeA, .run = menu("setRowMass")},
+    };
+    for (const auto& item : cases)
+    {
+        SCOPED_TRACE(item.name);
+        const QTemporaryDir folder;
+        Bench bench(writeExperiment(folder, "elsewhere.trk", {massTrack("A"), massTrack("B"), vectorTrack("v")}));
+        std::optional<TrackerDocument> changed;
+        std::uint64_t revision = 0;
+        item.run(bench,
+                 [&]
+                 {
+                     item.elsewhere(bench);
+                     changed = bench.document();
+                     revision = bench.edits().revision();
+                 });
+        ASSERT_TRUE(changed) << "The change elsewhere was never made.";
+        EXPECT_EQ(status(*bench.window), STALE);
+        EXPECT_EQ(bench.document(), changed);
+        EXPECT_EQ(bench.edits().revision(), revision);
+    }
+}
+
+TEST(TrackUi, AnythingStartedBeforeAReplacementLeavesTheNewDocumentAlone)
+{
+    const QTemporaryDir folder;
+    // The same identities, 1 to 3, with the same values, name other tracks in the second experiment.
+    const auto first = writeExperiment(folder, "first.trk", {massTrack("A"), massTrack("B"), vectorTrack("v")}, "A");
+    const auto second = writeExperiment(folder, "second.trk", {massTrack("one"), massTrack("two"), vectorTrack("three")}, "two");
+    struct Case
+    {
+        const char* name;
+        bool message; ///< Some tools end when another document opens, before anything can be dropped.
+        std::function<void(motrack::MainWindow&, const std::function<void()>& replace)> run;
+    };
+    const std::vector<Case> cases{
+        {.name = "rename",
+         .message = true,
+         .run =
+             [](motrack::MainWindow& window, const std::function<void()>& replace)
+         {
+             const DialogAnswers answers({typeName("typed", replace)});
+             child<QAction>(window, "renamePointMass").trigger();
+             EXPECT_EQ(answers.given(), 1u);
+         }},
+        {.name = "mass",
+         .message = true,
+         .run =
+             [](motrack::MainWindow& window, const std::function<void()>& replace)
+         {
+             const DialogAnswers answers({typeMass("7", replace)});
+             child<QAction>(window, "setPointMassValue").trigger();
+             EXPECT_EQ(answers.given(), 1u);
+         }},
+        {.name = "row menu delete",
+         .message = true,
+         .run =
+             [](motrack::MainWindow& window, const std::function<void()>& replace)
+         {
+             auto& menu = rowMenu(window, "A");
+             replace();
+             menu.findChild<QAction*>("removeRowTrack")->trigger();
+             close(menu);
+         }},
+        {.name = "calibration dialog",
+         .message = true,
+         .run =
+             [](motrack::MainWindow& window, const std::function<void()>& replace)
+         {
+             child<QAction>(window, "calibrationStick").trigger();
+             EXPECT_TRUE(click(window, 1, 2, false));
+             const DialogAnswers answers({[&](QDialog& dialog)
+                                          {
+                                              replace();
+                                              dialog.accept();
+                                          }});
+             EXPECT_TRUE(click(window, 30, 2, false));
+             EXPECT_EQ(answers.given(), 1u);
+         }},
+        {.name = "clip settings",
+         .message = true,
+         .run =
+             [](motrack::MainWindow& window, const std::function<void()>& replace)
+         {
+             const DialogAnswers answers({[&](QDialog& dialog)
+                                          {
+                                              replace();
+                                              dialog.findChild<QSpinBox*>("clipStride")->setValue(2);
+                                              dialog.accept();
+                                          }});
+             child<QAction>(window, "clipSettings").trigger();
+             EXPECT_EQ(answers.given(), 1u);
+         }},
+        {.name = "vector tip",
+         .message = false,
+         .run =
+             [](motrack::MainWindow& window, const std::function<void()>& replace)
+         {
+             choose(window, "v (vector)");
+             EXPECT_TRUE(click(window, 1, 2));
+             replace();
+             choose(window, "three (vector)");
+             EXPECT_TRUE(click(window, 3, 4)); // A tail of its own, and no arrow.
+             choose(window, "two");
+         }},
+    };
+    for (const auto& item : cases)
+    {
+        SCOPED_TRACE(item.name);
+        motrack::MainWindow window;
+        window.show();
+        ASSERT_TRUE(window.loadProject(first));
+        ASSERT_EQ(chosen(window), "A");
+        bool replaced = false;
+        item.run(window,
+                 [&]
+                 {
+                     replaced = window.loadProject(second);
+                     EXPECT_EQ(chosen(window), "two") << "The saved selection, not the old identity.";
+                 });
+        ASSERT_TRUE(replaced);
+        if (item.message)
+        {
+            EXPECT_EQ(status(window), STALE);
+        }
+        EXPECT_EQ(listed(window), (QStringList{"one", "two", "three (vector)"}));
+        EXPECT_EQ(chosen(window), "two");
+        EXPECT_FALSE(window.isWindowModified());
+        EXPECT_FALSE(child<QAction>(window, "undoEdit").isEnabled());
+        // A mark after the replacement goes to the track that is selected now.
+        EXPECT_TRUE(click(window, 8, 9));
+        ASSERT_EQ(child<QTableWidget>(window, "marksTable").rowCount(), 1);
+        EXPECT_EQ(child<QTableWidget>(window, "marksTable").item(0, 0)->text(), "two");
+    }
+}
+
+TEST(TrackUi, ARowsMenuActsOnItsRowAndUndoSelectsWhatItRestores)
+{
+    const QTemporaryDir folder;
+    const Bench bench(writeExperiment(folder, "rows.trk", {massTrack("A"), massTrack("B"), massTrack("C")}));
+    auto& window = *bench.window;
+    auto& list = child<QListView>(window, "trackList");
+    auto& undo = child<QAction>(window, "undoEdit");
+    auto& redo = child<QAction>(window, "redoEdit");
+    choose(window, "C");
+    QTest::mouseClick(list.viewport(), Qt::RightButton, {}, list.visualRect(list.model()->index(0, 0)).center());
+    EXPECT_EQ(chosen(window), "C") << "A right click selects nothing.";
+    auto& menu = rowMenu(window, "A");
+    menu.findChild<QAction*>("removeRowTrack")->trigger();
+    close(menu);
+    EXPECT_EQ(listed(window), (QStringList{"B", "C"}));
+    EXPECT_EQ(chosen(window), "C");
+    undo.trigger();
+    EXPECT_EQ(listed(window), (QStringList{"A", "B", "C"}));
+    EXPECT_EQ(chosen(window), "A");
+    redo.trigger();
+    EXPECT_TRUE(chosen(window).isEmpty());
+    EXPECT_EQ(status(window), "Redo removed A.");
+
+    // Any other step keeps the selection and names the track it changed.
+    undo.trigger();
+    choose(window, "C");
+    auto& rename = rowMenu(window, "B");
+    {
+        const DialogAnswers answers({typeName("Ball")});
+        rename.findChild<QAction*>("renameRowTrack")->trigger();
+        EXPECT_EQ(answers.given(), 1u);
+    }
+    close(rename);
+    EXPECT_EQ(chosen(window), "C");
+    undo.trigger();
+    EXPECT_EQ(status(window), "Undo changed B.");
+    EXPECT_EQ(chosen(window), "C");
+    redo.trigger();
+    EXPECT_EQ(status(window), "Redo changed Ball.");
+    EXPECT_EQ(chosen(window), "C");
+    child<QAction>(window, "newVector").trigger();
+    EXPECT_EQ(chosen(window), "Vector 1 (vector)");
+    choose(window, "C");
+    undo.trigger();
+    EXPECT_EQ(status(window), "Undo removed Vector 1 (vector).");
+    EXPECT_EQ(chosen(window), "C");
+    redo.trigger();
+    EXPECT_EQ(chosen(window), "Vector 1 (vector)");
+
+    // A step that no longer fits the document is refused, says so and changes nothing.
+    const auto ball = idOf(bench.document(), "Ball");
+    choose(window, "C");
+    bench.elsewhere(SetField{.object = ball, .field = "mass", .before = osp::DecodeError::Missing, .after = 2.0});
+    auto parts = bench.document().parts();
+    for (auto& object : parts.objects)
+    {
+        if (object.id == ball)
+        {
+            auto state = std::get<model::PointMassState>(*object.value);
+            state.mass = 3.0;
+            object.value = std::make_shared<const model::TypedValue>(state);
+        }
+    }
+    auto changed = TrackerDocument::assemble(std::move(parts));
+    ASSERT_TRUE(changed);
+    bench.edits().update(bench.document(), *std::move(changed));
+    const auto before = bench.snapshot();
+    undo.trigger();
+    EXPECT_EQ(status(window), STALE);
+    EXPECT_EQ(bench.document(), before);
+    EXPECT_EQ(chosen(window), "C");
+}
+
+/// Holds every thread of a pool, so that what is started meanwhile waits until it is released.
+class HeldPool
+{
+  public:
+    explicit HeldPool(QThreadPool& pool) : m_Pool(&pool), m_Threads(pool.maxThreadCount())
+    {
+        for (int thread = 0; thread < m_Threads; ++thread)
+        {
+            pool.start(
+                [this]
+                {
+                    m_Entered.release();
+                    static_cast<void>(m_Release.tryAcquire(1, 10'000));
+                });
+        }
+        m_Held = m_Entered.tryAcquire(m_Threads, 5'000);
+    }
+
+    ~HeldPool()
+    {
+        release();
+        static_cast<void>(m_Pool->waitForDone(5'000));
+    }
+
+    HeldPool(const HeldPool&) = delete;
+    HeldPool& operator=(const HeldPool&) = delete;
+    HeldPool(HeldPool&&) = delete;
+    HeldPool& operator=(HeldPool&&) = delete;
+
+    [[nodiscard]] bool held() const
+    {
+        return m_Held;
+    }
+
+    void release()
+    {
+        m_Release.release(std::exchange(m_Threads, 0));
+    }
+
+  private:
+    QThreadPool* m_Pool;
+    int m_Threads;
+    QSemaphore m_Entered;
+    QSemaphore m_Release;
+    bool m_Held = false;
+};
+
+TEST(TrackUi, AnAutoTrackerRunMarksItsOwnTrackOrNothing)
+{
+    enum class Meanwhile : std::uint8_t
+    {
+        Nothing,
+        AnEarlierRowRemoved,
+        ItsTrackRemovedByUndo,
+        TheFrameMarked,
+        AnotherTrackSelected,
+    };
+    for (const auto meanwhile : {Meanwhile::Nothing,
+                                 Meanwhile::AnEarlierRowRemoved,
+                                 Meanwhile::ItsTrackRemovedByUndo,
+                                 Meanwhile::TheFrameMarked,
+                                 Meanwhile::AnotherTrackSelected})
+    {
+        SCOPED_TRACE(static_cast<int>(meanwhile));
+        const QTemporaryDir folder;
+        const Bench bench(
+            writeExperiment(folder, "run.trk", {massTrack("A"), massTrack("Ball", {{0, {.x = 22, .y = 22}}}), massTrack("C")}, "Ball"));
+        auto& window = *bench.window;
+        auto& action = child<QAction>(window, "autoTracker");
+        auto& slider = child<QSlider>(window, "stepSlider");
+        const auto a = idOf(bench.document(), "A");
+        const auto c = idOf(bench.document(), "C");
+        auto tracked = idOf(bench.document(), "Ball");
+        if (meanwhile == Meanwhile::ItsTrackRemovedByUndo)
+        {
+            child<QAction>(window, "newPointMass").trigger();
+            tracked = required(idOf(bench.document(), "Point Mass 4").isValid() ? std::optional(idOf(bench.document(), "Point Mass 4"))
+                                                                                : std::nullopt);
+            ASSERT_TRUE(click(window, 22, 22));
+            slider.setValue(0);
+        }
+        ASSERT_TRUE(action.isEnabled());
+        HeldPool held(bench.workspace->services()->analysisPool());
+        ASSERT_TRUE(held.held());
+        const std::weak_ptr<const motrack::LegacyProject> cached = bench.workspace->session().legacyView(bench.id);
+        action.trigger();
+        slider.setValue(1); // The match of this frame waits for the held pool.
+        ASSERT_TRUE(action.isChecked());
+        switch (meanwhile)
+        {
+        case Meanwhile::Nothing:
+            break;
+        case Meanwhile::AnEarlierRowRemoved:
+            bench.elsewhere(model::Remove{.object = a}); // Every later track moves up a row.
+            break;
+        case Meanwhile::ItsTrackRemovedByUndo:
+            ASSERT_TRUE(bench.edits().undo(bench.document()));
+            ASSERT_TRUE(bench.edits().undo(bench.document()));
+            ASSERT_EQ(bench.document().object(tracked), nullptr);
+            break;
+        case Meanwhile::TheFrameMarked:
+            bench.elsewhere(model::setMark(bench.document(), tracked, 1, model::Mark{.x = 5, .y = 6}).value());
+            break;
+        case Meanwhile::AnotherTrackSelected:
+            choose(window, "C");
+            EXPECT_FALSE(action.isChecked());
+            break;
+        }
+        const auto before = bench.snapshot();
+        const auto revision = bench.edits().revision();
+        held.release();
+        ASSERT_TRUE(bench.workspace->services()->analysisPool().waitForDone(5'000));
+        ASSERT_TRUE(QTest::qWaitFor([&] { return !action.isChecked(); }));
+        QCoreApplication::processEvents();
+
+        if (meanwhile == Meanwhile::Nothing || meanwhile == Meanwhile::AnEarlierRowRemoved)
+        {
+            EXPECT_EQ(markOf(bench.document(), tracked, 1), (model::Mark{.x = 28, .y = 22}));
+            EXPECT_EQ(markOf(bench.document(), tracked, 2), (model::Mark{.x = 34, .y = 22}));
+            EXPECT_EQ(status(window), "AutoTracker reached the end of the clip.");
+            EXPECT_EQ(chosen(window), "Ball");
+        }
+        else
+        {
+            EXPECT_EQ(bench.document(), before);
+            EXPECT_EQ(bench.edits().revision(), revision);
+        }
+        if (meanwhile == Meanwhile::Nothing)
+        {
+            EXPECT_FALSE(cached.expired()) << "A run of marks must not rebuild the legacy view.";
+        }
+        else if (meanwhile == Meanwhile::ItsTrackRemovedByUndo)
+        {
+            EXPECT_EQ(status(window), "AutoTracker stopped because its track is no longer in this experiment.");
+            EXPECT_TRUE(chosen(window).isEmpty());
+        }
+        else if (meanwhile == Meanwhile::TheFrameMarked)
+        {
+            EXPECT_EQ(status(window), "AutoTracker stopped at an existing mark.");
+            EXPECT_EQ(markOf(bench.document(), tracked, 1), (model::Mark{.x = 5, .y = 6}));
+        }
+        for (const auto other : {a, c})
+        {
+            for (int frame = 0; frame < 3; ++frame)
+            {
+                EXPECT_EQ(markOf(bench.document(), other, frame), std::nullopt) << other.value << " at " << frame;
+            }
+        }
+    }
+}
+
+TEST(TrackUi, AMatchOfAReplacedDocumentMarksNothingInTheNewOne)
+{
+    const QTemporaryDir folder;
+    const std::map<int, model::Mark> start{{0, {.x = 22, .y = 22}}};
+    const auto first = writeExperiment(folder, "first.trk", {massTrack("A", start)});
+    const auto second = writeExperiment(folder, "second.trk", {massTrack("other", start)});
+    motrack::MainWindow window;
+    window.show();
+    ASSERT_TRUE(window.loadProject(first));
+    auto& action = child<QAction>(window, "autoTracker");
+    auto& marks = child<QTableWidget>(window, "marksTable");
+    auto& pool = window.executionServices().analysisPool();
+    HeldPool held(pool);
+    ASSERT_TRUE(held.held());
+    action.trigger();
+    child<QSlider>(window, "stepSlider").setValue(1);
+    ASSERT_TRUE(action.isChecked());
+    ASSERT_TRUE(window.loadProject(second));
+    EXPECT_FALSE(action.isChecked());
+    held.release();
+    ASSERT_TRUE(pool.waitForDone(5'000));
+    QCoreApplication::processEvents();
+    ASSERT_EQ(marks.rowCount(), 1);
+    EXPECT_EQ(marks.item(0, 0)->text(), "other");
+    EXPECT_FALSE(window.isWindowModified());
+}
+
+TEST(TrackUi, EveryTabHasItsOwnSelectionAndAReopenedEditorStartsAgain)
+{
+    const QTemporaryDir folder;
+    const auto path = writeExperiment(folder, "tabs.trk", {massTrack("A"), massTrack("B"), track("CoordAxes", "axes")}, "B");
+    Bench first(path);
+    const Bench second(path, first.workspace);
+    ASSERT_NE(first.id, second.id);
+    EXPECT_EQ(chosen(*first.window), "B");
+    EXPECT_EQ(chosen(*second.window), "B");
+    choose(*first.window, "A");
+    EXPECT_EQ(chosen(*second.window), "B");
+
+    // Both experiments number their tracks alike. Each editor edits its own.
+    child<QAction>(*first.window, "removePointMass").trigger();
+    EXPECT_EQ(listed(*first.window), (QStringList{"B", "axes"}));
+    EXPECT_EQ(listed(*second.window), (QStringList{"A", "B", "axes"}));
+    EXPECT_EQ(chosen(*second.window), "B");
+    EXPECT_TRUE(click(*second.window, 3, 4));
+    EXPECT_EQ(markOf(second.document(), idOf(second.document(), "B"), 0), (model::Mark{.x = 3, .y = 4}));
+    EXPECT_EQ(markOf(first.document(), idOf(first.document(), "B"), 0), std::nullopt);
+
+    // Selecting is not an edit and is not kept: a reopened editor applies the Open rule again.
+    const auto revision = second.edits().revision();
+    choose(*second.window, "axes");
+    EXPECT_EQ(second.edits().revision(), revision);
+    EXPECT_TRUE(chosen(*first.window).isEmpty());
+    first.open();
+    EXPECT_EQ(chosen(*first.window), "B");
+    EXPECT_EQ(chosen(*second.window), "axes");
+}
+
+TEST(TrackUi, TheListDockHidesNeverFloatsAndOffersTheNewActions)
+{
+    const QTemporaryDir folder;
+    const Bench bench(writeExperiment(folder, "dock.trk", {massTrack("A")}));
+    const auto& window = *bench.window;
+    auto& dock = child<QDockWidget>(window, "trackDock");
+    auto& list = child<QListView>(window, "trackList");
+    auto& toggle = child<QAction>(window, "showTracks");
+    EXPECT_EQ(dock.windowTitle(), "Tracks");
+    EXPECT_EQ(toggle.text(), "Tracks");
+    EXPECT_EQ(list.accessibleName(), "Tracks");
+    EXPECT_EQ(list.editTriggers(), QAbstractItemView::NoEditTriggers);
+    EXPECT_EQ(dock.features(), QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
+    EXPECT_TRUE(dock.isVisible());
+    toggle.trigger();
+    EXPECT_FALSE(dock.isVisible());
+    toggle.trigger();
+    EXPECT_TRUE(dock.isVisible());
+    EXPECT_EQ(child<QToolButton>(window, "newTrack").menu()->actions(),
+              (QList<QAction*>{&child<QAction>(window, "newPointMass"), &child<QAction>(window, "newVector")}));
 }
 
 } // namespace
