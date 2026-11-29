@@ -218,8 +218,11 @@ class MainTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             self.assertEqual(self.run_main(folder, "not JSON"), (1, ""))
             self.assertEqual(self.run_main(folder, "{}", None), (1, ""))
-            for text in ("{}", "[]", '{"pull_request": null}', '{"pull_request": {"base": {"ref": "main"}}}'):
-                self.assertEqual(self.run_main(folder, text, "pull_request"), (1, ""), text)
+            # Without git: an incomplete event is an error whatever is checked out.
+            with mock.patch.object(scope, "_git", return_value=b"1 2"):
+                for text in ("{}", "[]", '{"pull_request": null}', '{"pull_request": {"base": {"ref": "main"}}}',
+                             '{"pull_request": {"base": {"ref": "other"}}}', '{"pull_request": {"head": {"sha": "2"}}}'):
+                    self.assertEqual(self.run_main(folder, text, "pull_request"), (1, ""), text)
             with mock.patch.object(scope, "_git", side_effect=git_error):
                 self.assertEqual(self.run_main(folder, json.dumps(event("1" * 40)), "pull_request"), (1, ""))
 

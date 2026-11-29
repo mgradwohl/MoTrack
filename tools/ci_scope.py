@@ -68,11 +68,12 @@ def decide(event_name: str, event: dict, root: Path) -> tuple[bool, str]:
     """Whether CI may skip its long steps, and why."""
     if event_name != "pull_request":
         return False, f"the event is {event_name!r}, not a pull request"
-    request = event["pull_request"]
-    if request["base"]["ref"] != "main":
+    # Both are read first, so an incomplete event is an error whatever is checked out.
+    base, head = event["pull_request"]["base"]["ref"], event["pull_request"]["head"]["sha"]
+    if base != "main":
         return False, "the pull request does not target main"
     _, *parents = _git(root, "rev-list", "--parents", "--max-count=1", "HEAD").decode("ascii").split()
-    if len(parents) != 2 or parents[1] != request["head"]["sha"]:
+    if len(parents) != 2 or parents[1] != head:
         return False, "the checked-out commit is not GitHub's merge of the pull request's head"
     changed = changes(root, parents[0], "HEAD")
     if not changed:
