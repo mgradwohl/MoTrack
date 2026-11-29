@@ -690,64 +690,13 @@ bool flashMovieCut(FileBytes& file, std::optional<qint64> indexed)
     }
 }
 
-/// MPEG program stream: packs, system headers and packets that each give their length. Following them from the
-/// start would read the whole of a large file, so this starts near its end at the first start code from which
-/// complete packets lead to the end of the file or beyond it. Their start codes cannot occur in video. A picture
-/// can go on in the next packet, so the last one is never known to be whole.
+/// MPEG program stream. Following its parts from the start would read the whole of a large file, so this looks only
+/// near its end. A picture can go on in the next packet, so the last one is never known to be whole.
 bool programStreamCut(FileBytes& file)
 {
     constexpr qint64 TAIL = qint64{256} * 1024; // Longer than any packet (65541 bytes) with the pack around it.
-    static constexpr QByteArrayView START_CODE("\0\0\1", 3);
-    constexpr unsigned END = 0xB9;
-    constexpr unsigned PACK = 0xBA;
-    const auto bytes = file.read(std::max<qint64>(0, file.size() - TAIL), TAIL);
-    const QByteArrayView view(bytes);
-    // The length of the part at an offset, or nothing if none starts there. Where the file ends inside the fields
-    // that give the length, this is the smallest length, which is more than is left of the file.
-    const auto lengthAt = [view](qsizetype at) -> std::optional<qsizetype>
-    {
-        const auto part = view.sliced(at);
-        if (part.size() < 4 || !part.startsWith(START_CODE) || byteAt(part, 3) < END)
-        {
-            return std::nullopt;
-        }
-        if (byteAt(part, 3) == END)
-        {
-            return 4;
-        }
-        if (byteAt(part, 3) != PACK)
-        {
-            return part.size() < 6 ? 6 : 6 + static_cast<qsizetype>(qFromBigEndian<quint16>(part.data() + 4));
-        }
-        if (part.size() < 5 || (byteAt(part, 4) & 0xF0U) == 0x20U)
-        {
-            return 12; // MPEG-1
-        }
-        if ((byteAt(part, 4) & 0xC0U) != 0x40U)
-        {
-            return std::nullopt;
-        }
-        return part.size() < 14 ? 14 : 14 + static_cast<qsizetype>(byteAt(part, 13) & 0x07U); // MPEG-2, with stuffing
-    };
-    for (auto start = view.indexOf(START_CODE); start >= 0; start = view.indexOf(START_CODE, start + 1))
-    {
-        auto at = start;
-        auto length = lengthAt(at);
-        while (length && *length < view.size() - at)
-        {
-            at += *length;
-            length = lengthAt(at);
-        }
-        if (length)
-        {
-            return *length > view.size() - at;
-        }
-        if (at > start && view.sliced(at) == START_CODE)
-        {
-            return true; // The file ends after a start code, before the byte that says what it starts.
-        }
-    }
-    return false;
+    const auto tail = file.read(std::max<qint64>(0, file.size() - TAIL), TAIL);
+    return detail::checkProgramStreamTail(tail).cut;
 }
 
 /// MPEG transport stream: packets of one size, which each start with the same byte. They carry larger (PES) packets,
@@ -899,6 +848,71 @@ bool partsShowCut(PartsOf container, FileBytes& file)
         return flashMovieCut(file, std::nullopt);
     }
     return false;
+}
+
+ProgramStreamTail checkProgramStreamTail(QByteArrayView tail)
+{
+    static constexpr QByteArrayView START_CODE("\0\0\1", 3);
+    constexpr unsigned END = 0xB9;
+    constexpr unsigned PACK = 0xBA;
+    // The length of the part at an offset, or nothing if none starts there. Where the file ends inside the fields
+    // that give the length, this is the smallest length, which is more than is left of the file.
+    const auto lengthAt = [tail](qsizetype at) -> std::optional<qsizetype>
+    {
+        const auto part = tail.sliced(at);
+        if (part.size() < 4 || !part.startsWith(START_CODE) || byteAt(part, 3) < END)
+        {
+            return std::nullopt;
+        }
+        if (byteAt(part, 3) == END)
+        {
+            return 4;
+        }
+        if (byteAt(part, 3) != PACK)
+        {
+            return part.size() < 6 ? 6 : 6 + static_cast<qsizetype>(qFromBigEndian<quint16>(part.data() + 4));
+        }
+        if (part.size() < 5 || (byteAt(part, 4) & 0xF0U) == 0x20U)
+        {
+            return 12; // MPEG-1
+        }
+        if ((byteAt(part, 4) & 0xC0U) != 0x40U)
+        {
+            return std::nullopt;
+        }
+        return part.size() < 14 ? 14 : 14 + static_cast<qsizetype>(byteAt(part, 13) & 0x07U); // MPEG-2, with stuffing
+    };
+    // The places from which the parts led nowhere. They lead nowhere from any earlier start too, so they are not
+    // followed again. The one exception is a start code that the file ends directly after, because it shows a cut
+    // only when a part leads to it. It is marked here without showing one only when it was itself the start. Starts
+    // are tried in order and parts only lead forward, so no later start leads back to it.
+    std::vector<bool> followed(static_cast<std::size_t>(tail.size()));
+    qsizetype places = 0;
+    for (auto start = tail.indexOf(START_CODE); start >= 0; start = tail.indexOf(START_CODE, start + 1))
+    {
+        for (auto at = start; !followed.at(static_cast<std::size_t>(at));)
+        {
+            followed.at(static_cast<std::size_t>(at)) = true;
+            ++places;
+            const auto length = lengthAt(at);
+            const auto left = tail.size() - at;
+            if (!length)
+            {
+                if (at > start && tail.sliced(at) == START_CODE)
+                {
+                    // The file ends after a start code, before the byte that says what it starts.
+                    return {.cut = true, .places = places};
+                }
+                break;
+            }
+            if (*length >= left)
+            {
+                return {.cut = *length > left, .places = places};
+            }
+            at += *length;
+        }
+    }
+    return {.cut = false, .places = places};
 }
 
 std::optional<RgbaLayout> paddedRgbaLayout(int width, int height)

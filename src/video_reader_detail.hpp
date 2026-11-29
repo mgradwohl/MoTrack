@@ -7,6 +7,7 @@
 #include "video_reader.hpp"
 
 #include <QByteArray>
+#include <QByteArrayView>
 #include <QImage>
 
 #include <cstddef>
@@ -148,6 +149,19 @@ enum class PartsOf : std::uint8_t
 /// first part: the reader starts Matroska and Flash Video at the last place in FFmpeg's index. If `file` has failed()
 /// afterwards, the result means nothing, and the reader takes it that nothing shows a cut.
 [[nodiscard]] bool partsShowCut(PartsOf container, FileBytes& file);
+
+struct ProgramStreamTail
+{
+    /// The file ends inside a part.
+    bool cut = false;
+    /// How many places were checked for a part. None is checked twice, so there are at most as many as bytes.
+    qsizetype places = 0;
+};
+
+/// Whether the last bytes of an MPEG program stream show that the file was cut short (#415). It is made of packs,
+/// system headers and packets, which each give their length. The first start code in `tail` from which complete
+/// parts lead to its end or beyond it decides. The start codes of these parts cannot occur in video.
+[[nodiscard]] ProgramStreamTail checkProgramStreamTail(QByteArrayView tail);
 
 /// A frame at or just before the end of a movie, as far as it matters to whether the frame is shown (#415).
 struct EndFrame

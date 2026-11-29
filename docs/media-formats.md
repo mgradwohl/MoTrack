@@ -158,7 +158,8 @@ before the end changes nothing.
   with more parts than that may not be reported**. Nor does it show that the last frame is not whole, so one that
   FFmpeg does not mark can be shown. The limit covers 36 hours of fragmented MP4 with one-second fragments of two
   boxes, but only 72 minutes when each of 30 frames a second is a fragment of its own. `FileBytes` in
-  `src/video_reader_detail.hpp` gives more examples, worked out and not measured.
+  `src/video_reader_detail.hpp` gives more examples, worked out and not measured. The check of a program stream
+  reads its last 256 KB at once, and looks at each place in them at most once.
 - **An incomplete packet is marked by FFmpeg** (`AV_PKT_FLAG_CORRUPT`) when the file ends before the data it asked
   for. FFmpeg splits MPEG-1 video in QuickTime into pictures itself, and so marks the picture before the incomplete
   one; MoTrack then leaves out the last one. In a transport stream, FFmpeg also marks a packet where data was lost.
@@ -213,7 +214,8 @@ before the end changes nothing.
   comes before it. The movie worker then reads from the first frame. A frame that the index has is always returned
   when it is read after the frame before it.
 
-Tests: `DecideEnd.*` for the rules on their own; `MediaMatrix.KeepsOnlyTheWholeFrames*`, `FindsACut*`,
+Tests: `DecideEnd.*` for the rules on their own; `ContainerParts.*` and `ProgramStreamTail.*` for the work that a
+container check may do; `MediaMatrix.KeepsOnlyTheWholeFrames*`, `FindsACut*`,
 `LeavesOut*`, `OpensA*`, `ReportsNoCut*`, `KeepsIdenticalFrames*` and `NeverShowsAWrongFrame*` for movies. The tests
 that expect a certain number of frames from a cut movie read it in order, without converting its pictures, by the
 index, and after a seek to each frame of the whole movie. `NeverShowsAWrongFrame*` cuts every clip at 16 lengths

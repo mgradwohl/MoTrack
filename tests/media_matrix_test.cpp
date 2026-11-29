@@ -3081,7 +3081,64 @@ TEST(ContainerParts, FollowsEveryPartWithinTheLimitOfReads)
     }
 }
 
-// The same through the reader. The clip has no sizes, so its last cluster goes on to the end of the file: here with
+// 256 KB of end codes, the smallest part there is, that lead to something else. Following them again from each one
+// would look at about two billion places.
+TEST(ProgramStreamTail, ChecksNoPlaceTwice)
+{
+    constexpr qsizetype PLACES = 65'536;
+    const auto tail = motrack::detail::checkProgramStreamTail(QByteArray::fromHex("000001b9").repeated(PLACES - 1) + "none");
+    EXPECT_FALSE(tail.cut);
+    EXPECT_EQ(tail.places, PLACES);
+}
+
+// Parts that lead nowhere must not hide a cut that others show, or show one themselves.
+TEST(ProgramStreamTail, TriesEveryStartThatCanStillShowACut)
+{
+    struct Case
+    {
+        const char* name = nullptr;
+        QByteArray bytes;
+        bool cut = false;
+        qsizetype places = 0;
+    };
+    const auto end = QByteArray::fromHex("000001b9");
+    const auto startCode = QByteArray::fromHex("000001");
+    const auto leadsNowhere = end.repeated(1000) + "none"; // 1001 places
+    const auto packet = QByteArray::fromHex("000001e0000a") + "0123456789";
+    const std::vector<Case> cases{
+        {.name = "nothing", .bytes = {}, .cut = false, .places = 0},
+        {.name = "a whole packet", .bytes = packet, .cut = false, .places = 1},
+        {.name = "a cut packet", .bytes = packet.chopped(1), .cut = true, .places = 1},
+        {.name = "a whole packet after a chain that fails", .bytes = leadsNowhere + packet, .cut = false, .places = 1002},
+        {.name = "a cut packet after a chain that fails", .bytes = leadsNowhere + packet.chopped(1), .cut = true, .places = 1002},
+        // The first packet's data has another start code, from which the next part is cut.
+        {.name = "a cut inside a packet whose chain fails",
+         .bytes = QByteArray::fromHex("000001e00008000001bd00640000") + "none",
+         .cut = true,
+         .places = 3},
+        // The same, but from the second start code an end code leads to one that the first chain already followed.
+        {.name = "two chains that join and fail",
+         .bytes = QByteArray::fromHex("000001e00006ffff000001b9") + end + "none",
+         .cut = false,
+         .places = 4},
+        {.name = "a start code at the end after a part", .bytes = end + startCode, .cut = true, .places = 2},
+        {.name = "a start code at the end after something else", .bytes = "none" + startCode, .cut = false, .places = 1},
+        {.name = "a start code at the end after a chain that fails", .bytes = leadsNowhere + startCode, .cut = false, .places = 1002},
+        {.name = "a start code at the end after a part, after a chain that fails",
+         .bytes = leadsNowhere + end + startCode,
+         .cut = true,
+         .places = 1003},
+    };
+    for (const auto& expected : cases)
+    {
+        SCOPED_TRACE(expected.name);
+        const auto tail = motrack::detail::checkProgramStreamTail(expected.bytes);
+        EXPECT_EQ(tail.cut, expected.cut);
+        EXPECT_EQ(tail.places, expected.places);
+    }
+}
+
+// The limit of reads through the reader. The clip has no sizes, so its last cluster goes on to the end: here with
 // padding that has no content, and then a block whose content is missing.
 TEST(MediaMatrix, ReportsNoCutWhenACheckReachesItsLimit)
 {
