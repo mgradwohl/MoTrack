@@ -353,15 +353,16 @@ python -m unittest discover -s tests -p 'test_corpus*.py'
 `library-oracle` compares the [library collection model](../../docs/library-collections.md) with the pinned
 OSP `Library` classes.
 
-`compose-check` compares the descriptor composition of slice B2.3 ([design](../../docs/tracker-document.md)) with
-B1's composition, which production export still uses, without Java: every edit of
+`compose-check` compares the descriptor composition ([design](../../docs/tracker-document.md)), which production
+export uses since slice B2.4b, with B1's composition, which stays only as this comparison until B3, without Java:
+every edit of
 [`compose_scenarios.hpp`](../compose_scenarios.hpp) on every case (`motrack_corpus_probe --compose-scenarios`), then
-every MoTrack export of the round trip whose input exists without Tracker. Each must make B1's decision, with B1's
-bytes where both export; refusals may give another reason, which the summary counts. `roundtrip` makes the same
+every MoTrack export of the round trip whose input exists without Tracker. The two must make the same decision, with
+the same bytes where both export, or the command fails; refusals may give another reason, which the summary counts. `roundtrip` makes the same
 comparison of its own exports, including those of Tracker-authored inputs (`first-mark`, `first-vector`,
 `clip-boundary`). With `MOTRACK_COMPOSE_REPORT` naming a file, the probe appends one JSON line per composition.
 `compose-check` writes its exports to a temporary directory under the checkout's `build` directory, never into the
-cache, and runs on Linux CI.
+cache, and is a required step of the CI build on Linux, macOS and Windows; `roundtrip` runs on Linux CI.
 
 `filter-oracle` runs the pinned OSP [video filters](../../docs/video-filters.md) on synthetic frames and compares
 the result with `tests/science/video-filter-reference.json` exactly; `--record` replaces the fixture for review.

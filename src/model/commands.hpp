@@ -82,8 +82,6 @@ struct Insert
     ObjectSlot object{};
     /// The object's index in the document's objects; ignored when a bound object returns to the slot it kept.
     std::size_t position = 0;
-    /// The index in the track list (`trackOrder`) of a point mass or vector track; absent for anything else.
-    std::optional<std::size_t> trackPosition{};
     /// New objects only.
     std::vector<OwnedDependency> dependencies{};
     /// Restorations only: what `DependencyGraph::removeObject` returned.
@@ -94,12 +92,11 @@ struct Insert
     bool operator==(const Insert&) const = default;
 };
 
-/// Where an object goes back into the document: its index in the objects and, for a point mass or vector, in the track
-/// list.
+/// Where an unbound object goes back into the document: its index in the objects. The track list has no stored
+/// position: it follows the export order, which the object's binding and identity decide.
 struct Placement
 {
     std::size_t position = 0;
-    std::optional<std::size_t> trackPosition{};
 
     bool operator==(const Placement&) const = default;
 };
@@ -112,8 +109,7 @@ struct Remove
     ObjectId object{};
     /// Where the restoration that undoes this removal puts the object back; absent: where it was. The inverse of an
     /// `Insert` keeps the insertion's placement, so every undo and redo of one history entry reinserts the object where
-    /// the entry was recorded, as TrackEdits does, whatever reordered the tracks in between. A bound object takes the
-    /// recorded track list position and returns to the slot it kept; only an unbound one takes the recorded index.
+    /// the entry was recorded. A bound object returns to the slot it kept; only an unbound one takes the recorded index.
     std::optional<Placement> restoreAt{};
 
     bool operator==(const Remove&) const = default;
@@ -232,8 +228,8 @@ fieldValue(const TypedValue& value, std::string_view field, std::optional<std::i
 /// Writes a field or element as `SetField` does, without checks beyond the value's type; false when it does not fit.
 [[nodiscard]] bool setFieldValue(TypedValue& value, std::string_view field, std::optional<std::int32_t> frame, const CommandValue& written);
 
-/// A new point mass or vector named `name`, appended after the last track of its family, with Tracker's default mass
-/// for a point mass. Nothing when the counter is exhausted or the family is neither.
+/// A new point mass or vector named `name`, with Tracker's default mass for a point mass. The track list shows it after
+/// the other tracks of its family, as the export order does. Nothing when the counter is exhausted or the family is neither.
 [[nodiscard]] std::optional<Insert> createTrack(const TrackerDocument& document, Family family, std::string name);
 /// A new unbound singleton of `role` (the clip, clip control or coordinate system) holding `value`, at the end of the
 /// document's objects. Nothing when the countdown is exhausted. A new command sets only the fields commands edit, and the

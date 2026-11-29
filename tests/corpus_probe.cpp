@@ -1185,14 +1185,10 @@ QString& compositionCommand()
     return command;
 }
 
-/// Composes every production (B1) export of this run again with the descriptors and appends one JSON line describing
-/// the comparison; `corpus.py compose-check` reads them. The export itself is unchanged.
-void reportComposition(const motrack::LegacyProject& project,
-                       const motrack::TrackerSource& source,
-                       const motrack::ExportMedia& media,
-                       const motrack::detail::CompositionOutcome& outcome)
+/// Appends one JSON line for every export of this run, which the writer composed with the descriptors (production) and
+/// with B1's composition; `corpus.py compose-check` and `roundtrip` read them. The export itself is unchanged.
+void reportComposition(const motrack::detail::CompositionComparison& comparison)
 {
-    const auto comparison = motrack::detail::compareWithDescriptorComposition(project, source, media, outcome);
     const QJsonObject line{{"command", compositionCommand()},
                            {"exported", std::holds_alternative<std::string>(comparison.legacy)},
                            {"equivalent", comparison.equivalent()},
@@ -1911,10 +1907,10 @@ try
             if (!edits.undo(document.project) || !edits.redo(document.project) || !edits.removeVector(document.project, 2) ||
                 !edits.undo(document.project))
                 throw motrack::ProjectError("Could not restore the new round-trip vector.");
-            // The list order is presentation only: export must not depend on it. An update outside history.
-            auto reordered = document;
-            motrack::test::changeProject(reordered, [](motrack::LegacyProject& project) { std::ranges::reverse(project.vectors); });
-            edits.update(document.project, std::move(reordered.project));
+            // No list order is stored: the list is the export order, the imported vectors and then the created one.
+            if (const auto listed = motrack::test::reduced(document.project).vectors;
+                listed.size() != 3 || listed[0].id >= listed[2].id || listed[1].id >= listed[2].id || listed[2].name != name)
+                throw motrack::ProjectError("The created round-trip vector is not listed in export order.");
         }
         else if (args[1] == "--export-create-mass" || args[1] == "--export-create-empty-mass")
         {
@@ -1931,10 +1927,10 @@ try
             if (!edits.undo(document.project) || !edits.redo(document.project) || !edits.removePointMass(document.project, 2) ||
                 !edits.undo(document.project))
                 throw motrack::ProjectError("Could not restore the new round-trip point mass.");
-            // The list order is presentation only: export must not depend on it. An update outside history.
-            auto reordered = document;
-            motrack::test::changeProject(reordered, [](motrack::LegacyProject& project) { std::ranges::reverse(project.pointMasses); });
-            edits.update(document.project, std::move(reordered.project));
+            // No list order is stored: the list is the export order, the imported point masses and then the created one.
+            if (const auto listed = motrack::test::reduced(document.project).pointMasses;
+                listed.size() != 3 || listed[0].id >= listed[2].id || listed[1].id >= listed[2].id || listed[2].name != name)
+                throw motrack::ProjectError("The created round-trip point mass is not listed in export order.");
         }
         else if (args[1] == "--export-model-booster-name")
         {

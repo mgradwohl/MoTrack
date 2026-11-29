@@ -406,6 +406,19 @@ void overlaySingletons(model::DocumentParts& parts, const LegacyProject& project
     parts.media = {.references = stored.mediaReferences, .sourceFrameCount = stored.sourceFrameCount};
 }
 
+/// A stored track list in ascending identity.
+template <typename Track> std::vector<const Track*> byIdentity(const std::vector<Track>& tracks)
+{
+    std::vector<const Track*> ordered;
+    ordered.reserve(tracks.size());
+    for (const auto& track : tracks)
+    {
+        ordered.push_back(&track);
+    }
+    std::ranges::sort(ordered, {}, &Track::id);
+    return ordered;
+}
+
 /// Native-only typed objects for every stored value, and class-only placeholders for the unsupported tracks.
 void nativeObjects(model::DocumentParts& parts, const LegacyProject& project)
 {
@@ -432,15 +445,17 @@ void nativeObjects(model::DocumentParts& parts, const LegacyProject& project)
     {
         parts.objects.push_back(unbound(Role::Coordinates, tracker::COORD_SYSTEM_CLASS, createdCoordinates(*project.calibration)));
     }
-    for (const auto& track : project.pointMasses)
+    // By identity, not in the stored list order: a document holds no track order, so the same tracks always give the
+    // same document.
+    for (const auto* track : byIdentity(project.pointMasses))
     {
         parts.objects.push_back(unbound(
-            Role::Track, tracker::POINT_MASS_CLASS, createdPointMass(track), model::AllocationRange::Counter, model::ObjectId{track.id}));
+            Role::Track, tracker::POINT_MASS_CLASS, createdPointMass(*track), model::AllocationRange::Counter, model::ObjectId{track->id}));
     }
-    for (const auto& track : project.vectors)
+    for (const auto* track : byIdentity(project.vectors))
     {
-        parts.objects.push_back(
-            unbound(Role::Track, tracker::VECTOR_CLASS, createdVector(track), model::AllocationRange::Counter, model::ObjectId{track.id}));
+        parts.objects.push_back(unbound(
+            Role::Track, tracker::VECTOR_CLASS, createdVector(*track), model::AllocationRange::Counter, model::ObjectId{track->id}));
     }
     for (const auto& type : project.unsupportedTrackTypes)
     {
@@ -507,23 +522,23 @@ model::DocumentParts boundObjects(const LegacyProject& project, const std::strin
             }
         }
     }
-    for (const auto& track : project.pointMasses)
+    for (const auto* track : byIdentity(project.pointMasses))
     {
-        if (!bound.contains(track.id))
+        if (!bound.contains(track->id))
         {
             parts.objects.push_back(unbound(Role::Track,
                                             tracker::POINT_MASS_CLASS,
-                                            createdPointMass(track),
+                                            createdPointMass(*track),
                                             model::AllocationRange::Counter,
-                                            model::ObjectId{track.id}));
+                                            model::ObjectId{track->id}));
         }
     }
-    for (const auto& track : project.vectors)
+    for (const auto* track : byIdentity(project.vectors))
     {
-        if (!bound.contains(track.id))
+        if (!bound.contains(track->id))
         {
             parts.objects.push_back(unbound(
-                Role::Track, tracker::VECTOR_CLASS, createdVector(track), model::AllocationRange::Counter, model::ObjectId{track.id}));
+                Role::Track, tracker::VECTOR_CLASS, createdVector(*track), model::AllocationRange::Counter, model::ObjectId{track->id}));
         }
     }
     // Countdown identities are derived again on each open until native v7 stores them (B2.5).
@@ -537,6 +552,41 @@ model::DocumentParts boundObjects(const LegacyProject& project, const std::strin
     parts.countdownLowWater = model::COUNTDOWN_START;
     overlaySingletons(parts, project);
     return parts;
+}
+
+/// The live point masses and vectors in the order the track list shows them. No order is stored: it is the export
+/// order (B1's), in which tracks bound to the baseline come in baseline order and the unbound ones (created in MoTrack,
+/// or native-only) follow in ascending identity (docs/track-ui.md, "Rows").
+std::vector<const ObjectSlot*> listedTracks(const model::TrackerDocument& document)
+{
+    std::vector<const ObjectSlot*> bound;
+    std::vector<const ObjectSlot*> unbound;
+    for (const auto& object : document.objects())
+    {
+        const auto family = object.family();
+        if (object.role == Role::Track && object.state == model::ObjectState::Live &&
+            (family == model::Family::PointMass || family == model::Family::Vector))
+        {
+            (object.binding ? bound : unbound).push_back(&object);
+        }
+    }
+    // Node identities follow the order of the source, in which the reader built them.
+    std::ranges::sort(bound, {}, [](const ObjectSlot* object) { return std::to_underlying(object->binding.value_or(osp::NodeId{})); });
+    std::ranges::sort(unbound, {}, &ObjectSlot::id);
+    bound.insert(bound.end(), unbound.begin(), unbound.end());
+    return bound;
+}
+
+/// Whether a view shows a reduced model: every value equal, each family's tracks matched by identity. The stored
+/// lists may be in any order; the view lists them in export order.
+bool showsReduced(LegacyProject view, LegacyProject stored)
+{
+    for (auto* project : {&view, &stored})
+    {
+        std::ranges::sort(project->pointMasses, {}, &PointMass::id);
+        std::ranges::sort(project->vectors, {}, &VectorTrack::id);
+    }
+    return view == stored;
 }
 
 } // namespace
@@ -569,16 +619,15 @@ LegacyProject legacyProject(const model::TrackerDocument& document)
     {
         project.calibration = calibration(*coords);
     }
-    for (const auto id : document.trackOrder())
+    for (const auto* object : listedTracks(document))
     {
-        const auto& object = *document.object(id);
-        if (const auto* mass = std::get_if<model::PointMassState>(object.value.get()))
+        if (const auto* mass = std::get_if<model::PointMassState>(object->value.get()))
         {
-            project.pointMasses.push_back(pointMass(*mass, id));
+            project.pointMasses.push_back(pointMass(*mass, object->id));
         }
-        else if (const auto* vector = std::get_if<model::VectorState>(object.value.get()))
+        else if (const auto* vector = std::get_if<model::VectorState>(object->value.get()))
         {
-            project.vectors.push_back(vectorTrack(*vector, id));
+            project.vectors.push_back(vectorTrack(*vector, object->id));
         }
     }
     return project;
@@ -651,15 +700,6 @@ model::TrackerDocument typedDocumentFromReduced(const LegacyProject& project,
             nativeObjects(parts, project);
         }
         parts.readerRevision = std::to_underlying(reading);
-        parts.trackOrder.clear();
-        for (const auto& track : project.pointMasses)
-        {
-            parts.trackOrder.push_back(model::ObjectId{track.id});
-        }
-        for (const auto& track : project.vectors)
-        {
-            parts.trackOrder.push_back(model::ObjectId{track.id});
-        }
         parts.nextObjectId = project.nextTrackId;
         auto document = model::TrackerDocument::assemble(std::move(parts));
         if (!document)
@@ -671,7 +711,7 @@ model::TrackerDocument typedDocumentFromReduced(const LegacyProject& project,
         {
             expectedSource->bindings.reset();
         }
-        if (legacyProject(*document) != project || !sameSource(trackerSourceView(*document), expectedSource))
+        if (!showsReduced(legacyProject(*document), project) || !sameSource(trackerSourceView(*document), expectedSource))
         {
             throw ProjectError("The native project's stored values cannot be represented as a typed document.");
         }

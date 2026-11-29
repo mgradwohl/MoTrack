@@ -165,7 +165,7 @@ TEST(TrackerWriter, SavesMediaVectorsThroughHistoryNativeReopenReorderingAndStan
             motrack::test::LegacyTrackEdits edits;
             ASSERT_NO_THROW(editMediaVectors(document.project, edits, scenario));
             const auto originalXml = retainedSource(document).xml;
-            std::ranges::reverse(document.project.vectors);
+            const auto listedOrder = motrack::test::listedTracks(document.project);
             const auto native = temporary.filePath("saved.motrack");
             motrack::rebaseWorkspaceMedia(document, source, native);
             motrack::writeWorkspaceDocument(native, document);
@@ -174,6 +174,7 @@ TEST(TrackerWriter, SavesMediaVectorsThroughHistoryNativeReopenReorderingAndStan
             ASSERT_TRUE(QFile::remove(input));
             document = motrack::test::reducedDocument(motrack::readWorkspaceDocument(native));
             EXPECT_EQ(document.project, before);
+            EXPECT_EQ(motrack::test::listedTracks(document.project), listedOrder); // The export order; no save reorders it.
             const auto target = temporary.filePath("saved.trk");
             ASSERT_NO_THROW(motrack::writeTrackerDocument(target, document, native));
             const auto xml = readBytes(target);
@@ -615,13 +616,12 @@ TEST(TrackerWriter, SavesMovieTrackAuthoringAfterHistoryNativeReopenAndSourceRem
         ASSERT_NO_THROW(editMovieTracks(document.project, edits, scenario));
         const auto edited = document.project;
         // Native IDs are retained, even when XML reimport later compacts surviving identities.
-        std::ranges::reverse(document.project.pointMasses);
         const auto native = temporary.filePath("saved.motrack");
         motrack::writeWorkspaceDocument(native, document);
         document = {};
         ASSERT_TRUE(QFile::remove(input));
         document = motrack::test::reducedDocument(motrack::readWorkspaceDocument(native));
-        std::ranges::reverse(document.project.pointMasses);
+        // The reopened lists are in the export order, which is the order the edits left.
         EXPECT_EQ(document.project, edited);
         const auto target = temporary.filePath("saved.trk");
         ASSERT_NO_THROW(motrack::writeTrackerDocument(target, document, native));
@@ -1621,11 +1621,12 @@ TEST(TrackerWriter, PatchesTheBoundMassAfterNativeReopenAndKeepsUnknownContent)
     ASSERT_TRUE(edits.setPointMassValue(document.project, 1, 0.12345678901234567));
     ASSERT_TRUE(edits.createPointMass(document.project, "temporary"));
     ASSERT_TRUE(edits.undo(document.project)); // The native counter may advance without an exported track.
-    std::ranges::reverse(document.project.pointMasses);
+    const auto listedOrder = motrack::test::listedTracks(document.project);
     const auto native = temporary.filePath("saved.motrack");
     motrack::writeWorkspaceDocument(native, document);
     document = {};
     auto reopened = motrack::test::reducedDocument(motrack::readWorkspaceDocument(native));
+    EXPECT_EQ(motrack::test::listedTracks(reopened.project), listedOrder); // The export order; no save reorders it.
     if (!reopened.trackerSource || !reopened.trackerSource->bindings)
     {
         FAIL() << "Expected persisted XML associations.";
@@ -2123,11 +2124,12 @@ TEST(TrackerWriter, RemovesOnlyDeletedTableOwnersAfterHistoryNativeReopenAndName
         const std::string reused = (removed & 1u) != 0 ? "mass A" : (removed & 2u) != 0 ? "mass B" : "mass C";
         ASSERT_TRUE(edits.createPointMass(document.project, reused));
         auto expected = document.project.pointMasses;
-        std::ranges::reverse(document.project.pointMasses);
+        const auto listedOrder = motrack::test::listedTracks(document.project);
         QTemporaryDir temporary;
         const auto native = temporary.filePath("table-deletion.motrack");
         motrack::writeWorkspaceDocument(native, document);
         document = motrack::test::reducedDocument(motrack::readWorkspaceDocument(native));
+        EXPECT_EQ(motrack::test::listedTracks(document.project), listedOrder); // The export order; no save reorders it.
         if (!document.trackerSource)
         {
             FAIL() << "Native reopen lost the original table source.";
@@ -2314,11 +2316,12 @@ TEST(TrackerWriter, CreatesMarkedAndEmptyMassesAfterNativeReopenWithStableHistor
     ASSERT_TRUE(edits.removePointMass(document.project, 2));
     ASSERT_TRUE(edits.undo(document.project));
     ASSERT_TRUE(edits.createPointMass(document.project, "empty"));
-    std::ranges::reverse(document.project.pointMasses);
+    const auto listedOrder = motrack::test::listedTracks(document.project);
     QTemporaryDir temporary;
     const auto native = temporary.filePath("created.motrack");
     motrack::writeWorkspaceDocument(native, document);
     document = motrack::test::reducedDocument(motrack::readWorkspaceDocument(native));
+    EXPECT_EQ(motrack::test::listedTracks(document.project), listedOrder); // The export order; no save reorders it.
     if (!document.trackerSource)
     {
         FAIL() << "Native reopen lost the original source.";
@@ -2659,11 +2662,12 @@ TEST(TrackerWriter, RenamesSelectedMassByIdentityAndPreservesNonReferenceWordsAf
     ASSERT_TRUE(edits.redo(document.project));
     ASSERT_TRUE(edits.removePointMass(document.project, 0));
     ASSERT_TRUE(edits.undo(document.project));
-    std::ranges::reverse(document.project.pointMasses);
+    const auto listedOrder = motrack::test::listedTracks(document.project);
     QTemporaryDir temporary;
     const auto native = temporary.filePath("names.motrack");
     motrack::writeWorkspaceDocument(native, document);
     document = motrack::test::reducedDocument(motrack::readWorkspaceDocument(native));
+    EXPECT_EQ(motrack::test::listedTracks(document.project), listedOrder); // The export order; no save reorders it.
     if (!document.trackerSource)
     {
         FAIL() << "Native reopen lost the original source.";
@@ -2775,11 +2779,12 @@ TEST(TrackerWriter, RenamesBoundVectorWithSelectionsAfterInterleavedEditsAndNati
     ASSERT_TRUE(edits.undo(document.project));
     const auto first = document.project.vectors[0];
     const auto second = document.project.vectors[1];
-    std::ranges::reverse(document.project.vectors);
+    const auto listedOrder = motrack::test::listedTracks(document.project);
     QTemporaryDir temporary;
     const auto native = temporary.filePath("vector-names.motrack");
     motrack::writeWorkspaceDocument(native, document);
     document = motrack::test::reducedDocument(motrack::readWorkspaceDocument(native));
+    EXPECT_EQ(motrack::test::listedTracks(document.project), listedOrder); // The export order; no save reorders it.
     if (!document.trackerSource)
     {
         FAIL() << "Native reopen lost the original vector source.";
@@ -2848,11 +2853,12 @@ TEST(TrackerWriter, RenamesPlotOwnerAndGuestThroughNativeHistoryWithoutChangingT
         ASSERT_TRUE(edits.redo(document.project));
         ASSERT_TRUE(edits.removePointMass(document.project, 2));
         ASSERT_TRUE(edits.undo(document.project));
-        std::ranges::reverse(document.project.pointMasses);
+        const auto listedOrder = motrack::test::listedTracks(document.project);
         QTemporaryDir temporary;
         const auto native = temporary.filePath("plot-name.motrack");
         motrack::writeWorkspaceDocument(native, document);
         document = motrack::test::reducedDocument(motrack::readWorkspaceDocument(native));
+        EXPECT_EQ(motrack::test::listedTracks(document.project), listedOrder); // The export order; no save reorders it.
         if (!document.trackerSource)
         {
             FAIL() << "Native reopen lost the original plot source.";
@@ -2894,11 +2900,12 @@ TEST(TrackerWriter, DeletedPlotOwnersAndGuestsStayDeletedThroughNativeReopenAndL
         if (!document.project.pointMasses.empty())
             ASSERT_TRUE(edits.renamePointMass(document.project, 0, "renamed survivor"));
         auto expected = document.project.pointMasses;
-        std::ranges::reverse(document.project.pointMasses);
+        const auto listedOrder = motrack::test::listedTracks(document.project);
         QTemporaryDir temporary;
         const auto native = temporary.filePath("deleted-plot.motrack");
         motrack::writeWorkspaceDocument(native, document);
         document = motrack::test::reducedDocument(motrack::readWorkspaceDocument(native));
+        EXPECT_EQ(motrack::test::listedTracks(document.project), listedOrder); // The export order; no save reorders it.
         if (!document.trackerSource)
         {
             FAIL() << "Native reopen lost the original plot source.";
@@ -3130,11 +3137,12 @@ TEST(TrackerWriter, RenamesCenterMembersByOriginalIdentityAfterNativeHistoryAndR
         ASSERT_TRUE(edits.redo(document.project));
         ASSERT_TRUE(edits.removePointMass(document.project, 1 - selected));
         ASSERT_TRUE(edits.undo(document.project));
-        std::ranges::reverse(document.project.pointMasses);
+        const auto listedOrder = motrack::test::listedTracks(document.project);
         QTemporaryDir temporary;
         const auto native = temporary.filePath("center-name.motrack");
         motrack::writeWorkspaceDocument(native, document);
         document = motrack::test::reducedDocument(motrack::readWorkspaceDocument(native));
+        EXPECT_EQ(motrack::test::listedTracks(document.project), listedOrder); // The export order; no save reorders it.
         if (!document.trackerSource)
         {
             FAIL() << "Native reopen lost the original center source.";
@@ -3216,11 +3224,12 @@ TEST(TrackerWriter, RenamesEitherTapeAttachmentTargetAfterNativeHistoryWithoutFi
         ASSERT_TRUE(edits.redo(document.project));
         ASSERT_TRUE(edits.removePointMass(document.project, 1 - selected));
         ASSERT_TRUE(edits.undo(document.project));
-        std::ranges::reverse(document.project.pointMasses);
+        const auto listedOrder = motrack::test::listedTracks(document.project);
         QTemporaryDir temporary;
         const auto native = temporary.filePath("attachment-name.motrack");
         motrack::writeWorkspaceDocument(native, document);
         document = motrack::test::reducedDocument(motrack::readWorkspaceDocument(native));
+        EXPECT_EQ(motrack::test::listedTracks(document.project), listedOrder); // The export order; no save reorders it.
         if (!document.trackerSource)
         {
             FAIL() << "Native reopen lost the original attachment source.";
@@ -3846,11 +3855,12 @@ TEST(TrackerWriter, ExportsBoundVectorEditsAfterNativeReopenAndUndoRedo)
     ASSERT_TRUE(edits.redo(document.project));
     EXPECT_EQ(motrack::renderTrackerProject(document.project, *document.trackerSource), output);
     const auto expected = document.project.vectors;
-    std::ranges::reverse(document.project.vectors);
+    const auto listedOrder = motrack::test::listedTracks(document.project);
     QTemporaryDir temporary;
     const auto native = temporary.filePath("vectors.motrack");
     motrack::writeWorkspaceDocument(native, document);
     document = motrack::test::reducedDocument(motrack::readWorkspaceDocument(native));
+    EXPECT_EQ(motrack::test::listedTracks(document.project), listedOrder); // The export order; no save reorders it.
     if (!document.trackerSource)
     {
         FAIL() << "Expected preserved Tracker source.";
@@ -3888,11 +3898,12 @@ TEST(TrackerWriter, CreatesEmptyAndMarkedVectorsAfterNativeReopenWithoutDuplicat
         ASSERT_TRUE(edits.removeVector(document.project, 2));
         ASSERT_TRUE(edits.undo(document.project));
         const auto created = document.project.vectors.back();
-        std::ranges::reverse(document.project.vectors);
+        const auto listedOrder = motrack::test::listedTracks(document.project);
         QTemporaryDir temporary;
         const auto native = temporary.filePath("creation.motrack");
         motrack::writeWorkspaceDocument(native, document);
         document = motrack::test::reducedDocument(motrack::readWorkspaceDocument(native));
+        EXPECT_EQ(motrack::test::listedTracks(document.project), listedOrder); // The export order; no save reorders it.
         if (!document.trackerSource)
         {
             FAIL() << "Native reopen lost the vector source.";

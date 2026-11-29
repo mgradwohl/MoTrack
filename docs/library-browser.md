@@ -4,7 +4,7 @@ This is the design and implementation plan for slice I6 of wave 3 in the
 [full-port plan](migration-plan.md#implementation-order-and-exit-gates): "Library Browser network, search and cache
 (L1)", requirement R24. **Status:** design ([PR #410](https://github.com/mgradwohl/MoTrack/pull/410)); of its slices
 only I6.1, the access policy of §4, is implemented ([PR #432](https://github.com/mgradwohl/MoTrack/pull/432)), and
-nothing calls it yet; the open questions of §11 are not decided. MoTrack has the Qt-free collection
+nothing calls it yet. The maintainer accepted every recommendation of §11. MoTrack has the Qt-free collection
 model of slice L1 ([library collections](library-collections.md), `src/library/`, merged) and no network code, no
 cache, no search and no browser window. Sections 2 to 10 describe the intended design in the present tense; names
 of new types, files and CMake targets are proposals. §10 says which existing files each slice edits.
@@ -870,7 +870,10 @@ Marked slices:
 
 ## 11. Open questions
 
-Each needs the maintainer's decision; the design above assumes the recommendation.
+**Decided (maintainer, 2026-11-28): all fifteen as recommended.** The recommendations below are requirements, and
+the design above already follows them. The questions keep their numbers and their alternatives, because other
+sections refer to them and to record why each choice was made. A decision can be revisited with the maintainer
+before its slice is built.
 
 1. **Share Tracker's cache or keep a separate one?** Recommendation: separate (§5). Sharing saves repeated
    downloads for people who use both applications, at the cost of trusting an unverified, collision-prone layout

@@ -35,6 +35,8 @@ source tools/dev-env.sh
 cmake --workflow --preset dev
 ```
 
+The workflow runs the test groups one after another. After a build, `ctest --test-dir build/dev -j 6` runs six at a time. `motrack_tests` is split into groups by suite in `CMakeLists.txt`; a suite that no group names runs in `legacy_project`.
+
 The checks report each tool's path and version against the pins, print how to fix anything missing or out of range, and then compile and link a Qt, FFmpeg and libarchive probe without fetching project dependencies. On Linux the probe also rejects a standard library other than GCC 14's libstdc++, and on macOS one other than Apple's libc++. Pass `-ToolsOnly` or `--tools-only` to skip the probe.
 
 ### Pinned toolchain
@@ -227,7 +229,9 @@ real-file journal matrices whose cumulative runtime caused the intermittent Wind
 
 Run tests through CTest. On Windows every test prepends the Qt and FFmpeg `bin` directories to its `PATH`, so CTest
 works from any shell. A test executable started directly needs an activated developer shell; without one, Windows
-stops it at a modal "DLL was not found" dialog before any test runs.
+stops it at a modal "DLL was not found" dialog before any test runs. `configure_path_with_space` configures the
+project again, without building it, into a build directory whose name has a space and a non-ASCII character, and
+fails if that fails or changes the source tree ([#413](https://github.com/mgradwohl/MoTrack/issues/413)).
 
 CI uses [workflow concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
 to cancel superseded or duplicate runs for the same pull request. Separate PRs retain independent

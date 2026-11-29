@@ -35,6 +35,23 @@ namespace motrack::test
     return project;
 }
 
+/// The identities of a reduced project's tracks as its lists show them: point masses, then vectors. A typed document
+/// stores no list order, so for its view this is the export order.
+[[nodiscard]] inline std::vector<TrackId> listedTracks(const LegacyProject& project)
+{
+    std::vector<TrackId> ids;
+    ids.reserve(project.pointMasses.size() + project.vectors.size());
+    for (const auto& track : project.pointMasses)
+    {
+        ids.push_back(track.id);
+    }
+    for (const auto& track : project.vectors)
+    {
+        ids.push_back(track.id);
+    }
+    return ids;
+}
+
 /// The `TrackerSource` view of a typed document: its baseline bytes and, with known associations, its bindings.
 // NOLINTNEXTLINE(readability-const-return-type)
 [[nodiscard]] inline const std::optional<TrackerSource> source(const model::TrackerDocument& project)

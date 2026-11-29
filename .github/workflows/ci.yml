@@ -229,12 +229,16 @@ jobs:
           python tools/corpus.py check --probe "$probe"
           python tools/corpus.py xml-oracle --o2-only --probe "$probe" --reports "$RUNNER_TEMP/xml-o2"
           python tools/corpus.py state-check --probe "$probe"
-      - name: Compare the descriptor composition with B1's on every corpus case (B2.3)
-        if: runner.os == 'Linux'
+      - name: Compare the production export with B1's composition on every corpus case (B2.4b, required)
         shell: bash
-        # No Java: every edit scenario of every case and every round-trip export whose input exists without Tracker.
-        # Exports go to a temporary directory under the workspace's build directory.
-        run: python tools/corpus.py compose-check --probe build/coverage/motrack_corpus_probe
+        # Production export is the descriptor composition; B1's composition stays only as this comparison until B3. No
+        # Java, so it runs on every platform: every edit scenario of every case and every round-trip export whose input
+        # exists without Tracker. A different decision or different bytes fails the job. Exports go to a temporary
+        # directory under the workspace's build directory.
+        run: |
+          probe=build/coverage/motrack_corpus_probe
+          if [[ "$RUNNER_OS" == Windows ]]; then probe="$probe.exe"; fi
+          python tools/corpus.py compose-check --probe "$probe"
       - name: Check OSP XMLControl reader against Java (O1/O2)
         if: runner.os == 'Linux'
         shell: bash

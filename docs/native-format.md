@@ -76,8 +76,8 @@ subsequent saves retain them and the counter, including after the highest-ID tra
 This migration does not infer associations with original Tracker XML from names or current list order.
 
 Edit commands resolve the selected list position to an ID when recorded. Undo/redo look up that ID,
-including when removing a created track or reapplying a deletion; saved list positions are used only
-to restore insertion order. Missing, duplicate, wrong-type or colliding identities reject the operation
+including when removing a created track or reapplying a deletion. No list position is recorded: the
+list follows the export order, so a restored track returns to its place in it. Missing, duplicate, wrong-type or colliding identities reject the operation
 without advancing history or the revision. A history belongs to one live document and is cleared on
 replacement. Native files retain project data and IDs, not a serialized undo log.
 
@@ -115,7 +115,10 @@ Opening a different project replaces the source; opening standalone media clears
 new media successfully opens. Failed and canceled opens leave the existing document intact.
 
 Source XML is limited to 32 MiB, including when read from the native envelope. The native document
-metadata limit remains 128 MiB. The reader checks the encoded length before decoding, requires strict canonical
+metadata limit remains 128 MiB, and its objects and arrays, the outermost and a group's own included, can be nested
+at most 128 deep (`MAX_WORKSPACE_JSON_DEPTH`; paired-save recovery records too). That depth is checked without
+recursion before Qt parses the text, because Qt's recursive parser can overflow a worker thread's stack
+([#441](https://github.com/mgradwohl/MoTrack/issues/441)). The reader checks the encoded length before decoding, requires strict canonical
 Base64, and validates decoded XML with the same bounded Tracker parser used for import: OSP's line-oriented
 reader ([`motrack_osp`](osp-xmlcontrol.md#tracker-import-and-export)), which requires UTF-8 and treats a document
 type as inert text, as Tracker does. The writer validates source data before opening its atomic replacement file, so
@@ -159,6 +162,14 @@ saying so, and the native file is left unchanged. One it parses but refuses to i
 load either ([#315](https://github.com/mgradwohl/MoTrack/issues/315)), opens native-only: every stored value is kept
 as saved, the associations are dropped, the earlier `trackerReading` is kept, standard export refuses, and the window
 names the reason on every open. A native save keeps the source bytes, which then only have to parse.
+
+Every standard output below (linked `.trk`, existing and portable archives, paired saves) composes its edits from
+the typed document through the field descriptors (`composeTrackerExport`, since B2.4b, [PR #437](https://github.com/mgradwohl/MoTrack/pull/437)) and then runs the
+admission checks, the last being a typed reimport of the output. The earlier composition, which diffed the reduced
+model against a fresh import of the source (B1), no longer writes anything: tests and the corpus tools compose every
+export both ways and fail on a different decision or different bytes, and it still words the refusal of a document
+without known associations. B3 deletes it. The accepted edits, the refusals and their messages, and the exported
+bytes are unchanged.
 
 ### Tracker reading revisions
 
