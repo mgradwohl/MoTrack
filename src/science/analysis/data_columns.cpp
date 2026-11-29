@@ -281,7 +281,7 @@ namespace
 /// own last bit. Where the values lie close together, however far from zero, the differences are small, and so is the
 /// error of their mean. The mean of the values themselves would gather errors of the values' size with every addition,
 /// which makes the result of a long series wrong (#426). Ordinary rounding of the mean, the squares, the products and
-/// their sums remains, and grows slowly with the number of values.
+/// their sums remains. Together, they change R-squared by at most about 4 n * 2^-53 for n values.
 ///
 /// A first value far from the others makes the differences large, but does no harm. With D the largest difference, two
 /// values are D apart, so the sum of squares is at least D^2 / 2 whatever the mean. A plain sum of n differences gives

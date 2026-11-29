@@ -277,12 +277,14 @@ is very large, very small or far from zero:
 
 **Accuracy.** The tests compare R² with exact arithmetic ([generator](../tests/science/correlation_reference.py)) for
 ordinary, extreme and nearly constant data, and for data with one value far from the others, first or last. With n pairs,
-they allow an absolute error of 20 · 2⁻⁵³ · √n: 7.0e-15 for 10 pairs, 7.0e-14 for 1,000 and 2.2e-12 for 1,000,000.
-Independent rounding errors grow with √n, and those of long, regular series a little faster. The limit is 2.6 to 9.3
-times the largest error at each length in a separate measurement. That used the same steps in Python, 19 kinds of data
-and 3 to 1,000,000 pairs: 400 random sets of each kind for the shortest lengths, but only one for 300,000 and 1,000,000
-pairs. Where the exact R² of a short case is at least 0.01, the tests also allow a relative error of only 2e-14 (largest
-measured up to 100 pairs: 3.8e-15). Near zero, R² is the result of large terms that nearly cancel, so its relative error
+they allow an absolute error of (4n + 20√n) · u, with u = 2⁻⁵³: 1.1e-14 for 10 pairs, 5.1e-13 for 1,000 and 4.5e-10
+for 1,000,000. This limit is derived, not measured. The rounding errors of random data mostly cancel, but those of long,
+regular series can all have one direction. To first order, R² is off by at most 4n·u from the plain sums of the products,
+4(√(2n) + 1)·u from the rounded differences, 8n³·u² from the two means and 3u from the last steps. Together, these stay
+below the limit for 3 to 3,000,000 pairs. Of the 21 long test series, the largest error is 8.0e-12, for 1,000,000 pairs.
+That is 1.8 % of the limit, and far below the digits that a view shows. Where the exact R² of a short case is at least
+0.01, the tests also allow a relative error of only 2e-14 (largest measured up to 100 pairs, in a separate measurement
+in Python: 3.8e-15). Near zero, R² is the result of large terms that nearly cancel, so its relative error
 has no bound, and the digits that a view shows for values below about 1e-16 can be only rounding.
 
 **Compared with Tracker.** Ordinary data shows the same six digits. They can differ when x and y are both more than

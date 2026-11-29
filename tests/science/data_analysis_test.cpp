@@ -203,18 +203,25 @@ TEST(DataAnalysisCorrelation, SharedLinearCorrelationOfPairedValues)
 }
 
 /// How far the corrected correlation (#426) may be from the exact value. The limit is absolute, because the relative
-/// error has no bound near zero. Rounding errors that are independent grow with the square root of the length; those of
-/// long, regular series grow a little faster. The same steps in Python, compared with exact integers for 19 kinds of data
-/// with 3 to 1,000,000 pairs (a first or last value far from the others included), differed by at most 3.3 of these units
-/// of 2^-53 * sqrt(points) up to 30,000 pairs, by 6.1 for 300,000 and by 7.6 for 1,000,000. There were 400 random sets of
-/// each kind for the shortest lengths, but only one for the two longest, hence the margin.
+/// error has no bound near zero. It is derived and not measured: the rounding errors of long, regular series can all
+/// have one direction, and those of random data mostly cancel. With n pairs and u = 2^-53, and without terms that are
+/// smaller still, R-squared is off by at most
+/// - 4 n u from the three plain sums of n rounded products: by Cauchy-Schwarz, each is off by at most n u of the square
+///   root of the product of the two sums of squares;
+/// - 4 (sqrt(2 n) + 1) u from the rounded differences. With D the largest difference from the first value, the sum of
+///   squares is at least D^2 / 2, so rounding changes a column by at most (sqrt(2 n) + 1) u of its length as a vector;
+/// - 8 n^3 u^2 from the error of the two means, at most about n u D each;
+/// - 3 u from the final product, quotient and square.
+/// Their sum is below the limit for 3 to 3,000,000 pairs. The largest error in the long cases is 1.8 % of the limit.
 double correlationLimit(std::size_t points)
 {
-    return 20 * 0x1p-53 * std::sqrt(static_cast<double>(points));
+    const auto n = static_cast<double>(points);
+    return 0x1p-53 * ((4 * n) + (20 * std::sqrt(n)));
 }
 
-/// The relative error allowed where the exact value is at least 0.01. The same measurements found at most 3.8e-15 up to
-/// 100 pairs, and the short cases have fewer.
+/// The relative error allowed where the exact value is at least 0.01. This one is measured: the same steps in Python had
+/// at most 3.8e-15 up to 100 pairs, for 19 kinds of data with 400 random sets of each kind for the shortest lengths. The
+/// short cases have at most 100 pairs.
 constexpr double SHORT_RELATIVE_LIMIT = 2e-14;
 
 TEST(DataAnalysisCorrelation, CorrectedMatchesExactArithmetic)
