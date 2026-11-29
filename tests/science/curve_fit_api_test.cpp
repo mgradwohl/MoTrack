@@ -1226,7 +1226,7 @@ TEST(CurveFit, CorrectedExponentialGuessFitsTheFixedValues)
                 settings.fixed = fixed;
                 const FitResult result = fitCurve(exponentialWith(start), x, y, settings);
                 // In these two the minimizers stop short of their tolerance at the best B, as they did before the guess
-                // used the fixed values (#425, #427). Every other fit must be Fitted.
+                // used the fixed values. Why is not known. Every other fit must be Fitted.
                 const bool stopsShort = truth[0] == 2 && mask == 5 && (factor == 10.0 || factor == -1.0);
                 EXPECT_EQ(result.status, stopsShort ? FitStatus::NotConverged : FitStatus::Fitted);
                 EXPECT_LE(exponentialRms(x, y, result.parameters), (bestRmsWithFixed(x, y, start, fixed) * (1 + 1e-6)) + 1e-9);
@@ -1567,6 +1567,47 @@ TEST(CurveFit, CancellationStopsTheExponentialGuess)
         EXPECT_EQ(result.status, FitStatus::Cancelled) << stopAt;
         EXPECT_EQ(calls, stopAt);
         EXPECT_EQ(evaluations, 0u) << stopAt;
+    }
+}
+
+TEST(CurveFit, CancellationStopsTheCheckAgainstTheLine)
+{
+    // The check after the fit never evaluates the model, and the minimizers evaluate it between any two polls. So once
+    // the model has been evaluated, several polls in a row without an evaluation are inside the check.
+    const FitFunction exponential = builtInFit(BuiltInFit::Exponential);
+    const auto x = grid(0, 1e-4, 30'000);
+    const auto y = wiggle(evaluate(exponential, std::vector<double>{2, -1.5, 0.5}, x), 0.02);
+    // The check makes three passes of eight blocks, so 24 polls.
+    for (const std::size_t stopAfter : {3U, 12U, 20U})
+    {
+        std::size_t evaluations = 0;
+        std::size_t evaluationsAtLastPoll = 0;
+        std::size_t pollsWithoutEvaluation = 0;
+        std::size_t stops = 0;
+        std::size_t evaluationsAtStop = 0;
+        FitFunction counting = exponential;
+        counting.model = [&evaluations, model = exponential.model](double value, std::span<const double> parameters)
+        {
+            ++evaluations;
+            return model(value, parameters);
+        };
+        FitOptions settings;
+        settings.cancelled = [&]
+        {
+            pollsWithoutEvaluation = evaluations > 0 && evaluations == evaluationsAtLastPoll ? pollsWithoutEvaluation + 1 : 0;
+            evaluationsAtLastPoll = evaluations;
+            if (pollsWithoutEvaluation != stopAfter || stops != 0)
+            {
+                return false; // Only once, as a button that is released would.
+            }
+            ++stops;
+            evaluationsAtStop = evaluations;
+            return true;
+        };
+        const FitResult result = fitCurve(counting, x, y, settings);
+        EXPECT_EQ(stops, 1u) << stopAfter;
+        EXPECT_EQ(result.status, FitStatus::Cancelled) << stopAfter;
+        EXPECT_EQ(evaluations, evaluationsAtStop) << stopAfter;
     }
 }
 

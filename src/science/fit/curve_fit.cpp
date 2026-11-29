@@ -784,6 +784,10 @@ bool straightWithinRounding(const Points& points)
 /// the line, y less the first y and less the mean gives 2 * EPSILON * Y, the same for x, times the slope,
 /// 2 * EPSILON * s * X, the product EPSILON * s * X and the last difference EPSILON * (Y + s * X). For the exponential,
 /// the last difference gives EPSILON * Y. Together that is 4 * EPSILON * (Y + s * X).
+///
+/// The rounding of the means and the slope is left out. It can only make the line's rms larger, and so the check more
+/// lenient, because the least-squares line has the smallest sum of squares. With 500,000 points and x near 1e9 it was
+/// 2e-14, where the limit allows 4e-7 for the rounding of the stored x.
 bool worseThanLine(const Points& points, std::span<const double> parameters, Session& session)
 {
     constexpr double EPSILON = std::numeric_limits<double>::epsilon();
