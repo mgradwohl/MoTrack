@@ -308,6 +308,20 @@ double massOf(const TrackerDocument& document, std::string_view name)
     return std::get<motrack::model::PointMassState>(*named(document, name).value).mass.value();
 }
 
+TEST(NativeDocument, AWithheldTrackIsNotSavedAsAnUnsupportedOne)
+{
+    auto parts = motrack::model::TrackerDocument().parts();
+    parts.objects.push_back(
+        {.role = motrack::model::Role::Track,
+         .className = "org.opensourcephysics.cabrillo.tracker.PointMass",
+         .value = std::make_shared<const motrack::model::TypedValue>(motrack::model::UnknownState{.label = "ball", .withheld = true})});
+    auto project = motrack::model::TrackerDocument::assemble(std::move(parts));
+    ASSERT_TRUE(project.has_value()) << project.error().message;
+    motrack::WorkspaceDocument document;
+    document.project = std::move(*project);
+    EXPECT_THROW(static_cast<void>(motrack::detail::encodeNativeDocument(document)), motrack::ProjectError);
+}
+
 TEST(NativeDocument, StoresTheBaselineTheSidecarAndEveryTypedFieldWithItsReadings)
 {
     const auto document = edited();

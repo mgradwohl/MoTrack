@@ -451,6 +451,17 @@ std::expected<void, DocumentError> validate(const DocumentParts& parts)
         {
             ++panels;
         }
+        if (const auto* unknown = std::get_if<UnknownState>(object.value.get()); unknown != nullptr && unknown->withheld)
+        {
+            if (object.role != Role::Track || object.state != ObjectState::Live || object.className.empty())
+            {
+                return invalid("Only a live track with a class can be withheld.");
+            }
+            if (object.binding || parts.associations == Associations::Known)
+            {
+                return invalid("A withheld track cannot take values from a Tracker source.");
+            }
+        }
         if (object.binding)
         {
             if (parts.associations != Associations::Known || !parts.baseline->contains(*object.binding) ||

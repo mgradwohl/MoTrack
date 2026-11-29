@@ -349,6 +349,30 @@ TEST(TrackRows, ADocumentWithoutABaselineListsWhatItCreates)
     }
 }
 
+TEST(TrackRows, AWithheldTrackIsToldApartFromAnUnsupportedOne)
+{
+    auto parts = TrackerDocument().parts();
+    const auto add = [&](std::string_view type, motrack::model::UnknownState state)
+    {
+        parts.objects.push_back(
+            {.role = Role::Track, .className = cls(type), .value = std::make_shared<const motrack::model::TypedValue>(std::move(state))});
+    };
+    add("LineProfile", {.label = "profile"});
+    add("PointMass", {.label = "ball", .withheld = true});
+    add("Vector", {.withheld = true}); // Its name was lost too.
+    const auto document = TrackerDocument::assemble(std::move(parts));
+    ASSERT_TRUE(document.has_value()) << document.error().message;
+    const auto rows = trackRows(*document);
+    ASSERT_EQ(rows.size(), 3u);
+    for (const auto& row : rows)
+    {
+        EXPECT_EQ(row.kind, TrackRowKind::Preserved);
+        EXPECT_EQ(row.family, Family::Unknown);
+        EXPECT_EQ(row.withheld, row.className != cls("LineProfile")) << row.className;
+    }
+    EXPECT_EQ(labels(rows), (std::vector<std::string>{"profile", "ball", ""}));
+}
+
 TEST(TrackRows, UnboundPreservedTracksComeLastInDocumentOrder)
 {
     // A document without a usable baseline keeps a class-only placeholder for each track it cannot present.

@@ -1550,6 +1550,11 @@ QJsonObject detail::encodeNativeDocument(const WorkspaceDocument& document, cons
     QJsonObject state;
     for (const auto& object : project.objects())
     {
+        if (const auto* unknown = std::get_if<model::UnknownState>(object.value.get()); unknown != nullptr && unknown->withheld)
+        {
+            // Its record is not written yet. Without one, it would open as an ordinary unsupported track.
+            throw ProjectError("This project cannot be saved: it holds a track whose data was lost.");
+        }
         objects.append(writeEntry(project, object));
         if (object.family() == Family::Unknown)
         {
