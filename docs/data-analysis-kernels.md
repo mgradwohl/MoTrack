@@ -247,6 +247,38 @@ and `UnitPowers`. It shows an empty result as blank or "undefined" rather than 0
 names the applicable corrections in a quiet indicator (`correctedFromTracker`, and the Fourier and
 area rules above), and keeps the Tracker workflow of a statistics row per column with the
 correlation in the status bar. `linearCorrelation` is the one `doLinearRegression` port for R²
-([MoTrack #268](https://github.com/mgradwohl/MoTrack/issues/268)): `squaredCorrelation`, the curve fitter (K3) and
-the position plot's straight-line fit all call it. All functions are pure; I4 runs them on immutable snapshots,
-off the GUI thread for large spectra.
+([MoTrack #268](https://github.com/mgradwohl/MoTrack/issues/268)): `squaredCorrelation` and Tracker-mode curve fits
+(K3) call it. Corrected fits and the position plot's straight-line fit call the corrected one below. I4 should show
+the R² of the mode of the fit that it shows. All functions are pure; I4 runs them on immutable snapshots, off the GUI
+thread for large spectra.
+
+### Corrected correlation
+
+`correctedLinearCorrelation` ([#426](https://github.com/mgradwohl/MoTrack/issues/426)) is accurate also for data that
+is very large, very small or far from zero:
+
+1. **Undefined, and not constant,** with fewer than three pairs or when any value is NaN or infinite. The views leave
+   out such points before they call it, so a point that is not used cannot change the scale or hide a constant.
+2. **Constant** (and R² undefined) when every x is equal or every y is equal. The values themselves are compared, so
+   neither rounding nor underflow decides this, and there is no tolerance: one value that differs in its last bit makes
+   the column vary. -0 equals 0.
+3. **Scaled:** each column is multiplied by the power of two that brings its largest value to between 1/4 and 1/2
+   (`std::ldexp` for each value, since the power that subnormal data needs does not fit in a double). Squares and
+   products then neither overflow nor underflow far enough to matter. A value that becomes subnormal or zero is more
+   than 2¹⁰⁰⁰ times smaller than the largest one.
+4. **Centred:** the first value is subtracted, and then the mean of those differences. Each difference is rounded at
+   most once, by half of its last bit. Where the values lie close together, the differences are small, and so is the
+   error of their mean. Without this step, the mean of 1,000,000 nearly equal values gathers enough error to make R²
+   wrong by 0.08, even with sums that are corrected for the error of the mean.
+5. **R² = Sxy² / (Sxx·Syy),** and at most 1: rounding takes perfect lines up to 7e-16 above it. The tests require the
+   value before that limit to be within 4e-15 of 1 for perfect lines, so that the limit cannot hide a wrong result.
+
+**Accuracy.** The rounding that remains grows slowly with the number of pairs. The tests compare R² with exact
+arithmetic ([generator](../tests/science/correlation_reference.py)) and allow an absolute error of 2e-15 up to 1,000
+pairs and 2e-12 up to 1,000,000. Where the exact R² of a short case is at least 0.01, they also allow a relative error
+of only 4e-15. Near zero, R² is the result of large terms that nearly cancel, so its relative error has no bound, and
+the digits that a view shows for values below about 1e-16 can be only rounding.
+
+**Compared with Tracker.** Ordinary data shows the same six digits. They can differ when x and y are both more than
+about 1e10 from zero, where Tracker's value is rounded too far. At the sizes where Tracker's squares overflow or
+underflow, Tracker shows no value. Tracker also shows a value near zero for a constant that its rounded mean hides.

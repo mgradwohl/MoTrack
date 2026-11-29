@@ -1,6 +1,7 @@
 #include "measurements.hpp"
 
 #include "science/analysis/data_analysis.hpp"
+#include "science/fit/curve_fit.hpp"
 #include "science/motion/motion_derivatives.hpp"
 #include "science/motion/motion_types.hpp"
 #include "science/motion/timestamp_precision.hpp"
@@ -917,28 +918,57 @@ TEST(LinearFit, RejectsIndistinguishableXAndReportsConstantY)
     EXPECT_FALSE(fit->rSquared.has_value());
 }
 
-TEST(LinearFit, RSquaredIsTheDataToolsCorrelationCoefficient)
+TEST(LinearFit, RSquaredIsWhatACorrectedLineFitShows)
 {
-    // The plot's straight-line fit shows the value the Data Tool kernel computes for the same samples, bit for bit, so
-    // no two views disagree (#268). Samples without a finite coordinate are skipped by both.
+    // The plot's straight line and a Corrected linear fit show the same R-squared for the same samples, bit for bit
+    // (#268, #426). Both skip a sample without a finite coordinate, and what it holds changes nothing: a huge value
+    // would change the scale, and any value could hide that a quantity is constant.
+    constexpr double MISSING = std::numeric_limits<double>::quiet_NaN();
+    constexpr double INFINITE = std::numeric_limits<double>::infinity();
     const std::array samples{motrack::PlotSample{.frame = 0, .horizontal = 0.0, .vertical = 1.0},
                              motrack::PlotSample{.frame = 1, .horizontal = 0.1, .vertical = 2.2},
-                             motrack::PlotSample{.frame = 2, .horizontal = 0.2, .vertical = std::numeric_limits<double>::quiet_NaN()},
+                             motrack::PlotSample{.frame = 2, .horizontal = 0.2, .vertical = MISSING},
                              motrack::PlotSample{.frame = 3, .horizontal = 0.3, .vertical = 2.9},
-                             motrack::PlotSample{.frame = 4, .horizontal = 0.4, .vertical = 4.3},
-                             motrack::PlotSample{.frame = 5, .horizontal = 0.5, .vertical = 4.8}};
-    std::vector<motrack::science::PlotPoint> points;
-    points.reserve(samples.size());
-    for (const auto& sample : samples)
+                             motrack::PlotSample{.frame = 4, .horizontal = INFINITE, .vertical = 1e300},
+                             motrack::PlotSample{.frame = 5, .horizontal = 0.4, .vertical = 4.3},
+                             motrack::PlotSample{.frame = 6, .horizontal = -1e300, .vertical = -INFINITE},
+                             motrack::PlotSample{.frame = 7, .horizontal = 0.5, .vertical = 4.8}};
+    const auto fitted = [](std::span<const motrack::PlotSample> all)
     {
-        points.push_back({.x = sample.horizontal, .y = sample.vertical});
-    }
+        std::vector<double> x;
+        std::vector<double> y;
+        x.reserve(all.size());
+        y.reserve(all.size());
+        for (const auto& sample : all)
+        {
+            x.push_back(sample.horizontal);
+            y.push_back(sample.vertical);
+        }
+        return motrack::science::fitCurve(motrack::science::builtInFit(motrack::science::BuiltInFit::Line), x, y, {}).correlation;
+    };
     const auto fit = motrack::fitStraightLine(samples);
-    const auto expected = motrack::science::squaredCorrelation(points);
-    ASSERT_TRUE(fit && fit->rSquared && expected);
-    EXPECT_EQ(*fit->rSquared, *expected);
+    ASSERT_TRUE(fit && fit->rSquared);
+    const std::vector<double> usedX{0.0, 0.1, 0.3, 0.4, 0.5};
+    const std::vector<double> usedY{1.0, 2.2, 2.9, 4.3, 4.8};
+    EXPECT_EQ(*fit->rSquared, motrack::science::correctedLinearCorrelation(usedX, usedY).rSquared);
+    EXPECT_EQ(*fit->rSquared, fitted(samples));
     EXPECT_GT(*fit->rSquared, 0.95);
     EXPECT_LT(*fit->rSquared, 1.0);
+
+    // The used samples are constant, whatever the skipped ones hold.
+    auto constant = samples;
+    for (auto& sample : constant)
+    {
+        if (std::isfinite(sample.vertical))
+        {
+            sample.vertical = std::isfinite(sample.horizontal) ? 0.1 : sample.vertical;
+        }
+    }
+    const auto flat = motrack::fitStraightLine(constant);
+    ASSERT_TRUE(flat);
+    EXPECT_FALSE(flat->rSquared.has_value());
+    EXPECT_TRUE(std::isnan(fitted(constant)));
+
     // Two samples give a line but, as in Tracker, no correlation coefficient (three are needed).
     const std::array two{samples[0], samples[1]};
     const auto line = motrack::fitStraightLine(two);
@@ -949,8 +979,8 @@ TEST(LinearFit, RSquaredIsTheDataToolsCorrelationCoefficient)
 
 TEST(LinearFit, AConstantQuantityHasNoRSquared)
 {
-    // The sums of 2 are exact, but the mean of a constant such as 0.1 is rounded. The shared arithmetic, like
-    // Tracker's, can then miss that the quantity is constant and give an R-squared near zero.
+    // The sums of 2 are exact, but the mean of a constant such as 0.1 is rounded. Tracker's arithmetic can then miss
+    // that the quantity is constant and give an R-squared near zero.
     constexpr int LONGEST = 60;
     int missed = 0;
     for (const double value : {0.1, 0.2, 0.3, 0.7, 1.1, 2.3, 9.81, -0.1, 2.0})
@@ -979,7 +1009,28 @@ TEST(LinearFit, AConstantQuantityHasNoRSquared)
             missed += std::isfinite(motrack::science::linearCorrelation(x, y).rSquared) ? 1 : 0;
         }
     }
-    EXPECT_GT(missed, 0) << "The shared function found every series constant, so this test does not show the difference";
+    EXPECT_GT(missed, 0) << "Tracker's function found every series constant, so this test does not show the difference";
+}
+
+TEST(LinearFit, ValuesOfAnySizeHaveTheirRSquared)
+{
+    // y = {2, 1, 4, 3, 7} over x = 0 to 4: Sxy = 12, Sxx = 10 and Syy = 21.2, so R-squared is 144/212. Squares of the
+    // small sizes underflow (#426). A plot of values far beyond the largest size here has no line at all.
+    constexpr std::array HEIGHTS{2.0, 1.0, 4.0, 3.0, 7.0};
+    for (const double size : {1e-300, 1e-170, 1e-20, 1.0, 1e9, 1e150})
+    {
+        SCOPED_TRACE(size);
+        std::vector<motrack::PlotSample> samples;
+        samples.reserve(HEIGHTS.size());
+        for (const double height : HEIGHTS)
+        {
+            const int frame = static_cast<int>(samples.size());
+            samples.push_back({.frame = frame, .horizontal = static_cast<double>(frame), .vertical = height * size});
+        }
+        const auto fit = motrack::fitStraightLine(samples);
+        ASSERT_TRUE(fit && fit->rSquared);
+        EXPECT_NEAR(*fit->rSquared, 144.0 / 212.0, 2e-15);
+    }
 }
 
 } // namespace
