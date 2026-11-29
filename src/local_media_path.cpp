@@ -183,7 +183,7 @@ std::optional<QString> localFileIdentity(const QString& path)
 #endif
 }
 
-bool sameLocalFile(const QString& first, const QString& second)
+std::optional<bool> equivalentLocalFiles(const QString& first, const QString& second)
 {
     // One identity for every comparison: Tracker tabsets key their files by it too.
     if (const auto left = localFileIdentity(first), right = localFileIdentity(second); left && right)
@@ -214,8 +214,13 @@ bool sameLocalFile(const QString& first, const QString& second)
         }
     }
 #endif
-    if (!error)
-        return equivalent;
+    return error ? std::nullopt : std::optional(equivalent);
+}
+
+bool sameLocalFile(const QString& first, const QString& second)
+{
+    if (const auto equivalent = equivalentLocalFiles(first, second))
+        return *equivalent;
     return QFileInfo(first).absoluteFilePath() == QFileInfo(second).absoluteFilePath();
 }
 } // namespace motrack
