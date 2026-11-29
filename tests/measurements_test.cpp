@@ -947,4 +947,39 @@ TEST(LinearFit, RSquaredIsTheDataToolsCorrelationCoefficient)
     EXPECT_FALSE(line->rSquared.has_value());
 }
 
+TEST(LinearFit, AConstantQuantityHasNoRSquared)
+{
+    // The sums of 2 are exact, but the mean of a constant such as 0.1 is rounded. The shared arithmetic, like
+    // Tracker's, can then miss that the quantity is constant and give an R-squared near zero.
+    constexpr int LONGEST = 60;
+    int missed = 0;
+    for (const double value : {0.1, 0.2, 0.3, 0.7, 1.1, 2.3, 9.81, -0.1, 2.0})
+    {
+        std::vector<motrack::PlotSample> samples;
+        std::vector<double> x;
+        std::vector<double> y;
+        samples.reserve(LONGEST);
+        x.reserve(LONGEST);
+        y.reserve(LONGEST);
+        for (int frame = 0; frame < LONGEST; ++frame)
+        {
+            x.push_back(frame / 30.0);
+            y.push_back(value);
+            samples.push_back({.frame = frame, .horizontal = x.back(), .vertical = value});
+            if (samples.size() < 3)
+            {
+                continue;
+            }
+            SCOPED_TRACE(testing::Message() << value << ", " << samples.size() << " samples");
+            const auto fit = motrack::fitStraightLine(samples);
+            ASSERT_TRUE(fit);
+            EXPECT_EQ(fit->slope, 0.0);
+            EXPECT_EQ(fit->intercept, value);
+            EXPECT_FALSE(fit->rSquared.has_value());
+            missed += std::isfinite(motrack::science::linearCorrelation(x, y).rSquared) ? 1 : 0;
+        }
+    }
+    EXPECT_GT(missed, 0) << "The shared function found every series constant, so this test does not show the difference";
+}
+
 } // namespace

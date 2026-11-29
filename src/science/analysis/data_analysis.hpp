@@ -104,13 +104,16 @@ struct ColumnStatistics
 
 /// The arithmetic of `DatasetCurveFitter.doLinearRegression` on paired values, operation for operation: the
 /// squared Pearson correlation cov(x, y)^2 / (var x var y) from population variances about the means. Every view
-/// that shows R-squared uses this one function, so the same data never show two values (#268).
+/// that shows R-squared uses this one function, so no two views show different values for the same data (#268). The
+/// position plot shows none for a constant quantity, even where this function gives a value near zero.
 struct LinearCorrelation
 {
-    /// NaN with fewer than three pairs or without x or y variation; otherwise Tracker's value, which rounding can
-    /// leave slightly above 1 and overflow can leave non-finite.
+    /// NaN with fewer than three pairs or when x or y is found constant; otherwise Tracker's value, which rounding
+    /// can leave slightly above 1 and overflow can leave non-finite.
     double rSquared = std::numeric_limits<double>::quiet_NaN();
-    /// Three or more pairs whose x or y does not vary: Tracker then also discards a fit's uncertainties.
+    /// Three or more pairs whose x or y has a sum of squared deviations of exactly zero: Tracker then also discards
+    /// a fit's uncertainties. The mean is rounded, so this can be false for a constant such as 0.1, and rSquared is
+    /// then near zero, as in Tracker. Underflow can also make it true for values that vary (#426).
     bool constant = false;
 };
 

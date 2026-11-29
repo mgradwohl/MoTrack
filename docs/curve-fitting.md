@@ -97,8 +97,10 @@ LU decomposition never fails for doubles; a singular system yields infinities or
 
 **rms deviation and R².** "rms dev" is √(Σ deviation² / N), NaN without points or when Autofit is on with more
 parameters than points. The status bar's "Correlation coefficient (R-squared)" is the squared Pearson
-correlation of the data themselves, whatever the fit, and is undefined below three points or for constant x
-or y. It comes from K5's `linearCorrelation`, the `doLinearRegression` port that every R² in MoTrack uses
+correlation of the data themselves, whatever the fit, and is undefined below three points or when x or y is
+found constant. As in Tracker, that test uses a rounded mean, so it can miss a constant such as 0.1. R² is then
+near zero instead of undefined, and the uncertainties are kept. The position plot shows no R² for a constant
+quantity. R² comes from K5's `linearCorrelation`, the `doLinearRegression` port that every R² in MoTrack uses
 ([#268](https://github.com/mgradwohl/MoTrack/issues/268)). The fitter calls it rather than `squaredCorrelation`:
 it uses exactly the points the fit used, and it reports a constant x or y, which discards the uncertainties.
 `squaredCorrelation` drops NaN y itself and answers "undefined" for both fewer than three points and a constant.
