@@ -986,6 +986,18 @@ TEST(WorkspaceDocument, MigratesTheMassUnitEarlierReadersDefaultedForAnEmptyLabe
     const auto root = QJsonDocument::fromJson(readBytes(native)).object();
     EXPECT_EQ(root.value("readerRevision"), static_cast<int>(motrack::CURRENT_TRACKER_READING));
     EXPECT_EQ(root.value("associations"), "known");
+    // The panel's stored mass unit is the empty label, which equals the current reading, so it records no edit.
+    const auto panel = root.value("objects").toArray().at(0).toObject();
+    ASSERT_EQ(panel.value("role"), "panel");
+    const auto massUnit = root.value("state")
+                              .toObject()
+                              .value(panel.value("id").toString())
+                              .toObject()
+                              .value("fields")
+                              .toObject()
+                              .value("mass_unit")
+                              .toObject();
+    EXPECT_EQ(massUnit, (QJsonObject{{"value", ""}}));
     const auto reopened = motrack::test::reducedDocument(motrack::readWorkspaceDocument(native));
     EXPECT_EQ(reopened.project, document.project);
     EXPECT_FALSE(reopened.trackerReadingMigrated);
