@@ -1,5 +1,6 @@
 #include "archive_group.hpp"
 #include "paired_save.hpp"
+#include "reduced_documents.hpp"
 #include "track_edits.hpp"
 #include "tracker_archive.hpp"
 
@@ -72,11 +73,12 @@ void expectPair(const QString& standardPath, const QString& nativePath, const mo
         const auto& after = native.members[i];
         EXPECT_EQ(after.id, before.id);
         EXPECT_EQ(after.member, before.member);
-        EXPECT_EQ(after.document.project, before.document.project);
+        EXPECT_EQ(motrack::test::reduced(after.document.project), motrack::test::reduced(before.document.project));
         EXPECT_EQ(after.document.archivePayload, native.archive);
         const auto imported = motrack::importTrackerDocument(standard.projectPath(QString::fromStdString(before.member)));
-        ASSERT_EQ(imported.project.pointMasses.size(), 1u);
-        EXPECT_DOUBLE_EQ(imported.project.pointMasses.front().mass, before.document.project.pointMasses.front().mass);
+        ASSERT_EQ(motrack::test::reduced(imported.project).pointMasses.size(), 1u);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(imported.project).pointMasses.front().mass,
+                         motrack::test::reduced(before.document.project).pointMasses.front().mass);
     }
 }
 
@@ -166,7 +168,11 @@ TEST(ArchiveGroupSave, InvalidGroupOrUnsupportedMemberCannotReplaceEitherOutput)
         [](auto& group) { group.members.clear(); },
         [](auto& group) { group.members[1].id = group.members[0].id; },
         [](auto& group) { group.members[1].document.archivePayload = editedGroup().archive; },
-        [](auto& group) { group.members[1].document.project.description = "unsupported edit"; }};
+        [](auto& group)
+        {
+            motrack::test::changeProject(group.members[1],
+                                         [](motrack::LegacyProject& project) { project.description = "unsupported edit"; });
+        }};
     for (std::size_t i = 0; i < mutations.size(); ++i)
     {
         SCOPED_TRACE(i);

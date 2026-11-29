@@ -1,3 +1,4 @@
+#include "reduced_documents.hpp"
 #include "track_edits.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
@@ -48,20 +49,20 @@ TEST(TrackerImagePackage, RetainsEditedDataAndMediaAfterNativeReopenAndSourceRem
     ASSERT_TRUE(edits.setPointMassValue(document.project, 0, 5));
     ASSERT_TRUE(edits.markPointMass(document.project, 0, {.frame = 1, .x = 8, .y = 12}));
     ASSERT_TRUE(edits.setClipRange(document.project, 2, 2, 1));
-    document.project.clip.sourceFrameCount = 4;
+    motrack::test::changeProject(document, edits, [&](motrack::LegacyProject& project) { project.clip.sourceFrameCount = 4; });
     const auto native = temporary.filePath("saved.motrack");
     motrack::writeWorkspaceDocument(native, document);
     document = {};
     ASSERT_TRUE(QFile::remove(original));
     document = motrack::readWorkspaceDocument(native);
-    const auto before = document.project;
-    if (!document.trackerSource)
+    const auto before = motrack::test::reduced(document.project);
+    if (!motrack::test::source(document))
         FAIL() << "Native reopen lost its source.";
-    const auto sourceXml = document.trackerSource->xml;
+    const auto sourceXml = motrack::test::requiredSource(document).xml;
     const auto target = temporary.filePath(QString::fromUtf8("portable é & images.trz"));
     motrack::writeTrackerImagePackage(target, document, native);
-    EXPECT_EQ(document.project, before);
-    EXPECT_EQ(document.trackerSource->xml, sourceXml);
+    EXPECT_EQ(motrack::test::reduced(document.project), before);
+    EXPECT_EQ(motrack::test::requiredSource(document).xml, sourceXml);
     ASSERT_TRUE(QFile::remove(native));
     for (int frame = 0; frame < 4; ++frame)
         ASSERT_TRUE(QFile::remove(temporary.filePath("images/frame" + QString::number(frame) + ".png")));
@@ -80,9 +81,9 @@ TEST(TrackerImagePackage, RetainsEditedDataAndMediaAfterNativeReopenAndSourceRem
         expected.clip.mediaReferences.at(static_cast<std::size_t>(frame)) = member.toStdString();
         EXPECT_EQ(bytes(QDir(archive->root()).filePath(member)), bytes(fixture("images/frame" + QString::number(frame) + ".png")));
     }
-    EXPECT_EQ(reopened.project, expected);
-    EXPECT_EQ(reopened.project.clip.firstFrame, 2);
-    EXPECT_EQ(reopened.project.clip.stepCount, 1);
+    EXPECT_EQ(motrack::test::reduced(reopened.project), expected);
+    EXPECT_EQ(motrack::test::reduced(reopened.project).clip.firstFrame, 2);
+    EXPECT_EQ(motrack::test::reduced(reopened.project).clip.stepCount, 1);
     reopened.archivePayload = std::move(archive);
     reopened.archiveMember = "experiment.trk";
     const auto portableNative = temporary.filePath("portable.motrack");
@@ -90,12 +91,14 @@ TEST(TrackerImagePackage, RetainsEditedDataAndMediaAfterNativeReopenAndSourceRem
     reopened = {};
     ASSERT_TRUE(QFile::remove(relocated));
     reopened = motrack::readWorkspaceDocument(portableNative);
-    EXPECT_EQ(reopened.project, expected);
-    ASSERT_TRUE(edits.setPointMassValue(reopened.project, 0, 7));
+    EXPECT_EQ(motrack::test::reduced(reopened.project), expected);
+    motrack::TrackEdits reopenedEdits; // A history belongs to one live document.
+    ASSERT_TRUE(reopenedEdits.setPointMassValue(reopened.project, 0, 7));
     const auto resaved = temporary.filePath("resaved.trz");
     motrack::writeTrackerArchiveDocument(resaved, reopened);
     const auto again = motrack::TrackerArchive::open(resaved);
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(again.projectPath("experiment.trk")).project.pointMasses.at(0).mass, 7);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::importTrackerDocument(again.projectPath("experiment.trk")).project).pointMasses.at(0).mass, 7);
 }
 
 TEST(TrackerImagePackage, RetainedMediaBindingsAreReplacedByPrivatePackageMembers)
@@ -127,11 +130,11 @@ TEST(TrackerImagePackage, RetainedMediaBindingsAreReplacedByPrivatePackageMember
         EXPECT_EQ(document.mediaLocations, bindings);
         const auto archive = motrack::TrackerArchive::open(target);
         const auto reopened = motrack::importTrackerDocument(archive.projectPath("experiment.trk"));
-        ASSERT_EQ(reopened.project.clip.mediaReferences.size(), 4u);
+        ASSERT_EQ(motrack::test::reduced(reopened.project).clip.mediaReferences.size(), 4u);
         for (int frame = 0; frame < 4; ++frame)
         {
             const auto member = QStringLiteral("images/frame-%1.png").arg(frame, 6, 10, QLatin1Char('0'));
-            EXPECT_EQ(reopened.project.clip.mediaReferences[static_cast<std::size_t>(frame)], member.toStdString());
+            EXPECT_EQ(motrack::test::reduced(reopened.project).clip.mediaReferences[static_cast<std::size_t>(frame)], member.toStdString());
             EXPECT_EQ(bytes(QDir(archive.root()).filePath(member)), bytes(fixture("images/frame" + QString::number(frame) + ".png")));
         }
     }
@@ -149,19 +152,22 @@ TEST(TrackerImagePackage, RefusesUnsupportedDocumentsMissingMediaAndCancellation
         switch (kind)
         {
         case 1:
-            document.trackerSource.reset();
+            motrack::test::changeReduced(document,
+                                         [](motrack::LegacyProject&, std::optional<motrack::TrackerSource>& source) { source.reset(); });
             break;
         case 2:
-            document.project.clip.mediaReferences.clear();
+            motrack::test::changeProject(document, [&](motrack::LegacyProject& project) { project.clip.mediaReferences.clear(); });
             break;
         case 3:
-            document.project.clip.mediaReferences.resize(4096, "images/frame0.png");
+            motrack::test::changeProject(
+                document, [&](motrack::LegacyProject& project) { project.clip.mediaReferences.resize(4096, "images/frame0.png"); });
             break;
         case 4:
-            document.project.clip.mediaReferences[0] = "missing.png";
+            motrack::test::changeProject(document,
+                                         [&](motrack::LegacyProject& project) { project.clip.mediaReferences[0] = "missing.png"; });
             break;
         case 5:
-            document.project.clip.startTimeMs = 45;
+            motrack::test::changeProject(document, [&](motrack::LegacyProject& project) { project.clip.startTimeMs = 45; });
             break;
         case 6:
             document.movie = true;
@@ -173,7 +179,8 @@ TEST(TrackerImagePackage, RefusesUnsupportedDocumentsMissingMediaAndCancellation
             source = "relative.trk";
             break;
         case 9:
-            document.project.clip.mediaReferences[0] = "https://example.invalid/image.png";
+            motrack::test::changeProject(
+                document, [&](motrack::LegacyProject& project) { project.clip.mediaReferences[0] = "https://example.invalid/image.png"; });
             break;
         default:
             break;
@@ -198,7 +205,8 @@ TEST(TrackerImagePackage, NamesMissingEmptyOrNonFileSourcesWithoutReplacingOutpu
         else if (kind == 2)
             put(missing, {});
         auto document = motrack::importTrackerDocument(fixture());
-        document.project.clip.mediaReferences[0] = missing.toStdString();
+        motrack::test::changeProject(document,
+                                     [&](motrack::LegacyProject& project) { project.clip.mediaReferences[0] = missing.toStdString(); });
         const auto target = temporary.filePath("existing.trz");
         put(target, "original archive");
         try
@@ -237,9 +245,12 @@ TEST(TrackerImagePackage, RejectsCorruptAndOversizedImagesBeforeReplacingTheArch
             put(source, oversized);
         }
         auto document = motrack::importTrackerDocument(fixture());
-        document.project.clip.mediaReferences.back() = QFileInfo(source).fileName().toStdString();
-        document.mediaLocations.insert(QString::fromStdString(document.project.clip.mediaReferences.back()), source);
-        const auto before = document.project;
+        motrack::test::changeProject(document,
+                                     [&](motrack::LegacyProject& project)
+                                     { project.clip.mediaReferences.back() = QFileInfo(source).fileName().toStdString(); });
+        document.mediaLocations.insert(QString::fromStdString(motrack::test::reduced(document.project).clip.mediaReferences.back()),
+                                       source);
+        const auto before = motrack::test::reduced(document.project);
         const auto bindings = document.mediaLocations;
         const auto target = temporary.filePath("existing.trz");
         put(target, "original archive");
@@ -253,7 +264,7 @@ TEST(TrackerImagePackage, RejectsCorruptAndOversizedImagesBeforeReplacingTheArch
             EXPECT_TRUE(QDir::fromNativeSeparators(QString::fromUtf8(error.what())).contains(source));
         }
         EXPECT_EQ(bytes(target), "original archive");
-        EXPECT_EQ(document.project, before);
+        EXPECT_EQ(motrack::test::reduced(document.project), before);
         EXPECT_EQ(document.mediaLocations, bindings);
     }
 }
@@ -269,7 +280,8 @@ TEST(TrackerImagePackage, DecodesSupportedRasterFormatsAndRetainsTheirExactBytes
         const auto source = temporary.filePath(QStringLiteral("image.") + extension);
         ASSERT_TRUE(image.save(source));
         auto document = motrack::importTrackerDocument(fixture());
-        document.project.clip.mediaReferences.back() = source.toStdString();
+        motrack::test::changeProject(document,
+                                     [&](motrack::LegacyProject& project) { project.clip.mediaReferences.back() = source.toStdString(); });
         const auto target = temporary.filePath("saved.trz");
         motrack::writeTrackerImagePackage(target, document, fixture());
         const auto archive = motrack::TrackerArchive::open(target);
@@ -288,7 +300,8 @@ TEST(TrackerImagePackage, CannotReplaceLinkedMediaEvenWithAnArchiveSuffix)
     ASSERT_TRUE(QFile::copy(fixture("images/frame0.png"), target));
     const auto before = bytes(target);
     auto document = motrack::importTrackerDocument(fixture());
-    document.project.clip.mediaReferences[0] = target.toStdString();
+    motrack::test::changeProject(document,
+                                 [&](motrack::LegacyProject& project) { project.clip.mediaReferences[0] = target.toStdString(); });
     EXPECT_THROW(motrack::writeTrackerImagePackage(target, document, fixture()), motrack::ProjectError);
     EXPECT_EQ(bytes(target), before);
 }
@@ -301,7 +314,8 @@ TEST(TrackerImagePackage, RejectsImageNamesWithoutAPortableExtension)
         const auto input = temporary.filePath(name);
         ASSERT_TRUE(QFile::copy(fixture("images/frame0.png"), input));
         auto document = motrack::importTrackerDocument(fixture());
-        document.project.clip.mediaReferences[0] = input.toStdString();
+        motrack::test::changeProject(document,
+                                     [&](motrack::LegacyProject& project) { project.clip.mediaReferences[0] = input.toStdString(); });
         const auto target = temporary.filePath("saved.trz");
         EXPECT_THROW(motrack::writeTrackerImagePackage(target, document, fixture()), motrack::ProjectError);
         EXPECT_FALSE(QFile::exists(target));
@@ -317,7 +331,7 @@ TEST(TrackerImagePackage, ResolvesMediaAliasesAndRejectsOutputFileAliases)
     const auto alias = temporary.filePath("logical.png");
     ASSERT_TRUE(QFile::link(physical, alias));
     auto document = motrack::importTrackerDocument(fixture());
-    document.project.clip.mediaReferences[0] = alias.toStdString();
+    motrack::test::changeProject(document, [&](motrack::LegacyProject& project) { project.clip.mediaReferences[0] = alias.toStdString(); });
     const auto target = temporary.filePath("saved.trz");
     motrack::writeTrackerImagePackage(target, document, fixture());
     const auto archive = motrack::TrackerArchive::open(target);

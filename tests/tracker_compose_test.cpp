@@ -7,6 +7,7 @@
 
 #include "compose_scenarios.hpp"
 #include "corpus_documents.hpp"
+#include "legacy_track_edits.hpp"
 #include "legacy_view.hpp"
 #include "model/tracker_loaders.hpp"
 #include "track_edits.hpp"
@@ -191,7 +192,7 @@ TEST(TrackerCompose, CreatedTracksUseTheirFamilysSaver)
 {
     const auto xml = readFixture("native/baseline.trk");
     auto imported = motrack::parseTrackerProject(xml);
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     ASSERT_TRUE(edits.removeVector(imported.project, 0));
     ASSERT_TRUE(edits.createPointMass(imported.project, "created"));
     ASSERT_TRUE(edits.markPointMass(imported.project, 2, {.frame = 2, .x = 5.0, .y = 6.5}));
@@ -244,7 +245,7 @@ TEST(TrackerCompose, CreatedTracksUseTheirFamilysSaver)
 TEST(TrackerCompose, TracksExportInB1sOrder)
 {
     auto imported = motrack::parseTrackerProject(readFixture("native/baseline.trk"));
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     ASSERT_TRUE(edits.removeVector(imported.project, 0));
     ASSERT_TRUE(edits.createPointMass(imported.project, "first created"));
     ASSERT_TRUE(edits.createPointMass(imported.project, "second created"));
@@ -322,7 +323,7 @@ TEST(TrackerCompose, EveryReferenceMustRenderFaithfullyAfterAMembershipOrLabelCh
     };
     // An unresolved saved name that a created track would capture rebinds on reload.
     auto imported = motrack::parseTrackerProject(centerOfMass(member("C")));
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     ASSERT_TRUE(edits.createPointMass(imported.project, "C"));
     auto document = motrack::typedDocumentFromReduced(imported.project, imported.source);
     try
@@ -341,14 +342,14 @@ TEST(TrackerCompose, EveryReferenceMustRenderFaithfullyAfterAMembershipOrLabelCh
 
     // A removed member leaves its reference dangling.
     imported = motrack::parseTrackerProject(centerOfMass(member("mass A") + member("mass B")));
-    motrack::TrackEdits removal;
+    motrack::test::LegacyTrackEdits removal;
     ASSERT_TRUE(removal.removePointMass(imported.project, 1));
     document = motrack::typedDocumentFromReduced(imported.project, imported.source);
     EXPECT_THROW(motrack::detail::requireFaithfulReferences(document), ProjectError);
 
     // A renamed member renders its new name, which binds it again.
     imported = motrack::parseTrackerProject(centerOfMass(member("mass A") + member("mass B")));
-    motrack::TrackEdits rename;
+    motrack::test::LegacyTrackEdits rename;
     ASSERT_TRUE(rename.renamePointMass(imported.project, 0, "mass A2"));
     document = motrack::typedDocumentFromReduced(imported.project, imported.source);
     EXPECT_NO_THROW(motrack::detail::requireFaithfulReferences(document));

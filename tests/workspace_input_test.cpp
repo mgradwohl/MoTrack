@@ -2,6 +2,7 @@
 
 #include "archive_fixture.hpp"
 #include "main_window.hpp"
+#include "reduced_documents.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
 #include "workspace_context.hpp"
@@ -87,7 +88,7 @@ TEST(WorkspaceInput, StandaloneTrackerAndNativeInputsRetainPhysicalMediaAndIndep
     auto prepared = motrack::prepareWorkspaceInput(fixture());
     ASSERT_TRUE(prepared.document);
     EXPECT_FALSE(prepared.group);
-    const auto original = prepared.document->document.project;
+    const auto original = motrack::test::reduced(prepared.document->document.project);
     ASSERT_FALSE(original.clip.mediaReferences.empty());
     const auto reference = original.clip.mediaReferences.front();
     const auto media = motrack::workspaceMediaPath(prepared.document->document, prepared.mediaProjectPath, reference);
@@ -101,7 +102,7 @@ TEST(WorkspaceInput, StandaloneTrackerAndNativeInputsRetainPhysicalMediaAndIndep
     const auto other = motrack::adoptWorkspaceInput(workspace, second, motrack::WorkspaceActivation::KeepCurrent);
     EXPECT_EQ(workspace.activeDocument(), id);
     EXPECT_NE(opened.source, other.source);
-    EXPECT_EQ(workspace.project(other.documents.front()), original);
+    EXPECT_EQ(motrack::test::reduced(workspace.project(other.documents.front())), original);
     EXPECT_FALSE(workspace.history(other.documents.front()).canUndo());
     const auto path = temporary.filePath(QString::fromUtf8("résultats-測定.MOTRACK"));
     auto snapshot = workspace.document(id);
@@ -110,12 +111,13 @@ TEST(WorkspaceInput, StandaloneTrackerAndNativeInputsRetainPhysicalMediaAndIndep
     auto native = motrack::prepareWorkspaceInput(path);
     ASSERT_TRUE(native.document);
     EXPECT_FALSE(native.document->isModified());
-    EXPECT_DOUBLE_EQ(native.document->document.project.pointMasses.front().mass, 9);
-    EXPECT_EQ(motrack::workspaceMediaPath(
-                  native.document->document, native.mediaProjectPath, native.document->document.project.clip.mediaReferences.front()),
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(native.document->document.project).pointMasses.front().mass, 9);
+    EXPECT_EQ(motrack::workspaceMediaPath(native.document->document,
+                                          native.mediaProjectPath,
+                                          motrack::test::reduced(native.document->document.project).clip.mediaReferences.front()),
               media);
     ASSERT_TRUE(workspace.history(id).undo(workspace.project(id)));
-    EXPECT_EQ(workspace.project(id), original);
+    EXPECT_EQ(motrack::test::reduced(workspace.project(id)), original);
 }
 
 TEST(WorkspaceInput, CompleteImageAndMovieArchivesKeepAllMembersAndSourceAfterOriginalRemoval)
@@ -148,9 +150,10 @@ TEST(WorkspaceInput, CompleteImageAndMovieArchivesKeepAllMembersAndSourceAfterOr
             EXPECT_EQ(member.document.archivePayload, snapshot.archive);
             EXPECT_EQ(member.document.archiveMember, member.member);
             EXPECT_TRUE(member.document.alignMovieToClip);
-            ASSERT_FALSE(member.document.project.clip.mediaReferences.empty());
+            ASSERT_FALSE(motrack::test::reduced(member.document.project).clip.mediaReferences.empty());
             EXPECT_TRUE(QFileInfo::exists(
-                QDir(snapshot.archive->root()).filePath(QString::fromStdString(member.document.project.clip.mediaReferences.front()))));
+                QDir(snapshot.archive->root())
+                    .filePath(QString::fromStdString(motrack::test::reduced(member.document.project).clip.mediaReferences.front()))));
         }
         ASSERT_TRUE(QFile::remove(path));
         const auto nativePath = temporary.filePath("complete.motrack");
@@ -163,7 +166,8 @@ TEST(WorkspaceInput, CompleteImageAndMovieArchivesKeepAllMembersAndSourceAfterOr
         for (std::size_t i = 0; i < snapshot.members.size(); ++i)
         {
             EXPECT_EQ(reopened.members[i].id, snapshot.members[i].id);
-            EXPECT_EQ(reopened.members[i].document.project, snapshot.members[i].document.project);
+            EXPECT_EQ(motrack::test::reduced(reopened.members[i].document.project),
+                      motrack::test::reduced(snapshot.members[i].document.project));
         }
         motrack::WorkspaceSession workspace;
         const auto opened = motrack::adoptWorkspaceInput(workspace, prepared);
@@ -214,7 +218,7 @@ TEST(WorkspaceInput, OpensArchivesWithUnsafeMacAndUnreadableMembersAndKeepsTheir
         EXPECT_EQ(snapshot.archive->projects(), (QStringList{"broken.trk", "experiment.trk"}));
         EXPECT_EQ(snapshot.archive->skippedMembers().size(), 5);
         EXPECT_EQ(snapshot.archive->omittedOnSave(), motrack::test::omittedTrackerExportMembers() << "C:/Users/x/images/frame0.png");
-        EXPECT_EQ(snapshot.members.front().document.project.clip.mediaReferences,
+        EXPECT_EQ(motrack::test::reduced(snapshot.members.front().document.project).clip.mediaReferences,
                   (std::vector<std::string>{"images/frame0.png", "images/frame1.png", "images/frame2.png", "images/frame3.png"}));
 
         // Standard saving keeps the unreadable project, Finder metadata, Finder icons and the unique info page
@@ -307,7 +311,7 @@ TEST(WorkspaceInput, RefusesProjectsThatUseAnUnsafeMemberAndOpensTheOthers)
     members.pop_back();
     ASSERT_TRUE(motrack::test::writeArchive(path, members));
     const auto prepared = motrack::prepareWorkspaceInput(path);
-    EXPECT_EQ(prepared.group->prepareSave().snapshot.members.front().document.project.clip.mediaReferences[2], "");
+    EXPECT_EQ(motrack::test::reduced(prepared.group->prepareSave().snapshot.members.front().document.project).clip.mediaReferences[2], "");
 }
 
 TEST(WorkspaceInput, NativeGroupKeepsExactSavedMembershipOrderAndEdits)
@@ -316,7 +320,7 @@ TEST(WorkspaceInput, NativeGroupKeepsExactSavedMembershipOrderAndEdits)
     auto prepared = motrack::prepareWorkspaceInput(fixture("linked-images/multitab-images.trz"));
     auto snapshot = prepared.group->prepareSave().snapshot;
     std::ranges::reverse(snapshot.members);
-    snapshot.members.front().document.project.pointMasses.front().mass = 13;
+    motrack::test::changeProject(snapshot.members.front(), [&](motrack::LegacyProject& project) { project.pointMasses.front().mass = 13; });
     const auto path = temporary.filePath("reordered.motrack");
     motrack::writeArchiveGroup(path, snapshot);
     auto reopened = motrack::prepareWorkspaceInput(path);
@@ -324,7 +328,7 @@ TEST(WorkspaceInput, NativeGroupKeepsExactSavedMembershipOrderAndEdits)
     EXPECT_EQ(saved.id, snapshot.id);
     EXPECT_EQ(saved.members[0].id, snapshot.members[0].id);
     EXPECT_EQ(saved.members[1].id, snapshot.members[1].id);
-    EXPECT_DOUBLE_EQ(saved.members[0].document.project.pointMasses.front().mass, 13);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(saved.members[0].document.project).pointMasses.front().mass, 13);
     snapshot.members.pop_back(); // Unopened payload members are not invented as live records on native reopen.
     motrack::writeArchiveGroup(path, snapshot);
     reopened = motrack::prepareWorkspaceInput(path);
@@ -342,7 +346,7 @@ TEST(WorkspaceInput, LegacyStandaloneArchiveCompanionIsNotImplicitlyPromoted)
     auto reopened = motrack::prepareWorkspaceInput(path);
     ASSERT_TRUE(reopened.document);
     EXPECT_FALSE(reopened.group);
-    EXPECT_EQ(reopened.document->document.project, document.project);
+    EXPECT_EQ(motrack::test::reduced(reopened.document->document.project), motrack::test::reduced(document.project));
     EXPECT_EQ(reopened.document->document.archiveMember, document.archiveMember);
     EXPECT_EQ(reopened.document->document.archivePayload->projects().size(), 2);
     EXPECT_EQ(reopened.mediaProjectPath, QDir(reopened.document->document.archivePayload->root()).absoluteFilePath("archive.trk"));
@@ -371,7 +375,7 @@ TEST(WorkspaceInput, OlderExternalArchiveCompanionRetainsPayloadWithoutInventing
     EXPECT_FALSE(reopened.group);
     EXPECT_FALSE(reopened.document->document.archiveMember);
     EXPECT_TRUE(reopened.document->document.archiveReference.empty());
-    EXPECT_EQ(reopened.document->document.project, document.project);
+    EXPECT_EQ(motrack::test::reduced(reopened.document->document.project), motrack::test::reduced(document.project));
     ASSERT_TRUE(QFile::remove(archivePath));
     const auto copy = temporary.filePath("embedded.motrack");
     motrack::writeWorkspaceDocument(copy, reopened.document->document);
@@ -410,7 +414,7 @@ TEST(WorkspaceInput, RejectsInvalidOrCancelledInputsAndAmbiguousAdoptionWithoutC
     EXPECT_TRUE(invalid.document);
     EXPECT_TRUE(invalid.group);
     EXPECT_EQ(workspace.tabs(), opened.documents);
-    EXPECT_DOUBLE_EQ(workspace.project(id).pointMasses.front().mass, 17);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace.project(id)).pointMasses.front().mass, 17);
     EXPECT_TRUE(workspace.history(id).canUndo());
     EXPECT_TRUE(workspace.accepts(tracking));
 }
@@ -448,7 +452,7 @@ TEST(WorkspaceInput, AsyncOpeningBoundsPendingInputsAndCancelsOnlyTheSelectedReq
     EXPECT_EQ(workspace.session().activeDocument(), id);
     EXPECT_TRUE(workspace.session().accepts(tracking));
     EXPECT_TRUE(workspace.session().isModified(existing.source));
-    EXPECT_DOUBLE_EQ(workspace.session().project(id).pointMasses.front().mass, 19);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace.session().project(id)).pointMasses.front().mass, 19);
     ASSERT_TRUE(workspace.openProject(fixture()));
     ASSERT_TRUE(QTest::qWaitFor([&] { return opened.size() == 2; }, 5000));
     EXPECT_NE(workspace.session().activeDocument(), id);
@@ -544,7 +548,7 @@ TEST(WorkspaceInput, MovieMetadataIsPreparedWithoutViewsAndInvalidMoviesFailBefo
     ASSERT_TRUE(input.document);
     EXPECT_TRUE(input.document->document.movie);
     EXPECT_EQ(input.document->document.movieFrameTimes, (std::vector<double>{0, .125, .25, .375}));
-    EXPECT_EQ(input.document->document.project.clip.sourceFrameCount, 4);
+    EXPECT_EQ(motrack::test::reduced(input.document->document.project).clip.sourceFrameCount, 4);
     auto document = input.document->document;
     document.movieFrameTimes.clear();
     document.movie = false; // Earlier native groups can contain members never opened in an editor.
@@ -563,7 +567,7 @@ TEST(WorkspaceInput, MovieMetadataIsPreparedWithoutViewsAndInvalidMoviesFailBefo
     ASSERT_TRUE(invalid.open(QIODevice::WriteOnly));
     ASSERT_EQ(invalid.write("not a movie"), 11);
     invalid.close();
-    document.project.clip.mediaReferences = {"invalid.mov"};
+    motrack::test::changeProject(document, [&](motrack::LegacyProject& project) { project.clip.mediaReferences = {"invalid.mov"}; });
     const auto native = temporary.filePath("invalid.motrack");
     motrack::writeWorkspaceDocument(native, document);
     EXPECT_THROW((void)motrack::prepareWorkspaceInput(native), motrack::ProjectError);
@@ -684,10 +688,10 @@ TEST(WorkspaceInput, SavingAnImageMemberAlsoPreservesAnUnopenedMovieMember)
     ASSERT_TRUE(imageView.saveTrackerProject(output));
     auto saved = motrack::prepareWorkspaceInput(temporary.filePath("mixed.motrack"));
     const auto snapshot = saved.group->prepareSave().snapshot;
-    EXPECT_EQ(snapshot.members[0].document.project, movieProject);
+    EXPECT_EQ(motrack::test::reduced(snapshot.members[0].document.project), motrack::test::reduced(movieProject));
     EXPECT_TRUE(snapshot.members[0].document.movie);
     EXPECT_EQ(snapshot.members[0].document.movieFrameTimes, (std::vector<double>{0, .125, .25, .375}));
-    EXPECT_DOUBLE_EQ(snapshot.members[1].document.project.pointMasses.front().mass, 29);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(snapshot.members[1].document.project).pointMasses.front().mass, 29);
     EXPECT_EQ(snapshot.archive->sourceDigest(), archive->sourceDigest());
     const auto standard = motrack::TrackerArchive::open(output);
     EXPECT_EQ(bytes(QDir(standard.root()).filePath("constant-rate.mov")), bytes(QDir(archive->root()).filePath("constant-rate.mov")));
@@ -710,8 +714,8 @@ TEST(WorkspaceInput, AsyncArchiveCanBindEditorsAndSaveEditsFromBothMembers)
     ASSERT_TRUE(first.saveWorkspace(path));
     auto saved = motrack::prepareWorkspaceInput(path);
     const auto snapshot = saved.group->prepareSave().snapshot;
-    EXPECT_DOUBLE_EQ(snapshot.members[0].document.project.pointMasses.front().mass, 23);
-    EXPECT_DOUBLE_EQ(snapshot.members[1].document.project.pointMasses.front().mass, 24);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(snapshot.members[0].document.project).pointMasses.front().mass, 23);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(snapshot.members[1].document.project).pointMasses.front().mass, 24);
 }
 
 } // namespace

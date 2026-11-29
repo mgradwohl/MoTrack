@@ -828,7 +828,7 @@ void WorkspaceWindow::completeTabsetInput(QUuid request, const QList<QUuid>& doc
     // B1's native-file recovery: stale links to the Tracker source were reset, so the experiment opens but cannot
     // be exported. Its view shows the same note once it is selected.
     const auto& session = m_Context->session();
-    if (std::ranges::any_of(documents, [&](QUuid document) { return session.document(document).trackerBindingsReset; }))
+    if (std::ranges::any_of(documents, [&](QUuid document) { return trackerBindingsReset(session.document(document)); }))
         m_Tabset->notices.push_back(tr("%1: %2").arg(m_Tabset->current,
                                                      QCoreApplication::translate("MainWindow",
                                                                                  "Tracker export unavailable: the links to this project's "
@@ -861,7 +861,7 @@ std::optional<QString> WorkspaceWindow::tabsetReference(QUuid source, QStringLis
         {
             const auto documents = session.sourceDocuments(source);
             // B1 reset this native file's stale links to its Tracker source, so Save Tracker project… is refused.
-            if (std::ranges::any_of(documents, [&](QUuid document) { return session.document(document).trackerBindingsReset; }))
+            if (std::ranges::any_of(documents, [&](QUuid document) { return trackerBindingsReset(session.document(document)); }))
                 problems.push_back(tr("%1: its links to the original Tracker tracks could not be restored, so it cannot be saved as "
                                       "a Tracker project. Open the original Tracker file again to include it.")
                                        .arg(name));
@@ -906,7 +906,7 @@ std::optional<QString> WorkspaceWindow::tabsetReference(QUuid source, QStringLis
         return std::nullopt;
     }
     const auto documents = session.sourceDocuments(source);
-    if (documents.size() != 1 || session.document(documents.front()).project.clip.mediaReferences.size() != 1)
+    if (documents.size() != 1 || session.document(documents.front()).project.media().references.size() != 1)
     {
         problems.push_back(tr("%1: image sequences must be saved as a Tracker project before they can be included.").arg(name));
         return std::nullopt;

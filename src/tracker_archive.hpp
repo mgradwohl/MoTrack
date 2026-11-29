@@ -1,6 +1,7 @@
 #pragma once
 
 #include "legacy_project.hpp"
+#include "model/tracker_document.hpp"
 
 #include <QByteArray>
 #include <QHash>
@@ -88,7 +89,12 @@ class TrackerArchive
     /// Maps references to the identities of extracted members; unresolved references become empty and are never
     /// looked up on disk. Throws ProjectError when a reference names a skipped unsafe member. A reference that
     /// differs from a stored name only in Unicode normalization resolves here, though Tracker would not find it.
+    [[nodiscard]] std::vector<std::string> resolvedMedia(const std::vector<std::string>& references, const QString& projectMember) const;
+    /// `resolvedMedia` for the references of a reduced project, in place.
     void resolveMedia(LegacyProject& project, const QString& projectMember) const;
+    /// `resolvedMedia` for a typed document that nothing owns yet, as the document operation
+    /// `model::resolveArchiveMedia`.
+    void resolveMedia(model::TrackerDocument& document, const QString& projectMember) const;
     /// Checks extracted bytes against their immutable import-time digest, with bounded, cancellable I/O.
     [[nodiscard]] bool memberMatchesSource(const QString& member, const std::atomic_bool* cancelled = nullptr) const;
 

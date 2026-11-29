@@ -3,6 +3,7 @@
 #include "display_locale.hpp"
 #include "local_media_path.hpp"
 #include "measurements.hpp"
+#include "model/commands.hpp"
 #include "movie_worker.hpp"
 #include "number_input.hpp"
 #include "paired_save.hpp"
@@ -106,16 +107,15 @@ QString initialTrackerPath(const QString& standard, const QString& source)
 
 bool isLinkedMediaDocument(const WorkspaceDocument& document)
 {
-    if (!document.trackerSource || document.archivePayload || document.archiveMember || !document.archiveReference.empty() ||
-        document.useDisplayOrientation || document.project.clip.mediaReferences.empty())
+    const auto& media = document.project.media();
+    if (!document.project.baseline() || document.archivePayload || document.archiveMember || !document.archiveReference.empty() ||
+        document.useDisplayOrientation || media.references.empty())
         return false;
     if (!document.movie)
         return document.movieFrameTimes.empty();
     return document.alignMovieToClip && !document.movieFrameTimes.empty() &&
-           std::cmp_equal(document.project.clip.sourceFrameCount.value_or(0), document.movieFrameTimes.size()) &&
-           document.project.clip.mediaReferences.size() == 1 &&
-           QFileInfo(QString::fromStdString(document.project.clip.mediaReferences.front())).suffix().compare("mov", Qt::CaseInsensitive) ==
-               0;
+           std::cmp_equal(media.sourceFrameCount.value_or(0), document.movieFrameTimes.size()) && media.references.size() == 1 &&
+           QFileInfo(QString::fromStdString(media.references.front())).suffix().compare("mov", Qt::CaseInsensitive) == 0;
 }
 
 // Dialogs may lose their parent inside the nested event loop. Qt owns these heap children;
@@ -541,7 +541,7 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
                 {
                     name = tr("Point Mass %1").arg(++number).toStdString();
                 }
-                if (!viewHistory().createPointMass(viewProject(), std::move(name)))
+                if (!viewHistory().createPointMass(liveProject(), std::move(name)))
                 {
                     return;
                 }
@@ -564,7 +564,7 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
                 {
                     name = tr("Vector %1").arg(++number).toStdString();
                 }
-                if (!viewHistory().createVector(viewProject(), name))
+                if (!viewHistory().createVector(liveProject(), name))
                 {
                     return;
                 }
@@ -904,7 +904,7 @@ bool MainWindow::applyProject(const QString& path, PreparedProject prepared, con
                                           : ImageSequence::open(m_MediaProjectPath, viewProject().clip, m_Session.document.mediaLocations);
     m_MoviePath.clear();
     m_MoviePresentationTimes.clear();
-    const auto& clip = viewProject().clip;
+    const auto clip = viewProject().clip;
     const auto steps = clip.stepCount.value_or(0);
     if (!m_Sequence && clip.mediaReferences.size() == 1 && steps > 0)
     {
@@ -915,7 +915,8 @@ bool MainWindow::applyProject(const QString& path, PreparedProject prepared, con
             const auto last = static_cast<std::int64_t>(clip.firstFrame) + static_cast<std::int64_t>(steps - 1) * clip.stepSize;
             if (!clip.sourceFrameCount && last < std::numeric_limits<int>::max())
             {
-                viewProject().clip.sourceFrameCount = static_cast<int>(last + 1);
+                // A provisional bound until the movie is indexed: an update outside history, not an edit.
+                m_Session.updateProject(model::adoptMediaExtent(m_Session.document.project, static_cast<int>(last + 1)));
             }
         }
     }
@@ -993,7 +994,7 @@ bool MainWindow::openImageSequence(const QStringList& paths, double frameRate)
     }
     releaseArchive();
     m_MediaProjectPath = path;
-    m_Session.replace({.project = std::move(project), .movieFrameTimes = {}}, path, DocumentSourceKind::Media);
+    m_Session.replace(workspaceDocument(project), path, DocumentSourceKind::Media);
     retainWorkspaceMediaLocations(m_Session.document, path);
     m_Sequence = std::move(sequence);
     m_MoviePath.clear();
@@ -1055,14 +1056,10 @@ void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
                         {
                             m_Session.document.movieFrameTimes = std::move(index.frameTimes);
                             m_Session.document.movieTimeBase = index.timeBase;
-                            auto& clip = viewProject().clip;
-                            const auto steps = clip.stepCount.value_or(0);
-                            const auto last =
-                                static_cast<std::int64_t>(clip.firstFrame) + static_cast<std::int64_t>(steps - 1) * clip.stepSize;
                             // Extend the provisional bound only if the movie contains the saved
                             // clip. Retain known bounds for earlier ranges and their undo history.
-                            if (steps == 0 || last < index.frameCount)
-                                clip.sourceFrameCount = std::max(clip.sourceFrameCount.value_or(0), index.frameCount);
+                            if (const auto extent = indexedMediaExtent(m_Session.document.project, index.frameCount))
+                                m_Session.updateProject(model::adoptMediaExtent(m_Session.document.project, extent));
                         }
                         m_ExportArchive->setEnabled(isLinkedMediaDocument(viewDocument()));
                         refreshPlot();
@@ -1086,11 +1083,12 @@ void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
                     }
                     releaseArchive();
                     m_MediaProjectPath = path;
-                    m_Session.replace({}, path, DocumentSourceKind::Media);
-                    viewProject().clip.stepCount = index.frameCount;
-                    viewProject().clip.sourceFrameCount = index.frameCount;
-                    viewProject().clip.mediaReferences.push_back(
+                    LegacyProject project;
+                    project.clip.stepCount = index.frameCount;
+                    project.clip.sourceFrameCount = index.frameCount;
+                    project.clip.mediaReferences.push_back(
                         QDir(localProjectDirectory(path)).relativeFilePath(QFileInfo(path).canonicalFilePath()).toStdString());
+                    m_Session.replace(workspaceDocument(project), path, DocumentSourceKind::Media);
                     retainWorkspaceMediaLocations(m_Session.document, path);
                     m_Sequence.reset();
                     m_MoviePath = path;
@@ -1136,9 +1134,9 @@ void MainWindow::activateProject(const QString& path)
     m_NewVector->setEnabled(true);
     m_SaveAs->setEnabled(true);
     m_Save->setEnabled(true);
-    m_SaveTracker->setEnabled(viewDocument().trackerSource.has_value());
+    m_SaveTracker->setEnabled(viewDocument().project.baseline() != nullptr);
     const auto& sourceRefusal = viewDocument().trackerSourceRefusal;
-    const bool bindingsReset = viewDocument().trackerBindingsReset;
+    const bool bindingsReset = trackerBindingsReset(viewDocument());
     const bool readingOutdated = viewDocument().trackerReadingOutdated;
     const bool readingMigrated = viewDocument().trackerReadingMigrated;
     m_SourceNotice->setText(
@@ -1219,7 +1217,7 @@ void MainWindow::undoOrRedo(bool redo)
     cancelVectorMark();
     stopAutoTracking();
     const auto before = clipRange(viewProject().clip);
-    const bool changed = redo ? viewHistory().redo(viewProject()) : viewHistory().undo(viewProject());
+    const bool changed = redo ? viewHistory().redo(liveProject()) : viewHistory().undo(liveProject());
     if (changed)
     {
         if (before != clipRange(viewProject().clip))
@@ -1265,7 +1263,7 @@ void MainWindow::editClipSettings()
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     if (dialog.exec() == QDialog::Accepted && request == m_RequestGeneration &&
-        viewHistory().setClipRange(viewProject(), first->value(), end->value(), stride->value()))
+        viewHistory().setClipRange(liveProject(), first->value(), end->value(), stride->value()))
     {
         syncClipControls();
         refreshEditViews(m_TrackPicker->currentIndex());
@@ -1317,8 +1315,8 @@ void MainWindow::refreshEditViews(int track)
 {
     if (m_Workspace)
         m_Workspace->notifySourceChanged(m_Workspace->session().sourceId(m_WorkspaceDocument));
-    m_NewPointMass->setEnabled(!viewSourcePath().isEmpty() && hasTrackIdCapacity(viewProject()));
-    m_NewVector->setEnabled(!viewSourcePath().isEmpty() && hasTrackIdCapacity(viewProject()));
+    m_NewPointMass->setEnabled(!viewSourcePath().isEmpty() && hasTrackIdCapacity(viewDocument().project));
+    m_NewVector->setEnabled(!viewSourcePath().isEmpty() && hasTrackIdCapacity(viewDocument().project));
     cancelVectorMark();
     const QSignalBlocker blocker(m_TrackPicker);
     m_TrackPicker->clear();
@@ -1417,7 +1415,7 @@ void MainWindow::markAt(const QPointF& position)
     const Mark mark{.frame = m_DisplayedFrame->number, .x = position.x(), .y = position.y()};
     stopAutoTracking();
     setPlaying(false);
-    if (viewHistory().markPointMass(viewProject(), static_cast<std::size_t>(track), mark))
+    if (viewHistory().markPointMass(liveProject(), static_cast<std::size_t>(track), mark))
     {
         refreshEditViews(track);
         m_StepSlider->triggerAction(QSlider::SliderSingleStepAdd);
@@ -1467,7 +1465,7 @@ void MainWindow::markVectorAt(const QPointF& position)
                               .tailY = m_VectorTail->y(),
                               .componentX = position.x() - m_VectorTail->x(),
                               .componentY = position.y() - m_VectorTail->y()};
-    if (viewHistory().markVector(viewProject(), *vector, sample))
+    if (viewHistory().markVector(liveProject(), *vector, sample))
     {
         refreshEditViews(m_TrackPicker->currentIndex());
         m_StepSlider->triggerAction(QSlider::SliderSingleStepAdd);
@@ -1493,8 +1491,8 @@ void MainWindow::renameSelectedPointMass()
     {
         return;
     }
-    if (vector ? viewHistory().renameVector(viewProject(), *vector, after.toStdString())
-               : viewHistory().renamePointMass(viewProject(), index, after.toStdString()))
+    if (vector ? viewHistory().renameVector(liveProject(), *vector, after.toStdString())
+               : viewHistory().renamePointMass(liveProject(), index, after.toStdString()))
     {
         refreshEditViews(selected);
     }
@@ -1508,8 +1506,8 @@ void MainWindow::removeSelectedPointMass()
 {
     const auto selected = m_TrackPicker->currentIndex();
     const auto vector = selectedVector();
-    if (selected >= 0 && (vector ? viewHistory().removeVector(viewProject(), *vector)
-                                 : viewHistory().removePointMass(viewProject(), static_cast<std::size_t>(selected))))
+    if (selected >= 0 && (vector ? viewHistory().removeVector(liveProject(), *vector)
+                                 : viewHistory().removePointMass(liveProject(), static_cast<std::size_t>(selected))))
     {
         stopAutoTracking();
         setPlaying(false);
@@ -1543,7 +1541,7 @@ void MainWindow::setSelectedPointMassValue()
     {
         return;
     }
-    if (viewHistory().setPointMassValue(viewProject(), index, *mass))
+    if (viewHistory().setPointMassValue(liveProject(), index, *mass))
     {
         refreshEditViews(selected);
     }
@@ -1559,8 +1557,8 @@ void MainWindow::removeCurrentMark()
     const auto selected = m_TrackPicker->currentIndex();
     const auto vector = selectedVector();
     if (selected >= 0 && displayed &&
-        (vector ? viewHistory().removeVectorSample(viewProject(), *vector, displayed->number)
-                : viewHistory().removeMark(viewProject(), static_cast<std::size_t>(selected), displayed->number)))
+        (vector ? viewHistory().removeVectorSample(liveProject(), *vector, displayed->number)
+                : viewHistory().removeMark(liveProject(), static_cast<std::size_t>(selected), displayed->number)))
     {
         stopAutoTracking();
         setPlaying(false);
@@ -1603,7 +1601,7 @@ void MainWindow::repeatPreviousMark()
             sample.frame = displayed->number;
             stopAutoTracking();
             setPlaying(false);
-            if (viewHistory().markVector(viewProject(), *vector, sample))
+            if (viewHistory().markVector(liveProject(), *vector, sample))
             {
                 refreshEditViews(track);
                 m_StepSlider->triggerAction(QSlider::SliderSingleStepAdd);
@@ -1664,7 +1662,7 @@ void MainWindow::pickAxesPoint(const QPointF& position)
     const auto origin = *m_AxesOrigin;
     const auto currentFrame = m_DisplayedFrame->number;
     if (!viewHistory().setCoordinateAxes(
-            viewProject(),
+            liveProject(),
             {.frame = currentFrame, .originX = origin.x(), .originY = origin.y(), .positiveX = position.x(), .positiveY = position.y()}))
     {
         statusBar()->showMessage(tr("Choose a different point for the positive x axis."));
@@ -1818,7 +1816,7 @@ void MainWindow::pickCalibrationPoint(const QPointF& position)
     }
 
     const auto knownLength = parseUserNumber(length->text(), length->locale());
-    if (knownLength && viewHistory().calibrateDistance(viewProject(),
+    if (knownLength && viewHistory().calibrateDistance(liveProject(),
                                                        {.frame = frame,
                                                         .imageDeltaX = delta.x(),
                                                         .imageDeltaY = delta.y(),
@@ -2024,7 +2022,7 @@ bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending)
     if (m_Saving)
         return false;
     const auto suffix = viewDocument().archivePayload ? QStringLiteral(".trz") : QStringLiteral(".trk");
-    if (viewSourcePath().isEmpty() || !viewDocument().trackerSource || !path.endsWith(suffix, Qt::CaseInsensitive))
+    if (viewSourcePath().isEmpty() || !viewDocument().project.baseline() || !path.endsWith(suffix, Qt::CaseInsensitive))
     {
         statusBar()->showMessage(tr("Choose a %1 filename for an imported Tracker project.").arg(suffix));
         return false;
@@ -2530,7 +2528,7 @@ void MainWindow::applyAutoTrackMatch(int frame, const std::optional<QPoint>& poi
     session.lastFrame = frame;
     session.predicted = *point;
     viewHistory().markPointMass(
-        viewProject(), session.track, {.frame = frame, .x = static_cast<double>(point->x()), .y = static_cast<double>(point->y())});
+        liveProject(), session.track, {.frame = frame, .x = static_cast<double>(point->x()), .y = static_cast<double>(point->y())});
     refreshEditViews(static_cast<int>(session.track));
     if (m_StepSlider->value() == m_StepSlider->maximum())
     {
