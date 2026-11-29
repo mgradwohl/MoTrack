@@ -908,7 +908,12 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
             if (dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential && constant && points.size() >= count &&
                 std::ranges::none_of(fixed, [](bool flag) { return flag; }))
             {
-                // A = 0 and C = y fit exactly whatever B is, so B keeps its value.
+                // A = 0 and C = y fit exactly whatever B is, so B keeps its value. Where e^(Bx) overflows, 0 * infinity is
+                // NaN, so B is then 0.
+                if (!std::ranges::all_of(points.x, [rate = values[1]](double value) { return std::isfinite(std::exp(rate * value)); }))
+                {
+                    values[1] = 0;
+                }
                 values[0] = 0;
                 values[2] = points.y.front();
                 exactConstant = true;
@@ -1014,15 +1019,20 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                                 : outcome.restored    ? FitStatus::NotImproved
                                 : outcome.unconverged ? FitStatus::NotConverged
                                                       : FitStatus::Fitted;
-                if (exactConstant && previousDeviation == 0 && result.status == FitStatus::NotImproved)
+                if (exactConstant && previousDeviation == 0)
                 {
-                    // Nothing is better than no deviation. For huge y the minimizers' own steps overflow.
+                    // Nothing is better than no deviation. The minimizers accept other values that have none either
+                    // (keepBetter compares with <=), and for huge y they report that they did not improve on it.
                     result.status = FitStatus::Fitted;
+                    fitted.setValues(original);
+                    deviation = 0;
                 }
                 if (result.status == FitStatus::Fitted && dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential &&
                     !anyFixed && worseThanLine(points, fitted.values(), session))
                 {
-                    // NotConverged promises an improvement on the start, and NotImproved exactly the start.
+                    // NotConverged promises an improvement on the start, and NotImproved exactly the start. The
+                    // minimizers can accept other values with the same deviation (keepBetter compares with <=), as
+                    // they do for constant y, so the start is put back. No other data is known where they do.
                     if (outcome.deviation < previousDeviation)
                     {
                         result.status = FitStatus::NotConverged;

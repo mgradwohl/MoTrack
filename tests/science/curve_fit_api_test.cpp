@@ -1480,9 +1480,26 @@ TEST(CurveFit, CorrectedExponentialFitsConstantDataExactly)
             }
         }
     }
-    // A starting B that overflows makes 0 * infinity, so the fit must not claim a result.
-    const FitResult overflow = fitCurve(exponentialWith({1, 1000, 0}), grid(0, 0.1, 31), std::vector<double>(31, 2.0));
-    EXPECT_TRUE(overflow.status != FitStatus::Fitted || overflow.rmsDeviation == 0) << overflow.rmsDeviation;
+    // Where e^(Bx) overflows, 0 * infinity would be NaN, so B becomes 0. Where it underflows, B stays.
+    struct Overflow
+    {
+        std::vector<double> x;
+        double rate;
+        double expected;
+    };
+    for (const auto& c : std::vector<Overflow>{{.x = grid(-1000, 1, 11), .rate = -1, .expected = 0},
+                                               {.x = {0, 1, -1000, 2, 3}, .rate = -1, .expected = 0},
+                                               {.x = {1, 1, 1, 1}, .rate = 1000, .expected = 0},
+                                               {.x = grid(0, 0.1, 31), .rate = 1000, .expected = 0},
+                                               {.x = grid(-1000, 1, 11), .rate = 0, .expected = 0},
+                                               {.x = grid(1000, 1, 11), .rate = -1, .expected = -1}})
+    {
+        SCOPED_TRACE(testing::Message() << c.x.front() << ", B = " << c.rate);
+        const FitResult result = fitCurve(exponentialWith({5, c.rate, 7}), c.x, std::vector<double>(c.x.size(), 2.0));
+        EXPECT_EQ(result.status, FitStatus::Fitted);
+        EXPECT_EQ(result.parameters, (std::vector<double>{0, c.expected, 2}));
+        EXPECT_EQ(result.rmsDeviation, 0);
+    }
 }
 
 TEST(CurveFit, CorrectedExponentialThatIsNotImprovedKeepsItsStart)
