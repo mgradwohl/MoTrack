@@ -60,7 +60,8 @@ target_link_libraries(motrack_library PUBLIC motrack_osp)
 # ID-addressed commands and history, and the unit and name codecs. Public headers are standard-only; Qt Core is linked privately for the codecs' QChar
 # classification only.
 add_library(motrack_model STATIC src/model/codecs.cpp src/model/commands.cpp src/model/descriptors.cpp src/model/document_history.cpp
-    src/model/families.cpp src/model/source_edits.cpp src/model/tracker_document.cpp src/model/tracker_loaders.cpp)
+    src/model/families.cpp src/model/source_edits.cpp src/model/tracker_document.cpp src/model/tracker_loaders.cpp
+    src/model/track_rows.cpp)
 target_include_directories(motrack_model PUBLIC src)
 target_link_libraries(motrack_model PUBLIC motrack_osp motrack_dependencies PRIVATE Qt6::Core)
 
@@ -334,6 +335,7 @@ if(BUILD_TESTING)
         tests/science/ode_solver_test.cpp tests/science/data_analysis_test.cpp tests/science/fft_test.cpp tests/science/analysis_reference_test.cpp
         tests/model/dependency_graph_test.cpp tests/model/name_binding_test.cpp tests/model/tracker_document_test.cpp tests/model/legacy_view_parity_test.cpp
         tests/model/commands_test.cpp tests/model/history_parity_test.cpp tests/model/command_sequence_test.cpp
+        tests/model/descriptor_semantics_test.cpp tests/model/track_rows_test.cpp
         tests/library_paths_test.cpp tests/library_collection_test.cpp tests/library_compadre_test.cpp tests/library_limits_test.cpp)
     target_link_libraries(motrack_tests PRIVATE motrack_osp motrack_library motrack_model motrack_project motrack_dependencies motrack_java_math motrack_expression motrack_ode motrack_analysis
         motrack_image_package GTest::gtest_main motrack_archive Qt6::Xml Qt6::Gui)
@@ -454,6 +456,12 @@ if(BUILD_TESTING)
         check --lupdate "$<TARGET_FILE:Qt6::lupdate>" --lrelease "$<TARGET_FILE:Qt6::lrelease>")
     add_test(NAME translation_tool COMMAND Python3::Interpreter -I -X utf8 -m unittest discover -s tests -p test_translations.py
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    # A probe run that finishes leaves nothing in the temporary directory, whatever it did with its input (#340).
+    add_test(NAME probe_temp_cleanup COMMAND Python3::Interpreter -I -X utf8
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/temp_cleanup_check.py" probe "$<TARGET_FILE:motrack_corpus_probe>"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    # Six runs of at most 60 s each (tests/temp_cleanup_check.py).
+    set_tests_properties(probe_temp_cleanup PROPERTIES TIMEOUT 420)
     # A checkout or build path with a space must keep configuring and must leave the source tree alone (#413): this
     # configures the project again, without building it, with this build's toolchain and GoogleTest sources.
     add_test(NAME configure_path_with_space COMMAND "${CMAKE_COMMAND}"
@@ -488,6 +496,13 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/point-mass.trk")
         add_test(NAME autotracker_benchmark_smoke COMMAND motrack_autotracker_benchmark
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native/baseline.trk" 300)
+        # The autotracker benchmark extracts an archive to the temporary directory and leaves nothing there
+        # (#340). The import benchmark creates no temporary files, so there is nothing to check for it.
+        add_test(NAME autotracker_benchmark_temp_cleanup COMMAND Python3::Interpreter -I -X utf8
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/temp_cleanup_check.py" command
+            "$<TARGET_FILE:motrack_autotracker_benchmark>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/archive.trz!image-sequence.trk" 300)
+        set_tests_properties(autotracker_benchmark_temp_cleanup PROPERTIES TIMEOUT 150)
     endif()
 
     # Windows loads Qt's and FFmpeg's DLLs from PATH. Prepend their directories for every test, so CTest also
