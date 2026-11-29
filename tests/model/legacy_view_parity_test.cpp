@@ -6,6 +6,7 @@
 #include "document_dump.hpp"
 #include "legacy_project_dump.hpp"
 #include "legacy_view.hpp"
+#include "native_document.hpp"
 #include "track_edits.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_compose.hpp"
@@ -388,22 +389,28 @@ QByteArray nativeExport(const motrack::WorkspaceDocument& document)
     }
 }
 
-/// The documents of one native fixture, each with the stem of its goldens: one per member for a group.
-std::vector<std::pair<QString, motrack::WorkspaceDocument>> nativeDocuments(const QString& name)
+/// The documents of one native fixture in `directory`, each with the stem of its goldens: one per member for a group.
+std::vector<std::pair<QString, motrack::WorkspaceDocument>> nativeDocuments(const QString& name, const QString& directory)
 {
     std::vector<std::pair<QString, motrack::WorkspaceDocument>> documents;
     const auto stem = name.chopped(QStringLiteral(".motrack").size());
-    if (name.startsWith("v6-"))
+    const auto path = QDir(directory).filePath(name);
+    if (name.contains("-group"))
     {
-        for (auto& member : motrack::readArchiveGroup(nativeFixture(name)).members)
+        for (auto& member : motrack::readArchiveGroup(path).members)
         {
             documents.emplace_back(stem + "." + QString::fromStdString(member.member).section('/', -1).chopped(4),
                                    std::move(member.document));
         }
         return documents;
     }
-    documents.emplace_back(stem, motrack::readWorkspaceDocument(nativeFixture(name)));
+    documents.emplace_back(stem, motrack::readWorkspaceDocument(path));
     return documents;
+}
+
+std::vector<std::pair<QString, motrack::WorkspaceDocument>> nativeDocuments(const QString& name)
+{
+    return nativeDocuments(name, nativeFixture(QString()));
 }
 
 /// The goldens of one native fixture: its typed document dump and B1's export, per member for a group.
@@ -509,6 +516,26 @@ TEST(LegacyViewParity, NativeFixturesOpenToTheirDocumentDumpsAndExports)
                 EXPECT_EQ(motrack::test::listedTracks(motrack::legacyProject(document)), exported);
             }
         }
+        // Saved as version 7 and reopened, every fixture is the same document, with the same export or refusal and the
+        // same notes; only a migration's one-time note is gone, since the save records the current reading.
+        for (const auto& [stem, document] : nativeDocuments(name))
+        {
+            SCOPED_TRACE(stem.toStdString());
+            const auto body = motrack::detail::encodeWorkspaceDocument(document);
+            EXPECT_EQ(body.value("version"), 7);
+            const auto reopened = motrack::detail::decodeWorkspaceDocument(body, document.archivePayload);
+            EXPECT_TRUE(motrack::detail::sameNativeDocument(reopened, document));
+            EXPECT_EQ(motrack::test::documentDumpText(reopened.project), motrack::test::documentDumpText(document.project));
+            EXPECT_EQ(nativeExport(reopened).toStdString(), nativeExport(document).toStdString());
+            EXPECT_EQ(motrack::trackerBindingsReset(reopened), motrack::trackerBindingsReset(document));
+            EXPECT_EQ(reopened.trackerReadingOutdated, document.trackerReadingOutdated);
+            EXPECT_EQ(reopened.trackerSourceRefusal, document.trackerSourceRefusal);
+            EXPECT_EQ(reopened.trackerBindingsKept, document.trackerBindingsKept);
+            EXPECT_EQ(reopened.trackerReading, document.trackerReading);
+            EXPECT_FALSE(reopened.trackerReadingMigrated);
+            // The body is written again as the same bytes.
+            EXPECT_EQ(motrack::detail::encodeWorkspaceDocument(reopened), body);
+        }
         // The converted document's key frames are the ones B1's export writes, edited, created and unedited alike.
         for (const auto& [stem, document] : nativeDocuments(name))
         {
@@ -585,6 +612,231 @@ TEST(LegacyViewParity, ReportsABoundConversionFailureOfAFileThisBuildSaved)
     EXPECT_TRUE(motrack::keepsRecordedAssociations(stale, stored.source, true, broken.trackerReading));
     EXPECT_TRUE(motrack::keepsRecordedAssociations(stale, stored.source, false, motrack::TrackerReading::SavedIndices));
     EXPECT_TRUE(motrack::keepsRecordedAssociations(motrack::model::TrackerDocument{}, std::nullopt));
+}
+
+// Native version 7 fixtures (slice B2.5). They pin how this build's reader opens version-7 files, so that a later
+// reader change cannot alter it unnoticed: each opens to its committed document dump, export and notes. The files were
+// written once by WriteNativeVersion7Fixtures; their bytes are never rewritten.
+
+/// A version-7 fixture and where it comes from: an earlier fixture opened and saved by the version-7 writer, or
+/// `v7-plain.motrack` with one documented change made by hand to its JSON.
+struct Version7Fixture
+{
+    QString name;
+    /// The earlier fixture it was saved from; empty for a hand-changed copy of `v7-plain.motrack`.
+    QString source;
+    std::function<void(QJsonObject&)> change = {};
+};
+
+const std::vector<Version7Fixture>& version7Fixtures()
+{
+    static const std::vector<Version7Fixture> fixtures{
+        {.name = "v7-plain.motrack", .source = "v5-plain.motrack"},
+        {.name = "v7-none.motrack", .source = "v1-cd710be.motrack"},
+        {.name = "v7-unindexed.motrack", .source = "v3-69be876.motrack"},
+        {.name = "v7-stale-ordinals.motrack", .source = "v4-stale.motrack"},
+        {.name = "v7-kept-ordinals.motrack", .source = "v5-dom-unknown-track.motrack"},
+        {.name = "v7-outdated.motrack", .source = "v4-frame-shift.motrack"},
+        {.name = "v7-refused-source.motrack", .source = "v5-unloadable-track-frames.motrack"},
+        {.name = "v7-archive.motrack", .source = "v5-archive.motrack"},
+        {.name = "v7-group.motrack", .source = "v6-group.motrack"},
+        // Reader revisions other than this build's: the edited fields' recorded readings agree with this reader, so the
+        // document stays bound, its edits kept.
+        {.name = "v7-earlier-revision.motrack", .source = {}, .change = [](QJsonObject& body) { body.insert("readerRevision", 2); }},
+        {.name = "v7-newer-revision.motrack", .source = {}, .change = [](QJsonObject& body) { body.insert("readerRevision", 4); }},
+        // A reading this reader does not give for an edited field (mass A's mass, 2.0 in the baseline): a conflict,
+        // which keeps every stored value and makes the document stale.
+        {.name = "v7-conflict.motrack",
+         .source = {},
+         .change =
+             [](QJsonObject& body)
+         {
+             body.insert("readerRevision", 2);
+             auto state = body.value("state").toObject();
+             auto object = state.value("1").toObject();
+             auto fields = object.value("fields").toObject();
+             auto mass = fields.value("mass").toObject();
+             mass.insert("base", 2.5);
+             fields.insert("mass", mass);
+             object.insert("fields", fields);
+             state.insert("1", object);
+             body.insert("state", state);
+         }},
+        // A baseline path that names no node: the bindings do not hold, whatever the revision.
+        {.name = "v7-broken-path.motrack",
+         .source = {},
+         .change =
+             [](QJsonObject& body)
+         {
+             auto objects = body.value("objects").toArray();
+             auto panel = objects.at(1).toObject();
+             panel.insert("path", QJsonArray{QJsonArray{99, "videoclip"}, QJsonArray{0, ""}});
+             objects.replace(1, panel);
+             body.insert("objects", objects);
+         }},
+        // Extension data this build does not know.
+        {.name = "v7-extension.motrack",
+         .source = {},
+         .change =
+             [](QJsonObject& body)
+         {
+             body.insert(
+                 "extensions",
+                 QJsonObject{{"org.example.notes", QJsonObject{{"text", "kept"}, {"values", QJsonArray{1, 2.5, QJsonValue::Null}}}}});
+         }},
+    };
+    return fixtures;
+}
+
+/// What opening a document reports beside its typed state: the notes, the stale bindings and the extension data.
+QByteArray openReport(const motrack::WorkspaceDocument& document)
+{
+    const QJsonObject report{
+        {"trackerBindingsReset", motrack::trackerBindingsReset(document)},
+        {"trackerReadingOutdated", document.trackerReadingOutdated},
+        {"trackerReadingMigrated", document.trackerReadingMigrated},
+        {"trackerSourceRefusal", QString::fromStdString(document.trackerSourceRefusal)},
+        {"trackerReading", static_cast<int>(document.trackerReading)},
+        {"bindingsKeptForExport", document.trackerBindingsKept.has_value()},
+        {"staleBindings",
+         document.trackerBindingsKept ? QJsonValue(motrack::detail::staleTrackOrdinals(*document.trackerBindingsKept))
+                                      : document.staleBindings},
+        {"extensions", document.nativeExtensions},
+        {"movie", document.movie},
+        {"archiveMember",
+         document.archiveMember ? QJsonValue(QString::fromStdString(*document.archiveMember)) : QJsonValue(QJsonValue::Null)}};
+    return QJsonDocument(report).toJson(QJsonDocument::Indented);
+}
+
+/// The goldens of one version-7 fixture in `directory`: per document its typed dump, B1's export and the open report.
+std::map<QString, QByteArray> version7Goldens(const QString& name, const QString& directory)
+{
+    std::map<QString, QByteArray> goldens;
+    for (const auto& [stem, document] : nativeDocuments(name, directory))
+    {
+        goldens.emplace(stem + ".document.json", QByteArray::fromStdString(motrack::test::documentDumpText(document.project)));
+        goldens.emplace(stem + ".export.txt", nativeExport(document));
+        goldens.emplace(stem + ".open.json", openReport(document));
+    }
+    return goldens;
+}
+
+TEST(LegacyViewParity, NativeVersion7FixturesOpenAsRecorded)
+{
+    const auto directory = nativeFixture(QString());
+    for (const auto& fixture : version7Fixtures())
+    {
+        SCOPED_TRACE(fixture.name.toStdString());
+        ASSERT_FALSE(readBytes(nativeFixture(fixture.name)).isEmpty()) << "Missing fixture; see WriteNativeVersion7Fixtures.";
+        for (const auto& [file, actual] : version7Goldens(fixture.name, directory))
+        {
+            SCOPED_TRACE(file.toStdString());
+            const auto expected = readBytes(nativeFixture(file));
+            ASSERT_FALSE(expected.isEmpty()) << "Missing golden; regenerate with MOTRACK_WRITE_NATIVE_V7_FIXTURES.";
+            EXPECT_EQ(actual.toStdString(), expected.toStdString());
+        }
+        const auto documents = nativeDocuments(fixture.name, directory);
+        if (!fixture.source.isEmpty())
+        {
+            // A file the version-7 writer saved from an earlier fixture opens as that fixture does.
+            const auto sources = nativeDocuments(fixture.source);
+            ASSERT_EQ(documents.size(), sources.size());
+            for (std::size_t index = 0; index < documents.size(); ++index)
+            {
+                EXPECT_TRUE(motrack::detail::sameTypedState(documents[index].second.project, sources[index].second.project));
+                EXPECT_EQ(nativeExport(documents[index].second).toStdString(), nativeExport(sources[index].second).toStdString());
+                EXPECT_EQ(motrack::trackerBindingsReset(documents[index].second), motrack::trackerBindingsReset(sources[index].second));
+                EXPECT_EQ(documents[index].second.trackerReadingOutdated, sources[index].second.trackerReadingOutdated);
+                EXPECT_EQ(documents[index].second.trackerSourceRefusal, sources[index].second.trackerSourceRefusal);
+            }
+        }
+        // Whatever it opens as, a save and reopen gives the same document again.
+        for (const auto& [stem, document] : documents)
+        {
+            const auto reopened =
+                motrack::detail::decodeWorkspaceDocument(motrack::detail::encodeWorkspaceDocument(document), document.archivePayload);
+            EXPECT_TRUE(motrack::detail::sameNativeDocument(reopened, document)) << stem.toStdString();
+        }
+    }
+    // What the hand-changed files pin.
+    const auto open = [&](const char* name)
+    {
+        return motrack::readWorkspaceDocument(nativeFixture(name));
+    };
+    const auto plain = open("v7-plain.motrack");
+    ASSERT_EQ(plain.project.associations(), motrack::model::Associations::Known);
+    for (const auto* name : {"v7-earlier-revision.motrack", "v7-newer-revision.motrack"})
+    {
+        const auto other = open(name);
+        EXPECT_TRUE(motrack::detail::sameTypedState(other.project, plain.project)) << name;
+        EXPECT_FALSE(other.trackerReadingOutdated || other.trackerReadingMigrated) << name;
+    }
+    for (const auto* name : {"v7-conflict.motrack", "v7-broken-path.motrack"})
+    {
+        const auto stale = open(name);
+        EXPECT_EQ(stale.project.associations(), motrack::model::Associations::Stale) << name;
+        EXPECT_TRUE(stale.staleBindings.toObject().value("objects").isArray()) << name;
+        const auto view = motrack::legacyProject(stale.project);
+        const auto bound = motrack::legacyProject(plain.project);
+        EXPECT_EQ(view.pointMasses, bound.pointMasses) << name;
+        EXPECT_EQ(view.vectors, bound.vectors) << name;
+        EXPECT_EQ(view.calibration, bound.calibration) << name;
+        EXPECT_TRUE(nativeExport(stale).startsWith("refused: ")) << name;
+    }
+    EXPECT_TRUE(open("v7-conflict.motrack").trackerReadingOutdated);
+    EXPECT_TRUE(motrack::trackerBindingsReset(open("v7-broken-path.motrack")));
+    EXPECT_FALSE(open("v7-extension.motrack").nativeExtensions.isEmpty());
+}
+
+// Writes the version-7 fixtures and their goldens into the directory MOTRACK_WRITE_NATIVE_V7_FIXTURES names. Existing
+// files are never overwritten: remove a fixture first to write it again, and review every new file.
+TEST(LegacyViewParity, WriteNativeVersion7Fixtures)
+{
+    const auto target = qEnvironmentVariable("MOTRACK_WRITE_NATIVE_V7_FIXTURES");
+    if (target.isEmpty())
+    {
+        GTEST_SKIP() << "Set MOTRACK_WRITE_NATIVE_V7_FIXTURES to a directory to write the version-7 fixtures.";
+    }
+    const QDir directory(target);
+    const auto writeNew = [&](const QString& name, const QByteArray& bytes)
+    {
+        const auto path = directory.filePath(name);
+        if (!QFile::exists(path))
+        {
+            ASSERT_TRUE(writeBytes(path, bytes)) << name.toStdString();
+        }
+    };
+    for (const auto& fixture : version7Fixtures())
+    {
+        SCOPED_TRACE(fixture.name.toStdString());
+        const auto path = directory.filePath(fixture.name);
+        if (QFile::exists(path))
+        {
+            continue;
+        }
+        if (fixture.source.isEmpty())
+        {
+            auto body = QJsonDocument::fromJson(readBytes(directory.filePath("v7-plain.motrack"))).object();
+            ASSERT_FALSE(body.isEmpty());
+            fixture.change(body);
+            ASSERT_TRUE(writeBytes(path, QJsonDocument(body).toJson(QJsonDocument::Compact)));
+        }
+        else if (fixture.name.contains("-group"))
+        {
+            motrack::writeArchiveGroup(path, motrack::readArchiveGroup(nativeFixture(fixture.source)));
+        }
+        else
+        {
+            motrack::writeWorkspaceDocument(path, motrack::readWorkspaceDocument(nativeFixture(fixture.source)));
+        }
+    }
+    for (const auto& fixture : version7Fixtures())
+    {
+        for (const auto& [file, bytes] : version7Goldens(fixture.name, target))
+        {
+            writeNew(file, bytes);
+        }
+    }
 }
 
 // Writes the native fixtures and their goldens. Run once with MOTRACK_WRITE_NATIVE_FIXTURES set to the fixture

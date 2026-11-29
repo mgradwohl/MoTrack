@@ -1,0 +1,160 @@
+{
+    "archiveMember": null,
+    "bindingsKeptForExport": false,
+    "extensions": {
+    },
+    "movie": false,
+    "staleBindings": {
+        "objects": [
+            {
+                "class": "org.opensourcephysics.cabrillo.tracker.TrackerPanel",
+                "id": "18446744073709551615",
+                "path": [
+                ],
+                "range": "countdown",
+                "role": "panel",
+                "state": "live"
+            },
+            {
+                "class": "org.opensourcephysics.media.core.VideoClip",
+                "id": "18446744073709551614",
+                "path": [
+                    [
+                        99,
+                        "videoclip"
+                    ],
+                    [
+                        0,
+                        ""
+                    ]
+                ],
+                "range": "countdown",
+                "role": "videoclip",
+                "state": "live"
+            },
+            {
+                "class": "org.opensourcephysics.media.core.StepperClipControl",
+                "id": "18446744073709551613",
+                "path": [
+                    [
+                        3,
+                        "clipcontrol"
+                    ],
+                    [
+                        0,
+                        ""
+                    ]
+                ],
+                "range": "countdown",
+                "role": "clipcontrol",
+                "state": "live"
+            },
+            {
+                "class": "org.opensourcephysics.media.core.ImageCoordSystem",
+                "id": "18446744073709551612",
+                "path": [
+                    [
+                        4,
+                        "coords"
+                    ],
+                    [
+                        0,
+                        ""
+                    ]
+                ],
+                "range": "countdown",
+                "role": "coords",
+                "state": "live"
+            },
+            {
+                "class": "org.opensourcephysics.cabrillo.tracker.PointMass",
+                "id": "1",
+                "path": [
+                    [
+                        5,
+                        "tracks"
+                    ],
+                    [
+                        0,
+                        "item"
+                    ],
+                    [
+                        0,
+                        ""
+                    ]
+                ],
+                "range": "counter",
+                "role": "track",
+                "state": "live"
+            },
+            {
+                "class": "org.opensourcephysics.cabrillo.tracker.CoordAxes",
+                "id": "18446744073709551611",
+                "path": [
+                    [
+                        5,
+                        "tracks"
+                    ],
+                    [
+                        1,
+                        "item"
+                    ],
+                    [
+                        0,
+                        ""
+                    ]
+                ],
+                "range": "countdown",
+                "role": "track",
+                "state": "live"
+            },
+            {
+                "class": "org.opensourcephysics.cabrillo.tracker.Vector",
+                "id": "2",
+                "path": [
+                    [
+                        5,
+                        "tracks"
+                    ],
+                    [
+                        2,
+                        "item"
+                    ],
+                    [
+                        0,
+                        ""
+                    ]
+                ],
+                "range": "counter",
+                "role": "track",
+                "state": "live"
+            },
+            {
+                "class": "org.opensourcephysics.cabrillo.tracker.PointMass",
+                "id": "3",
+                "path": [
+                    [
+                        5,
+                        "tracks"
+                    ],
+                    [
+                        3,
+                        "item"
+                    ],
+                    [
+                        0,
+                        ""
+                    ]
+                ],
+                "range": "counter",
+                "role": "track",
+                "state": "removed"
+            }
+        ]
+    },
+    "trackerBindingsReset": true,
+    "trackerReading": 3,
+    "trackerReadingMigrated": false,
+    "trackerReadingOutdated": false,
+    "trackerSourceRefusal": ""
+}
