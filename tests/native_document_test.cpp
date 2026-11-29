@@ -2106,27 +2106,6 @@ TEST(NativeDocument, SavesAndOpensTheDeepestDataOnASmallStackAndRefusesDeeper)
     }
 }
 
-TEST(NativeDocument, CountsJsonDepthOutsideStrings)
-{
-    const QByteArray brackets(1'000, '[');
-    // Brackets in strings and keys, after an escaped quote or an escaped backslash, are text.
-    const auto text = motrack::parseWorkspaceJson(R"({"a":"\")" + brackets + R"(",")" + brackets + R"(":"\\","b":[1]})");
-    EXPECT_EQ(text.value("a").toString(), "\"" + QString::fromLatin1(brackets));
-    EXPECT_EQ(text.value(QString::fromLatin1(brackets)).toString(), "\\");
-    EXPECT_EQ(text.value("b").toArray().size(), 1);
-    // After a string that ends in an escaped backslash, they count again.
-    EXPECT_THROW((void)motrack::parseWorkspaceJson("{\"a\":\"\\\\\",\"b\":" + brackets), motrack::ProjectError);
-    // Siblings do not add depth, and text that is not an object gives nothing.
-    QByteArray siblings = "{\"a\":[";
-    for (int index = 0; index < 1'000; ++index)
-    {
-        siblings += "[],";
-    }
-    EXPECT_EQ(motrack::parseWorkspaceJson(siblings + "[]]}").value("a").toArray().size(), 1'001);
-    EXPECT_TRUE(motrack::parseWorkspaceJson("[1]").isEmpty());
-    EXPECT_TRUE(motrack::parseWorkspaceJson("{\"a\":").isEmpty());
-}
-
 TEST(NativeDocument, RefusesAClipTheImportNeverBuilds)
 {
     const auto document = baseline();

@@ -19,13 +19,16 @@ checkout shares with its linked git worktrees; tools/media_sdk.py uses it too.
 import argparse
 import datetime
 import hashlib
+import http.client
 import os
 from pathlib import Path
 import platform
 import re
 import shutil
+import ssl
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -38,6 +41,9 @@ AQT_VERSION = "3.3.0"
 QT_REPOSITORY = "https://download.qt.io/online/qtsdkrepository"
 QT_HOST = "download.qt.io"
 TIMEOUT = 120
+# How often a request that fails temporarily is made, and the seconds before the second one (doubled each time).
+DOWNLOAD_ATTEMPTS = 3
+RETRY_DELAY = 5
 
 
 # The per-platform directories platform_config names inside .dev-tools.
@@ -161,19 +167,59 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise urllib.error.HTTPError(req.full_url, code, f"refusing redirect to {newurl}", headers, fp)
 
 
+def is_temporary(error):
+    """Whether the same request may succeed later: a timeout, a lost connection, or a busy or failing server."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code == 429 or 500 <= error.code <= 599
+    if isinstance(error, urllib.error.URLError):
+        # The request was never answered. A certificate that is not trusted stays so, and other reasons are text.
+        return isinstance(error.reason, OSError) and not isinstance(error.reason, ssl.SSLCertVerificationError)
+    # Not every OSError: a full disk or a denied file is local.
+    return isinstance(error, (TimeoutError, ConnectionError, http.client.IncompleteRead, http.client.BadStatusLine))
+
+
+def with_retries(url, request):
+    """The result of request(), which is made again, a few times and ever later, after a temporary failure (#438)."""
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            return request()
+        except (OSError, http.client.HTTPException) as error:
+            if not is_temporary(error):
+                raise
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()  # It holds the failed response.
+            if attempt == DOWNLOAD_ATTEMPTS:
+                raise SystemExit(f"{url} could not be downloaded in {attempt} attempts: {error}") from error
+            delay = RETRY_DELAY * 2 ** (attempt - 1)
+            print(f"{url}: {error}. Trying again in {delay} s (attempt {attempt + 1} of {DOWNLOAD_ATTEMPTS}).", flush=True)
+            time.sleep(delay)
+
+
 def fetch_trusted(url):
     """The body of a small metadata or checksum file, from download.qt.io itself."""
     if urllib.parse.urlsplit(url).hostname != QT_HOST:
         raise SystemExit(f"Qt metadata must come from {QT_HOST}: {url}")
-    with urllib.request.build_opener(_NoRedirect).open(url, timeout=TIMEOUT) as response:
-        return response.read()
+
+    def request():
+        with urllib.request.build_opener(_NoRedirect).open(url, timeout=TIMEOUT) as response:
+            return response.read()
+
+    return with_retries(url, request)
 
 
 def download(url, target):
-    """Download a (possibly mirrored) archive to target."""
+    """Download a (possibly mirrored) archive to target. The caller checks its SHA-256."""
     partial = target.with_name(target.name + ".part")
-    with urllib.request.urlopen(url, timeout=TIMEOUT) as response, open(partial, "wb") as out:
-        shutil.copyfileobj(response, out, 1 << 20)
+
+    def request():
+        with urllib.request.urlopen(url, timeout=TIMEOUT) as response, open(partial, "wb") as out:
+            shutil.copyfileobj(response, out, 1 << 20)
+            # Reading in blocks, http.client ends a body that the server cut short as if it were complete.
+            expected = response.headers.get("Content-Length")
+            if expected is not None and out.tell() != int(expected):
+                raise ConnectionError(f"received {out.tell()} of {expected} bytes")
+
+    with_retries(url, request)
     partial.replace(target)
 
 

@@ -2,18 +2,26 @@
 worktrees, tools/dev_sdk.py's verified Qt fallback, and the Bash setup, activation and prerequisite
 scripts (no network; nothing is installed)."""
 
+from contextlib import redirect_stdout
+import errno
 import hashlib
+import http.client
+import http.server
+import io
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import unittest
 from unittest.mock import patch
+import urllib.error
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -310,6 +318,137 @@ class QtArchiveListTests(unittest.TestCase):
     def test_metadata_is_read_only_from_download_qt_io(self):
         with self.assertRaises(SystemExit):
             dev_sdk.fetch_trusted("https://mirror.example.org/online/qtsdkrepository/Updates.xml")
+
+
+class DownloadRetryTests(unittest.TestCase):
+    """download() and fetch_trusted() against a local HTTP server or a failing request (#438)."""
+
+    URL = "https://download.qt.io/online/qtsdkrepository/file"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.target = Path(directory.name) / "archive.7z"
+        self.delays = []
+        sleep = patch.object(dev_sdk.time, "sleep", self.delays.append)
+        sleep.start()
+        self.addCleanup(sleep.stop)
+        self.output = io.StringIO()
+
+    def serve(self, *answers):
+        """The URL of a server that gives each answer once, (status, body, Content-Length), and the paths asked for."""
+        remaining, requests = list(answers), []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                status, body, length = remaining.pop(0)
+                self.send_response(status)
+                if status == 302:
+                    self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", str(length))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *arguments):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}/file", requests
+
+    def failing_then(self, *errors):
+        """A urlopen that raises each error in turn and then answers with b"archive", and the list of its calls."""
+        remaining, calls = list(errors), []
+
+        def urlopen(url, timeout):
+            calls.append((url, timeout))
+            if remaining:
+                raise remaining.pop(0)
+            response = io.BytesIO(b"archive")
+            response.headers = {"Content-Length": "7"}
+            return response
+
+        return urlopen, calls
+
+    def download(self, url):
+        with redirect_stdout(self.output):
+            dev_sdk.download(url, self.target)
+
+    def test_a_timeout_before_the_response_is_retried(self):
+        # What stopped setup in CI: the server accepted the request and never answered it.
+        urlopen, calls = self.failing_then(TimeoutError("The read operation timed out"))
+        with patch.object(dev_sdk.urllib.request, "urlopen", urlopen):
+            self.download(self.URL)
+        self.assertEqual(self.target.read_bytes(), b"archive")
+        self.assertEqual(calls, [(self.URL, dev_sdk.TIMEOUT)] * 2)
+        self.assertEqual(self.delays, [dev_sdk.RETRY_DELAY])
+        self.assertEqual(self.output.getvalue(), f"{self.URL}: The read operation timed out. Trying again in 5 s (attempt 2 of 3).\n")
+
+    def test_a_failing_server_and_a_body_cut_short_are_retried(self):
+        url, requests = self.serve((503, b"", 0), (200, b"arch", 7), (200, b"archive", 7))
+        self.download(url)
+        self.assertEqual(self.target.read_bytes(), b"archive")
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(self.delays, [5, 10])
+        self.assertIn("received 4 of 7 bytes", self.output.getvalue())
+        self.assertFalse(self.target.with_name("archive.7z.part").exists())
+
+    def test_repeated_failures_stop_after_the_last_attempt(self):
+        url, requests = self.serve(*[(500, b"", 0)] * 4)
+        with self.assertRaisesRegex(SystemExit, f"^{re.escape(url)} could not be downloaded in 3 attempts: HTTP Error 500"):
+            self.download(url)
+        self.assertEqual(len(requests), dev_sdk.DOWNLOAD_ATTEMPTS)
+        self.assertEqual(self.delays, [5, 10])
+        self.assertFalse(self.target.exists())
+
+    def test_permanent_failures_are_not_retried(self):
+        url, requests = self.serve((404, b"", 0))
+        with self.assertRaises(urllib.error.HTTPError) as missing:
+            self.download(url)
+        missing.exception.close()
+        self.assertEqual(len(requests), 1)
+        untrusted = urllib.error.URLError(dev_sdk.ssl.SSLCertVerificationError("self-signed certificate"))
+        for error in (untrusted, urllib.error.URLError("unknown url type: x"), OSError(errno.ENOSPC, "No space left on device")):
+            urlopen, calls = self.failing_then(error)
+            with self.subTest(error=error), patch.object(dev_sdk.urllib.request, "urlopen", urlopen):
+                with self.assertRaises(OSError) as raised:
+                    self.download(self.URL)
+                self.assertIs(raised.exception, error)
+                self.assertEqual(len(calls), 1)
+        self.assertEqual(self.delays, [])
+        self.assertFalse(self.target.exists())
+
+    def test_metadata_is_retried_but_a_redirect_is_refused_at_once(self):
+        url, requests = self.serve((502, b"", 0), (200, b"metadata", 8), (302, b"", 0))
+        with patch.object(dev_sdk, "QT_HOST", "127.0.0.1"), redirect_stdout(self.output):
+            self.assertEqual(dev_sdk.fetch_trusted(url), b"metadata")
+            self.assertEqual(self.delays, [5])
+            with self.assertRaisesRegex(urllib.error.HTTPError, "refusing redirect") as refused:
+                dev_sdk.fetch_trusted(url)
+            refused.exception.close()
+        self.assertEqual(requests, ["/file"] * 3)
+        self.assertEqual(self.delays, [5])
+
+    def test_which_errors_are_temporary(self):
+        def status(code):
+            error = urllib.error.HTTPError(self.URL, code, "status", {}, None)
+            self.addCleanup(error.close)
+            return error
+
+        for error in (status(429), status(500), status(503), status(599), TimeoutError(), ConnectionResetError(),
+                      http.client.RemoteDisconnected("closed"), http.client.IncompleteRead(b"a", 2),
+                      urllib.error.URLError(TimeoutError()), urllib.error.URLError(ConnectionRefusedError()),
+                      urllib.error.URLError(socket.gaierror("Temporary failure in name resolution"))):
+            with self.subTest(error=repr(error)):
+                self.assertTrue(dev_sdk.is_temporary(error))
+        for error in (status(302), status(403), status(404), PermissionError(), http.client.InvalidURL("bad")):
+            with self.subTest(error=repr(error)):
+                self.assertFalse(dev_sdk.is_temporary(error))
 
 
 class QtDirectInstallTests(unittest.TestCase):

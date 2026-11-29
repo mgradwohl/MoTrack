@@ -117,7 +117,10 @@ Opening a different project replaces the source; opening standalone media clears
 new media successfully opens. Failed and canceled opens leave the existing document intact.
 
 Source XML is limited to 32 MiB, including when read from the native envelope. The native document
-metadata limit remains 128 MiB. The reader checks the encoded length before decoding, requires strict canonical
+metadata limit remains 128 MiB, and its objects and arrays, the outermost and a group's own included, can be nested
+at most 128 deep (`MAX_WORKSPACE_JSON_DEPTH`; paired-save recovery records too). That depth is checked without
+recursion before Qt parses the text, because Qt's recursive parser can overflow a worker thread's stack
+([#441](https://github.com/mgradwohl/MoTrack/issues/441)). The reader checks the encoded length before decoding, requires strict canonical
 Base64, and validates decoded XML with the same bounded Tracker parser used for import: OSP's line-oriented
 reader ([`motrack_osp`](osp-xmlcontrol.md#tracker-import-and-export)), which requires UTF-8 and treats a document
 type as inert text, as Tracker does. The writer validates source data before opening its atomic replacement file, so
@@ -1415,14 +1418,11 @@ the file itself:
   archive flag that disagrees with the container);
 - an unknown key, a `requires` entry, or a higher `version`.
 
-Sizes and depths stay bounded by the limits above: the metadata is read only below 128 MiB, a native file of
-any version and a paired-save recovery record have at most 128 nested objects and arrays (`MAX_WORKSPACE_JSON_DEPTH`,
-the outermost and a group's own levels included), a
-baseline path has at most 256 steps (OSP's nesting limit), and everything the reader allocates is proportional to the
+Sizes and depths stay bounded by the limits above: the metadata is read only below 128 MiB, its
+objects and arrays are nested at most 128 deep, as in every version, a baseline path has at most 256 steps (OSP's nesting limit), and everything the reader allocates is proportional to the
 metadata it has already read.
 
-The depth is checked without recursion, before Qt parses the text and before Qt writes it. Qt does both recursively: it
-parses up to 1024 levels and has no limit for writing, while a worker thread's stack can be as small as 512 KB. Only
+The depth is checked before Qt writes the text too, because Qt also writes recursively and has no limit of its own. Only
 `extensions`, which is kept as data and never interpreted, can come near the limit.
 
 Bindings are different: whether they hold depends on the reader, not only on the file. Where a path names no node, a

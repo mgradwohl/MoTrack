@@ -12,7 +12,6 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QImageReader>
-#include <QJsonDocument>
 
 #include <algorithm>
 #include <cmath>

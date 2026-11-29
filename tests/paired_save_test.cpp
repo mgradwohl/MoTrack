@@ -525,6 +525,13 @@ TEST(PairedSave, InvalidRecoveryRecordsCannotReplaceEitherOutput)
         EXPECT_FALSE(QFileInfo::exists(partial.standardPath));
         EXPECT_FALSE(QFileInfo::exists(partial.nativePath));
     }
+    // A record nested too deeply is refused before Qt parses it (#441), and neither output is written.
+    put(partial.recoveryPath, "{\"deep\":" + QByteArray(1'000, '[') + QByteArray(1'000, ']') + "}");
+    const auto deep = motrack::recoverPairedDocuments(partial.recoveryPath);
+    EXPECT_EQ(deep.status, motrack::PairedSaveStatus::RecoveryRequired);
+    EXPECT_TRUE(deep.diagnostic.contains("nested too deeply")) << deep.diagnostic.toStdString();
+    EXPECT_FALSE(QFileInfo::exists(partial.standardPath));
+    EXPECT_FALSE(QFileInfo::exists(partial.nativePath));
     for (int kind = 0; kind < 12; ++kind)
     {
         SCOPED_TRACE(kind);
