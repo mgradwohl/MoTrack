@@ -3,6 +3,7 @@
 #include "library/java_string.hpp"
 #include "library/limits.hpp"
 #include "library/paths.hpp"
+#include "library/resource.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,6 +12,7 @@
 #include <cstdint>
 #include <expected>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -23,27 +25,43 @@ namespace motrack::library
 /// The only maker of checked targets (a friend of `CheckedTarget` and `PendingTarget`).
 struct TargetFactory
 {
-    [[nodiscard]] static CheckedTarget local(std::string text, TargetKind kind, Purpose purpose)
+    /// The checked parts of a target that names a member of an archive; both empty for any other target.
+    struct Parts
+    {
+        std::string archive;
+        std::string member;
+    };
+
+    /// What only a web target has.
+    struct Web
+    {
+        WebScheme scheme = WebScheme::Https;
+        std::string host;
+        std::uint16_t port = 0;
+        AddressClass hostClass = AddressClass::Public;
+        unsigned redirects = 0;
+    };
+
+    [[nodiscard]] static CheckedTarget target(std::string text, Parts parts, TargetKind kind, Purpose purpose)
     {
         CheckedTarget target;
         target.m_Text = std::move(text);
+        target.m_ArchivePath = std::move(parts.archive);
+        target.m_MemberPath = std::move(parts.member);
         target.m_Kind = kind;
         target.m_Purpose = purpose;
         return target;
     }
 
-    [[nodiscard]] static CheckedTarget
-    web(std::string text, WebScheme scheme, std::string host, AddressClass hostClass, Purpose purpose, unsigned redirects)
+    [[nodiscard]] static CheckedTarget webTarget(std::string text, Parts parts, Web web, Purpose purpose)
     {
-        CheckedTarget target;
-        target.m_Text = std::move(text);
-        target.m_Kind = TargetKind::Web;
-        target.m_Purpose = purpose;
-        target.m_Scheme = scheme;
-        target.m_Host = std::move(host);
-        target.m_HostClass = hostClass;
-        target.m_Redirects = redirects;
-        return target;
+        auto made = target(std::move(text), std::move(parts), TargetKind::Web, purpose);
+        made.m_Scheme = web.scheme;
+        made.m_Host = std::move(web.host);
+        made.m_Port = web.port;
+        made.m_HostClass = web.hostClass;
+        made.m_Redirects = web.redirects;
+        return made;
     }
 
     [[nodiscard]] static PendingTarget pending(CheckedTarget target)
@@ -56,6 +74,7 @@ namespace
 {
 
 template <typename T> using Result = std::expected<T, RefusalReason>;
+using Parts = TargetFactory::Parts;
 
 constexpr std::uint16_t HTTP_PORT = 80;
 constexpr std::uint16_t HTTPS_PORT = 443;
@@ -503,7 +522,8 @@ bool isPrivateName(std::string_view name) noexcept
     return name == "localhost" || name.ends_with(".localhost") || name.ends_with(".local");
 }
 
-/// A DNS name: labels of letters, digits, '-' and '_' separated by dots, with at most one trailing dot.
+/// A DNS name: labels of letters, digits, '-' and '_' separated by dots, with at most one trailing dot. As in
+/// QUrl's strict mode, no label starts or ends with '-'.
 bool isHostName(std::string_view name) noexcept
 {
     if (name.ends_with('.'))
@@ -518,7 +538,7 @@ bool isHostName(std::string_view name) noexcept
     {
         const auto dot = name.find('.');
         const auto label = name.substr(0, dot);
-        if (label.empty() || label.size() > limits::MAX_HOST_LABEL_BYTES ||
+        if (label.empty() || label.size() > limits::MAX_HOST_LABEL_BYTES || label.starts_with('-') || label.ends_with('-') ||
             !std::ranges::all_of(label, [](char c) { return isLetter(c) || isDigit(c) || c == '-' || c == '_'; }))
         {
             return false;
@@ -586,7 +606,8 @@ constexpr std::uint16_t defaultPort(WebScheme scheme) noexcept
     return 0;
 }
 
-std::string webText(WebScheme scheme, const WebUrl& url)
+/// The scheme, host and port, without a '/' after them.
+std::string webOrigin(WebScheme scheme, const WebUrl& url)
 {
     std::string text = scheme == WebScheme::Https ? "https://" : "http://";
     text += url.host.text;
@@ -595,8 +616,12 @@ std::string webText(WebScheme scheme, const WebUrl& url)
         text += ':';
         appendDecimal(text, url.port);
     }
-    text += url.rest;
     return text;
+}
+
+std::string webText(WebScheme scheme, const WebUrl& url)
+{
+    return webOrigin(scheme, url) + url.rest;
 }
 
 /// An explicit port: one to five digits, 1 to 65535. Empty text is no port.
@@ -803,22 +828,28 @@ struct LocalTarget
 /// What a target is once it is in canonical form.
 using Classified = std::variant<WebUrl, LocalTarget>;
 
-/// Classifies a forward-slashed path that is not a URL: removes one `\\?\` or `\\?\UNC\` prefix, refuses device
-/// names and stream names, and lets L1's `classifyPath` name the rest.
-Result<LocalTarget> classifyLocal(std::string path)
+/// Removes one `\\?\` or `\\?\UNC\` prefix from a forward-slashed path.
+std::string withoutVerbatimPrefix(std::string path)
 {
     if (path.starts_with("//?/"))
     {
         const auto rest = std::string_view(path).substr(4);
         if (rest.size() >= 4 && asciiLower(rest.substr(0, 4)) == "unc/")
         {
-            path = "//" + std::string(rest.substr(4));
+            return "//" + std::string(rest.substr(4));
         }
-        else if (hasDrivePrefix(rest) && (rest.size() == 2 || rest[2] == '/'))
+        if (hasDrivePrefix(rest) && (rest.size() == 2 || rest[2] == '/'))
         {
-            path = std::string(rest);
+            return std::string(rest);
         }
     }
+    return path;
+}
+
+/// The rules for a path in canonical form, which is a whole target or the archive part of one: refuses device
+/// names and stream names, and lets L1's `classifyPath` name the rest. The path is not changed.
+Result<LocalTarget> checkLocal(std::string path)
+{
     if (isDeviceNamespace(path) || path.starts_with(NT_OBJECT_PREFIX) || hasReservedDeviceName(path))
     {
         return std::unexpected(RefusalReason::DevicePath);
@@ -923,7 +954,7 @@ Result<std::string> fileUrlPath(std::string_view text)
     return path;
 }
 
-/// The canonical form and class of a resolved target, or why there is none.
+/// The canonical form and class of a whole target or of a base path, or why there is none.
 Result<Classified> classify(std::string_view resolved)
 {
     if (!isCleanText(resolved))
@@ -974,7 +1005,228 @@ Result<Classified> classify(std::string_view resolved)
     case PathKind::ComPadreQuery:
         break;
     }
-    return classifyLocal(std::move(text));
+    return checkLocal(withoutVerbatimPrefix(std::move(text)));
+}
+
+/// Where a target lives: the scheme, host and port of a URL, the server of a share, the root of a drive or its
+/// current directory, "/", or nothing for any other path that is not absolute. It comes from the canonical form, so
+/// "C:/lib", "file:/C:/lib" and "\\?\C:\lib" live in the same place.
+std::string placeOf(const Classified& target)
+{
+    if (const auto* url = std::get_if<WebUrl>(&target))
+    {
+        return webOrigin(url->scheme, *url);
+    }
+    const auto& local = std::get<LocalTarget>(target);
+    const std::string_view path = local.text;
+    if (local.share)
+    {
+        const auto server = path.substr(std::min(path.find_first_not_of('/'), path.size()));
+        return "//" + asciiLower(server.substr(0, server.find('/')));
+    }
+    const std::string root = local.relative ? "" : "/";
+    return hasDrivePrefix(path) ? asciiLower(path.substr(0, 2)) + root : root;
+}
+
+// Archive members.
+
+/// Whether the last segment can be the name of a file: it is not empty, and not only dots and spaces, which a file
+/// system can read as a directory.
+bool endsInName(std::string_view path) noexcept
+{
+    return path.substr(path.rfind('/') + 1).find_first_not_of(". ") != std::string_view::npos;
+}
+
+/// The part of a path below its drive, or below the server and share of a share. A file has a name there.
+std::string_view belowRoot(const LocalTarget& target) noexcept
+{
+    std::string_view path = target.text;
+    if (hasDrivePrefix(path))
+    {
+        path.remove_prefix(2);
+    }
+    for (int part = 0; target.share && part < 2; ++part)
+    {
+        path.remove_prefix(std::min(path.find_first_not_of('/'), path.size()));
+        path.remove_prefix(std::min(path.find('/'), path.size()));
+    }
+    return path;
+}
+
+/// Why a decoded name cannot select a member, or nothing: the archive reader's rules for safe member names
+/// (docs/native-format.md) without their length limit, and no second "!/".
+std::optional<RefusalReason> memberProblem(std::string_view member)
+{
+    if (hasReservedDeviceName(member))
+    {
+        return RefusalReason::DevicePath;
+    }
+    if (member.contains(':'))
+    {
+        return RefusalReason::ColonInPath;
+    }
+    // U+FFFD is the replacement character.
+    if (member.contains("!/") || member.find_first_of("\\*?\"<>|") != std::string_view::npos || member.contains("\xEF\xBF\xBD"))
+    {
+        return RefusalReason::ArchiveMember;
+    }
+    while (true)
+    {
+        const auto slash = member.find('/');
+        const auto segment = member.substr(0, slash);
+        if (segment.empty() || segment.ends_with('.') || segment.ends_with(' '))
+        {
+            return RefusalReason::ArchiveMember;
+        }
+        if (slash == std::string_view::npos)
+        {
+            return std::nullopt;
+        }
+        member.remove_prefix(slash + 1);
+    }
+}
+
+/// The text in which a "!/" can end the name of an archive. (The origin of a URL cannot hold one.)
+const std::string& splitText(const Classified& target)
+{
+    const auto* url = std::get_if<WebUrl>(&target);
+    return url != nullptr ? url->rest : std::get<LocalTarget>(target).text;
+}
+
+/// Why the archive part of a whole target cannot be opened or fetched, or nothing. The archive part of a path gets
+/// every check that a target of its own gets. It starts as the whole does, so once it has a name below its root, it
+/// has all of the whole's root: it is the same kind of target in the same place, and gets the same decision.
+std::optional<RefusalReason> archiveProblem(const Classified& target, std::string_view archive)
+{
+    if (std::holds_alternative<WebUrl>(target))
+    {
+        return endsInName(archive) ? std::nullopt : std::optional(RefusalReason::ArchiveMember);
+    }
+    const auto part = checkLocal(std::string(archive));
+    if (!part)
+    {
+        return part.error();
+    }
+    return endsInName(belowRoot(*part)) ? std::nullopt : std::optional(RefusalReason::ArchiveMember);
+}
+
+/// The checked parts of a whole target, or why one of them is refused. For a URL, `Parts::archive` is its path and
+/// query; the origin goes before it when the scheme is decided.
+Result<Parts> checkedParts(const Classified& target)
+{
+    const auto split = splitArchiveMember(splitText(target));
+    if (!split)
+    {
+        return Parts{};
+    }
+    Parts parts{.archive = std::string(split->archive), .member = std::string(split->member)};
+    if (std::holds_alternative<WebUrl>(target))
+    {
+        auto member = percentDecoded(parts.member);
+        if (!member)
+        {
+            return std::unexpected(member.error());
+        }
+        if (!isCleanText(*member))
+        {
+            return std::unexpected(RefusalReason::InvalidText);
+        }
+        parts.member = std::move(*member);
+    }
+    const auto archive = archiveProblem(target, parts.archive);
+    const auto member = memberProblem(parts.member);
+    if (archive && (!member || *archive < *member))
+    {
+        return std::unexpected(*archive);
+    }
+    if (member)
+    {
+        return std::unexpected(*member);
+    }
+    return parts;
+}
+
+/// A whole target in canonical form and its checked parts: what does not depend on who names it.
+struct CanonicalTarget
+{
+    Classified whole;
+    Parts parts;
+};
+
+Result<CanonicalTarget> canonicalTarget(std::string_view text)
+{
+    auto whole = classify(text);
+    if (!whole)
+    {
+        return std::unexpected(whole.error());
+    }
+    // Percent-encoding lengthens a URL, and so can its https: upgrade. Whichever is used must still be within the
+    // bound, so that it can be decided again when it is recorded, restored or redirected.
+    const auto* url = std::get_if<WebUrl>(&*whole);
+    if (url != nullptr &&
+        std::max(webText(WebScheme::Https, *url).size(), webText(WebScheme::Http, *url).size()) > limits::MAX_TARGET_BYTES)
+    {
+        return std::unexpected(RefusalReason::TooLong);
+    }
+    auto parts = checkedParts(*whole);
+    if (!parts)
+    {
+        return std::unexpected(parts.error());
+    }
+    return CanonicalTarget{.whole = std::move(*whole), .parts = std::move(*parts)};
+}
+
+// References.
+
+/// A reference as one text.
+struct JoinedReference
+{
+    std::string text;
+    bool joined = false;        ///< It was joined to its base; otherwise it is complete or L1 took it for absolute.
+    bool changedOrigin = false; ///< What L1 says of a joined reference; only chooses the reason of a refusal.
+};
+
+JoinedReference joinReference(const TargetReference& reference)
+{
+    // Text without a base is not resolved: L1's rule would remove one leading "./", so that a canonical form would
+    // not be its own canonical form.
+    if (reference.base().empty())
+    {
+        return {.text = reference.text()};
+    }
+    switch (reference.join())
+    {
+    case TargetReference::Join::Complete:
+        return {.text = reference.text()};
+    case TargetReference::Join::Append:
+        return {.text = reference.base() + reference.text(), .joined = true};
+    case TargetReference::Join::Resolve:
+        break;
+    }
+    auto resolution = resolvePathChecked(reference.text(), reference.base());
+    // As in resolvedPath, a reference that starts with a separator or holds ":/" is absolute, and any other is
+    // joined. The written reference decides this, not the result.
+    const auto written = forwardSlash(reference.text());
+    const bool joined = !written.starts_with('/') && !written.contains(":/");
+    return {.text = std::move(resolution.path), .joined = joined, .changedOrigin = resolution.changedOrigin};
+}
+
+/// Whether a target lives where `base`, read as a directory, does, and in the same archive when the base is inside
+/// one. A base that cannot be read has no place.
+bool staysWithBase(const CanonicalTarget& target, std::string_view base)
+{
+    auto directory = forwardSlash(base);
+    if (!directory.ends_with('/'))
+    {
+        directory += '/';
+    }
+    const auto from = classify(directory);
+    if (!from || placeOf(*from) != placeOf(target.whole))
+    {
+        return false;
+    }
+    const auto inside = splitArchiveMember(splitText(*from));
+    return !inside || inside->archive == target.parts.archive;
 }
 
 // The table.
@@ -1041,14 +1293,25 @@ struct WebRequest
 {
     const Origin& origin;
     const WebUrl& url;
+    const Parts& parts;
     Purpose purpose;
     const Consents& consents;
 
     [[nodiscard]] Decision allow(WebScheme scheme, PlainHttpFallback fallback) const
     {
         const auto redirects = origin.kind() == OriginKind::Redirect ? origin.redirectsFollowed() + 1 : 0U;
+        TargetFactory::Web web{.scheme = scheme,
+                               .host = url.host.text,
+                               .port = url.port != 0 ? url.port : defaultPort(scheme),
+                               .hostClass = url.host.addressClass,
+                               .redirects = redirects};
+        auto checked = parts;
+        if (!checked.archive.empty())
+        {
+            checked.archive.insert(0, webOrigin(scheme, url));
+        }
         return Allowed{
-            .target = TargetFactory::web(webText(scheme, url), scheme, url.host.text, url.host.addressClass, purpose, redirects),
+            .target = TargetFactory::webTarget(webText(scheme, url), std::move(checked), std::move(web), purpose),
             .plainHttp = fallback,
         };
     }
@@ -1193,8 +1456,8 @@ Origin Origin::recordedRemoteDocument(std::string_view documentUrl, AddressClass
     {
         return origin;
     }
-    const auto classified = classify(documentUrl);
-    if (const auto* url = classified ? std::get_if<WebUrl>(&*classified) : nullptr)
+    const auto target = canonicalTarget(documentUrl);
+    if (const auto* url = target ? std::get_if<WebUrl>(&target->whole) : nullptr)
     {
         origin.m_Scheme = url->scheme;
         origin.m_Host = url->host.text;
@@ -1229,50 +1492,101 @@ bool Consents::has(ConsentKind kind, std::string_view host) const
     return std::ranges::any_of(m_Granted, [&](const auto& granted) { return granted.first == kind && granted.second == host; });
 }
 
+TargetReference::TargetReference(std::string text, std::string base, Join join)
+    : m_Text(std::move(text)), m_Base(std::move(base)), m_Join(join)
+{}
+
+TargetReference TargetReference::userString(std::string text)
+{
+    return {std::move(text), {}, Join::Complete};
+}
+
+TargetReference TargetReference::redirectLocation(std::string text)
+{
+    return {std::move(text), {}, Join::Complete};
+}
+
+TargetReference TargetReference::checkedText(std::string text)
+{
+    return {std::move(text), {}, Join::Complete};
+}
+
+TargetReference TargetReference::inDocument(std::string text, std::string base)
+{
+    return {std::move(text), std::move(base), Join::Resolve};
+}
+
+std::optional<TargetReference> TargetReference::targetOf(std::span<const Resource* const> lineage, std::string_view documentPath)
+{
+    const auto& resource = *lineage.back();
+    if (resource.target.empty())
+    {
+        return std::nullopt;
+    }
+    return TargetReference(
+        resource.target, browserBasePath(lineage, documentPath), isPopulatedCollection(resource) ? Join::Append : Join::Resolve);
+}
+
+std::optional<TargetReference> TargetReference::htmlPathOf(std::span<const Resource* const> lineage, std::string_view documentPath)
+{
+    const auto& resource = *lineage.back();
+    if (javaTrimmed(resource.htmlPath).empty())
+    {
+        return std::nullopt;
+    }
+    return inDocument(resource.htmlPath, browserBasePath(lineage, documentPath));
+}
+
 Decision decideAccess(const Origin& origin, const TargetReference& reference, Purpose purpose, const Consents& consents)
 {
     if (origin.kind() == OriginKind::Redirect && origin.redirectsFollowed() >= limits::MAX_REDIRECTS)
     {
         return refuse(RefusalReason::TooManyRedirects);
     }
-    if (reference.text.size() > limits::MAX_TARGET_BYTES || reference.base.size() > limits::MAX_TARGET_BYTES)
+    if (reference.text().size() > limits::MAX_TARGET_BYTES || reference.base().size() > limits::MAX_TARGET_BYTES)
     {
         return refuse(RefusalReason::TooLong);
     }
-    // A string used on its own is not resolved: there is no base to climb out of, and L1's rule would remove one
-    // leading "./", so that a canonical form would not be its own canonical form.
-    const bool resolved = !reference.base.empty();
-    const auto resolution =
-        resolved ? resolvePathChecked(reference.text, reference.base) : PathResolution{.path = std::string(reference.text)};
-    if (resolution.path.size() > limits::MAX_TARGET_BYTES)
+    // L1 resolves an empty reference to its base, which nobody named.
+    if (reference.text().empty())
+    {
+        return refuse(RefusalReason::EmptyTarget);
+    }
+    const auto joined = joinReference(reference);
+    if (joined.text.size() > limits::MAX_TARGET_BYTES)
     {
         return refuse(RefusalReason::TooLong);
     }
-    // A relative reference changes origin only by climbing out of its base with "../".
-    const bool climbedOut = resolved && resolution.changedOrigin && classifyPath(reference.text) == PathKind::Relative;
-    auto classified = classify(resolution.path);
-    if (!classified)
+    auto target = canonicalTarget(joined.text);
+    if (!target)
     {
-        // "../../a.trk" against "https://host/dir" is "https:/a.trk": the host is gone.
-        const bool lostHost = climbedOut && classified.error() == RefusalReason::MalformedUrl;
-        return refuse(lostHost ? RefusalReason::LeftOrigin : classified.error());
+        // A joined reference without its base's host has left its origin.
+        const bool lostHost = joined.joined && joined.changedOrigin && target.error() == RefusalReason::MalformedUrl;
+        return refuse(lostHost ? RefusalReason::LeftOrigin : target.error());
     }
-    if (const auto* url = std::get_if<WebUrl>(&*classified))
-    {
-        return decideWeb({.origin = origin, .url = *url, .purpose = purpose, .consents = consents});
-    }
-    auto& local = std::get<LocalTarget>(*classified);
-    if (local.share)
-    {
-        return decideShare(origin, TargetFactory::local(std::move(local.text), TargetKind::NetworkShare, purpose), purpose);
-    }
-    // A path that is not absolute has no origin of its own: content from the web cannot name one, and a
-    // document's reference that climbed out of its base to one is not opened relative to the working directory.
-    if (local.relative && (fromTheWeb(origin) || (resolved && resolution.changedOrigin)))
+    // A path that is not absolute has no origin of its own, so content from the web cannot name one. A document
+    // from the web always has a base, so a reference without one has lost it.
+    auto* local = std::get_if<LocalTarget>(&target->whole);
+    const bool relative = local != nullptr && local->relative;
+    const bool lostBase = reference.join() != TargetReference::Join::Complete && reference.base().empty();
+    if (fromTheWeb(origin) && (relative || lostBase))
     {
         return refuse(RefusalReason::LeftOrigin);
     }
-    return decideLocalPath(origin, TargetFactory::local(std::move(local.text), TargetKind::LocalPath, purpose), purpose);
+    // The second condition is for a target that is not absolute although L1 took its reference for absolute.
+    if (!reference.base().empty() && (joined.joined || relative) && !staysWithBase(*target, reference.base()))
+    {
+        return refuse(RefusalReason::LeftOrigin);
+    }
+    if (local == nullptr)
+    {
+        return decideWeb(
+            {.origin = origin, .url = std::get<WebUrl>(target->whole), .parts = target->parts, .purpose = purpose, .consents = consents});
+    }
+    const auto kind = local->share ? TargetKind::NetworkShare : TargetKind::LocalPath;
+    auto checked = TargetFactory::target(std::move(local->text), std::move(target->parts), kind, purpose);
+    return kind == TargetKind::NetworkShare ? decideShare(origin, std::move(checked), purpose)
+                                            : decideLocalPath(origin, std::move(checked), purpose);
 }
 
 } // namespace motrack::library

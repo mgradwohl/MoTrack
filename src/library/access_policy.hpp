@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -37,20 +38,44 @@
 /// (`file://host/x` is the share `//host/x`, `file:///C:/x` is `C:/x`); removes one Windows `\\?\` or `\\?\UNC\`
 /// prefix; lower-cases the scheme and host of an http(s) URL, writes an IPv4 host in dotted decimal and an IPv6
 /// host in RFC 5952 form, drops the default port and the fragment, and percent-encodes the bytes a URL may not
-/// hold. L1's `classifyPath` classifies the result. `CheckedTarget::text` is that string, and the transport and
-/// the file layer use it as it is: no decoding, separator conversion, prefix removal or trimming afterwards.
+/// hold. L1's `classifyPath` classifies the result. `CheckedTarget::text` is that string. **Open or fetch
+/// `CheckedTarget::location`, never `text`.** The location is that string or its archive part, and the transport
+/// and the file layer use it as it is: no decoding, separator conversion, prefix removal, trimming or splitting
+/// afterwards.
 /// A `%5C` in a plain path or an http(s) URL is therefore never a backslash, and `%255C` in a `file:` URL is the
 /// three characters `%5C` of a file name.
 ///
 /// **Host names** must be ASCII. This library has no Unicode tables, so an internationalized name is refused
 /// (`RefusalReason::HostNotAscii`) until the service has converted it to its ASCII (punycode) form.
 ///
-/// **Bounds.** A reference, base or resolved target longer than `limits::MAX_TARGET_BYTES` is refused before it is
-/// resolved. Below that bound the work is linear in the input, except L1's resolution of leading `../` steps,
-/// which is at most (bytes / 3) steps over the base; memory is at most a few copies of the input (the canonical
-/// form of a URL is at most three times its length). Nothing here throws except when an allocation fails.
+/// **Archive members.** As in L1 and OSP, the first "!/" of a target ends the name of an archive and starts the
+/// name of a member, whatever those names are. The canonical form is split there once, by L1's
+/// `splitArchiveMember`, and three things are checked: the whole target; the archive part, by every rule for a
+/// target of its own, which must also name a file and be the same kind of target in the same place as the whole;
+/// and the member's name, percent-decoded once for a URL, by the archive reader's rules for safe names
+/// (docs/native-format.md) except their length limit. A member's name cannot hold a second "!/".
+///
+/// **References.** What a document names is judged together with the base path it belongs to, before L1 resolves
+/// it (`TargetReference`). A resolved path no longer shows its base, so the results of `resolvedPath`,
+/// `resolvePathChecked`, `absoluteTarget`, `absoluteHtmlPath`, `browserAbsoluteTarget` and `browserHtmlPath` must
+/// not be passed on their own. `TargetReference::targetOf` and `htmlPathOf` make the reference of a resource, also
+/// for a collection that has children, whose target is appended to its base path without a separator. A reference
+/// that a document from the web makes without a base is refused.
+///
+/// **Place.** A reference that is joined to its base stays in the place the base lives in: the same scheme, host
+/// and port, the same server, the same drive, the current directory of the same drive, the root, or no place for
+/// paths that are not absolute. A base inside an archive also keeps it in that archive. The base is read as a
+/// directory, and both are compared in canonical form, so it does not matter how the base is written.
+///
+/// **Bounds.** A reference, base, resolved target or canonical form longer than `limits::MAX_TARGET_BYTES` is
+/// refused, the first two before anything is resolved. Below that bound the work is linear in the input, except
+/// L1's resolution of leading `../` steps, which is at most (bytes / 3) steps over the base; memory is at most a few
+/// copies of the input (the canonical form of a URL is built before it is measured, at most three times as long as
+/// the resolved target). Nothing recurses, and nothing throws except when an allocation fails.
 namespace motrack::library
 {
+
+struct Resource;
 
 /// Who named a target (the columns of the table).
 enum class OriginKind : std::uint8_t
@@ -102,10 +127,25 @@ enum class TargetKind : std::uint8_t
 class CheckedTarget
 {
   public:
-    /// The canonical target. Use it as it is.
+    /// The whole canonical target, only to show, record and decide again. Never open or fetch it: use `location`.
     [[nodiscard]] const std::string& text() const noexcept
     {
         return m_Text;
+    }
+    /// What to open or fetch, as it is: the archive when the target names a member of one, otherwise the whole target.
+    [[nodiscard]] const std::string& location() const noexcept
+    {
+        return m_ArchivePath.empty() ? m_Text : m_ArchivePath;
+    }
+    /// The archive and the member's name when the target names a member of an archive, otherwise both empty. Both
+    /// were checked, so `text` is never split again. The name only selects a member; it is never used as a path.
+    [[nodiscard]] const std::string& archivePath() const noexcept
+    {
+        return m_ArchivePath;
+    }
+    [[nodiscard]] const std::string& memberPath() const noexcept
+    {
+        return m_MemberPath;
     }
     [[nodiscard]] TargetKind kind() const noexcept
     {
@@ -126,6 +166,11 @@ class CheckedTarget
     {
         return m_Host;
     }
+    /// Web targets only: the port to connect to, the URL's own or its scheme's default.
+    [[nodiscard]] std::optional<std::uint16_t> port() const noexcept
+    {
+        return m_Port;
+    }
     /// Web targets only: the class the host's spelling gives. `Public` says nothing about the address a name
     /// resolves to.
     [[nodiscard]] std::optional<AddressClass> literalHostClass() const noexcept
@@ -145,10 +190,13 @@ class CheckedTarget
     CheckedTarget() = default;
 
     std::string m_Text;
+    std::string m_ArchivePath;
+    std::string m_MemberPath;
     TargetKind m_Kind = TargetKind::LocalPath;
     Purpose m_Purpose = Purpose::Browse;
     std::optional<WebScheme> m_Scheme;
     std::string m_Host;
+    std::optional<std::uint16_t> m_Port;
     std::optional<AddressClass> m_HostClass;
     unsigned m_Redirects = 0;
 };
@@ -260,14 +308,54 @@ class Consents
     std::vector<std::pair<ConsentKind, std::string>> m_Granted;
 };
 
-/// A target as content names it.
-struct TargetReference
+/// A target as something names it: complete text, or the text and base path of a document. The text is exactly as
+/// written: not trimmed, decoded or resolved. Never make one from a path that L1 has already resolved (see
+/// "References" above).
+class TargetReference
 {
-    /// The target, HTML path, link, `Location` or typed string, exactly as written: not trimmed, decoded or resolved.
-    std::string_view text;
-    /// The base path L1 resolves it against (`browserBasePath`); empty for a string used on its own, such as a
-    /// user string, an already absolute target or a `Location` (which the transport resolves by RFC 3986 first).
-    std::string_view base{};
+  public:
+    /// How the base and the text become one target.
+    enum class Join : std::uint8_t
+    {
+        Complete, ///< The text is the target; there is no base.
+        Resolve,  ///< L1's `resolvedPath`.
+        Append,   ///< The base and then the text, without a separator: a collection that has children.
+    };
+
+    /// The exact string the user typed, chose or dropped, also when it returns from Open recent or a restored tab.
+    [[nodiscard]] static TargetReference userString(std::string text);
+    /// The `Location` of a response, after the transport resolved it against the redirecting URL (RFC 3986).
+    [[nodiscard]] static TargetReference redirectLocation(std::string text);
+    /// The `CheckedTarget::text` of an earlier decision, when it returns from a record.
+    [[nodiscard]] static TargetReference checkedText(std::string text);
+    /// Anything else that a document names, and the base path it is resolved against. Only a local document can
+    /// have an empty base.
+    [[nodiscard]] static TargetReference inDocument(std::string text, std::string base);
+    /// The target and the HTML page of the last resource of `lineage` in the collection at `documentPath`, joined
+    /// to their base as `browserAbsoluteTarget` and `browserHtmlPath` join them; none when the resource has none.
+    /// `documentPath` is where the collection came from, its final URL if it was fetched, not where a copy of it is.
+    [[nodiscard]] static std::optional<TargetReference> targetOf(std::span<const Resource* const> lineage, std::string_view documentPath);
+    [[nodiscard]] static std::optional<TargetReference> htmlPathOf(std::span<const Resource* const> lineage, std::string_view documentPath);
+
+    [[nodiscard]] const std::string& text() const noexcept
+    {
+        return m_Text;
+    }
+    [[nodiscard]] const std::string& base() const noexcept
+    {
+        return m_Base;
+    }
+    [[nodiscard]] Join join() const noexcept
+    {
+        return m_Join;
+    }
+
+  private:
+    TargetReference(std::string text, std::string base, Join join);
+
+    std::string m_Text;
+    std::string m_Base;
+    Join m_Join = Join::Complete;
 };
 
 /// What an https upgrade leaves to do when it fails.
@@ -327,9 +415,9 @@ struct ConfirmationNeeded
 /// apply, the first in this order is reported, except that a redirect's hop limit comes before everything.
 enum class RefusalReason : std::uint8_t
 {
-    TooLong,     ///< The reference, its base or the resolved target exceeds `limits::MAX_TARGET_BYTES`.
+    TooLong,     ///< The reference, its base, the resolved target or its canonical form exceeds `limits::MAX_TARGET_BYTES`.
     InvalidText, ///< Not UTF-8, or a control character (NUL, C0, DEL, C1), also after decoding a `file:` URL.
-    EmptyTarget, ///< Nothing is named.
+    EmptyTarget, ///< Nothing is named. An empty reference does not name its base.
     /// Any scheme other than http:, https:, file: and one jar: (ftp:, smb:, qrc:, data:, mailto:, javascript:,
     /// custom schemes).
     UnsupportedScheme,
@@ -338,12 +426,16 @@ enum class RefusalReason : std::uint8_t
     /// name or an address, a bad percent escape, a query on a file: URL.
     MalformedUrl,
     HostNotAscii, ///< An internationalized host name that was not converted to ASCII before the decision.
-    /// `\\.\` and `\\?\` device paths, `\??\`, and reserved device names (CON, NUL, COM1, ...) in any segment.
+    /// `\\.\` and `\\?\` device paths, `\??\`, and reserved device names (CON, NUL, COM1, ...) in any segment, also
+    /// of the archive part and the member's name.
     DevicePath,
     /// A ':' anywhere but in a drive prefix: a Windows alternate data stream such as `x.exe:y.html`.
     ColonInPath,
-    /// The result left its origin without a new one: `../` climbed past the host or the root, or a document from
-    /// the web names a path that is not absolute.
+    /// The part of the target before its first "!/" does not name a file, or is another kind of target or lives in
+    /// another place than the whole; or the part after it is not a safe name for a member.
+    ArchiveMember,
+    /// The target left its origin: joined to its base, it is not in the base's place or archive; content from the
+    /// web names a path that is not absolute; or a document from the web names something without a base.
     LeftOrigin,
     LocalTargetNotBrowsed,  ///< A document from the web names a local path, and nobody asked to open it.
     ShareNotBrowsed,        ///< A document names a network share, and nobody asked to open it.

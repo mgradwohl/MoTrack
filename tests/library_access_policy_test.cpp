@@ -6,6 +6,9 @@
 #include "tracker_archive.hpp"
 #include "utf8_path.hpp"
 
+#include <QByteArray>
+#include <QString>
+#include <QUrl>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -91,6 +94,8 @@ std::string_view name(RefusalReason reason)
         return "DevicePath";
     case RefusalReason::ColonInPath:
         return "ColonInPath";
+    case RefusalReason::ArchiveMember:
+        return "ArchiveMember";
     case RefusalReason::LeftOrigin:
         return "LeftOrigin";
     case RefusalReason::LocalTargetNotBrowsed:
@@ -188,9 +193,11 @@ std::string verdict(const Decision& decision)
     return std::visit(VerdictText{}, decision);
 }
 
+/// Complete text or, with a base, what a document names.
 TargetReference named(std::string_view text, std::string_view base = {})
 {
-    return {.text = text, .base = base};
+    return base.empty() ? TargetReference::checkedText(std::string(text))
+                        : TargetReference::inDocument(std::string(text), std::string(base));
 }
 
 /// The target of an allowed decision.
@@ -223,6 +230,121 @@ Consents consentsFor(ConsentKind kind, std::string_view host)
     Consents consents;
     consents.grant(kind, host);
     return consents;
+}
+
+/// The scheme, host and port of a web target: its text before the path.
+std::string_view authorityOf(std::string_view text)
+{
+    return text.substr(0, text.find('/', text.find("://") + 3));
+}
+
+/// The pieces of `text` between each `separator`.
+std::vector<std::string_view> piecesOf(std::string_view text, std::string_view separator)
+{
+    std::vector<std::string_view> pieces;
+    for (auto found = text.find(separator); found != std::string_view::npos; found = text.find(separator))
+    {
+        pieces.push_back(text.substr(0, found));
+        text.remove_prefix(found + separator.size());
+    }
+    pieces.push_back(text);
+    return pieces;
+}
+
+/// An IPv6 address without brackets or zone as eight groups of four digits: equal for every spelling of it.
+std::string expandedIpv6(std::string address)
+{
+    if (address.contains('.'))
+    {
+        // The last two groups are written as four decimal bytes.
+        const auto tail = address.rfind(':') + 1;
+        std::uint32_t value = 0;
+        for (const auto byte : piecesOf(std::string_view(address).substr(tail), "."))
+        {
+            value = value * 256 + static_cast<std::uint32_t>(std::stoul(std::string(byte)));
+        }
+        const auto groups = QString::number(value >> 16U, 16) + ':' + QString::number(value & 0xFFFFU, 16);
+        address.replace(tail, std::string::npos, groups.toStdString());
+    }
+    const auto groupsOf = [](std::string_view part)
+    {
+        std::vector<std::string> groups;
+        for (const auto group : part.empty() ? std::vector<std::string_view>{} : piecesOf(part, ":"))
+        {
+            groups.push_back(std::string(4 - std::min<std::size_t>(group.size(), 4), '0') + std::string(group));
+        }
+        return groups;
+    };
+    const auto halves = piecesOf(address, "::");
+    auto groups = groupsOf(halves.front());
+    if (halves.size() > 1)
+    {
+        const auto last = groupsOf(halves.back());
+        groups.resize(std::max<std::size_t>(groups.size(), 8 - std::min<std::size_t>(last.size(), 8)), "0000");
+        groups.insert(groups.end(), last.begin(), last.end());
+    }
+    std::string expanded;
+    for (const auto& group : groups)
+    {
+        expanded += group + ':';
+    }
+    return expanded;
+}
+
+/// What QUrl's strict mode makes of the path and query of a canonical URL.
+std::string pathAndQueryInQt(std::string_view pathAndQuery)
+{
+    return std::string(pathAndQuery);
+}
+
+/// How QUrl's strict mode, which the transport uses, reads `text` of a web target differently than the target says,
+/// or "" when it agrees. Nothing of the policy takes part in the comparison.
+std::string qtDisagreement(const CheckedTarget& target, const std::string& text)
+{
+    const QUrl url(QString::fromStdString(text), QUrl::StrictMode);
+    if (!url.isValid() || !url.userInfo().isEmpty() || url.hasFragment())
+    {
+        return "QUrl refuses " + text + ": " + url.errorString().toStdString();
+    }
+    const bool https = target.scheme() == WebScheme::Https;
+    if (url.scheme() != (https ? QStringLiteral("https") : QStringLiteral("http")))
+    {
+        return "QUrl reads another scheme in " + text;
+    }
+    if (target.port() != url.port(https ? 443 : 80))
+    {
+        return "QUrl reads another port in " + text;
+    }
+    // QUrl keeps the zone of an IPv6 address, writes no brackets, and writes some addresses in another spelling.
+    const auto qtHost = url.host(QUrl::FullyEncoded).toStdString();
+    if (target.host().starts_with('['))
+    {
+        const auto ours = piecesOf(std::string_view(target.host()).substr(1, target.host().size() - 2), "%25");
+        const auto theirs = piecesOf(qtHost, "%25");
+        if (expandedIpv6(std::string(ours.front())) != expandedIpv6(std::string(theirs.front())) || ours.size() != theirs.size() ||
+            (ours.size() > 1 && ours.back() != theirs.back()))
+        {
+            return "QUrl reads the host " + qtHost + " in " + text;
+        }
+    }
+    else if (qtHost != target.host())
+    {
+        return "QUrl reads the host " + qtHost + " in " + text;
+    }
+    const auto read =
+        url.path(QUrl::FullyEncoded).toStdString() + (url.hasQuery() ? "?" + url.query(QUrl::FullyEncoded).toStdString() : std::string());
+    if (read != pathAndQueryInQt(std::string_view(text).substr(authorityOf(text).size())))
+    {
+        return "QUrl reads the path and query " + read + " in " + text;
+    }
+    return {};
+}
+
+/// The same for both of a web target's texts: the whole, and what is fetched.
+std::string qtDisagreement(const CheckedTarget& target)
+{
+    auto whole = qtDisagreement(target, target.text());
+    return whole.empty() ? qtDisagreement(target, target.location()) : whole;
 }
 
 /// A user string that the policy allows, with every consent it could need: the start of a redirect chain or the
@@ -278,7 +400,7 @@ struct Columns
 void expectCell(
     std::string_view column, const Origin& origin, const TargetReference& target, const Cell& cell, const Consents& consents = {})
 {
-    SCOPED_TRACE(std::string(column) + ": \"" + std::string(target.text) + "\" against \"" + std::string(target.base) + "\"");
+    SCOPED_TRACE(testing::Message() << column << ": \"" << target.text() << "\" against \"" << target.base() << "\"");
     EXPECT_EQ(verdict(decideAccess(origin, target, Purpose::Browse, consents)), cell.browse) << "browse";
     EXPECT_EQ(verdict(decideAccess(origin, target, Purpose::Open, consents)), cell.open) << "open";
 }
@@ -331,6 +453,9 @@ std::vector<Row> tableOfSection4()
                      named("file:/home/student/x.trk"),
                      named("jar:file:/C:/x.jar!/y.html"),
                      named(R"(\\?\C:\Users\student\x.trk)"),
+                     named("C:/PROGRA~1/EXPERI~1.TRK"), // short (8.3) names
+                     named("C:/dir./x.trk."),           // trailing dots
+                     named("C:/dir /x.trk "),           // trailing spaces
                      named("x.trk", "C:/Users/student/Tracker Library")},
          .user = both(ALLOW),                                                                    // browse, open
          .local = both(ALLOW),                                                                   // browse, open
@@ -368,7 +493,9 @@ std::vector<Row> tableOfSection4()
                      named("../../a.trk", "https://example.org/dir"),
                      named("../../../a.trk", "https://example.org/dir"),
                      named("../../../x.trk", "C:/lib"),
-                     named(R"(..\..\..\x.trk)", R"(C:\lib)")},
+                     named(R"(..\..\..\x.trk)", R"(C:\lib)"),
+                     named("../../../x.trk", "//server/share/lib"),
+                     named("../../x.trk", "/home")},
          .user = leftOrigin, // not applicable: a user string has no base; one that is given a base is refused
          .local = leftOrigin,
          .remote = leftOrigin,
@@ -460,6 +587,7 @@ TEST(LibraryAccessPolicy, ConditionsInsideTheCells)
     const auto privateDocument = Origin::recordedRemoteDocument("http://192.168.1.10/lib/c.xml", AddressClass::Private);
     const auto privateOverHttps = Origin::recordedRemoteDocument("https://192.168.1.10/lib/c.xml", AddressClass::Private);
     const auto privateRedirect = Origin::redirect(userTarget("http://192.168.1.10/start"), AddressClass::Private);
+    const auto privateHttpsRedirect = Origin::redirect(userTarget("https://192.168.1.10/start"), AddressClass::Private);
     // A host that is private by its name but answered from a public address, and the reverse.
     const auto privateNamePublicAddress = Origin::recordedRemoteDocument("http://printer.local/c.xml", AddressClass::Public);
     const auto publicNamePrivateAddress = Origin::recordedRemoteDocument("http://intranet.example/c.xml", AddressClass::Private);
@@ -616,6 +744,11 @@ TEST(LibraryAccessPolicy, ConditionsInsideTheCells)
          .target = named("http://192.168.1.10/b.trk"),
          .expected = allow,
          .text = "http://192.168.1.10/b.trk"},
+        {.cell = "private / redirect: no downgrade on the redirecting host",
+         .origin = privateHttpsRedirect,
+         .consents = consentsFor(ConsentKind::PlainHttp, "192.168.1.10"),
+         .target = named("http://192.168.1.10/b.trk"),
+         .expected = downgrade},
         {.cell = "private / redirect: another private host",
          .origin = privateRedirect,
          .consents = {},
@@ -648,8 +781,14 @@ TEST(LibraryAccessPolicy, AnEntryWithoutARecordGetsTheStrictestOrigin)
     EXPECT_EQ(unrecorded.scheme(), WebScheme::Https);
     EXPECT_EQ(unrecorded.fetchedFrom(), AddressClass::Public);
     // A record the policy cannot read, and a document that was not fetched from the web, are no record.
-    for (const auto* url :
-         {"", "not a url", "file:///C:/x.xml", "ftp://example.org/c.xml", "https://user@example.org/c.xml", "https:/c.xml"})
+    for (const auto* url : {"",
+                            "not a url",
+                            "file:///C:/x.xml",
+                            "ftp://example.org/c.xml",
+                            "https://user@example.org/c.xml",
+                            "https:/c.xml",
+                            "https://example.org/a.jar!/",
+                            "https://example.org/a.jar!/../c.xml"})
     {
         EXPECT_EQ(Origin::recordedRemoteDocument(url, AddressClass::Private), unrecorded) << url;
     }
@@ -737,6 +876,48 @@ TEST(LibraryAccessPolicy, CheckedTargetsDescribeWhatWasChecked)
     EXPECT_EQ(web.literalHostClass(), AddressClass::Public);
     EXPECT_EQ(web.redirectsFollowed(), 0U);
     EXPECT_EQ(userTarget("http://[FE80::1%25eth0]:8080/").literalHostClass(), AddressClass::Private);
+
+    struct PortCase
+    {
+        std::string_view url;
+        std::uint16_t port = 0;
+        std::string_view text;
+    };
+    const std::vector<PortCase> ports = {
+        // The default, whether it is written or not.
+        {.url = "https://example.org/a", .port = 443, .text = "https://example.org/a"},
+        {.url = "https://example.org:443/a", .port = 443, .text = "https://example.org/a"},
+        {.url = "http://localhost/a", .port = 80, .text = "http://localhost/a"},
+        {.url = "http://localhost:80/a", .port = 80, .text = "http://localhost/a"},
+        // An explicit port, also the other scheme's.
+        {.url = "https://example.org:8443/a", .port = 8443, .text = "https://example.org:8443/a"},
+        {.url = "https://example.org:80/a", .port = 80, .text = "https://example.org:80/a"},
+        {.url = "http://localhost:443/a", .port = 443, .text = "http://localhost:443/a"},
+        {.url = "https://example.org:1/a", .port = 1, .text = "https://example.org:1/a"},
+        {.url = "https://example.org:65535/a", .port = 65535, .text = "https://example.org:65535/a"},
+        // Upgraded to https:, the default port becomes 443 and an explicit one stays.
+        {.url = "http://school.example/a", .port = 443, .text = "https://school.example/a"},
+        {.url = "http://school.example:80/a", .port = 443, .text = "https://school.example/a"},
+        {.url = "http://school.example:443/a", .port = 443, .text = "https://school.example/a"},
+        {.url = "http://school.example:8080/a", .port = 8080, .text = "https://school.example:8080/a"},
+        // IPv6 addresses, also with a zone.
+        {.url = "https://[2001:db8::1]/a", .port = 443, .text = "https://[2001:db8::1]/a"},
+        {.url = "https://[2001:db8::1]:8443/a", .port = 8443, .text = "https://[2001:db8::1]:8443/a"},
+        {.url = "http://[::1]/a", .port = 80, .text = "http://[::1]/a"},
+        {.url = "http://[fe80::1%25eth0]:8080/a", .port = 8080, .text = "http://[fe80::1%25eth0]:8080/a"},
+    };
+    for (const auto& item : ports)
+    {
+        const auto target = allowedTarget(decideAccess(Origin::user(), named(item.url), Purpose::Open, {}));
+        EXPECT_EQ(target.port(), item.port) << item.url;
+        EXPECT_EQ(target.text(), item.text) << item.url;
+        EXPECT_EQ(qtDisagreement(target), "");
+    }
+    const auto consented = allowedTarget(
+        decideAccess(Origin::user(), named("http://example.org/a"), Purpose::Open, consentsFor(ConsentKind::PlainHttp, "example.org")));
+    EXPECT_EQ(consented.port(), 80);
+    EXPECT_EQ(userTarget("C:/lib/a.trk").port(), std::nullopt);
+    EXPECT_EQ(userTarget("//server/share/a.trk").port(), std::nullopt);
 
     const auto path = allowedTarget(decideAccess(Origin::user(), named(R"(C:\lib\a.trk)"), Purpose::Open, {}));
     EXPECT_EQ(path.text(), "C:/lib/a.trk");
@@ -893,12 +1074,16 @@ TEST(LibraryAccessPolicy, CanonicalForms)
     };
     for (const auto& item : cases)
     {
-        SCOPED_TRACE(std::string(item.target.text) + " against \"" + std::string(item.target.base) + "\"");
+        SCOPED_TRACE(testing::Message() << item.target.text() << " against \"" << item.target.base() << "\"");
         const auto decision = decideAccess(Origin::user(), item.target, Purpose::Open, {});
         ASSERT_EQ(verdict(decision), ALLOW);
         const auto target = allowedTarget(decision);
         EXPECT_EQ(target.text(), item.text);
         EXPECT_EQ(target.kind(), item.kind);
+        if (target.kind() == web)
+        {
+            EXPECT_EQ(qtDisagreement(target), "");
+        }
         // Classification is idempotent: the canonical form is its own canonical form.
         EXPECT_EQ(allowedTarget(decideAccess(Origin::user(), named(target.text()), Purpose::Open, {})), target);
     }
@@ -1192,6 +1377,7 @@ std::pair<std::string, std::optional<AddressClass>> hostOf(std::string_view writ
     const auto decision = decideAccess(Origin::user(), named("https://" + std::string(written) + "/a.trk"), Purpose::Open, {});
     if (const auto* allowed = std::get_if<Allowed>(&decision))
     {
+        EXPECT_EQ(qtDisagreement(allowed->target), "");
         return {allowed->target.host(), allowed->target.literalHostClass()};
     }
     return {verdict(decision), std::nullopt};
@@ -1409,8 +1595,16 @@ TEST(LibraryAccessPolicy, PrivateHostsInEveryLiteralForm)
                              "[::0x7f.1]",
                              "[::1.2.3.]",
                              "[v1.fe80::a]",
-                             // Names.
-                             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example"})
+                             // Names: too long a label, and labels that start or end with '-', which QUrl refuses.
+                             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.example",
+                             "-a.example",
+                             "a-.example",
+                             "a.-",
+                             "xn--localhost-",
+                             "XN--LOCALHOST-.",
+                             "a.xn--localhost-",
+                             "printer.xn--local-",
+                             "xn--"})
     {
         EXPECT_EQ(hostOf(host).first, malformed) << host;
     }
@@ -1421,6 +1615,39 @@ TEST(LibraryAccessPolicy, PrivateHostsInEveryLiteralForm)
     EXPECT_EQ(hostOf(name253).second, AddressClass::Public);
     EXPECT_EQ(hostOf(name253 + ".").second, AddressClass::Public);
     EXPECT_EQ(hostOf(name253 + "a").first, malformed);
+}
+
+TEST(LibraryAccessPolicy, AddressesOutsideTheDesignsListArePublic)
+{
+    // Section 4 lists the private forms, and these special ranges and names are not among them. They are recorded
+    // here, not endorsed: whether the list should grow is a question for the design, and these rows change with it.
+    const std::vector<HostCase> hosts = {
+        {.written = "0.1.2.3", .canonical = "0.1.2.3"},                             // the rest of 0/8, "this network"
+        {.written = "100.64.0.1", .canonical = "100.64.0.1"},                       // 100.64/10, shared address space
+        {.written = "192.0.0.1", .canonical = "192.0.0.1"},                         // 192.0.0/24, protocol assignments
+        {.written = "198.18.0.1", .canonical = "198.18.0.1"},                       // 198.18/15, benchmarking
+        {.written = "224.0.0.1", .canonical = "224.0.0.1"},                         // 224/4, multicast
+        {.written = "240.0.0.1", .canonical = "240.0.0.1"},                         // 240/4, reserved
+        {.written = "255.255.255.255", .canonical = "255.255.255.255"},             // limited broadcast
+        {.written = "[::127.0.0.1]", .canonical = "[::7f00:1]"},                    // IPv4-compatible
+        {.written = "[::ffff:0:127.0.0.1]", .canonical = "[::ffff:0:7f00:1]"},      // IPv4-translated
+        {.written = "[64:ff9b::127.0.0.1]", .canonical = "[64:ff9b::7f00:1]"},      // NAT64
+        {.written = "[64:ff9b:1::10.0.0.1]", .canonical = "[64:ff9b:1::a00:1]"},    // local-use NAT64
+        {.written = "[2002:7f00:1::1]", .canonical = "[2002:7f00:1::1]"},           // 2002::/16, 6to4
+        {.written = "[fec0::1]", .canonical = "[fec0::1]"},                         // fec0::/10, site-local
+        {.written = "[ff02::1]", .canonical = "[ff02::1]"},                         // ff00::/8, multicast
+        {.written = "localhost.localdomain", .canonical = "localhost.localdomain"}, // names some systems define
+        {.written = "ip6-localhost", .canonical = "ip6-localhost"},
+        {.written = "router", .canonical = "router"}, // a name without a dot
+        {.written = "nas.home.arpa", .canonical = "nas.home.arpa"},
+        {.written = "host.internal", .canonical = "host.internal"},
+    };
+    for (const auto& host : hosts)
+    {
+        const auto [canonical, hostClass] = hostOf(host.written);
+        EXPECT_EQ(canonical, host.canonical) << host.written;
+        EXPECT_EQ(hostClass, AddressClass::Public) << host.written;
+    }
 }
 
 TEST(LibraryAccessPolicy, ARefusedHostStaysRefusedInEverySpelling)
@@ -1569,6 +1796,536 @@ TEST(LibraryAccessPolicy, ARefusedPathStaysRefusedInEverySpelling)
     }
 }
 
+TEST(LibraryAccessPolicy, ClimbingNeverLeavesWhereTheBaseLives)
+{
+    const std::vector<TargetReference> refused = {
+        // Out of the base's host.
+        named("../../../..//etc/passwd", "https://example.org/dir"),
+        named("../../../..///attacker/share/x", "https://example.org/dir"),
+        named("../..//evil.example/x", "https://example.org/dir"),
+        named("../../..//evil.example/x", "https://example.org/dir/"),
+        named(R"(..\..\\evil.example\x)", R"(https:\\example.org\dir)"),
+        named("../..//example.org:8443/x", "https://example.org/dir"),
+        named("../..//evil.example/x", "jar:https://example.org/dir"),
+        // Out of the base's server.
+        named("../../../x", "//server/share/lib"),
+        named("../../..//other/share/x", "//server/share/lib"),
+        named("../../../etc/passwd", "file://server/share/lib"),
+        named("../../..//other/share/x", "file://server/share/lib"),
+        named("../../../../x", "file:////server/share/lib"),
+        named("../../../x", "jar:file://server/share/lib"),
+        named("../../x", R"(\\?\UNC\server\share)"),
+        named("../../../../x", R"(\\?\UNC\server\share)"),
+        // Out of the base's drive.
+        named("../../x", "C:/lib"),
+        named("../..//x", "C:/lib"),
+        named("../..///attacker/share/x", "C:/lib"),
+        named("../../x", "file:/C:/lib"),
+        named("../../../x", "file:///C:/lib"),
+        named("../../x", "file:///C%3A/lib"),
+        named("../../x", "jar:file:/C:/lib"),
+        named("../../../x", R"(\\?\C:\lib)"),
+        named("../x", "C:lib"),
+        // From a path that is not absolute to one that is.
+        named("..//etc/passwd", "collections"),
+        named("..///attacker/share/x", "collections"),
+        // A target that is not absolute although its base is, without "../" steps.
+        named("x", "/"),
+        named("../x", "/"),
+        named("file:x#:/", "C:/lib"),
+        named("file:x#:/", "file:/C:/lib"),
+        // A base that cannot be read cannot show that the target stayed in it.
+        named("../../../x", "file:/C:/lib/%zz"),
+        named("../../x", "https://example.org/dir/%zz"),
+    };
+    const Columns columns;
+    Consents consents;
+    for (const auto* host : {"example.org", "evil.example"})
+    {
+        consents.grant(ConsentKind::PlainHttp, host);
+        consents.grant(ConsentKind::PrivateHost, host);
+    }
+    for (const auto& target : refused)
+    {
+        const auto cell = both(refuse(RefusalReason::LeftOrigin));
+        expectCell("user", columns.user, target, cell, consents);
+        expectCell("local document", columns.local, target, cell, consents);
+        expectCell("remote document", columns.remote, target, cell, consents);
+        expectCell("redirect", columns.redirect, target, cell, consents);
+    }
+
+    // Steps that stay there are ordinary, and what they reach is judged as any target is.
+    struct Climb
+    {
+        TargetReference target;
+        Cell local;
+        std::string_view text;
+    };
+    const auto share = browseOpen(refuse(RefusalReason::ShareNotBrowsed), CONFIRM_SHARE);
+    const std::vector<Climb> allowed = {
+        {.target = named("../../shared/drop.zip", "https://example.org/library/CAB/"),
+         .local = both(ALLOW),
+         .text = "https://example.org/shared/drop.zip"},
+        {.target = named("../x.trk", "HTTPS://Example.ORG:443/dir"), .local = both(ALLOW), .text = "https://example.org/x.trk"},
+        {.target = named("../x.trk", "https://example.org:8443/dir"), .local = both(ALLOW), .text = "https://example.org:8443/x.trk"},
+        {.target = named("../x.trk", "jar:https://example.org/a.jar!/html"),
+         .local = both(ALLOW),
+         .text = "https://example.org/a.jar!/x.trk"},
+        {.target = named("../x.trk", "c:/lib"), .local = both(ALLOW), .text = "c:/x.trk"},
+        {.target = named("../x.trk", "file:///C:/lib/"), .local = both(ALLOW), .text = "C:/x.trk"},
+        {.target = named(R"(..\x.trk)", R"(\\?\C:\a\lib)"), .local = both(ALLOW), .text = "C:/a/x.trk"},
+        {.target = named("../x.trk", "/home/u"), .local = both(ALLOW), .text = "/home/x.trk"},
+        {.target = named("../x.trk", "C:lib/sub"), .local = both(ALLOW), .text = "C:lib/x.trk"},
+        {.target = named("../x.trk", "collections/sub"), .local = both(ALLOW), .text = "collections/x.trk"},
+        // Another share of the same server has an origin of its own, and needs the confirmation of every share.
+        {.target = named("../../other/x.trk", "//Server/share/lib"), .local = share, .text = "//Server/other/x.trk"},
+        {.target = named("../x.trk", R"(\\?\UNC\server\share\lib)"), .local = share, .text = "//server/share/x.trk"},
+    };
+    for (const auto& climb : allowed)
+    {
+        expectCell("local document", columns.local, climb.target, climb.local);
+        EXPECT_EQ(targetText(decideAccess(columns.local, climb.target, Purpose::Open, {})), climb.text);
+    }
+}
+
+TEST(LibraryAccessPolicy, TheArchivePartOfALocalTargetIsChecked)
+{
+    expectRefusedForEveryone({
+        {.target = named("NUL!/x.html"), .reason = RefusalReason::DevicePath},
+        {.target = named("COM1 !/x.html"), .reason = RefusalReason::DevicePath},
+        {.target = named("COM1!/x.html"), .reason = RefusalReason::DevicePath},
+        {.target = named("COM1!/x.html", "C:/lib"), .reason = RefusalReason::DevicePath},
+        {.target = named("C:/lib/COM1!/x.html"), .reason = RefusalReason::DevicePath},
+        {.target = named("C:/lib/COM1 !/x.html"), .reason = RefusalReason::DevicePath},
+        {.target = named("C:/lib/CONIN$!/x"), .reason = RefusalReason::DevicePath},
+        {.target = named("C:/lib/AUX!/a!/b"), .reason = RefusalReason::DevicePath},
+        {.target = named("C:/lib/COM1.trz!/x"), .reason = RefusalReason::DevicePath},
+        {.target = named(R"(C:\lib\COM1!\x.html)"), .reason = RefusalReason::DevicePath},
+        {.target = named("jar:file:/C:/lib/CON!/x"), .reason = RefusalReason::DevicePath},
+        {.target = named("file:///C:/lib/COM1%21/x"), .reason = RefusalReason::DevicePath},
+        {.target = named("file:///C:/lib/COM1!%2Fx"), .reason = RefusalReason::DevicePath},
+        {.target = named("file:///C:/lib/COM1%21%5Cx"), .reason = RefusalReason::DevicePath},
+        {.target = named("//server/share/COM1!/x.html"), .reason = RefusalReason::DevicePath},
+        {.target = named("//.!/x"), .reason = RefusalReason::DevicePath},
+        {.target = named("//?!/x"), .reason = RefusalReason::DevicePath},
+        {.target = named(R"(\\.!\x)"), .reason = RefusalReason::DevicePath},
+        {.target = named("file://.!/x"), .reason = RefusalReason::DevicePath},
+    });
+}
+
+TEST(LibraryAccessPolicy, ADrivesCurrentDirectoryIsNotItsRoot)
+{
+    const std::vector<TargetReference> refused = {
+        named("../../C:secret.trk", "C:/lib"),
+        named("../../C:../../secret.trk", "C:/lib"),
+        named("../&/../../secret.trk", "C:/lib"),
+        named("&x", "C:/"),
+        named("&x", "C:"),
+        named("../../C:x", "file:///C:/lib"),
+    };
+    const Columns columns;
+    for (const auto& target : refused)
+    {
+        const auto cell = both(refuse(RefusalReason::LeftOrigin));
+        expectCell("user", columns.user, target, cell);
+        expectCell("local document", columns.local, target, cell);
+        expectCell("remote document", columns.remote, target, cell);
+        expectCell("redirect", columns.redirect, target, cell);
+    }
+    EXPECT_EQ(targetText(decideAccess(columns.local, named("../x.trk", "C:lib/sub"), Purpose::Browse, {})), "C:lib/x.trk");
+    // A collection at the root of a drive has the base "C:", and its targets are in that root.
+    EXPECT_EQ(targetText(decideAccess(columns.local, named("x.trk", "C:"), Purpose::Browse, {})), "C:/x.trk");
+    EXPECT_EQ(targetText(decideAccess(columns.local, named("x.trk", "C:/"), Purpose::Browse, {})), "C:/x.trk");
+}
+
+TEST(LibraryAccessPolicy, ArchiveTargetsGiveTheirParts)
+{
+    struct PartsCase
+    {
+        TargetReference target;
+        std::string_view text;
+        std::string_view archive;
+        std::string_view member;
+    };
+    const std::vector<PartsCase> cases = {
+        {.target = named("C:/lib/a.trz!/html/info.html"),
+         .text = "C:/lib/a.trz!/html/info.html",
+         .archive = "C:/lib/a.trz",
+         .member = "html/info.html"},
+        {.target = named("a.trz!/html/info.html", "C:/lib"),
+         .text = "C:/lib/a.trz!/html/info.html",
+         .archive = "C:/lib/a.trz",
+         .member = "html/info.html"},
+        {.target = named(R"(C:\lib\a.trz!\html\info.html)"),
+         .text = "C:/lib/a.trz!/html/info.html",
+         .archive = "C:/lib/a.trz",
+         .member = "html/info.html"},
+        {.target = named("jar:file:///C:/a%20b.zip!/c%20d.html"),
+         .text = "C:/a b.zip!/c d.html",
+         .archive = "C:/a b.zip",
+         .member = "c d.html"},
+        {.target = named("//server/share/a.zip!/b.html"),
+         .text = "//server/share/a.zip!/b.html",
+         .archive = "//server/share/a.zip",
+         .member = "b.html"},
+        {.target = named("x.jar!/y.html"), .text = "x.jar!/y.html", .archive = "x.jar", .member = "y.html"},
+        {.target = named("C:x.jar!/y.html"), .text = "C:x.jar!/y.html", .archive = "C:x.jar", .member = "y.html"},
+        {.target = named("/home/u/.a!/y.html"), .text = "/home/u/.a!/y.html", .archive = "/home/u/.a", .member = "y.html"},
+        {.target = named("https://example.org/exp/pendulum.trz!/html/info.html"),
+         .text = "https://example.org/exp/pendulum.trz!/html/info.html",
+         .archive = "https://example.org/exp/pendulum.trz",
+         .member = "html/info.html"},
+        {.target = named("https://example.org/get?id=7&file=a.trz!/html/info.html"),
+         .text = "https://example.org/get?id=7&file=a.trz!/html/info.html",
+         .archive = "https://example.org/get?id=7&file=a.trz",
+         .member = "html/info.html"},
+        // The member of a URL is percent-decoded once, and its archive has the decided scheme.
+        {.target = named("http://school.example:8080/a b.jar!/c d/%C3%A9%2525.html"),
+         .text = "https://school.example:8080/a%20b.jar!/c%20d/%C3%A9%2525.html",
+         .archive = "https://school.example:8080/a%20b.jar",
+         .member = "c d/\xC3\xA9%25.html"},
+        {.target = named("https://example.org/a.jar!/b%2Fc.html"),
+         .text = "https://example.org/a.jar!/b%2Fc.html",
+         .archive = "https://example.org/a.jar",
+         .member = "b/c.html"},
+        // As in L1, any "!/" ends the name of an archive, and the first one does.
+        {.target = named("C:/lib/Wow!/a.trk"), .text = "C:/lib/Wow!/a.trk", .archive = "C:/lib/Wow", .member = "a.trk"},
+        {.target = named("C:/lib/a!!/x"), .text = "C:/lib/a!!/x", .archive = "C:/lib/a!", .member = "x"},
+        // Ordinary names that hold a '!' but no "!/".
+        {.target = named("C:/lib/Wow!.trk"), .text = "C:/lib/Wow!.trk", .archive = "", .member = ""},
+        {.target = named("C:/Hello! World/a!b/x.trk"), .text = "C:/Hello! World/a!b/x.trk", .archive = "", .member = ""},
+        {.target = named("C:/lib/Wow!"), .text = "C:/lib/Wow!", .archive = "", .member = ""},
+        {.target = named("C:/lib/COM1!"), .text = "C:/lib/COM1!", .archive = "", .member = ""},
+        {.target = named("https://example.org/Wow!"), .text = "https://example.org/Wow!", .archive = "", .member = ""},
+        {.target = named("https://example.org/a%21/b"), .text = "https://example.org/a%21/b", .archive = "", .member = ""},
+    };
+    for (const auto& item : cases)
+    {
+        SCOPED_TRACE(item.target.text());
+        const auto decision = decideAccess(Origin::user(), item.target, Purpose::Open, {});
+        ASSERT_TRUE(std::holds_alternative<Allowed>(decision)) << verdict(decision);
+        const auto target = allowedTarget(decision);
+        EXPECT_EQ(target.text(), item.text);
+        EXPECT_EQ(target.archivePath(), item.archive);
+        EXPECT_EQ(target.memberPath(), item.member);
+        EXPECT_EQ(target.location(), item.archive.empty() ? item.text : item.archive);
+        EXPECT_EQ(brokenParts(target, Origin::user(), decision.index(), {}), "");
+    }
+
+    // A pending target has its parts too, and they get the confirmation that the whole does.
+    const auto remote = Origin::recordedRemoteDocument("https://example.org/c.xml", AddressClass::Public);
+    const auto decision = decideAccess(remote, named("C:/lib/a.trz!/x.html"), Purpose::Open, {});
+    ASSERT_TRUE(std::holds_alternative<ConfirmationNeeded>(decision));
+    const auto confirmed = std::get<ConfirmationNeeded>(decision).target.confirmedByUser();
+    EXPECT_EQ(confirmed.location(), "C:/lib/a.trz");
+    EXPECT_EQ(confirmed.memberPath(), "x.html");
+}
+
+TEST(LibraryAccessPolicy, TheArchivePartNamesAFileAndTheMemberStaysInside)
+{
+    std::vector<RefusedCase> cases;
+    for (const auto* target : {// The archive part names no file, or another kind of target, or lives elsewhere.
+                               "/!/x",
+                               "C:/!/x",
+                               "C:!/x",
+                               ".!/x",
+                               "..!/x",
+                               "../!/x",
+                               " !/x",
+                               "dir/!/x",
+                               "dir/..!/x",
+                               "C:/lib/...!/x",
+                               "C:/lib/. .!/x",
+                               "//!/x",
+                               "///!/x",
+                               "//server!/share/x",
+                               "//server/!/x",
+                               "//server/share!/x",
+                               "//server/share/!/x",
+                               "file://server!/share/x",
+                               "https://example.org/!/x",
+                               "https://example.org/dir/!/x",
+                               "https://example.org/dir/..!/x",
+                               // The member's name is empty or has an unsafe segment.
+                               "C:/lib/a.trz!/",
+                               "C:/lib/a.trz!/..",
+                               "C:/lib/a.trz!/../x",
+                               "C:/lib/a.trz!/x/../../y",
+                               "C:/lib/a.trz!/./x",
+                               "C:/lib/a.trz!//x",
+                               "C:/lib/a.trz!/x//y",
+                               "C:/lib/a.trz!/x/",
+                               "C:/lib/a.trz!/.. /x",
+                               "C:/lib/a.trz!/.../x",
+                               "C:/lib/a.trz!/x.",
+                               "C:/lib/a.trz!/x ",
+                               R"(C:\lib\a.trz!\..\x)",
+                               "file:///C:/lib/a.trz!/%2E%2E/x",
+                               "file:///C:/lib/a.trz!%2F..%2Fx",
+                               "//server/share/a.trz!/../x",
+                               "https://example.org/a.jar!/",
+                               "https://example.org/a.jar!/../x",
+                               "https://example.org/a.jar!/%2e%2e/x",
+                               "https://example.org/a.jar!/x%2F..%2F..%2Fy",
+                               "https://example.org/a.jar!/x%20/y",
+                               "https://example.org/get?f=a.jar!/../x",
+                               // A second "!/", and characters that no safe member name has.
+                               "C:/lib/a.trz!/b.zip!/c",
+                               "C:/lib/a.trz!/Wow!/c",
+                               "https://example.org/a.jar!/b.zip!/c",
+                               "https://example.org/a.jar!/b%21/c",
+                               "https://example.org/a.jar!/b!%2Fc",
+                               "C:/lib/a.trz!/x?y",
+                               "C:/lib/a.trz!/x*",
+                               "C:/lib/a.trz!/x|y",
+                               "C:/lib/a.trz!/<x>",
+                               "C:/lib/a.trz!/\"x\"",
+                               "C:/lib/a.trz!/\xEF\xBF\xBD.html",
+                               "https://example.org/a.jar!/x?y",
+                               "https://example.org/a.jar!/x%3Fy",
+                               "https://example.org/a.jar!/x%5Cy"})
+    {
+        cases.push_back({.target = named(target), .reason = RefusalReason::ArchiveMember});
+    }
+    // An empty archive part names nothing.
+    for (const auto* target : {"!/x", "jar:!/x", "file:!/x", R"(!\x)"})
+    {
+        cases.push_back({.target = named(target), .reason = RefusalReason::EmptyTarget});
+    }
+    // The first reason in their order is given, whichever part has it.
+    for (const auto* target : {"https://example.org/a.jar!/NUL",
+                               "https://example.org/a.jar!/html/com1%2Ehtml",
+                               "https://example.org/!/AUX",
+                               "C:/lib/a.trz!/NUL",
+                               "C:/!/CON"})
+    {
+        cases.push_back({.target = named(target), .reason = RefusalReason::DevicePath});
+    }
+    for (const auto* target :
+         {"https://example.org/a.jar!/x%3Ay", "https://example.org/a.jar!/C:/x", "https://example.org/!/x:y", "C:/lib/a.trz!/x:y"})
+    {
+        cases.push_back({.target = named(target), .reason = RefusalReason::ColonInPath});
+    }
+    for (const auto* target : {"https://example.org/a.jar!/x%00y", "https://example.org/a.jar!/%FF", "https://example.org/a.jar!/x%0Ay"})
+    {
+        cases.push_back({.target = named(target), .reason = RefusalReason::InvalidText});
+    }
+    expectRefusedForEveryone(cases);
+}
+
+TEST(LibraryAccessPolicy, AJoinedReferenceStaysWithItsBase)
+{
+    const std::vector<TargetReference> refused = {
+        // A base inside an archive keeps the target in it.
+        named("../../x.trk", "C:/lib/a.trz!/html"),
+        named("../../b.trz!/x", "C:/lib/a.trz!/html"),
+        named("../x.trk", "C:/lib/a.trz!"),
+        named("&x.trk", "C:/lib/a.trz!"),
+        named("../../x.trk", "jar:file:/C:/lib/a.trz!/html"),
+        named("../../x.trk", "https://example.org/a.jar!/html"),
+        // Parameters are joined without a separator, and the base is read as a directory.
+        named("&x/share/y", "//server"),
+        named("x", "//"),
+        named("file:%2F%2Fserver/share/x", "/"),
+        named("server/share/x", "///"),
+        named("evil.example/x", "https:///"),
+        // Targets that are appended to their base.
+        appendedTo(".evil.example/x", "https://example.org"),
+        appendedTo("443/x", "https://example.org:8"),
+        appendedTo("2/share/x", "//server"),
+        appendedTo("secret.trk", "C:"),
+        appendedTo("x", "C:/lib/a.trz!"),
+    };
+    const Columns columns;
+    for (const auto& target : refused)
+    {
+        const auto cell = both(refuse(RefusalReason::LeftOrigin));
+        expectCell("user", columns.user, target, cell);
+        expectCell("local document", columns.local, target, cell);
+        expectCell("remote document", columns.remote, target, cell);
+        expectCell("redirect", columns.redirect, target, cell);
+    }
+    expectRefusedForEveryone({{.target = appendedTo("@evil.example/x", "https://example.org"), .reason = RefusalReason::UserInformation}});
+
+    struct Stays
+    {
+        TargetReference target;
+        std::string_view text;
+    };
+    const std::vector<Stays> allowed = {
+        {.target = named("../x.html", "C:/lib/a.trz!/html"), .text = "C:/lib/a.trz!/x.html"},
+        {.target = named("x.html", "C:/lib/a.trz!"), .text = "C:/lib/a.trz!/x.html"},
+        {.target = named("a.trz!/x.html", "C:/lib"), .text = "C:/lib/a.trz!/x.html"},
+        {.target = named("../img/a.png", "https://example.org/a.jar!/html/"), .text = "https://example.org/a.jar!/img/a.png"},
+        // An absolute target does not depend on its base.
+        {.target = named("https://example.org/x.trk", "C:/lib/a.trz!/html"), .text = "https://example.org/x.trk"},
+        {.target = named("D:/x.trk", "C:/lib"), .text = "D:/x.trk"},
+    };
+    for (const auto& item : allowed)
+    {
+        EXPECT_EQ(targetText(decideAccess(columns.local, item.target, Purpose::Browse, {})), item.text);
+    }
+}
+
+TEST(LibraryAccessPolicy, AResourceIsJudgedWithItsBase)
+{
+    auto root = library::makeCollection("root");
+    root.basePath = "https://example.org/dir";
+    auto resource = library::makeResource("resource");
+    const std::string_view documentUrl = "https://example.org/dir/c.xml";
+    const std::array<const library::Resource*, 2> lineage = {&root, &resource};
+    EXPECT_FALSE(TargetReference::targetOf(lineage, documentUrl).has_value());
+    EXPECT_FALSE(TargetReference::htmlPathOf(lineage, documentUrl).has_value());
+
+    const Columns columns;
+    const auto leftOrigin = both(refuse(RefusalReason::LeftOrigin));
+    for (const auto* target : {"../../../..//etc/passwd", "../../../..///attacker/share/x", "../..//evil.example/x"})
+    {
+        SCOPED_TRACE(target);
+        resource.target = target;
+        resource.htmlPath = target;
+        for (const auto& reference : {TargetReference::targetOf(lineage, documentUrl), TargetReference::htmlPathOf(lineage, documentUrl)})
+        {
+            ASSERT_TRUE(reference.has_value());
+            const auto made = reference.value_or(named(""));
+            EXPECT_EQ(made.text(), target);
+            EXPECT_EQ(made.base(), "https://example.org/dir");
+            EXPECT_EQ(made.join(), TargetReference::Join::Resolve);
+            expectCell("user", columns.user, made, leftOrigin);
+            expectCell("local document", columns.local, made, leftOrigin);
+            expectCell("remote document", columns.remote, made, leftOrigin);
+            expectCell("redirect", columns.redirect, made, leftOrigin);
+        }
+        // Without its base, a document's reference is refused for content from the web, whatever it names.
+        const auto resolved = library::browserAbsoluteTarget(lineage, documentUrl).value_or("");
+        ASSERT_FALSE(resolved.empty());
+        expectCell("remote document", columns.remote, TargetReference::inDocument(resolved, ""), leftOrigin);
+        expectCell("redirect", columns.redirect, TargetReference::inDocument(resolved, ""), leftOrigin);
+    }
+    expectCell("remote document", columns.remote, TargetReference::inDocument("https://example.org/a.trk", ""), leftOrigin);
+    expectCell("unrecorded", Origin::unrecordedRemoteDocument(), TargetReference::inDocument("https://example.org/a.trk", ""), leftOrigin);
+    // Only a local document can be without a base: a file that is named without its folder.
+    expectCell("local document", columns.local, TargetReference::inDocument("a.trk", ""), both(ALLOW));
+    expectCell("local document", columns.local, TargetReference::inDocument("https://example.org/a.trk", ""), both(ALLOW));
+
+    // Complete text has no base.
+    for (const auto& complete :
+         {TargetReference::userString("a.trk"), TargetReference::redirectLocation("a.trk"), TargetReference::checkedText("a.trk")})
+    {
+        EXPECT_EQ(complete.text(), "a.trk");
+        EXPECT_EQ(complete.base(), "");
+        EXPECT_EQ(complete.join(), TargetReference::Join::Complete);
+    }
+}
+
+TEST(LibraryAccessPolicy, TextWithoutItsBaseIsJudgedAsItIs)
+{
+    // A reference does not know how its text was made. These rows record what is decided today for resolved text
+    // that is passed on its own, so that a change is deliberate.
+    auto root = library::makeCollection("root");
+    root.basePath = "https://example.org/dir";
+    auto resource = library::makeResource("resource");
+    const std::array<const library::Resource*, 2> lineage = {&root, &resource};
+    struct Resolved
+    {
+        std::string_view target;
+        std::string_view text;
+        Cell local;
+        Cell remote;
+        Cell redirect;
+    };
+    const auto notWeb = both(refuse(RefusalReason::RedirectNotWeb));
+    const std::vector<Resolved> cases = {
+        {.target = "../../../..//etc/passwd",
+         .text = "/etc/passwd",
+         .local = both(ALLOW),
+         .remote = browseOpen(refuse(RefusalReason::LocalTargetNotBrowsed), CONFIRM_LOCAL_PATH),
+         .redirect = notWeb},
+        {.target = "../../../..///attacker/share/x",
+         .text = "//attacker/share/x",
+         .local = browseOpen(refuse(RefusalReason::ShareNotBrowsed), CONFIRM_SHARE),
+         .remote = browseOpen(refuse(RefusalReason::ShareNotBrowsed), CONFIRM_SHARE_DEFAULT_CANCEL),
+         .redirect = notWeb},
+        {.target = "../..//evil.example/x",
+         .text = "https://evil.example/x",
+         .local = both(ALLOW),
+         .remote = both(ALLOW),
+         .redirect = both(ALLOW)},
+    };
+    const Columns columns;
+    for (const auto& item : cases)
+    {
+        resource.target = item.target;
+        const auto resolved = library::browserAbsoluteTarget(lineage, "https://example.org/dir/c.xml").value_or("");
+        ASSERT_EQ(resolved, item.text);
+        // Complete text, whichever function made the reference.
+        for (const auto& reference :
+             {TargetReference::userString(resolved), TargetReference::redirectLocation(resolved), TargetReference::checkedText(resolved)})
+        {
+            expectCell("user", columns.user, reference, both(ALLOW));
+            expectCell("local document", columns.local, reference, item.local);
+            expectCell("remote document", columns.remote, reference, item.remote);
+            expectCell("redirect", columns.redirect, reference, item.redirect);
+        }
+        // A local document's reference without a base.
+        expectCell("local document", columns.local, TargetReference::inDocument(resolved, ""), item.local);
+    }
+}
+
+TEST(LibraryAccessPolicy, APopulatedCollectionAppendsItsTarget)
+{
+    struct Appended
+    {
+        std::string_view base;
+        std::string_view target;
+    };
+    const std::vector<Appended> cases = {
+        {.base = "https://www.compadre.org/q?OSPType=Tracker", .target = "&OSPSubject=1"},
+        {.base = "https://www.compadre.org/q?OSPType=Tracker", .target = "/x"},
+        {.base = "https://example.org/dir/", .target = "sub/c.xml"},
+        {.base = "https://example.org/dir", .target = "2/c.xml"},
+        {.base = "C:/lib", .target = "2/c.xml"},
+        {.base = "collections", .target = "2/c.xml"},
+    };
+    const Columns columns;
+    for (const auto& item : cases)
+    {
+        SCOPED_TRACE(item.target);
+        auto collection = library::makeCollection("populated");
+        collection.basePath = item.base;
+        collection.target = item.target;
+        const std::array<const library::Resource*, 1> lineage = {&collection};
+        // Without children the target is resolved, with them it is appended, as the browser shows both.
+        for (const auto join : {TargetReference::Join::Resolve, TargetReference::Join::Append})
+        {
+            const auto reference = TargetReference::targetOf(lineage, "").value_or(named(""));
+            EXPECT_EQ(reference.join(), join);
+            EXPECT_EQ(reference.base(), item.base);
+            if (join == TargetReference::Join::Append || !item.target.starts_with('/'))
+            {
+                EXPECT_EQ(targetText(decideAccess(columns.local, reference, Purpose::Browse, {})),
+                          library::browserAbsoluteTarget(lineage, ""));
+            }
+            collection.children.push_back(library::makeResource("child"));
+        }
+    }
+    // Without a base, the target stands alone for a local document and is refused for content from the web.
+    const auto alone = appendedTo("https://example.org/c.xml", "");
+    expectCell("local document", columns.local, alone, both(ALLOW));
+    expectCell("remote document", columns.remote, alone, both(refuse(RefusalReason::LeftOrigin)));
+}
+
+TEST(LibraryAccessPolicy, AnEmptyReferenceDoesNotNameItsBase)
+{
+    std::vector<RefusedCase> cases;
+    for (const auto* base :
+         {"", "https://example.org/dir/", "http://localhost/", "C:/lib", "//server/share", "file:///C:/lib/", "collections"})
+    {
+        cases.push_back({.target = named("", base), .reason = RefusalReason::EmptyTarget});
+    }
+    expectRefusedForEveryone(cases);
+}
+
 // Issue #301.
 
 std::string readLibraryFixture(std::string_view fileName)
@@ -1579,6 +2336,88 @@ std::string readLibraryFixture(std::string_view fileName)
         throw std::runtime_error("missing fixture " + std::string(fileName));
     }
     return {std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
+}
+
+TEST(LibraryAccessPolicy, AnOrdinaryCollectionIsNotRefused)
+{
+    // L1's collection of ordinary targets: web, archive-member, ComPADRE, "../", drive, share and file: targets.
+    const auto document = library::loadCollection(readLibraryFixture("collection-tree.xml"));
+    ASSERT_TRUE(document.has_value());
+    const std::string_view documentUrl = "https://example.org/library/CAB/collection.xml";
+    const auto remote = Origin::remoteDocument(userTarget(documentUrl), AddressClass::Public);
+    const Columns columns;
+
+    // The targets that are not on the web, with what the design requires for each.
+    struct Ordinary
+    {
+        std::string_view target;
+        std::string_view text;
+        Cell remote;
+        Cell local;
+    };
+    const auto localPath = browseOpen(refuse(RefusalReason::LocalTargetNotBrowsed), CONFIRM_LOCAL_PATH);
+    const std::vector<Ordinary> notWeb = {
+        {.target = "..\\Exp\xC3\xA9riences\\chute libre \xC3\xA9.trk",
+         .text = "C:/Users/Student/Documents/Exp\xC3\xA9riences/chute libre \xC3\xA9.trk",
+         .remote = localPath,
+         .local = both(ALLOW)},
+        {.target = R"(D:\Data\run 1.trk)", .text = "D:/Data/run 1.trk", .remote = localPath, .local = both(ALLOW)},
+        {.target = R"(\\server\share\lab.trz)",
+         .text = "//server/share/lab.trz",
+         .remote = browseOpen(refuse(RefusalReason::ShareNotBrowsed), CONFIRM_SHARE_DEFAULT_CANCEL),
+         .local = browseOpen(refuse(RefusalReason::ShareNotBrowsed), CONFIRM_SHARE)},
+        {.target = "file:/Users/student/Tracker%20Library/run.trk",
+         .text = "/Users/student/Tracker Library/run.trk",
+         .remote = localPath,
+         .local = both(ALLOW)},
+        {.target = "tables/data.txt",
+         .text = "C:/Users/Student/Documents/Tracker Library/tables/data.txt",
+         .remote = localPath,
+         .local = both(ALLOW)},
+    };
+    std::size_t web = 0;
+    std::size_t members = 0;
+    std::vector<std::string> found;
+    std::vector<std::vector<const library::Resource*>> pending = {{&document->root}};
+    while (!pending.empty())
+    {
+        const auto lineage = std::move(pending.back());
+        pending.pop_back();
+        for (const auto& child : lineage.back()->children)
+        {
+            pending.push_back(lineage);
+            pending.back().push_back(&child);
+        }
+        for (const auto& reference : {TargetReference::targetOf(lineage, documentUrl), TargetReference::htmlPathOf(lineage, documentUrl)})
+        {
+            if (!reference.has_value())
+            {
+                continue;
+            }
+            const auto target = reference.value_or(named(""));
+            SCOPED_TRACE(testing::Message() << target.text() << " against " << target.base());
+            const auto expected = std::ranges::find(notWeb, target.text(), &Ordinary::target);
+            if (expected != notWeb.end())
+            {
+                found.push_back(target.text());
+                expectCell("remote document", remote, target, expected->remote);
+                expectCell("local document", columns.local, target, expected->local);
+                EXPECT_EQ(targetText(decideAccess(remote, target, Purpose::Open, {})), expected->text);
+                EXPECT_EQ(targetText(decideAccess(columns.local, target, Purpose::Open, {})), expected->text);
+                continue;
+            }
+            ++web;
+            expectCell("remote document", remote, target, both(ALLOW));
+            expectCell("local document", columns.local, target, both(ALLOW));
+            const auto checked = allowedTarget(decideAccess(remote, target, Purpose::Browse, {}));
+            EXPECT_EQ(checked.kind(), TargetKind::Web);
+            EXPECT_EQ(checked.scheme(), WebScheme::Https);
+            members += checked.memberPath().empty() ? 0U : 1U;
+        }
+    }
+    EXPECT_EQ(web, 16U);
+    EXPECT_EQ(members, 2U) << "the pages inside pendulum.trz and Ramp.TRZ";
+    EXPECT_EQ(found.size(), notWeb.size());
 }
 
 struct FixtureExpectation
@@ -1642,11 +2481,10 @@ TEST(LibraryAccessPolicy, Issue301TargetsOfARemoteCollection)
         expectCell("local document", columns.local, target, expected.local);
         expectCell("redirect", columns.redirect, target, expected.redirect);
         EXPECT_EQ(targetText(decideAccess(remote, target, Purpose::Open, {})), expected.text);
-        // What L1's browser path gives is judged the same way when it is passed on its own.
-        const auto absolute = library::browserAbsoluteTarget(lineage, documentUrl);
-        const auto resolved = absolute.value_or(std::string());
-        ASSERT_FALSE(resolved.empty());
-        expectCell("remote document, resolved", remote, named(resolved), expected.remote);
+        // The reference that the resource makes is the same pair.
+        const auto reference = TargetReference::targetOf(lineage, documentUrl);
+        ASSERT_TRUE(reference.has_value());
+        expectCell("remote document, as the resource names it", remote, reference.value_or(named("")), expected.remote);
     }
 
     // The File URL resource's page: "jar:file:/C:/x.jar!/y.html".
@@ -1655,6 +2493,10 @@ TEST(LibraryAccessPolicy, Issue301TargetsOfARemoteCollection)
     const auto pageBase = library::browserBasePath(lineage, documentUrl);
     const auto page = named(fileUrl.htmlPath, pageBase);
     expectCell("remote document", remote, page, localPath);
+    expectCell("remote document, as the resource names it",
+               remote,
+               TargetReference::htmlPathOf(lineage, documentUrl).value_or(named("")),
+               localPath);
     EXPECT_EQ(targetText(decideAccess(remote, page, Purpose::Open, {})), "C:/x.jar!/y.html");
 
     // The query stays on ComPADRE's host.
@@ -1834,24 +2676,63 @@ TEST(LibraryAccessPolicy, LongInputIsRefusedBeforeItIsResolved)
     const std::string longestPath = "C:/" + std::string(limits::MAX_TARGET_BYTES - 3, 'a');
     ASSERT_EQ(longestPath.size(), limits::MAX_TARGET_BYTES);
     EXPECT_EQ(targetText(decideAccess(columns.user, named(longestPath), Purpose::Open, {})), longestPath);
+    std::string longClimb;
+    while (longClimb.size() <= limits::MAX_TARGET_BYTES)
+    {
+        longClimb += "../";
+    }
+    longClimb += "a.trk";
+    std::string deepBase = "https://example.org";
+    while (deepBase.size() + 2 <= limits::MAX_TARGET_BYTES)
+    {
+        deepBase += "/a";
+    }
+    ASSERT_LT(library::resolvePathChecked(longClimb, deepBase).path.size(), limits::MAX_TARGET_BYTES);
     for (const auto* origin : {&columns.user, &columns.local, &columns.remote, &columns.redirect})
     {
         expectCell("text", *origin, named(longestPath + "a"), tooLong);
         expectCell("base", *origin, named("a.trk", longestPath + "a"), tooLong);
+        // A base beyond the bound is not read, also when the target is absolute and does not need it.
+        expectCell("unused base", *origin, named("https://example.org/a.trk", longestPath + "a"), tooLong);
+        // Nor is a reference beyond it, also when the joined target is within it.
+        expectCell("long climb", *origin, named(longClimb, deepBase), tooLong);
         // Each within the bound, the resolved target beyond it.
         expectCell("resolved", *origin, named("a.trk", longestPath), tooLong);
         expectCell("megabyte", *origin, named(std::string(std::size_t{1} << 20U, '/')), tooLong);
     }
 
-    // The canonical form of a URL is at most three times its length.
-    std::string accents = "https://example.org/";
+    // So is a canonical form beyond the bound, or it could not be decided again when it is recorded or restored.
+    // A space becomes three bytes.
+    const std::string_view site = "https://example.org/";
+    const auto spaces = (limits::MAX_TARGET_BYTES - site.size()) / 3;
+    const auto longestUrl =
+        std::string(site) + std::string(spaces, ' ') + std::string(limits::MAX_TARGET_BYTES - site.size() - 3 * spaces, 'a');
+    const auto longest = allowedTarget(decideAccess(columns.user, named(longestUrl), Purpose::Open, {}));
+    EXPECT_EQ(longest.text().size(), limits::MAX_TARGET_BYTES);
+    EXPECT_EQ(allowedTarget(decideAccess(columns.user, named(longest.text()), Purpose::Open, {})), longest);
+    EXPECT_EQ(Origin::remoteDocument(longest, AddressClass::Private),
+              Origin::recordedRemoteDocument(longest.text(), AddressClass::Private));
+    std::string accents(site);
     while (accents.size() + 2 <= limits::MAX_TARGET_BYTES)
     {
         accents += "\xC3\xA9";
     }
-    const auto encoded = allowedTarget(decideAccess(columns.user, named(accents), Purpose::Open, {}));
-    EXPECT_LE(encoded.text().size(), 3 * limits::MAX_TARGET_BYTES);
-    EXPECT_GT(encoded.text().size(), 2 * limits::MAX_TARGET_BYTES);
+    // The https: upgrade is one character longer than the http: URL it replaces.
+    const std::string plain = "http://example.org/" + std::string(limits::MAX_TARGET_BYTES - 20, 'a');
+    ASSERT_EQ(plain.size(), limits::MAX_TARGET_BYTES - 1);
+    const auto upgraded = allowedTarget(decideAccess(columns.user, named(plain), Purpose::Open, {}));
+    EXPECT_EQ(upgraded.text().size(), limits::MAX_TARGET_BYTES);
+    EXPECT_EQ(allowedTarget(decideAccess(columns.user, named(upgraded.text()), Purpose::Open, {})), upgraded);
+    // An http: URL on the https: port is longer as it is written than upgraded.
+    const std::string onHttpsPort = "http://localhost:443/" + std::string(limits::MAX_TARGET_BYTES - 22, ' ');
+    for (const auto* origin : {&columns.user, &columns.local, &columns.remote, &columns.redirect})
+    {
+        expectCell("canonical", *origin, named(longestUrl + "a"), tooLong);
+        expectCell("accents", *origin, named(accents), tooLong);
+        expectCell("upgrade", *origin, named(plain + "a"), tooLong);
+        expectCell("port", *origin, named(onHttpsPort), tooLong);
+    }
+    EXPECT_EQ(Origin::recordedRemoteDocument(accents, AddressClass::Private), Origin::unrecordedRemoteDocument());
 
     // The most "../" steps a reference can hold, over the longest base.
     std::string climb;
@@ -1893,6 +2774,119 @@ class Sequence
     std::uint64_t m_State = 301;
 };
 
+/// Whether a segment of a path is a reserved device name. It is written without the policy's own rule, so that the
+/// two cannot share a mistake: the name before the first '.' or ':', without trailing spaces, in any case.
+bool isDeviceSegment(std::string_view segment)
+{
+    std::string name(segment.substr(0, segment.find_first_of(".:")));
+    name.erase(name.find_last_not_of(' ') + 1);
+    std::ranges::transform(name, name.begin(), [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; });
+    std::vector<std::string> names = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"};
+    for (const std::string port : {"COM", "LPT"})
+    {
+        for (const auto* number : {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "\xC2\xB9", "\xC2\xB2", "\xC2\xB3"})
+        {
+            names.push_back(port + number);
+        }
+    }
+    return std::ranges::find(names, name) != names.end();
+}
+
+/// Whether the whole path, or any part of it between "!/" markers, has a device name as a segment.
+bool hasDeviceSegment(std::string_view path)
+{
+    auto parts = piecesOf(path, "!/");
+    parts.push_back(path);
+    return std::ranges::any_of(parts,
+                               [](std::string_view part)
+                               {
+                                   if (part.size() >= 2 && part[1] == ':')
+                                   {
+                                       part.remove_prefix(2);
+                                   }
+                                   return std::ranges::any_of(piecesOf(part, "/"), isDeviceSegment);
+                               });
+}
+
+std::string lowerCase(std::string_view text)
+{
+    std::string lower(text);
+    std::ranges::transform(lower, lower.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; });
+    return lower;
+}
+
+/// Where a target lives, read from its canonical text without the policy's own rule: its host and port, its server,
+/// its drive (a path relative to the drive's current directory is another place than its root), the root, or none.
+std::string placeOfText(TargetKind kind, std::string_view text)
+{
+    switch (kind)
+    {
+    case TargetKind::Web:
+        return "web " + std::string(authorityOf(text).substr(text.find("://") + 3));
+    case TargetKind::NetworkShare:
+        return "share " + lowerCase(piecesOf(text.substr(std::min(text.find_first_not_of('/'), text.size())), "/").front());
+    case TargetKind::LocalPath:
+        break;
+    }
+    if (text.size() >= 2 && text[1] == ':')
+    {
+        return "drive " + lowerCase(text.substr(0, text.substr(2).starts_with('/') ? 3 : 2));
+    }
+    return text.starts_with('/') ? "root" : "relative";
+}
+
+/// The first check that the parts of an allowed or pending target fail, or "". `decision` is the index of the
+/// decision that the whole target got.
+std::string brokenParts(const CheckedTarget& target, const Origin& origin, std::size_t decision, const Consents& consents)
+{
+    const auto& text = target.text();
+    const auto marker = text.find("!/");
+    if (marker == std::string::npos)
+    {
+        return target.archivePath().empty() && target.memberPath().empty() && target.location() == text
+                   ? std::string()
+                   : "parts of a target without a member: " + text;
+    }
+    // The archive part is exactly the text before the first "!/", and exactly what is opened or fetched.
+    if (target.archivePath() != text.substr(0, marker) || target.location() != target.archivePath() || target.archivePath().empty())
+    {
+        return "another archive part is opened: " + target.location() + " of " + text;
+    }
+    // On its own, it gets the decision that the whole target got, and it lives in the same place.
+    const auto alone = decideAccess(origin, named(target.archivePath()), target.purpose(), consents);
+    if (alone.index() != decision || targetText(alone) != target.archivePath() ||
+        placeOfText(target.kind(), target.archivePath()) != placeOfText(target.kind(), text))
+    {
+        return "the archive part " + target.archivePath() + " gets another decision than " + text + ": " + verdict(alone);
+    }
+    const auto archiveName = piecesOf(target.archivePath(), "/").back();
+    if (archiveName.find_first_not_of(". ") == std::string_view::npos || (archiveName.size() == 2 && archiveName[1] == ':'))
+    {
+        return "the archive part names no file: " + text;
+    }
+    // The member's name is decoded once for a URL, stays inside its archive, and names nothing else.
+    auto member = text.substr(marker + 2);
+    if (target.kind() == TargetKind::Web)
+    {
+        member = QByteArray::fromPercentEncoding(QByteArray::fromStdString(member)).toStdString();
+    }
+    if (target.memberPath() != member)
+    {
+        return "another member than " + member + ": " + target.memberPath();
+    }
+    const auto badSegment = [](std::string_view segment)
+    {
+        return segment.empty() || segment.ends_with('.') || segment.ends_with(' ') || isDeviceSegment(segment);
+    };
+    if (member.contains("!/") || member.find_first_of(":\\?*\"<>|") != std::string::npos ||
+        std::ranges::any_of(piecesOf(member, "/"), badSegment) ||
+        std::ranges::any_of(member, [](char c) { return static_cast<unsigned char>(c) < 0x20 || c == 0x7F; }))
+    {
+        return "an unsafe member name: " + member;
+    }
+    return {};
+}
+
 /// The first check that a decision fails, or "" when it holds every one. These hold whatever the input is.
 std::string brokenInvariant(const Origin& origin, const TargetReference& reference, Purpose purpose, const Consents& consents)
 {
@@ -1909,9 +2903,9 @@ std::string brokenInvariant(const Origin& origin, const TargetReference& referen
     }
     const auto target = allowed != nullptr ? allowed->target : confirmation->target.confirmedByUser();
     const auto& text = target.text();
-    if (text.empty() || text.size() > 3 * limits::MAX_TARGET_BYTES)
+    if (text.empty() || text.size() > limits::MAX_TARGET_BYTES)
     {
-        return "the canonical form is empty or longer than three times the bound";
+        return "the canonical form is empty or longer than the bound";
     }
     if (target.purpose() != purpose)
     {
@@ -1922,10 +2916,15 @@ std::string brokenInvariant(const Origin& origin, const TargetReference& referen
         return "a control character or a backslash in " + text;
     }
     // Idempotent: the canonical form decides the same way and is its own canonical form.
-    const auto again = decideAccess(origin, {.text = text}, purpose, consents);
+    const auto again = decideAccess(origin, named(text), purpose, consents);
     if (targetText(again) != text || again.index() != decision.index())
     {
         return "not its own canonical form: " + text + " became " + verdict(again) + " " + targetText(again);
+    }
+
+    if (auto problem = brokenParts(target, origin, decision.index(), consents); !problem.empty())
+    {
+        return problem;
     }
 
     const bool fromTheWeb = origin.kind() == OriginKind::RemoteDocument || origin.kind() == OriginKind::Redirect;
@@ -1951,7 +2950,7 @@ std::string brokenInvariant(const Origin& origin, const TargetReference& referen
         {
             return "a downgrade: " + text;
         }
-        return {};
+        return qtDisagreement(target);
     }
     // Paths and shares.
     if ((target.kind() == TargetKind::NetworkShare) != text.starts_with("//"))
@@ -1980,14 +2979,153 @@ std::string brokenInvariant(const Origin& origin, const TargetReference& referen
     {
         return "a device namespace: " + text;
     }
+    if (hasDeviceSegment(text))
+    {
+        return "a device name: " + text;
+    }
     return {};
 }
 
 void expectInvariants(const Origin& origin, const TargetReference& reference, Purpose purpose, const Consents& consents)
 {
     ASSERT_EQ(brokenInvariant(origin, reference, purpose, consents), "")
-        << "\"" << reference.text << "\" against \"" << reference.base << "\"";
+        << "\"" << reference.text() << "\" against \"" << reference.base() << "\"";
 }
+
+/// A base path and the place that every reference joined to it must stay in.
+struct PlacedBase
+{
+    std::string_view text;
+    std::string_view place;
+    std::string_view archive = {}; ///< The archive it must also stay in.
+};
+
+const std::vector<PlacedBase>& placedBases()
+{
+    static const std::vector<PlacedBase> BASES = {
+        {.text = "", .place = ""},
+        {.text = "", .place = ""},
+        {.text = "https://example.org/dir/", .place = "web example.org"},
+        {.text = "http://example.org/dir", .place = "web example.org"},
+        {.text = "https://example.org", .place = "web example.org"},
+        {.text = "https://example.org:8443", .place = "web example.org:8443"},
+        {.text = "http://192.168.1.10/lib/", .place = "web 192.168.1.10"},
+        {.text = "C:/lib", .place = "drive c:/"},
+        {.text = "C:/", .place = "drive c:/"},
+        {.text = "C:lib/sub", .place = "drive c:"},
+        {.text = R"(\\server\share\lib)", .place = "share server"},
+        {.text = "//server", .place = "share server"},
+        {.text = "/home/u/lib", .place = "root"},
+        {.text = "/", .place = "root"},
+        {.text = "collections", .place = "relative"},
+        {.text = "file:///C:/lib/", .place = "drive c:/"},
+        {.text = "file://server/share/", .place = "share server"},
+        {.text = "jar:file:/C:/lib", .place = "drive c:/"},
+        {.text = "C:/lib/a.trz!/html", .place = "drive c:/", .archive = "C:/lib/a.trz"},
+        {.text = "C:/lib/a.trz!", .place = "drive c:/", .archive = "C:/lib/a.trz"},
+        {.text = "https://example.org/a.jar!/html/", .place = "web example.org", .archive = "https://example.org/a.jar"},
+        {.text = R"(\\?\UNC\server\share)", .place = "share server"},
+        {.text = "https://www.compadre.org/osp/services/REST/osp_tracker.cfm?OSPType=Tracker", .place = "web www.compadre.org"},
+    };
+    return BASES;
+}
+
+/// The target of a collection that has children, as `TargetReference::targetOf` makes it.
+TargetReference appendedTo(std::string_view text, std::string_view base)
+{
+    auto collection = library::makeCollection("populated");
+    collection.basePath = base;
+    collection.target = text;
+    collection.children.push_back(library::makeResource("child"));
+    const std::array<const library::Resource*, 1> lineage = {&collection};
+    return TargetReference::targetOf(lineage, "").value_or(named(text, base));
+}
+
+/// Checks random references for every origin and purpose, and counts what they reached.
+class InvariantCheck
+{
+  public:
+    InvariantCheck()
+    {
+        for (const auto* host : {"example.org", "localhost", "127.0.0.1", "192.168.1.10"})
+        {
+            m_Consents.grant(ConsentKind::PlainHttp, host);
+            m_Consents.grant(ConsentKind::PrivateHost, host);
+        }
+    }
+
+    void check(const std::string& text, const PlacedBase& base, int round)
+    {
+        // A third of the references are targets of populated collections, which are always joined to their base. L1
+        // joins any other unless it starts with a separator or has ":/" in it.
+        const bool appended = round % 3 == 0 && !base.text.empty() && !text.empty();
+        const auto reference = appended ? appendedTo(text, base.text) : named(text, base.text);
+        const auto slashed = library::forwardSlash(text);
+        const bool joined = !base.text.empty() && (appended || (!slashed.starts_with('/') && !slashed.contains(":/")));
+        // With every consent in odd rounds, with none in even ones.
+        const auto& granted = round % 2 == 1 ? m_Consents : Consents{};
+        for (const auto& origin : m_Origins)
+        {
+            for (const auto purpose : {Purpose::Browse, Purpose::Open})
+            {
+                ASSERT_NO_FATAL_FAILURE(expectInvariants(origin, reference, purpose, granted)) << "round " << round;
+                const auto decision = decideAccess(origin, reference, purpose, granted);
+                ++m_Verdicts.at(decision.index());
+                const auto target = usableTarget(decision);
+                if (joined && target)
+                {
+                    ++m_Joined;
+                    m_Climbed += slashed.starts_with("../") ? 1U : 0U;
+                    ASSERT_EQ(placeOfText(target->kind(), target->text()), base.place)
+                        << "round " << round << ": \"" << text << "\" against \"" << base.text << "\" reached " << target->text();
+                    ASSERT_TRUE(base.archive.empty() || target->archivePath() == base.archive)
+                        << "round " << round << ": \"" << text << "\" against \"" << base.text << "\" reached " << target->text();
+                }
+            }
+        }
+    }
+
+    /// The inputs reached every kind of decision, not only refusals, and joined and climbing references.
+    void expectCoverage() const
+    {
+        EXPECT_GT(m_Joined, 200U);
+        EXPECT_GT(m_Climbed, 20U);
+        for (const auto reached : m_Verdicts)
+        {
+            EXPECT_GT(reached, 20U);
+        }
+    }
+
+  private:
+    static std::optional<CheckedTarget> usableTarget(const Decision& decision)
+    {
+        if (const auto* allowed = std::get_if<Allowed>(&decision))
+        {
+            return allowed->target;
+        }
+        if (const auto* confirmation = std::get_if<ConfirmationNeeded>(&decision))
+        {
+            return confirmation->target.confirmedByUser();
+        }
+        return std::nullopt;
+    }
+
+    Consents m_Consents;
+    std::vector<Origin> m_Origins = {
+        Origin::user(),
+        Origin::localDocument(),
+        Origin::recordedRemoteDocument("https://example.org/dir/c.xml", AddressClass::Public),
+        Origin::recordedRemoteDocument("http://example.org/dir/c.xml", AddressClass::Public),
+        Origin::recordedRemoteDocument("http://192.168.1.10/lib/c.xml", AddressClass::Private),
+        Origin::unrecordedRemoteDocument(),
+        Origin::redirect(userTarget("https://example.org/start"), AddressClass::Public),
+        Origin::redirect(userTarget("http://example.org/start"), AddressClass::Public),
+        Origin::redirect(userTarget("http://192.168.1.10/start"), AddressClass::Private),
+    };
+    std::array<std::size_t, std::variant_size_v<Decision>> m_Verdicts{};
+    std::size_t m_Joined = 0;
+    std::size_t m_Climbed = 0;
+};
 
 TEST(LibraryAccessPolicy, NoInputBreaksTheInvariants)
 {
@@ -2027,6 +3165,9 @@ TEST(LibraryAccessPolicy, NoInputBreaksTheInvariants)
         "/",
         "../",
         "../../../",
+        "../..//",
+        "../../../..//",
+        R"(..\..\..\..\\)",
         "&",
         "ftp://",
         "data:",
@@ -2097,35 +3238,8 @@ TEST(LibraryAccessPolicy, NoInputBreaksTheInvariants)
         "\xE3\x80\x82",
         "x",
     };
-    const std::vector<std::string_view> bases = {"",
-                                                 "",
-                                                 "https://example.org/dir/",
-                                                 "http://example.org/dir",
-                                                 "http://192.168.1.10/lib/",
-                                                 "C:/lib",
-                                                 R"(\\server\share\lib)",
-                                                 "/home/u/lib",
-                                                 "collections",
-                                                 "file:///C:/lib/",
-                                                 "https://www.compadre.org/osp/services/REST/osp_tracker.cfm?OSPType=Tracker"};
-    Consents consents;
-    for (const auto* host : {"example.org", "localhost", "127.0.0.1", "192.168.1.10"})
-    {
-        consents.grant(ConsentKind::PlainHttp, host);
-        consents.grant(ConsentKind::PrivateHost, host);
-    }
-    const std::vector<Origin> origins = {
-        Origin::user(),
-        Origin::localDocument(),
-        Origin::recordedRemoteDocument("https://example.org/dir/c.xml", AddressClass::Public),
-        Origin::recordedRemoteDocument("http://example.org/dir/c.xml", AddressClass::Public),
-        Origin::recordedRemoteDocument("http://192.168.1.10/lib/c.xml", AddressClass::Private),
-        Origin::unrecordedRemoteDocument(),
-        Origin::redirect(userTarget("https://example.org/start"), AddressClass::Public),
-        Origin::redirect(userTarget("http://example.org/start"), AddressClass::Public),
-        Origin::redirect(userTarget("http://192.168.1.10/start"), AddressClass::Private),
-    };
-    std::array<std::size_t, std::variant_size_v<Decision>> verdicts{};
+    InvariantCheck invariants;
+    const auto& bases = placedBases();
     Sequence random;
     for (int round = 0; round < 1'500; ++round)
     {
@@ -2135,23 +3249,58 @@ TEST(LibraryAccessPolicy, NoInputBreaksTheInvariants)
         {
             text += pieces[random.below(pieces.size())];
         }
-        const auto base = bases[random.below(bases.size())];
-        // With every consent in odd rounds, with none in even ones.
-        const auto& granted = round % 2 == 1 ? consents : Consents{};
-        for (const auto& origin : origins)
-        {
-            for (const auto purpose : {Purpose::Browse, Purpose::Open})
-            {
-                ASSERT_NO_FATAL_FAILURE(expectInvariants(origin, {.text = text, .base = base}, purpose, granted)) << "round " << round;
-                ++verdicts.at(decideAccess(origin, {.text = text, .base = base}, purpose, granted).index());
-            }
-        }
+        ASSERT_NO_FATAL_FAILURE(invariants.check(text, bases[random.below(bases.size())], round));
     }
-    // The inputs reach every kind of decision, not only refusals.
-    for (const auto reached : verdicts)
+    invariants.expectCoverage();
+}
+
+TEST(LibraryAccessPolicy, NoPathOfWholeSegmentsBreaksTheInvariants)
+{
+    // Random pieces seldom form a path, so these join whole segments with each separator and marker.
+    const std::vector<std::string_view> starts = {"",
+                                                  "",
+                                                  "/",
+                                                  "C:/",
+                                                  "C:/lib/",
+                                                  "C:",
+                                                  "//",
+                                                  "//server/share/",
+                                                  "../",
+                                                  "../../",
+                                                  "../../../",
+                                                  R"(..\)",
+                                                  "&",
+                                                  "file:///C:/",
+                                                  "file://server/share/",
+                                                  "jar:file:/C:/",
+                                                  R"(\\?\C:\)",
+                                                  R"(\\?\UNC\server\share\)",
+                                                  "https://example.org/",
+                                                  "http://example.org/get?file=",
+                                                  "jar:https://example.org/"};
+    const std::vector<std::string_view> segments = {
+        "a.trz",  "b.zip", "x.html", "x",   "dir",    "Wow",    "Wow!",     "",       ".",           "..",  "...",
+        ".. ",    " ",     "NUL",    "nul", "COM1",   "AUX ",   "COM1.trz", "CONIN$", "lpt\xC2\xB2", "x:y", "C:x",
+        "server", "share", ".",      "?",   "%2e%2e", "NUL%20", "a&b",      "*.htm",  "%5C..%5Cx",
+    };
+    const std::vector<std::string_view> joints = {
+        "/", "/", "/", R"(\)", "!/", "!/", "!/", R"(!\)", "%21/", "!%2F", "!%5C", "!!/", "!", "&"};
+    InvariantCheck invariants;
+    const auto& bases = placedBases();
+    Sequence random;
+    for (int round = 0; round < 2'500; ++round)
     {
-        EXPECT_GT(reached, 20U);
+        std::string text(starts[random.below(starts.size())]);
+        text += segments[random.below(segments.size())];
+        const auto count = random.below(4);
+        for (std::size_t segment = 0; segment < count; ++segment)
+        {
+            text += joints[random.below(joints.size())];
+            text += segments[random.below(segments.size())];
+        }
+        ASSERT_NO_FATAL_FAILURE(invariants.check(text, bases[random.below(bases.size())], round));
     }
+    invariants.expectCoverage();
 }
 
 TEST(LibraryAccessPolicy, EveryTableTargetIsItsOwnCanonicalForm)
@@ -2215,6 +3364,8 @@ TEST(LibraryAccessLimits, MatchTheDesignsTable)
     EXPECT_EQ(limits::MAX_SCAN_ENTRIES, 20'000U);
     // Search: 5,000 results shown.
     EXPECT_EQ(limits::MAX_SEARCH_RESULTS_SHOWN, 5'000U);
+    // Section 5, "Budget": 1 GiB of browse cache.
+    EXPECT_EQ(limits::BROWSE_CACHE_BUDGET_BYTES, 1024 * mib);
     // The policy's own bounds.
     EXPECT_EQ(limits::MAX_TARGET_BYTES, 8192U);
     EXPECT_EQ(limits::MAX_HOST_BYTES, 253U);
