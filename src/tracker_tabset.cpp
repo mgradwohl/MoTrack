@@ -872,10 +872,21 @@ TabsetSave saveTrackerTabsetFiles(const QString& path,
     }
     const auto* baseline = existing ? &*existing : nullptr;
     const auto entries = tabsetEntries(files, path, workingDirectory, baseline, closed, &result.changes);
-    if (auto written = saveTrackerTabset(path, entries, baseline); !written)
+    try
+    {
+        if (auto written = saveTrackerTabset(path, entries, baseline); !written)
+        {
+            result.status = TabsetSave::Status::Failed;
+            result.diagnostic = std::move(written).error();
+            result.changes = {};
+            return result;
+        }
+    }
+    catch (const ProtectedDestinationError& error)
     {
         result.status = TabsetSave::Status::Failed;
-        result.diagnostic = std::move(written).error();
+        result.diagnostic = error.what();
+        result.refusal = error.reason();
         result.changes = {};
         return result;
     }
@@ -888,21 +899,14 @@ std::expected<void, std::string> saveTrackerTabset(const QString& path, std::spa
     auto xml = existing ? renderTrackerTabset(*existing, entries) : writeTrackerTabset(entries);
     if (!xml)
         return std::unexpected(std::move(xml).error());
-    try
-    {
-        QSaveFile file(path);
-        if (!file.open(QIODevice::WriteOnly))
-            return std::unexpected("Could not create the tabset.");
-        if (file.write(xml->data(), static_cast<qint64>(xml->size())) != static_cast<qint64>(xml->size()))
-            return std::unexpected("Could not write the tabset.");
-        const ReplacementPermit permit(path);
-        if (!file.commit())
-            return std::unexpected("Could not write the tabset.");
-    }
-    catch (const ProtectedDestinationError& error)
-    {
-        return std::unexpected(std::string(error.what()));
-    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly))
+        return std::unexpected("Could not create the tabset.");
+    if (file.write(xml->data(), static_cast<qint64>(xml->size())) != static_cast<qint64>(xml->size()))
+        return std::unexpected("Could not write the tabset.");
+    const ReplacementPermit permit(path);
+    if (!file.commit())
+        return std::unexpected("Could not write the tabset.");
     return {};
 }
 

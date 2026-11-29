@@ -22,6 +22,20 @@
 #include <thread>
 #include <utility>
 
+#ifdef Q_OS_WIN
+#include <QProcess>
+
+#include <string>
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 namespace
 {
 
@@ -228,8 +242,8 @@ TEST(ProtectedOriginalsDecision, ReplacesAFileOnlyWithProofThatItIsNotTheOrigina
 {
     // Every combination of answers, also those of file systems that this machine does not have.
     const std::array answers{std::optional<bool>(), std::optional(false), std::optional(true)};
-    std::array<int, 4> counts{};
-    for (unsigned bits = 0; bits < 32; ++bits)
+    std::array<int, 5> counts{};
+    for (unsigned bits = 0; bits < 64; ++bits)
     {
         for (const auto inPlace : answers)
         {
@@ -240,6 +254,7 @@ TEST(ProtectedOriginalsDecision, ReplacesAFileOnlyWithProofThatItIsNotTheOrigina
                                                         .originalInPlace = (bits & 4U) != 0,
                                                         .couldBeSamePlace = (bits & 8U) != 0,
                                                         .sameIdentity = (bits & 16U) != 0,
+                                                        .reading = (bits & 32U) != 0,
                                                         .sameAsInPlace = inPlace,
                                                         .sameContents = contents};
                 SCOPED_TRACE(testing::Message() << bits << ' ' << (inPlace ? static_cast<int>(*inPlace) : -1) << ' '
@@ -262,6 +277,10 @@ TEST(ProtectedOriginalsDecision, ReplacesAFileOnlyWithProofThatItIsNotTheOrigina
                     !known && contents == std::optional(false) && (!facts.originalInPlace || inPlace == std::optional(false));
                 EXPECT_EQ(check == DestinationCheck::Different, proven);
 
+                // Reading is only for a destination that the contents alone could still rule out.
+                const bool onlyContents = !known && !contents && (!facts.originalInPlace || inPlace == std::optional(false));
+                EXPECT_EQ(check == DestinationCheck::Reading, facts.reading && onlyContents);
+
                 // An identity that does not match, or that there is none, never allows anything.
                 facts.sameIdentity = true;
                 EXPECT_EQ(motrack::detail::checkDestination(facts), DestinationCheck::Protected);
@@ -273,7 +292,7 @@ TEST(ProtectedOriginalsDecision, ReplacesAFileOnlyWithProofThatItIsNotTheOrigina
     {
         EXPECT_GT(count, 0);
     }
-    EXPECT_EQ(std::accumulate(counts.begin(), counts.end(), 0), 288);
+    EXPECT_EQ(std::accumulate(counts.begin(), counts.end(), 0), 576);
 }
 
 TEST(ProtectedOriginalsDecision, FindsAMovedOriginalByItsContents)
@@ -340,7 +359,8 @@ TEST_F(ProtectedOriginals, TheMostImportantAnswerCountsInAnyOrder)
         EXPECT_EQ(checkDestination(path("lab.motrack")), DestinationCheck::Protected);
         EXPECT_EQ(checkDestination(path("copy.motrack")), DestinationCheck::Protected);
     }
-    EXPECT_LT(DestinationCheck::Different, DestinationCheck::Unknown);
+    EXPECT_LT(DestinationCheck::Different, DestinationCheck::Reading);
+    EXPECT_LT(DestinationCheck::Reading, DestinationCheck::Unknown);
     EXPECT_LT(DestinationCheck::Unknown, DestinationCheck::SameContents);
     EXPECT_LT(DestinationCheck::SameContents, DestinationCheck::Protected);
 }
@@ -419,7 +439,7 @@ TEST_F(ProtectionSteps, AFileIsProtectedBeforeItIsRead)
         ++listed;
         EXPECT_EQ(checkDestination(path("lab.motrack")), DestinationCheck::Protected);
         // Nothing is known about its contents yet, so every other file could be it under another name. A new file could not.
-        EXPECT_EQ(checkDestination(path("other.motrack")), DestinationCheck::Unknown);
+        EXPECT_EQ(checkDestination(path("other.motrack")), DestinationCheck::Reading);
         EXPECT_EQ(checkDestination(path("new.motrack")), DestinationCheck::Different);
     };
     auto original = protectOriginal(path("lab.motrack"));
@@ -429,6 +449,56 @@ TEST_F(ProtectionSteps, AFileIsProtectedBeforeItIsRead)
     EXPECT_EQ(checkDestination(path("other.motrack")), DestinationCheck::Different); // The first entry has ended.
     original.reset();
     EXPECT_EQ(checkDestination(path("lab.motrack")), DestinationCheck::Different);
+}
+
+TEST_F(ProtectionSteps, AnotherReasonCountsMoreThanReading)
+{
+    // A folder cannot be read, so it is Unknown for a file whose contents are known, and Reading for one that is read.
+    ASSERT_TRUE(QDir(path(".")).mkdir("folder.motrack"));
+    int listed = 0;
+    for (const bool knownFirst : {true, false})
+    {
+        SCOPED_TRACE(knownFirst);
+        std::shared_ptr<const motrack::ProtectedOriginal> known;
+        onStep = [](motrack::detail::ProtectionStep, const QString&) {};
+        if (knownFirst)
+            known = protectOriginal(path("other.motrack"));
+        onStep = [&](motrack::detail::ProtectionStep step, const QString&)
+        {
+            if (step != motrack::detail::ProtectionStep::Listed || listed != 0)
+                return;
+            ++listed;
+            if (!known)
+            {
+                EXPECT_EQ(checkDestination(path("folder.motrack")), DestinationCheck::Reading);
+                known = protectOriginal(path("other.motrack")); // Listed after the one that is still read.
+            }
+            EXPECT_EQ(checkDestination(path("folder.motrack")), DestinationCheck::Unknown);
+            // The place of either one counts more than both.
+            EXPECT_EQ(checkDestination(path("other.motrack")), DestinationCheck::Protected);
+            EXPECT_EQ(checkDestination(path("lab.motrack")), DestinationCheck::Protected);
+        };
+        const auto read = protectOriginal(path("lab.motrack"));
+        EXPECT_EQ(listed, 1);
+        listed = 0;
+        onStep = [](motrack::detail::ProtectionStep, const QString&) {};
+    }
+}
+
+TEST_F(ProtectedOriginals, AProtectedPlaceCountsMoreThanAnUnknownFile)
+{
+    for (const bool placeFirst : {true, false})
+    {
+        SCOPED_TRACE(placeFirst);
+        auto first = protectOriginal(path(placeFirst ? "lab.motrack" : "other.motrack"));
+        auto second = protectOriginal(path(placeFirst ? "other.motrack" : "lab.motrack"));
+        // Another program puts a folder in one original's place. The other one cannot be ruled out without reading it.
+        ASSERT_TRUE(QFile::rename(path("lab.motrack"), path("moved.motrack")));
+        ASSERT_TRUE(QDir(path(".")).mkdir("lab.motrack"));
+        EXPECT_EQ(checkDestination(path("lab.motrack")), DestinationCheck::Protected);
+        ASSERT_TRUE(QDir(path(".")).rmdir("lab.motrack"));
+        ASSERT_TRUE(QFile::rename(path("moved.motrack"), path("lab.motrack")));
+    }
 }
 
 TEST_F(ProtectionSteps, AFailedOrCancelledReadProtectsNothing)
@@ -481,7 +551,7 @@ TEST_F(ProtectedOriginals, WaitsForAWriterThatMayAlreadyReplaceTheFile)
     // So it is the writer's file that was read and is protected, and not one that has gone.
     ASSERT_NE(original, nullptr);
     EXPECT_EQ(original->contents.value_or(motrack::FileContents{}).size, 22);
-    EXPECT_THROW(motrack::ReplacementPermit{path("lab.motrack")}, motrack::ProtectedDestinationError);
+    EXPECT_THROW(static_cast<void>(motrack::ReplacementPermit(path("lab.motrack"))), motrack::ProtectedDestinationError);
     // A refused permit holds nothing, or this would wait for ever.
     EXPECT_TRUE(protectOriginal(path("other.motrack")));
 }
@@ -495,5 +565,100 @@ TEST_F(ProtectedOriginals, ComparesFilesOnlyThroughTheFileSystem)
     EXPECT_TRUE(motrack::sameLocalFile(path("missing"), path("missing")));
     EXPECT_FALSE(motrack::sameLocalFile(path("missing"), path("absent")));
 }
+
+#ifdef Q_OS_WIN
+
+class ProtectedOriginalsWindows : public ProtectedOriginals
+{
+  protected:
+    void SetUp() override
+    {
+        ProtectedOriginals::SetUp();
+        write("a long name of a lab.motrack", "damaged");
+    }
+
+    /// Another way to write the path of the original. It must be refused while the original exists, and after another
+    /// program replaced it. Once it is gone there is nothing to replace, and only a path that still resolves to the same
+    /// place is recognized.
+    void refuses(const char* what, const QString& alias, bool resolvesWithoutTheFile)
+    {
+        SCOPED_TRACE(what);
+        const auto original = protectOriginal(path("a long name of a lab.motrack"));
+        EXPECT_GE(checkDestination(alias), DestinationCheck::Unknown);
+        QSaveFile replacement(path("a long name of a lab.motrack"));
+        ASSERT_TRUE(replacement.open(QIODevice::WriteOnly));
+        ASSERT_EQ(replacement.write("synced"), 6);
+        ASSERT_TRUE(replacement.commit());
+        EXPECT_GE(checkDestination(alias), DestinationCheck::Unknown);
+        ASSERT_TRUE(QFile::remove(path("a long name of a lab.motrack")));
+        if (resolvesWithoutTheFile)
+        {
+            EXPECT_EQ(checkDestination(alias), DestinationCheck::Protected);
+        }
+        write("a long name of a lab.motrack", "damaged");
+    }
+};
+
+TEST_F(ProtectedOriginalsWindows, ShortName)
+{
+    const auto native = QDir::toNativeSeparators(QDir(path(".")).canonicalPath() + "/a long name of a lab.motrack").toStdWString();
+    std::wstring shortName(1024, L'\0');
+    const auto length = GetShortPathNameW(native.c_str(), shortName.data(), static_cast<DWORD>(shortName.size()));
+    ASSERT_GT(length, 0U);
+    shortName.resize(length);
+    if (shortName.find(L'~') == std::wstring::npos)
+    {
+        GTEST_SKIP() << "This volume creates no short names.";
+    }
+    refuses("short name", QString::fromStdWString(shortName), false);
+}
+
+TEST_F(ProtectedOriginalsWindows, Junction)
+{
+    const auto folder = QDir::toNativeSeparators(QDir(path(".")).canonicalPath());
+    const auto link = QDir::toNativeSeparators(path("junction"));
+    ASSERT_EQ(QProcess::execute("cmd", {"/c", "mklink", "/J", link, folder}), 0);
+    refuses("junction to the folder", path("junction") + "/a long name of a lab.motrack", true);
+    refuses("junction twice", path("junction") + "/junction/a long name of a lab.motrack", true);
+    // Removes the junction itself and not what it points to, so that the folder can be removed.
+    EXPECT_TRUE(RemoveDirectoryW(link.toStdWString().c_str()));
+    EXPECT_TRUE(QFile::exists(path("a long name of a lab.motrack")));
+}
+
+TEST_F(ProtectedOriginalsWindows, OtherSpellings)
+{
+    const auto file = QDir(path(".")).canonicalPath() + "/a long name of a lab.motrack";
+    refuses("extended prefix", R"(\\?\)" + QDir::toNativeSeparators(file), true);
+    refuses("backslashes", QDir::toNativeSeparators(file), true);
+    refuses("upper case", file.toUpper(), true);
+    refuses("dot at the end", file + ".", false);
+    refuses("space at the end", file + " ", false);
+    refuses("main data stream", file + "::$DATA", false);
+}
+
+TEST_F(ProtectedOriginalsWindows, HardLinkAndRename)
+{
+    const auto original = protectOriginal(path("a long name of a lab.motrack"));
+    ASSERT_NE(
+        CreateHardLinkW(path("hard.motrack").toStdWString().c_str(), path("a long name of a lab.motrack").toStdWString().c_str(), nullptr),
+        0);
+    EXPECT_EQ(checkDestination(path("hard.motrack")), DestinationCheck::Protected);
+    ASSERT_TRUE(QFile::remove(path("hard.motrack")));
+    ASSERT_TRUE(QFile::rename(path("a long name of a lab.motrack"), path("a much longer name than it had before.motrack")));
+    EXPECT_GE(checkDestination(path("a much longer name than it had before.motrack")), DestinationCheck::SameContents);
+}
+
+TEST_F(ProtectedOriginalsWindows, AFileThatCannotBeRead)
+{
+    const auto original = protectOriginal(path("a long name of a lab.motrack"));
+    write("locked.motrack", "DAMAGED"); // The same size, so its contents have to be read.
+    const auto handle = CreateFileW(path("locked.motrack").toStdWString().c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    ASSERT_NE(handle, INVALID_HANDLE_VALUE);
+    EXPECT_EQ(checkDestination(path("locked.motrack")), DestinationCheck::Unknown);
+    CloseHandle(handle);
+    EXPECT_EQ(checkDestination(path("locked.motrack")), DestinationCheck::Different);
+}
+
+#endif
 
 } // namespace

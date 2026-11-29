@@ -145,7 +145,8 @@ class Destination
                                        .exists = m_Exists,
                                        .originalInPlace = present(original.physicalPath),
                                        .couldBeSamePlace = couldBeOnePlace(m_Path, original.physicalPath),
-                                       .sameIdentity = m_Identity && m_Identity == original.identity};
+                                       .sameIdentity = m_Identity && m_Identity == original.identity,
+                                       .reading = !original.contents};
         // Ask for nothing that cannot change the answer: each question can be slow.
         if (!facts.samePlace && m_Exists && !facts.sameIdentity)
         {
@@ -225,6 +226,8 @@ const char* refusal(DestinationCheck reason)
         return "This file is the original of a damaged project that is open. Choose another name or folder.";
     case DestinationCheck::SameContents:
         return "This file has the same contents as the original of a damaged project that is open. Choose another name or folder.";
+    case DestinationCheck::Reading:
+        return "MoTrack is still reading a damaged project. Try again in a moment.";
     case DestinationCheck::Unknown:
     case DestinationCheck::Different:
         break;
@@ -247,8 +250,8 @@ std::shared_ptr<const ProtectedOriginal> protectOriginal(const QString& path, co
         throw ProjectError("The damaged project file could not be read again.");
     }
     // Listed before it is read. Both entries are listed when the first one ends, and it also ends with any error.
-    const auto claim =
-        std::make_shared<const ProtectedOriginal>(ProtectedOriginal{.physicalPath = physical, .identity = localFileIdentity(physical)});
+    const auto claim = std::make_shared<const ProtectedOriginal>(
+        ProtectedOriginal{.physicalPath = physical, .contents = std::nullopt, .identity = localFileIdentity(physical)});
     {
         const std::unique_lock waitForReplacements(replacements());
         list(claim);
@@ -293,7 +296,15 @@ DestinationCheck detail::checkDestination(const DestinationFacts& facts) noexcep
     // other contents too, so this must not be that file either.
     const bool notOriginal = facts.sameContents == std::optional(false);
     const bool notInPlace = !facts.originalInPlace || facts.sameAsInPlace == std::optional(false);
-    return notOriginal && notInPlace ? DestinationCheck::Different : DestinationCheck::Unknown;
+    if (!notInPlace)
+    {
+        return DestinationCheck::Unknown;
+    }
+    if (notOriginal)
+    {
+        return DestinationCheck::Different;
+    }
+    return facts.reading ? DestinationCheck::Reading : DestinationCheck::Unknown;
 }
 
 DestinationCheck checkDestination(const QString& path, const std::atomic_bool* cancelled)

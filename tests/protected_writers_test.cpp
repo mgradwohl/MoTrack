@@ -78,12 +78,22 @@ motrack::ArchiveGroup healthyGroup()
     return group;
 }
 
+/// What the observer should do, since it is a plain function. It runs on the test's thread.
+std::function<void(const QString&)> beforeCheck;
+
 class ProtectedWriters : public testing::Test
 {
   protected:
     void SetUp() override
     {
         ASSERT_TRUE(m_Directory.isValid());
+    }
+
+    /// Also after a test that ended early, so that no later test uses its observer and local variables.
+    void TearDown() override
+    {
+        motrack::detail::setProtectionObserver(nullptr);
+        beforeCheck = nullptr;
     }
 
     [[nodiscard]] QString path(const QString& name) const
@@ -180,9 +190,6 @@ TEST_F(ProtectedWriters, EachWriterRefusesTheOriginalAndACopyOfIt)
     }
 }
 
-/// What the observer should do, since it is a plain function. It runs on the test's thread.
-std::function<void(const QString&)> beforeCheck;
-
 TEST_F(ProtectedWriters, EachWriterChecksAgainJustBeforeItReplacesTheFile)
 {
     const auto document = healthyDocument();
@@ -210,7 +217,7 @@ TEST_F(ProtectedWriters, EachWriterChecksAgainJustBeforeItReplacesTheFile)
              [&](const QString& to)
          {
              if (!motrack::saveTrackerTabset(to, std::vector<motrack::TabsetEntry>{}))
-                 throw motrack::ProtectedDestinationError(DestinationCheck::Protected);
+                 throw std::runtime_error("Could not save the tabset.");
          },
          .checks = 1}};
     motrack::detail::setProtectionObserver(
@@ -252,17 +259,100 @@ TEST_F(ProtectedWriters, EachWriterChecksAgainJustBeforeItReplacesTheFile)
     beforeCheck = nullptr;
 }
 
-TEST_F(ProtectedWriters, ATabsetIsRefusedWithAMessage)
+TEST_F(ProtectedWriters, ATabsetIsRefusedWithItsReason)
 {
-    put("set.trk");
-    const auto original = protectOriginal(path("set.trk"));
-    const auto saved = motrack::saveTrackerTabset(path("set.trk"), std::vector<motrack::TabsetEntry>{});
-    ASSERT_FALSE(saved.has_value());
-    EXPECT_FALSE(saved.error().empty());
-    EXPECT_EQ(saved.error().find(path("").toStdString()), std::string::npos);
-    EXPECT_EQ(bytes("set.trk"), damagedBytes());
+    // A saved tabset, since anything else is not replaced in any case.
+    ASSERT_TRUE(motrack::saveTrackerTabset(path("set.trk"), std::vector<motrack::TabsetEntry>{}).has_value());
+    const auto saved = bytes("set.trk");
+    auto original = protectOriginal(path("set.trk"));
+    expectRefused("set.trk",
+                  [](const QString& to)
+                  {
+                      if (!motrack::saveTrackerTabset(to, std::vector<motrack::TabsetEntry>{}))
+                          throw std::runtime_error("Could not save the tabset.");
+                  });
+
+    const std::vector<QString> projects;
+    const auto refused = motrack::saveTrackerTabsetFiles(path("set.trk"), projects, path(""));
+    EXPECT_EQ(refused.status, motrack::TabsetSave::Status::Failed);
+    EXPECT_EQ(refused.refusal, std::optional(DestinationCheck::Protected));
+    EXPECT_FALSE(refused.diagnostic.empty());
+    EXPECT_EQ(refused.diagnostic.find(path("").toStdString()), std::string::npos);
+    EXPECT_EQ(bytes("set.trk"), saved);
     EXPECT_EQ(files(), QStringList{"set.trk"});
-    EXPECT_TRUE(motrack::saveTrackerTabset(path("other.trk"), std::vector<motrack::TabsetEntry>{}).has_value());
+
+    original.reset();
+    const auto allowed = motrack::saveTrackerTabsetFiles(path("set.trk"), projects, path(""));
+    EXPECT_EQ(allowed.status, motrack::TabsetSave::Status::Saved) << allowed.diagnostic;
+    EXPECT_EQ(allowed.refusal, std::nullopt);
+}
+
+TEST_F(ProtectedWriters, OtherSavesAreToldThatADamagedFileIsStillBeingRead)
+{
+    const auto document = healthyDocument();
+    put("damaged.motrack");
+    put("lab.motrack", "healthy native");
+    put("lab.trk", "healthy standard");
+    bool checked = false;
+    beforeCheck = [&](const QString&)
+    {
+        checked = true;
+        expectRefused("lab.motrack", [&](const QString& to) { motrack::writeNativeDocument(to, document); }, DestinationCheck::Reading);
+        const auto before = files();
+        const auto result = motrack::writePairedDocuments(path("lab.trk"), document, fixture());
+        EXPECT_EQ(result.status, PairedSaveStatus::Failed);
+        EXPECT_EQ(result.refusal, std::optional(DestinationCheck::Reading));
+        EXPECT_TRUE(result.recoveryPath.isEmpty());
+        EXPECT_EQ(files(), before);
+        // A file that does not exist yet cannot be the damaged one.
+        EXPECT_NO_THROW(motrack::writeNativeDocument(path("new.motrack"), document));
+    };
+    motrack::detail::setProtectionObserver(
+        [](motrack::detail::ProtectionStep step, const QString& file)
+        {
+            if (step == motrack::detail::ProtectionStep::Listed)
+                beforeCheck(file);
+        });
+    const auto original = protectOriginal(path("damaged.motrack"));
+    motrack::detail::setProtectionObserver(nullptr);
+    beforeCheck = nullptr;
+    EXPECT_TRUE(checked);
+    // The same saves work a moment later.
+    EXPECT_EQ(motrack::writePairedDocuments(path("lab.trk"), document, fixture()).status, PairedSaveStatus::Saved);
+}
+
+TEST_F(ProtectedWriters, RecoveryKeepsItsRecordWhileADamagedFileIsRead)
+{
+    const auto document = healthyDocument();
+    put("damaged.motrack");
+    put("lab.motrack", "healthy native");
+    std::atomic_bool cancelled = false;
+    const auto interrupted =
+        motrack::writePairedDocuments(path("lab.trk"),
+                                      document,
+                                      fixture(),
+                                      &cancelled,
+                                      [&](PairedSaveProgress progress) { cancelled = progress == PairedSaveProgress::RecoveryRecorded; });
+    ASSERT_EQ(interrupted.status, PairedSaveStatus::RecoveryRequired);
+    const auto before = files();
+    beforeCheck = [&](const QString&)
+    {
+        const auto refused = motrack::recoverPairedDocuments(interrupted.recoveryPath);
+        EXPECT_EQ(refused.status, PairedSaveStatus::RecoveryRequired);
+        EXPECT_EQ(refused.refusal, std::optional(DestinationCheck::Reading));
+        EXPECT_EQ(files(), before);
+        EXPECT_EQ(bytes("lab.motrack"), "healthy native");
+    };
+    motrack::detail::setProtectionObserver(
+        [](motrack::detail::ProtectionStep step, const QString& file)
+        {
+            if (step == motrack::detail::ProtectionStep::Listed)
+                beforeCheck(file);
+        });
+    const auto original = protectOriginal(path("damaged.motrack"));
+    motrack::detail::setProtectionObserver(nullptr);
+    beforeCheck = nullptr;
+    EXPECT_EQ(motrack::recoverPairedDocuments(interrupted.recoveryPath).status, PairedSaveStatus::Saved);
 }
 
 TEST_F(ProtectedWriters, NativeStorageChecksAgainJustBeforeItReplacesTheFile)

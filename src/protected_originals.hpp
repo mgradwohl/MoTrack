@@ -47,7 +47,7 @@ struct ProtectedOriginal
 ///
 /// The file is protected before this reads it, so that no writer of this process can replace it meanwhile. It waits for
 /// writers that already have a `ReplacementPermit`, so do not call it with one. Until the contents are known, the check
-/// is Unknown for every other existing file.
+/// is Reading for every other existing file, unless it cannot be told apart in another way either.
 ///
 /// It reads the whole file. A caller that read the file before must compare `contents` with what it read, because the
 /// file can have been replaced in between. Throws ProjectError for a path that does not name a readable file, or a file
@@ -57,7 +57,10 @@ struct ProtectedOriginal
 /// In order of importance: with several protected files, the last one of their answers counts.
 enum class DestinationCheck : std::uint8_t
 {
-    Different,    ///< Writing here replaces no protected file.
+    Different, ///< Writing here replaces no protected file.
+    /// Only that the contents of a protected file are still being read keeps this from being Different. Another try
+    /// later can give another answer. The check never waits, because it can run on the GUI thread.
+    Reading,
     Unknown,      ///< An existing file that could be a protected one, or a path that cannot be resolved.
     SameContents, ///< A file with the same bytes as a protected one: the file itself under another name, or a copy.
     Protected     ///< This is a protected file, or its place.
@@ -89,6 +92,7 @@ struct DestinationFacts
     bool originalInPlace = false;  ///< There is a file in the original's place, which may be another one by now.
     bool couldBeSamePlace = false; ///< The names are the same apart from case and Unicode normalization.
     bool sameIdentity = false;     ///< Both have an identity, and it is the same. `false` means nothing.
+    bool reading = false;          ///< The original's contents are not known yet, so `sameContents` has no answer.
     /// The destination is the file that is in the original's place now.
     std::optional<bool> sameAsInPlace{};
     /// The destination holds the bytes that the original had when it was protected.
