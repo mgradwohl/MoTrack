@@ -183,11 +183,11 @@ std::optional<QString> localFileIdentity(const QString& path)
 #endif
 }
 
-std::optional<bool> equivalentLocalFiles(const QString& first, const QString& second)
+namespace
 {
-    // One identity for every comparison: Tracker tabsets key their files by it too.
-    if (const auto left = localFileIdentity(first), right = localFileIdentity(second); left && right)
-        return *left == *right;
+/// What std::filesystem::equivalent says, or nothing for an error, as for a missing file.
+std::optional<bool> fileSystemEquivalent(const QString& first, const QString& second)
+{
     std::error_code error;
     bool equivalent = std::filesystem::equivalent(toFilesystemPath(first), toFilesystemPath(second), error);
 #ifdef Q_OS_WIN
@@ -216,10 +216,27 @@ std::optional<bool> equivalentLocalFiles(const QString& first, const QString& se
 #endif
     return error ? std::nullopt : std::optional(equivalent);
 }
+} // namespace
+
+std::optional<bool>
+equivalentFiles(const std::optional<QString>& first, const std::optional<QString>& second, std::optional<bool> fileSystem)
+{
+    if (first && second)
+        return *first == *second;
+    return fileSystem == std::optional(true) ? std::nullopt : fileSystem;
+}
+
+std::optional<bool> equivalentLocalFiles(const QString& first, const QString& second)
+{
+    return equivalentFiles(localFileIdentity(first), localFileIdentity(second), fileSystemEquivalent(first, second));
+}
 
 bool sameLocalFile(const QString& first, const QString& second)
 {
-    if (const auto equivalent = equivalentLocalFiles(first, second))
+    // One identity for every comparison: Tracker tabsets key their files by it too.
+    if (const auto left = localFileIdentity(first), right = localFileIdentity(second); left && right)
+        return *left == *right;
+    if (const auto equivalent = fileSystemEquivalent(first, second))
         return *equivalent;
     return QFileInfo(first).absoluteFilePath() == QFileInfo(second).absoluteFilePath();
 }
