@@ -171,6 +171,31 @@ TEST(DataAnalysisCorrelation, SquaredPearsonCorrelation)
     EXPECT_FALSE(squaredCorrelation(pointsOf(x, std::vector<double>{1e200, -1e200, 1e200, -1e200, 3e200})));
 }
 
+TEST(DataAnalysisCorrelation, SharedLinearCorrelationOfPairedValues)
+{
+    // The one implementation behind the Data Tool's status bar, the curve fitter and the plot's straight-line fit
+    // (#268): no pair is skipped, and constant data are reported so that a fit can discard its uncertainties.
+    using motrack::science::linearCorrelation;
+    const std::vector<double> x{0, 1, 2, 3, 4};
+    const std::vector<double> y{1, 2, 1, 2, 4};
+    EXPECT_NEAR(linearCorrelation(x, y).rSquared, 36.0 / 60.0, 1e-15);
+    EXPECT_FALSE(linearCorrelation(x, y).constant);
+    EXPECT_EQ(linearCorrelation(x, y).rSquared, squaredCorrelation(pointsOf(x, y)).value_or(NOT_A_NUMBER));
+    // Fewer than three pairs: undefined, and not "constant".
+    const auto two = linearCorrelation(std::vector<double>{0, 1}, std::vector<double>{3, 5});
+    EXPECT_TRUE(std::isnan(two.rSquared));
+    EXPECT_FALSE(two.constant);
+    // No variation in x or in y: undefined and constant.
+    const auto flatY = linearCorrelation(x, std::vector<double>(5, 2.0));
+    EXPECT_TRUE(std::isnan(flatY.rSquared));
+    EXPECT_TRUE(flatY.constant);
+    EXPECT_TRUE(linearCorrelation(std::vector<double>(4, 1.0), std::vector<double>{1, 2, 3, 4}).constant);
+    // An overflowing product is returned as Tracker computes it; squaredCorrelation hides the non-finite value.
+    const auto overflow = linearCorrelation(x, std::vector<double>{1e200, -1e200, 1e200, -1e200, 3e200});
+    EXPECT_FALSE(std::isfinite(overflow.rSquared));
+    EXPECT_FALSE(overflow.constant);
+}
+
 TEST(DataAnalysisPlotData, ExcludesRowsWithoutFiniteXAndKeepsGaps)
 {
     const std::vector<double> x{NOT_A_NUMBER, 1, 2, INFINITE, 4, 5, 6};

@@ -286,13 +286,13 @@ TEST(WorkspaceLocale, ShowsTheTablePlotAxesAndReadoutsInTheUserLocale)
              .firstRow = {"Ball", "0", "1.5", "1.5", "0.75", "0.625"},
              .secondRow = {"Ball", "2", "2.5", "2.5", "1.25", "0.375"},
              .axes = {.top = "1.25", .bottom = "0.75", .left = "-0.5", .right = "0"},
-             .fit = QString::fromUtf8("Slope 1 · intercept 1.25 · R² 1")},
+             .fit = QString::fromUtf8("Slope 1 · intercept 1.25 · R² —")},
         Case{.language = "de",
              .region = "DE",
              .firstRow = {"Ball", "0", "1,5", "1,5", "0,75", "0,625"},
              .secondRow = {"Ball", "2", "2,5", "2,5", "1,25", "0,375"},
              .axes = {.top = "1,25", .bottom = "0,75", .left = "-0,5", .right = "0"},
-             .fit = QString::fromUtf8("Slope 1 · intercept 1,25 · R² 1")},
+             .fit = QString::fromUtf8("Slope 1 · intercept 1,25 · R² —")},
     };
     for (const auto& expected : cases)
     {
@@ -338,18 +338,18 @@ TEST(WorkspaceLocale, GroupsDigitsInReadoutsButNotInDataViews)
              .region = "US",
              .firstRow = {"Cart", "0", "12345.125", "-2500.5", "", ""},
              .yAxis = {"-1500.5", "-2500.5"},
-             .fit = QString::fromUtf8("Slope 11,111.5 · intercept 12,345.1 · R² 1")},
+             .fit = QString::fromUtf8("Slope 11,111.5 · intercept 12,345.1 · R² —")},
         Case{.language = "de",
              .region = "DE",
              .firstRow = {"Cart", "0", "12345,125", "-2500,5", "", ""},
              .yAxis = {"-1500,5", "-2500,5"},
-             .fit = QString::fromUtf8("Slope 11.111,5 · intercept 12.345,1 · R² 1")},
+             .fit = QString::fromUtf8("Slope 11.111,5 · intercept 12.345,1 · R² —")},
         // Swedish formats use U+2212 as the minus sign, which the table and axes follow.
         Case{.language = "sv",
              .region = "SE",
              .firstRow = {"Cart", "0", "12345,125", QString::fromUtf8("−2500,5"), "", ""},
              .yAxis = {QString::fromUtf8("−1500,5"), QString::fromUtf8("−2500,5")},
-             .fit = QString::fromUtf8("Slope 11 111,5 · intercept 12 345,1 · R² 1")},
+             .fit = QString::fromUtf8("Slope 11 111,5 · intercept 12 345,1 · R² —")},
     };
     for (const auto& expected : cases)
     {
@@ -370,6 +370,44 @@ TEST(WorkspaceLocale, GroupsDigitsInReadoutsButNotInDataViews)
         EXPECT_EQ(plot->accessibleName(), "y position (px) versus Time (s)");
         EXPECT_EQ(plot->axisLabels().top, expected.yAxis.at(0));
         EXPECT_EQ(plot->axisLabels().bottom, expected.yAxis.at(1));
+    }
+}
+
+TEST(WorkspaceLocale, ShowsRSquaredInTheUserLocale)
+{
+    // Three marks that are not on one line: x is 1, 2 and 4 px at 0, 1 and 2 s. The least-squares line is 1.5 t + 5/6,
+    // and R² is exactly 27/28.
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto third = temporary.filePath("third.ppm");
+    ASSERT_TRUE(QFile::copy(fixturePath("frames/frame00.ppm"), third));
+    auto document = motrack::test::ReducedWorkspaceDocument{};
+    document.project.clip.stepCount = 3;
+    document.project.clip.frameDurationMs = 1000.0;
+    document.project.clip.mediaReferences = {
+        fixturePath("frames/frame00.ppm").toStdString(), fixturePath("frames/frame02.ppm").toStdString(), third.toStdString()};
+    motrack::PointMass mass{.name = "Cart", .id = motrack::allocateTrackId(document.project)};
+    mass.marks = {{.frame = 0, .x = 1.0, .y = 1.0}, {.frame = 1, .x = 2.0, .y = 1.0}, {.frame = 2, .x = 4.0, .y = 1.0}};
+    document.project.pointMasses.push_back(mass);
+    const auto path = temporary.filePath("r-squared.motrack");
+    motrack::writeWorkspaceDocument(path, document);
+
+    struct Case
+    {
+        const char* language;
+        const char* region;
+        QString fit;
+    };
+    for (const auto& expected :
+         {Case{.language = "en", .region = "US", .fit = QString::fromUtf8("Slope 1.5 · intercept 0.833333 · R² 0.964286")},
+          Case{.language = "de", .region = "DE", .fit = QString::fromUtf8("Slope 1,5 · intercept 0,833333 · R² 0,964286")}})
+    {
+        SCOPED_TRACE(std::string(expected.language) + '_' + expected.region);
+        const UserLocale locale(expected.language, expected.region);
+        motrack::MainWindow window;
+        window.show();
+        ASSERT_TRUE(window.loadProject(path));
+        EXPECT_EQ(fitSummary(window), expected.fit);
     }
 }
 
