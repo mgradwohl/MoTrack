@@ -146,8 +146,8 @@ Tracker's cache were shared ([design, open question 1](library-browser.md#11-ope
 
 ## Search
 
-`search.hpp` is slice I6.3 of the Library Browser design ([PR #410](https://github.com/mgradwohl/MoTrack/pull/410),
-§7): the search grammar and its evaluation, without the search service, its targets or the interface.
+`search.hpp` is slice I6.3 of the [Library Browser design](library-browser.md#7-compatibility): the search
+grammar and its evaluation, without the search service, its targets or the interface.
 `parseSearchQuery` reads the expressions of OSP's `swingJS` tip (upstream delta U20): terms joined by `AND`, `OR`
 and `NOT` in any ASCII case or by `&`, `|` and `!`, parentheses, and quoted terms. `NOT` binds tighter than `AND`
 and `AND` tighter than `OR`; `a NOT b` means `a AND NOT b`; unquoted words separated by spaces form one phrase;
