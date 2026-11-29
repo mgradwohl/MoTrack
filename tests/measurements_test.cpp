@@ -928,6 +928,7 @@ TEST(LinearFit, RSquaredIsTheDataToolsCorrelationCoefficient)
                              motrack::PlotSample{.frame = 4, .horizontal = 0.4, .vertical = 4.3},
                              motrack::PlotSample{.frame = 5, .horizontal = 0.5, .vertical = 4.8}};
     std::vector<motrack::science::PlotPoint> points;
+    points.reserve(samples.size());
     for (const auto& sample : samples)
     {
         points.push_back({.x = sample.horizontal, .y = sample.vertical});
