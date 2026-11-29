@@ -306,9 +306,8 @@ Record readRecord(const QString& path, const QString& directory)
             "Could not read bounded paired-save recovery information.");
     const auto bytes = input.read(MAX_RECORD_BYTES + 1);
     require(bytes.size() <= MAX_RECORD_BYTES && input.atEnd(), "Paired-save recovery record changed while reading.");
-    const auto json = QJsonDocument::fromJson(bytes);
-    require(json.isObject(), "Invalid paired-save recovery JSON.");
-    const auto object = json.object();
+    const auto object = parseWorkspaceJson(bytes);
+    require(!object.isEmpty(), "Invalid paired-save recovery JSON.");
     require(object.value("format") == "MoTrackPairedSave" && object.value("version") == 1 && object.value("outputs").isArray(),
             "Unsupported paired-save recovery record.");
     const auto outputs = object.value("outputs").toArray();
