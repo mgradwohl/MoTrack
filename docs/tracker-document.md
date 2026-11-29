@@ -543,8 +543,11 @@ something the sections above leave open, or differs from them:
   change. The test-only loader variant is `detail::NativeReader`: a revision and an import function, which the
   application never replaces.
 - **No silent loss on open.** Each object entry says whether the object is typed, and a typed object must have state
-  with every field of the first version-7 writer. Otherwise the file is refused. A test removes every key of the
-  objects and their state in turn: each file must be refused or open as exactly the document that was saved.
+  with every field of the first version-7 writer. Otherwise the file has lost data: it is refused, or opens and lists
+  what it lost ([missing data](native-format.md#missing-data)). A test removes every key of the objects and their
+  state in turn. Each file must be refused, open as exactly the document that was saved, or list only the object that
+  changed and give every object except that one and the panel the same value as another damaged file does. (That
+  second file has lost the panel's description, so the panel itself is not compared.)
 - **Fields that depend on each other.** Each field is compared with another reader's reading on its own. That is not
   enough for `startframe` with `frameshift`, or for marks with `keyFrames`: an edited field could be combined with
   another reading of its partner, with no conflict reported. No reader revision changes these readings today. **Before

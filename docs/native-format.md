@@ -1321,6 +1321,7 @@ of its own version only.
 | `objects` | The identity sidecar: one entry per object, in document order. |
 | `state` | The typed state: an object keyed by identity for every typed object, live or removed. |
 | `media` | The media extension and the document's media fields. |
+| `missing` | Only in a file that has lost data: what it has lost ([missing data](#missing-data)). Never an empty list. |
 | `extensions` | Optional object of named MoTrack data. A reader that does not know an entry writes it back unchanged; this build knows none. Data that holds identities or depends on typed state must be named in `requires` instead. |
 
 A key the table does not list is refused at every level, because a reader that ignored it would drop it on the next
@@ -1335,8 +1336,8 @@ under the parent node and the property name there (`""` for an object node). It 
 An object without an entry in `state` is preserved, not modeled: bound, it is the baseline node as it is; unbound, it
 is the class-only placeholder of an unsupported track.
 
-`typed` (a boolean) says whether the object has typed state. The body must hold a `state` entry for exactly the objects
-with `typed: true`; any other file is refused. The class cannot decide this, because an object that the import cannot
+`typed` (a boolean) says whether the object has typed state. An object with `typed: false` and a `state` entry is
+refused. One with `typed: true` and no `state` entry has lost it ([missing data](#missing-data)). The class cannot decide this, because an object that the import cannot
 present, such as a vector with unreadable samples, has no typed state whatever its class.
 
 **`state` entries.** `family` (`"panel"`, `"clip"`, `"video"`, `"clip-control"`, `"coordinates"`, `"point-mass"` or
@@ -1448,8 +1449,9 @@ revision, older or newer:
   included; typed, unedited state of a class this reader does not type follows the reader the same way;
 - a field that a later build adds may be missing from a file saved before that: a bound object takes this reader's
   reading of it, at any revision. **Every field that the first version-7 writer stores is required**
-  (`detail::isFirstVersion7Field`, a fixed list), and a file without one is refused at any revision. Opening it would
-  put back the baseline's value and lose the edit without a message.
+  (`detail::isFirstVersion7Field`, a fixed list). In a file without one, the value was lost, at any revision
+  ([missing data](#missing-data)). The baseline's value never replaces it, because that could undo an edit without a
+  message.
 
 Values without known associations keep the revision they follow, a newer one included.
 
@@ -1459,6 +1461,56 @@ bindings as before. Version 5 then wrote `bindings: null`, so the note lasted on
 back verbatim as `staleBindings.trackOrdinals` with stale associations, and the note returns on every open (#317).
 Bindings that still name the source's tracks although the typed import cannot hold the stored model stay available
 to B1's writers after a version-7 reopen, as after a version-5 one.
+
+### Missing data
+
+Two kinds of damage do not always stop a file from opening: an object with `typed: true` and no `state` entry, and a
+`state` entry without a required field. All other damage is refused, as above. MoTrack looks for both before it uses
+any value. **It never replaces lost data with a default or with the baseline's value.**
+
+| What is missing | What happens |
+| --- | --- |
+| A live track's `name`; the panel's `description`, `selectedtrack` or `semantic_version`; the clip control's `rate`, `frame` or `looping` | The object opens with no value there. |
+| A live point mass's or vector's `framedata` (its marks or samples), with or without other fields; or its whole `state` entry | The track is **withheld**: it stays in the list of tracks and cannot be shown. The rest of its state is kept as it was read and is not used. |
+| Only a track's `mass` or `keyFrames`, with or without its name | The file is refused. |
+| Any other field, or the whole `state` entry, of the panel, clip, video, clip control or axes, and anything of a removed object | The file is refused. |
+
+A refused file gives a `MissingDataError` that lists everything that stops it from opening. If nothing does, the
+document opens native-only, so no value can come from the baseline. Known associations become stale, and the sidecar
+entries that had paths stay in `staleBindings`. As for any document that becomes stale, removed objects leave it, so
+a saved copy does not have them. Other associations do not change. **No Tracker file can be exported while anything
+is listed** (`MissingDataExportError`), also from a project that has no baseline. One such project in an archive is
+enough to refuse the whole archive.
+
+**The list.** `missing` holds one record per object, in ascending order of identity: `object` (its identity), `class`
+and exactly one of:
+
+- `fields`: the lost field ids, in ascending order. The object is shown without them. While such a field still has no
+  value, its entry in `state` is `{"lost": true}`. A required field that is absent is always new damage, even when it
+  is listed.
+- `withheld`, for a track whose sidecar entry is live and unbound, with `typed: false` and no label. It is
+  `{"all": true}`, or holds `fields` as above and `kept`, the remaining `state` entry. If `kept` is absent, all of the
+  track's state is now lost. A required field that is in neither place is new damage and is added to `fields`. The
+  track's name comes only from `kept`.
+
+The list says what was lost, not what is missing now. Setting a listed field or deleting its track keeps the record.
+Contradictions are refused, such as a field that is both listed and kept, another class, an unlisted `{"lost": true}`
+or a record that names no object. The only record that can outlive its object is one for a deleted track that had
+lost its name.
+
+```json
+"missing": [
+  {"object": "1", "class": "org.opensourcephysics.cabrillo.tracker.PointMass", "fields": ["name"]},
+  {"object": "2", "class": "org.opensourcephysics.cabrillo.tracker.Vector",
+   "withheld": {"fields": ["framedata"], "kept": {"family": "vector", "fields": {"name": {"value": "v"}}}}}
+]
+```
+
+**The original file.** If opening a file finds damage that it does not list, MoTrack protects that file from its own
+saves while any copy of the document is open, including after a save to another file. It protects the file first and
+then reads it again. If the contents differ from what it opened, opening fails and nothing stays protected. For a
+group, every member holds the protection. A file that lists all of its damage is not protected, so a saved copy can
+be saved again. A file with no missing data has no `missing` key, and its bytes are unchanged.
 
 ### Writing
 

@@ -13,6 +13,7 @@ namespace motrack
 {
 
 class TrackerArchive;
+struct ProtectedOriginal;
 inline constexpr qint64 MAX_WORKSPACE_JSON_BYTES = qint64{128} * 1024 * 1024;
 /// The most nested objects and arrays, the outermost included. Qt parses and writes JSON recursively: it parses up to
 /// 1024 levels and has no limit for writing. Worker threads can have a stack of only 1 MB (Windows) or 512 KB (macOS),
@@ -32,6 +33,11 @@ struct WorkspaceStorage
 void requireWorkspaceJsonDepth(const QJsonObject& object);
 /// Read legacy/plain JSON or a bounded native ZIP with exactly project.json and tracker/source.trz.
 [[nodiscard]] WorkspaceStorage readWorkspaceStorage(const QString& path, const std::atomic_bool* cancelled);
+/// Protects a file in which `storage` was found to be damaged, until the last copy of the result is gone. It protects
+/// the file first, and then reads it again, so it fails if the file is no longer the one that was read: then the
+/// protection would be of another file. Throws ProjectError, or DestinationCheckCancelled.
+[[nodiscard]] std::shared_ptr<const ProtectedOriginal>
+protectWorkspaceStorage(const QString& path, const WorkspaceStorage& storage, const std::atomic_bool* cancelled);
 enum class WorkspaceWriteProgress : std::uint8_t
 {
     ArchiveChunkWritten,

@@ -657,7 +657,12 @@ TEST(TrackerDocument, ImportingNeverWithholdsATrack)
     // Unsupported classes, and typed classes that the import cannot present.
     const auto document = import(panel(
         "<property name='tracks' type='collection' class='java.util.ArrayList'>" + track("PointMass", "A", marks(mark(0, "1.0", "1.0"))) +
-        track("CenterOfMass", "cm", collection("masses", text("item", "A"))) + track("FutureTrack", "f", "") + "</property>"));
+        track("CenterOfMass", "cm", collection("masses", text("item", "A"))) + track("FutureTrack", "f", "") +
+        track("Vector",
+              "broken",
+              "<property name='framedata' type='array' class='[L" + cls("Vector$FrameData") + ";'>" + vectorFrame(0, "NaN") +
+                  "</property>") +
+        "</property>"));
     std::size_t unknown = 0;
     for (const auto& object : document.objects())
     {
@@ -667,7 +672,8 @@ TEST(TrackerDocument, ImportingNeverWithholdsATrack)
             EXPECT_FALSE(state->withheld) << object.className;
         }
     }
-    EXPECT_GE(unknown, 2u);
+    EXPECT_EQ(named(document, cls("Vector")).family(), Family::Unknown);
+    EXPECT_EQ(unknown, 3u);
 }
 
 TEST(TrackerDocument, FrameSeriesCopiesOneChunkPerEdit)

@@ -71,6 +71,9 @@ struct NativeReader
 /// a string unless the string is escaped, so this writes the character as the escape `\\ufeff`.
 [[nodiscard]] QByteArray nativeJson(const QJsonObject& object);
 
+/// Whether the open that gave this document found lost data that its file did not list.
+[[nodiscard]] bool foundMissingData(const WorkspaceDocument& document);
+
 /// Whether a body read back holds what `document` holds: the typed state, the media fields, the archive association,
 /// the stale bindings and the extension data. The writers check it before they replace a file.
 [[nodiscard]] bool sameNativeDocument(const WorkspaceDocument& left, const WorkspaceDocument& right);

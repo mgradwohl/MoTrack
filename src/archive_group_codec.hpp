@@ -4,6 +4,11 @@
 
 #include <QJsonObject>
 
+namespace motrack
+{
+struct WorkspaceStorage;
+}
+
 namespace motrack::detail
 {
 
@@ -12,5 +17,8 @@ namespace motrack::detail
 /// Shared by the dedicated group reader and complete workspace input dispatch.
 [[nodiscard]] ArchiveGroup
 decodeArchiveGroup(const QJsonObject& input, std::shared_ptr<const TrackerArchive> archive, const std::atomic_bool* cancelled);
+
+/// The same for a group: one damaged member protects the file, through every member.
+void protectDamagedOriginal(ArchiveGroup& group, const QString& path, const WorkspaceStorage& storage, const std::atomic_bool* cancelled);
 
 } // namespace motrack::detail

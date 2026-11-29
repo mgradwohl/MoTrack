@@ -528,8 +528,21 @@ WorkspaceDocument importTrackerDocument(const QString& path)
 
 WorkspaceDocument readWorkspaceDocument(const QString& path, const std::atomic_bool* cancelled)
 {
-    auto storage = readWorkspaceStorage(path, cancelled);
-    return detail::decodeWorkspaceDocument(parseWorkspaceJson(storage.json), std::move(storage.archive));
+    const auto storage = readWorkspaceStorage(path, cancelled);
+    auto document = detail::decodeWorkspaceDocument(parseWorkspaceJson(storage.json), storage.archive);
+    detail::protectDamagedOriginal(document, path, storage, cancelled);
+    return document;
+}
+
+void detail::protectDamagedOriginal(WorkspaceDocument& document,
+                                    const QString& path,
+                                    const WorkspaceStorage& storage,
+                                    const std::atomic_bool* cancelled)
+{
+    if (foundMissingData(document))
+    {
+        document.protectedOriginal = protectWorkspaceStorage(path, storage, cancelled);
+    }
 }
 
 WorkspaceDocument detail::decodeWorkspaceDocument(const QJsonObject& input, std::shared_ptr<const TrackerArchive> payload)

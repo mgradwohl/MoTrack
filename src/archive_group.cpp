@@ -109,8 +109,26 @@ QUuid appendArchiveGroupDocument(ArchiveGroup& group, WorkspaceDocument document
 
 ArchiveGroup readArchiveGroup(const QString& path, const std::atomic_bool* cancelled)
 {
-    auto storage = readWorkspaceStorage(path, cancelled);
-    return detail::decodeArchiveGroup(parseWorkspaceJson(storage.json), std::move(storage.archive), cancelled);
+    const auto storage = readWorkspaceStorage(path, cancelled);
+    auto group = detail::decodeArchiveGroup(parseWorkspaceJson(storage.json), storage.archive, cancelled);
+    detail::protectDamagedOriginal(group, path, storage, cancelled);
+    return group;
+}
+
+void detail::protectDamagedOriginal(ArchiveGroup& group,
+                                    const QString& path,
+                                    const WorkspaceStorage& storage,
+                                    const std::atomic_bool* cancelled)
+{
+    if (std::ranges::any_of(group.members, [](const auto& member) { return foundMissingData(member.document); }))
+    {
+        // One damaged member protects the file, so every member keeps it: any of them can be the last one open.
+        const auto original = protectWorkspaceStorage(path, storage, cancelled);
+        for (auto& member : group.members)
+        {
+            member.document.protectedOriginal = original;
+        }
+    }
 }
 
 ArchiveGroup

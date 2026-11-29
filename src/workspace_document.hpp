@@ -2,7 +2,9 @@
 
 #include "frame_time_base.hpp"
 #include "legacy_project.hpp"
+#include "missing_data.hpp"
 #include "model/tracker_document.hpp"
+#include "protected_originals.hpp"
 
 #include <QHash>
 #include <QJsonObject>
@@ -71,6 +73,12 @@ struct WorkspaceDocument // NOLINT(bugprone-exception-escape)
     /// `{"trackOrdinals": [...]}`; the identity sidecar of a version-7 file whose bindings no longer hold is
     /// `{"objects": [...]}`. Null without stale associations, and while `trackerBindingsKept` holds the bindings.
     QJsonValue staleBindings = QJsonValue::Null;
+    /// What the project has lost, in ascending order of the identities. It is saved, nothing removes a record, and
+    /// while there is one, the document has no known associations and cannot be exported to Tracker.
+    std::vector<MissingData> missingData = {};
+    /// Runtime: this open found lost data that the file did not list, so MoTrack must not replace that file. Every
+    /// copy of the document protects it, also after the project was saved to another file. Never serialized.
+    std::shared_ptr<const ProtectedOriginal> protectedOriginal = {};
     /// Native version 7's `extensions`: named MoTrack data this build does not know, written back unchanged.
     QJsonObject nativeExtensions = {};
     // Runtime source locations captured when opening a desktop document. Never serialized.

@@ -7,6 +7,11 @@
 #include <memory>
 #include <optional>
 
+namespace motrack
+{
+struct WorkspaceStorage;
+}
+
 namespace motrack::detail
 {
 
@@ -29,6 +34,12 @@ struct ReducedDocument
 /// Accepts standalone documents of versions 1–5 and 7; group-envelope dispatch belongs to the group reader. Versions
 /// 1–5 open into a typed document through `typedDocumentFromReduced` (docs/tracker-document.md, "Reading versions
 /// 1–6"), version 7 through `decodeNativeDocument`. A higher version is refused with a message naming a newer MoTrack.
+/// Protects the file at `path`, which `storage` was read from, if this open found lost data in it. Decoding cannot do
+/// it, because it does not know the file. Everything that reads and decodes a file to open it must call this.
+void protectDamagedOriginal(WorkspaceDocument& document,
+                            const QString& path,
+                            const WorkspaceStorage& storage,
+                            const std::atomic_bool* cancelled);
 [[nodiscard]] WorkspaceDocument decodeWorkspaceDocument(const QJsonObject& input, std::shared_ptr<const TrackerArchive> archive);
 /// Produces the version-7 body (native_document.hpp) without serializing or duplicating the archive payload, and
 /// decodes it again: a body that would not reopen as the document it was written from throws ProjectError, so no

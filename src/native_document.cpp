@@ -596,7 +596,8 @@ QJsonObject writeEntry(const model::TrackerDocument& document, const ObjectSlot&
                       {"path", object.binding ? writePath(*document.baseline(), *object.binding) : QJsonValue(QJsonValue::Null)},
                       {"state", object.state == ObjectState::Live ? "live" : "removed"},
                       {"typed", object.family() != Family::Unknown}};
-    if (const auto* unknown = std::get_if<model::UnknownState>(object.value.get()); unknown && unknown->label && !object.binding)
+    if (const auto* unknown = std::get_if<model::UnknownState>(object.value.get());
+        unknown && unknown->label && !unknown->withheld && !object.binding)
     {
         entry.insert("label", text(*unknown->label));
     }
@@ -661,6 +662,11 @@ struct StoredObject
     /// for an inserted element, its value for a changed or deleted one.
     bool framesEdited = false;
     std::map<std::int32_t, CommandValue> frameBase;
+    /// Fields that every version-7 file stores and this one does not, so they were lost.
+    std::set<std::string, std::less<>> missing;
+    /// Fields that the writer marked as lost, and that have had no value since.
+    std::set<std::string, std::less<>> lost;
+    QJsonObject json; ///< As stored, for what a withheld track keeps.
     /// Fields of the family that the state does not store, by field id: an earlier build wrote it before the family
     /// typed them. A bound object takes this reader's reading of them; an unbound one saves none.
     std::set<std::string, std::less<>> absent;
@@ -769,6 +775,27 @@ void requireLoadable(const TypedValue& value)
     }
 }
 
+/// Whether an object can be shown without this field, because no result depends on it.
+bool isShownWithout(Family family, std::string_view field)
+{
+    switch (family)
+    {
+    case Family::PointMass:
+    case Family::Vector:
+        return field == "name";
+    case Family::Panel:
+        return field == "description" || field == "selectedtrack" || field == "semantic_version";
+    case Family::ClipControl:
+        return field == "rate" || field == "frame" || field == "looping";
+    case Family::Clip:
+    case Family::Video:
+    case Family::Coordinates:
+    case Family::Unknown:
+        break;
+    }
+    return false;
+}
+
 StoredObject readState(const QJsonValue& input, const detail::NativeReader& reader)
 {
     const auto object = readObject(input, "an object's state is not an object.");
@@ -783,6 +810,7 @@ StoredObject readState(const QJsonValue& input, const detail::NativeReader& read
     StoredObject stored;
     stored.family = *family;
     stored.value = emptyValue(*family);
+    stored.json = object;
     const auto fields = readObject(object.value("fields"), "an object's fields are not an object.");
     for (auto key = fields.constBegin(); key != fields.constEnd(); ++key)
     {
@@ -796,12 +824,19 @@ StoredObject readState(const QJsonValue& input, const detail::NativeReader& read
         const auto id = text(field.id);
         if (!fields.contains(id))
         {
-            // Reading the baseline's value here would silently undo an edit in a damaged file.
-            require(!reader.requiresField(*family, field.id), "a typed object does not store the field \"" + std::string(field.id) + "\".");
-            stored.absent.emplace(field.id);
+            // Only a field that a later build added is absent in a whole file. Reading the baseline's value for any
+            // other one would silently undo an edit, so it stays without a value and is listed (resolveMissing).
+            (reader.requiresField(*family, field.id) ? stored.missing : stored.absent).emplace(field.id);
             continue;
         }
         const auto entry = readObject(fields.value(id), "a field is not an object.");
+        if (entry.contains("lost"))
+        {
+            require(entry.size() == 1 && entry.value("lost").isBool() && entry.value("lost").toBool() && isShownWithout(*family, field.id),
+                    "a field is marked as lost in a way that the format does not allow.");
+            stored.lost.emplace(field.id);
+            continue;
+        }
         if (field.kind == FieldKind::Scalar)
         {
             requireKeys(entry, {QLatin1StringView("value"), QLatin1StringView("base")}, "a field");
@@ -1114,6 +1149,8 @@ struct Body
     std::uint64_t countdownLowWater = model::COUNTDOWN_START;
     std::uint32_t readerRevision = 0;
     model::MediaExtension media;
+    /// The withheld tracks and their names, if the file still holds them. They have no state any more.
+    std::unordered_map<ObjectId, std::optional<std::string>> withheld;
 };
 
 /// The identity rules of a body, which hold whatever the reader: an identity is used once, lies in the range it was
@@ -1135,10 +1172,9 @@ void requireIdentities(const Body& body)
     }
     for (const auto& entry : body.entries)
     {
-        // The class cannot decide this: an object that the import cannot present is Unknown whatever its class.
-        // Without the check, a typed object whose state is lost would open as its baseline or lose all it holds.
-        require(entry.typed == body.state.contains(entry.id),
-                entry.typed ? "a typed object has no state." : "an object that is not typed has a state.");
+        // The class cannot decide this: an object that the import cannot present is Unknown whatever its class. A typed
+        // object without a state has lost it (resolveMissing).
+        require(entry.typed || !body.state.contains(entry.id), "an object that is not typed has a state.");
     }
     for (const auto& [id, stored] : body.state)
     {
@@ -1151,6 +1187,311 @@ void requireIdentities(const Body& body)
             require(!stored.edited() && stored.boundFrames.empty(), "an object without a baseline path records baseline readings.");
         }
     }
+}
+
+// Missing data (docs/native-format.md, "Missing data").
+
+/// One entry of `missing`, as stored.
+struct MissingRecord
+{
+    ObjectId object{};
+    std::string className;
+    std::vector<std::string> fields; ///< Empty for a withheld track that has lost everything.
+    bool withheld = false;
+    std::optional<StoredObject> kept;
+};
+
+std::vector<std::string> readMissingFields(const QJsonValue& input)
+{
+    std::vector<std::string> fields;
+    for (const auto& entry : readArray(input, "the missing fields are not a list."))
+    {
+        fields.push_back(readString(entry, "a missing field is not a string."));
+        require(fields.size() == 1 || fields[fields.size() - 2] < fields.back(), "the missing fields are not in ascending order.");
+    }
+    require(!fields.empty(), "a record of missing data names no field.");
+    return fields;
+}
+
+std::vector<MissingRecord> readMissing(const QJsonValue& input, const detail::NativeReader& reader)
+{
+    std::vector<MissingRecord> records;
+    const auto entries = readArray(input, "the missing data is not a list.");
+    require(!entries.isEmpty(), "the list of missing data is empty.");
+    for (const auto& entry : entries)
+    {
+        const auto object = readObject(entry, "a record of missing data is not an object.");
+        requireKeys(object,
+                    {QLatin1StringView("object"), QLatin1StringView("class"), QLatin1StringView("fields"), QLatin1StringView("withheld")},
+                    "a record of missing data");
+        require(object.contains("fields") != object.contains("withheld"), "a record of missing data does not have exactly one form.");
+        MissingRecord record;
+        record.object = ObjectId{readIdentity(object.value("object"), "a record of missing data has no valid identity.")};
+        record.className = readString(object.value("class"), "a record of missing data has no class.");
+        require(records.empty() || records.back().object.value < record.object.value,
+                "the records of missing data are not in ascending order of their identities.");
+        if (object.contains("fields"))
+        {
+            record.fields = readMissingFields(object.value("fields"));
+            records.push_back(std::move(record));
+            continue;
+        }
+        record.withheld = true;
+        const auto withheld = readObject(object.value("withheld"), "a withheld track is not an object.");
+        requireKeys(withheld, {QLatin1StringView("all"), QLatin1StringView("fields"), QLatin1StringView("kept")}, "a withheld track");
+        require(withheld.contains("all") != withheld.contains("fields"), "a withheld track does not have exactly one form.");
+        if (withheld.contains("all"))
+        {
+            require(withheld.value("all").isBool() && withheld.value("all").toBool() && !withheld.contains("kept"),
+                    "a withheld track that lost everything keeps something.");
+        }
+        else
+        {
+            record.fields = readMissingFields(withheld.value("fields"));
+            if (withheld.contains("kept"))
+            {
+                record.kept = readState(withheld.value("kept"), reader);
+            }
+        }
+        records.push_back(std::move(record));
+    }
+    return records;
+}
+
+/// The family of a track class that can be typed, or Unknown for any other class.
+Family trackFamily(std::string_view className)
+{
+    return className == tracker::POINT_MASS_CLASS ? Family::PointMass
+           : className == tracker::VECTOR_CLASS   ? Family::Vector
+                                                  : Family::Unknown;
+}
+
+std::optional<std::string> trackName(const TypedValue& value)
+{
+    if (const auto* mass = std::get_if<model::PointMassState>(&value); mass != nullptr && mass->name)
+    {
+        return *mass->name;
+    }
+    if (const auto* vector = std::get_if<model::VectorState>(&value); vector != nullptr && vector->name)
+    {
+        return *vector->name;
+    }
+    return std::nullopt;
+}
+
+MissingData missingData(const Entry& entry)
+{
+    return {.object = entry.id, .className = entry.className, .name = {}, .withheld = false, .fields = {}, .kept = {}};
+}
+
+void addMissing(MissingData& data, Family family, std::string_view field, bool foundNow)
+{
+    data.fields.push_back({.id = std::string(field), .kind = missingKind(family, field), .foundNow = foundNow});
+}
+
+/// The state of a track that will be withheld, without the fields that have no value.
+QJsonObject keptState(const StoredObject& stored)
+{
+    auto fields = stored.json.value("fields").toObject();
+    for (const auto& field : stored.lost)
+    {
+        fields.remove(text(field));
+    }
+    auto kept = stored.json;
+    kept.insert("fields", fields);
+    return kept;
+}
+
+/// A track that the file lists as withheld. What it lost since then is added.
+MissingData withheldBefore(const Entry& entry, const MissingRecord& record, const detail::NativeReader& reader)
+{
+    require(entry.role == Role::Track && entry.state == ObjectState::Live && !entry.typed && !entry.path && !entry.label,
+            "a withheld object is not an unbound, live track without typed state.");
+    const auto family = trackFamily(entry.className);
+    require(entry.className == record.className && family != Family::Unknown, "a withheld track has another class than its record.");
+    auto data = missingData(entry);
+    data.withheld = true;
+    if (!record.kept)
+    {
+        // Either it had lost everything, or it has lost what was kept.
+        data.fields = {{.id = {}, .kind = MissingKind::WholeObject, .foundNow = !record.fields.empty()}};
+        return data;
+    }
+    require(record.kept->family == family && record.kept->lost.empty(), "what a withheld track keeps contradicts its record.");
+    for (const auto& field : record.fields)
+    {
+        // Not a required field of the family, or one that is kept too.
+        require(reader.requiresField(family, field) && record.kept->missing.contains(field),
+                "a withheld track lists the field \"" + field + "\", which it keeps or does not have.");
+    }
+    for (const auto& field : record.kept->missing)
+    {
+        addMissing(data, family, field, std::ranges::find(record.fields, field) == record.fields.end());
+    }
+    data.kept = record.kept->json;
+    data.name = trackName(record.kept->value).value_or(std::string{});
+    return data;
+}
+
+/// Finds what the file lost before anything uses its values: what it lists, and what is missing from it. Tracks that
+/// cannot be shown without it leave the typed state and are withheld. Throws MissingDataError, with all that it found,
+/// when the file cannot be opened without what it lost.
+std::vector<MissingData> resolveMissing(Body& body, const std::vector<MissingRecord>& records, const detail::NativeReader& reader)
+{
+    std::unordered_map<ObjectId, const MissingRecord*> unused;
+    for (const auto& record : records)
+    {
+        unused.emplace(record.object, &record);
+    }
+    std::vector<MissingData> result;
+    std::vector<MissingData> refused;
+    for (const auto& entry : body.entries)
+    {
+        const auto listed = unused.find(entry.id);
+        const auto* record = listed == unused.end() ? nullptr : listed->second;
+        if (record != nullptr)
+        {
+            unused.erase(listed);
+        }
+        if (record != nullptr && record->withheld)
+        {
+            auto data = withheldBefore(entry, *record, reader);
+            // The name can be empty and still be saved, so it is asked for again.
+            body.withheld.emplace(entry.id, record->kept ? trackName(record->kept->value) : std::nullopt);
+            result.push_back(std::move(data));
+            continue;
+        }
+        require(record == nullptr || (entry.typed && entry.className == record->className),
+                "a record of missing data names another kind of object.");
+        if (!entry.typed)
+        {
+            continue;
+        }
+        auto data = missingData(entry);
+        const auto found = body.state.find(entry.id);
+        if (found == body.state.end())
+        {
+            data.fields = {{.id = {}, .kind = MissingKind::WholeObject, .foundNow = true}};
+            if (entry.role != Role::Track || entry.state != ObjectState::Live || trackFamily(entry.className) == Family::Unknown)
+            {
+                refused.push_back(std::move(data));
+                continue;
+            }
+            data.withheld = true;
+            body.withheld.emplace(entry.id, std::nullopt);
+            result.push_back(std::move(data));
+            continue;
+        }
+        const auto& stored = found->second;
+        const auto& fields = record != nullptr ? record->fields : std::vector<std::string>{};
+        for (const auto& field : fields)
+        {
+            require(isShownWithout(stored.family, field) && reader.requiresField(stored.family, field),
+                    "a record of missing data lists the field \"" + field + "\", which its object cannot be shown without.");
+        }
+        for (const auto& field : stored.lost)
+        {
+            require(std::ranges::find(fields, field) != fields.end(), "a field is marked as lost and not listed.");
+        }
+        if (fields.empty() && stored.missing.empty())
+        {
+            continue;
+        }
+        const auto family = stored.family;
+        const auto name = trackName(stored.value);
+        data.name = name.value_or(std::string{});
+        const bool shown = std::ranges::all_of(stored.missing, [family](const auto& field) { return isShownWithout(family, field); });
+        // Without its marks or samples there is nothing to show of a track, whatever else it has lost.
+        const bool withhold = !shown && entry.role == Role::Track && entry.state == ObjectState::Live &&
+                              trackFamily(entry.className) == family && stored.missing.contains("framedata");
+        std::set<std::string, std::less<>> all = stored.missing;
+        if (withhold)
+        {
+            all.insert(stored.lost.begin(), stored.lost.end());
+        }
+        else
+        {
+            all.insert(fields.begin(), fields.end());
+        }
+        for (const auto& field : all)
+        {
+            addMissing(data, family, field, stored.missing.contains(field));
+        }
+        if (withhold)
+        {
+            data.withheld = true;
+            data.kept = keptState(stored);
+            body.withheld.emplace(entry.id, name);
+            body.state.erase(found);
+            result.push_back(std::move(data));
+            continue;
+        }
+        // Opening unbinds the document, and removed objects leave it, so a record could not name one.
+        (shown && (stored.missing.empty() || entry.state == ObjectState::Live) ? result : refused).push_back(std::move(data));
+    }
+    for (const auto& [id, record] : unused)
+    {
+        // A track that was shown without its name and has been deleted. The project still lost data.
+        const bool issued = id.value < body.nextObjectId || id.value >= body.countdownLowWater;
+        const auto family = trackFamily(record->className);
+        require(!record->withheld && issued && family != Family::Unknown && record->fields == std::vector<std::string>{"name"},
+                "a record of missing data names no object.");
+        MissingData data{.object = id, .className = record->className, .name = {}, .withheld = false, .fields = {}, .kept = {}};
+        addMissing(data, family, "name", false);
+        result.push_back(std::move(data));
+    }
+    if (!refused.empty())
+    {
+        std::ranges::sort(refused, {}, [](const MissingData& data) { return data.object.value; });
+        throw MissingDataError(std::move(refused));
+    }
+    std::ranges::sort(result, {}, [](const MissingData& data) { return data.object.value; });
+    return result;
+}
+
+QJsonObject writeMissing(const MissingData& data)
+{
+    QJsonObject record{{"object", writeIdentity(data.object.value)}, {"class", text(data.className)}};
+    QJsonArray fields;
+    for (const auto& field : data.fields)
+    {
+        fields.append(text(field.id));
+    }
+    if (!data.withheld)
+    {
+        record.insert("fields", fields);
+    }
+    else if (data.kept.isEmpty())
+    {
+        record.insert("withheld", QJsonObject{{"all", true}});
+    }
+    else
+    {
+        record.insert("withheld", QJsonObject{{"fields", fields}, {"kept", data.kept}});
+    }
+    return record;
+}
+
+/// Writes the listed fields that still have no value as lost. An unsaved value looks the same in memory, so only the
+/// list can tell them apart.
+void markLost(QJsonObject& state, const MissingData& data)
+{
+    static const QJsonObject unsaved{{"value", QJsonObject{{"unread", "missing"}}}};
+    auto fields = state.value("fields").toObject();
+    for (const auto& field : data.fields)
+    {
+        if (const auto id = text(field.id); fields.value(id).toObject() == unsaved)
+        {
+            fields.insert(id, QJsonObject{{"lost", true}});
+        }
+    }
+    state.insert("fields", fields);
+}
+
+/// Whether two lists of missing data are saved alike.
+bool sameMissing(const std::vector<MissingData>& left, const std::vector<MissingData>& right)
+{
+    return std::ranges::equal(left, right, [](const auto& a, const auto& b) { return writeMissing(a) == writeMissing(b); });
 }
 
 std::shared_ptr<const TypedValue> shared(TypedValue value)
@@ -1183,6 +1524,11 @@ std::vector<ObjectSlot> storedObjects(const Body& body, bool unbind)
         const auto stored = body.state.find(entry.id);
         if (bound && entry.state == ObjectState::Removed)
         {
+            continue;
+        }
+        if (const auto withheld = body.withheld.find(entry.id); withheld != body.withheld.end())
+        {
+            objects.push_back(slotOf(entry, std::nullopt, shared(model::UnknownState{.label = withheld->second, .withheld = true})));
             continue;
         }
         if (stored != body.state.end())
@@ -1490,6 +1836,12 @@ QByteArray detail::nativeJson(const QJsonObject& object)
     return bytes;
 }
 
+bool detail::foundMissingData(const WorkspaceDocument& document)
+{
+    return std::ranges::any_of(document.missingData,
+                               [](const MissingData& data) { return std::ranges::any_of(data.fields, &MissingField::foundNow); });
+}
+
 bool detail::sameNativeDocument(const WorkspaceDocument& left, const WorkspaceDocument& right)
 {
     // Member identities are NFC (#308); a document may still hold the spelling it was given.
@@ -1511,7 +1863,8 @@ bool detail::sameNativeDocument(const WorkspaceDocument& left, const WorkspaceDo
            left.movie == right.movie && left.useDisplayOrientation == right.useDisplayOrientation &&
            left.alignMovieToClip == right.alignMovieToClip && left.archiveReference == right.archiveReference &&
            left.archivePayload == right.archivePayload && member(left) == member(right) &&
-           storedStaleBindings(left) == storedStaleBindings(right) && left.nativeExtensions == right.nativeExtensions;
+           storedStaleBindings(left) == storedStaleBindings(right) && left.nativeExtensions == right.nativeExtensions &&
+           sameMissing(left.missingData, right.missingData);
 }
 
 QJsonObject detail::encodeNativeDocument(const WorkspaceDocument& document, const NativeReader& reader)
@@ -1529,6 +1882,15 @@ QJsonObject detail::encodeNativeDocument(const WorkspaceDocument& document, cons
         }
     }
     const bool known = project.associations() == Associations::Known;
+    std::unordered_map<ObjectId, const MissingData*> missing;
+    for (const auto& data : document.missingData)
+    {
+        missing.emplace(data.object, &data);
+    }
+    if (known && !missing.empty())
+    {
+        throw ProjectError("This project cannot be saved: it has lost data, and its values could be taken from its Tracker source.");
+    }
     // The writer's reading of the baseline, which the edited fields of bound objects record.
     std::unordered_map<std::size_t, std::shared_ptr<const TypedValue>> readings;
     if (known)
@@ -1548,13 +1910,19 @@ QJsonObject detail::encodeNativeDocument(const WorkspaceDocument& document, cons
     }
     QJsonArray objects;
     QJsonObject state;
+    std::size_t withheldWritten = 0;
     for (const auto& object : project.objects())
     {
-        if (const auto* unknown = std::get_if<model::UnknownState>(object.value.get()); unknown != nullptr && unknown->withheld)
+        const auto* unknown = std::get_if<model::UnknownState>(object.value.get());
+        const bool withheld = unknown != nullptr && unknown->withheld;
+        const auto found = missing.find(object.id);
+        const auto* data = found == missing.end() ? nullptr : found->second;
+        if (withheld != (data != nullptr && data->withheld))
         {
-            // Its record is not written yet. Without one, it would open as an ordinary unsupported track.
-            throw ProjectError("This project cannot be saved: it holds a track whose data was lost.");
+            // Without its record, a withheld track would open as an ordinary unsupported one.
+            throw ProjectError("This project cannot be saved: its list of lost data does not match its tracks.");
         }
+        withheldWritten += withheld ? 1U : 0U;
         objects.append(writeEntry(project, object));
         if (object.family() == Family::Unknown)
         {
@@ -1568,6 +1936,10 @@ QJsonObject detail::encodeNativeDocument(const WorkspaceDocument& document, cons
             reading = found != readings.end() && model::familyOf(*found->second) == object.family() ? found->second.get() : nullptr;
         }
         auto stored = writeState(object, reading);
+        if (data != nullptr)
+        {
+            markLost(stored, *data);
+        }
         if (object.state == ObjectState::Removed)
         {
             // Nothing edits a removed object, so it records no readings; its elements still name the nodes they hold.
@@ -1581,6 +1953,10 @@ QJsonObject detail::encodeNativeDocument(const WorkspaceDocument& document, cons
             stored.insert("fields", fields);
         }
         state.insert(QString::fromStdString(std::to_string(object.id.value)), stored);
+    }
+    if (std::cmp_not_equal(withheldWritten, std::ranges::count_if(document.missingData, &MissingData::withheld)))
+    {
+        throw ProjectError("This project cannot be saved: its list of lost data does not match its tracks.");
     }
     QJsonValue storedBaseline = QJsonValue::Null;
     if (baseline)
@@ -1621,6 +1997,15 @@ QJsonObject detail::encodeNativeDocument(const WorkspaceDocument& document, cons
     {
         output.insert("extensions", document.nativeExtensions);
     }
+    if (!document.missingData.empty())
+    {
+        QJsonArray records;
+        for (const auto& data : document.missingData)
+        {
+            records.append(writeMissing(data));
+        }
+        output.insert("missing", records);
+    }
     return output;
 }
 
@@ -1643,7 +2028,8 @@ detail::decodeNativeDocument(const QJsonObject& input, std::shared_ptr<const Tra
                  QLatin1StringView("objects"),
                  QLatin1StringView("state"),
                  QLatin1StringView("media"),
-                 QLatin1StringView("extensions")},
+                 QLatin1StringView("extensions"),
+                 QLatin1StringView("missing")},
                 "the document");
     for (const auto& feature : readArray(input.value("requires"), "the required features are not a list."))
     {
@@ -1733,6 +2119,9 @@ detail::decodeNativeDocument(const QJsonObject& input, std::shared_ptr<const Tra
         body.state.emplace(id, readState(item.value(), reader));
     }
     requireIdentities(body);
+    // Before anything uses the values, and before an object that has lost its state could leave the document.
+    result.missingData = resolveMissing(
+        body, input.contains("missing") ? readMissing(input.value("missing"), reader) : std::vector<MissingRecord>{}, reader);
     if (input.contains("extensions"))
     {
         result.nativeExtensions = readObject(input.value("extensions"), "the extensions are not an object.");
@@ -1762,7 +2151,8 @@ detail::decodeNativeDocument(const QJsonObject& input, std::shared_ptr<const Tra
     std::optional<model::TrackerDocument> document;
     if (associations == Associations::Known)
     {
-        if (auto bound = reading ? boundObjects(body, *source, *reading, sameRevision) : std::nullopt)
+        // With lost data, nothing may take a value of the baseline, so the document opens native-only.
+        if (auto bound = reading && result.missingData.empty() ? boundObjects(body, *source, *reading, sameRevision) : std::nullopt)
         {
             auto candidate = parts;
             candidate.objects = std::move(bound->objects);
@@ -1810,7 +2200,8 @@ detail::decodeNativeDocument(const QJsonObject& input, std::shared_ptr<const Tra
     result.trackerReading = static_cast<TrackerReading>(std::min(revision, model::CURRENT_READER_REVISION));
     // Values of another reading that could not follow this reader: explained on every open.
     result.trackerReadingOutdated = stale && result.trackerSourceRefusal.empty() && revision != reader.revision;
-    if (stale && result.trackerSourceRefusal.empty() && !result.trackerReadingOutdated)
+    // With lost data no Tracker writer may run, so the bindings stay as they are stored.
+    if (stale && result.trackerSourceRefusal.empty() && !result.trackerReadingOutdated && result.missingData.empty())
     {
         // Bindings of versions 4-6 that still name the baseline's tracks, though the typed document cannot hold them,
         // stay available to B1's writers, as before version 7 (WorkspaceDocument::trackerBindingsKept).

@@ -85,37 +85,6 @@ bool isCancelled(const std::atomic_bool* cancelled)
     return cancelled != nullptr && cancelled->load();
 }
 
-/// The contents of a file, or nothing if it cannot be read, changes while it is read, or the check is cancelled.
-std::optional<FileContents> readContents(const QString& path, const std::atomic_bool* cancelled)
-{
-    constexpr qsizetype BLOCK_BYTES = qsizetype{64} * 1024;
-    QFile input(path);
-    // A folder or a device is no project, and reading one could never end.
-    if (!QFileInfo(path).isFile() || !input.open(QIODevice::ReadOnly))
-    {
-        return std::nullopt;
-    }
-    const auto size = input.size();
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    std::vector<char> buffer(static_cast<std::size_t>(BLOCK_BYTES));
-    qint64 total = 0;
-    while (!isCancelled(cancelled))
-    {
-        const auto count = input.read(buffer.data(), BLOCK_BYTES);
-        if (count < 0 || count > size - total)
-        {
-            return std::nullopt;
-        }
-        if (count == 0)
-        {
-            return total == size ? std::optional(FileContents{.size = size, .sha256 = hash.result()}) : std::nullopt;
-        }
-        hash.addData(QByteArrayView(buffer.data(), count));
-        total += count;
-    }
-    return std::nullopt;
-}
-
 bool present(const QString& path)
 {
     const QFileInfo info(path);
@@ -180,7 +149,7 @@ class Destination
         {
             return false;
         }
-        const auto other = readContents(path, m_Cancelled);
+        const auto other = readFileContents(path, m_Cancelled);
         const auto& own = contents();
         return own && other && *own != *other ? std::optional(false) : std::nullopt;
     }
@@ -204,7 +173,7 @@ class Destination
     {
         if (!m_Read)
         {
-            m_Contents = readContents(m_Path, m_Cancelled);
+            m_Contents = readFileContents(m_Path, m_Cancelled);
             m_Read = true;
         }
         return m_Contents;
@@ -237,6 +206,36 @@ const char* refusal(DestinationCheck reason)
 
 } // namespace
 
+std::optional<FileContents> readFileContents(const QString& path, const std::atomic_bool* cancelled)
+{
+    constexpr qsizetype BLOCK_BYTES = qsizetype{64} * 1024;
+    QFile input(path);
+    // A folder or a device is no project, and reading one could never end.
+    if (!QFileInfo(path).isFile() || !input.open(QIODevice::ReadOnly))
+    {
+        return std::nullopt;
+    }
+    const auto size = input.size();
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    std::vector<char> buffer(static_cast<std::size_t>(BLOCK_BYTES));
+    qint64 total = 0;
+    while (!isCancelled(cancelled))
+    {
+        const auto count = input.read(buffer.data(), BLOCK_BYTES);
+        if (count < 0 || count > size - total)
+        {
+            return std::nullopt;
+        }
+        if (count == 0)
+        {
+            return total == size ? std::optional(FileContents{.size = size, .sha256 = hash.result()}) : std::nullopt;
+        }
+        hash.addData(QByteArrayView(buffer.data(), count));
+        total += count;
+    }
+    return std::nullopt;
+}
+
 QString detail::filePlace(const QString& path)
 {
     return QDir::fromNativeSeparators(physicalLocalFilePath(path));
@@ -257,7 +256,7 @@ std::shared_ptr<const ProtectedOriginal> protectOriginal(const QString& path, co
         list(claim);
     }
     observe(detail::ProtectionStep::Listed, physical);
-    auto contents = readContents(physical, cancelled);
+    auto contents = readFileContents(physical, cancelled);
     if (isCancelled(cancelled))
     {
         throw DestinationCheckCancelled();

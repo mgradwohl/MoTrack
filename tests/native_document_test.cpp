@@ -6,17 +6,21 @@
 #include "native_document.hpp"
 
 #include "archive_fixture.hpp"
+#include "archive_group.hpp"
 #include "legacy_view.hpp"
 #include "model/commands.hpp"
 #include "model/descriptors.hpp"
 #include "model/document_dump.hpp"
 #include "native_version5.hpp"
+#include "protected_originals.hpp"
 #include "tracker_archive.hpp"
+#include "tracker_writer.hpp"
 #include "workspace_document.hpp"
 #include "workspace_document_codec.hpp"
 #include "workspace_storage.hpp"
 
 #include <QByteArray>
+#include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -239,6 +243,59 @@ std::string refusal(const QJsonObject& body, const std::shared_ptr<const motrack
         return error.what();
     }
     return {};
+}
+
+/// The body without one field of one object's state.
+QJsonObject withoutField(QJsonObject body, ObjectId id, const char* field)
+{
+    auto state = body.value("state").toObject();
+    const auto key = QString::number(id.value);
+    auto object = state.value(key).toObject();
+    auto fields = object.value("fields").toObject();
+    if (!fields.contains(QString::fromLatin1(field)))
+    {
+        throw std::runtime_error("A test object does not store the field " + std::string(field));
+    }
+    fields.remove(QString::fromLatin1(field));
+    object.insert("fields", fields);
+    state.insert(key, object);
+    body.insert("state", state);
+    return body;
+}
+
+QJsonObject withoutState(QJsonObject body, ObjectId id)
+{
+    auto state = body.value("state").toObject();
+    const auto key = QString::number(id.value);
+    if (!state.contains(key))
+    {
+        throw std::runtime_error("A test object has no state.");
+    }
+    state.remove(key);
+    body.insert("state", state);
+    return body;
+}
+
+/// What a refused file lists as missing: each object's identity and its fields, in order.
+std::vector<std::string> refusedMissing(const QJsonObject& body)
+{
+    std::vector<std::string> result;
+    try
+    {
+        static_cast<void>(decodeNativeDocument(body, {}));
+        return {"opened"};
+    }
+    catch (const motrack::MissingDataError& error)
+    {
+        for (const auto& data : error.missing())
+        {
+            for (const auto& field : data.fields)
+            {
+                result.push_back(std::to_string(data.object.value) + ':' + (field.id.empty() ? "all" : field.id));
+            }
+        }
+    }
+    return result;
 }
 
 #define EXPECT_REFUSED(body, part)                                                                                                         \
@@ -775,6 +832,12 @@ TEST(NativeDocument, StaleBindingsPersistVerbatimAndTheNoteReturnsOnEveryOpen)
     EXPECT_EQ(keptAgain.trackerBindingsKept, kept.trackerBindingsKept);
     EXPECT_FALSE(motrack::trackerBindingsReset(keptAgain));
     EXPECT_EQ(keptAgain.project, kept.project);
+    // With lost data they are not used: they stay in the file as they are.
+    const auto lossy = decodeNativeDocument(withoutField(keptBody, kept.project.singleton(Role::Panel)->id, "description"), {});
+    EXPECT_EQ(lossy.missingData.size(), 1u);
+    EXPECT_FALSE(lossy.trackerBindingsKept);
+    EXPECT_EQ(lossy.staleBindings, keptBody.value("staleBindings"));
+    EXPECT_EQ(motrack::detail::encodeWorkspaceDocument(lossy).value("staleBindings"), keptBody.value("staleBindings"));
 
     // Values of an earlier reading that could not be migrated, and a refused source, keep their notes as well.
     const auto outdated = motrack::readWorkspaceDocument(fixture("native/v4-frame-shift.motrack"));
@@ -1388,13 +1451,25 @@ TEST(NativeDocument, RejectsInvalidTypedState)
     EXPECT_REFUSED(withMassState("family", "unknown"), "the typed family \"unknown\" is unknown");
     EXPECT_REFUSED(withMassField("color", QJsonObject{{"value", "red"}}), "the field \"color\" is unknown");
     // Every version-7 file stores these fields. One that lacks one is damaged: opening it with the baseline's value
-    // would undo the edit without a word, at any revision.
+    // would undo the edit without a word, at any revision. It is refused, or opens and lists what is missing.
     for (const auto revision : {motrack::model::CURRENT_READER_REVISION, motrack::model::CURRENT_READER_REVISION - 1})
     {
         for (const auto* const field : {"mass", "name", "framedata", "keyFrames"})
         {
-            EXPECT_REFUSED(with(withMassField(field, QJsonValue::Undefined), "readerRevision", static_cast<int>(revision)),
-                           "a typed object does not store the field \"" + std::string(field) + "\"");
+            const auto damaged = with(withMassField(field, QJsonValue::Undefined), "readerRevision", static_cast<int>(revision));
+            if (std::string_view(field) == "mass" || std::string_view(field) == "keyFrames")
+            {
+                EXPECT_EQ(refusedMissing(damaged), (std::vector{massKey.toStdString() + ':' + field}));
+                continue;
+            }
+            const auto opened = decodeNativeDocument(damaged, {});
+            EXPECT_EQ(opened.project.associations(), motrack::model::Associations::Stale);
+            ASSERT_EQ(opened.missingData.size(), 1u);
+            EXPECT_EQ(opened.missingData.front().object, massA.id);
+            EXPECT_EQ(opened.missingData.front().withheld, std::string_view(field) == "framedata");
+            ASSERT_EQ(opened.missingData.front().fields.size(), 1u);
+            EXPECT_EQ(opened.missingData.front().fields.front().id, field);
+            EXPECT_TRUE(opened.missingData.front().fields.front().foundNow);
         }
     }
     // A field that a later build adds is absent from earlier files, never an edit: a bound object takes the reader's
@@ -1530,43 +1605,429 @@ TEST(NativeDocument, RefusesAnObjectWhoseStateIsMissingOrUnexpected)
     document.project = withScalar(document.project, createdId, "mass", 4.5);
     const auto body = encodeNativeDocument(document);
     EXPECT_EQ(refusal(body), "");
-    const auto withoutState = [&body](ObjectId id)
+    const auto all = [](ObjectId id)
     {
-        auto state = body.value("state").toObject();
-        const auto key = QString::number(id.value);
-        EXPECT_TRUE(state.contains(key));
-        state.remove(key);
-        return with(body, "state", state);
+        return std::vector{std::to_string(id.value) + ":all"};
     };
     const auto bound = named(document.project, "renamed A").id;
-    EXPECT_REFUSED(withoutState(createdId), "a typed object has no state");
-    EXPECT_REFUSED(withoutState(bound), "a typed object has no state");
+    // A track is withheld, so it has none of those values and is listed.
+    for (const auto id : {createdId, bound})
+    {
+        const auto opened = decodeNativeDocument(withoutState(body, id), {});
+        ASSERT_EQ(opened.missingData.size(), 1u);
+        EXPECT_EQ(opened.missingData.front().object, id);
+        EXPECT_EQ(opened.missingData.front().fields.front().kind, motrack::MissingKind::WholeObject);
+        const auto* state = std::get_if<motrack::model::UnknownState>(opened.project.object(id)->value.get());
+        ASSERT_NE(state, nullptr);
+        EXPECT_TRUE(state->withheld);
+        EXPECT_FALSE(state->label); // Never the baseline's name.
+    }
     for (const auto role : {motrack::model::Role::Panel, motrack::model::Role::Clip, motrack::model::Role::ClipControl})
     {
         const auto* object = document.project.singleton(role);
         ASSERT_NE(object, nullptr);
-        EXPECT_REFUSED(withoutState(object->id), "a typed object has no state");
+        EXPECT_EQ(refusedMissing(withoutState(body, object->id)), all(object->id));
     }
-    for (const auto* const field : {"mass", "name", "framedata", "keyFrames"})
+    for (const auto* const field : {"mass", "keyFrames"})
     {
-        auto state = body.value("state").toObject();
-        auto object = state.value(QString::number(createdId.value)).toObject();
-        auto fields = object.value("fields").toObject();
-        fields.remove(QString::fromLatin1(field));
-        object.insert("fields", fields);
-        state.insert(QString::number(createdId.value), object);
-        EXPECT_REFUSED(with(body, "state", state), "a typed object does not store the field");
+        EXPECT_EQ(refusedMissing(withoutField(body, createdId, field)), (std::vector{std::to_string(createdId.value) + ':' + field}));
     }
     // The entry says whether it is typed, because the class cannot: an object the import cannot present is Unknown
     // whatever its class. A contradiction in either direction, or no answer, is damage.
     EXPECT_REFUSED(withEntry(body, bound, [](QJsonObject& entry) { entry.insert("typed", false); }),
                    "an object that is not typed has a state");
     const auto unknown = named(document.project, "axes").id;
-    EXPECT_REFUSED(withEntry(body, unknown, [](QJsonObject& entry) { entry.insert("typed", true); }), "a typed object has no state");
+    EXPECT_EQ(refusedMissing(withEntry(body, unknown, [](QJsonObject& entry) { entry.insert("typed", true); })), all(unknown));
     EXPECT_REFUSED(withEntry(body, bound, [](QJsonObject& entry) { entry.remove("typed"); }),
                    "an object entry does not say whether it is typed");
     EXPECT_REFUSED(withEntry(body, bound, [](QJsonObject& entry) { entry.insert("typed", 1); }),
                    "an object entry does not say whether it is typed");
+}
+
+TEST(MissingData, FieldsThatNoResultNeedsStayWithoutAValueUntilTheyAreSet)
+{
+    const auto document = edited();
+    const auto body = encodeNativeDocument(document);
+    EXPECT_FALSE(body.contains("missing"));
+    const auto mass = named(document.project, "renamed A").id;
+    const auto panel = document.project.singleton(Role::Panel)->id;
+    const auto control = document.project.singleton(Role::ClipControl)->id;
+    struct Case
+    {
+        ObjectId object;
+        const char* field;
+        motrack::MissingKind kind;
+    };
+    using Kind = motrack::MissingKind;
+    for (const auto& [object, field, kind] : {Case{.object = mass, .field = "name", .kind = Kind::TrackName},
+                                              Case{.object = panel, .field = "description", .kind = Kind::Description},
+                                              Case{.object = panel, .field = "selectedtrack", .kind = Kind::SelectedTrack},
+                                              Case{.object = panel, .field = "semantic_version", .kind = Kind::SavedVersion},
+                                              Case{.object = control, .field = "rate", .kind = Kind::PlaybackRate},
+                                              Case{.object = control, .field = "frame", .kind = Kind::CurrentFrame},
+                                              Case{.object = control, .field = "looping", .kind = Kind::Looping}})
+    {
+        SCOPED_TRACE(field);
+        const auto opened = decodeNativeDocument(withoutField(body, object, field), {});
+        ASSERT_EQ(opened.missingData.size(), 1u);
+        EXPECT_FALSE(opened.missingData.front().withheld);
+        EXPECT_EQ(opened.missingData.front().fields, (std::vector{motrack::MissingField{.id = field, .kind = kind, .foundNow = true}}));
+        EXPECT_TRUE(motrack::detail::foundMissingData(opened));
+        // Not a default, and not the baseline's value.
+        const auto value = required(motrack::model::fieldValue(*opened.project.object(object)->value, field));
+        EXPECT_EQ(value,
+                  required(motrack::model::fieldValue(
+                      TypedValue(*decodeNativeDocument(withField(body,
+                                                                 object,
+                                                                 field,
+                                                                 [](QJsonObject& stored)
+                                                                 { stored = QJsonObject{{"value", QJsonObject{{"unread", "missing"}}}}; }),
+                                                       {})
+                                      .project.object(object)
+                                      ->value),
+                      field)));
+        // A saved copy lists it as known, and marks the value as lost. Opening and saving it again changes nothing.
+        const auto saved = motrack::detail::encodeWorkspaceDocument(opened);
+        EXPECT_EQ(fieldOf(saved, object, field), (QJsonObject{{"lost", true}}));
+        const auto again = decodeNativeDocument(saved, {});
+        EXPECT_FALSE(motrack::detail::foundMissingData(again));
+        EXPECT_TRUE(motrack::detail::sameNativeDocument(again, opened));
+        EXPECT_EQ(motrack::detail::encodeWorkspaceDocument(again), saved);
+        // Lost again: the marker itself is missing, so this is new damage although the field is listed.
+        EXPECT_TRUE(motrack::detail::foundMissingData(decodeNativeDocument(withoutField(saved, object, field), {})));
+        // A file that lost its list is not read as if the value had never been saved.
+        EXPECT_REFUSED(with(saved, "missing", QJsonValue::Undefined), "a field is marked as lost and not listed");
+    }
+    // A new value is kept, and so is the record. Deleting the track keeps the record too.
+    auto opened = decodeNativeDocument(withoutField(body, mass, "name"), {});
+    EXPECT_EQ(opened.missingData.front().name, "");
+    opened.project = withScalar(opened.project, mass, "name", std::string("new name"));
+    const auto saved = motrack::detail::encodeWorkspaceDocument(opened);
+    EXPECT_EQ(fieldOf(saved, mass, "name").value("value"), "new name");
+    auto again = decodeNativeDocument(saved, {});
+    ASSERT_EQ(again.missingData.size(), 1u);
+    EXPECT_EQ(again.missingData.front().name, "new name");
+    again.project = applied(again.project, motrack::model::Remove{.object = mass});
+    const auto removed = decodeNativeDocument(motrack::detail::encodeWorkspaceDocument(again), {});
+    ASSERT_EQ(removed.missingData.size(), 1u);
+    EXPECT_EQ(removed.missingData.front().object, mass);
+    EXPECT_EQ(removed.missingData.front().fields.front().kind, Kind::TrackName);
+}
+
+TEST(MissingData, ATrackWithoutItsMarksIsWithheldAndKeepsTheRest)
+{
+    const auto document = edited();
+    const auto body = encodeNativeDocument(document);
+    const auto mass = named(document.project, "renamed A").id;
+    const auto opened = decodeNativeDocument(withoutField(withoutField(body, mass, "framedata"), mass, "keyFrames"), {});
+    ASSERT_EQ(opened.missingData.size(), 1u);
+    const auto& data = opened.missingData.front();
+    EXPECT_TRUE(data.withheld);
+    EXPECT_EQ(data.name, "renamed A");
+    using Kind = motrack::MissingKind;
+    EXPECT_EQ(data.fields,
+              (std::vector{motrack::MissingField{.id = "framedata", .kind = Kind::Marks, .foundNow = true},
+                           motrack::MissingField{.id = "keyFrames", .kind = Kind::KeyFrames, .foundNow = true}}));
+    EXPECT_EQ(*opened.project.object(mass)->value, TypedValue(motrack::model::UnknownState{.label = "renamed A", .withheld = true}));
+    const auto saved = motrack::detail::encodeWorkspaceDocument(opened);
+    EXPECT_FALSE(saved.value("state").toObject().contains(QString::number(mass.value)));
+    const auto again = decodeNativeDocument(saved, {});
+    EXPECT_FALSE(motrack::detail::foundMissingData(again));
+    EXPECT_TRUE(motrack::detail::sameNativeDocument(again, opened));
+    EXPECT_EQ(motrack::detail::encodeWorkspaceDocument(again), saved);
+    EXPECT_EQ(again.missingData.front().kept, data.kept);
+    EXPECT_EQ(again.missingData.front().kept.value("fields").toObject().value("mass").toObject().value("value").toDouble(), 3.0);
+
+    // Damage to what was kept is added to the record.
+    const auto withWithheld = [&saved](const std::function<void(QJsonObject&)>& change)
+    {
+        auto records = saved.value("missing").toArray();
+        auto record = records.at(0).toObject();
+        auto withheld = record.value("withheld").toObject();
+        change(withheld);
+        record.insert("withheld", withheld);
+        records.replace(0, record);
+        return with(saved, "missing", records);
+    };
+    const auto withKept = [&](const std::function<void(QJsonObject&)>& change)
+    {
+        return withWithheld(
+            [&](QJsonObject& withheld)
+            {
+                auto kept = withheld.value("kept").toObject();
+                auto fields = kept.value("fields").toObject();
+                change(fields);
+                kept.insert("fields", fields);
+                withheld.insert("kept", kept);
+            });
+    };
+    const auto more = decodeNativeDocument(withKept([](QJsonObject& fields) { fields.remove("name"); }), {});
+    ASSERT_EQ(more.missingData.front().fields.size(), 3u);
+    EXPECT_EQ(more.missingData.front().fields.back(), (motrack::MissingField{.id = "name", .kind = Kind::TrackName, .foundNow = true}));
+    EXPECT_FALSE(more.missingData.front().fields.front().foundNow);
+    EXPECT_EQ(more.missingData.front().name, "");
+    EXPECT_FALSE(motrack::detail::foundMissingData(decodeNativeDocument(motrack::detail::encodeWorkspaceDocument(more), {})));
+    const auto none = decodeNativeDocument(withWithheld([](QJsonObject& withheld) { withheld.remove("kept"); }), {});
+    EXPECT_EQ(none.missingData.front().fields, (std::vector{motrack::MissingField{.id = {}, .kind = Kind::WholeObject, .foundNow = true}}));
+    const auto noneSaved = motrack::detail::encodeWorkspaceDocument(none);
+    EXPECT_EQ(noneSaved.value("missing").toArray().at(0).toObject().value("withheld").toObject(), (QJsonObject{{"all", true}}));
+    EXPECT_FALSE(motrack::detail::foundMissingData(decodeNativeDocument(noneSaved, {})));
+
+    // Contradictions are refused.
+    EXPECT_REFUSED(withWithheld([](QJsonObject& withheld) { withheld.insert("fields", QJsonArray{"mass"}); }), "which it keeps");
+    EXPECT_REFUSED(withWithheld([](QJsonObject& withheld) { withheld.insert("fields", QJsonArray{"color"}); }), "which it keeps");
+    EXPECT_REFUSED(withWithheld([](QJsonObject& withheld) { withheld.insert("fields", QJsonArray{}); }), "names no field");
+    EXPECT_REFUSED(withWithheld([](QJsonObject& withheld) { withheld.insert("fields", QJsonArray{"name", "mass"}); }), "ascending order");
+    EXPECT_REFUSED(withWithheld([](QJsonObject& withheld) { withheld.insert("all", true); }), "exactly one form");
+    EXPECT_REFUSED(withWithheld(
+                       [](QJsonObject& withheld)
+                       {
+                           withheld.remove("fields");
+                           withheld.insert("all", true);
+                       }),
+                   "keeps something");
+    EXPECT_REFUSED(withWithheld([](QJsonObject& withheld) { withheld.insert("future", 1); }), "unknown key");
+    EXPECT_REFUSED(withKept([](QJsonObject& fields) { fields.insert("name", QJsonObject{{"lost", true}}); }), "contradicts its record");
+    EXPECT_REFUSED(with(saved, "missing", QJsonArray{}), "is empty");
+    EXPECT_REFUSED(withEntry(saved, mass, [](QJsonObject& entry) { entry.insert("state", "removed"); }),
+                   "a removed object has no baseline path");
+    EXPECT_REFUSED(withEntry(saved, mass, [](QJsonObject& entry) { entry.insert("label", "x"); }), "unbound, live track");
+    EXPECT_REFUSED(withEntry(saved,
+                             mass,
+                             [](QJsonObject& entry)
+                             { entry.insert("class", QString::fromUtf8("org.opensourcephysics.cabrillo.tracker.Vector")); }),
+                   "another class");
+    auto twice = saved.value("missing").toArray();
+    twice.append(twice.at(0));
+    EXPECT_REFUSED(with(saved, "missing", twice), "ascending order of their identities");
+
+    // A record that no object has is only for a deleted track that had lost its name. Mass B was deleted before the
+    // damage, so the saved copy has no object with its identity, which was issued.
+    const auto withRecord = [&saved](ObjectId id, const char* type, const QString& form, const QJsonValue& value)
+    {
+        auto records = saved.value("missing").toArray();
+        records.append(QJsonObject{{"object", QString::number(id.value)}, {"class", QString::fromLatin1(type)}, {form, value}});
+        return with(saved, "missing", records);
+    };
+    constexpr auto* MASS_CLASS = "org.opensourcephysics.cabrillo.tracker.PointMass";
+    const auto deleted = named(document.project, "mass B").id;
+    ASSERT_EQ(opened.project.object(deleted), nullptr);
+    ASSERT_GT(deleted.value, mass.value);
+    const QJsonArray name{"name"};
+    EXPECT_EQ(refusal(withRecord(deleted, MASS_CLASS, "fields", name)), "");
+    EXPECT_REFUSED(withRecord(ObjectId{987654}, MASS_CLASS, "fields", name), "names no object");
+    EXPECT_REFUSED(withRecord(deleted, MASS_CLASS, "fields", QJsonArray{"framedata"}), "names no object");
+    EXPECT_REFUSED(withRecord(deleted, "org.opensourcephysics.cabrillo.tracker.Protractor", "fields", name), "names no object");
+    EXPECT_REFUSED(withRecord(deleted, MASS_CLASS, "withheld", QJsonObject{{"all", true}}), "names no object");
+
+    // The comparison before a save sees the list.
+    auto shorter = again;
+    shorter.missingData.front().fields.pop_back();
+    EXPECT_FALSE(motrack::detail::sameNativeDocument(again, shorter));
+
+    // The list and the tracks must match when the project is written.
+    const auto writes = [](const WorkspaceDocument& project)
+    {
+        try
+        {
+            static_cast<void>(encodeNativeDocument(project));
+            return std::string{};
+        }
+        catch (const motrack::ProjectError& error)
+        {
+            return std::string(error.what());
+        }
+    };
+    const std::string mismatch = "This project cannot be saved: its list of lost data does not match its tracks.";
+    auto unlisted = opened;
+    unlisted.missingData.clear();
+    EXPECT_EQ(writes(unlisted), mismatch);
+    // The numbers are equal here, so only comparing each track with its record finds this. The record names a track
+    // that the document no longer has, so it cannot be the one that is compared first.
+    auto swapped = opened;
+    swapped.missingData.front().object = deleted;
+    EXPECT_EQ(writes(swapped), mismatch);
+    // No track has this record, so only the numbers find this.
+    auto extra = opened;
+    extra.missingData.push_back(extra.missingData.front());
+    extra.missingData.back().object = deleted;
+    EXPECT_EQ(writes(extra), mismatch);
+    // Nothing is withheld here, so only the rule on associations finds this.
+    auto known = document;
+    known.missingData = decodeNativeDocument(withoutField(body, mass, "name"), {}).missingData;
+    EXPECT_NE(writes(known).find("could be taken from its Tracker source"), std::string::npos) << writes(known);
+}
+
+TEST(MissingData, ANameThatIsStillLostIsNotKeptWhenTheTrackIsWithheldLater)
+{
+    const auto document = edited();
+    const auto mass = named(document.project, "renamed A").id;
+    const auto first = decodeNativeDocument(withoutField(encodeNativeDocument(document), mass, "name"), {});
+    const auto saved = motrack::detail::encodeWorkspaceDocument(first);
+    const auto second = decodeNativeDocument(withoutField(saved, mass, "framedata"), {});
+    ASSERT_EQ(second.missingData.size(), 1u);
+    ASSERT_EQ(second.missingData.front().fields.size(), 2u);
+    EXPECT_TRUE(second.missingData.front().fields[0].foundNow);
+    EXPECT_FALSE(second.missingData.front().fields[1].foundNow);
+    EXPECT_FALSE(second.missingData.front().kept.value("fields").toObject().contains("name"));
+    EXPECT_TRUE(motrack::detail::sameNativeDocument(decodeNativeDocument(motrack::detail::encodeWorkspaceDocument(second), {}), second));
+}
+
+TEST(MissingData, DataThatCannotBeLeftOutIsRefusedWithAllThatIsMissing)
+{
+    const auto document = edited();
+    const auto body = encodeNativeDocument(document);
+    const auto mass = named(document.project, "renamed A").id;
+    const auto created = named(document.project, "created").id;
+    const auto panel = document.project.singleton(Role::Panel)->id;
+    const auto clip = document.project.singleton(Role::Clip)->id;
+    const auto entry = [](ObjectId id, const char* field)
+    {
+        return std::to_string(id.value) + ':' + field;
+    };
+    EXPECT_EQ(refusedMissing(withoutField(body, panel, "mass_unit")), (std::vector{entry(panel, "mass_unit")}));
+    // Everything that stops the file is listed, not only the first one.
+    const auto several = refusedMissing(withoutState(withoutField(withoutField(body, created, "keyFrames"), mass, "mass"), clip));
+    EXPECT_EQ(several, (std::vector{entry(mass, "mass"), entry(created, "keyFrames"), entry(clip, "all")}));
+    // A removed object that is damaged is refused until the maintainer decides otherwise.
+    ObjectId removed;
+    for (const auto& object : document.project.objects())
+    {
+        if (object.state == ObjectState::Removed)
+        {
+            removed = object.id;
+        }
+    }
+    ASSERT_TRUE(removed.isValid());
+    EXPECT_EQ(refusedMissing(withoutField(body, removed, "name")), (std::vector{entry(removed, "name")}));
+    EXPECT_EQ(refusedMissing(withoutField(body, removed, "framedata")), (std::vector{entry(removed, "framedata")}));
+    EXPECT_EQ(refusedMissing(withoutState(body, removed)), (std::vector{entry(removed, "all")}));
+}
+
+TEST(MissingData, EveryTrackerWriterRefusesAProjectWithLostData)
+{
+    QTemporaryDir temporary;
+    const auto document = edited();
+    const auto mass = named(document.project, "renamed A").id;
+    auto damaged = decodeNativeDocument(withoutField(encodeNativeDocument(document), mass, "name"), {});
+    // A project with no Tracker source has no associations that could refuse it.
+    auto created = motrack::WorkspaceDocument{};
+    created.missingData = damaged.missingData;
+    for (const auto* candidate : {&damaged, &created})
+    {
+        const auto& project = *candidate;
+        const auto out = [&](const char* name)
+        {
+            return temporary.filePath(QString::fromLatin1(name));
+        };
+        EXPECT_THROW(motrack::writeTrackerDocument(out("a.trk"), project, out("a.motrack")), motrack::MissingDataExportError);
+        EXPECT_THROW(motrack::writeTrackerArchiveDocument(out("a.trz"), project), motrack::MissingDataExportError);
+        const std::vector documents{document, project};
+        EXPECT_THROW(motrack::writeTrackerArchiveDocuments(out("b.trz"), documents), motrack::MissingDataExportError);
+        EXPECT_THROW(motrack::writeTrackerImagePackage(out("c.trz"), project, out("a.motrack")), motrack::MissingDataExportError);
+        EXPECT_THROW(motrack::writeTrackerMoviePackage(out("d.trz"), project, out("a.motrack")), motrack::MissingDataExportError);
+    }
+    EXPECT_TRUE(QDir(temporary.path()).entryList(QDir::Files).isEmpty());
+}
+
+TEST(MissingData, OpeningADamagedFileProtectsIt)
+{
+    QTemporaryDir temporary;
+    const auto document = edited();
+    const auto mass = named(document.project, "renamed A").id;
+    const auto bytes = motrack::detail::nativeJson(withoutField(encodeNativeDocument(document), mass, "name"));
+    const auto path = temporary.filePath("damaged.motrack");
+    ASSERT_TRUE(writeBytes(path, bytes));
+    const auto copy = temporary.filePath("copy.motrack");
+    const auto check = [&path]
+    {
+        return motrack::checkDestination(path);
+    };
+    for (int time = 0; time < 2; ++time)
+    {
+        {
+            const auto opened = motrack::readWorkspaceDocument(path);
+            ASSERT_TRUE(opened.protectedOriginal);
+            EXPECT_EQ(check(), motrack::DestinationCheck::Protected);
+            EXPECT_THROW(motrack::writeWorkspaceDocument(path, opened), motrack::ProtectedDestinationError);
+            EXPECT_EQ(readBytes(path), bytes);
+            // A saved copy lists the loss, so it can be replaced. The original stays protected.
+            motrack::writeWorkspaceDocument(copy, opened);
+            const auto reopened = motrack::readWorkspaceDocument(copy);
+            EXPECT_FALSE(reopened.protectedOriginal);
+            EXPECT_EQ(reopened.missingData.size(), 1u);
+            motrack::writeWorkspaceDocument(copy, reopened);
+            EXPECT_EQ(check(), motrack::DestinationCheck::Protected);
+        }
+        EXPECT_EQ(check(), motrack::DestinationCheck::Different);
+    }
+    // A file that changed after it was read is refused, and the new file is not left protected.
+    const auto storage = motrack::readWorkspaceStorage(path, nullptr);
+    ASSERT_TRUE(writeBytes(path, bytes + "\n"));
+    EXPECT_THROW(static_cast<void>(motrack::protectWorkspaceStorage(path, storage, nullptr)), motrack::ProjectError);
+    EXPECT_EQ(check(), motrack::DestinationCheck::Different);
+    // Opening an undamaged file protects nothing.
+    ASSERT_TRUE(writeBytes(path, motrack::detail::nativeJson(encodeNativeDocument(document))));
+    EXPECT_FALSE(motrack::readWorkspaceDocument(path).protectedOriginal);
+}
+
+TEST(MissingData, OneDamagedMemberProtectsAGroupThroughEveryMember)
+{
+    QTemporaryDir temporary;
+    const auto archivePath = temporary.filePath("source.trz");
+    const auto xml = readBytes(fixture("native/baseline.trk"));
+    ASSERT_TRUE(motrack::test::writeArchive(archivePath, {{.name = "a.trk", .bytes = xml}, {.name = "b.trk", .bytes = xml}}));
+    const auto payload = std::make_shared<motrack::TrackerArchive>(motrack::TrackerArchive::open(archivePath));
+    const auto member = [&payload](const char* name)
+    {
+        auto result = motrack::importTrackerDocument(payload->projectPath(QString::fromLatin1(name)));
+        payload->resolveMedia(result.project, QString::fromLatin1(name));
+        result.archivePayload = payload;
+        result.archiveMember = name;
+        return result;
+    };
+    auto group = motrack::makeArchiveGroup(member("a.trk"));
+    static_cast<void>(motrack::appendArchiveGroupDocument(group, member("b.trk")));
+    const auto whole = temporary.filePath("whole.motrack");
+    motrack::writeArchiveGroup(whole, group);
+    // Damage only the second member's track name.
+    const auto storage = motrack::readWorkspaceStorage(whole, nullptr);
+    auto body = motrack::parseWorkspaceJson(storage.json);
+    auto members = body.value("members").toArray();
+    ASSERT_EQ(members.size(), 2);
+    auto second = members.at(1).toObject();
+    const auto mass = named(group.members.at(1).document.project, "mass A").id;
+    second.insert("document", withoutField(second.value("document").toObject(), mass, "name"));
+    members.replace(1, second);
+    body.insert("members", members);
+    // The same JSON with another archive is not the file that was read.
+    const auto otherArchive = temporary.filePath("other.trz");
+    ASSERT_TRUE(motrack::test::writeArchive(otherArchive, {{.name = "a.trk", .bytes = xml}}));
+    const auto otherPath = temporary.filePath("other.motrack");
+    ASSERT_TRUE(motrack::test::writeArchive(
+        otherPath, {{.name = "project.json", .bytes = storage.json}, {.name = "tracker/source.trz", .bytes = readBytes(otherArchive)}}));
+    EXPECT_EQ(motrack::readWorkspaceStorage(otherPath, nullptr).json, storage.json);
+    EXPECT_THROW(static_cast<void>(motrack::protectWorkspaceStorage(otherPath, storage, nullptr)), motrack::ProjectError);
+    EXPECT_EQ(motrack::checkDestination(otherPath), motrack::DestinationCheck::Different);
+
+    const auto path = temporary.filePath("group.motrack");
+    ASSERT_TRUE(motrack::test::writeArchive(path,
+                                            {{.name = "project.json", .bytes = motrack::detail::nativeJson(body)},
+                                             {.name = "tracker/source.trz", .bytes = readBytes(archivePath)}}));
+
+    {
+        std::optional<WorkspaceDocument> first;
+        {
+            const auto opened = motrack::readArchiveGroup(path);
+            EXPECT_TRUE(opened.members.at(0).document.missingData.empty());
+            EXPECT_EQ(opened.members.at(1).document.missingData.size(), 1u);
+            first = opened.members.at(0).document;
+        }
+        // Only the undamaged member is still open.
+        EXPECT_EQ(motrack::checkDestination(path), motrack::DestinationCheck::Protected);
+        first.reset();
+        EXPECT_EQ(motrack::checkDestination(path), motrack::DestinationCheck::Different);
+    }
 }
 
 TEST(NativeDocument, RejectsInvalidMediaFields)
@@ -1960,18 +2421,25 @@ TEST(NativeDocument, EveryOnePlaceCorruptionIsRefusedOrOpensADocumentThatSavesAg
     EXPECT_GT(stale, 20u);
 }
 
-TEST(NativeDocument, RemovingAnyStoredKeyIsRefusedOrLosesNothing)
+TEST(NativeDocument, RemovingAnyStoredKeyIsRefusedListedOrLosesNothing)
 {
     // The sweep above accepts any document that opens and saves again, so it cannot notice lost work. A key removed
-    // from the objects or their state must be refused, or leave exactly the document that was saved.
+    // from the objects or their state must be refused, or leave exactly the document that was saved, or be listed as
+    // missing from the one object that changed.
     auto document = edited();
     auto created = motrack::model::createTrack(document.project, Family::PointMass, "created here");
     ASSERT_TRUE(created.has_value());
     document.project = applied(document.project, *created);
     document.project = withScalar(document.project, created->object.id, "mass", 4.5);
     const auto body = encodeNativeDocument(document);
+    const auto panel = document.project.singleton(Role::Panel)->id;
+    // Every other value as a damaged file gives it: the same, without the baseline's nodes.
+    const auto unbound = decodeNativeDocument(withoutField(body, panel, "description"), {});
+    ASSERT_EQ(unbound.project.associations(), motrack::model::Associations::Stale);
+    EXPECT_TRUE(document.missingData.empty());
     std::size_t refused = 0;
     std::size_t unchanged = 0;
+    std::size_t listed = 0;
     const std::function<void(const QJsonValue&, const std::string&, const std::function<QJsonObject(const QJsonValue&)>&)> sweep =
         [&](const QJsonValue& node, const std::string& where, const std::function<QJsonObject(const QJsonValue&)>& rebuild)
     {
@@ -2004,8 +2472,35 @@ TEST(NativeDocument, RemovingAnyStoredKeyIsRefusedOrLosesNothing)
             try
             {
                 const auto opened = decodeNativeDocument(rebuild(without), {});
-                EXPECT_TRUE(motrack::detail::sameTypedState(opened.project, document.project)) << path << " was removed and work was lost";
-                ++unchanged;
+                if (opened.missingData.empty())
+                {
+                    EXPECT_TRUE(motrack::detail::sameTypedState(opened.project, document.project))
+                        << path << " was removed and work was lost";
+                    ++unchanged;
+                }
+                else
+                {
+                    ++listed;
+                    ASSERT_EQ(opened.missingData.size(), 1u) << path;
+                    const auto& data = opened.missingData.front();
+                    EXPECT_TRUE(path.starts_with("state/" + std::to_string(data.object.value))) << path;
+                    ASSERT_EQ(data.fields.size(), 1u) << path;
+                    EXPECT_TRUE(data.fields.front().foundNow) << path;
+                    EXPECT_TRUE(
+                        path.ends_with('/' + (data.fields.front().id.empty() ? std::to_string(data.object.value) : data.fields.front().id)))
+                        << path;
+                    EXPECT_EQ(opened.project.associations(), motrack::model::Associations::Stale) << path;
+                    ASSERT_EQ(opened.project.objects().size(), unbound.project.objects().size()) << path;
+                    for (const auto& other : unbound.project.objects())
+                    {
+                        const auto* object = opened.project.object(other.id);
+                        ASSERT_NE(object, nullptr) << path;
+                        if (other.id != data.object && other.id != panel)
+                        {
+                            EXPECT_EQ(*object->value, *other.value) << path << " changed another object";
+                        }
+                    }
+                }
             }
             catch (const motrack::ProjectError&)
             {
@@ -2026,7 +2521,8 @@ TEST(NativeDocument, RemovingAnyStoredKeyIsRefusedOrLosesNothing)
         sweep(body.value(QLatin1StringView(part)), part, [&body, part](const QJsonValue& changed) { return with(body, part, changed); });
     }
     EXPECT_GT(refused, 50u);
-    std::cout << "removed keys: " << refused << " refused, " << unchanged << " opened unchanged\n";
+    EXPECT_GT(listed, 8u);
+    std::cout << "removed keys: " << refused << " refused, " << unchanged << " opened unchanged, " << listed << " listed\n";
 }
 
 /// Runs `work` on a thread that asks for a 512 KB stack, macOS's default for a worker and the smallest on a supported

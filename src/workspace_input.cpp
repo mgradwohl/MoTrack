@@ -118,12 +118,13 @@ PreparedWorkspaceInput prepareWorkspaceInput(const QString& path, const std::ato
     }
     if (path.endsWith(".motrack", Qt::CaseInsensitive))
     {
-        auto storage = readWorkspaceStorage(physical, cancelled);
+        const auto storage = readWorkspaceStorage(physical, cancelled);
         checkCancellation(cancelled);
         const auto metadata = parseWorkspaceJson(storage.json);
         if (metadata.value("kind") == "archive-group")
         {
-            auto group = detail::decodeArchiveGroup(metadata, std::move(storage.archive), cancelled);
+            auto group = detail::decodeArchiveGroup(metadata, storage.archive, cancelled);
+            detail::protectDamagedOriginal(group, physical, storage, cancelled);
             const auto mediaPath = QDir(group.archive->root()).absoluteFilePath("archive.trk");
             for (auto& member : group.members)
                 prepareMovieMetadata(member.document, mediaPath, cancelled);
@@ -131,7 +132,8 @@ PreparedWorkspaceInput prepareWorkspaceInput(const QString& path, const std::ato
             result.group->replace(std::move(group), path);
             return result;
         }
-        document = detail::decodeWorkspaceDocument(metadata, std::move(storage.archive));
+        document = detail::decodeWorkspaceDocument(metadata, storage.archive);
+        detail::protectDamagedOriginal(document, physical, storage, cancelled);
         if (!document.archivePayload && !document.archiveReference.empty())
         {
             const auto source = resolveLocalMediaPath(physical, document.archiveReference);

@@ -259,6 +259,29 @@ WorkspaceStorage readWorkspaceStorage(const QString& path, const std::atomic_boo
     return {.json = std::move(json), .archive = {}};
 }
 
+std::shared_ptr<const ProtectedOriginal>
+protectWorkspaceStorage(const QString& path, const WorkspaceStorage& storage, const std::atomic_bool* cancelled)
+{
+    auto original = protectOriginal(path, cancelled);
+    // The protected file itself: `path` can go through a link that changed since.
+    const auto again = readWorkspaceStorage(original->physicalPath, cancelled);
+    const bool sameArchive = again.archive && storage.archive ? again.archive->sourceDigest() == storage.archive->sourceDigest()
+                                                              : again.archive == storage.archive;
+    // The contents are read once more: if the file changed while it was protected and then changed back, `original` has
+    // the contents of the changed file. No test can change the file back at the right moment, so none needs this.
+    const bool same =
+        again.json == storage.json && sameArchive && readFileContents(original->physicalPath, cancelled) == original->contents;
+    if (cancelled != nullptr && cancelled->load())
+    {
+        throw DestinationCheckCancelled();
+    }
+    if (!same)
+    {
+        throw ProjectError("This project file changed while it was opened. Open it again.");
+    }
+    return original;
+}
+
 void writeWorkspaceStorage(const QString& path,
                            const QByteArray& json,
                            const std::shared_ptr<const TrackerArchive>& source,
