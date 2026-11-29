@@ -2,11 +2,11 @@
 
 #include <cstdint>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
+#include <vector>
 
 /// The Library Browser's access policy (slice I6.1): the rule that decides what a collection, a library file, a
 /// page or a redirect may make MoTrack fetch or open. docs/library-browser.md, section 4, is the specification;
@@ -92,7 +92,7 @@ enum class Purpose : std::uint8_t
 /// What a checked target is, after canonicalization.
 enum class TargetKind : std::uint8_t
 {
-    Web,          ///< An http: or https: URL.
+    Web,          ///< An http: or https: URL, possibly with an archive member ("a.trz!/b.html").
     LocalPath,    ///< A relative or absolute path of the local file system, possibly with an archive member.
     NetworkShare, ///< "//server/share/...": a UNC path or a `file://host/...` URL.
 };
@@ -257,7 +257,7 @@ class Consents
     [[nodiscard]] bool has(ConsentKind kind, std::string_view host) const;
 
   private:
-    std::set<std::pair<ConsentKind, std::string>> m_Granted;
+    std::vector<std::pair<ConsentKind, std::string>> m_Granted;
 };
 
 /// A target as content names it.

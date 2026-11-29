@@ -17,7 +17,6 @@
 #include <fstream>
 #include <iterator>
 #include <optional>
-#include <random>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -332,16 +331,22 @@ std::vector<Row> tableOfSection4()
                      named("file:/home/student/x.trk"),
                      named("jar:file:/C:/x.jar!/y.html"),
                      named(R"(\\?\C:\Users\student\x.trk)"),
-                     named("C:x.trk"),
                      named("x.trk", "C:/Users/student/Tracker Library")},
          .user = both(ALLOW),                                                                    // browse, open
          .local = both(ALLOW),                                                                   // browse, open
          .remote = browseOpen(refuse(RefusalReason::LocalTargetNotBrowsed), CONFIRM_LOCAL_PATH), // browse: never; open: confirm
          .redirect = notWeb},                                                                    // never
-        // A path that is not absolute has no origin of its own. A user string and a local document may name one;
-        // from the web it is a result that left its origin (the row after next).
+        // A path that is not absolute has no origin of its own ("C:x.trk" is relative to drive C's current
+        // directory). A user string and a local document may name one; from the web it is a result that left its
+        // origin (the row after next).
         {.name = "Local relative path",
-         .targets = {named("experiments/x.trk"), named("x.trk"), named("x.trk", "collections"), named("file:x.trk"), named("&x.trk")},
+         .targets = {named("experiments/x.trk"),
+                     named("x.trk"),
+                     named("x.trk", "collections"),
+                     named("file:x.trk"),
+                     named("&x.trk"),
+                     named("C:x.trk"),
+                     named("x.trk", "C:lib")},
          .user = both(ALLOW),  // browse, open
          .local = both(ALLOW), // browse, open
          .remote = leftOrigin,
@@ -768,9 +773,9 @@ struct CanonicalCase
 
 TEST(LibraryAccessPolicy, CanonicalForms)
 {
-    constexpr auto web = TargetKind::Web;
-    constexpr auto path = TargetKind::LocalPath;
-    constexpr auto share = TargetKind::NetworkShare;
+    const auto web = TargetKind::Web;
+    const auto path = TargetKind::LocalPath;
+    const auto share = TargetKind::NetworkShare;
     const std::vector<CanonicalCase> cases = {
         // http(s): lower-case scheme and host, default port and fragment dropped, wire-ready path and query.
         {.target = named("HTTPS://Example.ORG/Dir/A.trk"), .kind = web, .text = "https://example.org/Dir/A.trk"},
@@ -927,8 +932,8 @@ void expectRefusedForEveryone(const std::vector<RefusedCase>& cases)
 
 TEST(LibraryAccessPolicy, StreamNamesAndDevicesAreNeverTargets)
 {
-    constexpr auto colon = RefusalReason::ColonInPath;
-    constexpr auto device = RefusalReason::DevicePath;
+    const auto colon = RefusalReason::ColonInPath;
+    const auto device = RefusalReason::DevicePath;
     expectRefusedForEveryone({
         // A ':' anywhere after the drive prefix.
         {.target = named("C:/dir/x.exe:y.html"), .reason = colon},
@@ -986,6 +991,9 @@ TEST(LibraryAccessPolicy, StreamNamesAndDevicesAreNeverTargets)
         // Reserved names: any case, any segment, with an extension, trailing spaces or dots.
         {.target = named("con"), .reason = device},
         {.target = named("C:/CON"), .reason = device},
+        {.target = named("C:NUL"), .reason = device},
+        {.target = named("c:con.txt"), .reason = device},
+        {.target = named("file:C:NUL"), .reason = device},
         {.target = named("C:/dir/Prn.txt"), .reason = device},
         {.target = named("C:/dir/AUX/x.trk"), .reason = device},
         {.target = named("C:/dir/nul.tar.gz"), .reason = device},
@@ -1026,10 +1034,10 @@ TEST(LibraryAccessPolicy, StreamNamesAndDevicesAreNeverTargets)
 
 TEST(LibraryAccessPolicy, UrlsAreParsedStrictly)
 {
-    constexpr auto malformed = RefusalReason::MalformedUrl;
-    constexpr auto notAscii = RefusalReason::HostNotAscii;
-    constexpr auto userInformation = RefusalReason::UserInformation;
-    constexpr auto scheme = RefusalReason::UnsupportedScheme;
+    const auto malformed = RefusalReason::MalformedUrl;
+    const auto notAscii = RefusalReason::HostNotAscii;
+    const auto userInformation = RefusalReason::UserInformation;
+    const auto scheme = RefusalReason::UnsupportedScheme;
     expectRefusedForEveryone({
         // No "//host".
         {.target = named("http:example.org/a"), .reason = malformed},
@@ -1124,7 +1132,7 @@ TEST(LibraryAccessPolicy, UrlsAreParsedStrictly)
 
 TEST(LibraryAccessPolicy, TextMustBeUtf8WithoutControlCharacters)
 {
-    constexpr auto invalid = RefusalReason::InvalidText;
+    const auto invalid = RefusalReason::InvalidText;
     expectRefusedForEveryone({
         {.target = named("https://example.org/a\0b"sv), .reason = invalid},
         {.target = named("C:/a\0b.trk"sv), .reason = invalid},
@@ -1851,7 +1859,7 @@ TEST(LibraryAccessPolicy, LongInputIsRefusedBeforeItIsResolved)
     {
         climb += "../";
     }
-    climb += "x";
+    climb += 'x';
     std::string deep = "https://example.org";
     while (deep.size() + 2 <= limits::MAX_TARGET_BYTES)
     {
@@ -1865,6 +1873,25 @@ TEST(LibraryAccessPolicy, LongInputIsRefusedBeforeItIsResolved)
     // Generous: the two decisions take well under a millisecond in an optimized build.
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
 }
+
+/// A fixed pseudo-random sequence (SplitMix64): the same inputs on every platform and in every run.
+class Sequence
+{
+  public:
+    /// The next value below `bound`.
+    std::size_t below(std::size_t bound)
+    {
+        m_State += 0x9E3779B97F4A7C15U;
+        auto value = m_State;
+        value = (value ^ (value >> 30U)) * 0xBF58476D1CE4E5B9U;
+        value = (value ^ (value >> 27U)) * 0x94D049BB133111EBU;
+        value ^= value >> 31U;
+        return static_cast<std::size_t>(value % bound);
+    }
+
+  private:
+    std::uint64_t m_State = 301;
+};
 
 /// The first check that a decision fails, or "" when it holds every one. These hold whatever the input is.
 std::string brokenInvariant(const Origin& origin, const TargetReference& reference, Purpose purpose, const Consents& consents)
@@ -1964,8 +1991,7 @@ void expectInvariants(const Origin& origin, const TargetReference& reference, Pu
 
 TEST(LibraryAccessPolicy, NoInputBreaksTheInvariants)
 {
-    // A start that the parsers recognize, then pieces they treat specially, combined at random with a fixed seed
-    // (the engine's sequence is the same on every platform).
+    // A start that the parsers recognize, then pieces they treat specially, combined in a fixed pseudo-random order.
     const std::vector<std::string_view> starts = {
         "",
         "",
@@ -2100,16 +2126,16 @@ TEST(LibraryAccessPolicy, NoInputBreaksTheInvariants)
         Origin::redirect(userTarget("http://192.168.1.10/start"), AddressClass::Private),
     };
     std::array<std::size_t, std::variant_size_v<Decision>> verdicts{};
-    std::mt19937 random(301);
+    Sequence random;
     for (int round = 0; round < 1'500; ++round)
     {
-        std::string text(starts[random() % starts.size()]);
-        const auto count = random() % 7;
-        for (std::uint32_t piece = 0; piece < count; ++piece)
+        std::string text(starts[random.below(starts.size())]);
+        const auto count = random.below(7);
+        for (std::size_t piece = 0; piece < count; ++piece)
         {
-            text += pieces[random() % pieces.size()];
+            text += pieces[random.below(pieces.size())];
         }
-        const auto base = bases[random() % bases.size()];
+        const auto base = bases[random.below(bases.size())];
         // With every consent in odd rounds, with none in even ones.
         const auto& granted = round % 2 == 1 ? consents : Consents{};
         for (const auto& origin : origins)
@@ -2152,7 +2178,7 @@ TEST(LibraryAccessPolicy, EveryTableTargetIsItsOwnCanonicalForm)
 TEST(LibraryAccessLimits, MatchTheDesignsTable)
 {
     using namespace std::chrono_literals;
-    constexpr std::uint64_t mib = 1024 * 1024;
+    const std::uint64_t mib = std::uint64_t{1024} * 1024;
     // Collection, library or ComPADRE document: 16 MiB decoded; 50,000 resources.
     EXPECT_EQ(limits::MAX_DOCUMENT_BYTES, 16 * mib);
     EXPECT_EQ(limits::MAX_DOCUMENT_RESOURCES, 50'000U);

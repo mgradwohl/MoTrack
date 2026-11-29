@@ -19,7 +19,7 @@ inline constexpr std::uint64_t GIB = 1024 * MIB;
 /// The longest reference, base path or resolved target `decideAccess` reads, in bytes of UTF-8. Longer input is
 /// refused before anything is resolved or copied. It is this slice's own bound, not a row of the design's table:
 /// it is what keeps the policy's time and memory bounded.
-inline constexpr std::size_t MAX_TARGET_BYTES = 8 * 1024;
+inline constexpr std::size_t MAX_TARGET_BYTES = std::size_t{8} * 1024;
 /// The longest host name of a web target, and its longest label (RFC 1035).
 inline constexpr std::size_t MAX_HOST_BYTES = 253;
 inline constexpr std::size_t MAX_HOST_LABEL_BYTES = 63;

@@ -15,6 +15,7 @@
 #include <string_view>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace motrack::library
 {
@@ -359,7 +360,12 @@ std::optional<Ipv6> parseIpv6(std::string_view text) noexcept
         {
             break;
         }
-        if (text[index] != ':' || ++index == text.size())
+        if (text[index] != ':')
+        {
+            return std::nullopt;
+        }
+        ++index;
+        if (index == text.size())
         {
             return std::nullopt;
         }
@@ -746,8 +752,18 @@ bool isReservedDeviceName(std::string_view segment)
     return (number.size() == 1 && isDigit(number[0])) || number == "\xC2\xB9" || number == "\xC2\xB2" || number == "\xC2\xB3";
 }
 
+constexpr bool hasDrivePrefix(std::string_view path) noexcept
+{
+    return path.size() >= 2 && isLetter(path[0]) && path[1] == ':';
+}
+
+/// Any segment of the path, the one after a drive prefix included ("C:NUL").
 bool hasReservedDeviceName(std::string_view path)
 {
+    if (hasDrivePrefix(path))
+    {
+        path.remove_prefix(2);
+    }
     while (true)
     {
         const auto slash = path.find('/');
@@ -776,18 +792,20 @@ bool isDeviceNamespace(std::string_view path) noexcept
     return segment == "." || segment == "?";
 }
 
-/// What a target is once it is in canonical form.
-struct Classified
+/// A path or share in canonical form.
+struct LocalTarget
 {
-    TargetKind kind = TargetKind::LocalPath;
     std::string text;
-    bool relative = false;     ///< A local path that is not absolute: it has no origin of its own.
-    std::optional<WebUrl> web; ///< Web targets.
+    bool share = false;    ///< "//server/share/...".
+    bool relative = false; ///< A path that is not absolute ("dir/x", "C:x"): it has no origin of its own.
 };
+
+/// What a target is once it is in canonical form.
+using Classified = std::variant<WebUrl, LocalTarget>;
 
 /// Classifies a forward-slashed path that is not a URL: removes one `\\?\` or `\\?\UNC\` prefix, refuses device
 /// names and stream names, and lets L1's `classifyPath` name the rest.
-Result<Classified> classifyLocal(std::string path)
+Result<LocalTarget> classifyLocal(std::string path)
 {
     if (path.starts_with("//?/"))
     {
@@ -796,7 +814,7 @@ Result<Classified> classifyLocal(std::string path)
         {
             path = "//" + std::string(rest.substr(4));
         }
-        else if (rest.size() >= 2 && isLetter(rest[0]) && rest[1] == ':' && (rest.size() == 2 || rest[2] == '/'))
+        else if (hasDrivePrefix(rest) && (rest.size() == 2 || rest[2] == '/'))
         {
             path = std::string(rest);
         }
@@ -807,7 +825,7 @@ Result<Classified> classifyLocal(std::string path)
     }
     for (std::size_t index = 0; index < path.size(); ++index)
     {
-        if (path[index] == ':' && (index != 1 || !isLetter(path[0])))
+        if (path[index] == ':' && (index != 1 || !hasDrivePrefix(path)))
         {
             return std::unexpected(RefusalReason::ColonInPath);
         }
@@ -818,11 +836,15 @@ Result<Classified> classifyLocal(std::string path)
         return std::unexpected(RefusalReason::EmptyTarget);
     case PathKind::Relative:
     case PathKind::ComPadreQuery:
-        return Classified{.kind = TargetKind::LocalPath, .text = std::move(path), .relative = true, .web = std::nullopt};
+        return LocalTarget{.text = std::move(path), .share = false, .relative = true};
     case PathKind::LocalAbsolute:
-        return Classified{.kind = TargetKind::LocalPath, .text = std::move(path), .relative = false, .web = std::nullopt};
+    {
+        // "C:x" and "C:" are relative to the current directory of drive C.
+        const bool driveRelative = hasDrivePrefix(path) && (path.size() == 2 || path[2] != '/');
+        return LocalTarget{.text = std::move(path), .share = false, .relative = driveRelative};
+    }
     case PathKind::NetworkShare:
-        return Classified{.kind = TargetKind::NetworkShare, .text = std::move(path), .relative = false, .web = std::nullopt};
+        return LocalTarget{.text = std::move(path), .share = true, .relative = false};
     case PathKind::Web:
     case PathKind::FileUrl:
     case PathKind::ArchiveUrl:
@@ -934,8 +956,7 @@ Result<Classified> classify(std::string_view resolved)
         {
             return std::unexpected(url.error());
         }
-        auto canonical = webText(url->scheme, *url);
-        return Classified{.kind = TargetKind::Web, .text = std::move(canonical), .relative = false, .web = std::move(*url)};
+        return std::move(*url);
     }
     case PathKind::FileUrl:
     {
@@ -944,7 +965,8 @@ Result<Classified> classify(std::string_view resolved)
         {
             return std::unexpected(path.error());
         }
-        return classifyLocal(std::move(*path));
+        text = std::move(*path);
+        break;
     }
     case PathKind::Relative:
     case PathKind::LocalAbsolute:
@@ -1171,10 +1193,11 @@ Origin Origin::recordedRemoteDocument(std::string_view documentUrl, AddressClass
     {
         return origin;
     }
-    if (const auto classified = classify(documentUrl); classified && classified->web)
+    const auto classified = classify(documentUrl);
+    if (const auto* url = classified ? std::get_if<WebUrl>(&*classified) : nullptr)
     {
-        origin.m_Scheme = classified->web->scheme;
-        origin.m_Host = classified->web->host.text;
+        origin.m_Scheme = url->scheme;
+        origin.m_Host = url->host.text;
         origin.m_FetchedFrom = fetchedFrom;
     }
     return origin;
@@ -1190,17 +1213,20 @@ Origin Origin::redirect(const CheckedTarget& redirecting, AddressClass fetchedFr
 
 void Consents::grant(ConsentKind kind, std::string_view host)
 {
-    m_Granted.emplace(kind, std::string(host));
+    if (!has(kind, host))
+    {
+        m_Granted.emplace_back(kind, std::string(host));
+    }
 }
 
 void Consents::revoke(ConsentKind kind, std::string_view host)
 {
-    m_Granted.erase(std::pair(kind, std::string(host)));
+    std::erase_if(m_Granted, [&](const auto& granted) { return granted.first == kind && granted.second == host; });
 }
 
 bool Consents::has(ConsentKind kind, std::string_view host) const
 {
-    return m_Granted.contains(std::pair(kind, std::string(host)));
+    return std::ranges::any_of(m_Granted, [&](const auto& granted) { return granted.first == kind && granted.second == host; });
 }
 
 Decision decideAccess(const Origin& origin, const TargetReference& reference, Purpose purpose, const Consents& consents)
@@ -1231,22 +1257,22 @@ Decision decideAccess(const Origin& origin, const TargetReference& reference, Pu
         const bool lostHost = climbedOut && classified.error() == RefusalReason::MalformedUrl;
         return refuse(lostHost ? RefusalReason::LeftOrigin : classified.error());
     }
-    switch (classified->kind)
+    if (const auto* url = std::get_if<WebUrl>(&*classified))
     {
-    case TargetKind::Web:
-        return decideWeb({.origin = origin, .url = *classified->web, .purpose = purpose, .consents = consents});
-    case TargetKind::NetworkShare:
-        return decideShare(origin, TargetFactory::local(std::move(classified->text), classified->kind, purpose), purpose);
-    case TargetKind::LocalPath:
-        break;
+        return decideWeb({.origin = origin, .url = *url, .purpose = purpose, .consents = consents});
+    }
+    auto& local = std::get<LocalTarget>(*classified);
+    if (local.share)
+    {
+        return decideShare(origin, TargetFactory::local(std::move(local.text), TargetKind::NetworkShare, purpose), purpose);
     }
     // A path that is not absolute has no origin of its own: content from the web cannot name one, and a
     // document's reference that climbed out of its base to one is not opened relative to the working directory.
-    if (classified->relative && (fromTheWeb(origin) || (resolved && resolution.changedOrigin)))
+    if (local.relative && (fromTheWeb(origin) || (resolved && resolution.changedOrigin)))
     {
         return refuse(RefusalReason::LeftOrigin);
     }
-    return decideLocalPath(origin, TargetFactory::local(std::move(classified->text), classified->kind, purpose), purpose);
+    return decideLocalPath(origin, TargetFactory::local(std::move(local.text), TargetKind::LocalPath, purpose), purpose);
 }
 
 } // namespace motrack::library
