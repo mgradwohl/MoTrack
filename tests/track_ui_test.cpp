@@ -644,7 +644,7 @@ TEST(TrackUi, RandomEditsKeepTheModelTheSelectionAndBothViewsConsistent)
         std::mt19937 random(seed);
         const auto pick = [&](std::size_t count)
         {
-            return std::uniform_int_distribution<std::size_t>(0, count - 1)(random);
+            return random() % count; // A distribution would give each standard library other steps for a seed.
         };
         Owner owner(mixed());
         TrackSelection selection;
