@@ -151,13 +151,15 @@ enum class FitStatus : std::uint8_t
     /// start. Corrected: no defined vector lowered the deviation and the start is not a minimum; there is
     /// then no uncertainty estimate.
     /// Corrected: also an Exponential with nothing fixed that did not improve on the start and fits worse than the
-    /// best straight line, as where doubles cannot hold the A and C of a better one.
+    /// best straight line, as where doubles cannot hold the A and C of a better one, or where the start already is such
+    /// a second minimum.
     NotImproved,
     /// Corrected only: the minimizers lowered the deviation, but stopped (after up to 100 restarts of
     /// Levenberg-Marquardt) without reaching their tolerance. The values are an improvement, not a
     /// minimum, so no uncertainty is estimated. Tracker reports such a fit as Fitted or restores the start.
     /// Also an Exponential with nothing fixed that improved on the start but fits worse than the best straight line:
-    /// the best exponential never does. Not being worse does not show that a fit is the best one.
+    /// the best exponential never does. Such values can be a real local minimum, but not the best one, as from a user's
+    /// start near a second minimum. Not being worse does not show that a fit is the best one.
     NotConverged,
     /// Autofit is off: the given parameters were evaluated.
     Manual,

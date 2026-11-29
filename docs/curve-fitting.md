@@ -141,6 +141,14 @@ Corrected minimizes in four steps:
    deviation decreased, or Levenberg-Marquardt's shrinking steps found nothing lower around the start (a
    minimum already).
 
+**An Exponential with nothing fixed must also be better than the best straight line,** whatever the start. As B
+approaches 0, the curve approaches that line, so the best exponential is never worse than it. Otherwise the result is
+`NotConverged` or, if it did not improve on the start, `NotImproved`. **It can still be a real local minimum,** as from
+a user's start near a second minimum, so for these fits `NotConverged` does not mean that a minimum was not reached.
+This is a deliberate change from before #426, when such a fit was `Fitted`. In 400 generated data sets of 5 to 8
+points, with whole numbers for y and a fit from the worse of two minima, all 400 were `Fitted` before and 226 are now.
+The other 174 are 0.009 % to 10.2 % worse than the line. A fit that is better than the line need not be the best one.
+
 Otherwise Corrected keeps the start (`FitStatus::NotImproved`), or the lower values reached without
 convergence (`FitStatus::NotConverged`, such as a Gaussian fitted to a valley, whose best width is
 unbounded). In both cases it estimates no uncertainty. The finite-difference derivatives (steps
@@ -269,7 +277,9 @@ fixed-offset fits, which do not converge from Tracker's own initial guess.
 - **Warnings.** Show Tracker's "non-real values" warning from `nonRealValues`, `trackerSubstitutionCollisions()`
   for an opened experiment, and that rows outside the fit selection or with missing values are not fitted.
   Explain `FitStatus::NotImproved` (the start was kept because no defined parameters lowered the
-  deviation) and `FitStatus::NotConverged` (lower values, but not a minimum, so no uncertainties).
+  deviation) and `FitStatus::NotConverged` (lower values, but not a minimum, so no uncertainties). For an
+  Exponential that fits worse than the best straight line, say that **a straight line fits better** instead, because
+  the values can be a minimum. The fit result has to report this reason, because the status alone does not show it.
 - **Threads.** Run fits on a worker and cancel through an atomic flag or `std::stop_token` read by
   `FitOptions::cancelled`; discard a result whose inputs changed meanwhile.
 - **Display.** Use `formatUncertainParameter` with the locale's decimal separator, "rms dev" with pattern

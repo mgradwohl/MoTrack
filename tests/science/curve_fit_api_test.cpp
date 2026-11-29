@@ -1820,6 +1820,120 @@ TEST(CurveFit, CorrectedExponentialMustBeBetterThanTheLine)
     EXPECT_GT(bent, 50u);
 }
 
+TEST(CurveFit, CorrectedExponentialSecondMinimumMustBeBetterThanTheLine)
+{
+    // Each has a minimum on both sides of B = 0. The fit starts at the worse one, as a user can choose to. It is a real
+    // minimum, but the line rule is for every start, so it is Fitted only where it is better than the line. Each is at
+    // least 2 % from the line, so rounding does not decide any of them. The values have many digits, and x is uneven.
+    struct Case
+    {
+        std::vector<double> x;
+        std::vector<double> y;
+        double a;
+        double rate;
+        double c;
+        double gain; ///< The rms against the line's.
+    };
+    const std::vector<Case> cases{
+        {.x = {0.0069651269819587464, 1.2741131573682651, 2.115834458824247, 3.0694711756892503, 4.1791365598561239, 5.1314606296131391},
+         .y = {1.1302417982369661, 3.4595586359500885, 7.7254152088426054, 9.5461300294846296, 0.8812502515502274, 5.1387362135574222},
+         .a = -0.001203537221785653,
+         .rate = 1.0866944027887295,
+         .c = 4.7273229172720965,
+         .gain = 0.02108},
+        {.x = {0.071187034039758137,
+               1.0980608260026201,
+               2.2458696343936024,
+               3.2480505615239963,
+               4.1818882515653968,
+               5.0042136559961365,
+               6.2395707470364865,
+               7.1777739959303286},
+         .y = {3.3991923718713224,
+               2.3336345516145229,
+               8.1585885840468109,
+               8.9638662012293935,
+               7.0661837328225374,
+               4.7285304055549204,
+               0.0043790810741484165,
+               1.0554182738997042},
+         .a = -1.7500134158191667,
+         .rate = -1.4653609656335502,
+         .c = 4.7152387862617067,
+         .gain = 0.04862},
+        {.x = {0.089813913451507688,
+               1.0932269740616902,
+               2.2397382326191293,
+               3.2360555180115624,
+               4.1147734525846316,
+               5.1664206655463207,
+               6.1365983718540518,
+               7.2379037974402305},
+         .y = {2.2637125919573009,
+               2.6579787558875978,
+               6.7448143311776221,
+               8.9066387224011123,
+               3.5986196622252464,
+               7.212332112248987,
+               2.0037351758219302,
+               3.7226156238466501},
+         .a = -0.0021278567604046694,
+         .rate = 0.92451867640052698,
+         .c = 4.9824205241088659,
+         .gain = -0.02471},
+        {.x = {0.18847801994998006,
+               1.0721807301044464,
+               2.1239051000913607,
+               3.0925785228610039,
+               4.2507002757163717,
+               5.0028208696516234,
+               6.0828707417473193,
+               7.2073645396390926},
+         .y = {6.0865401476621628,
+               8.9557684259489179,
+               2.6303178048692644,
+               0.6486997939646244,
+               5.5490510305389762,
+               6.934012237470597,
+               6.034157183021307,
+               6.8646924314089119},
+         .a = 2.0481708437812762,
+         .rate = -1.1158080203772593,
+         .c = 5.1424236730239574,
+         .gain = -0.02034}};
+    std::size_t refused = 0;
+    for (const auto& [x, y, a, rate, c, gain] : cases)
+    {
+        SCOPED_TRACE(rate);
+        FitFunction function = builtInFit(BuiltInFit::Exponential);
+        function.parameters[0].value = a;
+        function.parameters[1].value = rate;
+        function.parameters[2].value = c;
+        FitOptions options;
+        options.start = FitStart::FromCurrent;
+        const FitResult result = fitCurve(function, x, y, options);
+        // It stays at its minimum. A smaller and a larger rate near it are both worse, with the best A and C for each.
+        EXPECT_NEAR(result.parameters[1], rate, 1e-6 * std::abs(rate));
+        const auto rmsAt = [&x, &y](double value)
+        {
+            return motrack::science::fit_detail::exponentialRmsAtRate(x, y, value, {});
+        };
+        EXPECT_LT(rmsAt(rate), rmsAt(rate * 0.99));
+        EXPECT_LT(rmsAt(rate), rmsAt(rate * 1.01));
+        EXPECT_NEAR(exponentialRms(x, y, result.parameters) / lineRms(x, y) - 1, gain, 1e-4);
+        if (gain < 0)
+        {
+            EXPECT_EQ(result.status, FitStatus::Fitted);
+        }
+        else
+        {
+            ++refused;
+            EXPECT_TRUE(result.status == FitStatus::NotConverged || result.status == FitStatus::NotImproved);
+        }
+    }
+    EXPECT_EQ(refused, 2u);
+}
+
 TEST(CurveFit, CorrectedExponentialMayHaveALargeOffsetInY)
 {
     // The curve must be better than the line by more than the rounding of the check. That depends on the range of y: an

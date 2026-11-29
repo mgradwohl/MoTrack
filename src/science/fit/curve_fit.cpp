@@ -912,6 +912,7 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
 /// compared, with the best A and C for each rate, so it does not matter whether those can be stored. `lowestRms` is the
 /// lowest one of the guess. Without it, as from the user's values, the rates near this one are compared: the result has to
 /// be a minimum, but there may be a better one elsewhere, and choosing the start is how a user chooses between them.
+/// `worseThanLine` is for every start, so a second minimum that fits worse than the line is not Fitted.
 bool worseThanAnotherRate(const Points& points, double rate, double lowestRms, Session& session)
 {
     constexpr double EPSILON = std::numeric_limits<double>::epsilon();

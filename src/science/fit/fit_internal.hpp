@@ -70,7 +70,8 @@ exponentialRmsAtRate(std::span<const double> x, std::span<const double> y, doubl
 
 /// The lowest `exponentialRmsAtRate` near a rate, where the rms there is `own`. It goes away from the rate in both
 /// directions, each time from `own` and as long as the rms does not rise. So a result at a minimum gives `own`, also when
-/// there is a better minimum elsewhere. A minimum that is closer than the first step, or behind a small rise, is missed.
+/// there is a better minimum elsewhere, which is why a second minimum can be a result. It says nothing about the
+/// straight line. A minimum that is closer than the first step, or behind a small rise, is missed.
 /// `poll` works as for `exponentialRmsAtRate`.
 [[nodiscard]] double lowestExponentialRmsNear(
     std::span<const double> x, std::span<const double> y, double rate, double own, const std::function<bool(std::size_t)>& poll);
