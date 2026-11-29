@@ -22,11 +22,13 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -753,29 +755,61 @@ std::vector<std::pair<std::string, LiveEdit>> returningEdits()
     };
 }
 
+/// Every variant of a source that `sourceVariants` builds where the file saves the property.
+constexpr std::array OMITTED_PROPERTIES{std::string_view("mass"),
+                                        std::string_view("mass_unit"),
+                                        std::string_view("length_unit"),
+                                        std::string_view("time_unit"),
+                                        std::string_view("startframe"),
+                                        std::string_view("stepsize"),
+                                        std::string_view("stepcount"),
+                                        std::string_view("starttime"),
+                                        std::string_view("delta_t"),
+                                        std::string_view("keyFrames")};
+constexpr std::string_view CLAMPED_START = "start clamped by the frame shift";
+
+/// Removes every property of this name, whether it spans one line or, like an array, several: up to the closing tag
+/// with its own indentation. Unchanged when the file saves none.
+std::string withoutProperty(std::string xml, std::string_view name)
+{
+    const auto property = R"(<property name=")" + std::string(name) + '"';
+    for (auto found = xml.find(property); found != std::string::npos; found = xml.find(property))
+    {
+        const auto start = xml.rfind('\n', found) + 1;
+        const auto line = xml.find('\n', found);
+        auto end = line;
+        const auto first = std::string_view(xml).substr(found, line - found);
+        if (!first.contains("</property>") && !first.contains("/>")) // An empty array closes itself.
+        {
+            const auto close = '\n' + xml.substr(start, found - start) + "</property>";
+            const auto closing = xml.find(close, found);
+            if (closing == std::string::npos)
+            {
+                throw std::runtime_error("Unclosed property " + std::string(name));
+            }
+            end = xml.find('\n', closing + 1);
+        }
+        if (end == std::string::npos)
+        {
+            throw std::runtime_error("Unfinished property " + std::string(name));
+        }
+        xml.erase(start, end + 1 - start);
+    }
+    return xml;
+}
+
 /// The source, and copies that do not save one optional property or whose start frame the frame shift clamps.
 std::vector<std::pair<std::string, std::string>> sourceVariants(const std::string& xml)
 {
     std::vector<std::pair<std::string, std::string>> variants{{"as saved", xml}};
-    for (const std::string_view name :
-         {"mass", "mass_unit", "length_unit", "time_unit", "startframe", "stepsize", "stepcount", "starttime", "delta_t", "keyFrames"})
+    // Only Tracker's line layout, in which every property starts its own line; a synthetic reader file may have none.
+    if (!xml.starts_with("<?xml") || !xml.contains("\n    <property name="))
     {
-        auto copy = xml;
-        const auto property = R"(<property name=")" + std::string(name) + "\"";
-        bool removed = false;
-        for (auto found = copy.find(property); found != std::string::npos; found = copy.find(property))
-        {
-            const auto start = copy.rfind('\n', found) + 1;
-            const auto end = copy.find('\n', found);
-            if (end == std::string::npos || copy.find("</property>", found) > end)
-            {
-                removed = false;
-                break;
-            }
-            copy.erase(start, end + 1 - start);
-            removed = true;
-        }
-        if (removed)
+        return variants;
+    }
+    for (const auto name : OMITTED_PROPERTIES)
+    {
+        if (auto copy = withoutProperty(xml, name); copy != xml)
         {
             variants.emplace_back("without " + std::string(name), std::move(copy));
         }
@@ -788,7 +822,7 @@ std::vector<std::pair<std::string, std::string>> sourceVariants(const std::strin
                      start.size(),
                      "<property name=\"startframe\" type=\"int\">1</property>\n"
                      "<property name=\"frameshift\" type=\"int\">3</property>");
-        variants.emplace_back("start clamped by the frame shift", std::move(copy));
+        variants.emplace_back(CLAMPED_START, std::move(copy));
     }
     return variants;
 }
@@ -801,6 +835,8 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
     // keeps it, so production must compare what the values load as. These edit the typed document itself.
     std::map<std::string, std::size_t> exportedRuns;
     std::map<motrack::LinkedMedia, std::size_t> exportedRoutes;
+    std::map<std::string, std::size_t> exportedVariants;
+    std::map<std::pair<std::string, std::string>, std::size_t> exportedCases;
     std::size_t differences = 0;
     for (const auto& item : motrack::test::corpusDocuments())
     {
@@ -843,12 +879,28 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
                     {
                         ++exportedRuns[name];
                         ++exportedRoutes[route.kind];
+                        ++exportedVariants[variant];
+                        ++exportedCases[{variant, name}];
                     }
                 }
             }
         }
     }
     EXPECT_EQ(differences, 0u);
+    // A variant that is never built or never exported would compare no bytes without failing.
+    std::vector<std::string> variants{"as saved", std::string(CLAMPED_START)};
+    std::ranges::transform(
+        OMITTED_PROPERTIES, std::back_inserter(variants), [](std::string_view name) { return "without " + std::string(name); });
+    for (const auto& variant : variants)
+    {
+        EXPECT_GT(exportedVariants[variant], 0u) << "No export compared " << variant;
+        std::cout << variant << ": " << exportedVariants[variant] << " exports compared\n";
+    }
+    for (const auto* const edit : {"moved mark", "added mark"})
+    {
+        EXPECT_GT((exportedCases[{"without keyFrames", edit}]), 0u) << edit;
+        std::cout << "without keyFrames, " << edit << ": " << exportedCases[{"without keyFrames", edit}] << " exports compared\n";
+    }
     for (const auto kind : {motrack::LinkedMedia::None, motrack::LinkedMedia::Images, motrack::LinkedMedia::Movie})
     {
         EXPECT_GT(exportedRoutes[kind], 0u) << "No export compared for media route " << static_cast<int>(kind);
@@ -926,6 +978,31 @@ TEST(TrackerCompose, InsertedClipObjectsThatChangeNothingAreNotExported)
     const auto counted = withField(
         clipped->document, model::Role::Clip, [](model::TypedValue& value) { std::get<model::ClipState>(value).frameCount = 12; });
     EXPECT_TRUE(std::holds_alternative<CompositionRefusal>(composed(counted)));
+}
+
+TEST(TrackerCompose, AddingAndDeletingAMarkKeepsUnsavedKeyFramesUnsaved)
+{
+    // Tracker loads every mark of such a track as a key frame. The list must not be saved because a mark came and went.
+    const auto xml = withoutProperty(readFixture("native/baseline.trk"), "keyFrames");
+    ASSERT_FALSE(xml.contains("keyFrames"));
+    auto live = motrack::importTypedTracker(xml);
+    const auto view = motrack::legacyProject(live);
+    ASSERT_FALSE(view.pointMasses.empty());
+    ASSERT_FALSE(view.pointMasses.front().marks.empty());
+    const auto state = [&live, id = motrack::model::ObjectId{view.pointMasses.front().id}]
+    {
+        return std::get<motrack::model::PointMassState>(*live.object(id)->value);
+    };
+    ASSERT_FALSE(state().keyFrames.has_value());
+    const auto frame = view.pointMasses.front().marks.back().frame + 1;
+    motrack::TrackEdits edits;
+    ASSERT_TRUE(edits.markPointMass(live, 0, {.frame = frame, .x = 3.0, .y = 4.0}));
+    EXPECT_TRUE(state().keyFrames.has_value());
+    ASSERT_TRUE(edits.removeMark(live, 0, frame));
+    EXPECT_FALSE(state().keyFrames.has_value());
+    const auto legacy = legacyOutcome(motrack::legacyProject(live), motrack::trackerSourceView(live).value_or(TrackerSource{}), {});
+    EXPECT_EQ(legacy, CompositionOutcome(xml));
+    EXPECT_EQ(composed(live), legacy);
 }
 
 TEST(TrackerCompose, AReturnedZeroKeepsItsSavedSign)
