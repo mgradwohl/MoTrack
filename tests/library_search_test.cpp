@@ -343,6 +343,7 @@ TEST(LibrarySearch, AMovedFromQueryIsBlank)
     const auto query = mustParse("NOT a AND (b OR c)");
     const auto isBlank = [](const library::SearchQuery& moved)
     {
+        // NOLINTNEXTLINE(clang-analyzer-cplusplus.Move): a moved-from query may be read, and this test shows it is blank.
         return moved.blank() && moved.expression() == nullptr && library::formatSearchQuery(moved).empty() &&
                !moved.matches([](std::string_view) { return true; }) && moved == library::SearchQuery{};
     };
