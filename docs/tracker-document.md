@@ -655,10 +655,13 @@ B2.4b and B2.5)
   - Whether a value changed is decided by what it loads as, as in B1. Before comparing, the composition works on a
     private copy: a field that loads as the baseline's takes the baseline's reading again (a unit label, mass or clip
     value edited back to an unsaved default, or a start frame that the frame shift clamps), and an inserted clip or
-    clip control that changes nothing is removed. A value the legacy view does not show, such as a movie's `delta_t`,
+    clip control that changes nothing and saves no other field is removed (one that saves another field is refused, so
+    a later command's edit is never dropped). Doubles are restored by bits, so a returned zero keeps its saved sign. A
+    value the legacy view does not show, such as a movie's `delta_t`,
     never counts as unchanged. The copy uses the commands' undo rules, so it keeps the graph; the live document is
     untouched. Scenarios that convert a reduced model cannot cover this, because that conversion drops such values.
-    `TrackerCompose.LiveDocumentsWhoseValuesReturnExportAsB1Does` therefore edits live typed documents.
+    `TrackerCompose.LiveDocumentsWhoseValuesReturnExportAsB1Does` therefore edits live typed documents, on each
+    file's own media route.
     `TrackerCompose.UnobservedProductionExportIsNotB1s` fails if production composes with B1.
   - Production runs one composition and no comparison at run time: the comparison is a test, as this slice says.
     What protects a save is in the production path itself: the admission checks, O8 on every render and the typed

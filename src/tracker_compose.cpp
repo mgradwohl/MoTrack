@@ -19,6 +19,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -2100,11 +2101,32 @@ model::TrackerDocument withReturnedReadings(const model::TrackerDocument& docume
         const auto current = model::fieldValue(*object.value, field);
         const auto original = model::fieldValue(*found->second->value, field);
         require(current && original);
-        if (current && original && !model::sameValue(*current, *original))
+        // By bits for doubles, as the composition compares them: a saved -0.0 that returned as 0.0 is restored too.
+        const auto* left = current ? std::get_if<double>(&*current) : nullptr;
+        const auto* right = original ? std::get_if<double>(&*original) : nullptr;
+        const bool unchanged = left && right ? std::bit_cast<std::uint64_t>(*left) == std::bit_cast<std::uint64_t>(*right)
+                                             : current && original && model::sameValue(*current, *original);
+        if (current && original && !unchanged)
         {
             batch.commands.emplace_back(
                 model::SetField{.object = object.id, .field = std::string(field), .frame = {}, .before = *current, .after = *original});
         }
+    };
+    // An inserted object goes only when it saves nothing beyond the compared fields. If a later command edits another
+    // field, the object stays and the composition refuses it, so the edit is never dropped.
+    const auto savesOnly = [](const ObjectSlot& object, std::initializer_list<std::string_view> compared)
+    {
+        return std::ranges::all_of(model::fieldDescriptors(object.family()),
+                                   [&](const model::FieldDescriptor& field)
+                                   {
+                                       if (std::ranges::find(compared, field.id) != compared.end())
+                                       {
+                                           return true;
+                                       }
+                                       const auto value = model::fieldValue(*object.value, field.id);
+                                       const auto* error = value ? std::get_if<osp::DecodeError>(&*value) : nullptr;
+                                       return error && *error == osp::DecodeError::Missing;
+                                   });
     };
     if (const auto* panel = document.singleton(Role::Panel))
     {
@@ -2123,7 +2145,8 @@ model::TrackerDocument withReturnedReadings(const model::TrackerDocument& docume
         const bool sameStep = clip.stepSize == clipBefore.stepSize;
         const bool sameCount = clip.stepCount == clipBefore.stepCount;
         const bool sameTime = clip.startTimeMs == clipBefore.startTimeMs;
-        if (!object->binding && sameStart && sameStep && sameCount && sameTime)
+        if (!object->binding && sameStart && sameStep && sameCount && sameTime &&
+            savesOnly(*object, {"startframe", "stepsize", "stepcount", "starttime"}))
             batch.commands.emplace_back(model::Remove{.object = object->id, .restoreAt = {}});
         if (sameStart)
             restore(*object, "startframe");
@@ -2138,7 +2161,7 @@ model::TrackerDocument withReturnedReadings(const model::TrackerDocument& docume
                                                                     clip.frameDurationMs &&
                                                                     clip.frameDurationMs == clipBefore.frameDurationMs)
     {
-        if (!object->binding)
+        if (!object->binding && savesOnly(*object, {"delta_t"}))
             batch.commands.emplace_back(model::Remove{.object = object->id, .restoreAt = {}});
         restore(*object, "delta_t");
     }

@@ -652,6 +652,104 @@ std::vector<std::pair<std::string, LiveEdit>> returningEdits()
              return timing.frameDurationMs && edits.setClipTiming(document, *timing.frameDurationMs * 2.0, timing.startTimeMs + 8.0) &&
                     edits.setClipTiming(document, *timing.frameDurationMs, timing.startTimeMs);
          }},
+        {"point mass name",
+         [](TrackEdits& edits, Document& document)
+         {
+             const auto view = motrack::legacyProject(document);
+             return !view.pointMasses.empty() && edits.renamePointMass(document, 0, "renamed and back") &&
+                    edits.renamePointMass(document, 0, view.pointMasses.front().name);
+         }},
+        {"vector name",
+         [](TrackEdits& edits, Document& document)
+         {
+             const auto view = motrack::legacyProject(document);
+             return !view.vectors.empty() && edits.renameVector(document, 0, "renamed and back") &&
+                    edits.renameVector(document, 0, view.vectors.front().name);
+         }},
+        {"moved mark",
+         [](TrackEdits& edits, Document& document)
+         {
+             const auto view = motrack::legacyProject(document);
+             if (view.pointMasses.empty() || view.pointMasses.front().marks.empty())
+             {
+                 return false;
+             }
+             const auto mark = view.pointMasses.front().marks.front();
+             auto moved = mark;
+             moved.x += 1.0;
+             return edits.markPointMass(document, 0, moved) && edits.markPointMass(document, 0, mark);
+         }},
+        {"added mark",
+         [](TrackEdits& edits, Document& document)
+         {
+             const auto view = motrack::legacyProject(document);
+             if (view.pointMasses.empty() || view.pointMasses.front().marks.empty())
+             {
+                 return false;
+             }
+             const auto frame = view.pointMasses.front().marks.back().frame + 1;
+             return edits.markPointMass(document, 0, {.frame = frame, .x = 3.0, .y = 4.0}) && edits.removeMark(document, 0, frame);
+         }},
+        {"moved vector sample",
+         [](TrackEdits& edits, Document& document)
+         {
+             const auto view = motrack::legacyProject(document);
+             if (view.vectors.empty() || view.vectors.front().samples.empty())
+             {
+                 return false;
+             }
+             const auto sample = view.vectors.front().samples.front();
+             auto moved = sample;
+             moved.componentX += 20.0;
+             return edits.markVector(document, 0, moved) && edits.markVector(document, 0, sample);
+         }},
+        {"added vector sample",
+         [](TrackEdits& edits, Document& document)
+         {
+             const auto view = motrack::legacyProject(document);
+             if (view.vectors.empty() || view.vectors.front().samples.empty())
+             {
+                 return false;
+             }
+             auto sample = view.vectors.front().samples.back();
+             ++sample.frame;
+             return edits.markVector(document, 0, sample) && edits.removeVectorSample(document, 0, sample.frame);
+         }},
+        {"calibration key",
+         [](TrackEdits& edits, Document& document)
+         {
+             // Through the command, as B3's inspector will: the façade computes keys from distances and axes.
+             const auto* coords = document.singleton(motrack::model::Role::Coordinates);
+             if (coords == nullptr || coords->family() != motrack::model::Family::Coordinates)
+             {
+                 return false;
+             }
+             const auto& keys = std::get<motrack::model::CoordinatesState>(*coords->value).keys.entries();
+             if (keys.empty())
+             {
+                 return false;
+             }
+             const auto frame = keys.begin()->first;
+             const motrack::model::FrameElement<motrack::model::CoordKey> original{.value = keys.begin()->second.value};
+             auto changed = original;
+             changed.value.xOrigin += 1.0;
+             changed.value.angle += 1.0;
+             changed.value.xScale *= 2.0;
+             static_cast<void>(edits);
+             for (const auto& [from, to] : {std::pair(original, changed), std::pair(changed, original)})
+             {
+                 auto prepared = motrack::model::prepare(
+                     document,
+                     motrack::model::SetField{.object = coords->id, .field = "framedata", .frame = frame, .before = from, .after = to});
+                 if (!prepared)
+                 {
+                     return false;
+                 }
+                 document = std::move(prepared->document);
+                 coords = document.singleton(motrack::model::Role::Coordinates);
+             }
+             return true;
+         }},
     };
 }
 
@@ -660,10 +758,10 @@ std::vector<std::pair<std::string, std::string>> sourceVariants(const std::strin
 {
     std::vector<std::pair<std::string, std::string>> variants{{"as saved", xml}};
     for (const std::string_view name :
-         {"mass", "mass_unit", "length_unit", "time_unit", "startframe", "stepsize", "stepcount", "starttime", "delta_t"})
+         {"mass", "mass_unit", "length_unit", "time_unit", "startframe", "stepsize", "stepcount", "starttime", "delta_t", "keyFrames"})
     {
         auto copy = xml;
-        const auto property = "<property name=\"" + std::string(name) + "\"";
+        const auto property = R"(<property name=")" + std::string(name) + "\"";
         bool removed = false;
         for (auto found = copy.find(property); found != std::string::npos; found = copy.find(property))
         {
@@ -682,7 +780,7 @@ std::vector<std::pair<std::string, std::string>> sourceVariants(const std::strin
             variants.emplace_back("without " + std::string(name), std::move(copy));
         }
     }
-    const std::string_view start = "<property name=\"startframe\" type=\"int\">0</property>";
+    const std::string_view start = R"(<property name="startframe" type="int">0</property>)";
     if (const auto found = xml.find(start); found != std::string::npos && !xml.contains("\"frameshift\""))
     {
         auto copy = xml;
@@ -702,6 +800,7 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
     // The scenarios above convert a reduced model, which drops a value that loads as the baseline's. A live document
     // keeps it, so production must compare what the values load as. These edit the typed document itself.
     std::map<std::string, std::size_t> exportedRuns;
+    std::map<motrack::LinkedMedia, std::size_t> exportedRoutes;
     std::size_t differences = 0;
     for (const auto& item : motrack::test::corpusDocuments())
     {
@@ -716,6 +815,9 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
             {
                 continue; // Not a project that MoTrack imports.
             }
+            // The file's own route: linked media is refused on the media-free one, which would compare no bytes.
+            const auto linked = motrack::test::composeMedia(*imported, motrack::legacyProject(*imported));
+            const motrack::ExportMedia route{.kind = linked.kind, .frameTimes = linked.frameTimes};
             for (const auto& [name, edit] : returningEdits())
             {
                 for (const bool alsoRenamesUnit : {false, true})
@@ -729,8 +831,8 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
                     const auto kept = live;
                     const auto source = motrack::trackerSourceView(live).value_or(TrackerSource{});
                     const auto view = motrack::legacyProject(live);
-                    const motrack::detail::CompositionComparison comparison{.legacy = legacyOutcome(view, source, {}),
-                                                                            .descriptor = composed(live)};
+                    const motrack::detail::CompositionComparison comparison{.legacy = legacyOutcome(view, source, route),
+                                                                            .descriptor = composed(live, route)};
                     if (!comparison.equivalent() && ++differences <= 20)
                     {
                         ADD_FAILURE() << item.label << ", " << variant << ", " << name << (alsoRenamesUnit ? " with an edit" : "") << ": "
@@ -740,16 +842,120 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
                     if (std::holds_alternative<std::string>(comparison.legacy))
                     {
                         ++exportedRuns[name];
+                        ++exportedRoutes[route.kind];
                     }
                 }
             }
         }
     }
     EXPECT_EQ(differences, 0u);
+    for (const auto kind : {motrack::LinkedMedia::None, motrack::LinkedMedia::Images, motrack::LinkedMedia::Movie})
+    {
+        EXPECT_GT(exportedRoutes[kind], 0u) << "No export compared for media route " << static_cast<int>(kind);
+        std::cout << "media route " << static_cast<int>(kind) << ": " << exportedRoutes[kind] << " exports compared\n";
+    }
     for (const auto& [name, edit] : returningEdits())
     {
         EXPECT_GT(exportedRuns[name], 0u) << name << " was never exported, so this test compares no bytes for it";
         std::cout << "returned " << name << ": " << exportedRuns[name] << " exports compared\n";
+    }
+}
+
+TEST(TrackerCompose, InsertedClipObjectsThatChangeNothingAreNotExported)
+{
+    namespace model = motrack::model;
+    const auto baseline = readFixture("native/baseline.trk");
+    const auto without = [&](std::string_view property)
+    {
+        auto xml = baseline;
+        const auto start = xml.rfind('\n', xml.find(property)) + 1;
+        const std::string_view close = "\n    </property>\n";
+        return xml.erase(start, xml.find(close, start) + close.size() - start);
+    };
+    const auto expectUnchanged = [](const model::TrackerDocument& live, const std::string& xml)
+    {
+        const auto legacy = legacyOutcome(motrack::legacyProject(live), motrack::trackerSourceView(live).value_or(TrackerSource{}), {});
+        EXPECT_EQ(legacy, CompositionOutcome(xml));
+        EXPECT_EQ(composed(live), legacy);
+    };
+
+    // A clip control, inserted by a timing edit that is then edited back.
+    const auto noControl = without("name=\"clipcontrol\"");
+    auto timed = motrack::importTypedTracker(noControl);
+    ASSERT_EQ(timed.singleton(model::Role::ClipControl), nullptr);
+    const auto timing = motrack::clipTiming(motrack::legacyProject(timed).clip);
+    ASSERT_TRUE(timing.frameDurationMs.has_value());
+    motrack::TrackEdits edits;
+    ASSERT_TRUE(edits.setClipTiming(timed, *timing.frameDurationMs * 2.0, timing.startTimeMs));
+    ASSERT_TRUE(edits.setClipTiming(timed, *timing.frameDurationMs, timing.startTimeMs));
+    const auto* control = timed.singleton(model::Role::ClipControl);
+    ASSERT_NE(control, nullptr);
+    ASSERT_FALSE(control->binding.has_value());
+    expectUnchanged(timed, noControl);
+
+    // A clip. No façade edit returns to an unsaved step count, so this inserts one that holds only the default start.
+    const auto noClip = without("name=\"videoclip\"");
+    const auto unclipped = motrack::importTypedTracker(noClip);
+    ASSERT_EQ(unclipped.singleton(model::Role::Clip), nullptr);
+    const auto insert = model::createSingleton(unclipped, model::Role::Clip, model::ClipState{.startFrame = 0});
+    ASSERT_TRUE(insert.has_value());
+    const auto clipped = model::prepare(unclipped, *insert);
+    ASSERT_TRUE(clipped.has_value()) << clipped.error().message;
+    expectUnchanged(clipped->document, noClip);
+
+    // An inserted object that saves anything else is refused, never dropped. No command makes these today.
+    const auto withField = [](const model::TrackerDocument& document, model::Role role, const auto& change)
+    {
+        auto parts = document.parts();
+        for (auto& object : parts.objects)
+        {
+            if (object.role == role)
+            {
+                auto value = *object.value;
+                change(value);
+                object.value = std::make_shared<const model::TypedValue>(std::move(value));
+            }
+        }
+        auto assembled = model::TrackerDocument::assemble(std::move(parts));
+        EXPECT_TRUE(assembled.has_value());
+        return assembled ? *assembled : document;
+    };
+    const auto looping = withField(
+        timed, model::Role::ClipControl, [](model::TypedValue& value) { std::get<model::ClipControlState>(value).looping = true; });
+    EXPECT_TRUE(std::holds_alternative<CompositionRefusal>(composed(looping)));
+    const auto counted = withField(
+        clipped->document, model::Role::Clip, [](model::TypedValue& value) { std::get<model::ClipState>(value).frameCount = 12; });
+    EXPECT_TRUE(std::holds_alternative<CompositionRefusal>(composed(counted)));
+}
+
+TEST(TrackerCompose, AReturnedZeroKeepsItsSavedSign)
+{
+    // B1 sees no change between the two zeros, so the saved one stays whichever zero the value returns to.
+    const std::string_view positive = R"(<property name="starttime" type="double">0.0<)";
+    const std::string_view negative = R"(<property name="starttime" type="double">-0.0<)";
+    for (const auto* const file : {"native/baseline.trk", "independent-vectors.trk", "keyed-calibration.trk"})
+    {
+        const auto fixture =
+            std::ranges::find_if(motrack::test::corpusDocuments(), [&](const auto& item) { return item.label.ends_with(file); });
+        ASSERT_NE(fixture, motrack::test::corpusDocuments().end()) << file;
+        for (const bool savedNegative : {false, true})
+        {
+            SCOPED_TRACE(std::string(file) + (savedNegative ? " saves -0.0" : " saves 0.0"));
+            auto xml = fixture->bytes;
+            const auto found = xml.find(positive);
+            ASSERT_NE(found, std::string::npos);
+            if (savedNegative)
+            {
+                xml.replace(found, positive.size(), negative);
+            }
+            auto live = motrack::importTypedTracker(xml);
+            const auto timing = motrack::clipTiming(motrack::legacyProject(live).clip);
+            ASSERT_TRUE(timing.frameDurationMs.has_value());
+            motrack::TrackEdits edits;
+            ASSERT_TRUE(edits.setClipTiming(live, *timing.frameDurationMs, 8.0));
+            ASSERT_TRUE(edits.setClipTiming(live, *timing.frameDurationMs, savedNegative ? 0.0 : -0.0));
+            EXPECT_EQ(composed(live), CompositionOutcome(xml));
+        }
     }
 }
 
