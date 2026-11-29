@@ -1457,6 +1457,14 @@ to another frame's node, a frame time that is not finite, an archive member that
 bindings kept for B1's writers that contradict the document. Paired saving, recovery journals and the group writer
 use the same body, so companions are version 7.
 
+The check parses and decodes the exact bytes that will be stored, because parsing can change or refuse what the JSON
+objects in memory hold. A group is checked as a whole: its envelope adds nesting levels, so a document that reopens
+on its own can be too deep inside a group. Such a save is refused and the existing file is kept.
+
+Strings are exact. A U+FEFF (a byte order mark, which can start pasted text) is always written as the escape
+`\ufeff`: Qt's JSON parser drops one that begins an unescaped string. Version 5 dropped it from the start of names
+when saving.
+
 ### Compatibility
 
 | File | This build | Builds before version 7 |

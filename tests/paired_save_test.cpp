@@ -114,6 +114,31 @@ TEST(PairedSave, NativeCopiesPreserveDestinationsOnCancellationAndPendingRecover
     EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project), motrack::test::reduced(snapshot.project));
 }
 
+TEST(PairedSave, SavesAndRecoversTextThatStartsWithAByteOrderMark)
+{
+    const std::string mark = "\xEF\xBB\xBF";
+    QTemporaryDir temporary;
+    const auto source = temporary.filePath("source.trk");
+    QFile baseline(QString::fromUtf8(MOTRACK_FIXTURES) + "/native/baseline.trk");
+    ASSERT_TRUE(baseline.open(QIODevice::ReadOnly));
+    auto xml = baseline.readAll();
+    const auto unnamed = xml;
+    xml.replace(">mass A</property>", QByteArray(">") + mark.c_str() + "mass A</property>");
+    ASSERT_NE(xml, unnamed);
+    put(source, xml);
+    const auto document = motrack::importTrackerDocument(source);
+    const auto view = motrack::legacyProject(document.project);
+    ASSERT_EQ(view.pointMasses.front().name, mark + "mass A");
+    const auto target = temporary.filePath("saved.trk");
+    const auto native = temporary.filePath("saved.motrack");
+    std::atomic_bool cancelled{false};
+    const auto partial = motrack::writePairedDocuments(
+        target, document, source, &cancelled, [&](auto progress) { cancelled = progress == motrack::PairedSaveProgress::StandardSaved; });
+    ASSERT_EQ(partial.status, motrack::PairedSaveStatus::RecoveryRequired);
+    ASSERT_EQ(motrack::recoverPairedDocuments(partial.recoveryPath).status, motrack::PairedSaveStatus::Saved);
+    EXPECT_EQ(motrack::legacyProject(motrack::readWorkspaceDocument(native).project), view);
+}
+
 TEST(PairedSave, PostCommitObserverFailuresStillReturnTheWrittenNativeResult)
 {
     QTemporaryDir temporary;

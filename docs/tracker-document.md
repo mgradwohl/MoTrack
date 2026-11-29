@@ -540,7 +540,8 @@ something the sections above leave open, or differs from them:
   typed it) is not an edit: a bound object takes the current reading, so a family can gain fields without a format
   change. The test-only loader variant is `detail::NativeReader`: a revision and an import function, which the
   application never replaces.
-- **No silent loss on save.** Every writer decodes the body it encoded and refuses to replace a file unless the result
+- **No silent loss on save.** Every writer parses and decodes the exact bytes it will store (for a group, the whole
+  envelope) and refuses to replace a file unless the result
   equals the document (typed state with `NaN` equal to itself, media fields, stale bindings, extensions).
 - **Earlier builds.** A build before B2.5 refuses version 7 before reading anything but the version, with "Invalid
   MoTrack workspace." or "Invalid MoTrack archive group."; from version 7 on a higher version or a `requires` entry

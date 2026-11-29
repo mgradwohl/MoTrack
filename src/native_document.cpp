@@ -9,10 +9,13 @@
 #include "workspace_document_codec.hpp"
 
 #include <QByteArray>
+#include <QByteArrayView>
 #include <QFile>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonValue>
 #include <QString>
+#include <QStringDecoder>
 
 #include <algorithm>
 #include <array>
@@ -27,7 +30,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -70,9 +72,11 @@ void require(bool valid, std::string_view what)
     }
 }
 
+/// The exact UTF-16 form of UTF-8 text. `QString::fromUtf8` and `fromStdString` drop a leading U+FEFF.
 QString text(std::string_view value)
 {
-    return QString::fromUtf8(value.data(), static_cast<qsizetype>(value.size()));
+    QStringDecoder decoder(QStringDecoder::Utf8, QStringDecoder::Flag::Stateless | QStringDecoder::Flag::ConvertInitialBom);
+    return decoder.decode(QByteArrayView(value.data(), static_cast<qsizetype>(value.size())));
 }
 
 /// Refuses keys the format does not define: a reader that ignored one would drop it on the next save.
@@ -1108,10 +1112,12 @@ struct Body
 /// allocated from, and a singleton comes from the countdown.
 void requireIdentities(const Body& body)
 {
-    std::unordered_set<ObjectId> ids;
+    // Only the metadata size bounds the objects, so each state finds its object without a search.
+    std::unordered_map<ObjectId, const Entry*> entries;
+    entries.reserve(body.entries.size());
     for (const auto& entry : body.entries)
     {
-        require(ids.insert(entry.id).second, "an object identity is used twice.");
+        require(entries.emplace(entry.id, &entry).second, "an object identity is used twice.");
         require(entry.range == AllocationRange::Counter ? entry.id.value < body.nextObjectId : entry.id.value >= body.countdownLowWater,
                 "an object identity lies outside its allocation range.");
         require(entry.role == Role::Track || entry.range == AllocationRange::Countdown,
@@ -1121,8 +1127,9 @@ void requireIdentities(const Body& body)
     }
     for (const auto& [id, stored] : body.state)
     {
-        const auto entry = std::ranges::find(body.entries, id, &Entry::id);
-        require(entry != body.entries.end(), "a typed state names no object.");
+        const auto found = entries.find(id);
+        require(found != entries.end(), "a typed state names no object.");
+        const auto* entry = found->second;
         require(!entry->label, "a typed object stores a label.");
         if (!entry->path)
         {
@@ -1404,6 +1411,14 @@ bool detail::sameTypedState(const model::TrackerDocument& left, const model::Tra
     const bool sameBaseline = a.baseline == b.baseline || (a.baseline && b.baseline && a.baseline->bytes() == b.baseline->bytes());
     return sameBaseline && a.associations == b.associations && a.readerRevision == b.readerRevision && a.nextObjectId == b.nextObjectId &&
            a.countdownLowWater == b.countdownLowWater && a.media == b.media && std::ranges::equal(a.objects, b.objects, sameSlot);
+}
+
+QByteArray detail::nativeJson(const QJsonObject& object)
+{
+    auto bytes = QJsonDocument(object).toJson(QJsonDocument::Compact);
+    // Non-ASCII text is written as it is, only ever inside a string, and no other character's bytes contain these.
+    bytes.replace(QByteArrayView("\xEF\xBB\xBF"), QByteArrayView("\\ufeff"));
+    return bytes;
 }
 
 bool detail::sameNativeDocument(const WorkspaceDocument& left, const WorkspaceDocument& right)

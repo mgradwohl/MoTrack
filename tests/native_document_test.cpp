@@ -1607,6 +1607,68 @@ TEST(NativeDocument, ArchiveBackedDocumentsStoreTheirBaselineOnceAsTheMember)
     EXPECT_EQ(motrack::detail::decodeWorkspaceDocument(unknownBody, payload).project, document.project);
 }
 
+TEST(NativeDocument, KeepsTextThatStartsWithAByteOrderMark)
+{
+    // Qt drops a leading U+FEFF from UTF-8 text, and its JSON parser drops one that begins an unescaped string.
+    const std::string mark = "\xEF\xBB\xBF";
+    auto xml = readBytes(fixture("native/baseline.trk")).toStdString();
+    const std::string name = ">mass A</property>";
+    const auto found = xml.find(name);
+    ASSERT_NE(found, std::string::npos);
+    xml.insert(found + 1, mark);
+    const std::string coords = "    <property name=\"coords\"";
+    ASSERT_NE(xml.find(coords), std::string::npos);
+    xml.insert(xml.find(coords), "    <property name=\"mass_unit\" type=\"string\">" + mark + "kg</property>\n");
+    QTemporaryDir temporary;
+    const auto source = temporary.filePath("marked.trk");
+    ASSERT_TRUE(writeBytes(source, QByteArray::fromStdString(xml)));
+    auto document = motrack::importTrackerDocument(source);
+    document.project = motrack::model::resolveArchiveMedia(std::move(document.project), {mark + "clip.png", "plain" + mark + ".png"});
+    document.nativeExtensions.insert("example.test", QJsonObject{{"value", QString(QChar(0xFEFF)) + "kept"}});
+    const auto view = motrack::legacyProject(document.project);
+    ASSERT_EQ(view.pointMasses.front().name, mark + "mass A");
+    ASSERT_EQ(view.massUnit, mark + "kg");
+
+    const auto native = temporary.filePath("marked.motrack");
+    motrack::writeWorkspaceDocument(native, document);
+    const auto stored = readBytes(native);
+    EXPECT_TRUE(stored.contains("\\ufeffmass A"));
+    EXPECT_TRUE(stored.contains("\\ufeffclip.png"));
+    EXPECT_FALSE(stored.contains("\xEF\xBB\xBF"));
+    const auto reopened = motrack::readWorkspaceDocument(native);
+    EXPECT_TRUE(motrack::detail::sameNativeDocument(reopened, document));
+    EXPECT_EQ(motrack::legacyProject(reopened.project), view);
+    EXPECT_EQ(reopened.project.media().references, document.project.media().references);
+    // And again from the reopened document, to the same bytes.
+    motrack::writeWorkspaceDocument(native, reopened);
+    EXPECT_EQ(readBytes(native), stored);
+}
+
+TEST(NativeDocument, ReopensADocumentWithManyObjects)
+{
+    // Each stored state finds its object without searching them all.
+    constexpr std::uint64_t OBJECTS = 20'000;
+    auto parts = TrackerDocument().parts();
+    for (std::uint64_t id = 1; id <= OBJECTS; ++id)
+    {
+        parts.objects.push_back({.id = ObjectId{id},
+                                 .range = motrack::model::AllocationRange::Counter,
+                                 .role = motrack::model::Role::Track,
+                                 .className = std::string(motrack::tracker::POINT_MASS_CLASS),
+                                 .binding = std::nullopt,
+                                 .state = motrack::model::ObjectState::Live,
+                                 .value = std::make_shared<const TypedValue>(
+                                     motrack::model::PointMassState{.name = "mass " + std::to_string(id), .mass = 1.0})});
+    }
+    parts.nextObjectId = OBJECTS + 1;
+    auto assembled = TrackerDocument::assemble(std::move(parts));
+    ASSERT_TRUE(assembled.has_value()) << assembled.error().message;
+    WorkspaceDocument document;
+    document.project = *std::move(assembled);
+    const auto body = motrack::detail::encodeNativeDocument(document);
+    EXPECT_TRUE(motrack::detail::sameNativeDocument(motrack::detail::decodeWorkspaceDocument(body, {}), document));
+}
+
 TEST(NativeDocument, RefusesTruncatedOversizedAndDeeplyNestedFiles)
 {
     QTemporaryDir temporary;

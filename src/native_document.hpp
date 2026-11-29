@@ -4,6 +4,7 @@
 #include "osp/source.hpp"
 #include "workspace_document.hpp"
 
+#include <QByteArray>
 #include <QJsonObject>
 
 #include <cstdint>
@@ -57,6 +58,10 @@ struct NativeReader
 /// Whether two typed documents hold the same state: `TrackerDocument`'s equality, except that a value that is not a
 /// number equals itself, so a document that holds one (a saved `NaN`) equals its own copy read back from a file.
 [[nodiscard]] bool sameTypedState(const model::TrackerDocument& left, const model::TrackerDocument& right);
+
+/// The bytes of a native file's JSON, which every writer stores and checks. Qt's JSON parser drops a U+FEFF that begins
+/// a string unless the string is escaped, so this writes the character as the escape `\\ufeff`.
+[[nodiscard]] QByteArray nativeJson(const QJsonObject& object);
 
 /// Whether a body read back holds what `document` holds: the typed state, the media fields, the archive association,
 /// the stale bindings and the extension data. The writers check it before they replace a file.

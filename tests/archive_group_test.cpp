@@ -2,6 +2,7 @@
 
 #include "archive_fixture.hpp"
 #include "archive_group_codec.hpp"
+#include "native_document.hpp"
 #include "native_version5.hpp"
 #include "reduced_documents.hpp"
 #include "track_edits.hpp"
@@ -121,6 +122,90 @@ TEST(ArchiveGroup, RetainsBothEditedMembersAfterRelocationAndStandardExport)
     EXPECT_EQ(copy.id, reopened.id);
     EXPECT_NE(copy.archive, reopened.archive);
     EXPECT_EQ(copy.archive->sourceDigest(), reopened.archive->sourceDigest());
+}
+
+TEST(ArchiveGroup, KeepsTextThatStartsWithAByteOrderMarkInEveryMember)
+{
+    const std::string mark = "\xEF\xBB\xBF";
+    QTemporaryDir temporary;
+    const auto path = temporary.filePath("marked.motrack");
+    auto original = group();
+    for (auto& member : original.members)
+    {
+        auto parts = member.document.project.parts();
+        bool changed = false;
+        for (auto& object : parts.objects)
+        {
+            auto value = *object.value;
+            if (auto* mass = std::get_if<motrack::model::PointMassState>(&value); mass && !changed)
+            {
+                mass->name = mark + "named";
+                changed = true;
+            }
+            else if (auto* panel = std::get_if<motrack::model::PanelState>(&value))
+            {
+                panel->massUnit = mark + "unit";
+            }
+            else
+            {
+                continue;
+            }
+            object.value = std::make_shared<const motrack::model::TypedValue>(std::move(value));
+        }
+        ASSERT_TRUE(changed);
+        auto assembled = motrack::model::TrackerDocument::assemble(std::move(parts));
+        ASSERT_TRUE(assembled.has_value()) << assembled.error().message;
+        member.document.project = *std::move(assembled);
+    }
+    motrack::writeArchiveGroup(path, original);
+    const auto reopened = motrack::readArchiveGroup(path);
+    ASSERT_EQ(reopened.members.size(), original.members.size());
+    for (std::size_t index = 0; index < original.members.size(); ++index)
+    {
+        EXPECT_TRUE(motrack::detail::sameTypedState(reopened.members[index].document.project, original.members[index].document.project));
+    }
+}
+
+TEST(ArchiveGroup, RefusesABodyThatIsTooDeepOnlyInsideTheGroup)
+{
+    // A group adds nesting levels, and JSON text has a depth limit. The deepest extension data that a document can be
+    // saved with on its own must not make a group that cannot be opened.
+    const auto nested = [](int depth)
+    {
+        QJsonObject value{{"end", true}};
+        for (int level = 0; level < depth; ++level)
+        {
+            value = QJsonObject{{"n", value}};
+        }
+        return value;
+    };
+    QTemporaryDir temporary;
+    const auto alone = temporary.filePath("alone.motrack");
+    const auto together = temporary.filePath("group.motrack");
+    auto original = group();
+    motrack::writeArchiveGroup(together, original);
+    const auto saved = readBytes(together);
+    auto& document = original.members.front().document;
+    int deepest = 0;
+    for (int depth = 900; depth <= 1100; ++depth)
+    {
+        document.nativeExtensions = QJsonObject{{"example.test", nested(depth)}};
+        try
+        {
+            motrack::writeWorkspaceDocument(alone, document);
+            deepest = depth;
+        }
+        catch (const motrack::ProjectError&)
+        {
+            break;
+        }
+    }
+    ASSERT_GT(deepest, 900);
+    ASSERT_LT(deepest, 1100);
+    document.nativeExtensions = QJsonObject{{"example.test", nested(deepest)}};
+    EXPECT_NO_THROW((void)motrack::readWorkspaceDocument(alone));
+    EXPECT_THROW(motrack::writeArchiveGroup(together, original), motrack::ProjectError);
+    EXPECT_EQ(readBytes(together), saved);
 }
 
 TEST(ArchiveGroup, PromotesKnownMemberCompanionsWithoutJoiningEqualDigestOwners)

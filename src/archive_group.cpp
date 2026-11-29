@@ -1,14 +1,17 @@
 #include "archive_group.hpp"
 
 #include "archive_group_codec.hpp"
+#include "native_document.hpp"
 #include "tracker_archive.hpp"
 #include "workspace_document_codec.hpp"
 #include "workspace_storage.hpp"
 
+#include <QByteArray>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSet>
 
+#include <algorithm>
 #include <string>
 #include <utility>
 
@@ -149,6 +152,35 @@ detail::decodeArchiveGroup(const QJsonObject& input, std::shared_ptr<const Track
     return result;
 }
 
+namespace
+{
+
+/// Parses and decodes a group's exact bytes before the destination is opened. A body that reopens on its own need not
+/// do so in a group, whose envelope adds nesting levels, and JSON text has a depth limit.
+void requireReopens(const QByteArray& bytes, const ArchiveGroup& group, const std::atomic_bool* cancelled)
+{
+    const auto parsed = QJsonDocument::fromJson(bytes);
+    bool same = parsed.isObject();
+    if (same)
+    {
+        const auto reopened = detail::decodeArchiveGroup(parsed.object(), group.archive, cancelled);
+        same = reopened.id == group.id && std::ranges::equal(reopened.members,
+                                                             group.members,
+                                                             [](const auto& left, const auto& right)
+                                                             {
+                                                                 return left.id == right.id &&
+                                                                        left.member == archiveMemberKey(right.member) &&
+                                                                        detail::sameNativeDocument(left.document, right.document);
+                                                             });
+    }
+    if (!same)
+    {
+        throw ProjectError("This project cannot be saved: its native document would not reopen with the same content.");
+    }
+}
+
+} // namespace
+
 void writeArchiveGroup(const QString& path, const ArchiveGroup& group, const std::atomic_bool* cancelled)
 {
     validateMembership(group, cancelled);
@@ -158,7 +190,7 @@ void writeArchiveGroup(const QString& path, const ArchiveGroup& group, const std
                        {"groupId", group.id.toString(QUuid::WithoutBraces)},
                        {"sourceDigest", QString::fromLatin1(group.archive->sourceDigest().toHex())},
                        {"members", QJsonArray{}}};
-    qint64 metadataSize = QJsonDocument(output).toJson(QJsonDocument::Compact).size();
+    qint64 metadataSize = detail::nativeJson(output).size();
     QJsonArray members;
     for (const auto& member : group.members)
     {
@@ -166,12 +198,11 @@ void writeArchiveGroup(const QString& path, const ArchiveGroup& group, const std
         const bool sourceIntact = group.archive->memberMatchesSource(QString::fromStdString(member.member), cancelled);
         checkCancellation(cancelled);
         require(sourceIntact);
-        // The encoder reads each body back before the destination is opened or any group member committed.
-        const auto document = detail::encodeWorkspaceDocument(member.document);
+        const auto document = detail::encodeNativeDocument(member.document);
         const QJsonObject encoded{{"documentId", member.id.toString(QUuid::WithoutBraces)},
                                   {"member", QString::fromStdString(member.member)},
                                   {"document", document}};
-        const auto size = QJsonDocument(encoded).toJson(QJsonDocument::Compact).size();
+        const auto size = detail::nativeJson(encoded).size();
         const qint64 separator = members.isEmpty() ? 0 : 1;
         require(size <= MAX_WORKSPACE_JSON_BYTES - metadataSize - separator);
         metadataSize += size + separator;
@@ -179,7 +210,10 @@ void writeArchiveGroup(const QString& path, const ArchiveGroup& group, const std
     }
     checkCancellation(cancelled);
     output.insert("members", members);
-    writeWorkspaceStorage(path, QJsonDocument(output).toJson(QJsonDocument::Compact), group.archive, cancelled);
+    const auto bytes = detail::nativeJson(output);
+    requireReopens(bytes, group, cancelled);
+    checkCancellation(cancelled);
+    writeWorkspaceStorage(path, bytes, group.archive, cancelled);
 }
 
 } // namespace motrack

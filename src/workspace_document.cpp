@@ -847,16 +847,18 @@ void writeWorkspaceDocument(const QString& path, const WorkspaceDocument& docume
 {
     if (cancelled && *cancelled)
         throw ProjectError("Project save canceled.");
-    const auto bytes = QJsonDocument(detail::encodeWorkspaceDocument(document)).toJson(QJsonDocument::Compact);
+    const auto bytes = detail::nativeJson(detail::encodeWorkspaceDocument(document));
     writeWorkspaceStorage(path, bytes, document.archivePayload, cancelled);
 }
 
 QJsonObject detail::encodeWorkspaceDocument(const WorkspaceDocument& document)
 {
     auto body = encodeNativeDocument(document);
-    // The writer decodes its output before a file is replaced: a body that would not reopen as the document it was
-    // written from is never stored.
-    if (!sameNativeDocument(decodeNativeDocument(body, document.archivePayload), document))
+    // The writer parses and decodes its output before a file is replaced: bytes that would not reopen as the document
+    // they were written from are never stored. The JSON objects in memory are not enough, because parsing can change or
+    // refuse what they hold. `nativeJson` gives the same bytes for the same body, so these are the bytes stored.
+    const auto parsed = QJsonDocument::fromJson(nativeJson(body));
+    if (!parsed.isObject() || !sameNativeDocument(decodeNativeDocument(parsed.object(), document.archivePayload), document))
     {
         throw ProjectError("This project cannot be saved: its native document would not reopen with the same content.");
     }
