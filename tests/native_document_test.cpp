@@ -2107,7 +2107,7 @@ TEST(NativeDocument, CountsJsonDepthOutsideStrings)
 {
     const QByteArray brackets(1'000, '[');
     // Brackets in strings and keys, after an escaped quote or an escaped backslash, are text.
-    const auto text = motrack::parseWorkspaceJson("{\"a\":\"\\\"" + brackets + "\",\"" + brackets + "\":\"\\\\\",\"b\":[1]}");
+    const auto text = motrack::parseWorkspaceJson(R"({"a":"\")" + brackets + R"(",")" + brackets + R"(":"\\","b":[1]})");
     EXPECT_EQ(text.value("a").toString(), "\"" + QString::fromLatin1(brackets));
     EXPECT_EQ(text.value(QString::fromLatin1(brackets)).toString(), "\\");
     EXPECT_EQ(text.value("b").toArray().size(), 1);
