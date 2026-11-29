@@ -792,8 +792,6 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
 {
     constexpr double EPSILON = std::numeric_limits<double>::epsilon();
     const auto count = static_cast<double>(points.x.size());
-    const double firstX = points.x.front();
-    const double firstY = points.y.front();
     const auto forEachPoint = [&](const auto& visit)
     {
         for (std::size_t begin = 0; begin < points.x.size() && !session.stopped; begin += CANCEL_POLL_EVALUATIONS)
@@ -806,26 +804,38 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
             static_cast<void>(session.poll(end - begin));
         }
     };
-    double meanX = 0;
-    double meanY = 0;
     double largestX = 0;
     double largestY = 0;
     forEachPoint(
         [&](double x, double y)
         {
-            meanX += (x - firstX) / count;
-            meanY += (y - firstY) / count;
             largestX = std::max(largestX, std::abs(x));
             largestY = std::max(largestY, std::abs(y));
+        });
+    // Powers of two that bring the largest |x| and |y| to between 1/2 and 1. Scaling is exact, apart from values that
+    // are too small beside the largest one to matter. Each value is scaled, because 1 / scale can overflow.
+    const int exponentX = largestX > 0 ? std::ilogb(largestX) + 1 : 0;
+    const int exponentY = largestY > 0 ? std::ilogb(largestY) + 1 : 0;
+    const double firstX = std::ldexp(points.x.front(), -exponentX);
+    const double firstY = std::ldexp(points.y.front(), -exponentY);
+    largestX = std::ldexp(largestX, -exponentX);
+    largestY = std::ldexp(largestY, -exponentY);
+    double meanX = 0;
+    double meanY = 0;
+    forEachPoint(
+        [&](double x, double y)
+        {
+            meanX += (std::ldexp(x, -exponentX) - firstX) / count;
+            meanY += (std::ldexp(y, -exponentY) - firstY) / count;
         });
     double squares = 0;
     double products = 0;
     forEachPoint(
         [&](double x, double y)
         {
-            const double fromMean = (x - firstX) - meanX;
+            const double fromMean = (std::ldexp(x, -exponentX) - firstX) - meanX;
             squares += fromMean * fromMean;
-            products += fromMean * ((y - firstY) - meanY);
+            products += fromMean * ((std::ldexp(y, -exponentY) - firstY) - meanY);
         });
     const double slope = products / squares;
     double line = 0;
@@ -833,8 +843,10 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
     forEachPoint(
         [&](double x, double y)
         {
-            const double fromLine = ((y - firstY) - meanY) - (slope * ((x - firstX) - meanX));
-            const double fromExponential = y - ((parameters[0] * std::exp(parameters[1] * x)) + parameters[2]);
+            const double scaledY = std::ldexp(y, -exponentY);
+            const double fromLine = ((scaledY - firstY) - meanY) - (slope * ((std::ldexp(x, -exponentX) - firstX) - meanX));
+            const double curve = (parameters[0] * std::exp(parameters[1] * x)) + parameters[2];
+            const double fromExponential = scaledY - std::ldexp(curve, -exponentY);
             line += fromLine * fromLine;
             exponential += fromExponential * fromExponential;
         });
@@ -1037,7 +1049,11 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                     // NotConverged promises an improvement on the start, and NotImproved exactly the start. The
                     // minimizers can accept other values with the same deviation (keepBetter compares with <=), as
                     // they do for constant y, so the start is put back. No other data is known where they do.
-                    if (outcome.deviation < previousDeviation)
+                    const bool improved = std::isinf(previousDeviation)
+                                              ? scaledRmsDeviation(fitted, session) <
+                                                    scaledRmsDeviation(Curve(function, original, fixed, knownPolynomial), session)
+                                              : outcome.deviation < previousDeviation;
+                    if (improved)
                     {
                         result.status = FitStatus::NotConverged;
                     }

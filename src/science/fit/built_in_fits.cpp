@@ -527,36 +527,47 @@ bool correctedExponentialGuess(const SortedData& data,
     {
         return false;
     }
-    // Golden-section search between the neighbouring rates. The minimizers' steps are absolute, so from a start that is
-    // only near the minimum they can stop early at unusual scales.
-    const double golden = (std::sqrt(5.0) - 1) / 2;
-    // Below the slowest rate tried, the deviation is a smooth function of the rate down to 0, so the search goes all the
-    // way there and the slowest rate decides nothing.
-    const bool slow = std::abs(best) <= SLOWEST;
-    double low = slow ? 0 : best / RATIO;
-    double high = slow ? std::copysign(SLOWEST * RATIO, best) : best * RATIO;
-    double left = high - (golden * (high - low));
-    double right = low + (golden * (high - low));
-    double leftDeviation = deviationAt(left);
-    double rightDeviation = deviationAt(right);
-    for (int i = 0; i < REFINEMENTS && !stopped; ++i)
+    // Golden-section search between two rates. The minimizers' steps are absolute, so from a start that is only near
+    // the minimum they can stop early at unusual scales.
+    const auto refine = [&](double low, double high)
     {
-        if (leftDeviation < rightDeviation)
+        const double golden = (std::sqrt(5.0) - 1) / 2;
+        double left = high - (golden * (high - low));
+        double right = low + (golden * (high - low));
+        double leftDeviation = deviationAt(left);
+        double rightDeviation = deviationAt(right);
+        for (int i = 0; i < REFINEMENTS && !stopped; ++i)
         {
-            high = right;
-            right = left;
-            rightDeviation = leftDeviation;
-            left = high - (golden * (high - low));
-            leftDeviation = deviationAt(left);
+            if (leftDeviation < rightDeviation)
+            {
+                high = right;
+                right = left;
+                rightDeviation = leftDeviation;
+                left = high - (golden * (high - low));
+                leftDeviation = deviationAt(left);
+            }
+            else
+            {
+                low = left;
+                left = right;
+                leftDeviation = rightDeviation;
+                right = low + (golden * (high - low));
+                rightDeviation = deviationAt(right);
+            }
         }
-        else
-        {
-            low = left;
-            left = right;
-            leftDeviation = rightDeviation;
-            right = low + (golden * (high - low));
-            rightDeviation = deviationAt(right);
-        }
+    };
+    // Below the slowest rate tried, the deviation is a smooth function of the rate down to 0, so the search goes all the
+    // way there and the slowest rate decides nothing. It goes there from both sides: on almost straight data the side
+    // of the best rate so far can come from the noise in three points, and the curves on the wrong side are no better
+    // than the line.
+    if (std::abs(best) <= SLOWEST)
+    {
+        refine(0, SLOWEST * RATIO);
+        refine(0, -SLOWEST * RATIO);
+    }
+    else
+    {
+        refine(best / RATIO, best * RATIO);
     }
     return !stopped;
 }

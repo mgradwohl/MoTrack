@@ -1541,6 +1541,89 @@ TEST(CurveFit, CorrectedExponentialThatIsNotImprovedKeepsItsStart)
     EXPECT_GT(kept, 20u);
 }
 
+TEST(CurveFit, CorrectedExponentialSearchesBothSidesOfZero)
+{
+    // Almost straight data whose three points bend the other way than all the data. On the side they choose, no curve
+    // is better than the line apart from rounding, so neither the check against the line nor a search near the result
+    // finds the mistake. The expected values come from a search of each side with 50 digits.
+    struct Case
+    {
+        std::vector<double> y;
+        double size;  ///< B times the range of x.
+        double ratio; ///< The rms over the line's.
+    };
+    const std::vector<Case> cases = {
+        {.y = {0.9463, 1.7180, 2.4897, 3.2614, 4.0330, 4.8047, 5.5764, 6.3481, 7.1198, 7.8914}, .size = -1.767e-5, .ratio = 0.9808778},
+        {.y = {-0.40594, -1.11793, -1.82992, -2.54190, -3.25389, -3.96588, -4.67787, -5.38985}, .size = -2.341e-6, .ratio = 0.9805807}};
+    for (const Case& c : cases)
+    {
+        SCOPED_TRACE(c.size);
+        const auto x = grid(0, 1, c.y.size());
+        const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, c.y);
+        EXPECT_EQ(result.status, FitStatus::Fitted);
+        // The deviation is flat around so slow a rate, and storing A and C, which are near 1e6, rounds each point by
+        // about 1e-10, 1e-4 of the rms. That moves the best stored rate by up to about 1 %.
+        const double size = result.parameters[1] * x.back();
+        EXPECT_NEAR(size / c.size, 1, 0.02);
+        // At this rate the slope of the curve is the line's, so A * B is, and A + C is the curve at x = 0.
+        const double slope = (c.y.back() - c.y.front()) / x.back();
+        EXPECT_NEAR(result.parameters[0] * result.parameters[1] / slope, 1, 1e-4);
+        EXPECT_NEAR(result.parameters[0] + result.parameters[2], c.y.front(), 1e-4);
+        EXPECT_NEAR(exponentialRms(x, c.y, result.parameters) / lineRms(x, c.y), c.ratio, 1e-4);
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialIsComparedWithTheLineAtAnySize)
+{
+    // From a start where B makes the curve a level line, the minimizers stay there. Where the squares of the
+    // deviations vanish or overflow, such a curve must not pass for one as good as the sloping line.
+    const auto x = grid(1, 1, 12);
+    for (const double unit : {1e-300, 1e-170, 1e-150, 1e-100, 1e-6, 1.0, 1e6, 1e100, 1e150, 1e160, 1e300})
+    {
+        std::vector<double> y;
+        double mean = 0;
+        for (const double value : x)
+        {
+            y.push_back(unit * (3 + (0.5 * value) + (0.1 * std::sin(1.7 * value))));
+            mean += y.back() / static_cast<double>(x.size());
+        }
+        const FitResult result =
+            fitCurve(exponentialWith({unit, -1000, mean}), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
+        if (result.status != FitStatus::Fitted)
+        {
+            continue;
+        }
+        // Compared in units of the data, so that this check cannot vanish or overflow either.
+        std::vector<double> scaled;
+        scaled.reserve(y.size());
+        for (const double value : y)
+        {
+            scaled.push_back(value / unit);
+        }
+        const std::vector<double> parameters{result.parameters[0] / unit, result.parameters[1], result.parameters[2] / unit};
+        EXPECT_LE(exponentialRms(x, scaled, parameters), lineRms(x, scaled) * (1 + 1e-12)) << unit;
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialLineWithAnUndefinedStart)
+{
+    // The data decides before the start is looked at: a straight line has no best exponential whatever the start.
+    const auto x = grid(0, 0.1, 31);
+    std::vector<double> y;
+    y.reserve(x.size());
+    for (const double value : x)
+    {
+        y.push_back(1 + (2 * value));
+    }
+    const std::vector<double> start{0, 1e6, 0}; // 0 * infinity
+    const FitResult line = fitCurve(exponentialWith(start), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
+    EXPECT_EQ(line.status, FitStatus::DegenerateData);
+    EXPECT_EQ(line.parameters, start);
+    y[7] += 0.1;
+    const FitResult bent = fitCurve(exponentialWith(start), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
+    EXPECT_EQ(bent.status, FitStatus::UndefinedAtStart);
+}
+
 TEST(CurveFit, CancellationStopsTheExponentialGuess)
 {
     // The guess never evaluates the model, so a fit that was cancelled during the guess has not evaluated it either.
