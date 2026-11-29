@@ -477,6 +477,14 @@ TEST(ImagePackageWorkspace, MenuExportsAndRejectsAnObsoleteFilenameDialog)
         const auto target = temporary.filePath("portable.trz");
         const auto replacement = temporary.filePath("replacement.trk");
         ASSERT_TRUE(QFile::copy(fixture(), replacement));
+        // With its images the replacement can be exported too, so only the check for a replaced document stops that.
+        const QDir images(QFileInfo(fixture()).dir().filePath("images"));
+        ASSERT_FALSE(images.entryList(QDir::Files).isEmpty());
+        ASSERT_TRUE(QDir(temporary.path()).mkdir("images"));
+        for (const auto& image : images.entryList(QDir::Files))
+        {
+            ASSERT_TRUE(QFile::copy(images.filePath(image), temporary.filePath("images/" + image)));
+        }
         motrack::MainWindow window;
         window.show();
         ASSERT_TRUE(window.loadProject(fixture()));
