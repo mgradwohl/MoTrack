@@ -2006,12 +2006,10 @@ TEST(TrackUi, AnythingStartedBeforeAChangeElsewhereIsDroppedWithAMessage)
         std::function<void(Bench&)> elsewhere;                                   ///< The change made meanwhile.
         std::function<void(Bench&, const std::function<void()>& meanwhile)> run; ///< The action, around that change.
     };
-    const auto nameOfA = [](std::string name) -> std::function<void(Bench&)>
+    const auto nameOfA = [](Bench& bench)
     {
-        return [name = std::move(name)](Bench& bench)
-        {
-            bench.elsewhere(SetField{.object = idOf(bench.document(), "A"), .field = "name", .before = std::string("A"), .after = name});
-        };
+        bench.elsewhere(
+            SetField{.object = idOf(bench.document(), "A"), .field = "name", .before = std::string("A"), .after = std::string("other")});
     };
     const auto massOfA = [](Bench& bench)
     {
@@ -2163,7 +2161,7 @@ TEST(TrackUi, AnythingStartedBeforeAChangeElsewhereIsDroppedWithAMessage)
         {.name = "plot click, removed", .elsewhere = removeA, .run = plotClick},
         {.name = "plot export, removed", .elsewhere = removeA, .run = exportCsv("exportPlotData")},
         {.name = "measurement export, reassigned", .elsewhere = reassign, .run = exportCsv("exportMeasurements")},
-        {.name = "rename, renamed", .elsewhere = nameOfA("other"), .run = rename},
+        {.name = "rename, renamed", .elsewhere = nameOfA, .run = rename},
         {.name = "rename, removed", .elsewhere = removeA, .run = rename},
         {.name = "mass, changed", .elsewhere = massOfA, .run = mass},
         {.name = "mass, removed", .elsewhere = removeA, .run = mass},
