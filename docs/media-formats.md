@@ -73,7 +73,8 @@ For every "Supported" row the tests check:
   is that frame. Two clips are excepted from the first: in the MPEG-2 clips with B-frames in a transport stream
   and in the stamped program stream, no seek lands on a frame the reader can show. In the H.264 transport
   stream only the seeks to its two key frames land. Where a seek does not land, the movie worker's code decodes
-  from the first frame instead, which this test does not cover.
+  from the first frame instead, which this test does not cover
+  ([#434](https://github.com/mgradwohl/MoTrack/issues/434) is about its cost).
 
 Three rows have a last frame without a timestamp of its own: the AVI with B-frames, and the two program
 streams that are a single pack whose one PES packet holds all eight pictures, so that only the first picture is
