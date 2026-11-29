@@ -42,6 +42,7 @@
 #include <QMenu>
 #include <QPointer>
 #include <QScopeGuard>
+#include <QScrollBar>
 #include <QSemaphore>
 #include <QSignalSpy>
 #include <QSlider>
@@ -1126,15 +1127,21 @@ TEST(TrackUi, TheListKeepsItsPlaceUntilARowOrTheSelectionChanges)
     EXPECT_TRUE(row(0));
     list.scrollToBottom();
     ASSERT_FALSE(row(0));
+    const auto place = list.verticalScrollBar()->value();
 
     // Marks, as in a tracking run, and a mass change no row, so the list stays where the user scrolled it.
     for (int frame = 0; frame < 3; ++frame)
     {
         editor.owner.apply(model::setMark(editor.owner.document, first, frame, model::Mark{.x = 1, .y = 2}).value());
         editor.owner.refresh(editor.selection);
+        EXPECT_EQ(list.verticalScrollBar()->value(), place);
         EXPECT_TRUE(row(39));
         EXPECT_FALSE(row(0));
     }
+    editor.owner.apply(SetField{.object = first, .field = "mass", .before = osp::DecodeError::Missing, .after = 2.0});
+    editor.owner.refresh(editor.selection);
+    EXPECT_EQ(list.verticalScrollBar()->value(), place) << "A mass edit scrolled the list.";
+    EXPECT_FALSE(row(0));
     // A rename brings the selected row back into view.
     editor.owner.rename(idOf(editor.owner.document, "mass 20"), "other");
     editor.owner.refresh(editor.selection);

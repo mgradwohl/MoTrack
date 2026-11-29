@@ -481,6 +481,10 @@ Decisions where the design left a choice, or the code differs from what it assum
 - **Two views, one selection.** When the selected row goes away, Qt moves a view's current row to a neighbor, and it
   can give a list that takes the focus a current row. `TrackSelection` therefore ignores what the views report while it
   changes them, and takes the list's *selected* row, never its current row. Ctrl+click on the selected row deselects it.
+- **Scrolling.** This differs on purpose from one row of the event table, "Rename, field edit, deleting another track".
+  The list scrolls to the selected track only when a row or the selection changes. An edit that changes no row, such as
+  a mass edit or a mark, leaves the list where it is. Otherwise, AutoTracker would undo the user's scrolling at every
+  mark.
 - **Which events select.** `refresh` never selects a created track: the action that created it selects it. A step that
   restores several tracks selects the first in list order. The status bar names the tracks that any other step edits
   or removes.
