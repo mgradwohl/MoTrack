@@ -1537,6 +1537,9 @@ a saved copy does not have them. Other associations do not change. **No Tracker 
 is listed** (`MissingDataExportError`), also from a project that has no baseline. One such project in an archive is
 enough to refuse the whole archive.
 
+**Edits.** No command can change, remove, replace or add a withheld track, also not inside a batch, undo or redo. Its
+identity is never given to another track. A new track cannot take its name if that is still known.
+
 **Results.** Nothing may use what is left of a withheld track. **A result that depends on a withheld track must be
 unavailable,** for example a center of mass that has it as a member, and must not be calculated without it. No result
 depends on another track yet: each plot, table row and CSV row uses the marks of one track and the project's shared

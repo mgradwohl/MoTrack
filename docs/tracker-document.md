@@ -290,6 +290,9 @@ native v7, and lowering it alone leaves the saved outputs current after it ([as 
 A command is validated completely before anything changes:
 
 - the target is live and of the descriptor's family, a command edits the field, and the element key is in range;
+- neither the target nor an inserted object is **withheld** (a track that lost part of its data). A `SetField`,
+  `Remove` or `Insert` of one, or an `Insert` with its identity, is refused with `Withheld`, also in undo and redo
+  (`Commands.NoCommandChangesAWithheldTrack`). There is no command that moves a track;
 - `before` equals the current value, so a command built from stale state is refused;
 - the value passes the descriptor's domain check: finite numbers, Tracker's frame bounds, the unit and name
   codecs, and strings that OSP can represent ([#194](https://github.com/mgradwohl/MoTrack/issues/194));
