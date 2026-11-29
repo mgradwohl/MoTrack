@@ -81,7 +81,8 @@ class TrackListModel final : public QAbstractListModel
 
     [[nodiscard]] int rowCount(const QModelIndex& parent = {}) const override;
     /// Also the icon of the row's family, an accessible text that names the family or class, and a tooltip (and
-    /// accessible description) with the class and why the row is read-only or blocks export.
+    /// accessible description) with the class and why the row is read-only or blocks export. Text from a file is shown
+    /// exactly as written: only the tooltip is formatted text, with the description escaped, and the others are plain.
     [[nodiscard]] QVariant data(const QModelIndex& index, int role) const override;
 
     /// Shows `document`, the live document of the owner with this stamp and assignment count. Does nothing when neither

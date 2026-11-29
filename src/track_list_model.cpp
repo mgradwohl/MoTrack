@@ -13,6 +13,7 @@
 #include <QPolygonF>
 #include <QRectF>
 #include <QStringList>
+#include <QTextDocument>
 
 #include <algorithm>
 #include <cstddef>
@@ -175,6 +176,7 @@ QVariant TrackListModel::data(const QModelIndex& index, int role) const
     case Qt::DecorationRole:
         return m_Icons.at(static_cast<std::size_t>(shapeOf(row.family)));
     case Qt::ToolTipRole:
+        return Qt::convertFromPlainText(description(row), Qt::WhiteSpaceNormal);
     case Qt::AccessibleDescriptionRole:
         return description(row);
     case Qt::AccessibleTextRole:

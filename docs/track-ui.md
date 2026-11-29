@@ -476,7 +476,8 @@ Decisions where the design left a choice, or the code differs from what it assum
 - **Rows.** The list leaves out `Unlisted` rows, so a perspective track cannot be selected, and a `selectedtrack` that
   names one falls through to the first typed user track. Vectors keep their "(vector)" suffix in both views. A track
   without a saved name is shown by its class. A row whose reference dangles says in its tooltip that Tracker files
-  cannot be saved until the deleted track is restored. An icon is a shape, not a color.
+  cannot be saved until the deleted track is restored. An icon is a shape, not a color. Text from files is shown
+  exactly as written, also in the tooltip and the mass dialog's label; the accessible texts are plain.
 - **Two views, one selection.** When the selected row goes away, Qt moves a view's current row to a neighbor, and it
   can give a list that takes the focus a current row. `TrackSelection` therefore ignores what the views report while it
   changes them, and takes the list's *selected* row, never its current row. Ctrl+click on the selected row deselects it.

@@ -30,6 +30,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
+#include <QFormLayout>
 #include <QIcon>
 #include <QImage>
 #include <QInputDialog>
@@ -50,6 +51,7 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTextDocument>
 #include <QThreadPool>
 #include <QTimer>
 #include <QToolButton>
@@ -108,12 +110,17 @@ osp::PropertyValue track(std::string_view className, std::optional<std::string_v
     return osp::objectProperty("item", std::move(object));
 }
 
-/// A Tracker file with these tracks, the name of the selected one and a clip, when given.
+/// A Tracker file with these tracks, the name of the selected one, a clip and a mass unit, when given.
 std::string trackerXml(std::vector<osp::PropertyValue> tracks,
                        std::optional<std::string_view> selected,
-                       const std::optional<osp::ObjectValue>& clip = std::nullopt)
+                       const std::optional<osp::ObjectValue>& clip = std::nullopt,
+                       std::optional<std::string_view> massUnit = std::nullopt)
 {
     osp::ObjectValue panel{.className = cls("TrackerPanel")};
+    if (massUnit)
+    {
+        panel.properties.push_back(osp::stringProperty("mass_unit", *massUnit));
+    }
     if (selected)
     {
         panel.properties.push_back(osp::stringProperty("selectedtrack", *selected));
@@ -131,9 +138,9 @@ std::string trackerXml(std::vector<osp::PropertyValue> tracks,
     return *std::move(xml);
 }
 
-TrackerDocument import(std::vector<osp::PropertyValue> tracks, std::optional<std::string_view> selected = std::nullopt)
+TrackerDocument importXml(std::string xml)
 {
-    auto source = osp::parse(trackerXml(std::move(tracks), selected));
+    auto source = osp::parse(std::move(xml));
     if (!source)
     {
         throw std::runtime_error(source.error().message);
@@ -144,6 +151,20 @@ TrackerDocument import(std::vector<osp::PropertyValue> tracks, std::optional<std
         throw std::runtime_error(document.error().message);
     }
     return *std::move(document);
+}
+
+TrackerDocument import(std::vector<osp::PropertyValue> tracks, std::optional<std::string_view> selected = std::nullopt)
+{
+    return importXml(trackerXml(std::move(tracks), selected));
+}
+
+/// What a tooltip or label with this formatted text shows.
+QString shownText(const QString& formatted)
+{
+    EXPECT_TRUE(Qt::mightBeRichText(formatted)) << formatted.toStdString();
+    QTextDocument document;
+    document.setHtml(formatted);
+    return document.toPlainText();
 }
 
 /// A live document and its history, with what their owner tells the list: the stamp and the assignment count.
@@ -361,14 +382,14 @@ TEST(TrackUi, TheListShowsWhatTrackersSelectMenuShowsWithItsRoles)
     EXPECT_EQ(role(1, Qt::AccessibleTextRole).toString(), "Vector: v");
     EXPECT_EQ(role(2, Qt::AccessibleTextRole).toString(), "CenterOfMass: cm");
     EXPECT_EQ(role(5, Qt::AccessibleTextRole).toString(), "TapeMeasure (no name)");
-    EXPECT_EQ(role(0, Qt::ToolTipRole).toString(), "Tracker class: PointMass");
-    EXPECT_EQ(role(2, Qt::ToolTipRole).toString(), "Tracker class: CenterOfMass\n" + TrackListModel::readOnlyReason());
+    EXPECT_EQ(role(0, Qt::AccessibleDescriptionRole).toString(), "Tracker class: PointMass");
+    EXPECT_EQ(role(2, Qt::AccessibleDescriptionRole).toString(), "Tracker class: CenterOfMass\n" + TrackListModel::readOnlyReason());
     EXPECT_EQ(TrackListModel::readOnlyReason(), "MoTrack does not edit this kind of track yet.");
     for (int row = 0; row < rows.rowCount(); ++row)
     {
         SCOPED_TRACE(row);
         const auto& listed = rows.rows()[static_cast<std::size_t>(row)];
-        EXPECT_EQ(role(row, Qt::AccessibleDescriptionRole), role(row, Qt::ToolTipRole));
+        EXPECT_EQ(shownText(role(row, Qt::ToolTipRole).toString()), role(row, Qt::AccessibleDescriptionRole).toString());
         EXPECT_EQ(role(row, TrackListModel::ObjectIdRole).value<quint64>(), listed.id.value);
         EXPECT_EQ(role(row, TrackListModel::FamilyRole).toInt(), static_cast<int>(listed.family));
         EXPECT_EQ(role(row, TrackListModel::KindRole).toInt(), static_cast<int>(listed.kind));
@@ -418,18 +439,59 @@ TEST(TrackUi, ARowSaysThatADeletedTargetBlocksExport)
     TrackListModel rows;
     owner.refresh(rows);
     const auto center = rows.rowOf(owner.key(idOf(owner.document, "cm")));
-    const auto before = rows.index(center).data(Qt::ToolTipRole).toString();
+    const auto before = shownText(rows.index(center).data(Qt::ToolTipRole).toString());
     Signals changes(rows);
 
     owner.apply(model::Remove{.object = idOf(owner.document, "A")});
     owner.refresh(rows);
     // The deleted track's row goes, and the row that refers to it changes.
     EXPECT_EQ(changes.take(), (Counts{0, 0, 1, 0, 1}));
-    EXPECT_EQ(rows.index(center - 1).data(Qt::ToolTipRole).toString(),
+    EXPECT_EQ(shownText(rows.index(center - 1).data(Qt::ToolTipRole).toString()),
               before + "\nIt refers to a deleted track. Tracker files cannot be saved until that track is restored.");
     ASSERT_TRUE(owner.history.undo(owner.document));
     owner.refresh(rows);
-    EXPECT_EQ(rows.index(center).data(Qt::ToolTipRole).toString(), before);
+    EXPECT_EQ(shownText(rows.index(center).data(Qt::ToolTipRole).toString()), before);
+}
+
+/// Text that plain text, formatted text and `QString::arg` would each show differently.
+constexpr auto WRITTEN = "<b>&lt;%1";
+
+TEST(TrackUi, TextFromAFileIsShownExactlyAsWritten)
+{
+    // The writer refuses this class name, but a file can hold it.
+    auto xml = QByteArray::fromStdString(
+        trackerXml({track("Class", WRITTEN), track("Class", std::nullopt), track("PointMass", WRITTEN)}, std::nullopt));
+    xml.replace(QByteArray::fromStdString(cls("Class")), QByteArray::fromStdString(cls(WRITTEN)));
+    const Owner owner(importXml(xml.toStdString()));
+    TrackListModel rows;
+    owner.refresh(rows);
+    ASSERT_EQ(rows.rowCount(), 3);
+    EXPECT_EQ(rows.rows()[0].className, cls(WRITTEN));
+    EXPECT_EQ(rows.rows()[0].label, WRITTEN);
+
+    const QString written = WRITTEN;
+    const auto classLine = "Tracker class: " + written + '\n' + TrackListModel::readOnlyReason();
+    struct Texts
+    {
+        QString row;
+        QString accessible;
+        QString description;
+    };
+    const std::vector<Texts> expected{
+        {.row = written, .accessible = written + ": " + written, .description = classLine},
+        {.row = written + " (no name)", .accessible = written + " (no name)", .description = classLine},
+        {.row = written, .accessible = "Point mass: " + written, .description = "Tracker class: PointMass"},
+    };
+    for (int row = 0; row < rows.rowCount(); ++row)
+    {
+        SCOPED_TRACE(row);
+        const auto& texts = expected.at(static_cast<std::size_t>(row));
+        const auto index = rows.index(row);
+        EXPECT_EQ(index.data(Qt::DisplayRole).toString(), texts.row);
+        EXPECT_EQ(index.data(Qt::AccessibleTextRole).toString(), texts.accessible);
+        EXPECT_EQ(index.data(Qt::AccessibleDescriptionRole).toString(), texts.description);
+        EXPECT_EQ(shownText(index.data(Qt::ToolTipRole).toString()), texts.description);
+    }
 }
 
 TEST(TrackUi, ANameIsShownAsItIsEvenWithPlaceholders)
@@ -1159,7 +1221,8 @@ osp::PropertyValue vectorTrack(std::string_view name)
 QString writeExperiment(const QTemporaryDir& folder,
                         const QString& name,
                         std::vector<osp::PropertyValue> tracks,
-                        std::optional<std::string_view> selectedTrack = std::nullopt)
+                        std::optional<std::string_view> selectedTrack = std::nullopt,
+                        std::optional<std::string_view> massUnit = std::nullopt)
 {
     std::vector<std::optional<osp::PropertyValue>> paths;
     paths.reserve(3);
@@ -1191,7 +1254,7 @@ QString writeExperiment(const QTemporaryDir& folder,
                                                osp::intProperty("stepcount", 3),
                                                osp::objectProperty("video", video)}};
     QFile file(folder.filePath(name));
-    const auto xml = QByteArray::fromStdString(trackerXml(std::move(tracks), selectedTrack, clip));
+    const auto xml = QByteArray::fromStdString(trackerXml(std::move(tracks), selectedTrack, clip, massUnit));
     if (!file.open(QIODevice::WriteOnly) || file.write(xml) != xml.size())
     {
         throw std::runtime_error("Could not write the experiment.");
@@ -1901,6 +1964,35 @@ TEST(TrackUi, ARefusedMassKeepsTheTypedMassAndSaysWhy)
     EXPECT_EQ(std::get<model::PointMassState>(*bench.document().object(idOf(bench.document(), "A"))->value).mass, 2.5);
     child<QAction>(window, "undoEdit").trigger();
     EXPECT_FALSE(bench.edits().canUndo());
+}
+
+TEST(TrackUi, TheMassDialogShowsAUnitFromAFileExactlyAsWritten)
+{
+    const QTemporaryDir folder;
+    const Bench bench(writeExperiment(folder, "unit.trk", {massTrack("A")}, std::nullopt, WRITTEN));
+    ASSERT_EQ(bench.workspace->session().legacyView(bench.id)->massUnit, WRITTEN);
+    const auto label = [](const QDialog& dialog)
+    {
+        const auto* form = qobject_cast<QFormLayout*>(dialog.layout());
+        auto* field = dialog.findChild<QLineEdit*>("numberInput");
+        const auto* found = form != nullptr ? qobject_cast<QLabel*>(form->labelForField(field)) : nullptr;
+        return found != nullptr ? shownText(found->text()) : QString();
+    };
+    const auto unit = QString("Mass (") + WRITTEN + ')';
+    const DialogAnswers answers({[&](QDialog& dialog)
+                                 {
+                                     EXPECT_EQ(label(dialog), unit);
+                                     typeMass("1e-40")(dialog);
+                                 },
+                                 [&](QDialog& dialog)
+                                 {
+                                     const auto lines = label(dialog).split('\n');
+                                     EXPECT_TRUE(lines.front().startsWith("Enter a mass of at least 1"));
+                                     EXPECT_EQ(lines.back(), unit);
+                                     dialog.reject();
+                                 }});
+    child<QAction>(*bench.window, "setPointMassValue").trigger();
+    EXPECT_EQ(answers.given(), 2u);
 }
 
 TEST(TrackUi, AnythingStartedBeforeAChangeElsewhereIsDroppedWithAMessage)
