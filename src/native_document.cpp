@@ -535,6 +535,8 @@ struct Entry
     ObjectState state = ObjectState::Live;
     /// The label of an unbound Unknown object, which no baseline gives it.
     std::optional<std::string> label;
+    /// Whether the writer typed the object, so that the body must hold its state.
+    bool typed = false;
     QJsonObject json; ///< As stored, for `staleBindings`.
 };
 
@@ -591,7 +593,8 @@ QJsonObject writeEntry(const model::TrackerDocument& document, const ObjectSlot&
                       {"role", text(model::roleName(object.role))},
                       {"class", text(object.className)},
                       {"path", object.binding ? writePath(*document.baseline(), *object.binding) : QJsonValue(QJsonValue::Null)},
-                      {"state", object.state == ObjectState::Live ? "live" : "removed"}};
+                      {"state", object.state == ObjectState::Live ? "live" : "removed"},
+                      {"typed", object.family() != Family::Unknown}};
     if (const auto* unknown = std::get_if<model::UnknownState>(object.value.get()); unknown && unknown->label && !object.binding)
     {
         entry.insert("label", text(*unknown->label));
@@ -609,6 +612,7 @@ Entry readEntry(const QJsonValue& value)
                  QLatin1StringView("class"),
                  QLatin1StringView("path"),
                  QLatin1StringView("state"),
+                 QLatin1StringView("typed"),
                  QLatin1StringView("label")},
                 "an object entry");
     Entry entry;
@@ -632,6 +636,7 @@ Entry readEntry(const QJsonValue& value)
     {
         entry.path = readPath(object.value("path"));
     }
+    entry.typed = readBool(object.value("typed"), "an object entry does not say whether it is typed.");
     if (object.contains("label"))
     {
         entry.label = readString(object.value("label"), "an object's label is not a string.");
@@ -763,7 +768,7 @@ void requireLoadable(const TypedValue& value)
     }
 }
 
-StoredObject readState(const QJsonValue& input)
+StoredObject readState(const QJsonValue& input, const detail::NativeReader& reader)
 {
     const auto object = readObject(input, "an object's state is not an object.");
     requireKeys(object, {QLatin1StringView("family"), QLatin1StringView("fields")}, "an object's state");
@@ -790,6 +795,8 @@ StoredObject readState(const QJsonValue& input)
         const auto id = text(field.id);
         if (!fields.contains(id))
         {
+            // Reading the baseline's value here would silently undo an edit in a damaged file.
+            require(!reader.requiresField(*family, field.id), "a typed object does not store the field \"" + std::string(field.id) + "\".");
             stored.absent.emplace(field.id);
             continue;
         }
@@ -1125,6 +1132,13 @@ void requireIdentities(const Body& body)
         require(entry.path || entry.state == ObjectState::Live, "a removed object has no baseline path.");
         require(!entry.label || !entry.path, "an object bound to the baseline stores a label.");
     }
+    for (const auto& entry : body.entries)
+    {
+        // The class cannot decide this: an object that the import cannot present is Unknown whatever its class.
+        // Without the check, a typed object whose state is lost would open as its baseline or lose all it holds.
+        require(entry.typed == body.state.contains(entry.id),
+                entry.typed ? "a typed object has no state." : "an object that is not typed has a state.");
+    }
     for (const auto& [id, stored] : body.state)
     {
         const auto found = entries.find(id);
@@ -1383,6 +1397,59 @@ QJsonObject detail::staleTrackOrdinals(const std::vector<TrackSourceBinding>& bi
                                   {"kind", binding.kind == TrackKind::PointMass ? "pointMass" : "vector"}});
     }
     return {{"trackOrdinals", result}};
+}
+
+bool detail::isFirstVersion7Field(Family family, std::string_view field)
+{
+    // Written out on purpose, not taken from the descriptors: a field they gain later is not in earlier files.
+    static constexpr std::array PANEL{std::string_view("semantic_version"),
+                                      std::string_view("description"),
+                                      std::string_view("time_unit"),
+                                      std::string_view("length_unit"),
+                                      std::string_view("mass_unit"),
+                                      std::string_view("referenceframe"),
+                                      std::string_view("selectedtrack")};
+    static constexpr std::array CLIP{std::string_view("video_framecount"),
+                                     std::string_view("startframe"),
+                                     std::string_view("stepsize"),
+                                     std::string_view("stepcount"),
+                                     std::string_view("starttime"),
+                                     std::string_view("frameshift")};
+    static constexpr std::array VIDEO{std::string_view("paths"), std::string_view("path"), std::string_view("delta_t")};
+    static constexpr std::array CLIP_CONTROL{
+        std::string_view("rate"), std::string_view("delta_t"), std::string_view("frame"), std::string_view("looping")};
+    static constexpr std::array COORDINATES{std::string_view("fixedorigin"),
+                                            std::string_view("fixedangle"),
+                                            std::string_view("fixedscale"),
+                                            std::string_view("locked"),
+                                            std::string_view("framedata")};
+    static constexpr std::array POINT_MASS{
+        std::string_view("mass"), std::string_view("name"), std::string_view("framedata"), std::string_view("keyFrames")};
+    static constexpr std::array VECTOR{std::string_view("name"), std::string_view("framedata")};
+    const auto stored = [field](const auto& fields)
+    {
+        return std::ranges::find(fields, field) != fields.end();
+    };
+    switch (family)
+    {
+    case Family::Panel:
+        return stored(PANEL);
+    case Family::Clip:
+        return stored(CLIP);
+    case Family::Video:
+        return stored(VIDEO);
+    case Family::ClipControl:
+        return stored(CLIP_CONTROL);
+    case Family::Coordinates:
+        return stored(COORDINATES);
+    case Family::PointMass:
+        return stored(POINT_MASS);
+    case Family::Vector:
+        return stored(VECTOR);
+    case Family::Unknown:
+        return false;
+    }
+    return false;
 }
 
 const detail::NativeReader& detail::currentNativeReader()
@@ -1656,7 +1723,7 @@ detail::decodeNativeDocument(const QJsonObject& input, std::shared_ptr<const Tra
     for (auto item = state.constBegin(); item != state.constEnd(); ++item)
     {
         const ObjectId id{readIdentity(item.key(), "a typed state's key is not an object identity.")};
-        body.state.emplace(id, readState(item.value()));
+        body.state.emplace(id, readState(item.value(), reader));
     }
     requireIdentities(body);
     if (input.contains("extensions"))

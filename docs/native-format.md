@@ -1332,6 +1332,10 @@ under the parent node and the property name there (`""` for an object node). It 
 An object without an entry in `state` is preserved, not modeled: bound, it is the baseline node as it is; unbound, it
 is the class-only placeholder of an unsupported track.
 
+`typed` (a boolean) says whether the object has typed state. The body must hold a `state` entry for exactly the objects
+with `typed: true`; any other file is refused. The class cannot decide this, because an object that the import cannot
+present, such as a vector with unreadable samples, has no typed state whatever its class.
+
 **`state` entries.** `family` (`"panel"`, `"clip"`, `"video"`, `"clip-control"`, `"coordinates"`, `"point-mass"` or
 `"vector"`) and `fields`, keyed by the [field descriptor's](tracker-document.md#field-descriptors) id. The writer
 stores every field of the family. A scalar field is `{"value": v}`; a frame-keyed field (`framedata`) is
@@ -1435,10 +1439,12 @@ revision, older or newer:
 - a conflict keeps every stored value of the document (all of one field in one frame space, never an edit beside
   another reader's reading of the next frame), makes the associations stale and keeps the file's `readerRevision`, so
   every open explains it;
-- an object without a `state` entry that this reader types takes the reading and keeps its identity, countdown range
+- an object that its writer did not type (`typed: false`) and this reader types takes the reading and keeps its identity, countdown range
   included; typed, unedited state of a class this reader does not type follows the reader the same way;
-- a field the state does not store was not typed by the writer's build: a bound object takes this reader's reading
-  of it, at any revision.
+- a field that a later build adds may be missing from a file saved before that: a bound object takes this reader's
+  reading of it, at any revision. **Every field that the first version-7 writer stores is required**
+  (`detail::isFirstVersion7Field`, a fixed list), and a file without one is refused at any revision. Opening it would
+  put back the baseline's value and lose the edit without a message.
 
 Values without known associations keep the revision they follow, a newer one included.
 

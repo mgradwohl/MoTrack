@@ -1,3 +1,8 @@
+// libarchive's Windows headers, which archive_fixture.hpp includes, would otherwise define min and max macros.
+#if defined(_WIN32) && !defined(NOMINMAX)
+#define NOMINMAX
+#endif
+
 #include "native_document.hpp"
 
 #include "archive_fixture.hpp"
@@ -23,6 +28,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <iostream>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -430,7 +436,11 @@ std::vector<CommandValue> samples(const motrack::model::FieldDescriptor& field)
                 std::numeric_limits<double>::infinity(),
                 -std::numeric_limits<double>::infinity()};
     case PropertyType::String:
-        return {std::string("na\xC3\xAFve \xE2\x9C\x93 \t\"<&>\n"), std::string(), std::string("a\0b", 3), std::string("\xF0\x9F\x8E\xAF")};
+        return {std::string("na\xC3\xAFve \xE2\x9C\x93 \t\"<&>\n"),
+                std::string(),
+                std::string("a\0b", 3),
+                std::string("\xF0\x9F\x8E\xAF"),
+                std::string("\xEF\xBB\xBFstart\xEF\xBB\xBF")};
     default:
         return {std::vector<std::string>{"frames/a.png", "caf\xC3\xA9.png"},
                 std::vector<std::string>{},
@@ -570,8 +580,7 @@ TEST(NativeDocument, EveryDescriptorFieldOfEveryFamilyRoundTripsExactly)
         {
             const WorkspaceDocument document{.project = holding(value), .movieFrameTimes = {}};
             const auto body = motrack::detail::encodeWorkspaceDocument(document);
-            const auto reopened =
-                decodeNativeDocument(QJsonDocument::fromJson(QJsonDocument(body).toJson(QJsonDocument::Compact)).object(), {});
+            const auto reopened = decodeNativeDocument(QJsonDocument::fromJson(motrack::detail::nativeJson(body)).object(), {});
             ASSERT_TRUE(motrack::detail::sameTypedState(reopened.project, document.project));
             const auto& stored = *reopened.project.objects().back().value;
             for (const auto& field : descriptors)
@@ -1362,17 +1371,35 @@ TEST(NativeDocument, RejectsInvalidTypedState)
     EXPECT_REFUSED(withMassState("family", "tape-measure"), "the typed family \"tape-measure\" is unknown");
     EXPECT_REFUSED(withMassState("family", "unknown"), "the typed family \"unknown\" is unknown");
     EXPECT_REFUSED(withMassField("color", QJsonObject{{"value", "red"}}), "the field \"color\" is unknown");
-    // A field the state does not store is one its writer did not type yet, never an edit: a bound object takes this
-    // reader's reading of it and keeps every stored field.
+    // Every version-7 file stores these fields. One that lacks one is damaged: opening it with the baseline's value
+    // would undo the edit without a word, at any revision.
     for (const auto revision : {motrack::model::CURRENT_READER_REVISION, motrack::model::CURRENT_READER_REVISION - 1})
     {
-        const auto untyped =
-            decodeNativeDocument(with(withMassField("mass", QJsonValue::Undefined), "readerRevision", static_cast<int>(revision)), {});
+        for (const auto* const field : {"mass", "name", "framedata", "keyFrames"})
+        {
+            EXPECT_REFUSED(with(withMassField(field, QJsonValue::Undefined), "readerRevision", static_cast<int>(revision)),
+                           "a typed object does not store the field \"" + std::string(field) + "\"");
+        }
+    }
+    // A field that a later build adds is absent from earlier files, never an edit: a bound object takes the reader's
+    // reading of it and keeps every stored field. `mass` and then `framedata` stand in for that field.
+    for (const auto revision : {motrack::model::CURRENT_READER_REVISION, motrack::model::CURRENT_READER_REVISION - 1})
+    {
+        const auto without = [&](const char* field)
+        {
+            auto reader = motrack::detail::currentNativeReader();
+            reader.requiresField = [field](Family family, std::string_view id)
+            {
+                return id != field && motrack::detail::isFirstVersion7Field(family, id);
+            };
+            return decodeNativeDocument(
+                with(withMassField(field, QJsonValue::Undefined), "readerRevision", static_cast<int>(revision)), {}, reader);
+        };
+        const auto untyped = without("mass");
         EXPECT_EQ(untyped.project.associations(), Associations::Known);
         EXPECT_EQ(massOf(untyped.project, "renamed A"), 2.0);
         EXPECT_EQ(markOf(untyped.project, "renamed A", 1), std::optional(Mark{.x = 111.5, .y = 78.25}));
-        const auto unframed =
-            decodeNativeDocument(with(withMassField("framedata", QJsonValue::Undefined), "readerRevision", static_cast<int>(revision)), {});
+        const auto unframed = without("framedata");
         EXPECT_EQ(unframed.project.associations(), Associations::Known);
         EXPECT_EQ(massOf(unframed.project, "renamed A"), 3.0);
         EXPECT_EQ(markOf(unframed.project, "renamed A", 1), std::optional(Mark{.x = 110.0, .y = 78.5}));
@@ -1458,6 +1485,72 @@ TEST(NativeDocument, RejectsInvalidTypedState)
     // An Unknown object stores no typed state, and a typed one no label.
     EXPECT_REFUSED(withEntry(body, created.id, [](QJsonObject& entry) { entry.insert("label", "created"); }),
                    "a typed object stores a label");
+}
+
+TEST(NativeDocument, TheRequiredFieldsAreTheOnesTheFirstWriterStores)
+{
+    // A descriptor that a later build adds must not join the required fields: files saved before it lack the field.
+    // Leave the list alone then, and name the new field here as one that may be missing.
+    for (const auto family :
+         {Family::Panel, Family::Clip, Family::Video, Family::ClipControl, Family::Coordinates, Family::PointMass, Family::Vector})
+    {
+        for (const auto& field : motrack::model::fieldDescriptors(family))
+        {
+            EXPECT_TRUE(motrack::detail::isFirstVersion7Field(family, field.id)) << motrack::model::familyName(family) << ' ' << field.id;
+        }
+    }
+    EXPECT_FALSE(motrack::detail::isFirstVersion7Field(Family::PointMass, "color"));
+    EXPECT_FALSE(motrack::detail::isFirstVersion7Field(Family::Unknown, "name"));
+}
+
+TEST(NativeDocument, RefusesAnObjectWhoseStateIsMissingOrUnexpected)
+{
+    // Without its state, a created track would open without its name, mass and marks, and a bound one as its baseline.
+    auto document = edited();
+    auto created = motrack::model::createTrack(document.project, Family::PointMass, "created here");
+    ASSERT_TRUE(created.has_value());
+    const auto createdId = created->object.id;
+    document.project = applied(document.project, *created);
+    document.project = withScalar(document.project, createdId, "mass", 4.5);
+    const auto body = encodeNativeDocument(document);
+    EXPECT_EQ(refusal(body), "");
+    const auto withoutState = [&body](ObjectId id)
+    {
+        auto state = body.value("state").toObject();
+        const auto key = QString::number(id.value);
+        EXPECT_TRUE(state.contains(key));
+        state.remove(key);
+        return with(body, "state", state);
+    };
+    const auto bound = named(document.project, "renamed A").id;
+    EXPECT_REFUSED(withoutState(createdId), "a typed object has no state");
+    EXPECT_REFUSED(withoutState(bound), "a typed object has no state");
+    for (const auto role : {motrack::model::Role::Panel, motrack::model::Role::Clip, motrack::model::Role::ClipControl})
+    {
+        const auto* object = document.project.singleton(role);
+        ASSERT_NE(object, nullptr);
+        EXPECT_REFUSED(withoutState(object->id), "a typed object has no state");
+    }
+    for (const auto* const field : {"mass", "name", "framedata", "keyFrames"})
+    {
+        auto state = body.value("state").toObject();
+        auto object = state.value(QString::number(createdId.value)).toObject();
+        auto fields = object.value("fields").toObject();
+        fields.remove(QString::fromLatin1(field));
+        object.insert("fields", fields);
+        state.insert(QString::number(createdId.value), object);
+        EXPECT_REFUSED(with(body, "state", state), "a typed object does not store the field");
+    }
+    // The entry says whether it is typed, because the class cannot: an object the import cannot present is Unknown
+    // whatever its class. A contradiction in either direction, or no answer, is damage.
+    EXPECT_REFUSED(withEntry(body, bound, [](QJsonObject& entry) { entry.insert("typed", false); }),
+                   "an object that is not typed has a state");
+    const auto unknown = named(document.project, "axes").id;
+    EXPECT_REFUSED(withEntry(body, unknown, [](QJsonObject& entry) { entry.insert("typed", true); }), "a typed object has no state");
+    EXPECT_REFUSED(withEntry(body, bound, [](QJsonObject& entry) { entry.remove("typed"); }),
+                   "an object entry does not say whether it is typed");
+    EXPECT_REFUSED(withEntry(body, bound, [](QJsonObject& entry) { entry.insert("typed", 1); }),
+                   "an object entry does not say whether it is typed");
 }
 
 TEST(NativeDocument, RejectsInvalidMediaFields)
@@ -1849,6 +1942,75 @@ TEST(NativeDocument, EveryOnePlaceCorruptionIsRefusedOrOpensADocumentThatSavesAg
     EXPECT_GT(refused, 5000u);
     EXPECT_GT(opened, 100u);
     EXPECT_GT(stale, 20u);
+}
+
+TEST(NativeDocument, RemovingAnyStoredKeyIsRefusedOrLosesNothing)
+{
+    // The sweep above accepts any document that opens and saves again, so it cannot notice lost work. A key removed
+    // from the objects or their state must be refused, or leave exactly the document that was saved.
+    auto document = edited();
+    auto created = motrack::model::createTrack(document.project, Family::PointMass, "created here");
+    ASSERT_TRUE(created.has_value());
+    document.project = applied(document.project, *created);
+    document.project = withScalar(document.project, created->object.id, "mass", 4.5);
+    const auto body = encodeNativeDocument(document);
+    std::size_t refused = 0;
+    std::size_t unchanged = 0;
+    const std::function<void(const QJsonValue&, const std::string&, const std::function<QJsonObject(const QJsonValue&)>&)> sweep =
+        [&](const QJsonValue& node, const std::string& where, const std::function<QJsonObject(const QJsonValue&)>& rebuild)
+    {
+        if (node.isArray())
+        {
+            const auto array = node.toArray();
+            for (qsizetype index = 0; index < array.size(); ++index)
+            {
+                sweep(array.at(index),
+                      where + '/' + std::to_string(index),
+                      [&, index](const QJsonValue& child)
+                      {
+                          auto changed = array;
+                          changed.replace(index, child);
+                          return rebuild(changed);
+                      });
+            }
+            return;
+        }
+        if (!node.isObject())
+        {
+            return;
+        }
+        const auto object = node.toObject();
+        for (const auto& key : object.keys())
+        {
+            auto without = object;
+            without.remove(key);
+            const auto path = where + '/' + key.toStdString();
+            try
+            {
+                const auto opened = decodeNativeDocument(rebuild(without), {});
+                EXPECT_TRUE(motrack::detail::sameTypedState(opened.project, document.project)) << path << " was removed and work was lost";
+                ++unchanged;
+            }
+            catch (const motrack::ProjectError&)
+            {
+                ++refused;
+            }
+            sweep(object.value(key),
+                  path,
+                  [&, key](const QJsonValue& child)
+                  {
+                      auto changed = object;
+                      changed.insert(key, child);
+                      return rebuild(changed);
+                  });
+        }
+    };
+    for (const auto* const part : {"objects", "state"})
+    {
+        sweep(body.value(QLatin1StringView(part)), part, [&body, part](const QJsonValue& changed) { return with(body, part, changed); });
+    }
+    EXPECT_GT(refused, 50u);
+    std::cout << "removed keys: " << refused << " refused, " << unchanged << " opened unchanged\n";
 }
 
 TEST(NativeDocument, RefusesAClipTheImportNeverBuilds)

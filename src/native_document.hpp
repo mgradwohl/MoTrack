@@ -11,6 +11,7 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <string_view>
 #include <vector>
 
 /// Native version 7 (docs/tracker-document.md, "Native version 7"; docs/native-format.md, "Version 7"): the body that
@@ -23,6 +24,10 @@ namespace motrack::detail
 
 inline constexpr int NATIVE_DOCUMENT_VERSION = 7;
 
+/// Whether the first version-7 writer stores this field. The list is fixed: never add a field to it, because earlier
+/// files do not store that field, and never remove one, because a damaged file would then open without it.
+[[nodiscard]] bool isFirstVersion7Field(model::Family family, std::string_view field);
+
 /// The reader of Tracker baselines a codec works with: the loader revision it writes as `readerRevision` and compares
 /// stored revisions with, and its typed import of a parsed baseline. The application always uses
 /// `currentNativeReader()`. Tests pass a variant to simulate an older or newer reader; a variant's documents still
@@ -32,6 +37,9 @@ struct NativeReader
 {
     std::uint32_t revision = model::CURRENT_READER_REVISION;
     std::function<std::expected<model::TrackerDocument, model::DocumentError>(std::shared_ptr<const osp::Source>)> import;
+    /// Whether every version-7 file stores this field, so one without it is damaged, whatever its revision. Only a field
+    /// that a later build adds may be missing, from the files of earlier builds.
+    std::function<bool(model::Family, std::string_view)> requiresField = isFirstVersion7Field;
 };
 
 /// This build's reader: `model::CURRENT_READER_REVISION` and B1's typed import with its (translated) refusals.

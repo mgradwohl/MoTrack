@@ -13,7 +13,8 @@
                 ],
                 "range": "countdown",
                 "role": "panel",
-                "state": "live"
+                "state": "live",
+                "typed": true
             },
             {
                 "class": "org.opensourcephysics.media.core.VideoClip",
@@ -30,7 +31,8 @@
                 ],
                 "range": "countdown",
                 "role": "videoclip",
-                "state": "live"
+                "state": "live",
+                "typed": true
             },
             {
                 "class": "org.opensourcephysics.media.core.StepperClipControl",
@@ -47,7 +49,8 @@
                 ],
                 "range": "countdown",
                 "role": "clipcontrol",
-                "state": "live"
+                "state": "live",
+                "typed": true
             },
             {
                 "class": "org.opensourcephysics.media.core.ImageCoordSystem",
@@ -64,7 +67,8 @@
                 ],
                 "range": "countdown",
                 "role": "coords",
-                "state": "live"
+                "state": "live",
+                "typed": true
             },
             {
                 "class": "org.opensourcephysics.cabrillo.tracker.PointMass",
@@ -85,7 +89,8 @@
                 ],
                 "range": "counter",
                 "role": "track",
-                "state": "live"
+                "state": "live",
+                "typed": true
             },
             {
                 "class": "org.opensourcephysics.cabrillo.tracker.CoordAxes",
@@ -106,7 +111,8 @@
                 ],
                 "range": "countdown",
                 "role": "track",
-                "state": "live"
+                "state": "live",
+                "typed": false
             },
             {
                 "class": "org.opensourcephysics.cabrillo.tracker.Vector",
@@ -127,7 +133,8 @@
                 ],
                 "range": "counter",
                 "role": "track",
-                "state": "live"
+                "state": "live",
+                "typed": true
             },
             {
                 "class": "org.opensourcephysics.cabrillo.tracker.PointMass",
@@ -148,7 +155,8 @@
                 ],
                 "range": "counter",
                 "role": "track",
-                "state": "removed"
+                "state": "removed",
+                "typed": true
             }
         ]
     },

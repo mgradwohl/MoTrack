@@ -75,6 +75,11 @@ Linux (Ubuntu 26.04, Clang 23.1.6, Qt 6.8.3), with `MOTRACK_WRITE_NATIVE_V7_FIXT
 never overwrites an existing file: to add a fixture, add it to `version7Fixtures()` and run the generator; to replace
 one, which needs a reason in the commit message, remove its files first. Review every new file.
 
+They were written again before version 7 was first released, when object entries gained `typed`. Compared with the
+first set, all 14 projects differ only in that key. So do `v7-broken-path.open.json` and `v7-conflict.open.json`, which
+keep stored entries as stale bindings. The other goldens are byte for byte the same. Once version 7 is released, never
+write these files again.
+
 - Written by the version-7 writer from an earlier fixture, opened by B2.5's reader: `v7-plain` (from `v5-plain`: known
   associations, edited fields with their recorded readings, a tombstone, a removed and a created object), `v7-none`
   (from `v1-cd710be`: no baseline), `v7-unindexed` (from `v3-69be876`: a baseline that was never indexed),

@@ -540,6 +540,13 @@ something the sections above leave open, or differs from them:
   typed it) is not an edit: a bound object takes the current reading, so a family can gain fields without a format
   change. The test-only loader variant is `detail::NativeReader`: a revision and an import function, which the
   application never replaces.
+- **No silent loss on open.** Each object entry says whether the object is typed, and a typed object must have state
+  with every field of the first version-7 writer. Otherwise the file is refused. A test removes every key of the
+  objects and their state in turn: each file must be refused or open as exactly the document that was saved.
+- **Fields that depend on each other.** Each field is compared with another reader's reading on its own. That is not
+  enough for `startframe` with `frameshift`, or for marks with `keyFrames`: an edited field could be combined with
+  another reading of its partner, with no conflict reported. No reader revision changes these readings today. **Before
+  one does, each pair must be merged as one unit.**
 - **No silent loss on save.** Every writer parses and decodes the exact bytes it will store (for a group, the whole
   envelope) and refuses to replace a file unless the result
   equals the document (typed state with `NaN` equal to itself, media fields, stale bindings, extensions).
