@@ -303,14 +303,17 @@ unsigned byteAt(QByteArrayView bytes, qsizetype at)
     return static_cast<unsigned char>(bytes.at(at));
 }
 
-/// The last place in the file that FFmpeg's index of the stream points at, to continue from instead of from the
-/// start. Callers check that what they expect is there, because what it points at depends on the container.
-std::optional<qint64> lastIndexed(const FileBytes& file, AVStream* stream)
+/// Where a check can start instead of at the first part: the place in FFmpeg's index that holds the last key frame,
+/// whose packet is at `lastKey` (-1 if there is none). Every reader reads that frame on its way to the end, so they
+/// all start at the same place. The index can have later places, but not in every reader: FFmpeg reads a Matroska
+/// file's own index only when it first seeks. Callers check that what they expect is there, because what FFmpeg's
+/// index points at depends on the container.
+std::optional<qint64> lastKeyPlace(AVStream* stream, std::int64_t lastKey)
 {
     for (int number = avformat_index_get_entries_count(stream) - 1; number >= 0; --number)
     {
         const auto* entry = avformat_index_get_entry(stream, number);
-        if (entry != nullptr && entry->pos < file.size())
+        if (entry != nullptr && entry->pos <= lastKey)
         {
             return entry->pos;
         }
@@ -449,7 +452,7 @@ std::expected<EbmlElement, EbmlError> ebmlElement(FileBytes& file, qint64 at)
 /// Matroska and WebM. The file holds one segment, whose frames are in clusters, with its index and tags before or
 /// after them. A segment normally gives its size. When the file ends before that, or when the segment or a cluster
 /// was never given a size, this reads the elements to the end of the file, from `indexed` on if a cluster is there
-/// (the last one in FFmpeg's index). Once the index or tags after the clusters have started, no frames are missing.
+/// (the one with the last key frame). Once the index or tags after the clusters have started, no frames are missing.
 bool matroskaMovieCut(FileBytes& file, std::optional<qint64> indexed)
 {
     constexpr quint32 EBML_HEADER = 0x1A45DFA3;
@@ -676,8 +679,7 @@ bool startsFlashTag(const QByteArray& bytes)
 
 /// Flash Video. The file is a series of tags, and each is followed by its length. FFmpeg marks a frame that is cut,
 /// but does not say that the file ends inside another kind of tag, a tag's header or the length after it. This
-/// reads the tags to the end of the file, from `indexed` on if a video tag is there (the last frame in FFmpeg's
-/// index).
+/// reads the tags to the end of the file, from `indexed` on if a video tag is there (the last key frame).
 bool flashMovieCut(FileBytes& file, std::optional<qint64> indexed)
 {
     constexpr qint64 LENGTH_FIELD = 4;
@@ -1136,6 +1138,10 @@ struct VideoReader::Impl
                 av_packet_unref(packet.get());
                 continue;
             }
+            if ((packet->flags & AV_PKT_FLAG_KEY) != 0)
+            {
+                lastKey = packet->pos;
+            }
             packet->opaque = std::bit_cast<void*>(static_cast<std::uintptr_t>(++packetsRead));
             std::swap(packet, newest);
             if (std::exchange(hasNewest, true))
@@ -1152,11 +1158,13 @@ struct VideoReader::Impl
     /// What the container shows about the end of the file. Call it once the demuxer has reached the end.
     ContainerEnd readContainerEnd()
     {
-        if (!containerEnd)
+        auto* stream = format->streams[streamIndex];
+        const std::string_view name = format->iformat->name;
+        const auto start = name == "matroska,webm" || name == "flv" ? lastKeyPlace(stream, lastKey) : std::nullopt;
+        if (!containerEnd || start != checkedFrom)
         {
+            checkedFrom = start;
             FileBytes bytes(file);
-            auto* stream = format->streams[streamIndex];
-            const std::string_view name = format->iformat->name;
             ContainerEnd end;
             if (name == "mov,mp4,m4a,3gp,3g2,mj2")
             {
@@ -1164,7 +1172,7 @@ struct VideoReader::Impl
             }
             else if (name == "matroska,webm")
             {
-                end.cut = matroskaMovieCut(bytes, lastIndexed(bytes, stream));
+                end.cut = matroskaMovieCut(bytes, start);
             }
             else if (name == "avi")
             {
@@ -1176,7 +1184,7 @@ struct VideoReader::Impl
             }
             else if (name == "flv")
             {
-                end.cut = flashMovieCut(bytes, lastIndexed(bytes, stream));
+                end.cut = flashMovieCut(bytes, start);
             }
             else if (isProgramStream)
             {
@@ -1368,8 +1376,12 @@ struct VideoReader::Impl
     /// The packet sent last was marked as corrupt.
     bool lastSentMarked = false;
     std::optional<detail::EndFrame> lastShown;
-    /// What the container shows, once it was needed. It does not depend on what was read.
+    /// Where the last video packet with a key frame was in the file, or -1.
+    std::int64_t lastKey = -1;
+    /// What the container shows, once it was needed, and where its check started. That place changes only if the
+    /// reader reached the end before without reading the last key frame, as when a seek led to no frame.
     std::optional<ContainerEnd> containerEnd;
+    std::optional<qint64> checkedFrom;
     bool afterSeek = false;
     /// The demuxer reached the end of the file. What is left to show is in `endFrames`.
     bool ended = false;

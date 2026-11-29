@@ -152,14 +152,21 @@ before the end changes nothing.
 - **The last packet waits.** Each video packet is decoded only once a later one has been read. At the end of the
   file, the last one is not decoded at all when it is incomplete, or when it cannot be shown to be whole. It
   cannot then affect another frame. No frame is decoded twice, and the container checks below read only the
-  container's structure, at most once for each reader.
+  container's structure. A reader checks it once, when it first reaches the end.
+- **Where the container checks start.** MP4, AVI and ASF are checked from the start of the file, and MPEG streams
+  only in their last 256 KB. Matroska and Flash Video are checked from the last key frame on. Every reader reads
+  that frame on its way to the end, so the index and every other reader start at the same place. FFmpeg's index of
+  a file can have later places, but not in every reader: it reads a Matroska file's own index only when it first
+  seeks. If a reader reaches the end without reading the last key frame, as when a seek leads to no frame, it
+  returns no frames, and checks again when it next reaches the end after reading that frame.
 - **The container checks have a limit.** Nothing can cancel them, so each stops after 262,144 reads of the file,
   about one for each part it follows. It then shows nothing, as when the file cannot be read, so **a cut in a file
   with more parts than that may not be reported**. Nor does it show that the last frame is not whole, so one that
   FFmpeg does not mark can be shown. The limit covers 36 hours of fragmented MP4 with one-second fragments of two
   boxes, but only 72 minutes when each of 30 frames a second is a fragment of its own. `FileBytes` in
   `src/video_reader_detail.hpp` gives more examples, worked out and not measured. The check of a program stream
-  reads its last 256 KB at once, and looks at each place in them at most once.
+  reads its last 256 KB at once, and looks at each place in them at most once. The limit does not cover the check
+  of an MP4's index, which reads nothing more from the file: it looks once at each entry that FFmpeg has loaded.
 - **An incomplete packet is marked by FFmpeg** (`AV_PKT_FLAG_CORRUPT`) when the file ends before the data it asked
   for. FFmpeg splits MPEG-1 video in QuickTime into pictures itself, and so marks the picture before the incomplete
   one; MoTrack then leaves out the last one. In a transport stream, FFmpeg also marks a packet where data was lost.
@@ -222,17 +229,24 @@ before the end changes nothing.
     stream, this can only happen if the file stops directly after a frame stored before its B-frames, if the
     timestamps that show the gap are missing, or if the gap follows a frame with repeated fields.
 - **After a seek** to the last frame of a cut movie, the reader may not return it, because nothing then shows what
-  comes before it. The movie worker then reads from the first frame. A frame that the index has is always returned
-  when it is read after the frame before it.
+  comes before it. The movie worker then reads from the first frame.
+- **When two readers agree.** A frame that the index has is also returned when it is read after the frame before
+  it. Every reader decides from the same last packets, the same container check and the frame directly before. They
+  can differ only in these cases. A reader that differs may end before such a frame, or return one that the index
+  does not have:
+  - The file changes, or only one of them fails to read it. A check that cannot read the file shows nothing.
+  - A frame has no timestamp or duration in the file. FFmpeg then works them out from the frames that it has read,
+    so they can be different after a seek.
 
 Tests: `DecideEnd.*` for the rules on their own; `ContainerParts.*` and `ProgramStreamTail.*` for the work that a
 container check may do and for a Flash file's last bytes; `MediaMatrix.KeepsOnlyTheWholeFrames*`, `FindsACut*`,
 `LeavesOut*`, `OpensA*`, `ReportsNoCut*`, `ReportsNoMissingFrame*`, `ReportsTheCut*`, `TakesNoOtherData*`,
-`KeepsIdenticalFrames*` and `NeverShowsAWrongFrame*` for movies. The tests that expect a certain number of frames
-from a cut movie read it in order, without converting its pictures, by the index, and after a seek to each frame of
-the whole movie. `NeverShowsAWrongFrame*` cuts every clip at 16 lengths and reads it in order and by the index. In
-both, every frame must be equal to the same frame of the whole movie. No program stream with repeated fields is
-tested.
+`ChecksTheEnd*`, `KeepsIdenticalFrames*` and `NeverShowsAWrongFrame*` for movies. The tests that expect a certain
+number of frames from a cut movie read it in order, without converting its pictures, by the index, and after a seek
+to each frame of the whole movie. `NeverShowsAWrongFrame*` cuts every clip at 16 lengths and reads it in order and
+by the index. In both, every frame must be equal to the same frame of the whole movie. No program stream with
+repeated fields is tested. Only `DecideEnd.*` tests the longer gap after a frame with repeated fields: in a
+transport stream, its duration already includes them.
 
 ## Not verified
 

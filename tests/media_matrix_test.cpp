@@ -3403,32 +3403,193 @@ TEST(ProgramStreamTail, TriesEveryStartThatCanStillShowACut)
     }
 }
 
-// The limit of reads through the reader. The segment says that it has 4 GiB, so this file is cut short, after the
-// cluster with all the frames and then padding without content. With too much padding, the check stops early. What
-// it returns then, here that the file is cut short, must not count.
-TEST(MediaMatrix, ReportsNoCutWhenACheckReachesItsLimit)
+/// Padding elements without content. A check needs one read for each.
+QByteArray matroskaPadding(qsizetype elements)
+{
+    return QByteArray::fromHex("ec80").repeated(elements);
+}
+
+/// More parts than a check may read.
+constexpr qsizetype TOO_MANY_PARTS = qsizetype{4} * FileBytes::MAX_READS;
+
+/// The Matroska clip in pieces, without the index after its only cluster. Its segment says that it has 4 GiB, so any
+/// file made from these pieces is cut short. All are empty if the clip is not what this expects.
+struct MatroskaPieces
+{
+    QByteArray beforeCluster;
+    /// All eight frames. The first is a key frame.
+    QByteArray cluster;
+    /// Where the segment's content starts. Places inside the segment count from here.
+    qsizetype content = 0;
+};
+
+MatroskaPieces matroskaPieces()
 {
     constexpr qsizetype ID_SIZE = 4;
-    const QTemporaryDir temporary;
-    ASSERT_TRUE(temporary.isValid());
+    constexpr qsizetype SIZE_SIZE = 8;
     auto movie = fixtureBytes("h264-mkv.mkv");
     const auto segment = movie.indexOf(QByteArray::fromHex("18538067"));
-    ASSERT_GT(segment, 0);
-    ASSERT_EQ(byteAt(movie, segment + ID_SIZE), 0x01); // The size takes eight bytes.
-    movie = withBytes(movie, segment + ID_SIZE, QByteArray::fromHex("0100000100000000"));
+    const auto cluster = movie.indexOf(QByteArray::fromHex("1f43b675"));
     // The index comes after the cluster. Its ID is also in the seek head before the cluster.
-    const auto index = movie.indexOf(QByteArray::fromHex("1c53bb6b"), movie.indexOf(QByteArray::fromHex("1f43b675")));
-    ASSERT_GT(index, segment);
+    const auto index = movie.indexOf(QByteArray::fromHex("1c53bb6b"), cluster);
+    if (segment < 0 || cluster < segment || index < cluster || byteAt(movie, segment + ID_SIZE) != 0x01)
+        return {};
+    movie = withBytes(movie, segment + ID_SIZE, QByteArray::fromHex("0100000100000000"));
+    return {
+        .beforeCluster = movie.first(cluster), .cluster = movie.sliced(cluster, index - cluster), .content = segment + ID_SIZE + SIZE_SIZE};
+}
+
+// The limit of reads through the reader. After the cluster with all the frames comes padding. With too much of it,
+// the check stops early. What it returns then, here that the file is cut short, must not count.
+TEST(MediaMatrix, ReportsNoCutWhenACheckReachesItsLimit)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto movie = matroskaPieces();
+    ASSERT_FALSE(movie.cluster.isEmpty());
     for (const bool withinLimit : {true, false})
     {
         SCOPED_TRACE(withinLimit ? "within the limit" : "beyond the limit");
-        const qsizetype padding = withinLimit ? 1000 : qsizetype{4} * FileBytes::MAX_READS;
-        const auto path = writeFile(temporary, "padding.mkv", movie.first(index) + QByteArray::fromHex("ec80").repeated(padding));
+        const auto padding = matroskaPadding(withinLimit ? 1000 : TOO_MANY_PARTS);
+        const auto path = writeFile(temporary, "padding.mkv", movie.beforeCluster + movie.cluster + padding);
         ASSERT_FALSE(path.isEmpty());
         const auto result = indexOf(path);
         EXPECT_EQ(result.frameCount, 8);
         EXPECT_EQ(result.cut.has_value(), withinLimit);
     }
+}
+
+/// How many frames the index and a reader that seeks to the first frame return, and whether both report a cut.
+void expectSameEndAfterASeek(const QString& path, int frames, bool cut)
+{
+    ASSERT_FALSE(path.isEmpty());
+    const auto index = indexOf(path);
+    EXPECT_EQ(index.frameCount, frames);
+    EXPECT_EQ(index.cut.has_value(), cut);
+    ASSERT_FALSE(index.presentationTimes.empty());
+    motrack::VideoReader reader(path);
+    ASSERT_TRUE(reader.seekTo(index.presentationTimes.front()));
+    const auto rest = readRest(reader);
+    EXPECT_EQ(rest.error, "");
+    EXPECT_EQ(static_cast<int>(rest.frames.size()), frames);
+    EXPECT_EQ(reader.cut().has_value(), cut);
+}
+
+// A check starts at the last key frame, so it finds a cut after it even when more parts than it may read come before
+// it. Only a correct position of that frame's packet leads there.
+TEST(MediaMatrix, FindsACutAfterMorePartsThanACheckMayRead)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+
+    // Flash: empty audio tags come before frame 4, a key frame. The file ends inside the header of frame 6's tag.
+    constexpr qsizetype FRAME_4 = 452;
+    constexpr qsizetype INSIDE_FRAME_6 = 600;
+    constexpr qsizetype TAG_HEADER = 11;
+    const auto flash = fixtureBytes("flv1-flv.flv");
+    ASSERT_GT(flash.size(), INSIDE_FRAME_6);
+    ASSERT_EQ(byteAt(flash, FRAME_4), 0x09);
+    ASSERT_EQ(byteAt(flash, FRAME_4 + TAG_HEADER), 0x12); // A key frame in H.263.
+    const auto tags = QByteArray::fromHex("08000000000000000000000000000b").repeated(TOO_MANY_PARTS);
+    expectSameEndAfterASeek(
+        writeFile(temporary, "parts.flv", flash.first(FRAME_4) + tags + flash.sliced(FRAME_4, INSIDE_FRAME_6 - FRAME_4)), 6, true);
+
+    // Matroska, with H.264: the same frames again in a second cluster, 255 ms after the start, after the padding.
+    constexpr qsizetype CLUSTER_TIME = 14;
+    const auto movie = matroskaPieces();
+    ASSERT_GT(movie.cluster.size(), CLUSTER_TIME);
+    ASSERT_EQ(movie.cluster.sliced(CLUSTER_TIME - 2, 3), QByteArray::fromHex("e78100"));
+    const auto second = withBytes(movie.cluster, CLUSTER_TIME, QByteArray(1, '\xFF'));
+    expectSameEndAfterASeek(
+        writeFile(temporary, "parts.mkv", movie.beforeCluster + movie.cluster + matroskaPadding(TOO_MANY_PARTS) + second), 16, true);
+}
+
+/// How many bytes a Matroska file's own index, its cues, takes with this many entries from matroskaCue().
+constexpr qsizetype cuesSize(qsizetype entries)
+{
+    return 5 + (17 * entries);
+}
+
+/// An entry of the cues: a time in milliseconds, and the place of its cluster in the segment's content.
+QByteArray matroskaCue(quint16 time, qsizetype cluster)
+{
+    std::array<char, 2> timeBytes{};
+    std::array<char, 4> placeBytes{};
+    qToBigEndian(time, timeBytes.data());
+    qToBigEndian(static_cast<quint32>(cluster), placeBytes.data());
+    return QByteArray::fromHex("bb8fb382") + QByteArray(timeBytes.data(), timeBytes.size()) + QByteArray::fromHex("b789f78101f184") +
+           QByteArray(placeBytes.data(), placeBytes.size());
+}
+
+/// The pieces' start, followed by cues with these entries (at most seven). The seek head says where the cues are.
+QByteArray startWithCues(const MatroskaPieces& movie, const QByteArray& entries)
+{
+    const auto cuesEntry = QByteArray::fromHex("53ab841c53bb6b53ac82"); // The ID of the cues, and a place of two bytes.
+    const auto entry = movie.beforeCluster.indexOf(cuesEntry);
+    if (entry < 0 || entries.size() > 126)
+        return {};
+    std::array<char, 2> place{};
+    qToBigEndian(static_cast<quint16>(movie.beforeCluster.size() - movie.content), place.data());
+    return withBytes(movie.beforeCluster, entry + cuesEntry.size(), QByteArray(place.data(), place.size())) +
+           QByteArray::fromHex("1c53bb6b") + QByteArray(1, static_cast<char>(0x80 | entries.size())) + entries;
+}
+
+/// A cluster of 100 bytes that starts at 600 ms. The file ends after its time, so it has no frames.
+QByteArray cutMatroskaCluster()
+{
+    return QByteArray::fromHex("1f43b675e4e7820258");
+}
+
+// FFmpeg reads a Matroska file's cues only when it first seeks. Here, they also point at a last cluster that the file
+// ends inside, before any frame, and after too much padding. A check that starts there finds the cut. One that starts
+// at the last key frame reaches its limit, and that is what every reader does.
+TEST(MediaMatrix, ChecksTheEndFromTheSamePlaceAfterASeek)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto movie = matroskaPieces();
+    ASSERT_FALSE(movie.cluster.isEmpty());
+    const auto first = movie.beforeCluster.size() + cuesSize(2) - movie.content;
+    // Without the padding, a check finds the cut from either place.
+    for (const auto& padding : {QByteArray(), matroskaPadding(TOO_MANY_PARTS)})
+    {
+        SCOPED_TRACE(padding.isEmpty() ? "no padding" : "too much padding");
+        const auto last = first + movie.cluster.size() + padding.size();
+        const auto start = startWithCues(movie, matroskaCue(0, first) + matroskaCue(600, last));
+        ASSERT_EQ(start.size() - movie.content, first);
+        expectSameEndAfterASeek(
+            writeFile(temporary, "cues.mkv", start + movie.cluster + padding + cutMatroskaCluster()), 8, padding.isEmpty());
+    }
+}
+
+// A seek to a cluster without frames leads straight to the end. The reader then knows no key frame, so its check
+// starts at the first part and reaches its limit. Once it has read the last key frame, it checks again from there.
+TEST(MediaMatrix, ChecksTheEndAgainAfterASeekThatLedToNoFrame)
+{
+    constexpr qsizetype CLUSTER_TIME = 14;
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto movie = matroskaPieces();
+    ASSERT_GT(movie.cluster.size(), CLUSTER_TIME);
+    const auto padding = matroskaPadding(TOO_MANY_PARTS);
+    const auto first = movie.beforeCluster.size() + cuesSize(3) - movie.content;
+    const auto second = first + movie.cluster.size() + padding.size();
+    const auto last = second + movie.cluster.size();
+    const auto start = startWithCues(movie, matroskaCue(0, first) + matroskaCue(255, second) + matroskaCue(600, last));
+    ASSERT_EQ(start.size() - movie.content, first);
+    const auto path =
+        writeFile(temporary,
+                  "no-frame.mkv",
+                  start + movie.cluster + padding + withBytes(movie.cluster, CLUSTER_TIME, QByteArray(1, '\xFF')) + cutMatroskaCluster());
+    ASSERT_FALSE(path.isEmpty());
+    motrack::VideoReader reader(path);
+    ASSERT_TRUE(reader.seekTo(std::chrono::milliseconds(600)));
+    EXPECT_FALSE(reader.readNext().has_value());
+    ASSERT_TRUE(reader.seekTo(std::chrono::milliseconds(0)));
+    const auto rest = readRest(reader);
+    EXPECT_EQ(rest.error, "");
+    EXPECT_EQ(rest.frames.size(), 16U);
+    EXPECT_TRUE(reader.cut().has_value());
 }
 
 // ---------------------------------------------------------------------------------------------------------

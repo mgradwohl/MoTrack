@@ -92,10 +92,10 @@ class RgbaFrameConverter
 ///
 /// - Fragmented MP4, one read for each box: 36 hours of one-second fragments of two boxes (`moof` and `mdat`), or
 ///   14 hours with five boxes in each. If each of 30 frames a second is a fragment of its own, 72 minutes.
-/// - Flash Video, one read for each tag, from the last frame in FFmpeg's index. If it has none, from the start: 59
-///   minutes of 30 pictures and 43 audio tags a second.
-/// - Matroska without sizes, one read for each block, from the last cluster in FFmpeg's index. If it has none, from
-///   the start: 54 minutes of 80 blocks a second. With cluster sizes, one read for each cluster.
+/// - Flash Video, one read for each tag, from the last key frame: 59 minutes of 30 pictures and 43 audio tags a
+///   second after it.
+/// - Matroska without sizes, one read for each block, from the cluster with the last key frame: 54 minutes of 80
+///   blocks a second after it. With cluster sizes, one read for each cluster.
 /// - OpenDML AVI, two or three reads for each further list of about a gigabyte.
 /// - ASF, one read for each object in its header. MPEG streams need only one read.
 class FileBytes
@@ -146,8 +146,8 @@ enum class PartsOf : std::uint8_t
 };
 
 /// Whether a container's parts show that the file was cut short (#415), as the reader checks it, but always from the
-/// first part: the reader starts Matroska and Flash Video at the last place in FFmpeg's index. If `file` has failed()
-/// afterwards, the result means nothing, and the reader takes it that nothing shows a cut.
+/// first part: the reader starts Matroska and Flash Video at the last key frame. If `file` has failed() afterwards,
+/// the result means nothing, and the reader takes it that nothing shows a cut.
 [[nodiscard]] bool partsShowCut(PartsOf container, FileBytes& file);
 
 struct ProgramStreamTail
