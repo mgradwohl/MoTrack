@@ -70,15 +70,11 @@ std::unexpected<CommandError> refuse(CommandErrorCode code, std::string message,
 // `validateField` checks exactly the values a `SetField` writes.
 static_assert(std::is_same_v<CommandValue, FieldInput>);
 
-/// Why `validateField` refuses a value that a new command writes; nothing when it accepts it, and for a field without
-/// semantics (PointMass `keyFrames`).
-std::optional<FieldRefusal> domainRefusal(Family family, std::string_view field, const CommandValue& value)
+/// Why `validateField` refuses a value that a new command writes; nothing when it accepts it.
+std::optional<FieldRefusal>
+domainRefusal(Family family, std::string_view field, const CommandValue& value, ValueForm form = ValueForm::Whole)
 {
-    if (fieldSemantics(family, field) == nullptr)
-    {
-        return std::nullopt;
-    }
-    const auto valid = validateField(family, field, value);
+    const auto valid = validateField(family, field, value, form);
     return valid ? std::nullopt : std::optional(valid.error());
 }
 
@@ -857,7 +853,10 @@ withFieldRefusal(Working& working, const SetField& set, ApplyMode mode, std::exp
     {
         if (const auto* object = working.live(set.object))
         {
-            result.error().refusal = domainRefusal(object->family(), set.field, set.after);
+            // An element key on a frame list addresses one item of it (a key frame of a point mass).
+            const auto* semantics = fieldSemantics(object->family(), set.field);
+            const bool item = set.frame.has_value() && semantics != nullptr && semantics->domain.kind == DomainKind::FrameList;
+            result.error().refusal = domainRefusal(object->family(), set.field, set.after, item ? ValueForm::Element : ValueForm::Whole);
         }
     }
     return result;

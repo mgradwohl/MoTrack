@@ -121,8 +121,7 @@ struct SavedReferences
 
 // Field semantics (docs/track-ui.md, "Descriptor metadata"): what a field's value means and which values it accepts,
 // shared by the commands and the editors. They are kept beside the descriptor tables, not in `FieldDescriptor`, and
-// are read with `fieldSemantics`. Every typed field has them except PointMass `keyFrames`, which follows once its
-// element-addressed form (B2.4a) has merged. Wave-2 slices add the variants their fields need.
+// are read with `fieldSemantics`. Every typed field has them. Wave-2 slices add the variants their fields need.
 
 /// Exponents of the document's length, mass and time units in a quantity: a velocity is {1, 0, -1}.
 struct QuantityPowers
@@ -147,8 +146,8 @@ enum class QuantityKind : std::uint8_t
     /// A number of frames in the saved numbering (VideoClip `video_framecount`), from which Tracker's loader subtracts
     /// the frame shift as it does from a `SavedFrame` (`loadedFrameNumber`).
     SavedFrameCount,
-    /// A frame number as Tracker loads it: the frame the clip steps over, and the key of every frame-keyed element
-    /// (`KeySemantics`). Never a clip step. No scalar field of B2 holds one.
+    /// A frame number as Tracker loads it: the frame the clip steps over, the key of every frame-keyed element
+    /// (`KeySemantics`) and each item of a point mass's `keyFrames`. Never a clip step.
     LoadedFrame,
     Angle,    ///< An angle, displayed in degrees or radians as the panel's `radians` setting says (C1).
     Pixels,   ///< Image pixels times the unit powers: a scale in pixels per length is `Pixels` with length -1.
@@ -210,6 +209,10 @@ enum class DomainKind : std::uint8_t
     Name,      ///< A track name: the name codec (`isTrackerTrackName`).
     UnitLabel, ///< A unit label: the unit codec (`isTrackerUnitLabel`).
     TextList,  ///< Strings in index order (ImageVideo `paths`).
+    /// Frames within `range` in strictly ascending order (PointMass `keyFrames`). A command sets the whole list, or
+    /// with an element key adds or removes that one frame, writing a boolean: whether the frame is in the list
+    /// (`ValueForm`).
+    FrameList,
     Reference, ///< Saved track names in the field's `referenceSlots`.
     Element,   ///< A frame-keyed element with the field's `components`; an absent element removes it.
 };
@@ -279,7 +282,9 @@ enum class KeyPolicy : std::uint8_t
 /// is always a `QuantityKind::LoadedFrame`, so keys of different fields compare directly; only the saved index differs.
 enum class SavedKeyIndex : std::uint8_t
 {
-    /// At the loaded frame: coordinate keys, which Tracker loads without its frame adjuster.
+    /// At the loaded frame: coordinate keys, which Tracker loads without its frame adjuster, and a point mass's key
+    /// frames, an int array that the adjuster does not move either, so PointMass.Loader takes the saved numbers as
+    /// loaded frames.
     LoadedFrame,
     /// `trackFrameShift(clip)` slots later: Tracker's `adjustFrameData` moves a track's `framedata` down by a positive
     /// frame shift when it loads (docs/tracker-document.md, "`frameshift` (#313)", with the cases it leaves alone).
@@ -309,17 +314,17 @@ struct FieldSemantics
     std::optional<SlotSemantics> referenceSlots{};
     /// Frame-keyed fields only: the element's members, in saver order.
     std::span<const ComponentSemantics> components{};
-    /// Frame-keyed fields only.
+    /// Fields a command addresses by frame: the frame-keyed fields, and a `FrameList`, whose frames each stand alone.
     std::optional<KeySemantics> keys{};
 };
 
-/// The semantics of a typed field; null when the family has no field with this id, and for PointMass `keyFrames`.
+/// The semantics of a typed field; null when the family has no field with this id.
 [[nodiscard]] const FieldSemantics* fieldSemantics(Family family, std::string_view id) noexcept;
 
 /// Why a value cannot be stored in a field. User interfaces translate by code, with the field's domain for the bound.
 enum class FieldRefusal : std::uint8_t
 {
-    UnknownField, ///< The family has no field with this id, or the field has no semantics yet (`fieldSemantics`).
+    UnknownField, ///< The family has no field with this id.
     ReadOnly,     ///< No command edits the field.
     WrongType,    ///< Not a value of the field's type; an unsaved or unreadable value, and an element of another family.
     NotFinite,    ///< NaN or an infinity, or a vector whose tip is not finite.
@@ -331,6 +336,8 @@ enum class FieldRefusal : std::uint8_t
     EmptyText,   ///< An empty name or unit label.
     InvalidName, ///< A name the track name codec refuses.
     InvalidUnit, ///< A label the unit codec refuses.
+    /// A frame list that repeats a frame or is out of order.
+    NotAscending,
     ElementNode, ///< A new element that names a baseline node; it keeps the node of the element it replaces.
 };
 
@@ -354,10 +361,21 @@ using FieldInput = std::variant<std::monostate,
 /// Whether a finite number lies in `range`.
 [[nodiscard]] std::expected<void, FieldRefusal> validateNumber(const NumberRange& range, double value) noexcept;
 
+/// Which form of a field a value is written to.
+enum class ValueForm : std::uint8_t
+{
+    /// The field's own value, or an element of a frame-keyed field, which has no other form.
+    Whole,
+    /// One item of a `FrameList`, addressed by its frame (a `SetField` of `keyFrames` with an element key): a boolean.
+    Element,
+};
+
 /// The domain check of a value that a new command writes to a field: the check `SetField` applies, which editors call
 /// on every change so that they never offer what the command refuses for its domain. It reads no document, so it knows
-/// nothing of stale values, element keys or family invariants (unique names, clip timing). PointMass `keyFrames` has no
-/// semantics yet and is refused as `UnknownField`; no editor writes it, since it changes with the mark it records.
-[[nodiscard]] std::expected<void, FieldRefusal> validateField(Family family, std::string_view field, const FieldInput& value);
+/// nothing of stale values, element keys or family invariants (unique names, clip timing), nor of the one value a
+/// command accepts outside the domain: a point mass's whole `keyFrames` returning to the unsaved or unreadable reading
+/// of its own baseline, which this function refuses as `WrongType`.
+[[nodiscard]] std::expected<void, FieldRefusal>
+validateField(Family family, std::string_view field, const FieldInput& value, ValueForm form = ValueForm::Whole);
 
 } // namespace motrack::model

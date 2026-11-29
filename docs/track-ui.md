@@ -6,11 +6,11 @@ descriptor-driven inspector; delete `LegacyProject` and the QDom writer." **Stat
 ([PR #408](https://github.com/mgradwohl/MoTrack/pull/408), [as built](#b31-as-built)): the field semantics,
 `validateField` and `trackRows` exist in `motrack_model`, and nothing in the application uses them yet. The rest is
 design only. B3 follows B2 ([design](tracker-document.md)): B2.1, B2.2 (commands and history) and B2.3 (export
-composition) have landed ([PR #337](https://github.com/mgradwohl/MoTrack/pull/337),
-[#354](https://github.com/mgradwohl/MoTrack/pull/354), [#355](https://github.com/mgradwohl/MoTrack/pull/355));
-B2.4a, B2.4b and B2.5 are not merged. Names this document takes from the B2 design, such as `SetField`, `Batch`,
-`DocumentHistory` and the document revision, mean what that design says. Wave 2 lands each
-family's interface PR after B3 (the plan in
+composition) and B2.4a (the type switch) have landed ([PR #337](https://github.com/mgradwohl/MoTrack/pull/337),
+[#354](https://github.com/mgradwohl/MoTrack/pull/354), [#355](https://github.com/mgradwohl/MoTrack/pull/355),
+[#409](https://github.com/mgradwohl/MoTrack/pull/409)); B2.4b and B2.5 are not merged. Names this document takes
+from the B2 design, such as `SetField`, `Batch`, `DocumentHistory` and the document revision, mean what that design
+says. Wave 2 lands each family's interface PR after B3 (the plan in
 [#172](https://github.com/mgradwohl/MoTrack/issues/172)), so the inspector must take any family's descriptors
 without a widget written for that family.
 
@@ -403,12 +403,17 @@ Decisions where the merged code differed from what this design assumed, or the d
   type of `SetField` (`FieldInput`, which is `CommandValue`). It reads no document, so stale values, element keys and
   family invariants stay with the command. A refused new `SetField`, and an inserted object whose field or element
   fails its check, carry the code in `CommandError::refusal`.
-- **Follow-up after B2.4a: `keyFrames` and the single check.** PointMass `keyFrames` is the one typed field without
-  semantics: B2.4a gives it an element-addressed form, and its semantics follow that merge. `validateField` refuses it
-  as an unknown field, and the tests list the exception by name. For the same reason `SetField` still decides with
-  B2.2's own domain check and takes only the refusal code from `validateField`; the tests require both to agree on
-  every sample, for the synthetic fixture and every typed object of the corpus. The follow-up makes `SetField` call
-  `validateField` and deletes the second check.
+- **Key frames.** PointMass `keyFrames` is a `FrameList`: loaded frames at or after 0 in strictly ascending order.
+  A command sets the whole list or, with an element key, adds or removes that one frame by writing a boolean
+  (`ValueForm::Element`, B2.4a's form, which a mark uses), so `validateField` takes the form as a fourth argument and
+  the field has a key policy although it is not frame-keyed: each frame stands alone, and the file saves the numbers
+  as loaded frames, because Tracker's frame adjuster moves `framedata` only. One value is outside the domain and still
+  accepted by the command, because only the document can tell: the whole list returning to the unsaved or unreadable
+  reading of the point mass's own baseline. `validateField` refuses it as `WrongType`; no editor writes it.
+- **Follow-up: one check.** `SetField` still decides with B2.2's own domain check and takes only the refusal code
+  from `validateField`, because B3.1 was built beside B2.4a and stays out of the functions it changed. The tests
+  require both to agree on every sample, both forms of the key frames included, for the synthetic fixture and every
+  typed object of the corpus. A follow-up makes `SetField` call `validateField` and deletes the second check.
 - **Frame numberings.** A file with a `frameshift` has two. VideoClip `startframe` and ClipControl `frame` are
   `SavedFrame`s and `video_framecount` is a `SavedFrameCount`: the numbers the file saves, from which Tracker's loaders
   subtract the shift (`loadedFrameNumber`; the clip's start also stays at or after frame 0, `loadedStartFrame`). The

@@ -6,6 +6,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <ranges>
 #include <string>
@@ -734,11 +735,13 @@ constexpr std::array POINT_MASS_SEMANTICS{
         .semantics = {.quantity = MASS, .domain = {.kind = DomainKind::Number, .range = {.minimum = Bound{.value = MINIMUM_POINT_MASS}}}}},
     SemanticsEntry{.id = "name", .semantics = {.domain = NAME}},
     SemanticsEntry{.id = "framedata", .semantics = {.domain = ELEMENT, .components = MARK_COMPONENTS, .keys = TRACK_KEYS}},
+    // The frames of manually or automatically marked steps (PointMass.Loader), as loaded frames at or after 0 in
+    // ascending order. Each frame is a key frame or not on its own, and the file saves the numbers unshifted.
+    SemanticsEntry{.id = "keyFrames",
+                   .semantics = {.quantity = {.kind = QuantityKind::LoadedFrame},
+                                 .domain = {.kind = DomainKind::FrameList, .range = {.minimum = Bound{.value = 0.0}}},
+                                 .keys = KeySemantics{.policy = KeyPolicy::Sparse, .savedIndex = SavedKeyIndex::LoadedFrame}}},
 };
-// Follow-up: `keyFrames` gets its semantics once B2.4a's element-addressed form of the field has merged; until then
-// it is the one typed field without them (docs/track-ui.md, status).
-constexpr std::array<std::string_view, 1> POINT_MASS_PENDING{"keyFrames"};
-constexpr std::array<std::string_view, 0> NONE_PENDING{};
 constexpr std::array VECTOR_SEMANTICS{
     SemanticsEntry{.id = "name", .semantics = {.domain = NAME}},
     SemanticsEntry{.id = "framedata", .semantics = {.domain = ELEMENT, .components = VECTOR_COMPONENTS, .keys = TRACK_KEYS}},
@@ -748,7 +751,7 @@ constexpr std::array VECTOR_SEMANTICS{
 constexpr bool hasDomainCheck(DomainKind kind)
 {
     return kind == DomainKind::Integer || kind == DomainKind::Number || kind == DomainKind::Name || kind == DomainKind::UnitLabel ||
-           kind == DomainKind::Element;
+           kind == DomainKind::FrameList || kind == DomainKind::Element;
 }
 
 /// Whether a property of the type Tracker's saver writes can hold a value of the domain kind.
@@ -768,51 +771,44 @@ constexpr bool savedAs(PropertyType type, DomainKind kind)
     case DomainKind::Reference:
         return type == PropertyType::String;
     case DomainKind::TextList:
+    case DomainKind::FrameList:
     case DomainKind::Element:
         break;
     }
     return type == PropertyType::Array;
 }
 
-/// Whether every descriptor outside `pending` has its semantics, in the tables' order, with the shape its kind needs:
-/// a domain of the saved property's type, components and a key policy for exactly the frame-keyed fields, slots for
-/// exactly the references, the name codec for exactly the labels, and a domain check for every field a command edits.
-template <std::size_t Fields, std::size_t Entries, std::size_t Pending>
-constexpr bool describes(const std::array<FieldDescriptor, Fields>& fields,
-                         const std::array<SemanticsEntry, Entries>& entries,
-                         const std::array<std::string_view, Pending>& pending)
+/// Whether every descriptor has its semantics at the same index, with the shape its kind needs: a domain of the saved
+/// property's type, components for exactly the frame-keyed fields, a key policy for exactly the fields a command
+/// addresses by frame (the frame-keyed ones and frame lists), slots for exactly the references, the name codec for
+/// exactly the labels, and a domain check for every field a command edits.
+template <std::size_t Count>
+constexpr bool describes(const std::array<FieldDescriptor, Count>& fields, const std::array<SemanticsEntry, Count>& entries)
 {
-    std::size_t next = 0;
-    for (const auto& field : fields)
+    for (std::size_t index = 0; index < Count; ++index)
     {
-        if (std::ranges::find(pending, field.id) != pending.end())
-        {
-            continue;
-        }
-        if (next == Entries || field.id != entries[next].id)
-        {
-            return false;
-        }
-        const auto& semantics = entries[next++].semantics;
+        const auto& field = fields[index];
+        const auto& semantics = entries[index].semantics;
         const bool keyed = field.kind == FieldKind::FrameKeyed;
         const auto kind = semantics.domain.kind;
-        if (!savedAs(field.type, kind) || keyed != (kind == DomainKind::Element) || keyed == semantics.components.empty() ||
-            keyed != semantics.keys.has_value() || (kind == DomainKind::Reference) != semantics.referenceSlots.has_value() ||
-            field.label != (kind == DomainKind::Name) || (field.commandEdits && !hasDomainCheck(kind)))
+        if (field.id != entries[index].id || !savedAs(field.type, kind) || keyed != (kind == DomainKind::Element) ||
+            keyed == semantics.components.empty() || (keyed || kind == DomainKind::FrameList) != semantics.keys.has_value() ||
+            (kind == DomainKind::Reference) != semantics.referenceSlots.has_value() || field.label != (kind == DomainKind::Name) ||
+            (field.commandEdits && !hasDomainCheck(kind)))
         {
             return false;
         }
     }
-    return next == Entries && Fields == Entries + Pending;
+    return true;
 }
 
-static_assert(describes(PANEL_FIELDS, PANEL_SEMANTICS, NONE_PENDING));
-static_assert(describes(CLIP_FIELDS, CLIP_SEMANTICS, NONE_PENDING));
-static_assert(describes(VIDEO_FIELDS, VIDEO_SEMANTICS, NONE_PENDING));
-static_assert(describes(CLIP_CONTROL_FIELDS, CLIP_CONTROL_SEMANTICS, NONE_PENDING));
-static_assert(describes(COORDINATES_FIELDS, COORDINATES_SEMANTICS, NONE_PENDING));
-static_assert(describes(POINT_MASS_FIELDS, POINT_MASS_SEMANTICS, POINT_MASS_PENDING));
-static_assert(describes(VECTOR_FIELDS, VECTOR_SEMANTICS, NONE_PENDING));
+static_assert(describes(PANEL_FIELDS, PANEL_SEMANTICS));
+static_assert(describes(CLIP_FIELDS, CLIP_SEMANTICS));
+static_assert(describes(VIDEO_FIELDS, VIDEO_SEMANTICS));
+static_assert(describes(CLIP_CONTROL_FIELDS, CLIP_CONTROL_SEMANTICS));
+static_assert(describes(COORDINATES_FIELDS, COORDINATES_SEMANTICS));
+static_assert(describes(POINT_MASS_FIELDS, POINT_MASS_SEMANTICS));
+static_assert(describes(VECTOR_FIELDS, VECTOR_SEMANTICS));
 
 std::span<const SemanticsEntry> semanticsEntries(Family family) noexcept
 {
@@ -916,6 +912,19 @@ Validity validateLabel(DomainKind kind, std::string_view text)
     return isTrackerUnitLabel(text) ? Validity{} : refused(FieldRefusal::InvalidUnit);
 }
 
+/// Frames within the range, strictly ascending.
+Validity validateFrames(const NumberRange& range, std::span<const std::int32_t> frames)
+{
+    for (const auto frame : frames)
+    {
+        if (const auto valid = validateNumber(range, frame); !valid)
+        {
+            return valid;
+        }
+    }
+    return std::ranges::adjacent_find(frames, std::greater_equal<>{}) == frames.end() ? Validity{} : refused(FieldRefusal::NotAscending);
+}
+
 } // namespace
 
 std::int32_t loadedFrameNumber(std::int32_t saved, const Read<std::int32_t>& frameShift) noexcept
@@ -965,6 +974,8 @@ std::string_view fieldRefusalName(FieldRefusal refusal) noexcept
         return "invalid-name";
     case FieldRefusal::InvalidUnit:
         return "invalid-unit";
+    case FieldRefusal::NotAscending:
+        return "not-ascending";
     case FieldRefusal::ElementNode:
         break;
     }
@@ -992,7 +1003,7 @@ std::expected<void, FieldRefusal> validateNumber(const NumberRange& range, doubl
     return {};
 }
 
-std::expected<void, FieldRefusal> validateField(Family family, std::string_view field, const FieldInput& value)
+std::expected<void, FieldRefusal> validateField(Family family, std::string_view field, const FieldInput& value, ValueForm form)
 {
     const auto* semantics = fieldSemantics(family, field);
     // Every field with semantics has a descriptor (`describes`).
@@ -1006,6 +1017,11 @@ std::expected<void, FieldRefusal> validateField(Family family, std::string_view 
         return refused(FieldRefusal::ReadOnly);
     }
     const auto& domain = semantics->domain;
+    if (form == ValueForm::Element && domain.kind != DomainKind::Element)
+    {
+        // Only a frame list has items a command addresses: whether the frame is in the list.
+        return domain.kind == DomainKind::FrameList && std::holds_alternative<bool>(value) ? Validity{} : refused(FieldRefusal::WrongType);
+    }
     switch (domain.kind)
     {
     case DomainKind::Integer:
@@ -1025,6 +1041,12 @@ std::expected<void, FieldRefusal> validateField(Family family, std::string_view 
         if (const auto* text = std::get_if<std::string>(&value))
         {
             return validateLabel(domain.kind, *text);
+        }
+        break;
+    case DomainKind::FrameList:
+        if (const auto* frames = std::get_if<std::vector<std::int32_t>>(&value))
+        {
+            return validateFrames(domain.range, *frames);
         }
         break;
     case DomainKind::Element:

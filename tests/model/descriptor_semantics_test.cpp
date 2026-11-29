@@ -54,6 +54,7 @@ using motrack::model::SlotLayout;
 using motrack::model::SlotSemantics;
 using motrack::model::StoredUnit;
 using motrack::model::TrackerDocument;
+using motrack::model::ValueForm;
 using motrack::model::VectorSample;
 using motrack::osp::DecodeError;
 
@@ -68,16 +69,12 @@ constexpr std::array FAMILIES{Family::Panel,
 
 using FieldKey = std::pair<Family, std::string_view>;
 
-/// The one typed field without semantics: PointMass `keyFrames`, whose element-addressed form arrives with B2.4a. Its
-/// semantics follow that merge (docs/track-ui.md, status); until then nothing here checks its values.
-constexpr FieldKey PENDING_FIELD{Family::PointMass, "keyFrames"};
-
 constexpr double NAN_VALUE = std::numeric_limits<double>::quiet_NaN();
 constexpr double INFINITY_VALUE = std::numeric_limits<double>::infinity();
 
-std::optional<FieldRefusal> refusalOf(Family family, std::string_view field, const CommandValue& value)
+std::optional<FieldRefusal> refusalOf(Family family, std::string_view field, const CommandValue& value, ValueForm form = ValueForm::Whole)
 {
-    const auto valid = motrack::model::validateField(family, field, value);
+    const auto valid = motrack::model::validateField(family, field, value, form);
     return valid ? std::nullopt : std::optional(valid.error());
 }
 
@@ -129,7 +126,7 @@ std::vector<std::string_view> componentIds(const FieldSemantics& semantics)
     return ids;
 }
 
-TEST(DescriptorSemantics, EveryTypedFieldHasSemanticsExceptThePendingKeyFrames)
+TEST(DescriptorSemantics, EveryTypedFieldHasSemantics)
 {
     std::size_t described = 0;
     for (const auto family : FAMILIES)
@@ -138,23 +135,18 @@ TEST(DescriptorSemantics, EveryTypedFieldHasSemanticsExceptThePendingKeyFrames)
         {
             SCOPED_TRACE(std::string(motrack::model::familyName(family)) + "." + std::string(field.id));
             const auto* semantics = motrack::model::fieldSemantics(family, field.id);
-            if (FieldKey{family, field.id} == PENDING_FIELD)
-            {
-                // The explicit exception. When the field gets its semantics, remove it here and add its samples below.
-                EXPECT_EQ(semantics, nullptr);
-                continue;
-            }
             ASSERT_NE(semantics, nullptr);
             ++described;
             const bool keyed = field.kind == FieldKind::FrameKeyed;
             const auto kind = semantics->domain.kind;
             EXPECT_EQ(kind == DomainKind::Element, keyed);
             EXPECT_EQ(!semantics->components.empty(), keyed);
-            EXPECT_EQ(semantics->keys.has_value(), keyed);
+            // A command addresses by frame the elements of a frame-keyed field and the items of a frame list.
+            EXPECT_EQ(semantics->keys.has_value(), keyed || kind == DomainKind::FrameList);
             EXPECT_EQ(semantics->referenceSlots.has_value(), kind == DomainKind::Reference);
             EXPECT_EQ(kind == DomainKind::Name, field.label);
-            // The number kinds carry a quantity, and nothing else does.
-            const bool number = kind == DomainKind::Integer || kind == DomainKind::Number;
+            // The number kinds and the frame list carry a quantity, and nothing else does.
+            const bool number = kind == DomainKind::Integer || kind == DomainKind::Number || kind == DomainKind::FrameList;
             EXPECT_EQ(semantics->quantity.kind != QuantityKind::None, number);
             for (const auto& component : semantics->components)
             {
@@ -163,8 +155,8 @@ TEST(DescriptorSemantics, EveryTypedFieldHasSemanticsExceptThePendingKeyFrames)
             }
         }
     }
-    // Panel 7, clip 6, video 3, clip control 4, coordinates 5, point mass 3 of 4, vector 2.
-    EXPECT_EQ(described, 30u);
+    // Panel 7, clip 6, video 3, clip control 4, coordinates 5, point mass 4, vector 2.
+    EXPECT_EQ(described, 31u);
     EXPECT_TRUE(motrack::model::fieldDescriptors(Family::Unknown).empty());
     EXPECT_EQ(motrack::model::fieldSemantics(Family::Unknown, "name"), nullptr);
     EXPECT_EQ(motrack::model::fieldSemantics(Family::PointMass, "nope"), nullptr);
@@ -180,8 +172,8 @@ TEST(DescriptorSemantics, QuantitiesNameUnitsFramesAndStoredUnits)
     EXPECT_EQ(semanticsOf(Family::Clip, "starttime").quantity, milliseconds);
     EXPECT_EQ(semanticsOf(Family::ClipControl, "delta_t").quantity, milliseconds);
     EXPECT_EQ(semanticsOf(Family::Video, "delta_t").quantity, milliseconds);
-    // The two saved frame numbers and the saved frame count are in the file's numbering, before the frame shift; no
-    // scalar field holds a loaded frame.
+    // The two saved frame numbers and the saved frame count are in the file's numbering, before the frame shift; only
+    // a point mass's key frames are loaded frames.
     EXPECT_EQ(semanticsOf(Family::Clip, "startframe").quantity, savedFrame);
     EXPECT_EQ(semanticsOf(Family::ClipControl, "frame").quantity, savedFrame);
     EXPECT_EQ(semanticsOf(Family::Clip, "video_framecount").quantity, (Quantity{.kind = QuantityKind::SavedFrameCount}));
@@ -193,10 +185,8 @@ TEST(DescriptorSemantics, QuantitiesNameUnitsFramesAndStoredUnits)
     {
         for (const auto& field : motrack::model::fieldDescriptors(family))
         {
-            if (const auto* semantics = motrack::model::fieldSemantics(family, field.id))
-            {
-                EXPECT_NE(semantics->quantity.kind, QuantityKind::LoadedFrame) << field.id;
-            }
+            const bool keyFrames = family == Family::PointMass && field.id == "keyFrames";
+            EXPECT_EQ(semanticsOf(family, field.id).quantity.kind == QuantityKind::LoadedFrame, keyFrames) << field.id;
         }
     }
     EXPECT_EQ(semanticsOf(Family::ClipControl, "rate").quantity, (Quantity{.kind = QuantityKind::Dimensionless}));
@@ -274,6 +264,16 @@ TEST(DescriptorSemantics, FrameKeyedFieldsListTheirComponentsSpacesAndKeyPolicie
     }
     ASSERT_EQ(keysOf(keys).policy, KeyPolicy::HeldUntilNextKey);
     EXPECT_EQ(keysOf(keys).savedIndex, SavedKeyIndex::LoadedFrame);
+
+    // A point mass's key frames are no frame-keyed field, but a command addresses them by frame too: each frame is a
+    // key frame or not on its own, and the list saves loaded frames, which the frame shift does not move.
+    const auto& keyFrames = semanticsOf(Family::PointMass, "keyFrames");
+    EXPECT_EQ(keyFrames.domain.kind, DomainKind::FrameList);
+    EXPECT_EQ(keyFrames.domain.range.minimum, (Bound{.value = 0.0}));
+    EXPECT_EQ(keyFrames.quantity, (Quantity{.kind = QuantityKind::LoadedFrame}));
+    EXPECT_TRUE(keyFrames.components.empty());
+    EXPECT_EQ(keysOf(keyFrames).policy, KeyPolicy::Sparse);
+    EXPECT_EQ(keysOf(keyFrames).savedIndex, SavedKeyIndex::LoadedFrame);
     // Each fixing flag is a boolean field of the family and fixes components of the element.
     std::map<std::string_view, std::vector<std::string_view>> fixed;
     for (const auto& flag : keysOf(keys).fixedBy)
@@ -353,6 +353,7 @@ TEST(DescriptorSemantics, RefusalsHaveDistinctStableNames)
                               FieldRefusal::EmptyText,
                               FieldRefusal::InvalidName,
                               FieldRefusal::InvalidUnit,
+                              FieldRefusal::NotAscending,
                               FieldRefusal::ElementNode};
     std::set<std::string_view> names;
     for (const auto refusal : refusals)
@@ -480,6 +481,21 @@ const std::vector<Sample>& samples()
         {Family::PointMass, "framedata", 5, FrameElement<Mark>{.value = {.x = 1.0, .y = 2.0}, .node = NODE}, ElementNode},
         {Family::PointMass, "framedata", 5, sample(1.0, 2.0, 3.0, 4.0), WrongType},
         {Family::PointMass, "framedata", 5, std::vector<std::int32_t>{5}, WrongType},
+        // Key frames as a whole list: loaded frames at or after 0, strictly ascending.
+        {Family::PointMass, "keyFrames", {}, std::vector<std::int32_t>{0, 3, 7}, {}},
+        {Family::PointMass, "keyFrames", {}, std::vector<std::int32_t>{}, {}},
+        {Family::PointMass, "keyFrames", {}, std::vector<std::int32_t>{-1, 2}, BelowMinimum},
+        {Family::PointMass, "keyFrames", {}, std::vector<std::int32_t>{2, 1}, NotAscending},
+        {Family::PointMass, "keyFrames", {}, std::vector<std::int32_t>{4, 4}, NotAscending},
+        {Family::PointMass, "keyFrames", {}, true, WrongType},
+        {Family::PointMass, "keyFrames", {}, std::int32_t{3}, WrongType},
+        // One key frame, addressed by its frame: whether the frame is a key frame.
+        {Family::PointMass, "keyFrames", 5, true, {}},
+        {Family::PointMass, "keyFrames", 0, false, {}},
+        {Family::PointMass, "keyFrames", 5, std::vector<std::int32_t>{5}, WrongType},
+        {Family::PointMass, "keyFrames", 5, std::int32_t{1}, WrongType},
+        {Family::PointMass, "keyFrames", 5, std::monostate{}, WrongType},
+        {Family::PointMass, "keyFrames", 5, DecodeError::Missing, WrongType},
         {Family::Vector, "name", {}, std::string("force"), {}},
         {Family::Vector, "name", {}, std::string(), EmptyText},
         {Family::Vector, "name", {}, std::string("a;b"), InvalidName},
@@ -498,13 +514,20 @@ const std::vector<Sample>& samples()
     return all;
 }
 
+/// The form a sample addresses: one item of a frame list when it has an element key, otherwise the field's own value
+/// (an element of a frame-keyed field included).
+ValueForm formOf(const Sample& item)
+{
+    return item.frame && semanticsOf(item.family, item.field).domain.kind == DomainKind::FrameList ? ValueForm::Element : ValueForm::Whole;
+}
+
 TEST(DescriptorSemantics, ValidateFieldGivesEachSampleItsRefusal)
 {
     for (const auto& item : samples())
     {
         SCOPED_TRACE(std::string(motrack::model::familyName(item.family)) + "." + std::string(item.field) + " value alternative " +
                      std::to_string(item.value.index()));
-        EXPECT_EQ(refusalOf(item.family, item.field, item.value), item.refusal);
+        EXPECT_EQ(refusalOf(item.family, item.field, item.value, formOf(item)), item.refusal);
     }
 }
 
@@ -522,7 +545,7 @@ TEST(DescriptorSemantics, EveryEditableFieldHasValidAndInvalidSamples)
         for (const auto& field : motrack::model::fieldDescriptors(family))
         {
             const FieldKey fieldKey{family, field.id};
-            if (!field.commandEdits || fieldKey == PENDING_FIELD)
+            if (!field.commandEdits)
             {
                 EXPECT_FALSE(valid.contains(fieldKey) || invalid.contains(fieldKey)) << field.id;
                 continue;
@@ -532,8 +555,20 @@ TEST(DescriptorSemantics, EveryEditableFieldHasValidAndInvalidSamples)
             EXPECT_TRUE(invalid.contains(fieldKey)) << motrack::model::familyName(family) << "." << field.id;
         }
     }
-    // Three unit labels, four clip fields, the frame duration, calibration keys, mass, name and marks, name and samples.
-    EXPECT_EQ(editable, 14u);
+    // Three unit labels, four clip fields, the frame duration, calibration keys, mass, name, marks and key frames, name
+    // and samples.
+    EXPECT_EQ(editable, 15u);
+    // Both forms of the key frames have accepted and refused samples.
+    for (const auto form : {ValueForm::Whole, ValueForm::Element})
+    {
+        for (const bool refused : {false, true})
+        {
+            EXPECT_TRUE(
+                std::ranges::any_of(samples(),
+                                    [&](const Sample& item)
+                                    { return item.field == "keyFrames" && formOf(item) == form && item.refusal.has_value() == refused; }));
+        }
+    }
 }
 
 TEST(DescriptorSemantics, RefusesFieldsNoCommandEditsAndFieldsItDoesNotKnow)
@@ -552,8 +587,12 @@ TEST(DescriptorSemantics, RefusesFieldsNoCommandEditsAndFieldsItDoesNotKnow)
     EXPECT_EQ(refusalOf(Family::PointMass, "nope", 1.0), FieldRefusal::UnknownField);
     EXPECT_EQ(refusalOf(Family::Unknown, "name", std::string("x")), FieldRefusal::UnknownField);
     EXPECT_EQ(refusalOf(Family::Vector, "mass", 1.0), FieldRefusal::UnknownField);
-    // The pending field has no semantics, so nothing is accepted for it yet.
-    EXPECT_EQ(refusalOf(PENDING_FIELD.first, PENDING_FIELD.second, std::vector<std::int32_t>{0}), FieldRefusal::UnknownField);
+    // Only a frame list has items: any other field refuses a value addressed to one, whatever it is.
+    EXPECT_EQ(refusalOf(Family::PointMass, "mass", 2.0, ValueForm::Element), FieldRefusal::WrongType);
+    EXPECT_EQ(refusalOf(Family::PointMass, "mass", true, ValueForm::Element), FieldRefusal::WrongType);
+    EXPECT_EQ(refusalOf(Family::Clip, "frameshift", true, ValueForm::Element), FieldRefusal::ReadOnly);
+    // A frame-keyed field has only elements, so the form changes nothing.
+    EXPECT_EQ(refusalOf(Family::PointMass, "framedata", mark(1.0, 2.0), ValueForm::Element), std::nullopt);
 }
 
 // Agreement with SetField: the command refuses a sample for its domain exactly when validateField does, and reports the
@@ -761,9 +800,11 @@ TEST(DescriptorSemantics, LoadedFrameNumbersFollowJavasFrameShiftRules)
 
 /// Sends every sample of the object's family to the object as a new `SetField` with a current `before`, and requires
 /// the command's verdict on the domain to be `validateField`'s. Returns the fields whose accepted samples committed.
-std::set<FieldKey> expectAgreement(const TrackerDocument& document, const ObjectSlot& target)
+using CommittedForm = std::pair<FieldKey, ValueForm>;
+
+std::set<CommittedForm> expectAgreement(const TrackerDocument& document, const ObjectSlot& target)
 {
-    std::set<FieldKey> committed;
+    std::set<CommittedForm> committed;
     const auto family = target.family();
     for (const auto& item : samples())
     {
@@ -773,11 +814,18 @@ std::set<FieldKey> expectAgreement(const TrackerDocument& document, const Object
         }
         SCOPED_TRACE(std::string(motrack::model::familyName(family)) + "." + std::string(item.field) + " value alternative " +
                      std::to_string(item.value.index()));
-        const auto before = motrack::model::fieldValue(*target.value, item.field, item.frame).value_or(CommandValue{});
+        const auto form = formOf(item);
+        // An item of a frame list is present or absent: the command is asked to change it, so `before` is the opposite
+        // of the sample (and `false` for a sample that is no boolean). Where the frame's state is the other one, the
+        // command is stale, which is no verdict on the domain.
+        const auto* present = std::get_if<bool>(&item.value);
+        const auto before = form == ValueForm::Element
+                                ? CommandValue(present != nullptr && !*present)
+                                : motrack::model::fieldValue(*target.value, item.field, item.frame).value_or(CommandValue{});
         const auto prepared = motrack::model::prepare(
             document,
             SetField{.object = target.id, .field = std::string(item.field), .frame = item.frame, .before = before, .after = item.value});
-        const auto refusal = refusalOf(family, item.field, item.value);
+        const auto refusal = refusalOf(family, item.field, item.value, form);
         if (refusal)
         {
             // Refused by the domain: the command refuses it as an invalid value, for the same reason.
@@ -790,7 +838,7 @@ std::set<FieldKey> expectAgreement(const TrackerDocument& document, const Object
         }
         else if (prepared)
         {
-            committed.emplace(family, item.field);
+            committed.emplace(FieldKey{family, item.field}, form);
         }
         else
         {
@@ -806,7 +854,7 @@ std::set<FieldKey> expectAgreement(const TrackerDocument& document, const Object
 TEST(DescriptorSemantics, ValidateFieldAgreesWithSetFieldOnEverySample)
 {
     const auto document = experiment();
-    std::set<FieldKey> committed;
+    std::set<CommittedForm> committed;
     std::set<Family> families;
     for (const auto& target : document.objects())
     {
@@ -820,12 +868,39 @@ TEST(DescriptorSemantics, ValidateFieldAgreesWithSetFieldOnEverySample)
     {
         for (const auto& field : motrack::model::fieldDescriptors(family))
         {
-            if (field.commandEdits && FieldKey{family, field.id} != PENDING_FIELD)
+            if (field.commandEdits)
             {
-                EXPECT_TRUE(committed.contains({family, field.id})) << motrack::model::familyName(family) << "." << field.id;
+                EXPECT_TRUE(committed.contains({FieldKey{family, field.id}, ValueForm::Whole}))
+                    << motrack::model::familyName(family) << "." << field.id;
             }
         }
     }
+    // The point mass's marks at frames 0 and 1 are its key frames: frame 5 is added and frame 0 removed.
+    EXPECT_TRUE(committed.contains({FieldKey{Family::PointMass, "keyFrames"}, ValueForm::Element}));
+}
+
+// The one value a command accepts although the domain refuses it, because only the document can tell: a point mass's
+// key frames returning to the unsaved or unreadable reading of its own baseline (B1's key rule, `setMark`).
+TEST(DescriptorSemantics, ACommandAcceptsTheBaselinesKeyFrameReadingThatTheDomainRefuses)
+{
+    const motrack::model::ObjectId mass{1};
+    const CommandValue unsaved = DecodeError::Missing;
+    const CommandValue list = std::vector<std::int32_t>{0};
+    EXPECT_EQ(refusalOf(Family::PointMass, "keyFrames", unsaved), FieldRefusal::WrongType);
+
+    // The experiment's point mass saves no key frames. Give it a list, then return to the baseline's reading.
+    const auto edited =
+        motrack::model::prepare(experiment(), SetField{.object = mass, .field = "keyFrames", .before = unsaved, .after = list});
+    ASSERT_TRUE(edited.has_value());
+    const auto& document = edited->document;
+    EXPECT_TRUE(
+        motrack::model::prepare(document, SetField{.object = mass, .field = "keyFrames", .before = list, .after = unsaved}).has_value());
+    // Any other unreadable value is refused, as the domain says.
+    const auto other =
+        motrack::model::prepare(document, SetField{.object = mass, .field = "keyFrames", .before = list, .after = DecodeError::Malformed});
+    ASSERT_FALSE(other.has_value());
+    EXPECT_EQ(other.error().code, CommandErrorCode::InvalidValue);
+    EXPECT_EQ(other.error().refusal, FieldRefusal::WrongType);
 }
 
 TEST(DescriptorSemantics, ValidateFieldAgreesWithSetFieldOnEveryTypedObjectOfTheCorpus)

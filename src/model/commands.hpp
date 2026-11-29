@@ -176,10 +176,10 @@ struct CommandError
     CommandErrorCode code = CommandErrorCode::UnknownObject;
     std::string message{};
     /// For `InvalidValue` from a new command's domain check: why `validateField` refuses the value, so that an editor
-    /// shows the same translated reason for a refused command as while typing. A new `SetField` and every field or
-    /// element of an inserted object set it, with two exceptions that leave it absent: PointMass `keyFrames`, which has
-    /// no semantics yet, and an inserted element at a negative frame, whose key is at fault, not its value. Absent for
-    /// every other code, and in undo and redo.
+    /// shows the same translated reason for a refused command as while typing. A new `SetField` (the refusal of its
+    /// `after`) and every field or element of an inserted object set it. It is absent when the value is not at fault:
+    /// an inserted element at a negative frame, or a `keyFrames` element command whose `before` is no boolean. Absent
+    /// for every other code, and in undo and redo.
     std::optional<FieldRefusal> refusal{};
 
     bool operator==(const CommandError&) const = default;
