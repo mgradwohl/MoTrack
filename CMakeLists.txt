@@ -441,9 +441,8 @@ if(BUILD_TESTING)
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     # A probe run that finishes leaves nothing in the temporary directory, whatever it did with its input (#340).
     add_test(NAME probe_temp_cleanup COMMAND Python3::Interpreter -I -X utf8
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/probe_temp_cleanup.py" "$<TARGET_FILE:motrack_corpus_probe>"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/temp_cleanup_check.py" probe "$<TARGET_FILE:motrack_corpus_probe>"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
-    set_tests_properties(probe_temp_cleanup PROPERTIES TIMEOUT 120)
     add_test(NAME desktop_smoke COMMAND motrack --smoke-test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/point-mass.trk")
     add_test(NAME desktop_invalid_project COMMAND motrack --smoke-test
@@ -468,6 +467,14 @@ if(BUILD_TESTING)
         add_test(NAME import_benchmark_smoke COMMAND motrack_import_benchmark
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/point-mass.trk")
         add_test(NAME autotracker_benchmark_smoke COMMAND motrack_autotracker_benchmark
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native/baseline.trk" 300)
+        # The benchmarks, too, leave nothing in the temporary directory (#340).
+        add_test(NAME import_benchmark_temp_cleanup COMMAND Python3::Interpreter -I -X utf8
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/temp_cleanup_check.py" command "$<TARGET_FILE:motrack_import_benchmark>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/point-mass.trk")
+        add_test(NAME autotracker_benchmark_temp_cleanup COMMAND Python3::Interpreter -I -X utf8
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/temp_cleanup_check.py" command
+            "$<TARGET_FILE:motrack_autotracker_benchmark>"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native/baseline.trk" 300)
     endif()
 
