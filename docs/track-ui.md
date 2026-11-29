@@ -40,7 +40,7 @@ bytes change only once, in B3.5, as §1 describes.
   [What LegacyProject keeps until B3](tracker-document.md#what-legacyproject-keeps-until-b3) read `legacyView`.
   After B2.4b export composes from typed state, with B1's composition as a required comparison; after B2.5
   native files are version 7, and versions 1–6 open through the reduced model. The type switch kept B2.1's
-  `DocumentParts::trackOrder`; B2.4a's follow-up removed it (PR TBD), so no document stores a track order and B2.5
+  `DocumentParts::trackOrder`; B2.4a's follow-up removed it ([PR #428](https://github.com/mgradwohl/MoTrack/pull/428)), so no document stores a track order and B2.5
   never reads or writes one.
 - Production code has had no QDom since B1 ([#294](https://github.com/mgradwohl/MoTrack/pull/294)). The "QDom
   writer" of the plan is B1's edit composition in `tracker_writer.cpp` and `tracker_rename.cpp`, which descends

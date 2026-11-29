@@ -13,7 +13,7 @@ on every writer test, corpus case and fixture, and O8 covers the bytes outside n
 uses B1's composition. B2.4a is implemented ([PR #409](https://github.com/mgradwohl/MoTrack/pull/409)): `WorkspaceDocument::project` is the typed document, `TrackEdits`
 is the index-based façade over the commands, sessions and archive members hold typed baselines and owner-held
 revisions, and index-based consumers read the cached legacy view; export and native files keep their bytes
-([as built](#as-built-in-b24a)). B2.4a's follow-up is implemented (PR TBD): a document stores no track order, and
+([as built](#as-built-in-b24a)). B2.4a's follow-up is implemented ([PR #428](https://github.com/mgradwohl/MoTrack/pull/428)): a document stores no track order, and
 the track list follows the export order ([as built](#implementation-slices-follow-up)). B2.4b and B2.5 are not
 implemented. The sections below describe the intended behavior
 and name the existing code each part replaces. B3
@@ -622,7 +622,7 @@ B2.4b and B2.5)
   `command_json.hpp`, `tracker_document_test.cpp`) and the dumps that record `trackOrder`
   (`tests/model/document_dump.hpp`, `tests/fixtures/native/*.document.json`) change with it.
 - Exit: the wave-1 gate, with every `.motrack` golden's bytes unchanged.
-- As built (PR TBD):
+- As built ([PR #428](https://github.com/mgradwohl/MoTrack/pull/428)):
   - A document has no stored order. The legacy view lists each family's live tracks in export order: tracks bound to
     the baseline in baseline order, then unbound ones in ascending identity (`listedTracks` in
     [legacy_view.cpp](../src/legacy_view.cpp)). For every document this build could hold before, that is the order it
