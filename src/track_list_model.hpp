@@ -85,8 +85,8 @@ class TrackListModel final : public QAbstractListModel
     [[nodiscard]] QVariant data(const QModelIndex& index, int role) const override;
 
     /// Shows `document`, the live document of the owner with this stamp and assignment count. Does nothing when neither
-    /// has changed.
-    void refresh(const model::TrackerDocument& document, DocumentStamp stamp, std::uint64_t assignments);
+    /// has changed. Whether any row changed, a reset included; an edit of marks, for example, changes none.
+    bool refresh(const model::TrackerDocument& document, DocumentStamp stamp, std::uint64_t assignments);
 
     /// The document the rows belong to; zero before the first `refresh`.
     [[nodiscard]] DocumentKey document() const noexcept;

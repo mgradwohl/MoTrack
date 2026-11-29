@@ -70,7 +70,8 @@ class TrackSelection final : public QObject
   private:
     /// The attached views show this row (-1 for none).
     Q_SIGNAL void rowShown(int row);
-    void follow(const model::TrackerDocument& document, DocumentStamp stamp, std::uint64_t assignments);
+    /// Brings the rows and the selection to the document, without showing them. Whether any row changed.
+    [[nodiscard]] bool follow(const model::TrackerDocument& document, DocumentStamp stamp, std::uint64_t assignments);
     void choose(int row);
     void show();
 

@@ -237,12 +237,12 @@ QString TrackListModel::description(const model::TrackRow& row)
     return lines.join('\n');
 }
 
-void TrackListModel::refresh(const model::TrackerDocument& document, DocumentStamp stamp, std::uint64_t assignments)
+bool TrackListModel::refresh(const model::TrackerDocument& document, DocumentStamp stamp, std::uint64_t assignments)
 {
     const DocumentKey key{.runtime = stamp.runtime, .assignments = assignments};
     if (key == m_Document && stamp == m_Stamp)
     {
-        return;
+        return false;
     }
     auto rows = listedTrackRows(document);
     if (key != m_Document)
@@ -252,10 +252,15 @@ void TrackListModel::refresh(const model::TrackerDocument& document, DocumentSta
         m_Document = key;
         m_Stamp = stamp;
         endResetModel();
-        return;
+        return true;
     }
-    update(std::move(rows));
+    const bool changed = rows != m_Rows;
+    if (changed)
+    {
+        update(std::move(rows));
+    }
     m_Stamp = stamp;
+    return changed;
 }
 
 void TrackListModel::update(std::vector<model::TrackRow> rows)

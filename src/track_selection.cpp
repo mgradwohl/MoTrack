@@ -62,12 +62,13 @@ std::optional<TrackKey> TrackSelection::current() const noexcept
     return m_Current;
 }
 
-void TrackSelection::follow(const model::TrackerDocument& document, DocumentStamp stamp, std::uint64_t assignments)
+bool TrackSelection::follow(const model::TrackerDocument& document, DocumentStamp stamp, std::uint64_t assignments)
 {
     const auto before = m_Tracks.document();
+    bool changed = false;
     {
         const QScopedValueRollback following(m_Following, true);
-        m_Tracks.refresh(document, stamp, assignments);
+        changed = m_Tracks.refresh(document, stamp, assignments);
     }
     if (m_Tracks.document() != before)
     {
@@ -78,6 +79,7 @@ void TrackSelection::follow(const model::TrackerDocument& document, DocumentStam
     {
         m_Current.reset();
     }
+    return changed;
 }
 
 void TrackSelection::refresh(const model::TrackerDocument& document, DocumentStamp stamp, std::uint64_t assignments)
@@ -92,7 +94,7 @@ void TrackSelection::refreshAfterReplay(const model::TrackerDocument& document,
 {
     const auto previous = m_Current;
     const auto replayedDocument = m_Tracks.document();
-    follow(document, stamp, assignments);
+    const bool changed = follow(document, stamp, assignments);
     if (m_Tracks.document() == replayedDocument)
     {
         const auto restored =
@@ -107,7 +109,10 @@ void TrackSelection::refreshAfterReplay(const model::TrackerDocument& document,
             m_Current = TrackKey{.document = m_Tracks.document(), .track = restored->id};
         }
     }
-    show();
+    if (changed || m_Current != previous)
+    {
+        show(); // This scrolls the list to the selected row, so an edit that changes no row leaves the list where it is.
+    }
     if (m_Current != previous)
     {
         Q_EMIT currentChanged();
