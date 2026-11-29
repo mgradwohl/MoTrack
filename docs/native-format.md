@@ -1508,9 +1508,12 @@ value of `unverified`, or the record with known associations, is refused.
 refused. Otherwise, damage to the `version` of a version-7 file could have it read as an older one without a check. A
 higher version is refused first, as newer, whatever its checksum is.
 
-The check runs on the worker that reads or writes the file, and a cancelled one has no result. An archive's SHA-256 is
-already known. For JSON of 128 MiB, the checksum added about 1.2 s to opening and 1.1–1.3 s to sealing, in a debug
-build on one Linux PC. The writer reads back its final bytes, with the checksum, before it replaces a file.
+The check runs on the worker that reads or writes the file, and a cancelled one has no result. An archive's SHA-256
+is already known. For JSON of 128 MiB, the checksum added about 1.2 s to opening and 1.1–1.3 s to sealing, in a
+debug build on one Linux PC. The writer reads back its final bytes, with the checksum, before it replaces a file.
+**In the same setup, whole saves were not measurably slower than before the checksum,** because the JSON is now
+turned into text only once: the medians of two runs for a 24 MiB project were 0.86 and 0.99 s, and 0.94 and 1.00 s
+before. That project was mostly numbers in `extensions`, and not tracks.
 
 ### Missing data
 
