@@ -163,6 +163,8 @@ ImportedTrackerProject parseTrackerProject(std::string xml);
 LegacyProject readLegacyProject(const std::filesystem::path& path);
 /// Reads and parses one bounded snapshot, retaining exactly the bytes that produced the project.
 ImportedTrackerProject readTrackerProject(const std::filesystem::path& path);
+/// Reads one bounded snapshot of a Tracker file's bytes. Throws ProjectError when it cannot be read or is too large.
+[[nodiscard]] std::string readTrackerXml(const std::filesystem::path& path);
 /// Validate source XML and, when known, complete and unambiguous bindings to its editable track objects.
 /// Deleted track IDs are allowed, but all bound IDs must remain reserved by the document counter. Without bindings the
 /// source only has to parse, so one the current reader refuses to import stays preserved (#315).

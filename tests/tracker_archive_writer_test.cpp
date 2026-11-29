@@ -1,6 +1,7 @@
 #include "tracker_archive_writer.hpp"
 
 #include "archive_fixture.hpp"
+#include "reduced_documents.hpp"
 #include "track_edits.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
@@ -313,7 +314,7 @@ TEST(TrackerArchiveWriter, SavesBothExperimentsAfterSeparateNativeReopenAndOrigi
                 document.movie = true;
                 document.alignMovieToClip = true;
                 document.movieFrameTimes = {0.0, 0.125, 0.25, 0.375};
-                document.project.clip.sourceFrameCount = 4;
+                motrack::test::changeProject(document, [&](motrack::LegacyProject& project) { project.clip.sourceFrameCount = 4; });
             }
             motrack::TrackEdits edits;
             ASSERT_TRUE(edits.setPointMassValue(document.project, 0, i == 0 ? 5.0 : 7.0));
@@ -335,9 +336,10 @@ TEST(TrackerArchiveWriter, SavesBothExperimentsAfterSeparateNativeReopenAndOrigi
         for (std::size_t i = 0; i < documents.size(); ++i)
         {
             const auto loaded = motrack::importTrackerDocument(reopened.projectPath(members[static_cast<qsizetype>(i)]));
-            ASSERT_EQ(loaded.project.pointMasses.size(), 1);
-            EXPECT_DOUBLE_EQ(loaded.project.pointMasses.front().mass, i == 0 ? 5.0 : 7.0);
-            EXPECT_EQ(loaded.project.pointMasses.front().marks, documents[i].project.pointMasses.front().marks);
+            ASSERT_EQ(motrack::test::reduced(loaded.project).pointMasses.size(), 1);
+            EXPECT_DOUBLE_EQ(motrack::test::reduced(loaded.project).pointMasses.front().mass, i == 0 ? 5.0 : 7.0);
+            EXPECT_EQ(motrack::test::reduced(loaded.project).pointMasses.front().marks,
+                      motrack::test::reduced(documents[i].project).pointMasses.front().marks);
             EXPECT_EQ(readBytes(documents[i].archivePayload->sourcePath()), original);
         }
         std::ranges::reverse(documents);
@@ -372,17 +374,26 @@ TEST(TrackerArchiveWriter, RefusesAnInvalidSecondDocumentWithoutSavingTheFirst)
     const std::vector<std::function<void(motrack::WorkspaceDocument&)>> mutations{
         [](auto& document) { document.archivePayload.reset(); },
         [](auto& document) { document.archiveMember.reset(); },
-        [](auto& document) { document.trackerSource.reset(); },
+        [](auto& document)
+        {
+            motrack::test::changeReduced(document,
+                                         [](motrack::LegacyProject&, std::optional<motrack::TrackerSource>& source) { source.reset(); });
+        },
         [](auto& document) { document.archiveMember = "experiment.trk"; },
         [](auto& document) { document.archiveMember = "missing.trk"; },
         [](auto& document)
         {
-            if (!document.trackerSource)
+            if (!motrack::test::source(document))
                 throw std::runtime_error("Missing test source.");
-            document.trackerSource->xml += " ";
+            motrack::test::changeReduced(
+                document, [](motrack::LegacyProject&, std::optional<motrack::TrackerSource>& source) { source->xml += ' '; });
         },
         [](auto& document) { document.archiveReference = "stale.trz"; },
-        [](auto& document) { document.project.clip.mediaReferences.front() = "outside.png"; },
+        [](auto& document)
+        {
+            motrack::test::changeProject(document,
+                                         [](motrack::LegacyProject& project) { project.clip.mediaReferences.front() = "outside.png"; });
+        },
         [foreign](auto& document) { document.archivePayload = foreign; },
     };
     for (std::size_t i = 0; i < mutations.size(); ++i)
@@ -407,7 +418,8 @@ TEST(TrackerArchiveWriter, RefusesAnInvalidSecondDocumentWithoutSavingTheFirst)
                      motrack::ProjectError);
     }
     const auto& second = documents[1];
-    const auto media = QDir(second.archivePayload->root()).filePath(QString::fromStdString(second.project.clip.mediaReferences.front()));
+    const auto media = QDir(second.archivePayload->root())
+                           .filePath(QString::fromStdString(motrack::test::reduced(second.project).clip.mediaReferences.front()));
     ASSERT_TRUE(writeBytes(media, "changed media"));
     EXPECT_THROW(motrack::writeTrackerArchiveDocuments(destination, documents), motrack::ProjectError);
     EXPECT_EQ(readBytes(destination), originalOutput);
@@ -514,7 +526,7 @@ TEST(TrackerArchiveWriter, RefusesArchivedAviThatPinnedTrackerCannotExtractAfter
     document.movie = true;
     document.alignMovieToClip = true;
     document.movieFrameTimes = {0.0, 0.125, 0.25, 0.375};
-    document.project.clip.sourceFrameCount = 4;
+    motrack::test::changeProject(document, [&](motrack::LegacyProject& project) { project.clip.sourceFrameCount = 4; });
     motrack::TrackEdits edits;
     ASSERT_TRUE(edits.setPointMassValue(document.project, 0, 5));
     for (const bool reopen : {false, true})
@@ -559,7 +571,7 @@ TEST(TrackerArchiveWriter, SavesIndexedMovieEditsAfterNativeReopenWithoutChangin
         document.movie = true;
         document.alignMovieToClip = true;
         document.movieFrameTimes = {0.0, 0.125, 0.25, 0.375};
-        document.project.clip.sourceFrameCount = 4;
+        motrack::test::changeProject(document, [&](motrack::LegacyProject& project) { project.clip.sourceFrameCount = 4; });
         motrack::TrackEdits edits;
         ASSERT_TRUE(edits.setPointMassValue(document.project, 0, 5));
         ASSERT_TRUE(edits.markPointMass(document.project, 0, {.frame = 1, .x = 8.0, .y = 12.0}));
@@ -581,10 +593,10 @@ TEST(TrackerArchiveWriter, SavesIndexedMovieEditsAfterNativeReopenWithoutChangin
             motrack::writeTrackerArchiveDocument(destination, document);
             const auto output = motrack::TrackerArchive::open(destination);
             const auto exported = motrack::importTrackerDocument(output.projectPath(selected));
-            EXPECT_EQ(exported.project.pointMasses, document.project.pointMasses);
-            EXPECT_EQ(exported.project.clip.firstFrame, 1);
-            EXPECT_EQ(exported.project.clip.stepSize, 2);
-            EXPECT_EQ(exported.project.clip.stepCount, 2);
+            EXPECT_EQ(motrack::test::reduced(exported.project).pointMasses, motrack::test::reduced(document.project).pointMasses);
+            EXPECT_EQ(motrack::test::reduced(exported.project).clip.firstFrame, 1);
+            EXPECT_EQ(motrack::test::reduced(exported.project).clip.stepSize, 2);
+            EXPECT_EQ(motrack::test::reduced(exported.project).clip.stepCount, 2);
             EXPECT_EQ(readBytes(output.projectPath("other.trk")), originalXml);
             EXPECT_EQ(readBytes(QDir(output.root()).filePath("constant-rate.mov")), movie);
             EXPECT_EQ(readBytes(QDir(output.root()).filePath("support/opaque.bin")), QByteArray::fromHex("00ff0180"));
@@ -847,13 +859,14 @@ TEST(TrackerArchiveWriter, ExportsAnEditedImageDocumentAfterNativeReopenAndOrigi
     const auto firstOutput = readBytes(destination);
     const auto reopened = motrack::TrackerArchive::open(destination);
     const auto edited = motrack::importTrackerDocument(reopened.projectPath("nested/selected.trk"));
-    ASSERT_EQ(edited.project.pointMasses.size(), 1);
-    EXPECT_DOUBLE_EQ(edited.project.pointMasses.front().mass, 5);
-    EXPECT_EQ(edited.project.clip.firstFrame, 1);
-    EXPECT_EQ(edited.project.clip.stepSize, 2);
-    EXPECT_EQ(edited.project.clip.stepCount, 2);
-    EXPECT_EQ(edited.project.pointMasses.front().marks, document.project.pointMasses.front().marks);
-    EXPECT_EQ(edited.project.clip.mediaReferences,
+    ASSERT_EQ(motrack::test::reduced(edited.project).pointMasses.size(), 1);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(edited.project).pointMasses.front().mass, 5);
+    EXPECT_EQ(motrack::test::reduced(edited.project).clip.firstFrame, 1);
+    EXPECT_EQ(motrack::test::reduced(edited.project).clip.stepSize, 2);
+    EXPECT_EQ(motrack::test::reduced(edited.project).clip.stepCount, 2);
+    EXPECT_EQ(motrack::test::reduced(edited.project).pointMasses.front().marks,
+              motrack::test::reduced(document.project).pointMasses.front().marks);
+    EXPECT_EQ(motrack::test::reduced(edited.project).clip.mediaReferences,
               (std::vector<std::string>{"images/frame0.png", "images/frame1.png", "images/frame2.png", "images/frame3.png"}));
     EXPECT_EQ(readBytes(reopened.projectPath("other.trk")), originalXml());
     EXPECT_EQ(readBytes(QDir(reopened.root()).filePath("notes.txt")), "Untouched supporting document");
@@ -861,20 +874,29 @@ TEST(TrackerArchiveWriter, ExportsAnEditedImageDocumentAfterNativeReopenAndOrigi
         EXPECT_EQ(readBytes(QDir(reopened.root()).filePath(QString("nested/images/frame%1.png").arg(i))),
                   readBytes(fixtures.filePath(QString("images/frame%1.png").arg(i))));
     EXPECT_EQ(readBytes(document.archivePayload->sourcePath()), originalBytes);
-    if (!document.trackerSource)
+    if (!motrack::test::source(document))
         FAIL() << "Archive export removed the retained source envelope.";
-    EXPECT_EQ(document.trackerSource->xml, sourceXml.toStdString());
+    EXPECT_EQ(motrack::test::requiredSource(document).xml, sourceXml.toStdString());
     motrack::writeTrackerArchiveDocument(destination, document);
     EXPECT_EQ(readBytes(destination), firstOutput);
 
     const std::vector<std::function<void(motrack::WorkspaceDocument&)>> mutations{
         [](auto& value) { value.archivePayload.reset(); },
         [](auto& value) { value.archiveMember.reset(); },
-        [](auto& value) { value.trackerSource.reset(); },
+        [](auto& value)
+        {
+            motrack::test::changeReduced(value,
+                                         [](motrack::LegacyProject&, std::optional<motrack::TrackerSource>& source) { source.reset(); });
+        },
         [](auto& value) { value.archiveMember = "other.trk"; },
         [](auto& value) { value.archiveReference = "unavailable.trz"; },
-        [](auto& value) { value.project.clip.mediaReferences.front() = "outside.png"; },
-        [](auto& value) { value.project.clip.mediaReferences.clear(); },
+        [](auto& value)
+        {
+            motrack::test::changeProject(value,
+                                         [](motrack::LegacyProject& project) { project.clip.mediaReferences.front() = "outside.png"; });
+        },
+        [](auto& value)
+        { motrack::test::changeProject(value, [](motrack::LegacyProject& project) { project.clip.mediaReferences.clear(); }); },
         [](auto& value) { value.movie = true; },
     };
     for (std::size_t i = 0; i < mutations.size(); ++i)
@@ -944,8 +966,12 @@ TEST(TrackerArchiveWriter, RejectsSourceFileAliasesInEverySuppliedDocument)
         ASSERT_TRUE(writeBytes(owned, original));
         motrack::writeTrackerArchiveDocuments(destination, documents);
         const auto reopened = motrack::TrackerArchive::open(destination);
-        EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(reopened.projectPath("experiment.trk")).project.pointMasses.front().mass, 6.0);
-        EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(reopened.projectPath("second.trk")).project.pointMasses.front().mass, 7.0);
+        EXPECT_DOUBLE_EQ(
+            motrack::test::reduced(motrack::importTrackerDocument(reopened.projectPath("experiment.trk")).project).pointMasses.front().mass,
+            6.0);
+        EXPECT_DOUBLE_EQ(
+            motrack::test::reduced(motrack::importTrackerDocument(reopened.projectPath("second.trk")).project).pointMasses.front().mass,
+            7.0);
         for (const auto& document : documents)
             EXPECT_EQ(readBytes(document.archivePayload->sourcePath()), original);
     }
@@ -1042,7 +1068,7 @@ TEST(TrackerArchiveWriter, RejectsAliasesThatRedirectOriginalArchiveMembers)
         payload->resolveMedia(document.project, "experiment.trk");
         document.archivePayload = payload;
         document.archiveMember = "experiment.trk";
-        document.project.pointMasses.front().mass = 5;
+        motrack::test::changeProject(document, [&](motrack::LegacyProject& project) { project.pointMasses.front().mass = 5; });
         const auto destination = temporary.filePath("edited.trz");
         motrack::writeTrackerArchiveDocument(destination, document);
         const auto valid = readBytes(destination);
@@ -1098,7 +1124,7 @@ TEST(TrackerArchiveWriter, RefusesReferencesRedirectedToAnotherFileInsideTheExtr
     payload->resolveMedia(document.project, "experiment.trk");
     document.archivePayload = payload;
     document.archiveMember = "experiment.trk";
-    document.project.pointMasses.front().mass = 5;
+    motrack::test::changeProject(document, [&](motrack::LegacyProject& project) { project.pointMasses.front().mass = 5; });
     const auto destination = temporary.filePath("edited.trz");
     motrack::writeTrackerArchiveDocument(destination, document);
     const auto valid = readBytes(destination);
@@ -1106,8 +1132,8 @@ TEST(TrackerArchiveWriter, RefusesReferencesRedirectedToAnotherFileInsideTheExtr
 
     const QDir root(payload->root());
     ASSERT_TRUE(root.mkpath("copied-images"));
-    ASSERT_EQ(document.project.clip.mediaReferences.size(), 4U);
-    for (const auto& reference : document.project.clip.mediaReferences)
+    ASSERT_EQ(motrack::test::reduced(document.project).clip.mediaReferences.size(), 4U);
+    for (const auto& reference : motrack::test::reduced(document.project).clip.mediaReferences)
     {
         const auto member = QString::fromStdString(reference);
         const auto copy = root.filePath("copied-images/" + QFileInfo(member).fileName());
@@ -1134,7 +1160,7 @@ TEST(TrackerArchiveWriter, PreservesJavaDeflatedMembersUnicodeNamesAndComments)
     document.archivePayload = payload;
     document.archiveMember = "experiment.trk";
     const auto input = readBytes(payload->sourcePath());
-    document.project.pointMasses.front().mass = 5;
+    motrack::test::changeProject(document, [&](motrack::LegacyProject& project) { project.pointMasses.front().mass = 5; });
     QTemporaryDir temporary;
     const auto destination = temporary.filePath("java-deflated.trz");
     motrack::writeTrackerArchiveDocument(destination, document);
@@ -1153,7 +1179,8 @@ TEST(TrackerArchiveWriter, PreservesJavaDeflatedMembersUnicodeNamesAndComments)
     }
     EXPECT_TRUE(output.contains("Original metadata: experiment.trk"));
     EXPECT_EQ(readBytes(payload->sourcePath()), input);
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(reopened.projectPath("experiment.trk")).project.pointMasses.front().mass, 5);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::importTrackerDocument(reopened.projectPath("experiment.trk")).project).pointMasses.front().mass, 5);
 }
 QString linkedImagesFixture(const QString& name = "linked-images.trk")
 {
@@ -1234,7 +1261,7 @@ TEST(TrackerArchiveWriter, LibarchiveWritersWorkInTheCThreadLocaleAndFlagNonAsci
     const auto native = temporary.filePath(QString::fromUtf8("nativo é 😀.motrack"));
     motrack::writeWorkspaceDocument(native, reopened);
     EXPECT_EQ(fileBytes(native).left(2), "PK");
-    EXPECT_EQ(motrack::readWorkspaceDocument(native).project, reopened.project);
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project), motrack::test::reduced(reopened.project));
 
     // A non-ASCII name is stored as UTF-8 with the UTF-8 flag (bit 11), as java.util.zip writes it.
     const auto name = QString::fromUtf8("支持/é.txt").toUtf8();

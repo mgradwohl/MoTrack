@@ -84,8 +84,8 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceContext> workspace, QUuid docume
             });
     m_MediaProjectPath = m_Workspace->session().mediaProjectPath(document);
     const auto& model = viewDocument();
-    m_Sequence = model.movie ? std::nullopt : ImageSequence::open(m_MediaProjectPath, model.project.clip, model.mediaLocations);
-    const auto& clip = model.project.clip;
+    const auto& clip = viewProject().clip;
+    m_Sequence = model.movie ? std::nullopt : ImageSequence::open(m_MediaProjectPath, clip, model.mediaLocations);
     if (!m_Sequence && clip.mediaReferences.size() == 1 && clip.stepCount.value_or(0) > 0)
     {
         const auto path = workspaceMediaPath(model, m_MediaProjectPath, clip.mediaReferences.front());
@@ -124,14 +124,15 @@ QString MainWindow::pairedSavedMessage() const
     return message.join(' ');
 }
 
-LegacyProject& MainWindow::viewProject()
+model::TrackerDocument& MainWindow::liveProject()
 {
     return m_Workspace ? m_Workspace->session().project(m_WorkspaceDocument) : m_Session.document.project;
 }
 
 const LegacyProject& MainWindow::viewProject() const
 {
-    return viewDocument().project;
+    // The live owner's cache keeps the view alive until the document's next revision.
+    return m_Workspace ? *m_Workspace->session().legacyView(m_WorkspaceDocument) : *legacyView(m_Session);
 }
 
 TrackEdits& MainWindow::viewHistory()
@@ -222,7 +223,7 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
         return false;
     const auto suffix =
         paired ? (viewDocument().archivePayload ? QStringLiteral(".trz") : QStringLiteral(".trk")) : QStringLiteral(".motrack");
-    if (viewSourcePath().isEmpty() || !path.endsWith(suffix, Qt::CaseInsensitive) || (paired && !viewDocument().trackerSource))
+    if (viewSourcePath().isEmpty() || !path.endsWith(suffix, Qt::CaseInsensitive) || (paired && !viewDocument().project.baseline()))
     {
         statusBar()->showMessage(paired ? tr("Choose a %1 filename for an imported Tracker project.").arg(suffix)
                                         : tr("Choose a project filename ending in .motrack."));

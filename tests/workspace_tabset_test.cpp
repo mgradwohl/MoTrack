@@ -3,6 +3,7 @@
 #include "filesystem_path.hpp"
 #include "local_media_path.hpp"
 #include "main_window.hpp"
+#include "reduced_documents.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_tabset.hpp"
 #include "workspace_document.hpp"
@@ -354,7 +355,9 @@ TEST(WorkspaceTabset, SavingAsksToSaveChangedProjectsAndReopensTheSameSet)
     EXPECT_EQ(entries[0].absolute, QDir::fromNativeSeparators(canonical(archive)).toStdString());
     EXPECT_EQ(entries[1].relative, "../clip.mov");
     const auto saved = motrack::TrackerArchive::open(archive);
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(saved.projectPath(saved.projects().back())).project.pointMasses.front().mass, 13);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::importTrackerDocument(saved.projectPath(saved.projects().back())).project).pointMasses.front().mass,
+        13);
 
     // Relocating the whole folder keeps the set usable: relative paths win over the stale absolute ones.
     const auto relocated = temporary.filePath("relocated");
@@ -369,7 +372,8 @@ TEST(WorkspaceTabset, SavingAsksToSaveChangedProjectsAndReopensTheSameSet)
     auto& session = reopened.context()->session();
     ASSERT_EQ(session.sources().size(), 2U);
     EXPECT_EQ(canonical(session.sourcePath(session.sources().front())).toStdString(), canonical(relocated + "/group.trz").toStdString());
-    EXPECT_DOUBLE_EQ(session.project(session.sourceDocuments(session.sources().front()).back()).pointMasses.front().mass, 13);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(session.project(session.sourceDocuments(session.sources().front()).back())).pointMasses.front().mass, 13);
 }
 
 /// The relative entries of a saved tabset, in order.
@@ -420,7 +424,8 @@ TEST(WorkspaceTabset, ListsAZipExperimentAsTrackerDoesUntilItIsSavedAsATrz)
     EXPECT_EQ(readBytes(zip), original);
     const auto saved = motrack::TrackerArchive::open(trz);
     const auto member = QString::fromStdString(session.document(*current).archiveMember.value_or(""));
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(saved.projectPath(member)).project.pointMasses.front().mass, 13);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(saved.projectPath(member)).project).pointMasses.front().mass,
+                     13);
 }
 
 TEST(WorkspaceTabset, SavingRefusesCancelledSavesOpenProjectFilesAndSetsWithNothingToReference)
@@ -476,7 +481,10 @@ TEST(WorkspaceTabset, SavingRefusesCancelledSavesOpenProjectFilesAndSetsWithNoth
     EXPECT_FALSE(window.saveTabset(experiment));
     EXPECT_FALSE(motrack::isTrackerTabsetFile(experiment));
     const auto saved = motrack::TrackerArchive::open(archive);
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(saved.projectPath(saved.projects().front())).project.pointMasses.front().mass, 21);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(saved.projectPath(saved.projects().front())).project)
+                         .pointMasses.front()
+                         .mass,
+                     21);
     EXPECT_TRUE(motrack::readArchiveGroup(temporary.filePath("group.motrack")).members.size() == 2U);
     EXPECT_TRUE(window.saveTabset(set));
     EXPECT_TRUE(QFile::exists(set));
@@ -791,7 +799,7 @@ TEST(WorkspaceTabset, NativeMembersWithResetTrackerLinksOpenWithTheirNoticeAndSt
         ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
         ASSERT_GT(file.write(QJsonDocument(root).toJson()), 0);
     }
-    ASSERT_TRUE(motrack::readWorkspaceDocument(native).trackerBindingsReset);
+    ASSERT_TRUE(motrack::trackerBindingsReset(motrack::readWorkspaceDocument(native)));
     const auto set = temporary.filePath("set.trk");
     writeTabset(set, {absoluteEntry(native), absoluteEntry(fixture("linked-images/secondary-images.trk"))});
     motrack::WorkspaceWindow window;
@@ -1002,7 +1010,8 @@ TEST(WorkspaceTabset, AnArchiveMemberEntryOpensThatExperimentAloneAndSavesItBack
         EXPECT_EQ(readBytes(set), bytes);
         const auto saved = motrack::TrackerArchive::open(archive);
         EXPECT_EQ(saved.projects(), (QStringList{"experiment.trk", "second.trk"}));
-        EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(saved.projectPath("second.trk")).project.pointMasses.front().mass, 17);
+        EXPECT_DOUBLE_EQ(
+            motrack::test::reduced(motrack::importTrackerDocument(saved.projectPath("second.trk")).project).pointMasses.front().mass, 17);
 
         // Another experiment adds an entry after the kept ones.
         QSignalSpy opened(window.context().get(), &motrack::WorkspaceContext::inputOpened);
@@ -1024,7 +1033,7 @@ TEST(WorkspaceTabset, AnArchiveMemberEntryOpensThatExperimentAloneAndSavesItBack
     const auto& session = reopened.context()->session();
     const auto document = session.tabs().front();
     EXPECT_EQ(memberOf(session, document), "second.trk");
-    EXPECT_DOUBLE_EQ(session.document(document).project.pointMasses.front().mass, 17);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(session.document(document).project).pointMasses.front().mass, 17);
 }
 
 TEST(WorkspaceTabset, ArchiveMemberEntriesShareOneEditableArchive)

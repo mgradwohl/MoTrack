@@ -1,8 +1,10 @@
 #include "workspace_document.hpp"
 
 #include "filesystem_path.hpp"
+#include "legacy_view.hpp"
 #include "local_media_path.hpp"
 #include "measurements.hpp"
+#include "model/commands.hpp"
 #include "model/tracker_loaders.hpp"
 #include "track_identity.hpp"
 #include "tracker_archive.hpp"
@@ -415,14 +417,17 @@ bool keepsSamples(
                               });
 }
 
+using Reduced = detail::ReducedDocument;
+
 /// Takes the values the current reading's fixes change (#313-#315) from that reading, all or nothing, when every stored
 /// value they cover is exactly what the document's earlier reading gave the same source. A native file cannot tell an
 /// unedited old reading from an edit, so any other stored value, or a frame shift that would drop marks or move them off
 /// their clip steps, leaves every stored value as it is: the source associations are dropped, so standard export
 /// refuses, and the document keeps its earlier reading, so every later open explains it again.
-void migrateTrackerReading(WorkspaceDocument& document, const detail::ImportedTracker& current)
+void migrateTrackerReading(Reduced& reduced, const detail::ImportedTracker& current)
 {
-    if (!document.trackerSource || document.trackerReading == CURRENT_TRACKER_READING)
+    auto& document = reduced.document;
+    if (!reduced.source || document.trackerReading == CURRENT_TRACKER_READING)
     {
         document.trackerReading = CURRENT_TRACKER_READING;
         return;
@@ -430,17 +435,17 @@ void migrateTrackerReading(WorkspaceDocument& document, const detail::ImportedTr
     std::optional<detail::ImportedTracker> reproduced;
     try
     {
-        reproduced = detail::importTracker(detail::parseTrackerXml(document.trackerSource->xml), document.trackerReading);
+        reproduced = detail::importTracker(detail::parseTrackerXml(reduced.source->xml), document.trackerReading);
     }
     catch (const ProjectError&)
     {
         // Values of a reading that cannot be reproduced cannot be verified: keep them and explain.
-        document.trackerSource->bindings.reset();
+        reduced.source->bindings.reset();
         document.trackerReadingOutdated = true;
         return;
     }
     const auto& earlier = *reproduced;
-    const auto& project = document.project;
+    const auto& project = reduced.project;
     auto migrated = project;
     const auto& before = earlier.project;
     const auto& after = current.project;
@@ -466,7 +471,7 @@ void migrateTrackerReading(WorkspaceDocument& document, const detail::ImportedTr
     const auto currentTracks = boundTracks(after, current.bindings);
     if (!sameFrames(before.clip, earlierTracks, after.clip, currentTracks))
     {
-        const auto& bindings = document.trackerSource->bindings;
+        const auto& bindings = reduced.source->bindings;
         const auto stored = bindings ? boundTracks(project, *bindings) : BoundTracks{.masses = {}, .vectors = {}, .complete = false};
         if (!stored.complete || !sameFrames(project.clip, stored, after.clip, currentTracks))
         {
@@ -493,12 +498,12 @@ void migrateTrackerReading(WorkspaceDocument& document, const detail::ImportedTr
     }
     if (outdated)
     {
-        document.trackerSource->bindings.reset();
+        reduced.source->bindings.reset();
         document.trackerReadingOutdated = true;
         return;
     }
     document.trackerReadingMigrated = migrated != project;
-    document.project = std::move(migrated);
+    reduced.project = std::move(migrated);
     document.trackerReading = CURRENT_TRACKER_READING;
 }
 
@@ -512,11 +517,12 @@ void validateArchive(const WorkspaceDocument& document)
     require(document.archivePayload && !document.archiveMember->empty());
     const auto member = QString::fromStdString(*document.archiveMember);
     const auto path = document.archivePayload->projectPath(member);
-    if (document.trackerSource)
+    if (const auto& baseline = document.project.baseline())
     {
         QFile original(path);
         require(original.open(QIODevice::ReadOnly) && original.size() <= static_cast<qint64>(MAX_TRACKER_XML_BYTES));
-        require(original.read(static_cast<qint64>(MAX_TRACKER_XML_BYTES) + 1).toStdString() == document.trackerSource->xml);
+        const auto bytes = original.read(static_cast<qint64>(MAX_TRACKER_XML_BYTES) + 1);
+        require(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())) == baseline->bytes());
     }
 }
 
@@ -527,7 +533,7 @@ void retainWorkspaceMediaLocations(WorkspaceDocument& document, const QString& s
     document.mediaLocations.clear();
     if (document.archivePayload || document.archiveMember || !document.archiveReference.empty())
         return;
-    for (const auto& reference : document.project.clip.mediaReferences)
+    for (const auto& reference : document.project.media().references)
         document.mediaLocations.insert(QString::fromStdString(reference), resolveLocalMediaPath(sourcePath, reference));
 }
 
@@ -547,15 +553,60 @@ void refreshWorkspaceMediaLocations(WorkspaceDocument& document, const QString& 
     if (document.archivePayload || document.archiveMember || !document.archiveReference.empty())
         return;
     QHash<QString, QString> resolved;
-    for (const auto& reference : document.project.clip.mediaReferences)
+    for (const auto& reference : document.project.media().references)
         resolved.insert(QString::fromStdString(reference), workspaceMediaPath(document, sourcePath, reference));
     document.mediaLocations = std::move(resolved);
 }
 
+WorkspaceDocument workspaceDocument(const LegacyProject& project,
+                                    const std::optional<TrackerSource>& source,
+                                    WorkspaceDocument fields,
+                                    bool associationsDropped)
+{
+    const bool dropped = associationsDropped || fields.trackerReadingOutdated || !fields.trackerSourceRefusal.empty();
+    // The conversion never transforms the values again, and refuses rather than change what the reduced model holds.
+    fields.project = typedDocumentFromReduced(project, source, dropped, fields.trackerReading);
+    fields.trackerBindingsKept.reset();
+    if (source && source->bindings && !dropped && fields.project.associations() != model::Associations::Known)
+    {
+        fields.trackerBindingsKept = source->bindings;
+    }
+    return fields;
+}
+
+std::optional<TrackerSource> trackerSourceView(const WorkspaceDocument& document)
+{
+    auto source = trackerSourceView(document.project);
+    if (source && !source->bindings && document.trackerBindingsKept)
+    {
+        source->bindings = document.trackerBindingsKept;
+    }
+    return source;
+}
+
+bool trackerBindingsReset(const WorkspaceDocument& document)
+{
+    return document.project.associations() == model::Associations::Stale && !document.trackerReadingOutdated &&
+           document.trackerSourceRefusal.empty() && !document.trackerBindingsKept;
+}
+
+std::optional<std::int32_t> indexedMediaExtent(const model::TrackerDocument& project, int frameCount)
+{
+    const auto clip = model::clipTimeline(project);
+    const auto steps = clip.stepCount.value_or(0);
+    const auto last = static_cast<std::int64_t>(clip.firstFrame) + static_cast<std::int64_t>(steps - 1) * clip.stepSize;
+    if (steps != 0 && last >= frameCount)
+    {
+        return std::nullopt;
+    }
+    const auto extent = std::max(clip.sourceFrameCount.value_or(0), frameCount);
+    return clip.sourceFrameCount == extent ? std::nullopt : std::optional<std::int32_t>(extent);
+}
+
 WorkspaceDocument importTrackerDocument(const QString& path)
 {
-    auto imported = readTrackerProject(toFilesystemPath(path));
-    return {.project = std::move(imported.project), .movieFrameTimes = {}, .trackerSource = std::move(imported.source)};
+    // One bounded snapshot of the file, typed with B1's import policy and its refusals.
+    return {.project = importTypedTracker(readTrackerXml(toFilesystemPath(path))), .movieFrameTimes = {}};
 }
 
 WorkspaceDocument readWorkspaceDocument(const QString& path, const std::atomic_bool* cancelled)
@@ -566,9 +617,19 @@ WorkspaceDocument readWorkspaceDocument(const QString& path, const std::atomic_b
 
 WorkspaceDocument detail::decodeWorkspaceDocument(const QJsonObject& input, std::shared_ptr<const TrackerArchive> payload)
 {
+    auto reduced = decodeReducedDocument(input, std::move(payload));
+    // Every version opens into a typed document (docs/tracker-document.md, "Reading versions 1-6").
+    auto result = workspaceDocument(reduced.project, reduced.source, std::move(reduced.document), reduced.associationsDropped);
+    validateArchive(result);
+    return result;
+}
+
+detail::ReducedDocument detail::decodeReducedDocument(const QJsonObject& input, std::shared_ptr<const TrackerArchive> payload)
+{
     const auto version = input.value("version").toInt();
     require(input.value("format") == "MoTrack" && version >= 1 && version <= DOCUMENT_VERSION && !input.contains("kind"));
-    WorkspaceDocument result;
+    ReducedDocument reduced;
+    auto& result = reduced.document;
     if (version >= 5)
     {
         const auto embedded = input.value("embeddedArchive");
@@ -585,9 +646,10 @@ WorkspaceDocument detail::decodeWorkspaceDocument(const QJsonObject& input, std:
     {
         require(!payload && !input.contains("embeddedArchive") && !input.contains("archiveMember"));
     }
+    auto& source = reduced.source;
     if (version >= 2)
     {
-        result.trackerSource = readTrackerSource(input.value("trackerSource"), version);
+        source = readTrackerSource(input.value("trackerSource"), version);
     }
     else
     {
@@ -627,11 +689,11 @@ WorkspaceDocument detail::decodeWorkspaceDocument(const QJsonObject& input, std:
     // cannot parse cannot be kept as a Tracker source, so explain that instead of a bare XML error.
     std::shared_ptr<const osp::Source> parsed;
     std::optional<detail::ImportedTracker> preserved;
-    if (result.trackerSource)
+    if (source)
     {
         try
         {
-            parsed = detail::parseTrackerXml(result.trackerSource->xml);
+            parsed = detail::parseTrackerXml(source->xml);
         }
         catch (const ProjectError& error)
         {
@@ -651,7 +713,7 @@ WorkspaceDocument detail::decodeWorkspaceDocument(const QJsonObject& input, std:
             result.trackerSourceRefusal = error.what();
         }
     }
-    auto& project = result.project;
+    auto& project = reduced.project;
     project.version = string(input.value("trackerVersion"));
     project.description = string(input.value("description"));
     project.lengthUnit = string(input.value("lengthUnit"));
@@ -693,20 +755,19 @@ WorkspaceDocument detail::decodeWorkspaceDocument(const QJsonObject& input, std:
         }
     }
     validateTrackIdentities(project);
-    if (result.trackerSource && result.trackerSource->bindings && !result.trackerSourceRefusal.empty())
+    if (source && source->bindings && !result.trackerSourceRefusal.empty())
     {
         // Nothing binds to a refused source; its bindings must still not contradict the document itself.
-        static_cast<void>(detail::trackerBindingsMatch(*result.trackerSource->bindings, project, detail::ImportedTracker{}));
-        result.trackerSource->bindings.reset();
+        static_cast<void>(detail::trackerBindingsMatch(*source->bindings, project, detail::ImportedTracker{}));
+        source->bindings.reset();
     }
-    if (preserved && result.trackerSource && result.trackerSource->bindings &&
-        !detail::trackerBindingsMatch(*result.trackerSource->bindings, project, *preserved))
+    if (preserved && source && source->bindings && !detail::trackerBindingsMatch(*source->bindings, project, *preserved))
     {
         // Bindings written before B1 hold ordinals from MoTrack's former DOM reader. Where OSP's reader sees other
         // track objects they are stale: keep the measurements and the source, but drop the associations rather than
         // guess them. Standard export then refuses, as for a native file that never recorded them.
-        result.trackerSource->bindings.reset();
-        result.trackerBindingsReset = true;
+        source->bindings.reset();
+        reduced.associationsDropped = true;
     }
     const auto clip = input.value("clip").toObject();
     project.clip.firstFrame = integer(clip.value("firstFrame"), 0);
@@ -781,15 +842,15 @@ WorkspaceDocument detail::decodeWorkspaceDocument(const QJsonObject& input, std:
     }
     if (preserved)
     {
-        migrateTrackerReading(result, *preserved);
+        migrateTrackerReading(reduced, *preserved);
     }
-    else if (!result.trackerSource)
+    else if (!source)
     {
         result.trackerReading = CURRENT_TRACKER_READING; // No source: there is no reading to follow.
     }
     // A refused source keeps the reading its stored values follow: this reader cannot check or migrate them.
-    validateArchive(result);
-    return result;
+    reduced.associationsDropped = reduced.associationsDropped || result.trackerReadingOutdated || !result.trackerSourceRefusal.empty();
+    return reduced;
 }
 
 void rebaseWorkspaceMedia(WorkspaceDocument& document, const QString& sourcePath, const QString& destinationPath)
@@ -805,7 +866,8 @@ void rebaseWorkspaceMedia(WorkspaceDocument& document, const QString& sourcePath
         const auto target = localProjectPath(destinationPath);
         std::unique_ptr<QTemporaryDir> probeDirectory;
         QFile nameProbe; // Close before its owning temporary directory is removed.
-        for (auto& reference : document.project.clip.mediaReferences)
+        auto references = document.project.media().references;
+        for (auto& reference : references)
         {
             const auto source = workspaceMediaPath(document, sourcePath, reference);
             if (source.isEmpty())
@@ -838,6 +900,8 @@ void rebaseWorkspaceMedia(WorkspaceDocument& document, const QString& sourcePath
             }
             reference = rebased;
         }
+        // A private snapshot: nothing owns it, so the new spellings simply replace the old.
+        document.project = model::resolveArchiveMedia(std::move(document.project), std::move(references));
     }
 }
 
@@ -851,7 +915,8 @@ void writeWorkspaceDocument(const QString& path, const WorkspaceDocument& docume
 
 QJsonObject detail::encodeWorkspaceDocument(const WorkspaceDocument& document)
 {
-    const auto& project = document.project;
+    // Native versions 5 and 6 store the reduced model, serialized from the legacy view until version 7 (B2.5).
+    const auto project = legacyProject(document.project);
     validateTrackIdentities(project);
     validateArchive(document);
     const auto& clip = project.clip;
@@ -877,7 +942,7 @@ QJsonObject detail::encodeWorkspaceDocument(const WorkspaceDocument& document)
         {"format", "MoTrack"},
         {"version", DOCUMENT_VERSION},
         {"nextTrackId", QString::fromStdString(std::to_string(project.nextTrackId))},
-        {"trackerSource", writeTrackerSource(document.trackerSource, project)},
+        {"trackerSource", writeTrackerSource(trackerSourceView(document), project)},
         {"trackerReading", static_cast<int>(document.trackerReading)},
         {"trackerVersion", QString::fromStdString(project.version)},
         {"description", QString::fromStdString(project.description)},

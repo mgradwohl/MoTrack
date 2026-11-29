@@ -5,7 +5,9 @@
 #include "display_locale.hpp"
 #include "filesystem_path.hpp"
 #include "legacy_project.hpp"
+#include "legacy_track_edits.hpp"
 #include "measurements.hpp"
+#include "reduced_documents.hpp"
 #include "test_locales.hpp"
 #include "track_edits.hpp"
 #include "tracker_writer.hpp"
@@ -73,7 +75,7 @@ TEST_P(CommaLocale, TrackerXmlIsParsedAndWrittenWithJavaNumbers)
     ASSERT_EQ(imported.project.pointMasses.size(), 1u);
     EXPECT_EQ(imported.project.pointMasses.front().mass, 2.5);
     auto project = imported.project;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     ASSERT_TRUE(edits.setPointMassValue(project, 0, 1234.5));
     ASSERT_TRUE(edits.markPointMass(project, 0, {.frame = 1, .x = 10.25, .y = 0.125}));
     const auto xml = motrack::renderTrackerProject(project, imported.source);
@@ -88,7 +90,7 @@ TEST_P(CommaLocale, CsvExportsUseClassicNumbers)
 {
     const auto imported = motrack::readTrackerProject(motrack::toFilesystemPath(corpusFixture("keyed-calibration.trk")));
     auto project = imported.project;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     ASSERT_TRUE(edits.markPointMass(project, 0, {.frame = 1, .x = 10.25, .y = 0.125}));
     const auto csv = motrack::measurementsCsv(project);
     EXPECT_NE(csv.find(",1,10.25,0.125,"), std::string::npos) << csv;
