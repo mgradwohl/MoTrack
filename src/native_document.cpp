@@ -7,6 +7,7 @@
 #include "tracker_archive.hpp"
 #include "tracker_import.hpp"
 #include "workspace_document_codec.hpp"
+#include "workspace_storage.hpp"
 
 #include <QByteArray>
 #include <QByteArrayView>
@@ -1482,6 +1483,7 @@ bool detail::sameTypedState(const model::TrackerDocument& left, const model::Tra
 
 QByteArray detail::nativeJson(const QJsonObject& object)
 {
+    requireWorkspaceJsonDepth(object);
     auto bytes = QJsonDocument(object).toJson(QJsonDocument::Compact);
     // Non-ASCII text is written as it is, only ever inside a string, and no other character's bytes contain these.
     bytes.replace(QByteArrayView("\xEF\xBB\xBF"), QByteArrayView("\\ufeff"));

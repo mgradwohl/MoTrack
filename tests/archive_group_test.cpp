@@ -168,7 +168,7 @@ TEST(ArchiveGroup, KeepsTextThatStartsWithAByteOrderMarkInEveryMember)
 
 TEST(ArchiveGroup, RefusesABodyThatIsTooDeepOnlyInsideTheGroup)
 {
-    // A group adds nesting levels, and JSON text has a depth limit. The deepest extension data that a document can be
+    // A group adds nesting levels, and a native file has a depth limit. The deepest extension data that a document can be
     // saved with on its own must not make a group that cannot be opened.
     const auto nested = [](int depth)
     {
@@ -187,7 +187,7 @@ TEST(ArchiveGroup, RefusesABodyThatIsTooDeepOnlyInsideTheGroup)
     const auto saved = readBytes(together);
     auto& document = original.members.front().document;
     int deepest = 0;
-    for (int depth = 900; depth <= 1100; ++depth)
+    for (int depth = 100; depth <= motrack::MAX_WORKSPACE_JSON_DEPTH; ++depth)
     {
         document.nativeExtensions = QJsonObject{{"example.test", nested(depth)}};
         try
@@ -200,8 +200,8 @@ TEST(ArchiveGroup, RefusesABodyThatIsTooDeepOnlyInsideTheGroup)
             break;
         }
     }
-    ASSERT_GT(deepest, 900);
-    ASSERT_LT(deepest, 1100);
+    ASSERT_GT(deepest, 100);
+    ASSERT_LT(deepest, motrack::MAX_WORKSPACE_JSON_DEPTH);
     document.nativeExtensions = QJsonObject{{"example.test", nested(deepest)}};
     EXPECT_NO_THROW((void)motrack::readWorkspaceDocument(alone));
     EXPECT_THROW(motrack::writeArchiveGroup(together, original), motrack::ProjectError);

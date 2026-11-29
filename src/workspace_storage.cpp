@@ -9,12 +9,16 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonValue>
 #include <QSaveFile>
 #include <QTemporaryDir>
 
 #include <array>
 #include <memory>
 #include <utility>
+#include <vector>
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -26,6 +30,11 @@ namespace
 
 constexpr std::size_t BLOCK_BYTES = std::size_t{64} * 1024;
 constexpr qint64 MAX_BUNDLE_BYTES = MAX_WORKSPACE_JSON_BYTES + MAX_TRACKER_ARCHIVE_BYTES + qint64{8} * 1024 * 1024;
+
+[[noreturn]] void refuseDepth()
+{
+    throw ProjectError("This MoTrack project's data is nested too deeply.");
+}
 
 void require(bool valid)
 {
@@ -173,6 +182,65 @@ void writeMember(archive* writer,
 }
 
 } // namespace
+
+QJsonObject parseWorkspaceJson(const QByteArray& json)
+{
+    int depth = 0;
+    bool inString = false;
+    bool escaped = false;
+    for (const char character : json)
+    {
+        if (inString)
+        {
+            if (escaped)
+                escaped = false;
+            else if (character == '\\')
+                escaped = true;
+            else if (character == '"')
+                inString = false;
+        }
+        else if (character == '"')
+            inString = true;
+        else if (character == '{' || character == '[')
+        {
+            if (++depth > MAX_WORKSPACE_JSON_DEPTH)
+                refuseDepth();
+        }
+        else if (character == '}' || character == ']')
+            --depth;
+    }
+    return QJsonDocument::fromJson(json).object();
+}
+
+void requireWorkspaceJsonDepth(const QJsonObject& object)
+{
+    std::vector<std::pair<QJsonValue, int>> pending;
+    pending.emplace_back(object, 1);
+    while (!pending.empty())
+    {
+        const auto [container, depth] = std::move(pending.back());
+        pending.pop_back();
+        if (depth > MAX_WORKSPACE_JSON_DEPTH)
+            refuseDepth();
+        const auto visit = [&pending, depth](const QJsonValue& value)
+        {
+            if (value.isObject() || value.isArray())
+                pending.emplace_back(value, depth + 1);
+        };
+        if (container.isObject())
+        {
+            const auto values = container.toObject();
+            for (auto item = values.constBegin(); item != values.constEnd(); ++item)
+                visit(item.value());
+        }
+        else
+        {
+            const auto values = container.toArray();
+            for (const auto& value : values)
+                visit(value);
+        }
+    }
+}
 
 WorkspaceStorage readWorkspaceStorage(const QString& path, const std::atomic_bool* cancelled)
 {

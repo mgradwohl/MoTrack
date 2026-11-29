@@ -121,7 +121,7 @@ PreparedWorkspaceInput prepareWorkspaceInput(const QString& path, const std::ato
     {
         auto storage = readWorkspaceStorage(physical, cancelled);
         checkCancellation(cancelled);
-        const auto metadata = QJsonDocument::fromJson(storage.json).object();
+        const auto metadata = parseWorkspaceJson(storage.json);
         if (metadata.value("kind") == "archive-group")
         {
             auto group = detail::decodeArchiveGroup(metadata, std::move(storage.archive), cancelled);

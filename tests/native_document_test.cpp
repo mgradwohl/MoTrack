@@ -23,10 +23,12 @@
 #include <QJsonObject>
 #include <QString>
 #include <QTemporaryDir>
+#include <QThread>
 #include <gtest/gtest.h>
 
 #include <cmath>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -1801,12 +1803,12 @@ TEST(NativeDocument, RefusesTruncatedOversizedAndDeeplyNestedFiles)
     EXPECT_TRUE(refused(QByteArray(bytes).replace("\"version\":7", "\"version\":7e400")));
     // Duplicate keys: the JSON reader keeps one, and a body with a second, conflicting state is not half-applied.
     EXPECT_TRUE(refused(QByteArray(bytes).replace("\"objects\":[", "\"objects\":[],\"objects\":[5,")));
-    // Nesting deeper than the JSON reader accepts, in the one place that holds arbitrary data.
+    // Nesting deeper than a native file may have, in the one place that holds arbitrary data.
     const auto deep = QByteArray(2000, '[') + QByteArray(2000, ']');
     EXPECT_TRUE(
         refused(QByteArray(bytes).replace("\"format\":\"MoTrack\"", "\"extensions\":{\"deep\":" + deep + "},\"format\":\"MoTrack\"")));
     // Nesting within that limit is kept as data and never interpreted.
-    const auto nested = QByteArray(200, '[') + QByteArray(200, ']');
+    const auto nested = QByteArray(100, '[') + QByteArray(100, ']');
     EXPECT_FALSE(
         refused(QByteArray(bytes).replace("\"format\":\"MoTrack\"", "\"extensions\":{\"deep\":" + nested + "},\"format\":\"MoTrack\"")));
     // A ZIP container that is cut short, or holds a version-7 body that promises no payload.
@@ -2011,6 +2013,115 @@ TEST(NativeDocument, RemovingAnyStoredKeyIsRefusedOrLosesNothing)
     }
     EXPECT_GT(refused, 50u);
     std::cout << "removed keys: " << refused << " refused, " << unchanged << " opened unchanged\n";
+}
+
+/// Runs `work` on a thread with the smallest stack that a worker has on a supported platform (macOS's default).
+void onSmallStack(const std::function<void()>& work)
+{
+    std::exception_ptr failure;
+    const std::unique_ptr<QThread> thread(QThread::create(
+        [&]
+        {
+            try
+            {
+                work();
+            }
+            catch (...)
+            {
+                failure = std::current_exception();
+            }
+        }));
+    thread->setStackSize(512U * 1024U);
+    thread->start();
+    thread->wait();
+    if (failure)
+    {
+        std::rethrow_exception(failure);
+    }
+}
+
+TEST(NativeDocument, SavesAndOpensTheDeepestDataOnASmallStackAndRefusesDeeper)
+{
+    // Qt parses and writes nested JSON recursively, which can overflow a worker's stack long before Qt's own limit.
+    const auto nested = [](int levels)
+    {
+        QJsonObject value{{"end", true}};
+        for (int level = 1; level < levels; ++level)
+        {
+            value = QJsonObject{{"n", value}};
+        }
+        return value;
+    };
+    QTemporaryDir temporary;
+    const auto path = temporary.filePath("deep.motrack");
+    auto document = baseline();
+    // The body and `extensions` are the two levels around it.
+    constexpr int DEEPEST = motrack::MAX_WORKSPACE_JSON_DEPTH - 2;
+    document.nativeExtensions = QJsonObject{{"example.test", nested(DEEPEST)}};
+    onSmallStack(
+        [&]
+        {
+            motrack::writeWorkspaceDocument(path, document);
+            EXPECT_TRUE(motrack::detail::sameNativeDocument(motrack::readWorkspaceDocument(path), document));
+        });
+    const auto saved = readBytes(path);
+    for (const int levels : {DEEPEST + 1, 1'100, 5'000})
+    {
+        SCOPED_TRACE(levels);
+        document.nativeExtensions = QJsonObject{{"example.test", nested(levels)}};
+        onSmallStack([&] { EXPECT_THROW(motrack::writeWorkspaceDocument(path, document), motrack::ProjectError); });
+        EXPECT_EQ(readBytes(path), saved);
+    }
+    // Opening: the depth check itself must refuse the file, before Qt parses it. Other checks would refuse some of these
+    // files too, so the message matters. The first text is a valid project but for its depth.
+    const auto refusesDepth = [&](const QByteArray& text)
+    {
+        ASSERT_TRUE(writeBytes(path, text));
+        std::string message;
+        onSmallStack(
+            [&]
+            {
+                try
+                {
+                    (void)motrack::readWorkspaceDocument(path);
+                }
+                catch (const motrack::ProjectError& error)
+                {
+                    message = error.what();
+                }
+            });
+        EXPECT_NE(message.find("nested too deeply"), std::string::npos) << message;
+    };
+    const auto end = QByteArray("{\"end\":true}");
+    ASSERT_EQ(saved.count(end), 1);
+    refusesDepth(QByteArray(saved).replace(end, "{\"end\":{}}"));
+    for (const int levels : {motrack::MAX_WORKSPACE_JSON_DEPTH + 1, 1'000, 1'000'000})
+    {
+        SCOPED_TRACE(levels);
+        refusesDepth(QByteArray(levels, '['));
+        refusesDepth(QByteArray(levels, '[') + QByteArray(levels, ']'));
+    }
+}
+
+TEST(NativeDocument, CountsJsonDepthOutsideStrings)
+{
+    const QByteArray brackets(1'000, '[');
+    // Brackets in strings and keys, after an escaped quote or an escaped backslash, are text.
+    const auto text = motrack::parseWorkspaceJson("{\"a\":\"\\\"" + brackets + "\",\"" + brackets + "\":\"\\\\\",\"b\":[1]}");
+    EXPECT_EQ(text.value("a").toString(), "\"" + QString::fromLatin1(brackets));
+    EXPECT_EQ(text.value(QString::fromLatin1(brackets)).toString(), "\\");
+    EXPECT_EQ(text.value("b").toArray().size(), 1);
+    // After a string that ends in an escaped backslash, they count again.
+    EXPECT_THROW((void)motrack::parseWorkspaceJson("{\"a\":\"\\\\\",\"b\":" + brackets), motrack::ProjectError);
+    // Siblings do not add depth, and text that is not an object gives nothing.
+    QByteArray siblings = "{\"a\":[";
+    for (int index = 0; index < 1'000; ++index)
+    {
+        siblings += "[],";
+    }
+    EXPECT_EQ(motrack::parseWorkspaceJson(siblings + "[]]}").value("a").toArray().size(), 1'001);
+    EXPECT_TRUE(motrack::parseWorkspaceJson("[1]").isEmpty());
+    EXPECT_TRUE(motrack::parseWorkspaceJson("{\"a\":").isEmpty());
 }
 
 TEST(NativeDocument, RefusesAClipTheImportNeverBuilds)

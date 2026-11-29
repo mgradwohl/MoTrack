@@ -110,7 +110,7 @@ QUuid appendArchiveGroupDocument(ArchiveGroup& group, WorkspaceDocument document
 ArchiveGroup readArchiveGroup(const QString& path, const std::atomic_bool* cancelled)
 {
     auto storage = readWorkspaceStorage(path, cancelled);
-    return detail::decodeArchiveGroup(QJsonDocument::fromJson(storage.json).object(), std::move(storage.archive), cancelled);
+    return detail::decodeArchiveGroup(parseWorkspaceJson(storage.json), std::move(storage.archive), cancelled);
 }
 
 ArchiveGroup
@@ -159,11 +159,11 @@ namespace
 /// do so in a group, whose envelope adds nesting levels, and JSON text has a depth limit.
 void requireReopens(const QByteArray& bytes, const ArchiveGroup& group, const std::atomic_bool* cancelled)
 {
-    const auto parsed = QJsonDocument::fromJson(bytes);
-    bool same = parsed.isObject();
+    const auto parsed = parseWorkspaceJson(bytes);
+    bool same = !parsed.isEmpty();
     if (same)
     {
-        const auto reopened = detail::decodeArchiveGroup(parsed.object(), group.archive, cancelled);
+        const auto reopened = detail::decodeArchiveGroup(parsed, group.archive, cancelled);
         same = reopened.id == group.id && std::ranges::equal(reopened.members,
                                                              group.members,
                                                              [](const auto& left, const auto& right)

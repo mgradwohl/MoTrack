@@ -1415,10 +1415,15 @@ the file itself:
   archive flag that disagrees with the container);
 - an unknown key, a `requires` entry, or a higher `version`.
 
-Sizes and depths stay bounded by the limits above: the metadata is read only below 128 MiB, the JSON reader accepts
-at most 1024 nesting levels (reached only inside `extensions`, which is kept as data and never interpreted), a
+Sizes and depths stay bounded by the limits above: the metadata is read only below 128 MiB, a native file of
+any version and a paired-save recovery record have at most 128 nested objects and arrays (`MAX_WORKSPACE_JSON_DEPTH`,
+the outermost and a group's own levels included), a
 baseline path has at most 256 steps (OSP's nesting limit), and everything the reader allocates is proportional to the
 metadata it has already read.
+
+The depth is checked without recursion, before Qt parses the text and before Qt writes it. Qt does both recursively: it
+parses up to 1024 levels and has no limit for writing, while a worker thread's stack can be as small as 512 KB. Only
+`extensions`, which is kept as data and never interpreted, can come near the limit.
 
 Bindings are different: whether they hold depends on the reader, not only on the file. Where a path names no node, a
 node of another class or role, two entries name one node, an addressable baseline object has no entry, a bound

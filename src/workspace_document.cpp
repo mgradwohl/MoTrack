@@ -529,7 +529,7 @@ WorkspaceDocument importTrackerDocument(const QString& path)
 WorkspaceDocument readWorkspaceDocument(const QString& path, const std::atomic_bool* cancelled)
 {
     auto storage = readWorkspaceStorage(path, cancelled);
-    return detail::decodeWorkspaceDocument(QJsonDocument::fromJson(storage.json).object(), std::move(storage.archive));
+    return detail::decodeWorkspaceDocument(parseWorkspaceJson(storage.json), std::move(storage.archive));
 }
 
 WorkspaceDocument detail::decodeWorkspaceDocument(const QJsonObject& input, std::shared_ptr<const TrackerArchive> payload)
@@ -857,8 +857,8 @@ QJsonObject detail::encodeWorkspaceDocument(const WorkspaceDocument& document)
     // The writer parses and decodes its output before a file is replaced: bytes that would not reopen as the document
     // they were written from are never stored. The JSON objects in memory are not enough, because parsing can change or
     // refuse what they hold. `nativeJson` gives the same bytes for the same body, so these are the bytes stored.
-    const auto parsed = QJsonDocument::fromJson(nativeJson(body));
-    if (!parsed.isObject() || !sameNativeDocument(decodeNativeDocument(parsed.object(), document.archivePayload), document))
+    const auto parsed = parseWorkspaceJson(nativeJson(body));
+    if (parsed.isEmpty() || !sameNativeDocument(decodeNativeDocument(parsed, document.archivePayload), document))
     {
         throw ProjectError("This project cannot be saved: its native document would not reopen with the same content.");
     }

@@ -16,6 +16,7 @@
 #include "track_edits.hpp"
 #include "tracker_writer.hpp"
 #include "workspace_document.hpp"
+#include "workspace_storage.hpp"
 
 #include <QFile>
 #include <QString>
@@ -878,9 +879,6 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
     std::size_t nativeDifferences = 0;
     std::size_t reopenedRuns = 0;
     std::map<motrack::LinkedMedia, std::size_t> reopenedRoutes;
-    const QTemporaryDir temporary;
-    ASSERT_TRUE(temporary.isValid());
-    const auto native = temporary.filePath("live.motrack");
     for (const auto& item : motrack::test::corpusDocuments())
     {
         for (const auto& [variant, xml] : sourceVariants(item.bytes))
@@ -948,8 +946,9 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
                     }
                     motrack::WorkspaceDocument saved;
                     saved.project = live;
-                    motrack::writeWorkspaceDocument(native, saved);
-                    const auto reopened = motrack::readWorkspaceDocument(native);
+                    // The bytes a save stores, parsed as opening does, without a file for each case.
+                    const auto bytes = motrack::detail::nativeJson(motrack::detail::encodeNativeDocument(saved));
+                    const auto reopened = motrack::detail::decodeNativeDocument(motrack::parseWorkspaceJson(bytes), {});
                     ++reopenedRuns;
                     ++reopenedRoutes[route.kind];
                     if ((!motrack::detail::sameTypedState(reopened.project, live) ||
