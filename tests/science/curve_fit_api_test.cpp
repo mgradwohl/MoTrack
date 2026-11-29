@@ -1772,6 +1772,186 @@ TEST(CurveFit, CorrectedExponentialOffsetFitsTheStoredValues)
     EXPECT_GT(fitted, 100u);
 }
 
+TEST(CurveFit, CorrectedExponentialMustBeBetterThanTheLine)
+{
+    // Simple lines recorded to 1 or 2 decimals, as a student might have them. Where their rounding has no bend, the
+    // exponential comes closer to the line as B approaches 0, and a search of both sides with 50 digits finds no better
+    // one. Such a curve is as good as the line apart from rounding, but its A and B mean nothing, so it must not be
+    // Fitted. Where there is a bend, the best exponential is better than the line and must be found.
+    std::size_t straight = 0;
+    std::size_t bent = 0;
+    for (const double step : {0.1, 0.04})
+    {
+        for (const double digits : {10.0, 100.0})
+        {
+            for (int line = 1; line <= 12; ++line)
+            {
+                for (std::size_t count = 5; count <= 40; count += 5)
+                {
+                    SCOPED_TRACE(testing::Message() << step << ' ' << digits << ' ' << line << ' ' << count);
+                    const auto x = grid(0, step, count);
+                    std::vector<double> y;
+                    y.reserve(x.size());
+                    for (const double value : x)
+                    {
+                        y.push_back(std::round((1 + (0.1 * line * value)) * digits) / digits);
+                    }
+                    const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
+                    if (result.status == FitStatus::DegenerateData || std::ranges::minmax(y).min == std::ranges::minmax(y).max)
+                    {
+                        continue; // Exactly a line.
+                    }
+                    if (std::abs(bend(x, y)) < 1e-9)
+                    {
+                        ++straight;
+                        EXPECT_NE(result.status, FitStatus::Fitted);
+                    }
+                    else if (std::abs(bend(x, y)) > 1e-2)
+                    {
+                        ++bent;
+                        EXPECT_EQ(result.status, FitStatus::Fitted);
+                        EXPECT_LT(exponentialRms(x, y, result.parameters), lineRms(x, y));
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_GT(straight, 5u);
+    EXPECT_GT(bent, 50u);
+}
+
+TEST(CurveFit, CorrectedExponentialMayHaveALargeOffsetInY)
+{
+    // The curve must be better than the line by more than the rounding of the check. That depends on the range of y: an
+    // allowance for y itself would be about 3e-3 of the rms here, and would refuse every curve whose advantage over the
+    // line is smaller. The advantage is at least about half of the bend's square, so it is clear from 0.04.
+    std::size_t bent = 0;
+    for (int line = 101; line <= 300; ++line)
+    {
+        const auto x = grid(0, 0.1, 20);
+        std::vector<double> y;
+        std::vector<double> withoutOffset;
+        for (const double value : x)
+        {
+            withoutOffset.push_back(std::round((1 + (line * 0.0041421356237) + (line * 0.0061803398875 * value)) * 1e3) / 1e3);
+            y.push_back(1e9 + withoutOffset.back());
+        }
+        // An exact line has no bend, only rounding.
+        if (lineRms(x, withoutOffset) > 1e-5 && std::abs(bend(x, withoutOffset)) > 0.04)
+        {
+            ++bent;
+            EXPECT_EQ(fitCurve(builtInFit(BuiltInFit::Exponential), x, y).status, FitStatus::Fitted) << line;
+        }
+    }
+    EXPECT_GT(bent, 100u);
+}
+
+TEST(CurveFit, CorrectedExponentialThatCannotBeStoredIsNotFitted)
+{
+    // At x near 1000, A is e^(1000 |B|) times the size of the curve, which a double holds only up to a |B| of about 0.71.
+    // The best curves here have a larger |B|, so the fit can end at the largest A there is. That is better than the line,
+    // but no minimum: a faster rate, whose A cannot be stored, is better. Fitting again from that result, as after a
+    // change of the data, must not make it Fitted either.
+    const FitFunction f = builtInFit(BuiltInFit::Exponential);
+    for (const double rate : {-0.8, -1.0, -1.2, -1.6, -2.0})
+    {
+        for (const double amplitude : {0.5, -0.5, 2.0, 5.0})
+        {
+            for (const std::size_t count : {11U, 16U})
+            {
+                for (const double noise : {0.0, 0.02})
+                {
+                    SCOPED_TRACE(testing::Message() << rate << ' ' << amplitude << ' ' << count << ' ' << noise);
+                    const auto time = grid(0, 3.0 / static_cast<double>(count - 1), count);
+                    const auto y = wiggle(evaluate(f, std::vector<double>{amplitude, rate, 0.5}, time), noise);
+                    std::vector<double> x;
+                    x.reserve(time.size());
+                    for (const double value : time)
+                    {
+                        x.push_back(1000 + value);
+                    }
+                    const FitResult scratch = fitCurve(f, x, y);
+                    EXPECT_NE(scratch.status, FitStatus::Fitted);
+                    const FitResult again =
+                        fitCurve(exponentialWith(scratch.parameters), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
+                    EXPECT_NE(again.status, FitStatus::Fitted);
+
+                    // With time measured from the first point, A can be stored and the same curve is found.
+                    const FitResult found = fitCurve(f, time, y);
+                    EXPECT_EQ(found.status, FitStatus::Fitted);
+                    EXPECT_NEAR(found.parameters[1], rate, 0.15);
+                }
+            }
+        }
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialKeepsExactCurves)
+{
+    // Where the smallest deviation is within the rounding of y, every rate within that rounding is compared as it is
+    // stored, and many curves without noise are then found exactly. If only rates within 1e-6 of a deviation that is
+    // itself rounding were compared, about half as many would be. How many depends on exp, so the limit has room.
+    const FitFunction f = builtInFit(BuiltInFit::Exponential);
+    std::size_t exact = 0;
+    std::size_t total = 0;
+    for (const double amplitude : {2.0, -2.0, 1e-3, 1e6})
+    {
+        for (const double rate : {-3.0, -1.5, -0.3, -0.01, 0.01, 0.3, 1.2})
+        {
+            for (const double offset : {0.0, 0.5, -100.0})
+            {
+                for (const std::size_t count : {4U, 8U, 31U})
+                {
+                    const auto x = grid(0, 0.1, count);
+                    const FitResult result = fitCurve(f, x, evaluate(f, std::vector<double>{amplitude, rate, offset}, x));
+                    EXPECT_EQ(result.status, FitStatus::Fitted) << amplitude << ' ' << rate << ' ' << offset << ' ' << count;
+                    ++total;
+                    exact += result.rmsDeviation == 0 ? 1U : 0U;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(total, 252u);
+    EXPECT_GT(exact, 88u);
+}
+
+TEST(CurveFit, CorrectedExponentialFitsWithinTheRoundingOfY)
+{
+    // Noise-free curves whose change is small beside y. Rounding y alone changes a point by far more than 8 EPSILON of
+    // the change in y, so the rates within that are equally good, and the best of them must be Fitted.
+    for (const auto& truth : std::vector<std::vector<double>>{
+             {2, 0.01, 0.5}, {2, 0.01, -100}, {1e-3, -1.5, -100}, {1e-3, 0.3, -100}, {1e-3, -0.01, 0.5}, {1e-3, 0.01, -100}})
+    {
+        for (const std::size_t count : {4U, 8U, 31U})
+        {
+            SCOPED_TRACE(testing::Message() << truth[0] << ' ' << truth[1] << ' ' << truth[2] << ' ' << count);
+            const FitFunction f = builtInFit(BuiltInFit::Exponential);
+            const auto x = grid(0, 0.1, count);
+            const auto y = evaluate(f, truth, x);
+            const FitResult result = fitCurve(f, x, y);
+            EXPECT_EQ(result.status, FitStatus::Fitted);
+            EXPECT_LE(result.rmsDeviation, std::numeric_limits<double>::epsilon() * (std::abs(truth[0]) + std::abs(truth[2])) * 1.1);
+        }
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialWithoutADeviationIsFitted)
+{
+    // The line fits constant data exactly too, so the curve cannot be better, only as good.
+    const auto x = grid(0, 0.1, 12);
+    for (const double level : {0.0, 0.1, -9.8, 1e6})
+    {
+        SCOPED_TRACE(level);
+        const std::vector<double> y(x.size(), level);
+        const FitResult scratch = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
+        EXPECT_EQ(scratch.status, FitStatus::Fitted);
+        EXPECT_EQ(scratch.rmsDeviation, 0);
+        const FitResult current = fitCurve(exponentialWith({0, -1, level}), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
+        EXPECT_EQ(current.status, FitStatus::Fitted);
+        EXPECT_EQ(current.parameters, (std::vector<double>{0, -1, level}));
+    }
+}
+
 TEST(CurveFit, CorrectedExponentialFitsCurvesFarFromZero)
 {
     // Far from x = 0, A can be huge while A * exp(B * x) is ordinary. The expm1 form then loses its digits, so the check

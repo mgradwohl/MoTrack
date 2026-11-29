@@ -363,19 +363,21 @@ void exponentialGuess(const SortedData& data, std::vector<double>& params)
 ///
 /// For a fixed rate, A and C are a linear least-squares problem, so only the rate has to be searched. This tries rates
 /// of both signs and the rate through Tracker's three points, which is exact for evenly spaced data without noise,
-/// keeps the one that leaves the smallest deviation from all the data and refines it. The other rates are multiples of
+/// and refines the one that leaves the smallest deviation from all the data. Of the rates that are then as good as the
+/// best one, it keeps the one whose A, B and C are best as they are stored. The other rates are multiples of
 /// 1 / (range of x), so the guess does not depend on the units of x or y, and nothing decides on which
 /// side of the data the offset is. A fixed parameter keeps its value, and only the others are solved for or searched.
 /// False when no rate gives a finite guess, as for constant y, or when `poll` stops it.
 bool correctedExponentialGuess(const SortedData& data,
                                std::span<const std::optional<double>> fixed,
                                std::vector<double>& params,
-                               const std::function<bool(std::size_t)>& poll)
+                               const std::function<bool(std::size_t)>& poll,
+                               double* lowestRms)
 {
     constexpr double SLOWEST = 1e-3;
     constexpr double FASTEST = 100.0;
     constexpr double RATIO = 1.35;
-    constexpr int REFINEMENTS = 40;
+    constexpr int REFINEMENTS = 60; // Each one shrinks the range by 0.62, so to 3e-13: noise-free data needs that.
     constexpr std::size_t BLOCK = 4096;
     const auto& sx = data.x;
     const auto given = [&fixed](std::size_t i)
@@ -401,8 +403,17 @@ bool correctedExponentialGuess(const SortedData& data,
     const double meanY = std::accumulate(y.begin(), y.end(), 0.0) / count;
     std::vector<double> basis(sx.size());
     double smallest = std::numeric_limits<double>::infinity();
+    double smallestOfAll = smallest; // Also of the rates whose A or C cannot be stored.
     double best = 0;
     bool stopped = false;
+    struct Candidate
+    {
+        double deviation = 0;
+        double magnitude = 0;
+        double rate = 0;
+        double offset = 0;
+    };
+    std::vector<Candidate> candidates;
     // Every pass goes through the data in blocks, so that long data can be cancelled during a pass too.
     const auto forEachPoint = [&](const auto& visit)
     {
@@ -416,7 +427,7 @@ bool correctedExponentialGuess(const SortedData& data,
             stopped = poll && poll(end - begin);
         }
     };
-    // The deviation with the best A and C for a rate of size / rangeX; keeps the smallest one's parameters.
+    // The deviation with the best A and C for a rate of size / rangeX, before they are rounded.
     const auto deviationAt = [&](double size)
     {
         // exp - 1; the 1 goes into the offset. Subtracting 1 from exp would leave a relative error of about
@@ -480,30 +491,23 @@ bool correctedExponentialGuess(const SortedData& data,
         {
             return std::numeric_limits<double>::infinity();
         }
+        if (std::isfinite(deviation))
+        {
+            smallestOfAll = std::min(smallestOfAll, deviation);
+        }
         const double magnitude = fixedMagnitude ? *fixedMagnitude : scale * rangeY * std::exp(-rate * reference);
-        double offset = fixedOffset ? *fixedOffset : data.minimum + (rangeY * level);
+        const double offset = fixedOffset ? *fixedOffset : data.minimum + (rangeY * level);
         if (!std::isfinite(rate) || !std::isfinite(magnitude) || !std::isfinite(offset) || !std::isfinite(deviation))
         {
             return std::numeric_limits<double>::infinity();
         }
+        candidates.push_back({.deviation = deviation, .magnitude = magnitude, .rate = rate, .offset = offset});
         if (deviation < smallest)
         {
-            // At a very slow rate A and C are huge and nearly cancel, so each point of the curve with the rounded
-            // parameters is off by up to about EPSILON * |A|. That can make the curve much worse than the exact one, and
-            // by luck also better than the best curve there is, at a rate that has nothing to do with the data. So a
-            // rate counts as the worse of the two: its exact curve keeps luck from winning, and the rounded one keeps
-            // out parameters that cannot be used.
-            // Rounding A moves the whole curve up or down. The best offset for the stored A and B takes that back, as
-            // far as C can be stored. Only for a small B * x, as in the check against the line: there this sum keeps its
-            // digits, and elsewhere A is not much larger than the values of the curve.
-            constexpr double SMALL_EXPONENT = 0.5;
-            if (!fixedOffset && std::abs(rate) * std::max(std::abs(sx.front()), std::abs(sx.back())) <= SMALL_EXPONENT)
-            {
-                double mean = 0; // Of the data less the changing part of the curve, above the smallest y.
-                forEachPoint([&](std::size_t i) { mean += ((data.y[i] - data.minimum) - (magnitude * std::expm1(rate * sx[i]))) / count; });
-                const double best = (mean + data.minimum) - magnitude;
-                offset = std::isfinite(best) ? best : offset;
-            }
+            // The curve with the stored parameters only has to be defined here. How close it is depends on how they were
+            // rounded, which must not choose the rate: at a very slow rate A and C are huge and nearly cancel, and by
+            // luck a rounded curve can be better than the best curve there is, at a rate that has nothing to do with the
+            // data.
             double rounded = 0;
             forEachPoint(
                 [&](std::size_t i)
@@ -511,21 +515,81 @@ bool correctedExponentialGuess(const SortedData& data,
                     const double difference = (data.y[i] - ((magnitude * std::exp(rate * sx[i])) + offset)) / rangeY;
                     rounded += difference * difference;
                 });
-            // The deviation is below the smallest one already. A rounded one that is NaN, where the curve is undefined,
-            // is not, and std::max would leave it out.
-            if (!stopped && rounded < smallest)
+            if (!stopped && std::isfinite(rounded))
             {
-                smallest = std::max(deviation, rounded);
+                smallest = deviation;
                 best = size;
-                params = {magnitude, rate, offset};
             }
         }
         return deviation;
     };
+    // Takes the parameters that are best as they are stored, from the rates that are as good as the best one. Rounding
+    // may only decide between those. Where it makes the plain curve worse than a line, the check after the fit would
+    // refuse a good rate, although a rate next to it may have better rounded parameters.
+    const auto chooseStored = [&]
+    {
+        // Two rates are equally good when their sums of squares differ by at most this, so their rms by 5e-7. The check
+        // after the fit allows 1e-6, and must never refuse a rate because it was chosen here: the rest is for the
+        // search and the minimizers. If that check gets tighter, this must too.
+        constexpr double TIED = 1e-6;
+        // Where the form with expm1 keeps its digits, as in the check against the line.
+        constexpr double SMALL_EXPONENT = 0.5;
+        // Rounding y and the last addition of the curve's value change each point by up to EPSILON * the largest |y|, so
+        // rates that are all within that fit equally well. It only matters for data with less noise than that, whose
+        // smallest deviation can be so close to 0 that TIED is far below its rounding. It is not added to the limit: with
+        // a large offset in y, it would be much more than TIED.
+        const double roundingOfY =
+            std::numeric_limits<double>::epsilon() * std::max(std::abs(data.minimum), std::abs(data.maximum)) / rangeY;
+        const double limit = std::max(smallest * (1 + TIED), count * roundingOfY * roundingOfY);
+        double lowest = std::numeric_limits<double>::infinity();
+        for (const Candidate& candidate : candidates)
+        {
+            if (stopped || !(candidate.deviation <= limit))
+            {
+                continue;
+            }
+            const auto [deviation, magnitude, rate, unrefined] = candidate;
+            double offset = unrefined;
+            const bool slow = std::abs(rate) * std::max(std::abs(sx.front()), std::abs(sx.back())) <= SMALL_EXPONENT;
+            if (slow && !fixedOffset)
+            {
+                // Rounding A moved the whole curve up or down. The best offset for the stored A and B takes that back,
+                // as far as C can be stored. Elsewhere A is not much larger than the values of the curve.
+                double mean = 0; // Of the data less the changing part of the curve, above the smallest y.
+                forEachPoint([&](std::size_t i) { mean += ((data.y[i] - data.minimum) - (magnitude * std::expm1(rate * sx[i]))) / count; });
+                const double refitted = (mean + data.minimum) - magnitude;
+                offset = std::isfinite(refitted) ? refitted : offset;
+            }
+            // The larger of the two forms that the check after the fit uses.
+            const double first = (magnitude + offset) + (magnitude * std::expm1(rate * sx.front()));
+            const double firstMagnitude = magnitude * std::exp(rate * sx.front());
+            double plain = 0;
+            double accurate = 0;
+            forEachPoint(
+                [&](std::size_t i)
+                {
+                    const double fromPlain = (data.y[i] - ((magnitude * std::exp(rate * sx[i])) + offset)) / rangeY;
+                    plain += fromPlain * fromPlain;
+                    if (slow)
+                    {
+                        const double change = firstMagnitude * std::expm1(rate * (sx[i] - sx.front()));
+                        const double fromAccurate = ((data.y[i] - first) - change) / rangeY;
+                        accurate += fromAccurate * fromAccurate;
+                    }
+                });
+            // Not std::max first: it would leave out a NaN.
+            if (!stopped && plain < lowest && accurate < lowest)
+            {
+                lowest = std::max(plain, accurate);
+                params = {magnitude, rate, offset};
+            }
+        }
+        return !stopped && std::isfinite(lowest);
+    };
     if (fixedRate)
     {
         static_cast<void>(deviationAt(*fixedRate * rangeX));
-        return !stopped && std::isfinite(smallest);
+        return chooseStored();
     }
     double size = SLOWEST;
     while (size <= FASTEST && !stopped)
@@ -586,7 +650,11 @@ bool correctedExponentialGuess(const SortedData& data,
     {
         refine(best / RATIO, best * RATIO);
     }
-    return !stopped;
+    if (lowestRms != nullptr)
+    {
+        *lowestRms = std::sqrt(smallestOfAll / count);
+    }
+    return chooseStored();
 }
 
 /// Jean Jacquelin's integral-equation regression for a Gaussian (Regressions et equations integrales, p. 7).
@@ -780,13 +848,66 @@ std::vector<double> builtInDefaults(BuiltInFit kind)
     return values;
 }
 
+double exponentialRmsAtRate(std::span<const double> x, std::span<const double> y, double rate, const std::function<bool(std::size_t)>& poll)
+{
+    const auto [lowX, highX] = std::ranges::minmax(x);
+    const auto [lowY, highY] = std::ranges::minmax(y);
+    const double rangeX = highX - lowX;
+    const double rangeY = highY - lowY;
+    const double size = rate * rangeX;
+    const double reference = size > 0 ? highX : lowX; // As in the guess, so that the exponential cannot overflow.
+    const auto count = static_cast<double>(x.size());
+    constexpr std::size_t BLOCK = 4096;
+    bool stopped = false;
+    const auto forEachPoint = [&](const auto& visit)
+    {
+        for (std::size_t begin = 0; begin < x.size() && !stopped; begin += BLOCK)
+        {
+            const std::size_t end = std::min(x.size(), begin + BLOCK);
+            for (std::size_t i = begin; i < end; ++i)
+            {
+                visit(std::expm1(size * ((x[i] - reference) / rangeX)), (y[i] - lowY) / rangeY);
+            }
+            stopped = poll && poll(end - begin);
+        }
+    };
+    double meanBasis = 0;
+    double meanY = 0;
+    forEachPoint(
+        [&](double basis, double value)
+        {
+            meanBasis += basis;
+            meanY += value;
+        });
+    meanBasis /= count;
+    meanY /= count;
+    double squares = 0;
+    double products = 0;
+    forEachPoint(
+        [&](double basis, double value)
+        {
+            squares += (basis - meanBasis) * (basis - meanBasis);
+            products += (basis - meanBasis) * (value - meanY);
+        });
+    const double scale = products / squares;
+    double deviation = 0;
+    forEachPoint(
+        [&](double basis, double value)
+        {
+            const double difference = (value - meanY) - (scale * (basis - meanBasis));
+            deviation += difference * difference;
+        });
+    return std::sqrt(deviation / count);
+}
+
 std::optional<std::vector<double>> initialGuess(BuiltInFit kind,
                                                 std::span<const double> x,
                                                 std::span<const double> y,
                                                 std::span<const double> fallback,
                                                 FitDialect dialect,
                                                 std::span<const std::optional<double>> fixed,
-                                                const std::function<bool(std::size_t)>& poll)
+                                                const std::function<bool(std::size_t)>& poll,
+                                                double* lowestRms)
 {
     if (kind == BuiltInFit::Line || kind == BuiltInFit::Parabola || kind == BuiltInFit::Cubic)
     {
@@ -809,7 +930,7 @@ std::optional<std::vector<double>> initialGuess(BuiltInFit kind,
         {
             exponentialGuess(data, params);
         }
-        else if (!correctedExponentialGuess(data, fixed, params, poll))
+        else if (!correctedExponentialGuess(data, fixed, params, poll, lowestRms))
         {
             return std::nullopt;
         }

@@ -847,7 +847,8 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
     const double slope = products / squares;
     // At a slow rate A and C are huge and nearly cancel, so A * exp(B * x) + C is off by up to about EPSILON * |A| at
     // each point. By luck that can make a curve that is worse than the line look better. (A + C) + A * expm1(B * x)
-    // does not lose those digits: A + C is then exact, and the rest is only as large as the change in y since x = 0.
+    // does not lose those digits: where A and C nearly cancel, A + C is exact, and otherwise its rounding is the same
+    // at every point. The rest is only as large as the change in y since x = 0.
     // Far from x = 0 that is much more than the change over the data, so it is used for the first point's value only,
     // and the other points add their change from there. The rounding of the first value is then the same at every
     // point, which hardly changes the deviation, because the deviations of a good curve add up to about 0. It is
@@ -889,12 +890,82 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
     const double lineRms = std::sqrt(line / count);
     // The rounding in the differences above. A difference is rounded by its own size, which the ranges limit, and not by
     // the size of x and y. How x and y were rounded before does not matter: both curves are compared with the same
-    // values. What is left out is the rounding of the first point's value, which grows with x far from 0.
+    // values. What is left out is the rounding of the first point's value and of its difference from y, which grow
+    // with x far from 0.
+    //
+    // The curve must be better than the line by more than that. Data without a bend has no best exponential: the closer
+    // B is to 0, the closer the curve is to the line, so A and B would come from rounding alone. Nothing is better
+    // than a deviation of 0.
     const double rangeX = std::ldexp(highX, -exponentX) - std::ldexp(lowX, -exponentX);
     const double rangeY = std::ldexp(highY, -exponentY) - std::ldexp(lowY, -exponentY);
-    const double limit = (lineRms * (1 + ((count + 8) * EPSILON))) + (4 * EPSILON * (rangeY + (std::abs(slope) * rangeX)));
+    const double limit = (lineRms * (1 - ((count + 8) * EPSILON))) - (4 * EPSILON * (rangeY + (std::abs(slope) * rangeX)));
     // Not `>`: an exponential whose deviation is NaN is not better than the line either.
-    return std::isfinite(limit) && (!(std::sqrt(exponential / count) <= limit) || !(std::sqrt(accurate / count) <= limit));
+    const auto better = [limit](double rms)
+    {
+        return rms == 0 || rms <= limit;
+    };
+    return std::isfinite(limit) && !(better(std::sqrt(exponential / count)) && better(std::sqrt(accurate / count)));
+}
+
+/// Whether an exponential's rate is not a minimum: another rate leaves a clearly smaller deviation. Such a result stopped
+/// where A would have become too large to store, or the minimizers moved away from the minimum. Only exact deviations are
+/// compared, with the best A and C for each rate, so it does not matter whether those can be stored. `lowestRms` is the
+/// lowest one of the guess. Without it, as from the user's values, this walks away from the rate in both directions as long
+/// as the deviation does not rise: the result has to be a minimum, but there may be a better one elsewhere, and choosing
+/// the start is how a user chooses between them. A minimum that is closer than the first step, or behind a small rise, is
+/// missed.
+bool worseThanAnotherRate(const Points& points, double rate, double lowestRms, Session& session)
+{
+    constexpr double EPSILON = std::numeric_limits<double>::epsilon();
+    const auto [lowX, highX] = std::ranges::minmax(points.x);
+    const auto [lowY, highY] = std::ranges::minmax(points.y);
+    const double rangeX = highX - lowX;
+    const double rangeY = highY - lowY;
+    if (!(rangeY > 0) || !std::isfinite(rangeY))
+    {
+        return false; // Every rate fits constant data. A range that overflows has no guess either.
+    }
+    const auto rmsAt = [&](double value)
+    {
+        return fit_detail::exponentialRmsAtRate(
+            points.x, points.y, value, [&session](std::size_t evaluations) { return session.poll(evaluations); });
+    };
+    const double own = rmsAt(rate);
+    if (!std::isfinite(lowestRms))
+    {
+        constexpr double FIRST_STEP = 1e-4;
+        constexpr int STEPS = 17; // Each one doubles, so the last one is 6.6, a factor of 700.
+        constexpr double RISE = 1e-9;
+        constexpr double FASTEST = 700; // Of |rate| * (range of x): no change is left by then between most points.
+        lowestRms = own;
+        for (const double direction : {1.0, -1.0})
+        {
+            for (int i = 0; i < STEPS && !session.stopped; ++i)
+            {
+                const double next = rate * std::exp(direction * std::ldexp(FIRST_STEP, i));
+                if (std::abs(next) * rangeX > FASTEST)
+                {
+                    break;
+                }
+                const double rms = rmsAt(next);
+                if (!(rms <= lowestRms * (1 + RISE)))
+                {
+                    break;
+                }
+                lowestRms = std::min(lowestRms, rms);
+            }
+        }
+    }
+    if (session.stopped)
+    {
+        return false;
+    }
+    // The second allowance is for rounding in the rms itself. An rms is a length, so an error in the deviations changes
+    // it by no more than that error, however small it is. The last one is for y: rounding each y and the last addition
+    // of the curve's value change a point by up to EPSILON * |y|, so a curve within that agrees with the data as closely
+    // as doubles can show.
+    const double limit = std::max((lowestRms * (1 + 1e-6)) + (8 * EPSILON), EPSILON * std::max(std::abs(lowY), std::abs(highY)) / rangeY);
+    return !(own <= limit);
 }
 
 } // namespace
@@ -930,7 +1001,8 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
         return cancelledResult();
     }
 
-    bool exactConstant = false; // The start is the exact answer for constant y.
+    bool exactConstant = false;                                 // The start is the exact answer for constant y.
+    double lowestRms = std::numeric_limits<double>::infinity(); // Of every rate that the Exponential guess tried.
     if (options.start == FitStart::FromScratch && function.builtIn)
     {
         const std::vector<double> fallback =
@@ -971,13 +1043,15 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                 values[2] = points.y.front();
                 exactConstant = true;
             }
-            else if (const auto guess = fit_detail::initialGuess(*function.builtIn,
-                                                                 points.x,
-                                                                 points.y,
-                                                                 fallback,
-                                                                 dialect,
-                                                                 fixedValues,
-                                                                 [&session](std::size_t evaluations) { return session.poll(evaluations); }))
+            else if (const auto guess = fit_detail::initialGuess(
+                         *function.builtIn,
+                         points.x,
+                         points.y,
+                         fallback,
+                         dialect,
+                         fixedValues,
+                         [&session](std::size_t evaluations) { return session.poll(evaluations); },
+                         &lowestRms))
             {
                 values = startFrom(*guess);
             }
@@ -1081,7 +1155,9 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                     deviation = 0;
                 }
                 if (result.status == FitStatus::Fitted && dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential &&
-                    !anyFixed && worseThanLine(points, fitted.values(), session))
+                    !anyFixed &&
+                    (worseThanLine(points, fitted.values(), session) ||
+                     worseThanAnotherRate(points, fitted.values()[1], lowestRms, session)))
                 {
                     // NotConverged promises an improvement on the start, and NotImproved exactly the start. The
                     // minimizers can accept other values with the same deviation (keepBetter compares with <=), as
