@@ -20,7 +20,8 @@
 namespace
 {
 
-/// Runs `work` on a thread that asks for the smallest stack a worker has on a supported platform (macOS's default).
+/// Runs `work` on a thread that asks for a 512 KB stack, macOS's default for a worker and the smallest on a supported
+/// platform. Windows ignores the request and gives the program's 1 MB (measured), so only macOS and Linux test 512 KB.
 void onSmallStack(const std::function<void()>& work)
 {
     std::exception_ptr failure;
