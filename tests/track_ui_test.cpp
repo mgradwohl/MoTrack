@@ -11,6 +11,7 @@
 #include "osp/render.hpp"
 #include "osp/source.hpp"
 #include "osp/value.hpp"
+#include "position_plot.hpp"
 #include "track_list_model.hpp"
 #include "track_selection.hpp"
 #include "video_canvas.hpp"
@@ -28,6 +29,7 @@
 #include <QDockWidget>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileDialog>
 #include <QIcon>
 #include <QImage>
 #include <QInputDialog>
@@ -37,6 +39,7 @@
 #include <QListView>
 #include <QLoggingCategory>
 #include <QMenu>
+#include <QPointer>
 #include <QScopeGuard>
 #include <QSemaphore>
 #include <QSignalSpy>
@@ -1234,14 +1237,19 @@ QStringList listed(const motrack::MainWindow& window)
     return shown(*child<QListView>(window, "trackList").model());
 }
 
-/// The menu of a listed row, opened as a right click opens it.
-QMenu& rowMenu(const motrack::MainWindow& window, const QString& name)
+/// Right-clicks a listed row, which opens its menu unless its track is gone.
+void rightClick(const motrack::MainWindow& window, const QString& name)
 {
     auto& list = child<QListView>(window, "trackList");
     const auto row = static_cast<int>(shown(*list.model()).indexOf(name));
     const auto place = list.visualRect(list.model()->index(row, 0)).center();
     QContextMenuEvent event(QContextMenuEvent::Mouse, place, list.viewport()->mapToGlobal(place));
     QApplication::sendEvent(list.viewport(), &event);
+}
+
+QMenu& rowMenu(const motrack::MainWindow& window, const QString& name)
+{
+    rightClick(window, name);
     return child<QMenu>(window, "trackRowMenu");
 }
 
@@ -1660,6 +1668,30 @@ TEST(TrackUi, NewSaysThatItsNameWasTakenMeanwhileAndChangesNothing)
     }
 }
 
+TEST(TrackUi, NewSaysWhenTheExperimentCannotHoldAnotherTrack)
+{
+    for (const auto* action : {"newPointMass", "newVector"})
+    {
+        SCOPED_TRACE(action);
+        const QTemporaryDir folder;
+        const Bench bench(writeExperiment(folder, "full.trk", {massTrack("A")}));
+        auto parts = bench.document().parts();
+        parts.nextObjectId = parts.countdownLowWater;
+        auto full = TrackerDocument::assemble(std::move(parts));
+        ASSERT_TRUE(full);
+        // The last identity was used elsewhere, so the window still offers the action.
+        bench.edits().update(bench.document(), *std::move(full));
+        ASSERT_FALSE(bench.document().hasCounterCapacity());
+        const auto before = bench.snapshot();
+        auto& create = child<QAction>(*bench.window, action);
+        ASSERT_TRUE(create.isEnabled());
+        create.trigger();
+        EXPECT_EQ(status(*bench.window), "This experiment cannot hold any more tracks.");
+        EXPECT_EQ(bench.document(), before);
+        EXPECT_FALSE(bench.edits().canUndo());
+    }
+}
+
 TEST(TrackUi, TheNamesOfNewTracksAreValidAndDifferInEveryLanguage)
 {
     const QDir catalogs(QString::fromUtf8(MOTRACK_TRANSLATIONS));
@@ -1953,7 +1985,8 @@ TEST(TrackUi, AnythingStartedBeforeAChangeElsewhereIsDroppedWithAMessage)
         child<QAction>(*bench.window, "calibrationStick").trigger();
         EXPECT_TRUE(click(*bench.window, 1, 2, false));
         meanwhile();
-        EXPECT_TRUE(click(*bench.window, 30, 2, false)); // No dialog opens: `DialogAnswers` would not be needed.
+        const DialogAnswers none(std::vector<DialogAnswers::Answer>{}); // A dialog here would be a failure.
+        EXPECT_TRUE(click(*bench.window, 30, 2, false));
         EXPECT_FALSE(child<QAction>(*bench.window, "calibrationStick").isChecked());
     };
     const auto axes = [](Bench& bench, const std::function<void()>& meanwhile)
@@ -1987,7 +2020,56 @@ TEST(TrackUi, AnythingStartedBeforeAChangeElsewhereIsDroppedWithAMessage)
             close(opened);
         };
     };
+    const auto openMenu = [](Bench& bench, const std::function<void()>& meanwhile)
+    {
+        meanwhile();
+        rightClick(*bench.window, "A"); // The list still shows the row.
+        EXPECT_EQ(bench.window->findChild<QMenu*>("trackRowMenu"), nullptr);
+        EXPECT_EQ(listed(*bench.window), (QStringList{"B", "v (vector)"}));
+    };
+    const auto plotClick = [](Bench& bench, const std::function<void()>& meanwhile)
+    {
+        choose(*bench.window, "A");
+        auto* plot = dynamic_cast<motrack::PositionPlot*>(bench.window->findChild<QWidget*>("positionPlot"));
+        ASSERT_NE(plot, nullptr);
+        const auto& slider = child<QSlider>(*bench.window, "stepSlider");
+        plot->seekFrame(1); // What a click on a sample calls.
+        EXPECT_EQ(slider.value(), 1);
+        meanwhile();
+        plot->seekFrame(0);
+        EXPECT_EQ(slider.value(), 1);
+    };
+    const auto reassign = [](Bench& bench)
+    {
+        bench.edits().assign(bench.document(), bench.snapshot());
+    };
+    const auto exportCsv = [](const char* action)
+    {
+        return [action](Bench& bench, const std::function<void()>& meanwhile)
+        {
+            choose(*bench.window, "A");
+            const QTemporaryDir output;
+            const auto path = output.filePath("data.csv");
+            const DialogAnswers answers({[&](QDialog& dialog)
+                                         {
+                                             meanwhile();
+                                             auto* file = qobject_cast<QFileDialog*>(&dialog);
+                                             ASSERT_NE(file, nullptr);
+                                             file->selectFile(path);
+                                             dialog.accept();
+                                         }});
+            auto& exporting = child<QAction>(*bench.window, action);
+            EXPECT_TRUE(exporting.isEnabled());
+            exporting.trigger();
+            EXPECT_EQ(answers.given(), 1u);
+            EXPECT_FALSE(QFile::exists(path));
+        };
+    };
     const std::vector<Case> cases{
+        {.name = "row menu opened, removed", .elsewhere = removeA, .run = openMenu},
+        {.name = "plot click, removed", .elsewhere = removeA, .run = plotClick},
+        {.name = "plot export, removed", .elsewhere = removeA, .run = exportCsv("exportPlotData")},
+        {.name = "measurement export, reassigned", .elsewhere = reassign, .run = exportCsv("exportMeasurements")},
         {.name = "rename, renamed", .elsewhere = nameOfA("other"), .run = rename},
         {.name = "rename, removed", .elsewhere = removeA, .run = rename},
         {.name = "mass, changed", .elsewhere = massOfA, .run = mass},
@@ -2005,7 +2087,10 @@ TEST(TrackUi, AnythingStartedBeforeAChangeElsewhereIsDroppedWithAMessage)
     {
         SCOPED_TRACE(item.name);
         const QTemporaryDir folder;
-        Bench bench(writeExperiment(folder, "elsewhere.trk", {massTrack("A"), massTrack("B"), vectorTrack("v")}));
+        Bench bench(
+            writeExperiment(folder,
+                            "elsewhere.trk",
+                            {massTrack("A", {{0, {.x = 22, .y = 22}}, {1, {.x = 28, .y = 22}}}), massTrack("B"), vectorTrack("v")}));
         std::optional<TrackerDocument> changed;
         std::uint64_t revision = 0;
         item.run(bench,
@@ -2161,13 +2246,18 @@ TEST(TrackUi, ARowsMenuActsOnItsRowAndUndoSelectsWhatItRestores)
     // Any other step keeps the selection and names the track it changed.
     undo.trigger();
     choose(window, "C");
-    auto& rename = rowMenu(window, "B");
+    const QPointer<QMenu> rename = &rowMenu(window, "B");
     {
-        const DialogAnswers answers({typeName("Ball")});
-        rename.findChild<QAction*>("renameRowTrack")->trigger();
+        // Showing the dialog closes the menu, so the menu and its key are gone before the dialog is answered.
+        const DialogAnswers answers({typeName("Ball",
+                                              [&]
+                                              {
+                                                  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                                                  EXPECT_TRUE(rename.isNull());
+                                              })});
+        rename->findChild<QAction*>("renameRowTrack")->trigger();
         EXPECT_EQ(answers.given(), 1u);
     }
-    close(rename);
     EXPECT_EQ(chosen(window), "C");
     undo.trigger();
     EXPECT_EQ(status(window), "Undo changed B.");
@@ -2357,6 +2447,23 @@ TEST(TrackUi, AnAutoTrackerRunMarksItsOwnTrackOrNothing)
             }
         }
     }
+}
+
+TEST(TrackUi, AnAutoTrackerRunWhoseTrackIsGoneStopsAtTheNextFrame)
+{
+    const QTemporaryDir folder;
+    const Bench bench(writeExperiment(folder, "gone.trk", {massTrack("A"), massTrack("Ball", {{0, {.x = 22, .y = 22}}})}, "Ball"));
+    auto& window = *bench.window;
+    auto& action = child<QAction>(window, "autoTracker");
+    ASSERT_TRUE(action.isEnabled());
+    action.trigger();
+    ASSERT_TRUE(action.isChecked());
+    bench.elsewhere(model::Remove{.object = idOf(bench.document(), "Ball")});
+    const auto before = bench.snapshot();
+    child<QSlider>(window, "stepSlider").setValue(1);
+    EXPECT_FALSE(action.isChecked());
+    EXPECT_EQ(status(window), "AutoTracker stopped because its track is no longer in this experiment.");
+    EXPECT_EQ(bench.document(), before);
 }
 
 TEST(TrackUi, AMatchOfAReplacedDocumentMarksNothingInTheNewOne)
