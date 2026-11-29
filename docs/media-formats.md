@@ -62,8 +62,8 @@ For every "Supported" row the tests check:
 - the frame count, and that the pictures come in the order 0, 1, 2, … whatever order they were encoded in;
 - each frame's timestamp in ticks and in nanoseconds, and the index's frame times, time base and precision;
 - each picture: the mean colour of each of its twelve blocks is within 8 levels (of 255) of the authored
-  colour for lossy codecs (12 for the two 15-bit codecs, whose own levels are 8 apart), and equal for
-  lossless ones;
+  colour for lossy codecs (20 for the two 15-bit codecs, whose own levels are 8 apart and are widened to
+  8 bits differently by different converters), and equal for lossless ones;
 - the displayed size and orientation, and that a Tracker project's encoded orientation leaves the stored
   picture unturned;
 - that a frame found by seeking to its time is that frame. In the two transport-stream clips most seeks do

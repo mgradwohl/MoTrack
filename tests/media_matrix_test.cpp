@@ -8,12 +8,16 @@
 
 #include <QBuffer>
 #include <QByteArray>
+#include <QByteArrayList>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QImage>
+#include <QSize>
 #include <QString>
+#include <QStringList>
 #include <QTemporaryDir>
+#include <QtEnvironmentVariables>
 #include <gtest/gtest.h>
 
 extern "C" {
@@ -41,6 +45,7 @@ extern "C" {
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace
@@ -1003,8 +1008,9 @@ constexpr Ratio per(std::int32_t denominator)
 /// none for lossless codecs, and room for quantization and the platforms' different conversion code otherwise.
 constexpr int LOSSLESS = 0;
 constexpr int LOSSY = 8;
-/// Five bits a channel: a level is 8.2 of 255, and decoders widen it differently.
-constexpr int FIFTEEN_BIT = 12;
+/// Five bits a channel. A level is 8.2 of 255, these encoders may choose the neighbouring level, and a
+/// converter may widen five bits to eight with or without repeating the high bits (7 apart at white).
+constexpr int FIFTEEN_BIT = 20;
 
 /// #414: the index keeps no frame times for a movie whose last frame has no timestamp.
 constexpr int LAST_FRAME_UNTIMED = 414;
