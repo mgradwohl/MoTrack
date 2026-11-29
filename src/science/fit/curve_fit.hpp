@@ -145,15 +145,18 @@ struct FitOptions
 
 enum class FitStatus : std::uint8_t
 {
-    /// Minimized (or solved in closed form) and kept.
+    /// Minimized (or solved in closed form) and kept. Corrected: the values are a local minimum of the deviation,
+    /// verified by minimizing once more in normalized units, whatever the magnitude of the data or of the starting
+    /// values (docs/curve-fitting.md).
     Fitted,
     /// The starting values were kept. Tracker: the last vector the minimizers evaluated was worse than the
-    /// start. Corrected: no defined vector lowered the deviation and the start is not a minimum; there is
-    /// then no uncertainty estimate.
+    /// start. Corrected: no defined vector lowered the deviation and the start is not a verified minimum; there
+    /// is then no uncertainty estimate.
     NotImproved,
     /// Corrected only: the minimizers lowered the deviation, but stopped (after up to 100 restarts of
-    /// Levenberg-Marquardt) without reaching their tolerance. The values are an improvement, not a
-    /// minimum, so no uncertainty is estimated. Tracker reports such a fit as Fitted or restores the start.
+    /// Levenberg-Marquardt) without reaching their tolerance, or the values they reached could not be verified
+    /// as a minimum. The values are an improvement, not a minimum, so no uncertainty is estimated. Tracker
+    /// reports such a fit as Fitted or restores the start.
     NotConverged,
     /// Autofit is off: the given parameters were evaluated.
     Manual,
@@ -172,7 +175,8 @@ enum class FitStatus : std::uint8_t
     InvalidRequest,
 };
 
-/// The algorithm of the main fit (the uncertainty refits always minimize).
+/// The algorithm of the main fit (the uncertainty refits always minimize). When Corrected continued in
+/// normalized units, it is the algorithm of the minimization that produced the values.
 enum class FitMethod : std::uint8_t
 {
     None,

@@ -1219,6 +1219,8 @@ TEST(CurveFit, GaussianDividesLikeTheParserAtZeroWidth)
     }
 }
 
+void expectMinimumOrNoEstimate(const FitResult& result, std::span<const double> minimum);
+
 TEST(CurveFit, CorrectedLeavesAStartWhoseSquaredDeviationsOverflow)
 {
     // Every model value is finite at this start, but the largest deviation is about 1.4e217 and its square overflows:
@@ -1247,16 +1249,475 @@ TEST(CurveFit, CorrectedLeavesAStartWhoseSquaredDeviationsOverflow)
     EXPECT_NE(corrected.status, FitStatus::UndefinedAtStart);
     EXPECT_FALSE(corrected.nonRealValues);
     ASSERT_TRUE(std::isfinite(corrected.rmsDeviation));
-    // It lowers the deviation but does not reach a minimum from so far away, and says so: no "fitted" status, no
-    // uncertainties, and the rate has moved toward the data.
+    // It lowers the deviation and moves the rate toward the data. From so far away (the deviation spans 200 orders of
+    // magnitude in the rate) it stops long before the minimum with glibc's exp, and says so: NotConverged, without
+    // uncertainties. It may only ever report Fitted at the least-squares minimum (#406).
     EXPECT_LT(corrected.rmsDeviation, evaluated.rmsDeviation);
-    EXPECT_TRUE(corrected.status == FitStatus::NotConverged || corrected.status == FitStatus::Fitted);
     EXPECT_LT(corrected.parameters[1], start[1]);
-    if (corrected.status == FitStatus::NotConverged)
+    expectMinimumOrNoEstimate(corrected, exponentialLeastSquares(x, y, {1.5, -0.3, 0.2}));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Corrected reports Fitted only at a minimum, whatever the magnitude of the start or the data (#406).
+
+/// MoTrack #406's line: y = 2x + 1 plus a wiggle of 0.01 at x = 0..20, times `factor`.
+std::vector<double> issueLine(std::span<const double> x, double factor)
+{
+    std::vector<double> y;
+    for (const double xi : x)
     {
-        EXPECT_TRUE(
-            std::ranges::none_of(corrected.uncertaintyStatus, [](UncertaintyStatus s) { return s == UncertaintyStatus::Estimated; }));
-        EXPECT_TRUE(corrected.uncertaintyBand.empty());
+        y.push_back((2 * xi) + 1);
+    }
+    y = wiggle(std::move(y), 0.01);
+    for (double& value : y)
+    {
+        value *= factor;
+    }
+    return y;
+}
+
+struct LeastSquares
+{
+    std::vector<double> parameters;
+    std::vector<double> sigmas;
+    double rms = 0.0;
+};
+
+/// Least squares for A*x + B with B fixed: A = sum x (y - B) / sum x^2, with the standard error of A.
+LeastSquares slopeLeastSquares(std::span<const double> x, std::span<const double> y, double intercept)
+{
+    double sxy = 0;
+    double sxx = 0;
+    for (std::size_t i = 0; i < x.size(); ++i)
+    {
+        sxy += x[i] * (y[i] - intercept);
+        sxx += x[i] * x[i];
+    }
+    const double slope = sxy / sxx;
+    double residuals = 0;
+    for (std::size_t i = 0; i < x.size(); ++i)
+    {
+        const double residual = y[i] - intercept - (slope * x[i]);
+        residuals += residual * residual;
+    }
+    const auto count = static_cast<double>(x.size());
+    return {.parameters = {slope, intercept}, .sigmas = {std::sqrt(residuals / (count - 1) / sxx)}, .rms = std::sqrt(residuals / count)};
+}
+
+/// Least squares for a*f(x) + c from the 2x2 normal equations: the line (f = x) and the exponential with a fixed rate.
+template <typename Basis> LeastSquares linearLeastSquares(std::span<const double> x, std::span<const double> y, const Basis& basis)
+{
+    double sff = 0;
+    double sf = 0;
+    double sfy = 0;
+    double sy = 0;
+    const auto count = static_cast<double>(x.size());
+    for (std::size_t i = 0; i < x.size(); ++i)
+    {
+        const double f = basis(x[i]);
+        sff += f * f;
+        sf += f;
+        sfy += f * y[i];
+        sy += y[i];
+    }
+    const double determinant = (sff * count) - (sf * sf);
+    const double a = ((sfy * count) - (sf * sy)) / determinant;
+    const double c = ((sff * sy) - (sf * sfy)) / determinant;
+    double residuals = 0;
+    for (std::size_t i = 0; i < x.size(); ++i)
+    {
+        const double residual = y[i] - (a * basis(x[i])) - c;
+        residuals += residual * residual;
+    }
+    const double variance = residuals / (count - 2);
+    return {.parameters = {a, c},
+            .sigmas = {std::sqrt(variance * count / determinant), std::sqrt(variance * sff / determinant)},
+            .rms = std::sqrt(residuals / count)};
+}
+
+void expectRelative(double expected, double actual, double relative, const char* what)
+{
+    EXPECT_LE(std::abs(actual - expected), relative * std::abs(expected)) << what << ": " << actual << " instead of " << expected;
+}
+
+void expectNoEstimate(const FitResult& result)
+{
+    EXPECT_TRUE(std::ranges::none_of(result.uncertaintyStatus, [](UncertaintyStatus s) { return s == UncertaintyStatus::Estimated; }));
+    EXPECT_TRUE(std::ranges::all_of(result.uncertainties, [](double sigma) { return sigma == 0 || std::isnan(sigma); }));
+    EXPECT_TRUE(result.uncertaintyBand.empty());
+}
+
+/// A fit is either at the least-squares minimum and Fitted, or says that it is not a minimum and estimates nothing.
+void expectMinimumOrNoEstimate(const FitResult& result, std::span<const double> minimum)
+{
+    if (result.status == FitStatus::Fitted)
+    {
+        expectNear(minimum, result.parameters, 1e-5);
+        return;
+    }
+    EXPECT_TRUE(result.status == FitStatus::NotConverged || result.status == FitStatus::NotImproved) << static_cast<int>(result.status);
+    expectNoEstimate(result);
+}
+
+/// Magnitudes from the smallest to nearly the largest double, each also negated by the tests.
+constexpr std::array START_MAGNITUDES = {0.0,  1e-300, 1e-100, 1e-20, 1e-6, 1e-3,  1.0,   50.0,  1e3,   1e6,  1e9,
+                                         1e12, 1e13,   1e16,   1e20,  1e50, 1e100, 1e160, 1e200, 1e250, 1e300};
+
+/// Refitting from a Fitted result leaves it in place: Fitted again, the parameters within `relative` and no
+/// deviation lower by more than one part in a million.
+void expectRefitStays(const FitFunction& f,
+                      const FitResult& result,
+                      std::span<const double> x,
+                      std::span<const double> y,
+                      const FitOptions& how,
+                      double relative)
+{
+    FitOptions again = how;
+    again.start = FitStart::FromCurrent;
+    const FitResult refit = fitCurve(withValues(f, result.parameters), x, y, again);
+    EXPECT_EQ(refit.status, FitStatus::Fitted);
+    ASSERT_EQ(refit.parameters.size(), result.parameters.size());
+    for (std::size_t i = 0; i < refit.parameters.size(); ++i)
+    {
+        expectRelative(result.parameters[i], refit.parameters[i], relative, "refitted parameter");
+    }
+    EXPECT_GE(refit.rmsDeviation, result.rmsDeviation * (1 - 1e-6));
+}
+
+TEST(CurveFit, CorrectedLineReachesItsMinimumFromEveryStartingMagnitude)
+{
+    // MoTrack #406: with B fixed, A starting at 1e200 ended at 1.16e199 and A = 1e20 at 2.5e12 +/- 5.6e11, both
+    // Fitted, because a step that is small relative to |A|^2 counted as convergence. The model is a quadratic in A
+    // with its minimum at A = 2.0000384, evaluated with + - * / only, so every platform computes the same fit.
+    const auto x = grid(0, 1, 21);
+    const auto y = issueLine(x, 1.0);
+    const LeastSquares expected = slopeLeastSquares(x, y, 1.0);
+    ASSERT_NEAR(expected.parameters[0], 2.0, 1e-3);
+    const FitFunction line = builtInFit(BuiltInFit::Line);
+    FitOptions how = options(FitDialect::Corrected, FitStart::FromCurrent);
+    how.fixed = {false, true};
+    for (const double magnitude : START_MAGNITUDES)
+    {
+        for (const double sign : {1.0, -1.0})
+        {
+            const double start = sign * magnitude;
+            SCOPED_TRACE(start);
+            const FitResult result = fitCurve(withValues(line, std::vector<double>{start, 1.0}), x, y, how);
+            ASSERT_EQ(result.status, FitStatus::Fitted);
+            expectRelative(expected.parameters[0], result.parameters[0], 1e-9, "A");
+            EXPECT_EQ(result.parameters[1], 1.0);
+            expectRelative(expected.rms, result.rmsDeviation, 1e-9, "rms");
+            ASSERT_EQ(result.uncertaintyStatus, (std::vector<UncertaintyStatus>{UncertaintyStatus::Estimated, UncertaintyStatus::Fixed}));
+            expectRelative(expected.sigmas[0], result.uncertainties[0], 1e-3, "sigma A");
+            EXPECT_EQ(result.uncertaintyBand.size(), 2U);
+            expectRefitStays(line, result, x, y, how, 1e-9);
+        }
+    }
+}
+
+TEST(CurveFit, CorrectedFitsDataOfEveryMagnitude)
+{
+    // The same line in other units. The minimizers' derivative step of (|p| + 1) / 1e5 does not register in data of
+    // 1e13 (the start came back as Fitted), their step tolerance of 1e-12 exceeds every step in data of 1e-20, and
+    // squares of data of 1e170 overflow (#372, #406). The fit is the unit fit times the factor.
+    const auto x = grid(0, 1, 21);
+    const auto unit = issueLine(x, 1.0);
+    const LeastSquares slope = slopeLeastSquares(x, unit, 1.0);
+    const LeastSquares both = linearLeastSquares(x, unit, [](double xi) { return xi; });
+    const FitFunction line = builtInFit(BuiltInFit::Line);
+    FitFunction user;
+    user.expression = "m*x+b";
+    user.parameters = {parameter("m", 0), parameter("b", 0)};
+    user.model = [](double xi, std::span<const double> p)
+    {
+        return (p[0] * xi) + p[1];
+    };
+    for (const double factor : {1e-170, 1e-100, 1e-20, 1e-6, 1e3, 1e6, 1e10, 1e13, 1e20, 1e100, 1e170})
+    {
+        SCOPED_TRACE(factor);
+        const auto y = issueLine(x, factor);
+        // The squares of the deviations are representable: chi squared, and so the uncertainty, can be computed.
+        const bool squares = factor > 1e-140 && factor < 1e140;
+        FitOptions how = options(FitDialect::Corrected, FitStart::FromCurrent);
+        how.fixed = {false, true};
+        const FitResult fixed = fitCurve(withValues(line, std::vector<double>{1.0, factor}), x, y, how);
+        ASSERT_EQ(fixed.status, FitStatus::Fitted);
+        expectRelative(slope.parameters[0] * factor, fixed.parameters[0], 1e-9, "A");
+        expectRelative(slope.rms * factor, fixed.rmsDeviation, 1e-9, "rms");
+        if (squares)
+        {
+            ASSERT_EQ(fixed.uncertaintyStatus, (std::vector<UncertaintyStatus>{UncertaintyStatus::Estimated, UncertaintyStatus::Fixed}));
+            expectRelative(slope.sigmas[0] * factor, fixed.uncertainties[0], 1e-3, "sigma A");
+        }
+        else
+        {
+            expectNoEstimate(fixed);
+        }
+        expectRefitStays(line, fixed, x, y, how, 1e-9);
+
+        const FitOptions free = options(FitDialect::Corrected, FitStart::FromCurrent);
+        const FitResult fitted = fitCurve(user, x, y, free);
+        ASSERT_EQ(fitted.status, FitStatus::Fitted);
+        expectRelative(both.parameters[0] * factor, fitted.parameters[0], 1e-9, "m");
+        expectRelative(both.parameters[1] * factor, fitted.parameters[1], 1e-9, "b");
+        expectRelative(both.rms * factor, fitted.rmsDeviation, 1e-9, "rms");
+        if (squares)
+        {
+            ASSERT_EQ(fitted.uncertaintyStatus,
+                      (std::vector<UncertaintyStatus>{UncertaintyStatus::Estimated, UncertaintyStatus::Estimated}));
+            expectRelative(both.sigmas[0] * factor, fitted.uncertainties[0], 1e-3, "sigma m");
+            expectRelative(both.sigmas[1] * factor, fitted.uncertainties[1], 1e-3, "sigma b");
+        }
+        else
+        {
+            expectNoEstimate(fitted);
+        }
+        expectRefitStays(user, fitted, x, y, free, 1e-9);
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialIsFittedOnlyAtItsMinimum)
+{
+    const auto x = grid(0, 0.5, 21);
+    const FitFunction exponential = builtInFit(BuiltInFit::Exponential);
+    const auto y = wiggle(evaluate(exponential, std::vector<double>{1.5, -0.3, 0.2}, x), 0.01);
+    const std::vector<double> minimum = exponentialLeastSquares(x, y, {1.5, -0.3, 0.2});
+    const FitOptions how = options(FitDialect::Corrected, FitStart::FromCurrent);
+    // MoTrack #406: from A = 1e200 the first port reported Fitted with A unchanged. Three coupled parameters do
+    // not all recover from a start 200 orders of magnitude away: with glibc's exp the fit ends where A and C
+    // cancel to rounding (2e185 and -2e185) and reports NotConverged. Another exp may take another path, but
+    // Fitted is reported at the minimum only.
+    const std::vector<double> huge{1e200, -0.3, 0.2};
+    FitOptions manual = how;
+    manual.autofit = false;
+    const double startRms = fitCurve(withValues(exponential, huge), x, y, manual).rmsDeviation;
+    const FitResult far = fitCurve(withValues(exponential, huge), x, y, how);
+    expectMinimumOrNoEstimate(far, minimum);
+    ASSERT_TRUE(std::isfinite(far.rmsDeviation));
+    EXPECT_LT(far.rmsDeviation, startRms * 1e-20);
+    // Data of 1e170: the first port returned the start (1, -1, 0), from scratch as well, as Fitted. In normalized
+    // units this is the ordinary fit, so it converges; chi squared overflows, so there is no uncertainty.
+    constexpr double FACTOR = 1e170;
+    std::vector<double> large = y;
+    for (double& value : large)
+    {
+        value *= FACTOR;
+    }
+    double residuals = 0;
+    for (std::size_t i = 0; i < x.size(); ++i)
+    {
+        const double residual = y[i] - exponential.model(x[i], minimum);
+        residuals += residual * residual;
+    }
+    const double rms = std::sqrt(residuals / static_cast<double>(x.size()));
+    for (const FitStart start : {FitStart::FromCurrent, FitStart::FromScratch})
+    {
+        SCOPED_TRACE(static_cast<int>(start));
+        const FitResult result = fitCurve(exponential, x, large, options(FitDialect::Corrected, start));
+        ASSERT_EQ(result.status, FitStatus::Fitted);
+        expectRelative(minimum[0] * FACTOR, result.parameters[0], 1e-5, "A");
+        expectRelative(minimum[1], result.parameters[1], 1e-5, "B");
+        expectRelative(minimum[2] * FACTOR, result.parameters[2], 1e-5, "C");
+        expectRelative(rms * FACTOR, result.rmsDeviation, 1e-6, "rms");
+        expectNoEstimate(result);
+    }
+}
+
+TEST(CurveFit, CorrectedFittedResultsAreMinima)
+{
+    // Three problems with one minimum each (linear in their free parameters), from starts spanning the doubles in
+    // both signs and in mixed magnitudes. Every result must be Fitted, agree with independent least squares to
+    // 1e-9 and stay within 1e-9 when refitted; a result that is not Fitted would have to say so and estimate nothing.
+    const auto x = grid(0, 1, 21);
+    const auto y = issueLine(x, 1.0);
+    FitFunction user;
+    user.expression = "m*x+b";
+    user.parameters = {parameter("m", 0), parameter("b", 0)};
+    user.model = [](double xi, std::span<const double> p)
+    {
+        return (p[0] * xi) + p[1];
+    };
+    const FitOptions free = options(FitDialect::Corrected, FitStart::FromCurrent);
+    const LeastSquares line = linearLeastSquares(x, y, [](double xi) { return xi; });
+    const std::vector<std::pair<double, double>> pairs = {{0, 0},
+                                                          {1e200, 1e-20},
+                                                          {-1e20, 1e20},
+                                                          {1e-300, -1e300},
+                                                          {1e300, 1e300},
+                                                          {-1e150, 1e160},
+                                                          {1e13, -1e13},
+                                                          {1e-20, 1e-20},
+                                                          {1e6, -1e-6},
+                                                          {-1e250, 3},
+                                                          {5, 1e200},
+                                                          {-1e-100, -1e100}};
+    int fitted = 0;
+    const auto check = [&fitted](const FitFunction& f,
+                                 const FitResult& result,
+                                 std::span<const double> expected,
+                                 std::span<const double> xs,
+                                 std::span<const double> ys,
+                                 const FitOptions& how)
+    {
+        if (result.status != FitStatus::Fitted)
+        {
+            ADD_FAILURE() << "status " << static_cast<int>(result.status);
+            expectNoEstimate(result);
+            return;
+        }
+        ++fitted;
+        for (std::size_t i = 0; i < expected.size(); ++i)
+        {
+            expectRelative(expected[i], result.parameters[i], 1e-9, "parameter");
+        }
+        expectRefitStays(f, result, xs, ys, how, 1e-9);
+    };
+    for (const auto& [m, b] : pairs)
+    {
+        SCOPED_TRACE(testing::Message() << "m*x+b from " << m << ", " << b);
+        const FitResult result = fitCurve(withValues(user, std::vector<double>{m, b}), x, y, free);
+        check(user, result, line.parameters, x, y, free);
+        if (result.status == FitStatus::Fitted)
+        {
+            expectRelative(line.sigmas[0], result.uncertainties[0], 1e-3, "sigma m");
+            expectRelative(line.sigmas[1], result.uncertainties[1], 1e-3, "sigma b");
+        }
+    }
+    // A*exp(B*x)+C with the rate fixed is linear in A and C.
+    const auto xe = grid(0, 0.5, 21);
+    const FitFunction exponential = builtInFit(BuiltInFit::Exponential);
+    const auto ye = wiggle(evaluate(exponential, std::vector<double>{1.5, -0.3, 0.2}, xe), 0.01);
+    const LeastSquares decay = linearLeastSquares(xe, ye, [](double xi) { return std::exp(-0.3 * xi); });
+    FitOptions rateFixed = free;
+    rateFixed.fixed = {false, true, false};
+    for (const auto& [a, c] : pairs)
+    {
+        SCOPED_TRACE(testing::Message() << "A*exp(-0.3*x)+C from " << a << ", " << c);
+        const FitResult result = fitCurve(withValues(exponential, std::vector<double>{a, -0.3, c}), xe, ye, rateFixed);
+        check(exponential, result, std::vector<double>{decay.parameters[0], -0.3, decay.parameters[1]}, xe, ye, rateFixed);
+        if (result.status == FitStatus::Fitted)
+        {
+            expectRelative(decay.sigmas[0], result.uncertainties[0], 1e-3, "sigma A");
+            expectRelative(decay.sigmas[1], result.uncertainties[2], 1e-3, "sigma C");
+        }
+    }
+    EXPECT_EQ(fitted, static_cast<int>(2 * pairs.size()));
+}
+
+TEST(CurveFit, CorrectedPolynomialUncertaintiesAreFiniteForExtremeData)
+{
+    // The closed-form fit summed squared residuals, which overflow for data of 1e170: both standard errors of the
+    // line were infinite and Estimated, with a band (#406). Squares of data of 1e-170 vanish: the rms was 0.
+    const auto x = grid(0, 1, 21);
+    const auto unit = issueLine(x, 1.0);
+    for (const BuiltInFit kind : {BuiltInFit::Line, BuiltInFit::Parabola})
+    {
+        const FitFunction polynomial = builtInFit(kind);
+        const std::size_t count = polynomial.parameters.size();
+        const FitResult reference = fitCurve(polynomial, x, unit, options(FitDialect::Corrected));
+        ASSERT_EQ(reference.status, FitStatus::Fitted);
+        ASSERT_EQ(reference.uncertaintyBand.size(), 2 * count);
+        for (const double factor : {1e170, 1e-170})
+        {
+            SCOPED_TRACE(testing::Message() << polynomial.name << " times " << factor);
+            const FitResult result = fitCurve(polynomial, x, issueLine(x, factor), options(FitDialect::Corrected));
+            ASSERT_EQ(result.status, FitStatus::Fitted);
+            EXPECT_EQ(result.method, FitMethod::ClosedForm);
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                expectRelative(reference.parameters[i] * factor, result.parameters[i], 1e-9, "coefficient");
+            }
+            expectRelative(reference.rmsDeviation * factor, result.rmsDeviation, 1e-9, "rms");
+            if (factor < 1)
+            {
+                // The squared correlation of such data underflows as well, which discards the uncertainties as it
+                // does for constant y.
+                continue;
+            }
+            ASSERT_EQ(result.uncertaintyStatus, std::vector<UncertaintyStatus>(count, UncertaintyStatus::Estimated));
+            ASSERT_EQ(result.uncertaintyBand.size(), 2 * count);
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                expectRelative(reference.uncertainties[i] * factor, result.uncertainties[i], 1e-9, "sigma");
+                for (std::size_t k = 0; k < count; ++k)
+                {
+                    for (const std::size_t set : {2 * i, (2 * i) + 1})
+                    {
+                        EXPECT_NEAR(result.uncertaintyBand[set][k],
+                                    reference.uncertaintyBand[set][k] * factor,
+                                    1e-9 * factor * std::abs(reference.parameters[k]))
+                            << set << " " << k;
+                    }
+                }
+            }
+        }
+    }
+    // A variance that overflows although the residuals' squares do not (residuals of 1e148 over an x range of 2e-9)
+    // is computed in units of the largest residual too.
+    {
+        const auto narrow = grid(0, 1e-10, 21);
+        const FitResult reference = fitCurve(builtInFit(BuiltInFit::Line), narrow, unit, options(FitDialect::Corrected));
+        const FitResult result = fitCurve(builtInFit(BuiltInFit::Line), narrow, issueLine(x, 1e150), options(FitDialect::Corrected));
+        ASSERT_EQ(result.status, FitStatus::Fitted);
+        ASSERT_EQ(result.uncertaintyStatus, (std::vector<UncertaintyStatus>{UncertaintyStatus::Estimated, UncertaintyStatus::Estimated}));
+        ASSERT_EQ(reference.uncertainties.size(), 2U);
+        EXPECT_GT(result.uncertainties[0], 1e154);
+        expectRelative(reference.uncertainties[0] * 1e150, result.uncertainties[0], 1e-9, "sigma A");
+        expectRelative(reference.uncertainties[1] * 1e150, result.uncertainties[1], 1e-9, "sigma B");
+        EXPECT_EQ(result.uncertaintyBand.size(), 4U);
+    }
+    // A standard error that is itself too large for a double is undetermined, not an infinite estimate, and no band
+    // is drawn from sets that overflow. y is symmetric about the middle x, so the slope is zero to rounding; x in steps
+    // of 5e-161 puts its standard error at about 1e309.
+    const auto narrow = grid(0, 5e-161, 21);
+    std::vector<double> y;
+    y.reserve(narrow.size());
+    for (std::size_t i = 0; i < narrow.size(); ++i)
+    {
+        y.push_back(1e150 * std::cos(1.7 * (static_cast<double>(i) - 10)));
+    }
+    const FitResult result = fitCurve(builtInFit(BuiltInFit::Line), narrow, y, options(FitDialect::Corrected));
+    ASSERT_EQ(result.status, FitStatus::Fitted);
+    EXPECT_TRUE(std::isfinite(result.parameters[0]));
+    ASSERT_EQ(result.uncertaintyStatus, (std::vector<UncertaintyStatus>{UncertaintyStatus::Undetermined, UncertaintyStatus::Estimated}));
+    EXPECT_EQ(result.uncertainties[0], 0.0);
+    EXPECT_TRUE(std::isfinite(result.uncertainties[1]));
+    EXPECT_GT(result.uncertainties[1], 0.0);
+    for (const auto& set : result.uncertaintyBand)
+    {
+        EXPECT_TRUE(std::ranges::all_of(set, [](double value) { return std::isfinite(value); }));
+    }
+}
+
+TEST(CurveFit, CancellationIsPolledWhileCorrectedContinuesToAMinimum)
+{
+    // From A = 1e200 nearly all the work is the continuation in normalized units, which polls like the minimizers:
+    // with 4096 points every evaluation of the deviation asks.
+    const auto x = grid(0, 1, 4096);
+    const auto y = issueLine(x, 1.0);
+    const FitFunction line = withValues(builtInFit(BuiltInFit::Line), std::vector<double>{1e200, 1.0});
+    FitOptions how = options(FitDialect::Corrected, FitStart::FromCurrent);
+    how.fixed = {false, true};
+    int polls = 0;
+    how.cancelled = [&polls]
+    {
+        ++polls;
+        return false;
+    };
+    ASSERT_EQ(fitCurve(line, x, y, how).status, FitStatus::Fitted);
+    const int total = polls;
+    ASSERT_GT(total, 300);
+    for (const int limit : {100, 200, total - 100})
+    {
+        polls = 0;
+        how.cancelled = [&polls, limit]
+        {
+            return ++polls > limit;
+        };
+        const FitResult result = fitCurve(line, x, y, how);
+        EXPECT_EQ(result.status, FitStatus::Cancelled) << limit;
+        EXPECT_EQ(result.parameters, (std::vector<double>{1e200, 1.0})) << limit;
+        EXPECT_LE(polls, limit + 1) << limit;
     }
 }
 
