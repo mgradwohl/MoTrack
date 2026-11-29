@@ -39,9 +39,9 @@ bytes change only once, in B3.5, as §1 describes.
 - After B2.4a, edits pass through `TrackEdits`' index-based façade over B2.2's commands and the consumers in
   [What LegacyProject keeps until B3](tracker-document.md#what-legacyproject-keeps-until-b3) read `legacyView`.
   After B2.4b export composes from typed state, with B1's composition as a required comparison; after B2.5
-  native files are version 7, and versions 1–6 open through the reduced model. B2.4a removes B2.1's
-  `DocumentParts::trackOrder`; until then B2.2's commands keep it equal to the export order, so B2.5 never reads or
-  writes it.
+  native files are version 7, and versions 1–6 open through the reduced model. The type switch keeps B2.1's
+  `DocumentParts::trackOrder`; B2.4a's follow-up, a separate slice before B3, removes it. Until then B2.2's commands
+  keep it equal to the export order, so B2.5 never reads or writes it.
 - Production code has had no QDom since B1 ([#294](https://github.com/mgradwohl/MoTrack/pull/294)). The "QDom
   writer" of the plan is B1's edit composition in `tracker_writer.cpp` and `tracker_rename.cpp`, which descends
   from it: it diffs a fresh `LegacyProject` import against the live one. QDom remains only in test snippet
@@ -64,9 +64,9 @@ Tracker itself appends a created track in creation order (`TActions.addTrack` �
 `addDrawable`), so during a session the lists differ when point masses and vectors are created alternately. B3.5
 switches export and rows together to ascending identity across families, which is creation order, as a documented
 change of the bytes exported for documents that create both kinds. No separate presentation order exists, so rows
-have one source: B2.4a removes `DocumentParts::trackOrder` and its validation, and its v1–6 conversion compares
-each family's tracks by identity, so a stored list order that differs from the export order is not a conversion
-failure. Native v7 stores no presentation order either ([B2 design](tracker-document.md#envelope)).
+have one source: B2.4a's follow-up removes `DocumentParts::trackOrder` and its validation, and makes the v1–6
+conversion compare each family's tracks by identity, so a stored list order that differs from the export order is
+not a conversion failure. Native v7 stores no presentation order either ([B2 design](tracker-document.md#envelope)).
 
 **Groups and kinds.** Rows are grouped as Tracker's Select menu groups them: user tracks, then the tracks that
 `TrackerPanel.getUserTracks` leaves out (the axes, calibration and measuring tools and perspective tracks), using
@@ -438,7 +438,7 @@ The review of [PR #351](https://github.com/mgradwohl/MoTrack/pull/351) adopted t
 
 1. **Preserved (Unknown) tracks are rows**, read-only, grouped by the Qt-free class table and limited by the
    enablement table of §1. Tracker lists every track, and the plan asks MoTrack to show what it preserves.
-2. **Rows follow the export order**, with no separately stored presentation order: B2.4a removes
+2. **Rows follow the export order**, with no separately stored presentation order: B2.4a's follow-up removes
    `DocumentParts::trackOrder`, and B1's created-track order stays until B3.5b, which switches export and rows to
    ascending identity as a documented byte change (§1).
 3. **Undo and redo select a track only when they restore it**; otherwise the selection stays and the status bar

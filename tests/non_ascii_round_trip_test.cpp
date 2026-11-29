@@ -12,6 +12,7 @@
 #include "filesystem_path.hpp"
 #include "image_sequence.hpp"
 #include "legacy_project.hpp"
+#include "reduced_documents.hpp"
 #include "track_edits.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
@@ -133,10 +134,12 @@ TEST_F(NonAsciiRoundTrip, LinkedImagesProjectSavesAndReopensAsTrackerAndNative)
     auto prepared = motrack::prepareWorkspaceInput(input);
     ASSERT_TRUE(prepared.document);
     auto document = prepared.document->document;
-    ASSERT_EQ(document.project.clip.mediaReferences.size(), 4u);
-    EXPECT_EQ(QString::fromStdString(document.project.clip.mediaReferences.front()), images + '/' + arabic() + " 0.png");
+    ASSERT_EQ(motrack::test::reduced(document.project).clip.mediaReferences.size(), 4u);
+    EXPECT_EQ(QString::fromStdString(motrack::test::reduced(document.project).clip.mediaReferences.front()),
+              images + '/' + arabic() + " 0.png");
     // Images open by their non-ASCII paths.
-    const auto sequence = motrack::ImageSequence::open(prepared.mediaProjectPath, document.project.clip, document.mediaLocations);
+    const auto sequence =
+        motrack::ImageSequence::open(prepared.mediaProjectPath, motrack::test::reduced(document.project).clip, document.mediaLocations);
     if (!sequence)
     {
         FAIL() << "The renamed images did not open.";
@@ -153,7 +156,7 @@ TEST_F(NonAsciiRoundTrip, LinkedImagesProjectSavesAndReopensAsTrackerAndNative)
     const auto reopened = motrack::readTrackerProject(motrack::toFilesystemPath(standard)).project;
     EXPECT_EQ(reopened.pointMasses.front().mass, 9.5);
     EXPECT_EQ(QString::fromStdString(reopened.pointMasses.front().name), arabic() + ' ' + emoji());
-    EXPECT_EQ(reopened.clip.mediaReferences, document.project.clip.mediaReferences);
+    EXPECT_EQ(reopened.clip.mediaReferences, motrack::test::reduced(document.project).clip.mediaReferences);
 
     const auto native = path(cjk() + ' ' + latin() + ".motrack");
     auto snapshot = document;
@@ -162,9 +165,11 @@ TEST_F(NonAsciiRoundTrip, LinkedImagesProjectSavesAndReopensAsTrackerAndNative)
     auto nativeInput = motrack::prepareWorkspaceInput(native);
     ASSERT_TRUE(nativeInput.document);
     const auto& restored = nativeInput.document->document;
-    EXPECT_EQ(restored.project.pointMasses.front().mass, 9.5);
-    EXPECT_EQ(restored.project.pointMasses.front().name, document.project.pointMasses.front().name);
-    const auto media = motrack::workspaceMediaPath(restored, nativeInput.mediaProjectPath, restored.project.clip.mediaReferences.front());
+    EXPECT_EQ(motrack::test::reduced(restored.project).pointMasses.front().mass, 9.5);
+    EXPECT_EQ(motrack::test::reduced(restored.project).pointMasses.front().name,
+              motrack::test::reduced(document.project).pointMasses.front().name);
+    const auto media = motrack::workspaceMediaPath(
+        restored, nativeInput.mediaProjectPath, motrack::test::reduced(restored.project).clip.mediaReferences.front());
     EXPECT_TRUE(QFileInfo(media).isFile()) << media.toStdString();
 }
 
@@ -195,7 +200,10 @@ TEST_F(NonAsciiRoundTrip, ArchiveWithNonAsciiNameAndMembersSavesAndReopens)
     const auto& archived = prepared.group->document(ids.front());
     const auto archive = archived.archivePayload;
     ASSERT_TRUE(archive);
-    EXPECT_TRUE(QFileInfo(QDir(archive->root()).filePath(QString::fromStdString(archived.project.clip.mediaReferences.front()))).isFile());
+    EXPECT_TRUE(
+        QFileInfo(
+            QDir(archive->root()).filePath(QString::fromStdString(motrack::test::reduced(archived.project).clip.mediaReferences.front())))
+            .isFile());
     ASSERT_TRUE(prepared.group->history(ids.front()).setPointMassValue(prepared.group->project(ids.front()), 0, 7.25));
     const auto snapshot = prepared.group->prepareSave().snapshot;
 
@@ -218,7 +226,7 @@ TEST_F(NonAsciiRoundTrip, ArchiveWithNonAsciiNameAndMembersSavesAndReopens)
     const auto restored = nativeInput.group->prepareSave().snapshot;
     ASSERT_EQ(restored.members.size(), 1u);
     EXPECT_EQ(restored.members.front().member, projectMember.toStdString());
-    EXPECT_EQ(restored.members.front().document.project.pointMasses.front().mass, 7.25);
+    EXPECT_EQ(motrack::test::reduced(restored.members.front().document.project).pointMasses.front().mass, 7.25);
     EXPECT_EQ(restored.archive->sourceDigest(), snapshot.archive->sourceDigest());
 }
 
@@ -294,10 +302,11 @@ TEST_F(NonAsciiRoundTrip, ArchiveSavesKeepStoredNamesAndReferencesInEitherNormal
         const auto archive = archived.archivePayload;
         ASSERT_TRUE(archive);
         EXPECT_EQ(archive->projects(), QStringList{identity});
-        ASSERT_EQ(archived.project.clip.mediaReferences.size(), 4u);
+        ASSERT_EQ(motrack::test::reduced(archived.project).clip.mediaReferences.size(), 4u);
         for (int frame = 0; frame < 4; ++frame)
         {
-            const auto reference = QString::fromStdString(archived.project.clip.mediaReferences[static_cast<std::size_t>(frame)]);
+            const auto reference =
+                QString::fromStdString(motrack::test::reduced(archived.project).clip.mediaReferences[static_cast<std::size_t>(frame)]);
             EXPECT_EQ(reference, identities[frame]);
             EXPECT_EQ(readAll(QDir(archive->root()).filePath(reference)), frameBytes(frame));
             EXPECT_TRUE(archive->memberMatchesSource(reference.normalized(Form::NormalizationForm_D)));
@@ -326,9 +335,10 @@ TEST_F(NonAsciiRoundTrip, ArchiveSavesKeepStoredNamesAndReferencesInEitherNormal
                   motrack::parseLegacyProject(xml.toStdString()).clip.mediaReferences);
         EXPECT_EQ(trackerFindsEveryImage(motrack::test::storedMemberNames(saved), stored.front(), savedXml), trackerOpensMedia);
         auto restored = motrack::importTrackerDocument(reopened.projectPath(identity));
-        EXPECT_EQ(restored.project.pointMasses.front().mass, 7.25);
+        EXPECT_EQ(motrack::test::reduced(restored.project).pointMasses.front().mass, 7.25);
         reopened.resolveMedia(restored.project, identity);
-        EXPECT_EQ(restored.project.clip.mediaReferences, archived.project.clip.mediaReferences);
+        EXPECT_EQ(motrack::test::reduced(restored.project).clip.mediaReferences,
+                  motrack::test::reduced(archived.project).clip.mediaReferences);
         for (const auto& member : identities)
         {
             EXPECT_TRUE(reopened.memberMatchesSource(member));
@@ -343,7 +353,7 @@ TEST_F(NonAsciiRoundTrip, ArchiveSavesKeepStoredNamesAndReferencesInEitherNormal
         const auto nativeSnapshot = nativeInput.group->prepareSave().snapshot;
         ASSERT_EQ(nativeSnapshot.members.size(), 1u);
         EXPECT_EQ(QString::fromStdString(nativeSnapshot.members.front().member), identity);
-        EXPECT_EQ(nativeSnapshot.members.front().document.project.pointMasses.front().mass, 7.25);
+        EXPECT_EQ(motrack::test::reduced(nativeSnapshot.members.front().document.project).pointMasses.front().mass, 7.25);
         EXPECT_TRUE(readAll(nativeSnapshot.archive->sourcePath()) == original);
         const auto resaved =
             path(QStringLiteral("resaved %1%2.trz").arg(static_cast<int>(forms.members)).arg(static_cast<int>(forms.references)));
@@ -382,10 +392,11 @@ TEST_F(NonAsciiRoundTrip, ArchiveWithUnflaggedUtf8NamesOpensSavesAndReopens)
     const auto& archived = prepared.group->document(ids.front());
     EXPECT_EQ(QString::fromStdString(archived.archiveMember.value_or("")), projectName);
     ASSERT_TRUE(archived.archivePayload);
-    ASSERT_EQ(archived.project.clip.mediaReferences.size(), 4u);
+    ASSERT_EQ(motrack::test::reduced(archived.project).clip.mediaReferences.size(), 4u);
     for (int frame = 0; frame < 4; ++frame)
     {
-        const auto reference = QString::fromStdString(archived.project.clip.mediaReferences[static_cast<std::size_t>(frame)]);
+        const auto reference =
+            QString::fromStdString(motrack::test::reduced(archived.project).clip.mediaReferences[static_cast<std::size_t>(frame)]);
         EXPECT_EQ(reference.toUtf8(), stored[static_cast<std::size_t>(frame) + 1]);
         EXPECT_EQ(readAll(QDir(archived.archivePayload->root()).filePath(reference)), frameBytes(frame));
     }
@@ -404,7 +415,8 @@ TEST_F(NonAsciiRoundTrip, ArchiveWithUnflaggedUtf8NamesOpensSavesAndReopens)
     EXPECT_EQ(saved.count(QByteArray("PK\x01\x02\x14\x00\x14\x00\x00\x00", 10)), 5);
     const auto reopened = motrack::TrackerArchive::open(standard);
     ASSERT_EQ(reopened.projects(), QStringList{projectName});
-    EXPECT_EQ(motrack::importTrackerDocument(reopened.projectPath(projectName)).project.pointMasses.front().mass, 7.25);
+    EXPECT_EQ(motrack::test::reduced(motrack::importTrackerDocument(reopened.projectPath(projectName)).project).pointMasses.front().mass,
+              7.25);
     EXPECT_TRUE(reopened.memberMatchesSource(QString::fromUtf8(stored.back())));
 }
 

@@ -1,6 +1,7 @@
 #include "image_sequence.hpp"
 #include "main_window.hpp"
 #include "paired_save.hpp"
+#include "reduced_documents.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
 #include "workspace_document.hpp"
@@ -115,7 +116,7 @@ TEST(ImagePackageWorkspace, ExportsIndexedMovWithoutChangingSaveStateAndReopensW
         window.findChild<QAction*>("undoEdit")->trigger();
         window.findChild<QAction*>("saveProject")->trigger();
         EXPECT_FALSE(window.isWindowModified());
-        EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(native).project.pointMasses.at(0).mass, 2);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).pointMasses.at(0).mass, 2);
         window.findChild<QAction*>("redoEdit")->trigger();
         ASSERT_TRUE(window.exportTrackerArchive(target));
         EXPECT_TRUE(window.isWindowModified());
@@ -127,7 +128,8 @@ TEST(ImagePackageWorkspace, ExportsIndexedMovWithoutChangingSaveStateAndReopensW
     ASSERT_TRUE(QFile::rename(target, moved));
     const auto archive = motrack::TrackerArchive::open(moved);
     EXPECT_EQ(bytes(QDir(archive.root()).filePath("media/movie.mov")), bytes(movieRoot + "constant-rate.mov"));
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(archive.projectPath("experiment.trk")).project.pointMasses.at(0).mass, 5);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::importTrackerDocument(archive.projectPath("experiment.trk")).project).pointMasses.at(0).mass, 5);
     motrack::MainWindow reopened;
     ASSERT_TRUE(reopened.loadProject(moved));
     auto* canvas = reopened.findChild<QWidget*>("videoCanvas");
@@ -139,7 +141,9 @@ TEST(ImagePackageWorkspace, ExportsIndexedMovWithoutChangingSaveStateAndReopensW
     ASSERT_TRUE(QTest::qWaitFor([canvas] { return canvas->accessibleName() == "Frame 3"; }));
     ASSERT_TRUE(editMass(reopened, 7));
     ASSERT_TRUE(reopened.saveTrackerProject(moved));
-    EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(temporary.filePath("moved/portable.motrack")).project.pointMasses.at(0).mass, 7);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::readWorkspaceDocument(temporary.filePath("moved/portable.motrack")).project).pointMasses.at(0).mass,
+        7);
 }
 
 TEST(ImagePackageWorkspace, MovieExportCancellationAndUnsupportedContainersPreserveTheDestination)
@@ -231,7 +235,9 @@ TEST(ImagePackageWorkspace, PreservesPendingPairedArchiveAndCompanionUntilExplic
         EXPECT_EQ(bytes(partial.nativePath), companion);
         EXPECT_TRUE(window.isWindowModified());
         const auto exported = motrack::TrackerArchive::open(target);
-        EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(exported.projectPath("experiment.trk")).project.pointMasses.front().mass, 7);
+        EXPECT_DOUBLE_EQ(
+            motrack::test::reduced(motrack::importTrackerDocument(exported.projectPath("experiment.trk")).project).pointMasses.front().mass,
+            7);
     }
 }
 
@@ -286,8 +292,8 @@ TEST(ImagePackageWorkspace, ExportKeepsDirtyStateUndoAndOrdinarySaveDestinations
         const auto archive = motrack::TrackerArchive::open(target);
         const auto projectPath = archive.projectPath("experiment.trk");
         const auto document = motrack::importTrackerDocument(projectPath);
-        EXPECT_DOUBLE_EQ(document.project.pointMasses.at(0).mass, 5);
-        const auto sequence = motrack::ImageSequence::open(projectPath, document.project.clip);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(document.project).pointMasses.at(0).mass, 5);
+        const auto sequence = motrack::ImageSequence::open(projectPath, motrack::test::reduced(document.project).clip);
         if (!sequence)
             FAIL() << "Exported image sequence could not be reopened.";
         const auto frame = sequence->readStep(0);
@@ -301,11 +307,13 @@ TEST(ImagePackageWorkspace, ExportKeepsDirtyStateUndoAndOrdinarySaveDestinations
         ASSERT_TRUE(editMass(window, 7));
         window.findChild<QAction*>("saveProject")->trigger();
         EXPECT_FALSE(window.isWindowModified());
-        EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(native).project.pointMasses.at(0).mass, 7);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).pointMasses.at(0).mass, 7);
         if (paired)
-            EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(standard).project.pointMasses.at(0).mass, 7);
+            EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(standard).project).pointMasses.at(0).mass, 7);
         const auto portable = motrack::TrackerArchive::open(target);
-        EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(portable.projectPath("experiment.trk")).project.pointMasses.at(0).mass, 5);
+        EXPECT_DOUBLE_EQ(
+            motrack::test::reduced(motrack::importTrackerDocument(portable.projectPath("experiment.trk")).project).pointMasses.at(0).mass,
+            5);
     }
 }
 
@@ -411,10 +419,11 @@ TEST(ImagePackageWorkspace, ProgrammaticEditsDuringExportKeepTheirUnsavedState)
     EXPECT_TRUE(window.isWindowModified());
     EXPECT_EQ(window.statusBar()->currentMessage(), "Archive exported. The project changed during export.");
     const auto archive = motrack::TrackerArchive::open(target);
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(archive.projectPath("experiment.trk")).project.pointMasses.at(0).mass, 5);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::importTrackerDocument(archive.projectPath("experiment.trk")).project).pointMasses.at(0).mass, 5);
     const auto native = temporary.filePath("current.motrack");
     ASSERT_TRUE(window.saveWorkspace(native));
-    EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(native).project.pointMasses.at(0).mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).pointMasses.at(0).mass, 7);
 }
 
 TEST(ImagePackageWorkspace, AppliesPreparedProjectOpensAfterExportFinishes)
@@ -423,7 +432,7 @@ TEST(ImagePackageWorkspace, AppliesPreparedProjectOpensAfterExportFinishes)
     QSemaphore entered;
     QSemaphore release;
     auto replacement = motrack::importTrackerDocument(fixture());
-    replacement.project.pointMasses.at(0).mass = 7;
+    motrack::test::changeProject(replacement, [&](motrack::LegacyProject& project) { project.pointMasses.at(0).mass = 7; });
     const auto replacementPath = temporary.filePath("replacement.trk");
     motrack::writeTrackerDocument(replacementPath, replacement, fixture());
     motrack::MainWindow window;
@@ -453,9 +462,10 @@ TEST(ImagePackageWorkspace, AppliesPreparedProjectOpensAfterExportFinishes)
     EXPECT_FALSE(window.isWindowModified());
     const auto native = temporary.filePath("replacement.motrack");
     ASSERT_TRUE(window.saveWorkspace(native));
-    EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(native).project.pointMasses.at(0).mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).pointMasses.at(0).mass, 7);
     const auto archive = motrack::TrackerArchive::open(target);
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(archive.projectPath("experiment.trk")).project.pointMasses.at(0).mass, 2);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::importTrackerDocument(archive.projectPath("experiment.trk")).project).pointMasses.at(0).mass, 2);
 }
 
 TEST(ImagePackageWorkspace, MenuExportsAndRejectsAnObsoleteFilenameDialog)

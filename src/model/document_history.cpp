@@ -51,26 +51,17 @@ bool DocumentHistory::canRedo() const noexcept
     return m_Head < m_Entries.size();
 }
 
-std::expected<void, CommandError> DocumentHistory::apply(TrackerDocument& live, const Command& command)
+void DocumentHistory::reserveEntry()
 {
-    if (!bind(live))
-    {
-        return foreign();
-    }
-    // Reserve the history slot first, so that recording the entry after the document changes cannot fail.
     if (m_Entries.capacity() < m_Head + 1)
     {
         m_Entries.reserve(m_Head + std::max<std::size_t>(1, m_Head / 2));
     }
-    auto prepared = prepare(live, command, {.mode = ApplyMode::New});
-    if (!prepared)
-    {
-        return std::unexpected(std::move(prepared.error()));
-    }
-    const bool allocates = prepared->document.nextObjectId() != live.nextObjectId();
-    Entry entry{.next = std::move(prepared->inverse), .timelineBefore = clipTimeline(live)};
-    // Commit: swaps, destruction of the discarded redo entries and a push into reserved capacity, none of which throw.
-    live.swap(prepared->document);
+}
+
+void DocumentHistory::record(Entry entry) noexcept
+{
+    // Destruction of the discarded redo entries and a push into reserved capacity, neither of which throws.
     for (auto& saved : m_SavedHeads)
     {
         if (saved > m_Head)
@@ -83,12 +74,54 @@ std::expected<void, CommandError> DocumentHistory::apply(TrackerDocument& live, 
     ++m_Head;
     ++m_Revision;
     ++m_DocumentRevision;
+}
+
+std::size_t DocumentHistory::storedValues() const noexcept
+{
+    std::size_t total = 0;
+    for (const auto& entry : m_Entries)
+    {
+        total += model::storedValues(entry.next);
+    }
+    return total;
+}
+
+std::expected<void, CommandError> DocumentHistory::apply(TrackerDocument& live, const Command& command)
+{
+    if (!bind(live))
+    {
+        return foreign();
+    }
+    // Reserve the history slot first, so that recording the entry after the document changes cannot fail.
+    reserveEntry();
+    auto prepared = prepare(live, command, {.mode = ApplyMode::New});
+    if (!prepared)
+    {
+        return std::unexpected(std::move(prepared.error()));
+    }
+    const bool allocates = prepared->document.nextObjectId() != live.nextObjectId();
+    Entry entry{.next = std::move(prepared->inverse), .timelineBefore = clipTimeline(live)};
+    // Commit: a swap and the recording, neither of which throws.
+    live.swap(prepared->document);
+    record(std::move(entry));
     if (allocates)
     {
         // Undo removes the object, but the advanced identity counter must still be saved. (The countdown low-water
         // mark is not saved before native version 7.)
         m_SavedHeads.fill(std::nullopt);
     }
+    return {};
+}
+
+std::expected<void, CommandError> DocumentHistory::recordUnchanged(TrackerDocument& live)
+{
+    if (!bind(live))
+    {
+        return foreign();
+    }
+    reserveEntry();
+    Entry entry{.next = Batch{}, .timelineBefore = clipTimeline(live), .unchanged = true};
+    record(std::move(entry));
     return {};
 }
 
@@ -103,6 +136,13 @@ std::expected<void, CommandError> DocumentHistory::undo(TrackerDocument& live)
         return std::unexpected(CommandError{.code = CommandErrorCode::NothingToUndo, .message = "Nothing to undo."});
     }
     auto& entry = m_Entries[m_Head - 1];
+    if (entry.unchanged)
+    {
+        --m_Head;
+        ++m_Revision;
+        ++m_DocumentRevision;
+        return {};
+    }
     auto prepared = prepare(live, entry.next, {.mode = ApplyMode::Undo, .restoresTimeline = entry.timelineBefore});
     if (!prepared)
     {
@@ -127,6 +167,13 @@ std::expected<void, CommandError> DocumentHistory::redo(TrackerDocument& live)
         return std::unexpected(CommandError{.code = CommandErrorCode::NothingToUndo, .message = "Nothing to redo."});
     }
     auto& entry = m_Entries[m_Head];
+    if (entry.unchanged)
+    {
+        ++m_Head;
+        ++m_Revision;
+        ++m_DocumentRevision;
+        return {};
+    }
     auto prepared = prepare(live, entry.next, {.mode = ApplyMode::Redo});
     if (!prepared)
     {
@@ -168,6 +215,17 @@ std::unexpected<CommandError> DocumentHistory::foreign()
 void DocumentHistory::assign(TrackerDocument& live, TrackerDocument incoming)
 {
     install(live, std::move(incoming));
+    clear();
+}
+
+void DocumentHistory::replace(TrackerDocument& live, TrackerDocument incoming)
+{
+    if (!bind(live))
+    {
+        throw std::logic_error("A document history belongs to one live document.");
+    }
+    auto installed = replacementValue(std::move(incoming), live);
+    live.swap(installed);
     clear();
 }
 

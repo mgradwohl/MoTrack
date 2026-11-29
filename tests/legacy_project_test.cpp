@@ -1,6 +1,7 @@
 #include "legacy_project.hpp"
 
 #include "filesystem_path.hpp"
+#include "legacy_track_edits.hpp"
 #include "measurements.hpp"
 #include "model/tracker_document.hpp"
 #include "osp_layout.hpp"
@@ -624,7 +625,7 @@ TEST(LegacyProject, ExportKeepsAnEmptyMassUnitAndWritesAnEditedOne)
 {
     auto imported = motrack::parseTrackerProject(corpusFixtureText("empty-units.trk"));
     auto& project = imported.project;
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     // A mass edit leaves the empty label as saved; Linux CI's corpus round trip (empty-units/mass) reopens the export in
     // Tracker and checks that it shows no mass unit.
     ASSERT_TRUE(edits.setPointMassValue(project, 0, 3.75));

@@ -135,6 +135,17 @@ struct DocumentError
 /// The commands' access to a document's parts and derived state (commands.cpp); nothing else writes a document.
 class DocumentEditor;
 
+/// A bound point mass as its baseline node reads with this build's import policy, with PointMass.Loader's key frames
+/// of that reading in ascending order: what B1's key rule compares edits with.
+struct BaselinePointMass
+{
+    PointMassState state;
+    std::vector<std::int32_t> keys;
+};
+
+/// The baseline readings a document has taken so far, shared by its copies; see `baselineReading`.
+class BaselineReadings;
+
 // The implicit move constructor can throw with MSVC's STL, whose std::map allocates a sentinel when moved.
 class TrackerDocument // NOLINT(bugprone-exception-escape)
 {
@@ -195,6 +206,11 @@ class TrackerDocument // NOLINT(bugprone-exception-escape)
     std::unordered_map<ObjectId, std::size_t> m_Index;
     std::shared_ptr<const DependencyGraph> m_Graph;
     std::vector<ReferenceIssue> m_ReferenceIssues;
+    /// Derived from the immutable baseline and never compared: readings of baseline point masses, taken on demand and
+    /// shared by copies and by the documents commands produce, so that an edit does not read the baseline again.
+    std::shared_ptr<BaselineReadings> m_Baselines;
+
+    friend std::shared_ptr<const BaselinePointMass> baselineReading(const TrackerDocument& document, ObjectId id);
 };
 
 /// The English refusal of a source whose containers Tracker's loader cannot build (#315), which `importBaseline` and
@@ -234,5 +250,8 @@ struct PathStep
 /// loaded frame and its saved key frames, which B1's key rule compares edits with. Nothing for an unbound object, one
 /// that is not a point mass, or a document without known associations. Reads the object's frames again: O(marks).
 [[nodiscard]] std::optional<PointMassState> baselinePointMass(const TrackerDocument& document, ObjectId id);
+/// `baselinePointMass` with the reading's key frames, read once per document and baseline object and then shared: null
+/// where `baselinePointMass` gives nothing. Safe to call from any thread that holds a copy of the document.
+[[nodiscard]] std::shared_ptr<const BaselinePointMass> baselineReading(const TrackerDocument& document, ObjectId id);
 
 } // namespace motrack::model
