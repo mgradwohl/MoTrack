@@ -172,8 +172,8 @@ enum class FitStatus : std::uint8_t
     UndefinedAtStart,
     /// A polynomial without a unique fit. Corrected: fewer distinct x values than coefficients (the values
     /// are unchanged). Tracker: the normal equations were singular, keeping or giving non-finite values.
-    /// Also Corrected's Exponential with nothing fixed, for data on a straight line apart from rounding, or with exactly
-    /// two different x and y that is not constant: the data does not determine an exponential, so the values are
+    /// Also Corrected's Exponential with nothing fixed, for data on a straight line apart from rounding, or with fewer
+    /// than three different x and y that is not constant: the data does not determine an exponential, so the values are
     /// unchanged and have no uncertainties.
     DegenerateData,
     Cancelled,

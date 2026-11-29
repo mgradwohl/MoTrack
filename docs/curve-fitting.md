@@ -154,12 +154,13 @@ This is a deliberate change from before #426, when such a fit was `Fitted`. In 4
 points, with whole numbers for y and a fit from the worse of two minima, all 400 were `Fitted` before and 226 are now.
 The other 174 are 0.009 % to 10.2 % worse than the line. A fit that is better than the line need not be the best one.
 
-**An Exponential with nothing fixed is not fitted to exactly two different x, unless y is constant.**
-The best curve goes through the mean of y at both x, and almost every rate gives such a curve, so the data
-does not determine B. The result is `DegenerateData`: the given values stay, without uncertainties. This is a deliberate
-change from before #426. For x = 0, 0, 1, 1 and y = 1, 2, 4, 5, the result was a level line at 3 with an rms of 1.58,
-reported as `Fitted`, but the line through the means has 0.5. **With a single x, the curve is still `Fitted`:** it goes
-through the mean of y, but A, B and C are arbitrary there, as before.
+**An Exponential with nothing fixed needs at least three different x, unless y is constant.** With fewer, the best
+curve goes through the mean of y at each x, and almost every rate gives such a curve, so the data does not determine B.
+With one x, A and C can have almost any value too. The result is `DegenerateData`, as for a polynomial with too few
+different x: the given values stay, without uncertainties. This is a deliberate change from before #426, when these fits
+could be `Fitted` with arbitrary values. For x = 0, 0, 1, 1 and y = 1, 2, 4, 5, the result was a level line at 3 with an
+rms of 1.58, but the line through the means has 0.5. For x = 2, 2, 2, 2 and y = 1, 2, 3, 5, it was a curve through the
+mean, with values that came only from the start.
 
 | Tracker 6.3.5 | Corrected | Issue |
 | --- | --- | --- |
@@ -286,7 +287,9 @@ fixed-offset fits, which do not converge from Tracker's own initial guess.
   Explain `FitStatus::NotImproved` (the start was kept because no defined parameters lowered the
   deviation) and `FitStatus::NotConverged` (lower values, but not a minimum, so no uncertainties). For an
   Exponential that fits worse than the best straight line, say that **a straight line fits better** instead, because
-  the values can be a minimum. The fit result has to report this reason, because the status alone does not show it.
+  the values can be a minimum. For `FitStatus::DegenerateData`, say whether there are **too few different x**, or an
+  Exponential's **data is on a straight line**. The fit result has to report these reasons, because the status alone
+  does not show them.
 - **Threads.** Run fits on a worker and cancel through an atomic flag or `std::stop_token` read by
   `FitOptions::cancelled`; discard a result whose inputs changed meanwhile.
 - **Display.** Use `formatUncertainParameter` with the locale's decimal separator, "rms dev" with pattern

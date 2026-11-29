@@ -2080,20 +2080,8 @@ TEST(CurveFit, CorrectedExponentialScoresLongDataInAnyOrder)
 
 TEST(CurveFit, CorrectedExponentialWithOneOrTwoDifferentX)
 {
-    // With a single x, every curve through the mean is equally good, and no rate is better than another.
-    const FitFunction f = builtInFit(BuiltInFit::Exponential);
-    for (const double value : {0.0, 2.0})
-    {
-        for (const FitStart start : {FitStart::FromScratch, FitStart::FromCurrent})
-        {
-            const FitResult result =
-                fitCurve(f, std::vector<double>(4, value), std::vector<double>{1, 2, 3, 5}, options(FitDialect::Corrected, start));
-            EXPECT_EQ(result.status, FitStatus::Fitted) << value;
-            EXPECT_NEAR((result.parameters[0] * std::exp(result.parameters[1] * value)) + result.parameters[2], 2.75, 1e-9);
-        }
-    }
-    // With two, the best curve goes through both means, and almost every rate gives one. So the data does not determine
-    // B, also when the means are equal and A is 0. The order of the points does not matter.
+    // The best curve goes through the mean of y at each x, and almost every rate gives one. So the data does not
+    // determine B, also when two means are equal and A is 0. The order of the points does not matter.
     struct Data
     {
         std::vector<double> x;
@@ -2101,11 +2089,14 @@ TEST(CurveFit, CorrectedExponentialWithOneOrTwoDifferentX)
         bool determined = false;
     };
     const std::vector<double> given{1.5, -0.25, 3};
-    for (const auto& [x, y, determined] : {Data{.x = {0, 0, 1, 1}, .y = {1, 2, 4, 5}},
+    for (const auto& [x, y, determined] : {Data{.x = {0, 0, 0, 0}, .y = {1, 2, 3, 5}},
+                                           Data{.x = {2, 2, 2, 2}, .y = {1, 2, 3, 5}},
+                                           Data{.x = {0, 0, 1, 1}, .y = {1, 2, 4, 5}},
                                            Data{.x = {1, 0, 1, 0}, .y = {5, 1, 4, 2}},
                                            Data{.x = {-7, 1e9, 1e9}, .y = {1, 4, 5}},
                                            Data{.x = {0, 0, 1, 1}, .y = {1, 2, 1, 2}},
                                            // Constant y has an exact answer, and a third x can determine a rate.
+                                           Data{.x = {2, 2, 2, 2}, .y = {3, 3, 3, 3}, .determined = true},
                                            Data{.x = {0, 0, 1, 1}, .y = {2, 2, 2, 2}, .determined = true},
                                            Data{.x = {0, 0, 1, 1, 2, 2}, .y = {5, 5.1, 3, 3.1, 2, 2.1}, .determined = true}})
     {
