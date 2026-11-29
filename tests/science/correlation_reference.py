@@ -176,6 +176,8 @@ def header():
         "};",
         "",
         "// clang-format off",
+        "// These values are data. One that happens to be close to a constant, such as 13/30 to log10(e), is not that constant.",
+        "// NOLINTBEGIN(modernize-use-std-numbers)",
         "inline std::vector<CorrelationCase> correlationCases()",
         "{",
         "    return {",
@@ -186,11 +188,13 @@ def header():
             raise SystemExit(f"invalid case: {name}")
         names.add(name)
         value, constant = exact(x, y)
-        columns = ", ".join("{" + ", ".join(v.hex() for v in column) + "}" for column in (x, y))
-        lines.append(f'        {{"{name}", {columns}, {literal(value)}, {str(constant).lower()}}},')
+        columns = ", ".join(f".{axis} = {{" + ", ".join(v.hex() for v in column) + "}" for axis, column in (("x", x), ("y", y)))
+        lines.append(f'        {{.name = "{name}", {columns}, .rSquared = {literal(value)}, .constant = {str(constant).lower()}}},')
     lines += ["    };", "}", "", "inline std::vector<LongCorrelationCase> longCorrelationCases()", "{", "    return {"]
-    lines += [f'        {{"{name}", {points}, {literal(value)}}},' for name, points, value in long_cases()]
-    lines += ["    };", "}", "// clang-format on", "", "} // namespace motrack::test", ""]
+    lines += [f'        {{.name = "{name}", .points = {points}, .rSquared = {literal(value)}}},'
+              for name, points, value in long_cases()]
+    lines += ["    };", "}", "// NOLINTEND(modernize-use-std-numbers)", "// clang-format on", "",
+              "} // namespace motrack::test", ""]
     return "\n".join(lines)
 
 
