@@ -5,6 +5,8 @@
 #include "model/tracker_document.hpp"
 
 #include <QHash>
+#include <QJsonObject>
+#include <QJsonValue>
 #include <QString>
 
 #include <atomic>
@@ -63,6 +65,13 @@ struct WorkspaceDocument
     /// them back, as before B2.4a; native version 7 keeps them as `staleBindings` (B2.5). Never set with known
     /// associations.
     std::optional<std::vector<TrackSourceBinding>> trackerBindingsKept = std::nullopt;
+    /// Native version 7's `staleBindings`: the bindings a file recorded before its associations became stale, kept
+    /// verbatim and ignored at run time (#317). Bindings of versions 4-6 that opening dropped are
+    /// `{"trackOrdinals": [...]}`; the identity sidecar of a version-7 file whose bindings no longer hold is
+    /// `{"objects": [...]}`. Null without stale associations, and while `trackerBindingsKept` holds the bindings.
+    QJsonValue staleBindings = QJsonValue::Null;
+    /// Native version 7's `extensions`: named MoTrack data this build does not know, written back unchanged.
+    QJsonObject nativeExtensions = {};
     // Runtime source locations captured when opening a desktop document. Never serialized.
     QHash<QString, QString> mediaLocations = {};
     /// The reading of the Tracker baseline that the typed values follow, serialized as `trackerReading`. A native file
@@ -90,13 +99,13 @@ struct WorkspaceDocument
                                                   const std::optional<TrackerSource>& source = std::nullopt,
                                                   WorkspaceDocument fields = {},
                                                   bool associationsDropped = false);
-/// The `TrackerSource` that B1's writers and the native writer of versions 5 and 6 take for a document: the view of its
+/// The `TrackerSource` that B1's writers take for a document: the view of its
 /// typed document, with the bindings the document keeps for them when its associations are stale.
 [[nodiscard]] std::optional<TrackerSource> trackerSourceView(const WorkspaceDocument& document);
 /// Whether opening dropped source associations that no longer name the preserved source's tracks, so standard export is
 /// unavailable until the original Tracker file is imported again: stale associations that neither an outdated reading,
-/// a refused source nor kept bindings explain. Native versions 5 and 6 do not record it, so it lasts until the next
-/// native save (#317).
+/// a refused source nor kept bindings explain. Native version 7 stores stale associations, so the note returns on
+/// every open (#317).
 [[nodiscard]] bool trackerBindingsReset(const WorkspaceDocument& document);
 
 /// The source frame count a document adopts when indexing finds `frameCount` frames in its movie: at least the count it

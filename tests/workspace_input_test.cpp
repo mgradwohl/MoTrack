@@ -2,6 +2,7 @@
 
 #include "archive_fixture.hpp"
 #include "main_window.hpp"
+#include "native_version5.hpp"
 #include "reduced_documents.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
@@ -359,7 +360,7 @@ TEST(WorkspaceInput, OlderExternalArchiveCompanionRetainsPayloadWithoutInventing
     ASSERT_TRUE(QFile::copy(fixture("linked-images/multitab-images.trz"), archivePath));
     auto prepared = motrack::prepareWorkspaceInput(archivePath);
     const auto document = prepared.group->prepareSave().snapshot.members.front().document;
-    auto metadata = motrack::detail::encodeWorkspaceDocument(document);
+    auto metadata = motrack::test::encodeVersion5Document(document);
     metadata.insert("version", 4);
     metadata.remove("embeddedArchive");
     metadata.remove("archiveMember");
@@ -595,6 +596,10 @@ TEST(WorkspaceInput, MovieTimeBaseIsIndexedAndSavedWithTheFrameTimes)
     }
     const auto native = temporary.filePath("time-base.motrack");
     motrack::writeWorkspaceDocument(native, indexed);
+    EXPECT_EQ(motrack::readWorkspaceDocument(native).movieTimeBase, timeBase);
+    // The rules below are those of the version-5 keys; version 7 keeps them for its `media` fields
+    // (NativeDocument.RejectsInvalidMediaFields).
+    motrack::test::writeVersion5Document(native, indexed);
     EXPECT_EQ(motrack::readWorkspaceDocument(native).movieTimeBase, timeBase);
 
     const auto rewrite = [&native](const char* key, const QJsonValue& value)

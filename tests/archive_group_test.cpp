@@ -2,6 +2,7 @@
 
 #include "archive_fixture.hpp"
 #include "archive_group_codec.hpp"
+#include "native_version5.hpp"
 #include "reduced_documents.hpp"
 #include "track_edits.hpp"
 #include "tracker_archive.hpp"
@@ -339,7 +340,7 @@ TEST(ArchiveGroup, NormalizesNfdMemberNamesSavedBeforeNfcIdentities)
     const auto member = nfc.toStdString();
     auto original = motrack::makeArchiveGroup(document(archive, member.c_str()));
     const auto path = temporary.filePath("saved.motrack");
-    motrack::writeArchiveGroup(path, original);
+    motrack::test::writeVersion6Group(path, original);
 
     // Rewrite the companion as the earlier macOS build would have saved it.
     const auto storage = motrack::readWorkspaceStorage(path, nullptr);
@@ -378,7 +379,7 @@ TEST(ArchiveGroup, RejectsAmbiguousGroupMetadataAndMissingPayload)
     QTemporaryDir temporary;
     const auto path = temporary.filePath("saved.motrack");
     const auto valid = group();
-    motrack::writeArchiveGroup(path, valid);
+    motrack::test::writeVersion6Group(path, valid);
     const auto storage = motrack::readWorkspaceStorage(path, nullptr);
     const auto metadata = QJsonDocument::fromJson(storage.json).object();
     const auto archiveBytes = readBytes(storage.archive->sourcePath());
@@ -461,6 +462,159 @@ TEST(ArchiveGroup, RejectsAmbiguousGroupMetadataAndMissingPayload)
     EXPECT_THROW((void)motrack::readArchiveGroup(path), motrack::ProjectError);
 }
 
+TEST(ArchiveGroup, WritesVersionSevenBodiesWithoutASecondCopyOfEachMember)
+{
+    QTemporaryDir temporary;
+    const auto path = temporary.filePath("saved.motrack");
+    auto original = group();
+    motrack::TrackEdits edits;
+    ASSERT_TRUE(edits.setPointMassValue(original.members[1].document.project, 0, 7));
+    motrack::writeArchiveGroup(path, original);
+    const auto storage = motrack::readWorkspaceStorage(path, nullptr);
+    const auto metadata = QJsonDocument::fromJson(storage.json).object();
+    EXPECT_EQ(metadata.value("version"), 7);
+    EXPECT_EQ(metadata.value("kind"), "archive-group");
+    EXPECT_EQ(metadata.value("groupId"), original.id.toString(QUuid::WithoutBraces));
+    EXPECT_EQ(metadata.value("sourceDigest"), QString::fromLatin1(original.archive->sourceDigest().toHex()));
+    const auto members = metadata.value("members").toArray();
+    ASSERT_EQ(members.size(), 2);
+    // Each member is the standalone version-7 body, whose baseline is that member of the payload: the group no longer
+    // stores every member's XML a second time.
+    EXPECT_FALSE(storage.json.contains("xmlBase64"));
+    for (qsizetype index = 0; index < members.size(); ++index)
+    {
+        const auto member = members.at(index).toObject();
+        const auto& expected = original.members[static_cast<std::size_t>(index)];
+        EXPECT_EQ(member.value("documentId"), expected.id.toString(QUuid::WithoutBraces));
+        EXPECT_EQ(member.value("member"), QString::fromStdString(expected.member));
+        const auto body = member.value("document").toObject();
+        EXPECT_EQ(body.value("version"), 7);
+        EXPECT_FALSE(body.contains("kind"));
+        EXPECT_EQ(body.value("baseline"), QJsonValue(QJsonObject{{"archiveMember", QString::fromStdString(expected.member)}}));
+        EXPECT_EQ(body.value("associations"), "known");
+        // The body is the one a standalone document of the member gets.
+        EXPECT_EQ(body, motrack::detail::encodeWorkspaceDocument(expected.document));
+    }
+    const auto reopened = motrack::readArchiveGroup(path);
+    ASSERT_EQ(reopened.members.size(), 2u);
+    EXPECT_EQ(reopened.id, original.id);
+    for (std::size_t index = 0; index < 2; ++index)
+    {
+        EXPECT_EQ(reopened.members[index].id, original.members[index].id);
+        EXPECT_EQ(reopened.members[index].member, original.members[index].member);
+        EXPECT_EQ(reopened.members[index].document.project, original.members[index].document.project);
+        EXPECT_EQ(reopened.members[index].document.archivePayload, reopened.archive);
+    }
+    // The same group written by the last version-6 writer opens to the same documents.
+    const auto earlier = temporary.filePath("version6.motrack");
+    motrack::test::writeVersion6Group(earlier, original);
+    const auto migrated = motrack::readArchiveGroup(earlier);
+    ASSERT_EQ(migrated.members.size(), 2u);
+    for (std::size_t index = 0; index < 2; ++index)
+    {
+        EXPECT_EQ(motrack::test::reduced(migrated.members[index].document.project),
+                  motrack::test::reduced(original.members[index].document.project));
+        EXPECT_EQ(migrated.members[index].document.project.associations(), motrack::model::Associations::Known);
+    }
+}
+
+TEST(ArchiveGroup, RejectsMixedNewerAndForeignVersionSevenEnvelopes)
+{
+    QTemporaryDir temporary;
+    const auto path = temporary.filePath("saved.motrack");
+    const auto valid = group();
+    motrack::writeArchiveGroup(path, valid);
+    const auto storage = motrack::readWorkspaceStorage(path, nullptr);
+    const auto metadata = QJsonDocument::fromJson(storage.json).object();
+    const auto refusal = [&](const QJsonObject& changed) -> std::string
+    {
+        try
+        {
+            (void)motrack::detail::decodeArchiveGroup(changed, storage.archive, nullptr);
+        }
+        catch (const motrack::ProjectError& error)
+        {
+            return error.what();
+        }
+        return {};
+    };
+    const auto withVersion = [&](const QJsonValue& version)
+    {
+        auto changed = metadata;
+        changed.insert("version", version);
+        return changed;
+    };
+    const auto withMember = [&](const std::function<void(QJsonObject&)>& change)
+    {
+        auto changed = metadata;
+        auto members = changed.value("members").toArray();
+        auto member = members.at(1).toObject();
+        auto body = member.value("document").toObject();
+        change(body);
+        member.insert("document", body);
+        members.replace(1, member);
+        changed.insert("members", members);
+        return changed;
+    };
+    EXPECT_EQ(refusal(metadata), "");
+    // A newer envelope names the newer MoTrack; nothing of it is read.
+    EXPECT_EQ(refusal(withVersion(8)), "This project was saved by a newer MoTrack (format version 8). Open it with that version.");
+    for (const auto& version : {QJsonValue(5), QJsonValue(0), QJsonValue("7"), QJsonValue(7.5), QJsonValue(QJsonValue::Undefined)})
+    {
+        EXPECT_EQ(refusal(withVersion(version)), "Invalid MoTrack archive group.");
+    }
+    // An envelope holds bodies of its own version only: version 6 the reduced model, version 7 the typed document.
+    EXPECT_EQ(refusal(withVersion(6)), "Invalid MoTrack archive group.");
+    const auto reduced = motrack::test::encodeVersion5Document(valid.members[1].document);
+    EXPECT_EQ(refusal(withMember([&](QJsonObject& body) { body = reduced; })), "Invalid MoTrack archive group.");
+    EXPECT_EQ(refusal(withMember([](QJsonObject& body) { body.insert("version", 8); })), "Invalid MoTrack archive group.");
+    // A member's body is validated as a standalone one is, against the group's payload.
+    EXPECT_NE(refusal(withMember([](QJsonObject& body) { body.insert("requires", QJsonArray{"later"}); })).find("needs a newer MoTrack"),
+              std::string::npos);
+    EXPECT_NE(refusal(withMember([](QJsonObject& body) { body.insert("kind", "archive-group"); })), "");
+    EXPECT_NE(refusal(withMember([](QJsonObject& body) { body.insert("future", 1); })).find("unknown key"), std::string::npos);
+    EXPECT_NE(refusal(withMember(
+                  [](QJsonObject& body)
+                  {
+                      auto media = body.value("media").toObject();
+                      media.insert("embeddedArchive", false);
+                      body.insert("media", media);
+                  })),
+              "");
+    // A member whose body names another member than its record, or none.
+    EXPECT_NE(refusal(withMember(
+                  [](QJsonObject& body)
+                  {
+                      auto media = body.value("media").toObject();
+                      media.insert("archiveMember", "experiment.trk");
+                      body.insert("media", media);
+                      body.insert("baseline", QJsonObject{{"archiveMember", "experiment.trk"}});
+                  })),
+              "");
+    EXPECT_NE(refusal(withMember(
+                  [&](QJsonObject& body)
+                  {
+                      auto media = body.value("media").toObject();
+                      media.insert("archiveMember", QJsonValue::Null);
+                      body.insert("media", media);
+                      const auto xml = motrack::test::requiredSource(valid.members[1].document).xml;
+                      body.insert("baseline", QJsonObject{{"xmlBase64", QString::fromLatin1(QByteArray::fromStdString(xml).toBase64())}});
+                  })),
+              "");
+    // Standalone and group readers refuse each other's envelopes.
+    EXPECT_THROW((void)motrack::detail::decodeWorkspaceDocument(metadata, storage.archive), motrack::ProjectError);
+    EXPECT_EQ(refusal(metadata.value("members").toArray().at(0).toObject().value("document").toObject()), "Invalid MoTrack archive group.");
+    EXPECT_THROW((void)motrack::readWorkspaceDocument(path), motrack::ProjectError);
+    // Without the payload the envelope cannot be read.
+    try
+    {
+        (void)motrack::detail::decodeArchiveGroup(metadata, nullptr, nullptr);
+        ADD_FAILURE() << "A group without its payload opened.";
+    }
+    catch (const motrack::ProjectError&)
+    {}
+}
+
 TEST(ArchiveGroup, MigratesEachMemberSavedByTheFirstReader)
 {
     // A version-6 group whose two version-5 bodies MoTrack's reader before #313/#314 saved: one member's source has a
@@ -485,7 +639,7 @@ TEST(ArchiveGroup, MigratesEachMemberSavedByTheFirstReader)
         member.trackerReading = motrack::TrackerReading::SavedIndices;
         motrack::test::changeProject(member, [&](motrack::LegacyProject& project) { project = std::move(earlier.project); });
         ASSERT_TRUE(member.trackerBindingsKept);
-        auto encoded = motrack::detail::encodeWorkspaceDocument(member);
+        auto encoded = motrack::test::encodeVersion5Document(member);
         ASSERT_TRUE(encoded.value("trackerSource").toObject().value("bindings").isArray());
         encoded.remove("trackerReading");
         members.append(

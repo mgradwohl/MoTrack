@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QSet>
 
+#include <string>
 #include <utility>
 
 namespace motrack
@@ -16,7 +17,10 @@ namespace motrack
 namespace
 {
 
-constexpr int GROUP_VERSION = 6;
+/// The group envelope written today: version-7 bodies (native_document.hpp). Version 6 held version-5 bodies.
+constexpr int GROUP_VERSION = 7;
+constexpr int REDUCED_GROUP_VERSION = 6;
+constexpr int REDUCED_MEMBER_VERSION = 5;
 
 void require(bool valid)
 {
@@ -110,8 +114,17 @@ ArchiveGroup
 detail::decodeArchiveGroup(const QJsonObject& input, std::shared_ptr<const TrackerArchive> archive, const std::atomic_bool* cancelled)
 {
     checkCancellation(cancelled);
-    require(input.value("format") == "MoTrack" && input.value("version").toInt() == GROUP_VERSION &&
-            input.value("kind") == "archive-group" && archive);
+    require(input.value("format") == "MoTrack" && input.value("kind") == "archive-group");
+    const auto version = input.value("version").toInt();
+    if (version > GROUP_VERSION)
+    {
+        // Refused before anything is read, so nothing of a newer format is misread or changed.
+        throw ProjectError("This project was saved by a newer MoTrack (format version " + std::to_string(version) +
+                           "). Open it with that version.");
+    }
+    require((version == GROUP_VERSION || version == REDUCED_GROUP_VERSION) && archive);
+    // Each envelope holds bodies of one version only: version 6 the reduced model, version 7 the typed document.
+    const auto memberVersion = version == GROUP_VERSION ? GROUP_VERSION : REDUCED_MEMBER_VERSION;
     require(input.value("sourceDigest").isString() &&
             input.value("sourceDigest").toString() == QString::fromLatin1(archive->sourceDigest().toHex()));
     ArchiveGroup result{.id = readId(input.value("groupId")), .archive = std::move(archive), .members = {}};
@@ -126,7 +139,7 @@ detail::decodeArchiveGroup(const QJsonObject& input, std::shared_ptr<const Track
         const auto member = entry.toObject();
         require(member.value("member").isString() && member.value("document").isObject());
         const auto document = member.value("document").toObject();
-        require(document.value("version").toInt() == 5);
+        require(document.value("version").toInt() == memberVersion);
         result.members.push_back({.id = readId(member.value("documentId")),
                                   // Companions saved before #308 may hold macOS's NFD spelling.
                                   .member = archiveMemberKey(member.value("member").toString().toStdString()),
@@ -153,9 +166,8 @@ void writeArchiveGroup(const QString& path, const ArchiveGroup& group, const std
         const bool sourceIntact = group.archive->memberMatchesSource(QString::fromStdString(member.member), cancelled);
         checkCancellation(cancelled);
         require(sourceIntact);
+        // The encoder reads each body back before the destination is opened or any group member committed.
         const auto document = detail::encodeWorkspaceDocument(member.document);
-        // Verify readability before opening the destination or committing any group member.
-        (void)detail::decodeWorkspaceDocument(document, group.archive);
         const QJsonObject encoded{{"documentId", member.id.toString(QUuid::WithoutBraces)},
                                   {"member", QString::fromStdString(member.member)},
                                   {"document", document}};

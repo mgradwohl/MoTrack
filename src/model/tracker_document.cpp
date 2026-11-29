@@ -408,13 +408,12 @@ std::expected<void, DocumentError> validate(const DocumentParts& parts)
     {
         return invalid("Invalid document identity counter.");
     }
-    if (parts.readerRevision > CURRENT_READER_REVISION)
-    {
-        return invalid("A newer MoTrack read this document's Tracker source.");
-    }
+    // Bindings bind typed objects to this build's reading. Values without known associations keep the revision they
+    // follow, a newer one included: native version 7 opens such a document native-only instead of refusing it.
     if (parts.associations == Associations::Known && parts.readerRevision != CURRENT_READER_REVISION)
     {
-        return invalid("Known associations follow the current reader.");
+        return invalid(parts.readerRevision > CURRENT_READER_REVISION ? "A newer MoTrack read this document's Tracker source."
+                                                                      : "Known associations follow the current reader.");
     }
     if ((parts.associations == Associations::None) == static_cast<bool>(parts.baseline))
     {

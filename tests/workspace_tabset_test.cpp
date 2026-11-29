@@ -3,6 +3,7 @@
 #include "filesystem_path.hpp"
 #include "local_media_path.hpp"
 #include "main_window.hpp"
+#include "native_version5.hpp"
 #include "reduced_documents.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_tabset.hpp"
@@ -787,7 +788,7 @@ TEST(WorkspaceTabset, NativeMembersWithResetTrackerLinksOpenWithTheirNoticeAndSt
     auto document = input.document->document;
     const auto native = temporary.filePath("stale.motrack");
     motrack::rebaseWorkspaceMedia(document, input.mediaProjectPath, native);
-    motrack::writeWorkspaceDocument(native, document);
+    motrack::test::writeVersion5Document(native, document);
     // Associations that no longer name the source's track objects, as a native file saved before B1 can hold. B1 drops
     // them on open, keeps the measurements and refuses Tracker export.
     {

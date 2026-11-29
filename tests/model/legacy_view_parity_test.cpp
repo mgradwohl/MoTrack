@@ -1,5 +1,6 @@
 #include "../corpus_documents.hpp"
 #include "../legacy_track_edits.hpp"
+#include "../native_version5.hpp"
 #include "../reduced_documents.hpp"
 #include "archive_group.hpp"
 #include "document_dump.hpp"
@@ -551,7 +552,7 @@ TEST(LegacyViewParity, ReportsABoundConversionFailureOfAFileThisBuildSaved)
     ASSERT_TRUE(writeBytes(source, QByteArray::fromStdString(boundSource())));
     const auto native = temporary.filePath("bound.motrack");
     const auto imported = motrack::importTrackerDocument(source);
-    motrack::writeWorkspaceDocument(native, imported);
+    motrack::test::writeVersion5Document(native, imported);
     const auto intactBody = QJsonDocument::fromJson(readBytes(native)).object();
     auto doctoredBody = intactBody;
     ASSERT_FALSE(doctoredBody.value("calibration").isNull());
@@ -587,7 +588,8 @@ TEST(LegacyViewParity, ReportsABoundConversionFailureOfAFileThisBuildSaved)
 }
 
 // Writes the native fixtures and their goldens. Run once with MOTRACK_WRITE_NATIVE_FIXTURES set to the fixture
-// directory, then review every file. The current v5 and v6 files come from this build's native writers. The older
+// directory, then review every file. The v5 and v6 files come from the last writers of those versions, which the
+// tests keep (tests/native_version5.hpp); version 7 has its own generator (WriteNativeVersion7Fixtures). The older
 // ones are the same writer's output reduced to the exact key sets of the build that introduced each version or field
 // (read with `git show <build>:src/workspace_document.cpp`), so each is shaped as that build wrote it.
 
@@ -762,7 +764,7 @@ void editBaseline(motrack::LegacyProject& project)
 
 QByteArray nativeJson(const motrack::test::ReducedWorkspaceDocument& document, const QString& scratch)
 {
-    motrack::writeWorkspaceDocument(scratch, document);
+    motrack::test::writeVersion5Document(scratch, document);
     return readBytes(scratch);
 }
 
@@ -891,10 +893,10 @@ TEST(LegacyViewParity, WriteNativeFixtures)
         EXPECT_TRUE(edits.setPointMassValue(document.project, 0, mass));
         return document;
     };
-    motrack::writeWorkspaceDocument(QDir(target).filePath("v5-archive.motrack"), member("experiment.trk", 5.0));
+    motrack::test::writeVersion5Document(QDir(target).filePath("v5-archive.motrack"), member("experiment.trk", 5.0));
     auto group = motrack::makeArchiveGroup(member("experiment.trk", 6.0));
     ASSERT_FALSE(motrack::appendArchiveGroupDocument(group, member("second.trk", 7.0)).isNull());
-    motrack::writeArchiveGroup(QDir(target).filePath("v6-group.motrack"), group);
+    motrack::test::writeVersion6Group(QDir(target).filePath("v6-group.motrack"), group);
 
     for (const auto& name : nativeFixtures())
     {

@@ -119,7 +119,8 @@ struct DocumentParts
     std::uint64_t countdownLowWater = COUNTDOWN_START;
     MediaExtension media{};
     /// The loader revision the typed values follow. A document imported by this build follows the current one; one
-    /// converted from a native file keeps the revision that file records, never transformed again.
+    /// converted from a native file keeps the revision that file records, never transformed again. Known associations
+    /// require the current revision; values without them may follow an earlier or a newer one.
     std::uint32_t readerRevision = CURRENT_READER_REVISION;
 };
 
