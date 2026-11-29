@@ -1482,6 +1482,11 @@ a saved copy does not have them. Other associations do not change. **No Tracker 
 is listed** (`MissingDataExportError`), also from a project that has no baseline. One such project in an archive is
 enough to refuse the whole archive.
 
+**Results.** Nothing may use what is left of a withheld track. **A result that depends on a withheld track must be
+unavailable,** for example a center of mass that has it as a member, and must not be calculated without it. No result
+depends on another track yet: each plot, table row and CSV row uses the marks of one track and the project's shared
+values. A withheld track has no rows in a CSV file, and the file does not say so.
+
 **What cannot be found.** If an object has lost both its sidecar entry and its state, nothing in the file shows that
 it was there, so MoTrack cannot warn about it. For shared data, this can change results:
 - If the clip control is gone in a project without a video object, Tracker's default frame time is used.
