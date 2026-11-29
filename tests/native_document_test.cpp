@@ -26,12 +26,15 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopeGuard>
 #include <QString>
 #include <QTemporaryDir>
 #include <QThread>
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <exception>
@@ -2108,6 +2111,48 @@ TEST(MissingData, OneDamagedMemberProtectsAGroupThroughEveryMember)
     EXPECT_EQ(motrack::readWorkspaceStorage(otherPath, nullptr).json, storage.json);
     EXPECT_THROW(static_cast<void>(motrack::protectWorkspaceStorage(otherPath, storage, nullptr)), motrack::ProjectError);
     EXPECT_EQ(motrack::checkDestination(otherPath), motrack::DestinationCheck::Different);
+
+    // The second extraction can fail, for example when the disk is full. Then the file is not opened and not protected.
+    {
+        constexpr std::array<const char*, 3> NAMES{"TMPDIR", "TMP", "TEMP"};
+        std::vector<std::pair<const char*, std::optional<QByteArray>>> previous;
+        previous.reserve(NAMES.size());
+        for (const auto* name : NAMES)
+        {
+            previous.emplace_back(name, qEnvironmentVariableIsSet(name) ? std::optional(qgetenv(name)) : std::nullopt);
+        }
+        const auto restore = qScopeGuard(
+            [&previous]
+            {
+                for (const auto& [name, value] : previous)
+                {
+                    if (value)
+                    {
+                        qputenv(name, *value);
+                    }
+                    else
+                    {
+                        qunsetenv(name);
+                    }
+                }
+            });
+        const auto absent = QDir::toNativeSeparators(temporary.filePath("absent")).toUtf8();
+        for (const auto* name : NAMES)
+        {
+            ASSERT_TRUE(qputenv(name, absent));
+        }
+        EXPECT_THROW(static_cast<void>(motrack::protectWorkspaceStorage(whole, storage, nullptr)), motrack::ProjectError);
+    }
+    EXPECT_EQ(motrack::checkDestination(whole), motrack::DestinationCheck::Different);
+    // Nor after it was cancelled.
+    const std::atomic_bool cancelled = true;
+    EXPECT_THROW(static_cast<void>(motrack::protectWorkspaceStorage(whole, storage, &cancelled)), motrack::ProjectError);
+    EXPECT_EQ(motrack::checkDestination(whole), motrack::DestinationCheck::Different);
+    // Without either, the same file can be protected.
+    {
+        const auto original = motrack::protectWorkspaceStorage(whole, storage, nullptr);
+        EXPECT_EQ(motrack::checkDestination(whole), motrack::DestinationCheck::Protected);
+    }
 
     // Every member that cannot be opened is in the error.
     auto refusedMembers = body.value("members").toArray();
