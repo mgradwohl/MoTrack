@@ -9,6 +9,7 @@
 #include "corpus_documents.hpp"
 #include "legacy_track_edits.hpp"
 #include "legacy_view.hpp"
+#include "model/commands.hpp"
 #include "model/tracker_loaders.hpp"
 #include "reduced_documents.hpp"
 #include "track_edits.hpp"
@@ -26,6 +27,7 @@
 #include <cstdint>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -579,6 +581,226 @@ TEST(TrackerCompose, ProductionExportIsTheDescriptorCompositionAndB1OnlyItsCompa
     // The descriptor composition alone refuses such a document whatever it holds.
     EXPECT_EQ(refusal(composed(stale.project)), "Tracker export requires original object associations.");
     collected().clear();
+}
+
+namespace
+{
+
+using LiveEdit = std::function<bool(motrack::TrackEdits&, motrack::model::TrackerDocument&)>;
+
+/// Edits that change one value and change it back through the façade, leaving what the document loads unchanged.
+std::vector<std::pair<std::string, LiveEdit>> returningEdits()
+{
+    using motrack::TrackEdits;
+    using Document = motrack::model::TrackerDocument;
+    return {
+        {"mass",
+         [](TrackEdits& edits, Document& document)
+         {
+             const auto view = motrack::legacyProject(document);
+             return !view.pointMasses.empty() && edits.setPointMassValue(document, 0, view.pointMasses.front().mass + 1.0) &&
+                    edits.setPointMassValue(document, 0, view.pointMasses.front().mass);
+         }},
+        {"mass unit",
+         [](TrackEdits& edits, Document& document)
+         {
+             const auto unit = motrack::legacyProject(document).massUnit;
+             return edits.setMassUnit(document, unit + "x") && edits.setMassUnit(document, unit);
+         }},
+        {"time unit",
+         [](TrackEdits& edits, Document& document)
+         {
+             const auto unit = motrack::legacyProject(document).timeUnit;
+             return edits.setTimeUnit(document, unit + "x") && edits.setTimeUnit(document, unit);
+         }},
+        {"length unit",
+         [](TrackEdits& edits, Document& document)
+         {
+             // The scale changes with the label and stays changed: only the label returns.
+             const auto unit = motrack::legacyProject(document).lengthUnit;
+             motrack::CalibrationDistance distance{.frame = 0,
+                                                   .imageDeltaX = 100.0,
+                                                   .imageDeltaY = 0.0,
+                                                   .knownLength = 2.0,
+                                                   .defaultOriginX = 0.0,
+                                                   .defaultOriginY = 0.0,
+                                                   .unit = unit + "x"};
+             if (!edits.calibrateDistance(document, distance))
+             {
+                 return false;
+             }
+             distance.knownLength = 1.0;
+             distance.unit = unit;
+             return edits.calibrateDistance(document, distance);
+         }},
+        {"clip range",
+         [](TrackEdits& edits, Document& document)
+         {
+             const auto range = motrack::clipRange(motrack::legacyProject(document).clip);
+             if (!range.stepCount || *range.stepCount < 2)
+             {
+                 return false;
+             }
+             const auto last = range.firstFrame + ((*range.stepCount - 1) * range.stepSize);
+             return edits.setClipRange(document, range.firstFrame + 1, last, range.stepSize + 1) &&
+                    edits.setClipRange(document, range.firstFrame, last, range.stepSize);
+         }},
+        {"clip timing",
+         [](TrackEdits& edits, Document& document)
+         {
+             const auto timing = motrack::clipTiming(motrack::legacyProject(document).clip);
+             return timing.frameDurationMs && edits.setClipTiming(document, *timing.frameDurationMs * 2.0, timing.startTimeMs + 8.0) &&
+                    edits.setClipTiming(document, *timing.frameDurationMs, timing.startTimeMs);
+         }},
+    };
+}
+
+/// The source, and copies that do not save one optional property or whose start frame the frame shift clamps.
+std::vector<std::pair<std::string, std::string>> sourceVariants(const std::string& xml)
+{
+    std::vector<std::pair<std::string, std::string>> variants{{"as saved", xml}};
+    for (const std::string_view name :
+         {"mass", "mass_unit", "length_unit", "time_unit", "startframe", "stepsize", "stepcount", "starttime", "delta_t"})
+    {
+        auto copy = xml;
+        const auto property = "<property name=\"" + std::string(name) + "\"";
+        bool removed = false;
+        for (auto found = copy.find(property); found != std::string::npos; found = copy.find(property))
+        {
+            const auto start = copy.rfind('\n', found) + 1;
+            const auto end = copy.find('\n', found);
+            if (end == std::string::npos || copy.find("</property>", found) > end)
+            {
+                removed = false;
+                break;
+            }
+            copy.erase(start, end + 1 - start);
+            removed = true;
+        }
+        if (removed)
+        {
+            variants.emplace_back("without " + std::string(name), std::move(copy));
+        }
+    }
+    const std::string_view start = "<property name=\"startframe\" type=\"int\">0</property>";
+    if (const auto found = xml.find(start); found != std::string::npos && !xml.contains("\"frameshift\""))
+    {
+        auto copy = xml;
+        copy.replace(found,
+                     start.size(),
+                     "<property name=\"startframe\" type=\"int\">1</property>\n"
+                     "<property name=\"frameshift\" type=\"int\">3</property>");
+        variants.emplace_back("start clamped by the frame shift", std::move(copy));
+    }
+    return variants;
+}
+
+} // namespace
+
+TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
+{
+    // The scenarios above convert a reduced model, which drops a value that loads as the baseline's. A live document
+    // keeps it, so production must compare what the values load as. These edit the typed document itself.
+    std::map<std::string, std::size_t> exportedRuns;
+    std::size_t differences = 0;
+    for (const auto& item : motrack::test::corpusDocuments())
+    {
+        for (const auto& [variant, xml] : sourceVariants(item.bytes))
+        {
+            std::optional<motrack::model::TrackerDocument> imported;
+            try
+            {
+                imported = motrack::importTypedTracker(xml);
+            }
+            catch (const ProjectError&)
+            {
+                continue; // Not a project that MoTrack imports.
+            }
+            for (const auto& [name, edit] : returningEdits())
+            {
+                for (const bool alsoRenamesUnit : {false, true})
+                {
+                    auto live = *imported;
+                    motrack::TrackEdits edits;
+                    if (!edit(edits, live) || (alsoRenamesUnit && !edits.setMassUnit(live, "gram")))
+                    {
+                        continue;
+                    }
+                    const auto kept = live;
+                    const auto source = motrack::trackerSourceView(live).value_or(TrackerSource{});
+                    const auto view = motrack::legacyProject(live);
+                    const motrack::detail::CompositionComparison comparison{.legacy = legacyOutcome(view, source, {}),
+                                                                            .descriptor = composed(live)};
+                    if (!comparison.equivalent() && ++differences <= 20)
+                    {
+                        ADD_FAILURE() << item.label << ", " << variant << ", " << name << (alsoRenamesUnit ? " with an edit" : "") << ": "
+                                      << comparison.describe();
+                    }
+                    EXPECT_EQ(live, kept) << "Exporting changed the document";
+                    if (std::holds_alternative<std::string>(comparison.legacy))
+                    {
+                        ++exportedRuns[name];
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_EQ(differences, 0u);
+    for (const auto& [name, edit] : returningEdits())
+    {
+        EXPECT_GT(exportedRuns[name], 0u) << name << " was never exported, so this test compares no bytes for it";
+        std::cout << "returned " << name << ": " << exportedRuns[name] << " exports compared\n";
+    }
+}
+
+TEST(TrackerCompose, UnobservedProductionExportIsNotB1s)
+{
+    // B1's reduced model holds no key frames, so it exports a key-frame edit as the unchanged source. Only the
+    // descriptor composition sees the edit: this fails if production composes with B1 again, although their exports of
+    // every edit B1 knows are equal.
+    auto imported = motrack::parseTrackerProject(readFixture("native/baseline.trk"));
+    auto document = motrack::workspaceDocument(imported.project, imported.source);
+    const motrack::model::ObjectId track{imported.project.pointMasses.front().id};
+    const auto* object = document.project.object(track);
+    ASSERT_NE(object, nullptr);
+    const auto keys = motrack::model::loadedKeyFrames(std::get<motrack::model::PointMassState>(*object->value));
+    ASSERT_FALSE(keys.empty());
+    const auto prepared = motrack::model::prepare(
+        document.project,
+        motrack::model::SetField{.object = track, .field = "keyFrames", .frame = *keys.begin(), .before = true, .after = false});
+    ASSERT_TRUE(prepared.has_value()) << prepared.error().message;
+    document.project = prepared->document;
+
+    const auto legacy =
+        legacyOutcome(motrack::legacyProject(document.project), motrack::trackerSourceView(document.project).value_or(TrackerSource{}), {});
+    ASSERT_TRUE(std::holds_alternative<std::string>(legacy));
+    ASSERT_EQ(std::get<std::string>(legacy), imported.source.xml);
+
+    const QTemporaryDir temporary;
+    const auto path = temporary.filePath("export.trk");
+    const auto installed = motrack::detail::compositionObserver();
+    motrack::detail::setCompositionObserver(nullptr);
+    CompositionOutcome written;
+    try
+    {
+        motrack::writeTrackerDocument(path, document, temporary.filePath("project.motrack"));
+        written = readFixtureFile(path);
+    }
+    catch (const ProjectError& error)
+    {
+        written = CompositionRefusal{.message = error.what()};
+    }
+    motrack::detail::setCompositionObserver(installed);
+    EXPECT_EQ(written, composed(document.project));
+    EXPECT_NE(written, legacy);
+}
+
+TEST(TrackerCompose, AMediaFreeFrameCountIsRefusedAsB1Does)
+{
+    const auto document = motrack::model::adoptMediaExtent(motrack::importTypedTracker(readFixture("native/baseline.trk")), 1000);
+    const auto legacy = legacyOutcome(motrack::legacyProject(document), motrack::trackerSourceView(document).value_or(TrackerSource{}), {});
+    EXPECT_TRUE(std::holds_alternative<CompositionRefusal>(legacy));
+    EXPECT_TRUE(std::holds_alternative<CompositionRefusal>(composed(document)));
 }
 
 TEST(TrackerCompose, ComparisonsDescribeEachDifference)
