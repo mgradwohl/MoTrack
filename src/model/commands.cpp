@@ -62,9 +62,20 @@ static_assert(std::is_nothrow_move_constructible_v<Command> && std::is_nothrow_m
 namespace
 {
 
-std::unexpected<CommandError> refuse(CommandErrorCode code, std::string message)
+std::unexpected<CommandError> refuse(CommandErrorCode code, std::string message, std::optional<FieldRefusal> refusal = std::nullopt)
 {
-    return std::unexpected(CommandError{.code = code, .message = std::move(message)});
+    return std::unexpected(CommandError{.code = code, .message = std::move(message), .refusal = refusal});
+}
+
+// `validateField` checks exactly the values a `SetField` writes.
+static_assert(std::is_same_v<CommandValue, FieldInput>);
+
+/// Why `validateField` refuses a value that a new command writes; nothing when it accepts it.
+std::optional<FieldRefusal>
+domainRefusal(Family family, std::string_view field, const CommandValue& value, ValueForm form = ValueForm::Whole)
+{
+    const auto valid = validateField(family, field, value, form);
+    return valid ? std::nullopt : std::optional(valid.error());
 }
 
 template <typename T> CommandValue fromRead(const Read<T>& value)
@@ -614,21 +625,32 @@ std::expected<void, CommandError> addNewObject(Working& working, const Insert& i
             if (field.kind == FieldKind::FrameKeyed)
             {
                 bool valid = true;
+                // Why `validateField` refuses the first element that is at fault; none for a negative frame.
+                std::optional<FieldRefusal> refusal;
                 std::visit(
                     [&](const auto& state)
                     {
                         seriesField(state,
                                     [&](const auto& series)
                                     {
-                                        series.forEach([&](std::int32_t frame, const auto& element)
-                                                       { valid = valid && frame >= 0 && !element.node && finite(element.value); });
+                                        series.forEach(
+                                            [&](std::int32_t frame, const auto& element)
+                                            {
+                                                const bool accepted = frame >= 0 && !element.node && finite(element.value);
+                                                if (valid && !accepted && frame >= 0)
+                                                {
+                                                    refusal = domainRefusal(family, field.id, CommandValue(element));
+                                                }
+                                                valid = valid && accepted;
+                                            });
                                     });
                     },
                     *object.value);
                 if (!valid)
                 {
                     return refuse(CommandErrorCode::InvalidValue,
-                                  "A new object's elements must be finite, at loaded frames, without nodes.");
+                                  "A new object's elements must be finite, at loaded frames, without nodes.",
+                                  refusal);
                 }
                 continue;
             }
@@ -638,13 +660,16 @@ std::expected<void, CommandError> addNewObject(Working& working, const Insert& i
             if (field.commandEdits && !(missing && !field.label) && !validNewValue(family, field, value))
             {
                 return refuse(CommandErrorCode::InvalidValue,
-                              "A new object's field '" + std::string(field.id) + "' fails its domain check.");
+                              "A new object's field '" + std::string(field.id) + "' fails its domain check.",
+                              domainRefusal(family, field.id, value));
             }
             // Fields no command edits stay unsaved (a created clip has no frame shift, a created clip control no rate),
             // except the fixed flags a new calibration chooses.
             if (!field.commandEdits && !missing && !(family == Family::Coordinates && std::holds_alternative<bool>(value)))
             {
-                return refuse(CommandErrorCode::InvalidValue, "A new object saves no value for the field '" + std::string(field.id) + "'.");
+                return refuse(CommandErrorCode::InvalidValue,
+                              "A new object saves no value for the field '" + std::string(field.id) + "'.",
+                              domainRefusal(family, field.id, value));
             }
         }
     }
@@ -795,6 +820,24 @@ std::expected<Command, CommandError> applyBatch(Working& working, const Batch& b
     return inverse;
 }
 
+/// A refused `SetField` with the reason `validateField` gives, when a new command's value failed its domain check.
+/// A refused command changed nothing, so the object and its family are still the ones the check saw.
+std::expected<Command, CommandError>
+withFieldRefusal(Working& working, const SetField& set, ApplyMode mode, std::expected<Command, CommandError> result)
+{
+    if (!result && result.error().code == CommandErrorCode::InvalidValue && mode == ApplyMode::New)
+    {
+        if (const auto* object = working.live(set.object))
+        {
+            // An element key on a frame list addresses one item of it (a key frame of a point mass).
+            const auto* semantics = fieldSemantics(object->family(), set.field);
+            const bool item = set.frame.has_value() && semantics != nullptr && semantics->domain.kind == DomainKind::FrameList;
+            result.error().refusal = domainRefusal(object->family(), set.field, set.after, item ? ValueForm::Element : ValueForm::Whole);
+        }
+    }
+    return result;
+}
+
 std::expected<Command, CommandError> applyCommand(Working& working, const Command& command, ApplyMode mode)
 {
     return std::visit(
@@ -803,7 +846,7 @@ std::expected<Command, CommandError> applyCommand(Working& working, const Comman
             using Item = std::decay_t<decltype(item)>;
             if constexpr (std::is_same_v<Item, SetField>)
             {
-                return applySet(working, item, mode);
+                return withFieldRefusal(working, item, mode, applySet(working, item, mode));
             }
             else if constexpr (std::is_same_v<Item, Insert>)
             {

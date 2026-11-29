@@ -2,12 +2,15 @@
 
 This is the design and implementation plan for slice B3 of wave 1 in the
 [full-port plan](migration-plan.md#implementation-order-and-exit-gates): "ID-based track list/selection and
-descriptor-driven inspector; delete `LegacyProject` and the QDom writer." **Status:** design only; nothing here is
-implemented. B3 follows B2 ([design](tracker-document.md)): B2.1 has landed
-([PR #337](https://github.com/mgradwohl/MoTrack/pull/337)); B2.2 (commands and history) and B2.3 (export
-composition) are being built; B2.4a, B2.4b and B2.5 are not started. Names this document takes from the B2
-design, such as `SetField`, `Batch`, `DocumentHistory` and the document revision, mean what that design says;
-they are not merged code. Wave 2 lands each family's interface PR after B3 (the plan in
+descriptor-driven inspector; delete `LegacyProject` and the QDom writer." **Status:** B3.1 is implemented
+([PR #408](https://github.com/mgradwohl/MoTrack/pull/408), [as built](#b31-as-built)): the field semantics,
+`validateField` and `trackRows` exist in `motrack_model`, and nothing in the application uses them yet. The rest is
+design only. B3 follows B2 ([design](tracker-document.md)): B2.1, B2.2 (commands and history) and B2.3 (export
+composition) and B2.4a (the type switch) have landed ([PR #337](https://github.com/mgradwohl/MoTrack/pull/337),
+[#354](https://github.com/mgradwohl/MoTrack/pull/354), [#355](https://github.com/mgradwohl/MoTrack/pull/355),
+[#409](https://github.com/mgradwohl/MoTrack/pull/409)); B2.4b and B2.5 are not merged. Names this document takes
+from the B2 design, such as `SetField`, `Batch`, `DocumentHistory` and the document revision, mean what that design
+says. Wave 2 lands each family's interface PR after B3 (the plan in
 [#172](https://github.com/mgradwohl/MoTrack/issues/172)), so the inspector must take any family's descriptors
 without a widget written for that family.
 
@@ -386,6 +389,61 @@ Each PR depends on merged PRs only and updates the R04, R06, R21 and R25 rows an
   `tests/model/descriptor_semantics_test.cpp`, `tests/model/track_rows_test.cpp`, `CMakeLists.txt`. B2.3 also
   adds to `descriptors.*`; separate members and functions keep that conflict textual.
 - Exit: every typed field has semantics; `validateField` agrees with `SetField` on every sample; coverage holds.
+
+#### B3.1 as built
+
+Decisions where the merged code differed from what this design assumed, or the design was silent:
+
+- **Semantics beside the descriptors.** `fieldSemantics(family, id)` returns a `FieldSemantics` (quantity, domain,
+  reference slots, components, key policy) from tables parallel to B2.1's, which stay unchanged; a `static_assert`
+  pairs every descriptor with its entry. The slots member is `referenceSlots`, because Qt defines `slots` as a macro,
+  and `slotSemantics` gives the layout of a reference-only descriptor. Only the variants B2's fields need exist:
+  choices, colours and variable-length elements come with the wave-2 fields that use them.
+- **Refusals.** `validateField(family, field, value)` returns `std::expected<void, FieldRefusal>` and takes the value
+  type of `SetField` (`FieldInput`, which is `CommandValue`). It reads no document, so stale values, element keys and
+  family invariants stay with the command. A refused new `SetField`, and an inserted object whose field or element
+  fails its check, carry the code in `CommandError::refusal`.
+- **Key frames.** PointMass `keyFrames` is a `FrameList`: loaded frames at or after 0 in strictly ascending order.
+  A command sets the whole list or, with an element key, adds or removes that one frame by writing a boolean
+  (`ValueForm::Element`, B2.4a's form, which a mark uses), so `validateField` takes the form as a fourth argument and
+  the field has a key policy although it is not frame-keyed: each frame stands alone, and the file saves the numbers
+  as loaded frames, because Tracker's frame adjuster moves `framedata` only. One value is outside the domain and still
+  accepted by the command, because only the document can tell: the whole list returning to the unsaved or unreadable
+  reading of the point mass's own baseline. `validateField` refuses it as `WrongType`; no editor writes it.
+- **Follow-up: one check.** `SetField` still decides with B2.2's own domain check and takes only the refusal code
+  from `validateField`, because B3.1 was built beside B2.4a and stays out of the functions it changed. The tests
+  require both to agree on every sample, both forms of the key frames included, for the synthetic fixture and every
+  typed object of the corpus. A follow-up makes `SetField` call `validateField` and deletes the second check.
+- **Frame numberings.** A file with a `frameshift` has two. VideoClip `startframe` and ClipControl `frame` are
+  `SavedFrame`s and `video_framecount` is a `SavedFrameCount`: the numbers the file saves, from which Tracker's loaders
+  subtract the shift (`loadedFrameNumber`; the clip's start also stays at or after frame 0, `loadedStartFrame`). The
+  key of every frame-keyed element is a `LoadedFrame`, the numbering of clip steps and times; `KeySemantics::savedIndex`
+  says where the file saves it: marks and vector samples `trackFrameShift` slots later, coordinate keys at the loaded
+  frame, since Tracker never shifts them. With `frameshift` 5 and `startframe` 8 the field holds 8 and the clip starts
+  at frame 3, where a mark saved at index 8 loads. The step size, the step count and the shift itself are plain
+  counts. An editor converts a saved frame before showing it beside steps, times or element keys.
+- **Angles and slots.** A coordinate key's angle is the world x-axis measured from the image x-axis in degrees,
+  positive counterclockwise as the image is displayed (toward decreasing image y), as `ImageCoordSystem` defines it.
+  For positional slots (`tool.attachments`) `maxSlots` is only the reader's bound on the array index; the number of ends
+  or vertices of each tool class comes with the slice that types the tools. No typed field has a maximum yet, so only
+  `validateNumber` returns `AboveMaximum`.
+- **Rows.** `trackRows` returns one row per live element of `tracks` in three groups, each in export order: `User`
+  and `Tool`, the two parts of Tracker's Select menu (`TTrackBar.getSelectTrackPopup`), then `Unlisted`. Unbound
+  Unknown tracks (the class-only placeholders of a document without a usable baseline, which standard export never
+  writes) come last in document order. The kind is `Typed` for a typed family and `Preserved` for an Unknown object,
+  whatever its class. A row's reference dangles only when it is bound to a deleted object; a saved name that never
+  resolved is not counted.
+- **The class table against Tracker's menu.** `TrackerPanel.addTrack` and `getUserTracks` make `CoordAxes`,
+  `TapeMeasure` (a calibration or a measuring tool by its `readonly` flag, a tool either way), `Protractor`,
+  `CircleFitter`, `Calibration` and `OffsetOrigin` tools, listed after the menu's separator; no Tracker class extends
+  one of them. The menu lists every user track and every tool whether it is hidden, locked, dependent or not viewable
+  (`isViewable` only keeps the axes, calibration tools and perspective tracks out of plot and table views), and
+  choosing a hidden tool shows it. Two things differ from a plain class table. A `PerspectiveTrack` is saved in
+  `tracks` but never listed: the menu skips it, the track bar gives it no button, and Tracker selects it itself while
+  its perspective filter's dialog is open; its row is `Unlisted`, so that it keeps an identity and its place in export
+  order, and B3.2's list leaves it out or marks it. And Tracker omits the axes and the calibration tools that the
+  file's enabled-features configuration (`TrackerPanel.isEnabled`) turns off; MoTrack does not read that
+  configuration, so they stay `Tool` rows, a deliberate difference for B3.2's user documentation.
 
 **B3.2 — ID-based track list and selection** (after B2.4a and B3.1; parallel with B2.4b and B2.5)
 - Content: `TrackListModel` and the list dock, `TrackSelection` with its keys and rules, the enablement table,
