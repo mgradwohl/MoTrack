@@ -1,6 +1,7 @@
 #include "measurements.hpp"
 
 #include "model/families.hpp"
+#include "science/analysis/data_analysis.hpp"
 #include "science/motion/motion_derivatives.hpp"
 #include "science/motion/motion_types.hpp"
 
@@ -12,10 +13,12 @@
 #include <limits>
 #include <locale>
 #include <numbers>
+#include <optional>
 #include <ranges>
 #include <sstream>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace motrack
 {
@@ -395,13 +398,26 @@ std::optional<LinearFit> fitStraightLine(std::span<const PlotSample> samples)
     {
         return std::nullopt;
     }
-    std::optional<double> rSquared;
-    if (varianceY > 0.0)
+    // R-squared is Tracker's (the Data Tool's correlation coefficient), from the shared kernel function, so this
+    // view and the fit views show the same value for the same samples: none with fewer than three samples, and no
+    // clamping (#268). A constant quantity has none here. The kernel, like Tracker, can miss that a quantity is
+    // constant, because its mean is a rounded sum divided by the count: for 0.1 it then gives a value near zero.
+    // The running mean above is exact for a constant, so its variance is exactly zero.
+    std::vector<double> horizontal;
+    std::vector<double> vertical;
+    horizontal.reserve(count);
+    vertical.reserve(count);
+    for (const auto& sample : samples)
     {
-        const auto correlation = covariance / std::sqrt(varianceX) / std::sqrt(varianceY);
-        rSquared = std::clamp(correlation * correlation, 0.0, 1.0);
+        if (std::isfinite(sample.horizontal) && std::isfinite(sample.vertical))
+        {
+            horizontal.push_back(sample.horizontal);
+            vertical.push_back(sample.vertical);
+        }
     }
-    return LinearFit{.slope = slope, .intercept = intercept, .rSquared = rSquared};
+    const double correlation = science::linearCorrelation(horizontal, vertical).rSquared;
+    const bool defined = varianceY > 0.0 && std::isfinite(correlation);
+    return LinearFit{.slope = slope, .intercept = intercept, .rSquared = defined ? std::optional(correlation) : std::nullopt};
 }
 
 } // namespace motrack

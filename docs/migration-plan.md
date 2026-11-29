@@ -149,14 +149,20 @@ steps and in-flight state; requirements stay in the matrix and designs in their 
    required comparison in tests and CI ([slice](tracker-document.md#implementation-slices-b24b)). **B2.5** (native
    version 7) is next.
 4. **B3**, the ID-based track list, selection and inspector, which deletes `LegacyProject` and the legacy
-   writer ([design](track-ui.md)), then **B4**, which makes O3–O8 required CI gates.
+   writer ([design](track-ui.md); B3.1 is merged, and B3.2 is next), then **B4**, which makes O3–O8 required
+   CI gates.
 
 **Side work that does not touch the critical path's files** may run in parallel, one PR each: the open
 MoTrack issues for merged kernels and workflows, upstream filings for confirmed reference defects, and the
-remaining A2 items (a source-built post-6.3.5 reference, a corpus file from 6.3.5 or later, the codec matrix).
+remaining A2 items (a source-built post-6.3.5 reference and a corpus file from 6.3.5 or later). The
+[codec matrix](media-formats.md) is merged and lists its open defects. The Library Browser can start too: its
+[slices I6.1 to I6.17](library-browser.md) touch neither the document model nor the workspace.
 
 **Decisions taken (maintainer, 2026-11-28).** Native version 7 stores the import baseline with the full
 typed state, as the B2 design recommends; the Architecture table's native-format row is updated to match.
+All fifteen questions of the [Library Browser design](library-browser.md#11-open-questions) are decided as
+recommended. A truncated movie opens with a warning and never shows a wrong frame
+([#415](https://github.com/mgradwohl/MoTrack/issues/415), not implemented).
 Status documents get their factual errors fixed as they are found; the long history sections of the format,
 paired-saving, name-reference and corpus guides are trimmed only when their slice is touched.
 
