@@ -1175,6 +1175,21 @@ struct VideoReader::Impl
         return *containerEnd;
     }
 
+    /// Whether the newest packet is other data after a Flash movie. FFmpeg does not check a tag's stream ID. So it
+    /// takes data that otherwise starts like a video tag in the movie's codec for a frame, and marks that as
+    /// incomplete. The packet's position is where FFmpeg found the tag's header.
+    bool newestIsOtherData()
+    {
+        if (!hasNewest || (newest->flags & AV_PKT_FLAG_CORRUPT) == 0 || newest->pos < 0 || std::string_view(format->iformat->name) != "flv")
+        {
+            return false;
+        }
+        FileBytes bytes(file);
+        const auto header = bytes.read(newest->pos, FLASH_TAG_HEADER);
+        // Without a video tag's type, the position is not that of a header, and shows nothing.
+        return header.size() == FLASH_TAG_HEADER && (byteAt(header, 0) & 0x1FU) == FLASH_VIDEO && flashTagType(header) == 0;
+    }
+
     using FramePointer = std::unique_ptr<AVFrame, FreeFrame>;
 
     /// Collects the frames that the decoder returns for the last packets, until it needs another or is drained.
@@ -1204,6 +1219,11 @@ struct VideoReader::Impl
         detail::MovieEnd end{.framesHaveSizes = !isProgramStream && !isTransportStream,
                              .fixedFrameRate = codec->codec_id == AV_CODEC_ID_MPEG1VIDEO || codec->codec_id == AV_CODEC_ID_MPEG2VIDEO,
                              .afterSeek = afterSeek};
+        if (newestIsOtherData())
+        {
+            av_packet_unref(newest.get());
+            hasNewest = false;
+        }
         // A packet is marked when some of its data is missing, as where the file ended before all of it could be
         // read. If a parser splits that data into frames, as it does for MPEG-1 in QuickTime, the mark is on the
         // frame before the last one instead. That frame may have been damaged on its own, unless the file is cut.

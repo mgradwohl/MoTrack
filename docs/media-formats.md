@@ -202,7 +202,9 @@ before the end changes nothing.
 - **Cuts that lose no frames.** A cut in what follows the frames loses none of them and is not reported: an AVI's
   index, a Matroska file's index or tags, an ASF file's index, or a fragmented MP4's `mfra` box.
 - **Other data after a complete movie** is not taken for part of it, unless it starts like the next part of the
-  container. One or two bytes can be enough for that, such as 9 and 0 after a Flash movie.
+  container. One or two bytes can be enough for that, such as 9 and 0 after a Flash movie. FFmpeg does not check a
+  Flash tag's stream ID, so it can return such data as an incomplete last frame. Unless that ID is 0, the reader
+  ignores it.
 - **What can still be wrong.** A file that is cut where nothing shows it, as the last column of the table says, is
   read as a complete movie, with no report:
   - In a transport or program stream, its last frame can still be damaged if the decoder reports nothing.
@@ -216,11 +218,12 @@ before the end changes nothing.
   when it is read after the frame before it.
 
 Tests: `DecideEnd.*` for the rules on their own; `ContainerParts.*` and `ProgramStreamTail.*` for the work that a
-container check may do; `MediaMatrix.KeepsOnlyTheWholeFrames*`, `FindsACut*`,
-`LeavesOut*`, `OpensA*`, `ReportsNoCut*`, `TakesNoOtherData*`, `KeepsIdenticalFrames*` and `NeverShowsAWrongFrame*` for movies. The tests
-that expect a certain number of frames from a cut movie read it in order, without converting its pictures, by the
-index, and after a seek to each frame of the whole movie. `NeverShowsAWrongFrame*` cuts every clip at 16 lengths
-and reads it in order and by the index. In both, every frame must be equal to the same frame of the whole movie.
+container check may do and for a Flash file's last bytes; `MediaMatrix.KeepsOnlyTheWholeFrames*`, `FindsACut*`,
+`LeavesOut*`, `OpensA*`, `ReportsNoCut*`, `TakesNoOtherData*`, `KeepsIdenticalFrames*` and
+`NeverShowsAWrongFrame*` for movies. The tests that expect a certain number of frames from a cut movie read it in
+order, without converting its pictures, by the index, and after a seek to each frame of the whole movie.
+`NeverShowsAWrongFrame*` cuts every clip at 16 lengths and reads it in order and by the index. In both, every frame
+must be equal to the same frame of the whole movie.
 
 ## Not verified
 

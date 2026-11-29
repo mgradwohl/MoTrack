@@ -2549,6 +2549,26 @@ TEST(MediaMatrix, TakesNoOtherDataAfterAFlashMovieForATag)
     }
 }
 
+// FFmpeg does not check a tag's stream ID. It returns such data in the movie's codec as an incomplete frame, which
+// only a stream ID of 0 makes part of the movie.
+TEST(MediaMatrix, TakesNoOtherDataForAFrameOfAFlashMovie)
+{
+    constexpr const char* CLIP = "flv1-flv.flv";
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto movie = fixtureBytes(CLIP);
+    const auto whole = wholeMovie(fixture(CLIP));
+    for (const auto* content : {"22", "12"}) // The start of a predicted frame and of a key frame, both H.263.
+    {
+        SCOPED_TRACE(content);
+        const auto start = QByteArray::fromHex(content) + "video";
+        const auto other = QByteArray::fromHex("097fffff00014000000001") + start;
+        expectCut(writeFile(temporary, "other.flv", movie + other), whole, std::nullopt, 8);
+        const auto frame = QByteArray::fromHex("0900001000014000000000") + start;
+        expectCut(writeFile(temporary, "frame.flv", movie + frame), whole, cutReport(8, 1), 8);
+    }
+}
+
 // What a Flash file's last bytes show, without FFmpeg: the tags before them are whole.
 TEST(ContainerParts, TellsACutFlashTagFromOtherData)
 {
