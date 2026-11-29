@@ -446,9 +446,17 @@ they are not decisions of the maintainer. The [guide](library-collections.md#acc
   unless `QUrl` reads the target's `scheme()`, `host()` and `port()`. This was measured on Windows with Qt 6.8.3, for
   a list of host forms only: `QUrl` read the same hosts as the policy. It gave an IPv6 host without brackets, kept
   its zone, and wrote `::7f00:1` as `::127.0.0.1`, so IPv6 hosts have to be compared as addresses. It refused labels
-  that start or end with `-`, as the policy does. How `QUrl` writes a path or query has not been measured, so no code
-  may assume that a request sends them exactly as `location()` has them. A document's base path comes from its final
-  URL, like its origin. The transport resolves a `Location` by RFC 3986 and then uses `redirectLocation`.
+  that start or end with `-`, as the policy does.
+- **Paths and queries in I6.5a.** Measured the same way for every escape from `%00` to `%FF`, with digits of
+  either case, and for every character that a canonical form keeps as it is, in a path and in a query; I6.1's
+  tests repeat the measurement. `QUrl` differs from `location()` in two things only. It decodes the escape of an
+  unreserved character (a letter, a digit, `-`, `.`, `_` or `~`), and it writes the digits of any other escape in
+  upper case. It keeps empty, `.` and `..` segments, also those that it decodes. I6.5a has to apply these two
+  changes to `location()`, compare the result with the path and query of its `QUrl`, and make no request if they
+  differ. It may not use a `QUrl` function that removes segments. What is sent on the wire, after `QUrl`, has not
+  been measured: I6.5a's adapter tests have to compare it too.
+- **Documents in I6.5a.** A document's base path comes from its final URL, like its origin. The transport resolves
+  a `Location` by RFC 3986 and then uses `redirectLocation`.
 
 Further rules:
 

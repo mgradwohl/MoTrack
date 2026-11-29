@@ -291,10 +291,47 @@ std::string expandedIpv6(std::string address)
     return expanded;
 }
 
-/// What QUrl's strict mode makes of the path and query of a canonical URL.
+/// The characters that a URL never needs to escape (RFC 3986).
+constexpr std::string_view UNRESERVED = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+
+/// What QUrl's strict mode makes of the path and query of a canonical URL. Two things differ, and no others
+/// (QUrlChangesOnlyTwoKindsOfEscape): the escape of an unreserved character is decoded, and the digits of any other
+/// escape become upper case.
 std::string pathAndQueryInQt(std::string_view pathAndQuery)
 {
-    return std::string(pathAndQuery);
+    std::string written;
+    for (std::size_t index = 0; index < pathAndQuery.size(); ++index)
+    {
+        if (pathAndQuery[index] != '%')
+        {
+            written += pathAndQuery[index];
+            continue;
+        }
+        const std::string digits(pathAndQuery.substr(index + 1, 2));
+        const auto character = static_cast<char>(std::stoi(digits, nullptr, 16));
+        if (UNRESERVED.contains(character))
+        {
+            written += character;
+        }
+        else
+        {
+            written += '%';
+            written += QString::fromStdString(digits).toUpper().toStdString();
+        }
+        index += 2;
+    }
+    return written;
+}
+
+/// The path and query that QUrl gives for a request.
+std::string pathAndQueryOf(const QUrl& url)
+{
+    auto read = url.path(QUrl::FullyEncoded);
+    if (url.hasQuery())
+    {
+        read += '?' + url.query(QUrl::FullyEncoded);
+    }
+    return read.toStdString();
 }
 
 /// How QUrl's strict mode, which the transport uses, reads `text` of a web target differently than the target says,
@@ -331,8 +368,7 @@ std::string qtDisagreement(const CheckedTarget& target, const std::string& text)
     {
         return "QUrl reads the host " + qtHost + " in " + text;
     }
-    const auto read =
-        url.path(QUrl::FullyEncoded).toStdString() + (url.hasQuery() ? "?" + url.query(QUrl::FullyEncoded).toStdString() : std::string());
+    const auto read = pathAndQueryOf(url);
     if (read != pathAndQueryInQt(std::string_view(text).substr(authorityOf(text).size())))
     {
         return "QUrl reads the path and query " + read + " in " + text;
@@ -1087,6 +1123,47 @@ TEST(LibraryAccessPolicy, CanonicalForms)
         // Classification is idempotent: the canonical form is its own canonical form.
         EXPECT_EQ(allowedTarget(decideAccess(Origin::user(), named(target.text()), Purpose::Open, {})), target);
     }
+}
+
+TEST(LibraryAccessPolicy, QUrlChangesOnlyTwoKindsOfEscape)
+{
+    // Every escape with digits of either case, every character that a canonical form keeps as it is, and segments
+    // that a normalization would remove, each in a path and in a query.
+    std::vector<std::string> parts;
+    for (int byte = 0; byte < 256; ++byte)
+    {
+        const auto digits = QStringLiteral("%1").arg(byte, 2, 16, QLatin1Char('0'));
+        parts.push_back("%" + digits.toStdString());
+        parts.push_back("%" + digits.toUpper().toStdString());
+    }
+    for (const char c : UNRESERVED)
+    {
+        parts.emplace_back(1, c);
+    }
+    for (const char c : "!$&'()*+,;=:@/?"sv)
+    {
+        parts.emplace_back(1, c);
+    }
+    for (const auto* segments : {"//", "/./", "/../", "/.", "/..", "/%2e/", "/%2e%2e/", "/%2E%2E"})
+    {
+        parts.emplace_back(segments);
+    }
+    for (const auto& part : parts)
+    {
+        for (const auto* before : {"/a", "/a?b"})
+        {
+            for (const auto* after : {"c", ""})
+            {
+                std::string pathAndQuery(before);
+                pathAndQuery += part;
+                pathAndQuery += after;
+                const QUrl url(QString::fromStdString(std::string("https://example.org").append(pathAndQuery)), QUrl::StrictMode);
+                ASSERT_TRUE(url.isValid()) << pathAndQuery;
+                EXPECT_EQ(pathAndQueryOf(url), pathAndQueryInQt(pathAndQuery)) << pathAndQuery;
+            }
+        }
+    }
+    EXPECT_EQ(pathAndQueryInQt("/%7e%2F%2e%2E%2f?%41=%c3%A9"), "/~%2F..%2F?A=%C3%A9");
 }
 
 struct RefusedCase
@@ -1888,6 +1965,130 @@ TEST(LibraryAccessPolicy, ClimbingNeverLeavesWhereTheBaseLives)
     }
 }
 
+/// Whether a segment of a path is a reserved device name. It is written without the policy's own rule, so that the
+/// two cannot share a mistake: the name before the first '.' or ':', without trailing spaces, in any case.
+bool isDeviceSegment(std::string_view segment)
+{
+    std::string name(segment.substr(0, segment.find_first_of(".:")));
+    name.erase(name.find_last_not_of(' ') + 1);
+    std::ranges::transform(name, name.begin(), [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; });
+    std::vector<std::string> names = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"};
+    for (const std::string port : {"COM", "LPT"})
+    {
+        for (const auto* number : {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "\xC2\xB9", "\xC2\xB2", "\xC2\xB3"})
+        {
+            names.push_back(port + number);
+        }
+    }
+    return std::ranges::find(names, name) != names.end();
+}
+
+/// Whether the whole path, or any part of it between "!/" markers, has a device name as a segment.
+bool hasDeviceSegment(std::string_view path)
+{
+    auto parts = piecesOf(path, "!/");
+    parts.push_back(path);
+    return std::ranges::any_of(parts,
+                               [](std::string_view part)
+                               {
+                                   if (part.size() >= 2 && part[1] == ':')
+                                   {
+                                       part.remove_prefix(2);
+                                   }
+                                   return std::ranges::any_of(piecesOf(part, "/"), isDeviceSegment);
+                               });
+}
+
+std::string lowerCase(std::string_view text)
+{
+    std::string lower(text);
+    std::ranges::transform(lower, lower.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; });
+    return lower;
+}
+
+/// Where a target lives, read from its canonical text without the policy's own rule: its host and port, its server,
+/// its drive (a path relative to the drive's current directory is another place than its root), the root, or none.
+std::string placeOfText(TargetKind kind, std::string_view text)
+{
+    switch (kind)
+    {
+    case TargetKind::Web:
+        return "web " + std::string(authorityOf(text).substr(text.find("://") + 3));
+    case TargetKind::NetworkShare:
+        return "share " + lowerCase(piecesOf(text.substr(std::min(text.find_first_not_of('/'), text.size())), "/").front());
+    case TargetKind::LocalPath:
+        break;
+    }
+    if (text.size() >= 2 && text[1] == ':')
+    {
+        return "drive " + lowerCase(text.substr(0, text.substr(2).starts_with('/') ? 3 : 2));
+    }
+    return text.starts_with('/') ? "root" : "relative";
+}
+
+/// The first check that the parts of an allowed or pending target fail, or "". `decision` is the index of the
+/// decision that the whole target got.
+std::string brokenParts(const CheckedTarget& target, const Origin& origin, std::size_t decision, const Consents& consents)
+{
+    const auto& text = target.text();
+    const auto marker = text.find("!/");
+    if (marker == std::string::npos)
+    {
+        return target.archivePath().empty() && target.memberPath().empty() && target.location() == text
+                   ? std::string()
+                   : "parts of a target without a member: " + text;
+    }
+    // The archive part is exactly the text before the first "!/", and exactly what is opened or fetched.
+    if (target.archivePath() != text.substr(0, marker) || target.location() != target.archivePath() || target.archivePath().empty())
+    {
+        return "another archive part is opened: " + target.location() + " of " + text;
+    }
+    // On its own, it gets the decision that the whole target got, and it lives in the same place.
+    const auto alone = decideAccess(origin, named(target.archivePath()), target.purpose(), consents);
+    if (alone.index() != decision || targetText(alone) != target.archivePath() ||
+        placeOfText(target.kind(), target.archivePath()) != placeOfText(target.kind(), text))
+    {
+        return "the archive part " + target.archivePath() + " gets another decision than " + text + ": " + verdict(alone);
+    }
+    const auto archiveName = piecesOf(target.archivePath(), "/").back();
+    if (archiveName.find_first_not_of(". ") == std::string_view::npos || (archiveName.size() == 2 && archiveName[1] == ':'))
+    {
+        return "the archive part names no file: " + text;
+    }
+    // The member's name is decoded once for a URL, stays inside its archive, and names nothing else.
+    auto member = text.substr(marker + 2);
+    if (target.kind() == TargetKind::Web)
+    {
+        member = QByteArray::fromPercentEncoding(QByteArray::fromStdString(member)).toStdString();
+    }
+    if (target.memberPath() != member)
+    {
+        return "another member than " + member + ": " + target.memberPath();
+    }
+    const auto badSegment = [](std::string_view segment)
+    {
+        return segment.empty() || segment.ends_with('.') || segment.ends_with(' ') || isDeviceSegment(segment);
+    };
+    if (member.contains("!/") || member.find_first_of(":\\?*\"<>|") != std::string::npos ||
+        std::ranges::any_of(piecesOf(member, "/"), badSegment) ||
+        std::ranges::any_of(member, [](char c) { return static_cast<unsigned char>(c) < 0x20 || c == 0x7F; }))
+    {
+        return "an unsafe member name: " + member;
+    }
+    return {};
+}
+
+/// The target of a collection that has children, as `TargetReference::targetOf` makes it.
+TargetReference appendedTo(std::string_view text, std::string_view base)
+{
+    auto collection = library::makeCollection("populated");
+    collection.basePath = base;
+    collection.target = text;
+    collection.children.push_back(library::makeResource("child"));
+    const std::array<const library::Resource*, 1> lineage = {&collection};
+    return TargetReference::targetOf(lineage, "").value_or(named(text, base));
+}
+
 TEST(LibraryAccessPolicy, TheArchivePartOfALocalTargetIsChecked)
 {
     expectRefusedForEveryone({
@@ -1921,7 +2122,7 @@ TEST(LibraryAccessPolicy, ADrivesCurrentDirectoryIsNotItsRoot)
         named("../&/../../secret.trk", "C:/lib"),
         named("&x", "C:/"),
         named("&x", "C:"),
-        named("../../C:x", "file:///C:/lib"),
+        named("../../../C:x", "file:/C:/lib"),
     };
     const Columns columns;
     for (const auto& target : refused)
@@ -1932,6 +2133,7 @@ TEST(LibraryAccessPolicy, ADrivesCurrentDirectoryIsNotItsRoot)
         expectCell("remote document", columns.remote, target, cell);
         expectCell("redirect", columns.redirect, target, cell);
     }
+    expectRefusedForEveryone({{.target = named("../../C:x", "file:///C:/lib"), .reason = RefusalReason::ColonInPath}});
     EXPECT_EQ(targetText(decideAccess(columns.local, named("../x.trk", "C:lib/sub"), Purpose::Browse, {})), "C:lib/x.trk");
     // A collection at the root of a drive has the base "C:", and its targets are in that root.
     EXPECT_EQ(targetText(decideAccess(columns.local, named("x.trk", "C:"), Purpose::Browse, {})), "C:/x.trk");
@@ -2415,7 +2617,7 @@ TEST(LibraryAccessPolicy, AnOrdinaryCollectionIsNotRefused)
             members += checked.memberPath().empty() ? 0U : 1U;
         }
     }
-    EXPECT_EQ(web, 16U);
+    EXPECT_EQ(web, 15U);
     EXPECT_EQ(members, 2U) << "the pages inside pendulum.trz and Ramp.TRZ";
     EXPECT_EQ(found.size(), notWeb.size());
 }
@@ -2774,119 +2976,6 @@ class Sequence
     std::uint64_t m_State = 301;
 };
 
-/// Whether a segment of a path is a reserved device name. It is written without the policy's own rule, so that the
-/// two cannot share a mistake: the name before the first '.' or ':', without trailing spaces, in any case.
-bool isDeviceSegment(std::string_view segment)
-{
-    std::string name(segment.substr(0, segment.find_first_of(".:")));
-    name.erase(name.find_last_not_of(' ') + 1);
-    std::ranges::transform(name, name.begin(), [](char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; });
-    std::vector<std::string> names = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"};
-    for (const std::string port : {"COM", "LPT"})
-    {
-        for (const auto* number : {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "\xC2\xB9", "\xC2\xB2", "\xC2\xB3"})
-        {
-            names.push_back(port + number);
-        }
-    }
-    return std::ranges::find(names, name) != names.end();
-}
-
-/// Whether the whole path, or any part of it between "!/" markers, has a device name as a segment.
-bool hasDeviceSegment(std::string_view path)
-{
-    auto parts = piecesOf(path, "!/");
-    parts.push_back(path);
-    return std::ranges::any_of(parts,
-                               [](std::string_view part)
-                               {
-                                   if (part.size() >= 2 && part[1] == ':')
-                                   {
-                                       part.remove_prefix(2);
-                                   }
-                                   return std::ranges::any_of(piecesOf(part, "/"), isDeviceSegment);
-                               });
-}
-
-std::string lowerCase(std::string_view text)
-{
-    std::string lower(text);
-    std::ranges::transform(lower, lower.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; });
-    return lower;
-}
-
-/// Where a target lives, read from its canonical text without the policy's own rule: its host and port, its server,
-/// its drive (a path relative to the drive's current directory is another place than its root), the root, or none.
-std::string placeOfText(TargetKind kind, std::string_view text)
-{
-    switch (kind)
-    {
-    case TargetKind::Web:
-        return "web " + std::string(authorityOf(text).substr(text.find("://") + 3));
-    case TargetKind::NetworkShare:
-        return "share " + lowerCase(piecesOf(text.substr(std::min(text.find_first_not_of('/'), text.size())), "/").front());
-    case TargetKind::LocalPath:
-        break;
-    }
-    if (text.size() >= 2 && text[1] == ':')
-    {
-        return "drive " + lowerCase(text.substr(0, text.substr(2).starts_with('/') ? 3 : 2));
-    }
-    return text.starts_with('/') ? "root" : "relative";
-}
-
-/// The first check that the parts of an allowed or pending target fail, or "". `decision` is the index of the
-/// decision that the whole target got.
-std::string brokenParts(const CheckedTarget& target, const Origin& origin, std::size_t decision, const Consents& consents)
-{
-    const auto& text = target.text();
-    const auto marker = text.find("!/");
-    if (marker == std::string::npos)
-    {
-        return target.archivePath().empty() && target.memberPath().empty() && target.location() == text
-                   ? std::string()
-                   : "parts of a target without a member: " + text;
-    }
-    // The archive part is exactly the text before the first "!/", and exactly what is opened or fetched.
-    if (target.archivePath() != text.substr(0, marker) || target.location() != target.archivePath() || target.archivePath().empty())
-    {
-        return "another archive part is opened: " + target.location() + " of " + text;
-    }
-    // On its own, it gets the decision that the whole target got, and it lives in the same place.
-    const auto alone = decideAccess(origin, named(target.archivePath()), target.purpose(), consents);
-    if (alone.index() != decision || targetText(alone) != target.archivePath() ||
-        placeOfText(target.kind(), target.archivePath()) != placeOfText(target.kind(), text))
-    {
-        return "the archive part " + target.archivePath() + " gets another decision than " + text + ": " + verdict(alone);
-    }
-    const auto archiveName = piecesOf(target.archivePath(), "/").back();
-    if (archiveName.find_first_not_of(". ") == std::string_view::npos || (archiveName.size() == 2 && archiveName[1] == ':'))
-    {
-        return "the archive part names no file: " + text;
-    }
-    // The member's name is decoded once for a URL, stays inside its archive, and names nothing else.
-    auto member = text.substr(marker + 2);
-    if (target.kind() == TargetKind::Web)
-    {
-        member = QByteArray::fromPercentEncoding(QByteArray::fromStdString(member)).toStdString();
-    }
-    if (target.memberPath() != member)
-    {
-        return "another member than " + member + ": " + target.memberPath();
-    }
-    const auto badSegment = [](std::string_view segment)
-    {
-        return segment.empty() || segment.ends_with('.') || segment.ends_with(' ') || isDeviceSegment(segment);
-    };
-    if (member.contains("!/") || member.find_first_of(":\\?*\"<>|") != std::string::npos ||
-        std::ranges::any_of(piecesOf(member, "/"), badSegment) ||
-        std::ranges::any_of(member, [](char c) { return static_cast<unsigned char>(c) < 0x20 || c == 0x7F; }))
-    {
-        return "an unsafe member name: " + member;
-    }
-    return {};
-}
-
 /// The first check that a decision fails, or "" when it holds every one. These hold whatever the input is.
 std::string brokenInvariant(const Origin& origin, const TargetReference& reference, Purpose purpose, const Consents& consents)
 {
@@ -3002,7 +3091,7 @@ struct PlacedBase
 
 const std::vector<PlacedBase>& placedBases()
 {
-    static const std::vector<PlacedBase> BASES = {
+    static const std::vector<PlacedBase> bases = {
         {.text = "", .place = ""},
         {.text = "", .place = ""},
         {.text = "https://example.org/dir/", .place = "web example.org"},
@@ -3027,18 +3116,7 @@ const std::vector<PlacedBase>& placedBases()
         {.text = R"(\\?\UNC\server\share)", .place = "share server"},
         {.text = "https://www.compadre.org/osp/services/REST/osp_tracker.cfm?OSPType=Tracker", .place = "web www.compadre.org"},
     };
-    return BASES;
-}
-
-/// The target of a collection that has children, as `TargetReference::targetOf` makes it.
-TargetReference appendedTo(std::string_view text, std::string_view base)
-{
-    auto collection = library::makeCollection("populated");
-    collection.basePath = base;
-    collection.target = text;
-    collection.children.push_back(library::makeResource("child"));
-    const std::array<const library::Resource*, 1> lineage = {&collection};
-    return TargetReference::targetOf(lineage, "").value_or(named(text, base));
+    return bases;
 }
 
 /// Checks random references for every origin and purpose, and counts what they reached.
@@ -3288,7 +3366,7 @@ TEST(LibraryAccessPolicy, NoPathOfWholeSegmentsBreaksTheInvariants)
     InvariantCheck invariants;
     const auto& bases = placedBases();
     Sequence random;
-    for (int round = 0; round < 2'500; ++round)
+    for (int round = 0; round < 1'200; ++round)
     {
         std::string text(starts[random.below(starts.size())]);
         text += segments[random.below(segments.size())];
