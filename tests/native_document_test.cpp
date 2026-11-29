@@ -1349,9 +1349,22 @@ TEST(NativeDocument, RejectsInvalidTypedState)
     EXPECT_REFUSED(withMassState("family", "tape-measure"), "the typed family \"tape-measure\" is unknown");
     EXPECT_REFUSED(withMassState("family", "unknown"), "the typed family \"unknown\" is unknown");
     EXPECT_REFUSED(withMassField("color", QJsonObject{{"value", "red"}}), "the field \"color\" is unknown");
-    // Every field of the family is stored.
-    EXPECT_REFUSED(withMassField("mass", QJsonValue::Undefined), "an object's state does not hold every field of its family");
-    EXPECT_REFUSED(withMassField("framedata", QJsonValue::Undefined), "an object's state does not hold every field of its family");
+    // A field the state does not store is one its writer did not type yet, never an edit: a bound object takes this
+    // reader's reading of it and keeps every stored field.
+    for (const auto revision : {motrack::model::CURRENT_READER_REVISION, motrack::model::CURRENT_READER_REVISION - 1})
+    {
+        const auto untyped =
+            decodeNativeDocument(with(withMassField("mass", QJsonValue::Undefined), "readerRevision", static_cast<int>(revision)), {});
+        EXPECT_EQ(untyped.project.associations(), Associations::Known);
+        EXPECT_EQ(massOf(untyped.project, "renamed A"), 2.0);
+        EXPECT_EQ(markOf(untyped.project, "renamed A", 1), std::optional(Mark{.x = 111.5, .y = 78.25}));
+        const auto unframed =
+            decodeNativeDocument(with(withMassField("framedata", QJsonValue::Undefined), "readerRevision", static_cast<int>(revision)), {});
+        EXPECT_EQ(unframed.project.associations(), Associations::Known);
+        EXPECT_EQ(massOf(unframed.project, "renamed A"), 3.0);
+        EXPECT_EQ(markOf(unframed.project, "renamed A", 1), std::optional(Mark{.x = 110.0, .y = 78.5}));
+        EXPECT_EQ(markOf(unframed.project, "renamed A", 3), std::optional(Mark{.x = 130.0, .y = 77.25}));
+    }
     EXPECT_REFUSED(withMassState("family", "vector"), "is unknown");
     EXPECT_REFUSED(withMassField("mass", 3), "a field is not an object");
     EXPECT_REFUSED(withMassField("mass", QJsonObject{}), "a field has no value");

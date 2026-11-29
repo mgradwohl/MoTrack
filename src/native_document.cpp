@@ -618,7 +618,7 @@ Entry readEntry(const QJsonValue& value)
 // Typed state.
 
 /// One object's stored state: every field as written, the elements without nodes, and what the writer recorded about
-/// its edits.
+/// its edits. A field the writer's build did not type yet is absent, never an edit.
 struct StoredObject
 {
     Family family = Family::Unknown;
@@ -631,6 +631,9 @@ struct StoredObject
     /// for an inserted element, its value for a changed or deleted one.
     bool framesEdited = false;
     std::map<std::int32_t, CommandValue> frameBase;
+    /// Fields of the family that the state does not store, by field id: an earlier build wrote it before the family
+    /// typed them. A bound object takes this reader's reading of them; an unbound one saves none.
+    std::set<std::string, std::less<>> absent;
 
     [[nodiscard]] bool edited() const
     {
@@ -750,7 +753,11 @@ StoredObject readState(const QJsonValue& input)
     for (const auto& field : model::fieldDescriptors(*family))
     {
         const auto id = text(field.id);
-        require(fields.contains(id), "an object's state does not hold every field of its family.");
+        if (!fields.contains(id))
+        {
+            stored.absent.emplace(field.id);
+            continue;
+        }
         const auto entry = readObject(fields.value(id), "a field is not an object.");
         if (field.kind == FieldKind::Scalar)
         {
@@ -821,6 +828,22 @@ std::optional<TypedValue> boundAsWritten(const StoredObject& stored, const Typed
         }
         setElement(value, frame, withNode(elementAt(stored.value, frame), stored.family, read->node));
     }
+    for (const auto& field : model::fieldDescriptors(stored.family))
+    {
+        if (!stored.absent.contains(field.id))
+        {
+            continue;
+        }
+        if (field.kind == FieldKind::Scalar)
+        {
+            setScalar(value, field, scalarOf(reading, field));
+            continue;
+        }
+        for (const auto& [frame, read] : frameElements(reading))
+        {
+            setElement(value, frame, read);
+        }
+    }
     return value;
 }
 
@@ -833,6 +856,10 @@ std::optional<TypedValue> mergedWithReading(const StoredObject& stored, const Ty
     auto value = reading;
     for (const auto& field : model::fieldDescriptors(stored.family))
     {
+        if (stored.absent.contains(field.id))
+        {
+            continue; // The writer did not type the field: this reader's reading stands.
+        }
         if (field.kind == FieldKind::Scalar)
         {
             const auto written = scalarOf(stored.value, field);
