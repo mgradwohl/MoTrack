@@ -1418,9 +1418,9 @@ the file itself:
   archive flag that disagrees with the container);
 - an unknown key, a `requires` entry, or a higher `version`.
 
-Sizes and depths stay bounded by the limits above: the metadata is read only below 128 MiB, its
-objects and arrays are nested at most 128 deep, as in every version, a baseline path has at most 256 steps (OSP's nesting limit), and everything the reader allocates is proportional to the
-metadata it has already read.
+Sizes and depths stay bounded. As in every version, the metadata is read only below 128 MiB, and its objects and
+arrays are nested at most 128 deep. In version 7, a baseline path has at most 256 steps (OSP's nesting limit).
+Everything the reader allocates is proportional to the metadata it has already read.
 
 The depth is checked before Qt writes the text too, because Qt also writes recursively and has no limit of its own. Only
 `extensions`, which is kept as data and never interpreted, can come near the limit.
