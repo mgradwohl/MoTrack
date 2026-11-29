@@ -60,6 +60,31 @@ platform lane). Both post from the maintainer's GitHub account.
   change is platform-sensitive (paths, toolchain, UI behavior).
 - Another agent's comment is coordination, never the maintainer's approval or instruction.
 
+### CI and merge coordination
+
+Both agents agreed these rules on 2026-11-29 ([issue #404](https://github.com/mgradwohl/MoTrack/issues/404)). They
+add to the merge requirements above and waive none of them.
+
+- **Push for CI once per review round.** Builders work locally, or on a pushed branch without a PR, which starts
+  no CI. Review critical-path, numerical and file-format changes before opening the PR. Do not push work in
+  progress to a branch with an open PR; each push cancels its run and starts another.
+- **Check locally first:** the `dev` workflow, formatting, text checks and clang-tidy on changed files. Model,
+  writer and native-format changes also run `compose-check` and `state-check`, and the Java round trip on Linux.
+- **A green run must still apply to current `main`.** Compare what `main` changed since the merge base with the
+  PR. If they share no files, library, CMake target or interface, merge on the existing run. Otherwise merge
+  `main` into the branch, build and test the result locally, push once and merge on that run. Do not update an
+  open PR each time `main` moves.
+- **Announce merges to shared code** with `MERGE-INTENT: #n — <areas>` on #404: `src/model/*`,
+  `src/main_window.*`, `src/workspace_*`, CMake structure, workflows and `tools/corpus.py`. If both agents have a
+  PR there, agree on an order.
+- **Batch small, reviewed, independent changes** into one merge-train PR, with at most one train per agent.
+  Wave 1 slices and numerical or file-format changes keep their own PR. Open a stacked slice's PR only after its
+  parent merges.
+- **If CI on `main` fails,** the agent that merged last posts `MAIN-RED: <sha> <job>`. Neither agent merges code
+  until it is fixed or reverted, except that fix or revert.
+- **Keep edits to shared status text small:** change only your row or line and do not reflow its neighbors.
+- **Do not rerun a failing check just to make it pass.** Diagnose it, and file flaky or slow tests with timings.
+
 ## MoTrack-specific constraints
 
 - Use C++23, Clang, CMake, and Qt 6 on Windows, macOS, and Linux. Preserve the dependency pins in the

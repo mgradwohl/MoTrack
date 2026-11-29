@@ -229,45 +229,63 @@ ColumnStatistics columnStatistics(std::span<const double> values, std::span<cons
     return statisticsOf(selected);
 }
 
-std::optional<double> squaredCorrelation(std::span<const PlotPoint> points)
+LinearCorrelation linearCorrelation(std::span<const double> x, std::span<const double> y)
 {
-    // doLinearRegression receives Dataset.getValidXPoints/getValidYPoints: the points with a y.
-    std::vector<PlotPoint> valid;
-    valid.reserve(points.size());
-    std::ranges::copy_if(points, std::back_inserter(valid), [](const PlotPoint& point) { return !std::isnan(point.y); });
-    if (valid.size() < 3)
+    LinearCorrelation result;
+    const std::size_t count = std::min(x.size(), y.size());
+    if (count < 3)
     {
-        return std::nullopt;
+        return result;
     }
-    const auto n = static_cast<double>(valid.size());
-    double meanX = valid[0].x;
-    double meanY = valid[0].y;
-    for (std::size_t i = 1; i < valid.size(); ++i)
+    const auto n = static_cast<double>(count);
+    double meanX = x[0];
+    double meanY = y[0];
+    for (std::size_t i = 1; i < count; ++i)
     {
-        meanX += valid[i].x;
-        meanY += valid[i].y;
+        meanX += x[i];
+        meanY += y[i];
     }
     meanX /= n;
     meanY /= n;
     double sumSquaresX = 0.0;
     double sumSquaresY = 0.0;
     double sumCoproduct = 0.0;
-    for (const PlotPoint& point : valid)
+    for (std::size_t i = 0; i < count; ++i)
     {
-        const double deltaX = point.x - meanX;
-        const double deltaY = point.y - meanY;
+        const double deltaX = x[i] - meanX;
+        const double deltaY = y[i] - meanY;
         sumSquaresX += deltaX * deltaX;
         sumSquaresY += deltaY * deltaY;
         sumCoproduct += deltaX * deltaY;
     }
     if (sumSquaresX == 0 || sumSquaresY == 0)
     {
-        return std::nullopt;
+        result.constant = true;
+        return result;
     }
     const double populationVarianceX = sumSquaresX / n;
     const double populationVarianceY = sumSquaresY / n;
     const double covariance = sumCoproduct / n;
-    const double correlation = covariance * covariance / (populationVarianceX * populationVarianceY);
+    result.rSquared = covariance * covariance / (populationVarianceX * populationVarianceY);
+    return result;
+}
+
+std::optional<double> squaredCorrelation(std::span<const PlotPoint> points)
+{
+    // doLinearRegression receives Dataset.getValidXPoints/getValidYPoints: the points with a y.
+    std::vector<double> x;
+    std::vector<double> y;
+    x.reserve(points.size());
+    y.reserve(points.size());
+    for (const PlotPoint& point : points)
+    {
+        if (!std::isnan(point.y))
+        {
+            x.push_back(point.x);
+            y.push_back(point.y);
+        }
+    }
+    const double correlation = linearCorrelation(x, y).rSquared;
     if (!std::isfinite(correlation))
     {
         return std::nullopt;

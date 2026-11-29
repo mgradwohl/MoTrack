@@ -246,7 +246,7 @@ and `UnitPowers`. It shows an empty result as blank or "undefined" rather than 0
 `maximumSpacingError` (above `UNIFORM_SPACING_TOLERANCE`) and the Fourier status to the user,
 names the applicable corrections in a quiet indicator (`correctedFromTracker`, and the Fourier and
 area rules above), and keeps the Tracker workflow of a statistics row per column with the
-correlation in the status bar. `squaredCorrelation` is meant to become the shared R²; K3 still keeps its own
-`doLinearRegression` port ([why](curve-fitting.md)) and the position plot its own fit until
-[MoTrack #268](https://github.com/mgradwohl/MoTrack/issues/268) unifies them. All functions are pure; I4 runs
-them on immutable snapshots, off the GUI thread for large spectra.
+correlation in the status bar. `linearCorrelation` is the one `doLinearRegression` port for R²
+([MoTrack #268](https://github.com/mgradwohl/MoTrack/issues/268)): `squaredCorrelation`, the curve fitter (K3) and
+the position plot's straight-line fit all call it. All functions are pure; I4 runs them on immutable snapshots,
+off the GUI thread for large spectra.

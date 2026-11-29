@@ -1,5 +1,6 @@
 #include "science/fit/curve_fit.hpp"
 
+#include "science/analysis/data_analysis.hpp"
 #include "science/fit/fit_internal.hpp"
 #include "science/fit/minimizers.hpp"
 
@@ -532,46 +533,11 @@ struct Regression
     bool discardUncertainties = false;
 };
 
-/// doLinearRegression: the squared Pearson correlation of the data.
+/// doLinearRegression: the squared Pearson correlation of the data, from the shared kernel function (#268).
 Regression linearRegression(const Points& points)
 {
-    Regression result;
-    const std::size_t n = points.size();
-    if (n < 3)
-    {
-        return result;
-    }
-    const auto count = static_cast<double>(n);
-    double meanX = points.x[0];
-    double meanY = points.y[0];
-    for (std::size_t i = 1; i < n; ++i)
-    {
-        meanX += points.x[i];
-        meanY += points.y[i];
-    }
-    meanX /= count;
-    meanY /= count;
-    double sumSquaresX = 0;
-    double sumSquaresY = 0;
-    double sumCoproduct = 0;
-    for (std::size_t i = 0; i < n; ++i)
-    {
-        const double deltaX = points.x[i] - meanX;
-        const double deltaY = points.y[i] - meanY;
-        sumSquaresX += deltaX * deltaX;
-        sumSquaresY += deltaY * deltaY;
-        sumCoproduct += deltaX * deltaY;
-    }
-    if (sumSquaresX == 0 || sumSquaresY == 0)
-    {
-        result.discardUncertainties = true;
-        return result;
-    }
-    const double populationX = sumSquaresX / count;
-    const double populationY = sumSquaresY / count;
-    const double covariance = sumCoproduct / count;
-    result.correlation = (covariance * covariance) / (populationX * populationY);
-    return result;
+    const LinearCorrelation correlation = linearCorrelation(points.x, points.y);
+    return {.correlation = correlation.rSquared, .discardUncertainties = correlation.constant};
 }
 
 struct PolynomialFit
