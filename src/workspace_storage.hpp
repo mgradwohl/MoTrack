@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QJsonObject>
 #include <QString>
 
 #include <atomic>
@@ -13,6 +14,9 @@ namespace motrack
 
 class TrackerArchive;
 inline constexpr qint64 MAX_WORKSPACE_JSON_BYTES = qint64{128} * 1024 * 1024;
+/// The most nested objects and arrays, the outermost included. Qt parses JSON recursively, up to 1024 levels. Worker
+/// threads can have a stack of only 1 MB (Windows) or 512 KB (macOS), and on Windows that overflows before Qt's limit.
+inline constexpr int MAX_WORKSPACE_JSON_DEPTH = 128;
 
 struct WorkspaceStorage
 {
@@ -20,6 +24,10 @@ struct WorkspaceStorage
     std::shared_ptr<const TrackerArchive> archive;
 };
 
+/// Parses a JSON object that MoTrack stored, after checking its depth without recursion. Empty for text that is not a
+/// JSON object; throws ProjectError for text nested too deeply. Every read of a native file or recovery record goes
+/// through this.
+[[nodiscard]] QJsonObject parseWorkspaceJson(const QByteArray& json);
 /// Read legacy/plain JSON or a bounded native ZIP with exactly project.json and tracker/source.trz.
 [[nodiscard]] WorkspaceStorage readWorkspaceStorage(const QString& path, const std::atomic_bool* cancelled);
 enum class WorkspaceWriteProgress : std::uint8_t

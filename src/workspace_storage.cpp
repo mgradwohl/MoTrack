@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
 #include <QSaveFile>
 #include <QTemporaryDir>
 
@@ -173,6 +174,35 @@ void writeMember(archive* writer,
 }
 
 } // namespace
+
+QJsonObject parseWorkspaceJson(const QByteArray& json)
+{
+    int depth = 0;
+    bool inString = false;
+    bool escaped = false;
+    for (const char character : json)
+    {
+        if (inString)
+        {
+            if (escaped)
+                escaped = false;
+            else if (character == '\\')
+                escaped = true;
+            else if (character == '"')
+                inString = false;
+        }
+        else if (character == '"')
+            inString = true;
+        else if (character == '{' || character == '[')
+        {
+            if (++depth > MAX_WORKSPACE_JSON_DEPTH)
+                throw ProjectError("This MoTrack project's data is nested too deeply.");
+        }
+        else if (character == '}' || character == ']')
+            --depth;
+    }
+    return QJsonDocument::fromJson(json).object();
+}
 
 WorkspaceStorage readWorkspaceStorage(const QString& path, const std::atomic_bool* cancelled)
 {

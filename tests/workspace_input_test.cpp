@@ -82,6 +82,27 @@ class HeldAnalysis
     std::shared_ptr<State> m_State = std::make_shared<State>();
 };
 
+TEST(WorkspaceInput, RefusesANativeFileThatIsNestedTooDeeply)
+{
+    // Refused before Qt parses it: its recursive parser can overflow the opening worker's stack (#441).
+    QTemporaryDir temporary;
+    const auto path = temporary.filePath("deep.motrack");
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    ASSERT_GT(file.write("{\"deep\":" + QByteArray(1'000, '[') + QByteArray(1'000, ']') + "}"), 0);
+    file.close();
+    std::string message;
+    try
+    {
+        (void)motrack::prepareWorkspaceInput(path);
+    }
+    catch (const motrack::ProjectError& error)
+    {
+        message = error.what();
+    }
+    EXPECT_NE(message.find("nested too deeply"), std::string::npos) << message;
+}
+
 TEST(WorkspaceInput, StandaloneTrackerAndNativeInputsRetainPhysicalMediaAndIndependentHistory)
 {
     QTemporaryDir temporary;

@@ -612,7 +612,7 @@ WorkspaceDocument importTrackerDocument(const QString& path)
 WorkspaceDocument readWorkspaceDocument(const QString& path, const std::atomic_bool* cancelled)
 {
     auto storage = readWorkspaceStorage(path, cancelled);
-    return detail::decodeWorkspaceDocument(QJsonDocument::fromJson(storage.json).object(), std::move(storage.archive));
+    return detail::decodeWorkspaceDocument(parseWorkspaceJson(storage.json), std::move(storage.archive));
 }
 
 WorkspaceDocument detail::decodeWorkspaceDocument(const QJsonObject& input, std::shared_ptr<const TrackerArchive> payload)
