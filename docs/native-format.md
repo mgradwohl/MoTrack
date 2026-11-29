@@ -1473,7 +1473,9 @@ any value. **It never replaces lost data with a default or with the baseline's v
 | --- | --- |
 | A live track's `name`; the panel's `description`, `selectedtrack` or `semantic_version`; the clip control's `rate`, `frame` or `looping` | The object opens with no value there. |
 | Any field of a live point mass or vector except `name`, with or without its name; or its whole `state` entry | The track is **withheld**: it stays in the list of tracks and cannot be shown. The rest of its state is kept as it was read and is not used. |
-| Any other field, or the whole `state` entry, of the panel, clip, video, clip control or axes, and anything of a removed object | The file is refused. |
+| Any required field of a removed point mass or vector, also only its name, or its whole `state` entry | The track stays removed and is listed. Nothing of its state is kept. |
+| Any other field, or the whole `state` entry, of the panel, clip, video, clip control or axes | The file is refused. |
+| Anything of another removed object, or of a track whose class and state family do not match | The file is refused. |
 
 A refused file gives a `MissingDataError` that lists everything that stops it from opening. If nothing does, the
 document opens native-only, so no value can come from the baseline. Known associations become stale, and the sidecar
@@ -1487,8 +1489,12 @@ unavailable,** for example a center of mass that has it as a member, and must no
 depends on another track yet: each plot, table row and CSV row uses the marks of one track and the project's shared
 values. A withheld track has no rows in a CSV file, and the file does not say so.
 
-**What cannot be found.** If an object has lost both its sidecar entry and its state, nothing in the file shows that
-it was there, so MoTrack cannot warn about it. For shared data, this can change results:
+**What is not listed.** If an object has lost both its sidecar entry and its state, MoTrack does not list it, does not
+warn about it, and does not protect the file. In a file with known associations, an object of the baseline without an
+entry still makes the associations stale, and the window says that they were reset. **The object does not come back
+from the baseline,** removed or not. Another reader revision can also find objects without entries, so this alone
+does not prove that data was lost. For shared data that MoTrack made, or without known associations, nothing in the
+file shows the loss, and it can change results:
 - If the clip control is gone in a project without a video object, Tracker's default frame time is used.
 - If the axes are gone, the project has no calibration.
 
@@ -1502,6 +1508,12 @@ and exactly one of:
   `{"all": true}`, or holds `fields` as above and `kept`, the remaining `state` entry. If `kept` is absent, all of the
   track's state is now lost. A required field that is in neither place is new damage and is added to `fields`. The
   track's name comes only from `kept`.
+
+- `removed`, for a point mass or vector that had been removed when its damage was found. It is `{"all": true}` or holds
+  `fields` as above. No object may have its identity, which must have been issued, and the associations must be stale.
+  The record has no name and nothing of the track's state. Only the protected original still has the rest of it.
+
+A file with known associations must not have `missing`. Two records cannot have the same identity.
 
 The list says what was lost, not what is missing now. Setting a listed field or deleting its track keeps the record.
 A record never goes away, but a field can leave it when the track is damaged again. If the track had a new name and
@@ -1529,6 +1541,8 @@ path. If a damaged project joins a group while a pair of that group is being sav
 group's native path. That file holds the group from before the damaged project joined it. A file that lists all of
 its damage is not protected, so a saved copy can be saved again. A file with no missing data has no `missing` key,
 and its bytes are unchanged.
+
+A group keeps these limits after its damaged member is replaced with a whole one, until the group is opened again.
 
 **Time and space.** Protecting a file reads it three more times: to hash it, to compare it, and to hash it again. It
 extracts nothing, so it needs no temporary space. These times are for one project with a 500 MiB archive, close to

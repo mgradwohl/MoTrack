@@ -62,6 +62,9 @@ struct MissingData
     /// The object is a track that is not shown, because results from the rest of its data could be wrong. The typed
     /// document then holds a `model::UnknownState` with `withheld`, under the same identity.
     bool withheld = false;
+    /// The object is a track that was removed before its data was found to be damaged. It is not in the document. Its
+    /// name is only known to the open that finds the damage.
+    bool removed = false;
     /// In the order of their ids.
     std::vector<MissingField> fields;
     /// A withheld track's other stored state, as it was read and never used. Empty when all of it was lost.

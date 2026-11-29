@@ -1196,8 +1196,9 @@ struct MissingRecord
 {
     ObjectId object{};
     std::string className;
-    std::vector<std::string> fields; ///< Empty for a withheld track that has lost everything.
+    std::vector<std::string> fields; ///< Empty for a withheld or removed track that has lost everything.
     bool withheld = false;
+    bool removed = false;
     std::optional<StoredObject> kept;
 };
 
@@ -1222,9 +1223,14 @@ std::vector<MissingRecord> readMissing(const QJsonValue& input, const detail::Na
     {
         const auto object = readObject(entry, "a record of missing data is not an object.");
         requireKeys(object,
-                    {QLatin1StringView("object"), QLatin1StringView("class"), QLatin1StringView("fields"), QLatin1StringView("withheld")},
+                    {QLatin1StringView("object"),
+                     QLatin1StringView("class"),
+                     QLatin1StringView("fields"),
+                     QLatin1StringView("withheld"),
+                     QLatin1StringView("removed")},
                     "a record of missing data");
-        require(object.contains("fields") != object.contains("withheld"), "a record of missing data does not have exactly one form.");
+        require(int{object.contains("fields")} + int{object.contains("withheld")} + int{object.contains("removed")} == 1,
+                "a record of missing data does not have exactly one form.");
         MissingRecord record;
         record.object = ObjectId{readIdentity(object.value("object"), "a record of missing data has no valid identity.")};
         record.className = readString(object.value("class"), "a record of missing data has no class.");
@@ -1233,6 +1239,23 @@ std::vector<MissingRecord> readMissing(const QJsonValue& input, const detail::Na
         if (object.contains("fields"))
         {
             record.fields = readMissingFields(object.value("fields"));
+            records.push_back(std::move(record));
+            continue;
+        }
+        if (object.contains("removed"))
+        {
+            record.removed = true;
+            const auto removed = readObject(object.value("removed"), "a removed track is not an object.");
+            requireKeys(removed, {QLatin1StringView("all"), QLatin1StringView("fields")}, "a removed track");
+            require(removed.contains("all") != removed.contains("fields"), "a removed track does not have exactly one form.");
+            if (removed.contains("all"))
+            {
+                require(removed.value("all").isBool() && removed.value("all").toBool(), "a removed track that lost everything is invalid.");
+            }
+            else
+            {
+                record.fields = readMissingFields(removed.value("fields"));
+            }
             records.push_back(std::move(record));
             continue;
         }
@@ -1281,7 +1304,7 @@ std::optional<std::string> trackName(const TypedValue& value)
 
 MissingData missingData(const Entry& entry)
 {
-    return {.object = entry.id, .className = entry.className, .name = {}, .withheld = false, .fields = {}, .kept = {}};
+    return {.object = entry.id, .className = entry.className, .name = {}, .withheld = false, .removed = false, .fields = {}, .kept = {}};
 }
 
 void addMissing(MissingData& data, Family family, std::string_view field, bool foundNow)
@@ -1336,8 +1359,10 @@ MissingData withheldBefore(const Entry& entry, const MissingRecord& record, cons
 /// Finds what the file lost before anything uses its values: what it lists, and what is missing from it. Tracks that
 /// cannot be shown without it leave the typed state and are withheld. Throws MissingDataError, with all that it found,
 /// when the file cannot be opened without what it lost.
-std::vector<MissingData> resolveMissing(Body& body, const std::vector<MissingRecord>& records, const detail::NativeReader& reader)
+std::vector<MissingData>
+resolveMissing(Body& body, Associations associations, const std::vector<MissingRecord>& records, const detail::NativeReader& reader)
 {
+    require(records.empty() || associations != Associations::Known, "missing data is listed with known associations.");
     std::unordered_map<ObjectId, const MissingRecord*> unused;
     for (const auto& record : records)
     {
@@ -1353,6 +1378,7 @@ std::vector<MissingData> resolveMissing(Body& body, const std::vector<MissingRec
         {
             unused.erase(listed);
         }
+        require(record == nullptr || !record->removed, "a record of a removed track names an object of the document.");
         if (record != nullptr && record->withheld)
         {
             auto data = withheldBefore(entry, *record, reader);
@@ -1372,9 +1398,15 @@ std::vector<MissingData> resolveMissing(Body& body, const std::vector<MissingRec
         if (found == body.state.end())
         {
             data.fields = {{.id = {}, .kind = MissingKind::WholeObject, .foundNow = true}};
-            if (entry.role != Role::Track || entry.state != ObjectState::Live || trackFamily(entry.className) == Family::Unknown)
+            if (entry.role != Role::Track || trackFamily(entry.className) == Family::Unknown)
             {
                 refused.push_back(std::move(data));
+                continue;
+            }
+            if (entry.state == ObjectState::Removed)
+            {
+                data.removed = true;
+                result.push_back(std::move(data));
                 continue;
             }
             data.withheld = true;
@@ -1429,18 +1461,43 @@ std::vector<MissingData> resolveMissing(Body& body, const std::vector<MissingRec
             result.push_back(std::move(data));
             continue;
         }
-        // Opening unbinds the document, and removed objects leave it, so a record could not name one.
-        (shown && (stored.missing.empty() || entry.state == ObjectState::Live) ? result : refused).push_back(std::move(data));
+        if (entry.state == ObjectState::Removed)
+        {
+            // Opening unbinds the document, so the track leaves it like every removed one, and nothing uses its state.
+            const bool track = entry.role == Role::Track && trackFamily(entry.className) == family;
+            data.removed = track;
+            (track ? result : refused).push_back(std::move(data));
+            continue;
+        }
+        (shown ? result : refused).push_back(std::move(data));
     }
     for (const auto& [id, record] : unused)
     {
-        // A track that was shown without its name and has been deleted. The project still lost data.
+        // A track whose data was already damaged when it had been removed, or one that was shown without its name and
+        // removed later. The project still lost data.
         const bool issued = id.value < body.nextObjectId || id.value >= body.countdownLowWater;
         const auto family = trackFamily(record->className);
-        require(!record->withheld && issued && family != Family::Unknown && record->fields == std::vector<std::string>{"name"},
+        require(!record->withheld && issued && family != Family::Unknown &&
+                    (record->removed || record->fields == std::vector<std::string>{"name"}),
                 "a record of missing data names no object.");
-        MissingData data{.object = id, .className = record->className, .name = {}, .withheld = false, .fields = {}, .kept = {}};
-        addMissing(data, family, "name", false);
+        // Only opening a file with known associations finds such a track, and that makes them stale.
+        require(!record->removed || associations == Associations::Stale, "a removed track is listed without stale associations.");
+        MissingData data{.object = id,
+                         .className = record->className,
+                         .name = {},
+                         .withheld = false,
+                         .removed = record->removed,
+                         .fields = {},
+                         .kept = {}};
+        for (const auto& field : record->fields)
+        {
+            require(reader.requiresField(family, field), "a removed track lists the field \"" + field + "\", which it does not have.");
+            addMissing(data, family, field, false);
+        }
+        if (record->fields.empty())
+        {
+            data.fields = {{.id = {}, .kind = MissingKind::WholeObject, .foundNow = false}};
+        }
         result.push_back(std::move(data));
     }
     if (!refused.empty())
@@ -1460,7 +1517,12 @@ QJsonObject writeMissing(const MissingData& data)
     {
         fields.append(text(field.id));
     }
-    if (!data.withheld)
+    if (data.removed)
+    {
+        const bool all = data.fields.size() == 1 && data.fields.front().kind == MissingKind::WholeObject;
+        record.insert("removed", all ? QJsonObject{{"all", true}} : QJsonObject{{"fields", fields}});
+    }
+    else if (!data.withheld)
     {
         record.insert("fields", fields);
     }
@@ -1920,9 +1982,9 @@ QJsonObject detail::encodeNativeDocument(const WorkspaceDocument& document, cons
         const bool withheld = unknown != nullptr && unknown->withheld;
         const auto found = missing.find(object.id);
         const auto* data = found == missing.end() ? nullptr : found->second;
-        if (withheld != (data != nullptr && data->withheld))
+        if (withheld != (data != nullptr && data->withheld) || (data != nullptr && data->removed))
         {
-            // Without its record, a withheld track would open as an ordinary unsupported one.
+            // Without its record, a withheld track would open as an ordinary unsupported one. A removed one is not here.
             throw ProjectError("This project cannot be saved: its list of lost data does not match its tracks.");
         }
         withheldWritten += withheld ? 1U : 0U;
@@ -2124,7 +2186,7 @@ detail::decodeNativeDocument(const QJsonObject& input, std::shared_ptr<const Tra
     requireIdentities(body);
     // Before anything uses the values, and before an object that has lost its state could leave the document.
     result.missingData = resolveMissing(
-        body, input.contains("missing") ? readMissing(input.value("missing"), reader) : std::vector<MissingRecord>{}, reader);
+        body, associations, input.contains("missing") ? readMissing(input.value("missing"), reader) : std::vector<MissingRecord>{}, reader);
     if (input.contains("extensions"))
     {
         result.nativeExtensions = readObject(input.value("extensions"), "the extensions are not an object.");
