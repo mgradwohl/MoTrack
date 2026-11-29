@@ -1506,6 +1506,7 @@ TEST(TrackUi, TheWindowOffersWhatATrackAllowsAndSaysWhyItRefusesTheRest)
             {"F2", [&] { QTest::keyClick(&list, Qt::Key_F2); }},
             {"Delete", [&] { QTest::keyClick(&list, Qt::Key_Delete); }},
         };
+        const DialogAnswers none(std::vector<DialogAnswers::Answer>{}); // A dialog here would be a failure.
         for (const auto& [name, run] : ways)
         {
             window.statusBar()->clearMessage();
