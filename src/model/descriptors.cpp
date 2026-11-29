@@ -1,7 +1,12 @@
 #include "model/descriptors.hpp"
 
+#include "model/codecs.hpp"
+
+#include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
+#include <functional>
 #include <map>
 #include <ranges>
 #include <string>
@@ -603,6 +608,473 @@ std::vector<osp::PropertyValue> saverProperties(const TypedValue& value)
         }
     }
     return properties;
+}
+
+// Field semantics (docs/track-ui.md, "Descriptor metadata"): one entry per descriptor, in the tables' order.
+namespace
+{
+
+constexpr Quantity SAVED_FRAME{.kind = QuantityKind::SavedFrame};
+constexpr Quantity SAVED_FRAME_COUNT{.kind = QuantityKind::SavedFrameCount};
+constexpr Quantity COUNT{.kind = QuantityKind::Count};
+constexpr Quantity PIXELS{.kind = QuantityKind::Pixels};
+constexpr Quantity PIXELS_PER_LENGTH{.kind = QuantityKind::Pixels, .powers = {.length = -1}};
+constexpr Quantity MASS{.kind = QuantityKind::Physical, .powers = {.mass = 1}};
+constexpr Quantity MILLISECONDS{.kind = QuantityKind::Physical, .powers = {.time = 1}, .stored = StoredUnit::Milliseconds};
+constexpr Quantity DEGREES{.kind = QuantityKind::Angle, .stored = StoredUnit::Degrees};
+
+constexpr FieldDomain BOOLEAN{.kind = DomainKind::Boolean};
+constexpr FieldDomain TEXT{.kind = DomainKind::Text};
+constexpr FieldDomain NAME{.kind = DomainKind::Name};
+constexpr FieldDomain UNIT_LABEL{.kind = DomainKind::UnitLabel};
+constexpr FieldDomain REFERENCE{.kind = DomainKind::Reference};
+constexpr FieldDomain ELEMENT{.kind = DomainKind::Element};
+constexpr FieldDomain ANY_INTEGER{.kind = DomainKind::Integer};
+constexpr FieldDomain ANY_NUMBER{.kind = DomainKind::Number};
+
+constexpr FieldDomain integerFrom(double minimum)
+{
+    return {.kind = DomainKind::Integer, .range = {.minimum = Bound{.value = minimum}}};
+}
+
+// PointMass$FrameData: a mark in image pixels.
+constexpr std::array MARK_COMPONENTS{
+    ComponentSemantics{.id = "x", .quantity = PIXELS, .space = CoordinateSpace::ImagePosition},
+    ComponentSemantics{.id = "y", .quantity = PIXELS, .space = CoordinateSpace::ImagePosition},
+};
+// Vector$FrameData: the tail's position and the components from tail to tip, in image pixels.
+constexpr std::array VECTOR_COMPONENTS{
+    ComponentSemantics{.id = "xtail", .quantity = PIXELS, .space = CoordinateSpace::ImagePosition},
+    ComponentSemantics{.id = "ytail", .quantity = PIXELS, .space = CoordinateSpace::ImagePosition},
+    ComponentSemantics{.id = "xcomponent", .quantity = PIXELS, .space = CoordinateSpace::ImageDisplacement},
+    ComponentSemantics{.id = "ycomponent", .quantity = PIXELS, .space = CoordinateSpace::ImageDisplacement},
+};
+// ImageCoordSystem$FrameData: the origin in image pixels; the angle of the world x-axis from the image x-axis in
+// degrees, positive counterclockwise as displayed (ImageCoordSystem maps the world x unit vector to the image direction
+// (xscale cos, -yscale sin), toward decreasing image y); and pixels per world length, which must be invertible into
+// world coordinates.
+constexpr std::array COORD_COMPONENTS{
+    ComponentSemantics{.id = "xorigin", .quantity = PIXELS, .space = CoordinateSpace::ImagePosition},
+    ComponentSemantics{.id = "yorigin", .quantity = PIXELS, .space = CoordinateSpace::ImagePosition},
+    ComponentSemantics{.id = "angle", .quantity = DEGREES},
+    ComponentSemantics{.id = "xscale", .quantity = PIXELS_PER_LENGTH, .range = {.nonZero = true}},
+    ComponentSemantics{.id = "yscale", .quantity = PIXELS_PER_LENGTH, .range = {.nonZero = true}},
+};
+
+constexpr std::array<std::string_view, 2> ORIGIN_COMPONENTS{"xorigin", "yorigin"};
+constexpr std::array<std::string_view, 1> ANGLE_COMPONENTS{"angle"};
+constexpr std::array<std::string_view, 2> SCALE_COMPONENTS{"xscale", "yscale"};
+constexpr std::array COORD_FIXING_FLAGS{
+    FixingFlag{.field = "fixedorigin", .components = ORIGIN_COMPONENTS},
+    FixingFlag{.field = "fixedangle", .components = ANGLE_COMPONENTS},
+    FixingFlag{.field = "fixedscale", .components = SCALE_COMPONENTS},
+};
+
+// Marks and vector samples: each frame stands alone, and Tracker's loader moves the saved array by the frame shift.
+// Coordinate keys are saved at their loaded frames: the frame shift never moves them.
+constexpr KeySemantics TRACK_KEYS{.policy = KeyPolicy::Sparse, .savedIndex = SavedKeyIndex::ShiftedByTrackFrameShift};
+
+struct SemanticsEntry
+{
+    std::string_view id{};
+    FieldSemantics semantics{};
+};
+
+constexpr std::array PANEL_SEMANTICS{
+    SemanticsEntry{.id = "semantic_version", .semantics = {.domain = TEXT}},
+    SemanticsEntry{.id = "description", .semantics = {.domain = TEXT}},
+    SemanticsEntry{.id = "time_unit", .semantics = {.domain = UNIT_LABEL}},
+    SemanticsEntry{.id = "length_unit", .semantics = {.domain = UNIT_LABEL}},
+    SemanticsEntry{.id = "mass_unit", .semantics = {.domain = UNIT_LABEL}},
+    SemanticsEntry{.id = "referenceframe",
+                   .semantics = {.domain = REFERENCE, .referenceSlots = SlotSemantics{.reference = "panel.referenceframe"}}},
+    // A view reference: the saved selection is no graph dependency and may name any track.
+    SemanticsEntry{.id = "selectedtrack", .semantics = {.domain = REFERENCE, .referenceSlots = SlotSemantics{}}},
+};
+// `startframe` and `video_framecount` are in the file's saved numbering, before `frameshift`: Tracker's clip starts at
+// the saved start minus the shift (VideoClip.Loader; `loadedStartFrame`). The step size, the step count and the shift
+// itself are whole numbers that the shift does not change.
+constexpr std::array CLIP_SEMANTICS{
+    SemanticsEntry{.id = "video_framecount", .semantics = {.quantity = SAVED_FRAME_COUNT, .domain = ANY_INTEGER}},
+    SemanticsEntry{.id = "startframe", .semantics = {.quantity = SAVED_FRAME, .domain = integerFrom(0.0)}},
+    SemanticsEntry{.id = "stepsize", .semantics = {.quantity = COUNT, .domain = integerFrom(1.0)}},
+    SemanticsEntry{.id = "stepcount", .semantics = {.quantity = COUNT, .domain = integerFrom(1.0)}},
+    SemanticsEntry{.id = "starttime", .semantics = {.quantity = MILLISECONDS, .domain = ANY_NUMBER}},
+    SemanticsEntry{.id = "frameshift", .semantics = {.quantity = COUNT, .domain = ANY_INTEGER}},
+};
+constexpr std::array VIDEO_SEMANTICS{
+    SemanticsEntry{.id = "paths", .semantics = {.domain = {.kind = DomainKind::TextList}}},
+    SemanticsEntry{.id = "path", .semantics = {.domain = TEXT}},
+    SemanticsEntry{.id = "delta_t", .semantics = {.quantity = MILLISECONDS, .domain = ANY_NUMBER}},
+};
+constexpr std::array CLIP_CONTROL_SEMANTICS{
+    SemanticsEntry{.id = "rate", .semantics = {.quantity = {.kind = QuantityKind::Dimensionless}, .domain = ANY_NUMBER}},
+    // A frame lasts a positive time.
+    SemanticsEntry{.id = "delta_t",
+                   .semantics = {.quantity = MILLISECONDS,
+                                 .domain = {.kind = DomainKind::Number, .range = {.minimum = Bound{.value = 0.0, .inclusive = false}}}}},
+    // The saved current frame, before the clip's frame shift (ClipControl.Loader steps to `frame - frameshift`).
+    SemanticsEntry{.id = "frame", .semantics = {.quantity = SAVED_FRAME, .domain = ANY_INTEGER}},
+    SemanticsEntry{.id = "looping", .semantics = {.domain = BOOLEAN}},
+};
+constexpr std::array COORDINATES_SEMANTICS{
+    SemanticsEntry{.id = "fixedorigin", .semantics = {.domain = BOOLEAN}},
+    SemanticsEntry{.id = "fixedangle", .semantics = {.domain = BOOLEAN}},
+    SemanticsEntry{.id = "fixedscale", .semantics = {.domain = BOOLEAN}},
+    SemanticsEntry{.id = "locked", .semantics = {.domain = BOOLEAN}},
+    SemanticsEntry{.id = "framedata",
+                   .semantics = {.domain = ELEMENT,
+                                 .components = COORD_COMPONENTS,
+                                 .keys = KeySemantics{.policy = KeyPolicy::HeldUntilNextKey,
+                                                      .savedIndex = SavedKeyIndex::LoadedFrame,
+                                                      .fixedBy = COORD_FIXING_FLAGS}}},
+};
+constexpr std::array POINT_MASS_SEMANTICS{
+    SemanticsEntry{
+        .id = "mass",
+        .semantics = {.quantity = MASS, .domain = {.kind = DomainKind::Number, .range = {.minimum = Bound{.value = MINIMUM_POINT_MASS}}}}},
+    SemanticsEntry{.id = "name", .semantics = {.domain = NAME}},
+    SemanticsEntry{.id = "framedata", .semantics = {.domain = ELEMENT, .components = MARK_COMPONENTS, .keys = TRACK_KEYS}},
+    // The frames of manually or automatically marked steps (PointMass.Loader), as loaded frames at or after 0 in
+    // ascending order. Each frame is a key frame or not on its own, and the file saves the numbers unshifted.
+    SemanticsEntry{.id = "keyFrames",
+                   .semantics = {.quantity = {.kind = QuantityKind::LoadedFrame},
+                                 .domain = {.kind = DomainKind::FrameList, .range = {.minimum = Bound{.value = 0.0}}},
+                                 .keys = KeySemantics{.policy = KeyPolicy::Sparse, .savedIndex = SavedKeyIndex::LoadedFrame}}},
+};
+constexpr std::array VECTOR_SEMANTICS{
+    SemanticsEntry{.id = "name", .semantics = {.domain = NAME}},
+    SemanticsEntry{.id = "framedata", .semantics = {.domain = ELEMENT, .components = VECTOR_COMPONENTS, .keys = TRACK_KEYS}},
+};
+
+/// The domain kinds `validateField` checks. A slice that lets a command edit a field of another kind adds its check.
+constexpr bool hasDomainCheck(DomainKind kind)
+{
+    return kind == DomainKind::Integer || kind == DomainKind::Number || kind == DomainKind::Name || kind == DomainKind::UnitLabel ||
+           kind == DomainKind::FrameList || kind == DomainKind::Element;
+}
+
+/// Whether a property of the type Tracker's saver writes can hold a value of the domain kind.
+constexpr bool savedAs(PropertyType type, DomainKind kind)
+{
+    switch (kind)
+    {
+    case DomainKind::Boolean:
+        return type == PropertyType::Boolean;
+    case DomainKind::Integer:
+        return type == PropertyType::Int;
+    case DomainKind::Number:
+        return type == PropertyType::Double;
+    case DomainKind::Text:
+    case DomainKind::Name:
+    case DomainKind::UnitLabel:
+    case DomainKind::Reference:
+        return type == PropertyType::String;
+    case DomainKind::TextList:
+    case DomainKind::FrameList:
+    case DomainKind::Element:
+        break;
+    }
+    return type == PropertyType::Array;
+}
+
+/// Whether every descriptor has its semantics at the same index, with the shape its kind needs: a domain of the saved
+/// property's type, components for exactly the frame-keyed fields, a key policy for exactly the fields a command
+/// addresses by frame (the frame-keyed ones and frame lists), slots for exactly the references, the name codec for
+/// exactly the labels, and a domain check for every field a command edits.
+template <std::size_t Count>
+constexpr bool describes(const std::array<FieldDescriptor, Count>& fields, const std::array<SemanticsEntry, Count>& entries)
+{
+    for (std::size_t index = 0; index < Count; ++index)
+    {
+        const auto& field = fields[index];
+        const auto& semantics = entries[index].semantics;
+        const bool keyed = field.kind == FieldKind::FrameKeyed;
+        const auto kind = semantics.domain.kind;
+        if (field.id != entries[index].id || !savedAs(field.type, kind) || keyed != (kind == DomainKind::Element) ||
+            keyed == semantics.components.empty() || (keyed || kind == DomainKind::FrameList) != semantics.keys.has_value() ||
+            (kind == DomainKind::Reference) != semantics.referenceSlots.has_value() || field.label != (kind == DomainKind::Name) ||
+            (field.commandEdits && !hasDomainCheck(kind)))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+static_assert(describes(PANEL_FIELDS, PANEL_SEMANTICS));
+static_assert(describes(CLIP_FIELDS, CLIP_SEMANTICS));
+static_assert(describes(VIDEO_FIELDS, VIDEO_SEMANTICS));
+static_assert(describes(CLIP_CONTROL_FIELDS, CLIP_CONTROL_SEMANTICS));
+static_assert(describes(COORDINATES_FIELDS, COORDINATES_SEMANTICS));
+static_assert(describes(POINT_MASS_FIELDS, POINT_MASS_SEMANTICS));
+static_assert(describes(VECTOR_FIELDS, VECTOR_SEMANTICS));
+
+std::span<const SemanticsEntry> semanticsEntries(Family family) noexcept
+{
+    switch (family)
+    {
+    case Family::Panel:
+        return PANEL_SEMANTICS;
+    case Family::Clip:
+        return CLIP_SEMANTICS;
+    case Family::Video:
+        return VIDEO_SEMANTICS;
+    case Family::ClipControl:
+        return CLIP_CONTROL_SEMANTICS;
+    case Family::Coordinates:
+        return COORDINATES_SEMANTICS;
+    case Family::PointMass:
+        return POINT_MASS_SEMANTICS;
+    case Family::Vector:
+        return VECTOR_SEMANTICS;
+    case Family::Unknown:
+        break;
+    }
+    return {};
+}
+
+using Validity = std::expected<void, FieldRefusal>;
+
+Validity refused(FieldRefusal refusal)
+{
+    return std::unexpected(refusal);
+}
+
+/// The family whose frame-keyed field holds elements of this type, and the element's members in component order.
+template <typename T> struct ElementTraits;
+template <> struct ElementTraits<Mark>
+{
+    static constexpr Family FAMILY = Family::PointMass;
+    static constexpr auto& COMPONENTS = MARK_COMPONENTS;
+    static constexpr std::array MEMBERS{&Mark::x, &Mark::y};
+};
+template <> struct ElementTraits<VectorSample>
+{
+    static constexpr Family FAMILY = Family::Vector;
+    static constexpr auto& COMPONENTS = VECTOR_COMPONENTS;
+    static constexpr std::array MEMBERS{&VectorSample::xTail, &VectorSample::yTail, &VectorSample::xComponent, &VectorSample::yComponent};
+};
+template <> struct ElementTraits<CoordKey>
+{
+    static constexpr Family FAMILY = Family::Coordinates;
+    static constexpr auto& COMPONENTS = COORD_COMPONENTS;
+    static constexpr std::array MEMBERS{&CoordKey::xOrigin, &CoordKey::yOrigin, &CoordKey::angle, &CoordKey::xScale, &CoordKey::yScale};
+};
+static_assert(ElementTraits<Mark>::MEMBERS.size() == MARK_COMPONENTS.size());
+static_assert(ElementTraits<VectorSample>::MEMBERS.size() == VECTOR_COMPONENTS.size());
+static_assert(ElementTraits<CoordKey>::MEMBERS.size() == COORD_COMPONENTS.size());
+
+/// Whether the point an element implies beyond its members is finite: a vector's tip is drawn and exported too.
+bool finiteTip(const VectorSample& sample)
+{
+    return std::isfinite(sample.xTail + sample.xComponent) && std::isfinite(sample.yTail + sample.yComponent);
+}
+
+template <typename T> bool finiteTip(const T& /*value*/)
+{
+    return true;
+}
+
+/// A new element of a frame-keyed field: of the family's type, without a node of its own, every member in its range.
+template <typename T> Validity validateElement(Family family, const FrameElement<T>& element)
+{
+    if (family != ElementTraits<T>::FAMILY)
+    {
+        return refused(FieldRefusal::WrongType);
+    }
+    if (element.node)
+    {
+        return refused(FieldRefusal::ElementNode);
+    }
+    const auto& members = ElementTraits<T>::MEMBERS;
+    for (std::size_t index = 0; index < members.size(); ++index)
+    {
+        if (const auto valid = validateNumber(ElementTraits<T>::COMPONENTS[index].range, element.value.*members[index]); !valid)
+        {
+            return valid;
+        }
+    }
+    return finiteTip(element.value) ? Validity{} : refused(FieldRefusal::NotFinite);
+}
+
+/// The name and unit codecs, which also keep every string representable in OSP XML (#194).
+Validity validateLabel(DomainKind kind, std::string_view text)
+{
+    if (text.empty())
+    {
+        return refused(FieldRefusal::EmptyText);
+    }
+    if (kind == DomainKind::Name)
+    {
+        return isTrackerTrackName(text) ? Validity{} : refused(FieldRefusal::InvalidName);
+    }
+    return isTrackerUnitLabel(text) ? Validity{} : refused(FieldRefusal::InvalidUnit);
+}
+
+/// Frames within the range, strictly ascending.
+Validity validateFrames(const NumberRange& range, std::span<const std::int32_t> frames)
+{
+    for (const auto frame : frames)
+    {
+        if (const auto valid = validateNumber(range, frame); !valid)
+        {
+            return valid;
+        }
+    }
+    return std::ranges::adjacent_find(frames, std::greater_equal<>{}) == frames.end() ? Validity{} : refused(FieldRefusal::NotAscending);
+}
+
+} // namespace
+
+std::int32_t loadedFrameNumber(std::int32_t saved, const Read<std::int32_t>& frameShift) noexcept
+{
+    // Java's int subtraction wraps.
+    return static_cast<std::int32_t>(static_cast<std::uint32_t>(saved) - static_cast<std::uint32_t>(clipFrameShift(frameShift)));
+}
+
+SlotSemantics slotSemantics(const ReferenceDescriptor& field) noexcept
+{
+    if (field.shape == SlotShape::String)
+    {
+        return {.layout = SlotLayout::Single, .maxSlots = 1, .reference = field.id};
+    }
+    const bool ordered = field.shape == SlotShape::Collection || field.contiguous;
+    return {.layout = ordered ? SlotLayout::Ordered : SlotLayout::Positional, .maxSlots = field.maxSlots, .reference = field.id};
+}
+
+const FieldSemantics* fieldSemantics(Family family, std::string_view id) noexcept
+{
+    const auto entries = semanticsEntries(family);
+    const auto found = std::ranges::find(entries, id, &SemanticsEntry::id);
+    return found == entries.end() ? nullptr : &found->semantics;
+}
+
+std::string_view fieldRefusalName(FieldRefusal refusal) noexcept
+{
+    switch (refusal)
+    {
+    case FieldRefusal::UnknownField:
+        return "unknown-field";
+    case FieldRefusal::ReadOnly:
+        return "read-only";
+    case FieldRefusal::WrongType:
+        return "wrong-type";
+    case FieldRefusal::NotFinite:
+        return "not-finite";
+    case FieldRefusal::BelowMinimum:
+        return "below-minimum";
+    case FieldRefusal::AboveMaximum:
+        return "above-maximum";
+    case FieldRefusal::Zero:
+        return "zero";
+    case FieldRefusal::EmptyText:
+        return "empty-text";
+    case FieldRefusal::InvalidName:
+        return "invalid-name";
+    case FieldRefusal::InvalidUnit:
+        return "invalid-unit";
+    case FieldRefusal::NotAscending:
+        return "not-ascending";
+    case FieldRefusal::ElementNode:
+        break;
+    }
+    return "element-node";
+}
+
+std::expected<void, FieldRefusal> validateNumber(const NumberRange& range, double value) noexcept
+{
+    if (!std::isfinite(value))
+    {
+        return refused(FieldRefusal::NotFinite);
+    }
+    if (range.minimum && (value < range.minimum->value || (!range.minimum->inclusive && value == range.minimum->value)))
+    {
+        return refused(FieldRefusal::BelowMinimum);
+    }
+    if (range.maximum && (value > range.maximum->value || (!range.maximum->inclusive && value == range.maximum->value)))
+    {
+        return refused(FieldRefusal::AboveMaximum);
+    }
+    if (range.nonZero && value == 0.0)
+    {
+        return refused(FieldRefusal::Zero);
+    }
+    return {};
+}
+
+std::expected<void, FieldRefusal> validateField(Family family, std::string_view field, const FieldInput& value, ValueForm form)
+{
+    const auto* semantics = fieldSemantics(family, field);
+    // Every field with semantics has a descriptor (`describes`).
+    const auto* descriptor = semantics != nullptr ? findField(family, field) : nullptr;
+    if (descriptor == nullptr)
+    {
+        return refused(FieldRefusal::UnknownField);
+    }
+    if (!descriptor->commandEdits)
+    {
+        return refused(FieldRefusal::ReadOnly);
+    }
+    const auto& domain = semantics->domain;
+    if (form == ValueForm::Element && domain.kind != DomainKind::Element)
+    {
+        // Only a frame list has items a command addresses: whether the frame is in the list.
+        return domain.kind == DomainKind::FrameList && std::holds_alternative<bool>(value) ? Validity{} : refused(FieldRefusal::WrongType);
+    }
+    switch (domain.kind)
+    {
+    case DomainKind::Integer:
+        if (const auto* number = std::get_if<std::int32_t>(&value))
+        {
+            return validateNumber(domain.range, *number);
+        }
+        break;
+    case DomainKind::Number:
+        if (const auto* number = std::get_if<double>(&value))
+        {
+            return validateNumber(domain.range, *number);
+        }
+        break;
+    case DomainKind::Name:
+    case DomainKind::UnitLabel:
+        if (const auto* text = std::get_if<std::string>(&value))
+        {
+            return validateLabel(domain.kind, *text);
+        }
+        break;
+    case DomainKind::FrameList:
+        if (const auto* frames = std::get_if<std::vector<std::int32_t>>(&value))
+        {
+            return validateFrames(domain.range, *frames);
+        }
+        break;
+    case DomainKind::Element:
+        return std::visit(
+            [family](const auto& item) -> Validity
+            {
+                using Item = std::decay_t<decltype(item)>;
+                if constexpr (std::is_same_v<Item, std::monostate>)
+                {
+                    return {}; // An absent element removes the one at the frame.
+                }
+                else if constexpr (requires { item.node; })
+                {
+                    return validateElement(family, item);
+                }
+                else
+                {
+                    return refused(FieldRefusal::WrongType);
+                }
+            },
+            value);
+    case DomainKind::Boolean:
+    case DomainKind::Text:
+    case DomainKind::TextList:
+    case DomainKind::Reference:
+        break; // No command edits a field of these kinds (`describes`), so nothing is accepted.
+    }
+    return refused(FieldRefusal::WrongType);
 }
 
 } // namespace motrack::model
