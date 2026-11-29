@@ -148,6 +148,8 @@ TEST(WorkspaceInput, OpeningDamagedProjectsProtectsTheirFiles)
         EXPECT_EQ(input.document->document.missingData.size(), 1u);
         EXPECT_TRUE(input.document->document.protectedOriginal);
         EXPECT_FALSE(input.document->isModified());
+        EXPECT_EQ(input.document->sourcePath(), path);
+        EXPECT_EQ(input.document->nativeSavePath(), ""); // Saving asks for a new file.
         EXPECT_EQ(motrack::checkDestination(path), motrack::DestinationCheck::Protected);
     }
     EXPECT_EQ(motrack::checkDestination(path), motrack::DestinationCheck::Different);
@@ -186,6 +188,7 @@ TEST(WorkspaceInput, OpeningDamagedProjectsProtectsTheirFiles)
     {
         const auto input = motrack::prepareWorkspaceInput(groupPath);
         ASSERT_TRUE(input.group);
+        EXPECT_EQ(input.group->nativeSavePath(), "");
         // The undamaged member holds the protection too.
         EXPECT_TRUE(input.group->document(group.members.at(0).id).missingData.empty());
         EXPECT_TRUE(input.group->document(group.members.at(0).id).protectedOriginal);

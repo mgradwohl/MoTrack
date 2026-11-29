@@ -1509,8 +1509,9 @@ lost its name.
 **The original file.** If opening a file finds damage that it does not list, MoTrack protects that file from its own
 saves while any copy of the document is open, including after a save to another file. It protects the file first and
 then reads it again. If the contents differ from what it opened, opening fails and nothing stays protected. For a
-group, every member holds the protection. A file that lists all of its damage is not protected, so a saved copy can
-be saved again. A file with no missing data has no `missing` key, and its bytes are unchanged.
+group, every member holds the protection. A protected file is not the project's save path, so Save asks for a new file. While anything is listed,
+neither a paired save nor its recovery gives the project a save path. A file that lists all of its damage is not
+protected, so a saved copy can be saved again. A file with no missing data has no `missing` key, and its bytes are unchanged.
 
 ### Writing
 

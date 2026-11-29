@@ -40,7 +40,7 @@ bool sameSavedState(const std::shared_ptr<const model::TrackerDocument>& first, 
 void DocumentSession::replace(WorkspaceDocument incoming, const QString& source, DocumentSourceKind kind)
 {
     SaveState state;
-    state.reset(source, kind);
+    state.reset(source, kind, saveLimits(incoming));
     const auto baseline = std::make_shared<const model::TrackerDocument>(incoming.project);
     // The history installs the typed document, so that both revisions advance and no cached view survives. Everything
     // that allocates (the save state, the baseline, the installed value) has run or throws before the session changes;

@@ -8,11 +8,13 @@
 namespace motrack
 {
 
-void SaveState::reset(const QString& source, DocumentSourceKind kind)
+void SaveState::reset(const QString& source, DocumentSourceKind kind, SaveLimits limits)
 {
     auto identity = std::make_shared<const Identity>();
     const auto path = QFileInfo(source).absoluteFilePath();
-    const auto native = kind == DocumentSourceKind::Project && source.endsWith(".motrack", Qt::CaseInsensitive) ? path : QString{};
+    const auto native = kind == DocumentSourceKind::Project && !limits.protectedSource && source.endsWith(".motrack", Qt::CaseInsensitive)
+                            ? path
+                            : QString{};
     m_Identity = std::move(identity);
     m_SourcePath = path;
     m_NativeSavePath = native;
@@ -30,10 +32,16 @@ void SaveState::reset(const QString& source, DocumentSourceKind kind)
     m_NativeInvalidation = 0;
     m_TrackerInvalidation = 0;
     m_PairedSaving = false;
+    m_LostData = limits.lostData;
     m_MediaObservation = 0;
     m_NativeDestinationObservation = 0;
     m_StandardDestinationObservation = 0;
     m_SnapshotInvalidationObservation = 0;
+}
+
+void SaveState::limitToNative() noexcept
+{
+    m_LostData = true;
 }
 
 const QString& SaveState::sourcePath() const
@@ -194,8 +202,9 @@ SaveUpdate SaveState::completePairedSave(const Checkpoint& checkpoint, std::uint
     // A blocked retry only reports an existing journal; it must not restore an older destination.
     const bool olderStandard = result.observation < m_StandardDestinationObservation;
     const bool olderNative = result.observation < m_NativeDestinationObservation;
-    const bool adoptStandard = !olderStandard && (!m_PairedSaving || m_StandardSavePath.isEmpty() || result.standardCurrent);
-    m_PairedSaving = true;
+    // With lost data, no pair can be written, but a record of an earlier one can be reported here.
+    const bool adoptStandard = !m_LostData && !olderStandard && (!m_PairedSaving || m_StandardSavePath.isEmpty() || result.standardCurrent);
+    m_PairedSaving = m_PairedSaving || !m_LostData;
     const bool changedRevision = checkpoint.revision != revision;
     const bool nativeStale = changedRevision || checkpoint.nativeInvalidation != m_NativeInvalidation;
     const bool trackerStale = changedRevision || checkpoint.trackerInvalidation != m_TrackerInvalidation;
@@ -296,7 +305,7 @@ SaveState::completePairedRecovery(const Checkpoint& checkpoint, const QString& r
         return finish(SaveOutcome::Partial);
     if (!absent && !transaction.isEmpty() && result.transactionId != transaction)
         return finish(SaveOutcome::Stale);
-    if (!absent && !newerObservation)
+    if (!absent && !newerObservation && !m_LostData)
     {
         const auto recoveredStandard = QFileInfo(result.standardPath).absoluteFilePath();
         if (m_StandardSavePath.isEmpty())

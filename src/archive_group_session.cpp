@@ -28,8 +28,14 @@ void ArchiveGroupSession::replace(ArchiveGroup incoming, const QString& path, Ar
     require((source == ArchiveGroupSource::Native && path.endsWith(".motrack", Qt::CaseInsensitive)) ||
             (source == ArchiveGroupSource::Tracker && isTrackerArchivePath(path)));
     validateArchiveGroupMembership(incoming);
+    SaveLimits limits;
+    for (const auto& member : incoming.members)
+    {
+        const auto own = saveLimits(member.document);
+        limits = {.protectedSource = limits.protectedSource || own.protectedSource, .lostData = limits.lostData || own.lostData};
+    }
     SaveState state;
-    state.reset(path);
+    state.reset(path, DocumentSourceKind::Project, limits);
     std::vector<Member> members;
     members.reserve(incoming.members.size());
     for (auto& member : incoming.members)
@@ -55,7 +61,7 @@ QUuid ArchiveGroupSession::promote(std::unique_ptr<DocumentSession>& incoming)
     // A standalone .motrack is not an existing group target. Its conversion requires Save As.
     const auto kind =
         incoming->sourcePath().endsWith(".trz", Qt::CaseInsensitive) ? DocumentSourceKind::Project : DocumentSourceKind::Media;
-    state.reset(incoming->sourcePath(), kind);
+    state.reset(incoming->sourcePath(), kind, saveLimits(incoming->document));
     std::vector<Member> members;
     const auto id = prepared.members.front().id;
     members.push_back({.id = id, .member = std::move(prepared.members.front().member), .session = {}});
@@ -86,6 +92,8 @@ QUuid ArchiveGroupSession::append(std::unique_ptr<DocumentSession>& incoming)
     // Allocate before transferring ownership, so a refused/failed append cannot discard the incoming edits.
     m_Members.push_back({.id = id, .member = member.member, .session = {}});
     m_InheritedPairedSaving = m_InheritedPairedSaving || incoming->requiresPairedSave();
+    if (saveLimits(incoming->document).lostData)
+        m_SaveState.limitToNative();
     m_Members.back().session = std::move(incoming);
     ++m_MembershipRevision;
     return id;
@@ -96,7 +104,10 @@ void ArchiveGroupSession::replaceMember(QUuid id, WorkspaceDocument incoming)
     auto& member = findMember(id);
     auto prepared = makeArchiveGroup(std::move(incoming));
     require(prepared.archive == m_Archive && archiveMemberKey(prepared.members.front().member) == archiveMemberKey(member.member));
+    const bool lostData = saveLimits(prepared.members.front().document).lostData;
     member.session->replace(std::move(prepared.members.front().document), sourcePath());
+    if (lostData)
+        m_SaveState.limitToNative();
     ++m_MembershipRevision;
 }
 

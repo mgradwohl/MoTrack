@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
 #include <utility>
 #include <vector>
 
@@ -316,6 +317,66 @@ TEST(DocumentSession, RetainsInterruptedSavesAcrossDifferentDestinations)
     ASSERT_EQ(saved.status, motrack::PairedSaveStatus::Saved);
     EXPECT_EQ(session.completePairedSave(session.saveCheckpoint(), saved), motrack::SaveOutcome::Saved);
     EXPECT_FALSE(session.isModified());
+}
+
+TEST(DocumentSession, AnEarlierPairCannotGiveAProjectWithLostDataASavePath)
+{
+    QTemporaryDir temporary;
+    const auto source = fixturePath("../corpus/fixtures/linked-images/linked-images.trk");
+    const auto undamaged = motrack::importTrackerDocument(source);
+    for (const bool lost : {false, true})
+    {
+        SCOPED_TRACE(lost);
+        const auto name = QString(lost ? "lost" : "whole");
+        std::atomic_bool cancelled{false};
+        const auto partial =
+            motrack::writePairedDocuments(temporary.filePath(name + ".trk"),
+                                          undamaged,
+                                          source,
+                                          &cancelled,
+                                          [&cancelled](auto state) { cancelled = state == motrack::PairedSaveProgress::StandardSaved; });
+        ASSERT_EQ(partial.status, motrack::PairedSaveStatus::RecoveryRequired);
+        auto document = undamaged;
+        if (lost)
+            document.missingData.push_back(
+                {.object = motrack::model::ObjectId{1}, .className = "a class", .name = {}, .withheld = false, .fields = {}, .kept = {}});
+        motrack::DocumentSession session;
+        session.replace(std::move(document), temporary.filePath("media.png"), motrack::DocumentSourceKind::Media);
+        // The save finds the record of the earlier pair.
+        EXPECT_EQ(session.completePairedSave(session.saveCheckpoint(), partial), motrack::SaveOutcome::Partial);
+        EXPECT_EQ(session.requiresPairedSave(), !lost);
+        EXPECT_EQ(session.standardSavePath().isEmpty(), lost);
+        EXPECT_FALSE(session.recoveryPath().isEmpty()); // It can still be finished.
+        const auto recovered = motrack::recoverPairedDocuments(partial.recoveryPath);
+        ASSERT_EQ(recovered.status, motrack::PairedSaveStatus::Saved);
+        EXPECT_EQ(session.completePairedRecovery(session.saveCheckpoint(), session.recoveryPath(), recovered),
+                  motrack::SaveOutcome::Recovered);
+        EXPECT_EQ(session.standardSavePath().isEmpty(), lost);
+        EXPECT_EQ(session.nativeSavePath().isEmpty(), lost);
+        // A native save still gives it one.
+        const auto copy = temporary.filePath(name + "-copy.motrack");
+        EXPECT_NE(session.completeSave(session.saveCheckpoint(), copy, nativeCompletion()), motrack::SaveOutcome::Failed);
+        EXPECT_EQ(session.nativeSavePath(), copy);
+    }
+}
+
+TEST(DocumentSession, AProtectedSourceIsNotASavePath)
+{
+    QTemporaryDir temporary;
+    const auto path = temporary.filePath("damaged.motrack");
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    file.close();
+    motrack::WorkspaceDocument document;
+    document.protectedOriginal = motrack::protectOriginal(path);
+    motrack::DocumentSession session;
+    session.replace(std::move(document), path);
+    EXPECT_EQ(session.sourcePath(), path);
+    EXPECT_TRUE(session.nativeSavePath().isEmpty());
+    EXPECT_FALSE(session.isModified());
+    // A copy that was opened again lists its loss and is not protected.
+    session.replace({}, path);
+    EXPECT_EQ(session.nativeSavePath(), path);
 }
 
 TEST(DocumentSession, RecoveryPreservesANativeOnlySaveAsTarget)

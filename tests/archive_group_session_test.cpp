@@ -12,6 +12,7 @@
 #include <atomic>
 #include <optional>
 #include <stdexcept>
+#include <string>
 
 namespace
 {
@@ -366,6 +367,53 @@ TEST(ArchiveGroupSession, CopiedPersistentIdsAndReplacedMembersHaveIndependentRu
     first.replace(original, other);
     EXPECT_EQ(first.completeSave(fresh.checkpoint, native, saved), motrack::SaveOutcome::Replaced);
     EXPECT_EQ(first.nativeSavePath(), other);
+}
+
+TEST(ArchiveGroupSession, AnEarlierPairCannotMakeAGroupWithLostDataSaveAsAPair)
+{
+    const auto lose = [](motrack::WorkspaceDocument& document)
+    {
+        document.missingData.push_back(
+            {.object = motrack::model::ObjectId{1}, .className = "a class", .name = {}, .withheld = false, .fields = {}, .kept = {}});
+    };
+    for (const std::string how : {"undamaged", "opened", "promoted", "appended", "replaced"})
+    {
+        SCOPED_TRACE(how);
+        QTemporaryDir temporary;
+        std::atomic_bool cancelled = false;
+        const auto partial = motrack::writePairedArchiveGroup(temporary.filePath("earlier.trz"),
+                                                              group(),
+                                                              &cancelled,
+                                                              [&cancelled](auto progress)
+                                                              { cancelled = progress == motrack::PairedSaveProgress::StandardSaved; });
+        ASSERT_EQ(partial.status, motrack::PairedSaveStatus::RecoveryRequired);
+        motrack::ArchiveGroupSession live;
+        if (how == "promoted" || how == "appended")
+        {
+            const auto archive = sourceArchive();
+            auto first = session(archive, "experiment.trk");
+            auto second = session(archive, "second.trk");
+            lose(how == "promoted" ? first->document : second->document);
+            (void)live.promote(first);
+            (void)live.append(second);
+        }
+        else
+        {
+            auto incoming = group();
+            if (how == "opened")
+                lose(incoming.members.back().document);
+            auto replacement = incoming.members.front().document;
+            live.replace(std::move(incoming), temporary.filePath("group.motrack"));
+            if (how == "replaced")
+            {
+                lose(replacement);
+                live.replaceMember(live.memberIds().front(), std::move(replacement));
+            }
+        }
+        EXPECT_EQ(live.completePairedSave(live.saveCheckpoint(), partial), motrack::SaveOutcome::Partial);
+        EXPECT_EQ(live.requiresPairedSave(), how == "undamaged");
+        EXPECT_FALSE(live.recoveryPath().isEmpty());
+    }
 }
 
 TEST(ArchiveGroupSession, FailedTransfersAndInvalidReplacementPreserveExistingOwnersAndEdits)
