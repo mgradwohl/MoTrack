@@ -1472,7 +1472,7 @@ The check parses and decodes the exact bytes that will be stored, because parsin
 objects in memory hold. A group is checked as a whole: its envelope adds nesting levels, so a document that reopens
 on its own can be too deep inside a group. Such a save is refused and the existing file is kept.
 
-Strings are exact. A U+FEFF (a byte order mark, which can start pasted text) is always written as the escape
+Strings are exact. A U+FEFF (a byte order mark, which imported text can contain) is always written as the escape
 `\ufeff`: Qt's JSON parser drops one that begins an unescaped string. Version 5 dropped it from the start of names
 when saving.
 

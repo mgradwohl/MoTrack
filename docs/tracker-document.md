@@ -241,6 +241,8 @@ a discovered movie extent survive restoration.
   equality, which would also compare the countdown low-water mark, countdown identities and frame nodes that no
   version 5 or 6 file stores. B2.5 revisited it for version 7 and kept it ([as built](#as-built-in-b25)). Typed
   equality is used everywhere else.
+  **B3 must revisit this before it edits typed state that the legacy view does not show:** two different saves could
+  then look equal, and Revert would treat them as matching.
 - B2.4a kept `DocumentParts::trackOrder`; [its follow-up](#implementation-slices-follow-up) removed it.
 
 ### What `LegacyProject` keeps until B3
