@@ -20,8 +20,20 @@ is used. A frame is a 4 × 3 grid of flat square blocks:
 A bit block is white when that bit of the frame number is set and black otherwise. A ramp block is the gray
 level 32 + 12 × frame number. So each picture says which frame it is, and the four corner colours say which
 way up it is. Blocks are 16 pixels square (a 64 × 48 picture) except where a codec needs another size:
-8 pixels for the uncompressed and HuffYUV AVI clips, 32 for H.263 (128 × 96) and 48 for HEVC (192 × 144, the smallest the
-encoder accepted). Clips have 8 frames, numbered 0 to 7; the uncompressed AVI has 4 and the PNG movie 2.
+8 pixels for the uncompressed and HuffYUV AVI clips, 32 for H.263 and the two stamped program streams
+(128 × 96) and 48 for HEVC (192 × 144, the smallest the encoder accepted). Clips have 8 frames, numbered 0 to 7;
+the uncompressed AVI clips have 4 and the PNG movie 2.
+
+Three clips exist for how they are stored rather than for their codec:
+
+- `rawvideo-avi-bgr24.avi` stores its rows top-down (`biHeight` is -24), as FFmpeg's AVI muxer writes RGB.
+  `rawvideo-avi-bgr24-bottom-up.avi` stores them bottom-up (`biHeight` is 24), as Windows software does: the
+  muxer's `flipped_raw_rgb` option writes the positive height and stores the rows as given, and the generator
+  paints them last row first. Its first stored row is the blue and yellow one.
+- `mpeg2-ps-bframes.mpg` and `mpeg1-ps-ntsc.mpg` are one 2048-byte pack each: one PES packet holds all eight
+  pictures, and only the first has a timestamp. `mpeg2-ps-bframes-stamped.mpg` and `mpeg1-ps-ntsc-stamped.mpg`
+  use the muxer's `packetsize=64`, so a picture spans several packs and starts its own PES packet with its own
+  timestamp: all eight pictures of the MPEG-1 clip and seven of the MPEG-2 clip, the last among them.
 
 ## How the clips were produced
 
@@ -72,4 +84,4 @@ new clip: add its recipe and its row in `clips()`, generate it, copy that one fi
 
 ## Sizes
 
-34 clips, 135,335 bytes in total; the largest is `rawvideo-avi-bgr24.avi` at 14,998 bytes.
+37 clips, 153,725 bytes in total; the largest are the two uncompressed AVI clips at 14,998 bytes each.
