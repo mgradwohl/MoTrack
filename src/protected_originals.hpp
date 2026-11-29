@@ -35,13 +35,33 @@ enum class DestinationCheck : std::uint8_t
 {
     Different, ///< Writing here replaces no protected file.
     Protected, ///< This is a protected file, or its place.
-    Unknown    ///< An existing file that cannot be told apart from a protected one.
+    Unknown    ///< An existing file that could be a protected one, or a path that cannot be resolved.
 };
 
 /// Whether writing to `path` could replace a protected file. Both its place and its identity count: another program can
 /// replace the file, which changes its identity, or rename it while it is open, which changes its place. Aliases are
 /// followed first, since Qt's atomic replacement writes to their target. A hard link counts as the file itself.
 [[nodiscard]] DestinationCheck checkDestination(const QString& path);
+
+namespace detail
+{
+
+/// What is known about one protected file and a destination. Empty answers mean that the file system cannot tell.
+struct DestinationFacts
+{
+    bool samePlace = false;              ///< The destination is the original's place.
+    bool exists = false;                 ///< There is a file at the destination.
+    bool originalInPlace = false;        ///< There is a file in the original's place, which may be another one by now.
+    bool couldBeSamePlace = false;       ///< The names are the same apart from case and Unicode normalization.
+    std::optional<bool> sameIdentity{};  ///< The destination has the identity that the original had when it was opened.
+    std::optional<bool> sameAsInPlace{}; ///< The destination is the file that is in the original's place now.
+};
+
+/// The decision of `checkDestination` for one protected file. It is separate so that tests can use answers of file
+/// systems that the test machine does not have, such as network drives without file identities.
+[[nodiscard]] DestinationCheck checkDestination(const DestinationFacts& facts) noexcept;
+
+} // namespace detail
 
 /// Why a write was refused, so that the window can show a translated message that suggests another name or folder.
 class ProtectedDestinationError final : public ProjectError

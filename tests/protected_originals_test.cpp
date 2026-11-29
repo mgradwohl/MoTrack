@@ -9,6 +9,8 @@
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
 
+#include <array>
+#include <cstddef>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -207,6 +209,74 @@ TEST_F(ProtectedOriginals, OneUnknownAnswerIsEnoughToRefuse)
 #else
     GTEST_SKIP() << "Links need a privilege on Windows.";
 #endif
+}
+
+TEST(ProtectedOriginalsDecision, RefusesWheneverTheDestinationCouldBeTheOriginal)
+{
+    // Every combination of answers, also those of file systems that this machine does not have. The rules are written
+    // here in another way than in the code: what could be true, given the answers.
+    const std::array answers{std::optional<bool>(), std::optional(false), std::optional(true)};
+    std::array<int, 3> counts{};
+    for (unsigned bits = 0; bits < 16; ++bits)
+    {
+        for (const auto identity : answers)
+        {
+            for (const auto inPlace : answers)
+            {
+                const motrack::detail::DestinationFacts facts{.samePlace = (bits & 1U) != 0,
+                                                              .exists = (bits & 2U) != 0,
+                                                              .originalInPlace = (bits & 4U) != 0,
+                                                              .couldBeSamePlace = (bits & 8U) != 0,
+                                                              .sameIdentity = identity,
+                                                              .sameAsInPlace = inPlace};
+                SCOPED_TRACE(testing::Message() << bits << ' ' << (identity ? static_cast<int>(*identity) : -1) << ' '
+                                                << (inPlace ? static_cast<int>(*inPlace) : -1));
+                const auto check = motrack::detail::checkDestination(facts);
+                ++counts.at(static_cast<std::size_t>(check));
+
+                const bool isOriginal = facts.samePlace || (facts.exists && identity == std::optional(true)) ||
+                                        (facts.exists && facts.originalInPlace && inPlace == std::optional(true));
+                const bool isItsFreePlace = !facts.exists && !facts.originalInPlace && facts.couldBeSamePlace;
+                const bool cannotTell = facts.exists && (facts.originalInPlace ? !inPlace : !identity);
+                EXPECT_EQ(check,
+                          isOriginal || isItsFreePlace ? DestinationCheck::Protected
+                          : cannotTell                 ? DestinationCheck::Unknown
+                                                       : DestinationCheck::Different);
+                // A file is only replaced where the answers rule out that it is the original.
+                if (check == DestinationCheck::Different && facts.exists)
+                {
+                    EXPECT_FALSE(facts.samePlace);
+                    EXPECT_NE(identity, std::optional(true));
+                    EXPECT_TRUE(facts.originalInPlace ? inPlace == std::optional(false) : identity == std::optional(false));
+                }
+            }
+        }
+    }
+    // Each answer is reached, so none of the checks above can pass because it never applies.
+    EXPECT_GT(counts.at(0), 0);
+    EXPECT_GT(counts.at(1), 0);
+    EXPECT_GT(counts.at(2), 0);
+    EXPECT_EQ(counts.at(0) + counts.at(1) + counts.at(2), 144);
+}
+
+TEST(ProtectedOriginalsDecision, HandlesDrivesWithoutIdentities)
+{
+    using motrack::detail::DestinationFacts;
+    const auto check = [](const DestinationFacts& facts)
+    {
+        return motrack::detail::checkDestination(facts);
+    };
+    // The original is in its place, and the drive can still compare two files.
+    EXPECT_EQ(check({.exists = true, .originalInPlace = true, .sameAsInPlace = false}), DestinationCheck::Different);
+    EXPECT_EQ(check({.exists = true, .originalInPlace = true, .sameAsInPlace = true}), DestinationCheck::Protected);
+    // It cannot compare them.
+    EXPECT_EQ(check({.exists = true, .originalInPlace = true}), DestinationCheck::Unknown);
+    // The original was moved, so any existing file could be it. A new file cannot.
+    EXPECT_EQ(check({.exists = true}), DestinationCheck::Unknown);
+    EXPECT_EQ(check({}), DestinationCheck::Different);
+    // With an identity, a moved original is found, also when another file has taken its place.
+    EXPECT_EQ(check({.exists = true, .sameIdentity = true}), DestinationCheck::Protected);
+    EXPECT_EQ(check({.exists = true, .originalInPlace = true, .sameIdentity = true, .sameAsInPlace = false}), DestinationCheck::Protected);
 }
 
 TEST_F(ProtectedOriginals, ComparesFilesOnlyThroughTheFileSystem)

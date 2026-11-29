@@ -61,36 +61,19 @@ bool couldBeOnePlace(const QString& first, const QString& second)
 DestinationCheck
 checkAgainst(const ProtectedOriginal& original, const QString& destination, bool exists, const std::optional<QString>& identity)
 {
-    if (destination == original.physicalPath)
+    detail::DestinationFacts facts{.samePlace = destination == original.physicalPath,
+                                   .exists = exists,
+                                   .originalInPlace = present(original.physicalPath),
+                                   .couldBeSamePlace = couldBeOnePlace(destination, original.physicalPath)};
+    if (identity && original.identity)
     {
-        return DestinationCheck::Protected;
+        facts.sameIdentity = *identity == *original.identity;
     }
-    const bool inPlace = present(original.physicalPath);
-    if (!exists)
+    if (!facts.samePlace && exists && facts.originalInPlace)
     {
-        // Nothing is replaced, but the original's own place stays free for it.
-        return !inPlace && couldBeOnePlace(destination, original.physicalPath) ? DestinationCheck::Protected : DestinationCheck::Different;
+        facts.sameAsInPlace = equivalentLocalFiles(destination, original.physicalPath);
     }
-    if (identity && original.identity && *identity == *original.identity)
-    {
-        return DestinationCheck::Protected;
-    }
-    if (inPlace)
-    {
-        // The file that is in the original's place now, which another program may have put there.
-        const auto same = equivalentLocalFiles(destination, original.physicalPath);
-        if (!same)
-        {
-            return DestinationCheck::Unknown;
-        }
-        if (*same)
-        {
-            return DestinationCheck::Protected;
-        }
-    }
-    // Only the identity can find an original that was moved. Without one, a file elsewhere could be it, unless a file is
-    // still in the original's place: then that file is taken to be the original.
-    return inPlace || (identity && original.identity) ? DestinationCheck::Different : DestinationCheck::Unknown;
+    return detail::checkDestination(facts);
 }
 
 } // namespace
@@ -109,6 +92,34 @@ std::shared_ptr<const ProtectedOriginal> protectOriginal(const QString& path)
     std::erase_if(originals, [](const auto& known) { return known.expired(); });
     originals.push_back(original);
     return original;
+}
+
+DestinationCheck detail::checkDestination(const DestinationFacts& facts) noexcept
+{
+    if (facts.samePlace)
+    {
+        return DestinationCheck::Protected;
+    }
+    if (!facts.exists)
+    {
+        // Nothing is replaced, but the original's own place stays free for it.
+        return !facts.originalInPlace && facts.couldBeSamePlace ? DestinationCheck::Protected : DestinationCheck::Different;
+    }
+    if (facts.sameIdentity == std::optional(true))
+    {
+        return DestinationCheck::Protected;
+    }
+    if (facts.originalInPlace)
+    {
+        if (!facts.sameAsInPlace)
+        {
+            return DestinationCheck::Unknown;
+        }
+        // Without identities, the file in the original's place is taken to be the original.
+        return *facts.sameAsInPlace ? DestinationCheck::Protected : DestinationCheck::Different;
+    }
+    // The original was moved, and only the identity can find it.
+    return facts.sameIdentity ? DestinationCheck::Different : DestinationCheck::Unknown;
 }
 
 DestinationCheck checkDestination(const QString& path)
