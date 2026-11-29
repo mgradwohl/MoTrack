@@ -748,20 +748,25 @@ bool straightWithinRounding(const Points& points)
     }
     double largestX = 0;
     double largestY = 0;
-    double largestDistance = 0;
     for (std::size_t i = 0; i < points.x.size(); ++i)
     {
-        const double distance = std::abs((points.y[i] - points.y[begin]) - (slope * (points.x[i] - points.x[begin])));
-        if (!std::isfinite(distance))
+        largestX = std::max(largestX, std::abs(points.x[i]));
+        largestY = std::max(largestY, std::abs(points.y[i]));
+    }
+    const double limit = ROUNDING * (largestY + (std::abs(slope) * largestX));
+    if (!std::isfinite(limit))
+    {
+        return false;
+    }
+    for (std::size_t i = 0; i < points.x.size(); ++i)
+    {
+        // Not `>`: a distance that is NaN is not within the limit either.
+        if (!(std::abs((points.y[i] - points.y[begin]) - (slope * (points.x[i] - points.x[begin]))) <= limit))
         {
             return false;
         }
-        largestX = std::max(largestX, std::abs(points.x[i]));
-        largestY = std::max(largestY, std::abs(points.y[i]));
-        largestDistance = std::max(largestDistance, distance);
     }
-    const double limit = ROUNDING * (largestY + (std::abs(slope) * largestX));
-    return std::isfinite(limit) && largestDistance <= limit;
+    return true;
 }
 
 /// Whether A*exp(B*x)+C with these parameters fits worse than the least-squares line. As B approaches 0 an exponential

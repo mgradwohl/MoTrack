@@ -419,7 +419,8 @@ bool correctedExponentialGuess(const SortedData& data,
     // The deviation with the best A and C for a rate of size / rangeX; keeps the smallest one's parameters.
     const auto deviationAt = [&](double size)
     {
-        // exp - 1, which keeps its digits at slow rates; the 1 goes into the offset. Measured from the end where the
+        // exp - 1, whose bend at slow rates is lost when 1 is subtracted from exp, so that the rate found is not the
+        // best one; the 1 goes into the offset. Measured from the end where the
         // exponential is largest, so that it cannot overflow.
         const double reference = size > 0 ? sx.back() : sx.front();
         double meanBasis = 0;

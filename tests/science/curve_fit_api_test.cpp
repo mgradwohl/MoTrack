@@ -1223,8 +1223,10 @@ TEST(CurveFit, CorrectedExponentialGuessFitsTheFixedValues)
                 FitOptions settings;
                 settings.fixed = fixed;
                 const FitResult result = fitCurve(exponentialWith(start), x, y, settings);
-                // With A and C fixed far from the data the minimizers can stop short of their tolerance at the best B.
-                EXPECT_TRUE(result.status == FitStatus::Fitted || (mask == 5 && result.status == FitStatus::NotConverged));
+                // In these two the minimizers stop short of their tolerance at the best B, as they did before the guess
+                // used the fixed values (#425, #427). Every other fit must be Fitted.
+                const bool stopsShort = truth[0] == 2 && mask == 5 && (factor == 10.0 || factor == -1.0);
+                EXPECT_EQ(result.status, stopsShort ? FitStatus::NotConverged : FitStatus::Fitted);
                 EXPECT_LE(exponentialRms(x, y, result.parameters), (bestRmsWithFixed(x, y, start, fixed) * (1 + 1e-6)) + 1e-9);
                 for (std::size_t i = 0; i < 3; ++i)
                 {
@@ -1410,6 +1412,28 @@ TEST(CurveFit, CorrectedExponentialIsNeverFittedWorseThanTheLine)
     }
     EXPECT_GT(fitted, 80u);
     EXPECT_GT(refused, 40u);
+}
+
+TEST(CurveFit, CorrectedExponentialKeepsTheBendOfSlowRates)
+{
+    // Lines recorded to 4 decimals whose best rates are so slow that exp - 1 loses the bend: the rate it finds is
+    // another one, whose curve is worse than the line. With expm1 the stored curve is better than the line.
+    const FitFunction f = builtInFit(BuiltInFit::Exponential);
+    for (const auto& [line, count] : std::vector<std::pair<int, std::size_t>>{{93, 31}, {114, 40}, {142, 20}})
+    {
+        SCOPED_TRACE(line);
+        const double slope = line * 0.0061803398875;
+        const double intercept = 1 + (line * 0.0041421356237);
+        const auto x = grid(0, 0.1, count);
+        std::vector<double> y;
+        for (const double value : x)
+        {
+            y.push_back(std::round((intercept + (slope * value)) * 1e4) / 1e4);
+        }
+        const FitResult result = fitCurve(f, x, y);
+        EXPECT_EQ(result.status, FitStatus::Fitted);
+        EXPECT_LT(exponentialRms(x, y, result.parameters), lineRms(x, y));
+    }
 }
 
 TEST(CurveFit, CancellationStopsTheExponentialGuess)
