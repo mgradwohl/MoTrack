@@ -877,6 +877,7 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
         return cancelledResult();
     }
 
+    bool exactConstant = false; // The start is the exact answer for constant y.
     if (options.start == FitStart::FromScratch && function.builtIn)
     {
         const std::vector<double> fallback =
@@ -903,13 +904,22 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                     fixedValues[i] = values[i];
                 }
             }
-            if (const auto guess = fit_detail::initialGuess(*function.builtIn,
-                                                            points.x,
-                                                            points.y,
-                                                            fallback,
-                                                            dialect,
-                                                            fixedValues,
-                                                            [&session](std::size_t evaluations) { return session.poll(evaluations); }))
+            const bool constant = std::ranges::all_of(points.y, [&points](double y) { return y == points.y.front(); });
+            if (dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential && constant && points.size() >= count &&
+                std::ranges::none_of(fixed, [](bool flag) { return flag; }))
+            {
+                // A = 0 and C = y fit exactly whatever B is, so B keeps its value.
+                values[0] = 0;
+                values[2] = points.y.front();
+                exactConstant = true;
+            }
+            else if (const auto guess = fit_detail::initialGuess(*function.builtIn,
+                                                                 points.x,
+                                                                 points.y,
+                                                                 fallback,
+                                                                 dialect,
+                                                                 fixedValues,
+                                                                 [&session](std::size_t evaluations) { return session.poll(evaluations); }))
             {
                 values = startFrom(*guess);
             }
@@ -1004,6 +1014,11 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                                 : outcome.restored    ? FitStatus::NotImproved
                                 : outcome.unconverged ? FitStatus::NotConverged
                                                       : FitStatus::Fitted;
+                if (exactConstant && previousDeviation == 0 && result.status == FitStatus::NotImproved)
+                {
+                    // Nothing is better than no deviation. For huge y the minimizers' own steps overflow.
+                    result.status = FitStatus::Fitted;
+                }
                 if (result.status == FitStatus::Fitted && dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential &&
                     !anyFixed && worseThanLine(points, fitted.values(), session))
                 {

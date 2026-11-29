@@ -1436,6 +1436,87 @@ TEST(CurveFit, CorrectedExponentialKeepsTheBendOfSlowRates)
     }
 }
 
+TEST(CurveFit, CorrectedExponentialFitsConstantDataExactly)
+{
+    // A = 0 and C = y fit exactly whatever B is. The minimizers do not get there by themselves: from the default start
+    // they end up to 1.1 away from eight values of 1e6 (MoTrack #426).
+    const double subnormal = std::numeric_limits<double>::denorm_min() * 3;
+    for (const double constant : {0.0, -0.0, 0.1, 1.25, -3.0, 1e6, 1e-6, 1e300, -1e300, subnormal})
+    {
+        for (const auto& x : {grid(0, 0.5, 8), grid(0, 0.1, 31), std::vector<double>{2, 0, 1, 1, 0.5, 2}})
+        {
+            for (const double rate : {-1.0, 0.7})
+            {
+                SCOPED_TRACE(testing::Message() << constant << ", " << x.size() << " points, B = " << rate);
+                const std::vector<double> y(x.size(), constant);
+                const FitResult result = fitCurve(exponentialWith({5, rate, 7}), x, y);
+                EXPECT_EQ(result.status, FitStatus::Fitted);
+                EXPECT_EQ(result.parameters, (std::vector<double>{0, rate, constant}));
+                EXPECT_EQ(result.rmsDeviation, 0);
+            }
+        }
+    }
+    // 0 and -0 are equal.
+    const FitResult zeros = fitCurve(exponentialWith({5, -1, 7}), grid(0, 1, 4), std::vector<double>{0.0, -0.0, 0.0, -0.0});
+    EXPECT_EQ(zeros.status, FitStatus::Fitted);
+    EXPECT_EQ(zeros.rmsDeviation, 0);
+    // One value that differs by its last bit is not constant.
+    std::vector<double> almost(8, 0.1);
+    almost[3] = std::nextafter(0.1, 1.0);
+    EXPECT_NE(fitCurve(exponentialWith({5, -1, 7}), grid(0, 0.5, 8), almost).parameters[0], 0);
+    // From the user's values there is no guess, so the fit may stop short, but it is not Fitted unless it is as good as
+    // the level line apart from rounding.
+    for (const double constant : {0.0, 0.1, 1.25, -3.0, 1e6, 1e-6})
+    {
+        for (const std::size_t count : {std::size_t{8}, std::size_t{31}})
+        {
+            const auto x = grid(0, 0.1, count);
+            const std::vector<double> y(count, constant);
+            const FitResult result = fitCurve(exponentialWith({1, -1, 0}), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
+            if (result.status == FitStatus::Fitted)
+            {
+                EXPECT_LE(exponentialRms(x, y, result.parameters), 4 * std::numeric_limits<double>::epsilon() * std::abs(constant))
+                    << constant;
+            }
+        }
+    }
+    // A starting B that overflows makes 0 * infinity, so the fit must not claim a result.
+    const FitResult overflow = fitCurve(exponentialWith({1, 1000, 0}), grid(0, 0.1, 31), std::vector<double>(31, 2.0));
+    EXPECT_TRUE(overflow.status != FitStatus::Fitted || overflow.rmsDeviation == 0) << overflow.rmsDeviation;
+}
+
+TEST(CurveFit, CorrectedExponentialThatIsNotImprovedKeepsItsStart)
+{
+    // Lines recorded with so many decimals that doubles cannot hold the A and C of their best exponential. From
+    // scratch, the start is the guess.
+    const FitFunction f = builtInFit(BuiltInFit::Exponential);
+    const auto defaults = motrack::science::fit_detail::builtInDefaults(BuiltInFit::Exponential);
+    std::size_t kept = 0;
+    for (int line = 1; line <= 60; ++line)
+    {
+        const auto x = grid(0, 0.1, 31);
+        std::vector<double> y;
+        for (const double value : x)
+        {
+            y.push_back(std::round((1 + (line * 0.0041421356237) + (line * 0.0061803398875 * value)) * 1e9) / 1e9);
+        }
+        const FitResult result = fitCurve(f, x, y);
+        if (result.status != FitStatus::NotImproved)
+        {
+            continue;
+        }
+        ++kept;
+        const auto guess = motrack::science::fit_detail::initialGuess(BuiltInFit::Exponential, x, y, defaults, FitDialect::Corrected);
+        ASSERT_TRUE(guess.has_value());
+        for (std::size_t i = 0; i < guess->size(); ++i)
+        {
+            EXPECT_EQ(std::bit_cast<std::uint64_t>(result.parameters[i]), std::bit_cast<std::uint64_t>((*guess)[i])) << line << ' ' << i;
+        }
+        EXPECT_NEAR(result.rmsDeviation, exponentialRms(x, y, *guess), result.rmsDeviation * 1e-12);
+    }
+    EXPECT_GT(kept, 20u);
+}
+
 TEST(CurveFit, CancellationStopsTheExponentialGuess)
 {
     // The guess never evaluates the model, so a fit that was cancelled during the guess has not evaluated it either.
