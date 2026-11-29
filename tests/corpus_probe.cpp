@@ -1185,14 +1185,10 @@ QString& compositionCommand()
     return command;
 }
 
-/// Composes every production (B1) export of this run again with the descriptors and appends one JSON line describing
-/// the comparison; `corpus.py compose-check` reads them. The export itself is unchanged.
-void reportComposition(const motrack::LegacyProject& project,
-                       const motrack::TrackerSource& source,
-                       const motrack::ExportMedia& media,
-                       const motrack::detail::CompositionOutcome& outcome)
+/// Appends one JSON line for every export of this run, which the writer composed with the descriptors (production) and
+/// with B1's composition; `corpus.py compose-check` and `roundtrip` read them. The export itself is unchanged.
+void reportComposition(const motrack::detail::CompositionComparison& comparison)
 {
-    const auto comparison = motrack::detail::compareWithDescriptorComposition(project, source, media, outcome);
     const QJsonObject line{{"command", compositionCommand()},
                            {"exported", std::holds_alternative<std::string>(comparison.legacy)},
                            {"equivalent", comparison.equivalent()},
