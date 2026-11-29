@@ -40,7 +40,8 @@ struct NativeSaveResult
     QHash<QString, QString> mediaLocations = {}; // Original-reference bindings; never serialized.
 };
 
-struct WorkspaceDocument
+// Holds a TrackerDocument, whose implicit move constructor can throw with MSVC's STL (see there).
+struct WorkspaceDocument // NOLINT(bugprone-exception-escape)
 {
     /// The typed document: the Tracker baseline (the preserved source), whether its objects are still associated with
     /// it, the typed objects and the media extension. Index-based code reads `legacyProject(project)`, or the cached
