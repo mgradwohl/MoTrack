@@ -2,6 +2,7 @@
 
 #include "archive_fixture.hpp"
 #include "archive_group_codec.hpp"
+#include "reduced_documents.hpp"
 #include "track_edits.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_import.hpp"
@@ -71,8 +72,8 @@ TEST(ArchiveGroup, RetainsBothEditedMembersAfterRelocationAndStandardExport)
     const auto groupId = original.id;
     const auto firstId = original.members[0].id;
     const auto secondId = original.members[1].id;
-    const auto& firstOriginalSource = original.members[0].document.trackerSource;
-    const auto& secondOriginalSource = original.members[1].document.trackerSource;
+    const auto& firstOriginalSource = motrack::test::source(original.members[0].document);
+    const auto& secondOriginalSource = motrack::test::source(original.members[1].document);
     if (!firstOriginalSource || !secondOriginalSource)
         FAIL() << "Expected both original Tracker source envelopes";
     const auto firstSource = firstOriginalSource->xml;
@@ -96,14 +97,14 @@ TEST(ArchiveGroup, RetainsBothEditedMembersAfterRelocationAndStandardExport)
     EXPECT_EQ(reopened.members[0].document.archivePayload, reopened.archive);
     EXPECT_EQ(reopened.members[1].document.archivePayload, reopened.archive);
     EXPECT_EQ(readBytes(reopened.archive->sourcePath()), archiveBytes);
-    const auto& firstReopenedSource = reopened.members[0].document.trackerSource;
-    const auto& secondReopenedSource = reopened.members[1].document.trackerSource;
+    const auto& firstReopenedSource = motrack::test::source(reopened.members[0].document);
+    const auto& secondReopenedSource = motrack::test::source(reopened.members[1].document);
     if (!firstReopenedSource || !secondReopenedSource)
         FAIL() << "Expected both reopened Tracker source envelopes";
     EXPECT_EQ(firstReopenedSource->xml, firstSource);
     EXPECT_EQ(secondReopenedSource->xml, secondSource);
-    EXPECT_DOUBLE_EQ(reopened.members[0].document.project.pointMasses.front().mass, 5);
-    EXPECT_DOUBLE_EQ(reopened.members[1].document.project.pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(reopened.members[0].document.project).pointMasses.front().mass, 5);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(reopened.members[1].document.project).pointMasses.front().mass, 7);
     std::vector<motrack::WorkspaceDocument> documents;
     documents.reserve(reopened.members.size());
     for (const auto& member : reopened.members)
@@ -111,8 +112,10 @@ TEST(ArchiveGroup, RetainsBothEditedMembersAfterRelocationAndStandardExport)
     const auto standard = temporary.filePath("edited.trz");
     motrack::writeTrackerArchiveDocuments(standard, documents);
     const auto exported = motrack::TrackerArchive::open(standard);
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(exported.projectPath("experiment.trk")).project.pointMasses.front().mass, 5);
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(exported.projectPath("second.trk")).project.pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::importTrackerDocument(exported.projectPath("experiment.trk")).project).pointMasses.front().mass, 5);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::importTrackerDocument(exported.projectPath("second.trk")).project).pointMasses.front().mass, 7);
     const auto copy = motrack::readArchiveGroup(relocatedPath);
     EXPECT_EQ(copy.id, reopened.id);
     EXPECT_NE(copy.archive, reopened.archive);
@@ -144,7 +147,7 @@ TEST(ArchiveGroup, PromotesKnownMemberCompanionsWithoutJoiningEqualDigestOwners)
     unknown.archiveMember.reset();
     EXPECT_THROW((void)motrack::makeArchiveGroup(unknown), motrack::ProjectError);
     unknown.archiveMember = "experiment.trk";
-    unknown.trackerSource.reset();
+    motrack::test::changeReduced(unknown, [](motrack::LegacyProject&, std::optional<motrack::TrackerSource>& source) { source.reset(); });
     EXPECT_THROW((void)motrack::makeArchiveGroup(unknown), motrack::ProjectError);
 }
 
@@ -175,8 +178,8 @@ TEST(ArchiveGroup, PreservesUntouchedExperimentsAndOpaqueContentAfterOriginalRem
         const auto payload = std::make_shared<motrack::TrackerArchive>(motrack::TrackerArchive::open(originalPath));
         auto snapshot = motrack::makeArchiveGroup(document(payload, "a.trk"));
         (void)motrack::appendArchiveGroupDocument(snapshot, document(payload, "b.trk"));
-        snapshot.members[0].document.project.pointMasses.front().mass = 5;
-        snapshot.members[1].document.project.pointMasses.front().mass = 7;
+        motrack::test::changeProject(snapshot.members[0], [&](motrack::LegacyProject& project) { project.pointMasses.front().mass = 5; });
+        motrack::test::changeProject(snapshot.members[1], [&](motrack::LegacyProject& project) { project.pointMasses.front().mass = 7; });
         motrack::writeArchiveGroup(nativePath, snapshot);
     }
     ASSERT_TRUE(QFile::remove(originalPath));
@@ -188,8 +191,10 @@ TEST(ArchiveGroup, PreservesUntouchedExperimentsAndOpaqueContentAfterOriginalRem
     const auto exported = motrack::TrackerArchive::open(standard);
     EXPECT_EQ(readBytes(exported.projectPath("untouched.trk")), untouched);
     EXPECT_EQ(readBytes(QDir(exported.root()).filePath("opaque.bin")), QByteArray("a\0b", 3));
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(exported.projectPath("a.trk")).project.pointMasses.front().mass, 5);
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(exported.projectPath("b.trk")).project.pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(exported.projectPath("a.trk")).project).pointMasses.front().mass,
+                     5);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(exported.projectPath("b.trk")).project).pointMasses.front().mass,
+                     7);
 }
 
 TEST(ArchiveGroup, RejectsInvalidOptionalFrameDurationsWithoutReplacingExistingOutput)
@@ -197,7 +202,7 @@ TEST(ArchiveGroup, RejectsInvalidOptionalFrameDurationsWithoutReplacingExistingO
     QTemporaryDir temporary;
     const auto path = temporary.filePath("durations.motrack");
     auto snapshot = group();
-    snapshot.members[1].document.project.clip.frameDurationMs = 125.5;
+    motrack::test::changeProject(snapshot.members[1], [&](motrack::LegacyProject& project) { project.clip.frameDurationMs = 125.5; });
     motrack::writeArchiveGroup(path, snapshot);
     const auto before = readBytes(path);
     for (const auto invalid : {std::numeric_limits<double>::quiet_NaN(),
@@ -207,15 +212,23 @@ TEST(ArchiveGroup, RejectsInvalidOptionalFrameDurationsWithoutReplacingExistingO
                                -1.0})
     {
         SCOPED_TRACE(invalid);
-        snapshot.members[1].document.project.clip.frameDurationMs = invalid;
-        EXPECT_THROW(motrack::writeArchiveGroup(path, snapshot), motrack::ProjectError);
+        // No typed document holds such a duration: since B2.4a building the member refuses it, and the group writer's
+        // own duration guard cannot be reached, because the writer takes typed documents only.
+        const auto refused = motrack::test::refusedBy(
+            [&]
+            {
+                motrack::test::changeProject(snapshot.members[1],
+                                             [&](motrack::LegacyProject& project) { project.clip.frameDurationMs = invalid; });
+            },
+            [&] { motrack::writeArchiveGroup(path, snapshot); });
+        EXPECT_EQ(refused, std::optional(motrack::test::RefusedBy::Document));
         EXPECT_TRUE(readBytes(path) == before);
     }
-    snapshot.members[1].document.project.clip.frameDurationMs.reset();
+    motrack::test::changeProject(snapshot.members[1], [&](motrack::LegacyProject& project) { project.clip.frameDurationMs.reset(); });
     motrack::writeArchiveGroup(path, snapshot);
     const auto reopened = motrack::readArchiveGroup(path);
     ASSERT_EQ(reopened.members.size(), 2u);
-    EXPECT_FALSE(reopened.members[1].document.project.clip.frameDurationMs);
+    EXPECT_FALSE(motrack::test::reduced(reopened.members[1].document.project).clip.frameDurationMs);
 }
 
 TEST(ArchiveGroup, RejectsInvalidSnapshotsWithoutReplacingExistingOutput)
@@ -246,19 +259,41 @@ TEST(ArchiveGroup, RejectsInvalidSnapshotsWithoutReplacingExistingOutput)
             value.members[1].member = "missing.trk";
             value.members[1].document.archiveMember = "missing.trk";
         },
-        [](auto& value) { value.members[1].document.trackerSource.reset(); },
-        [](auto& value) { value.members[1].document.trackerSource = value.members[0].document.trackerSource; },
-        [](auto& value) { value.members[1].document.project.pointMasses.front().id = 0; },
-        [](auto& value) { value.members[1].document.project.clip.startTimeMs = std::numeric_limits<double>::quiet_NaN(); },
+        [](auto& value)
+        {
+            motrack::test::changeReduced(value.members[1].document,
+                                         [](motrack::LegacyProject&, std::optional<motrack::TrackerSource>& source) { source.reset(); });
+        },
+        [](auto& value)
+        {
+            const auto other = motrack::trackerSourceView(value.members[0].document.project);
+            motrack::test::changeReduced(value.members[1].document,
+                                         [&](motrack::LegacyProject&, std::optional<motrack::TrackerSource>& source) { source = other; });
+        },
+        [](auto& value)
+        { motrack::test::changeProject(value.members[1], [](motrack::LegacyProject& project) { project.pointMasses.front().id = 0; }); },
+        [](auto& value)
+        {
+            motrack::test::changeProject(value.members[1],
+                                         [](motrack::LegacyProject& project)
+                                         { project.clip.startTimeMs = std::numeric_limits<double>::quiet_NaN(); });
+        },
     };
+    std::vector<std::size_t> unrepresentable;
     for (std::size_t index = 0; index < mutations.size(); ++index)
     {
         SCOPED_TRACE(index);
         auto invalid = valid;
-        mutations[index](invalid);
-        EXPECT_THROW(motrack::writeArchiveGroup(path, invalid), motrack::ProjectError);
+        const auto refused =
+            motrack::test::refusedBy([&] { mutations[index](invalid); }, [&] { motrack::writeArchiveGroup(path, invalid); });
+        ASSERT_TRUE(refused);
+        if (*refused == motrack::test::RefusedBy::Document)
+            unrepresentable.push_back(index);
         EXPECT_EQ(readBytes(path), before);
     }
+    // The last two states (a zero identity, a start time that is not a number) no typed document holds: building the
+    // member refuses them, and the writer's guards for them cannot be reached. Every other state reaches the writer.
+    EXPECT_EQ(unrepresentable, (std::vector<std::size_t>{mutations.size() - 2, mutations.size() - 1}));
     const std::atomic_bool cancelled{true};
     EXPECT_THROW(motrack::writeArchiveGroup(path, valid, &cancelled), motrack::ProjectError);
     EXPECT_THROW((void)motrack::readArchiveGroup(path, &cancelled), motrack::ProjectError);
@@ -278,9 +313,11 @@ TEST(ArchiveGroup, RejectsAlteredExtractedSourceEvenWhenMetadataMatchesIt)
     const auto originalXml = readBytes(sourcePath);
     const auto modifiedXml = originalXml + "\n<!-- changed extracted source -->\n";
     ASSERT_TRUE(writeBytes(sourcePath, modifiedXml));
-    if (!member.document.trackerSource)
+    if (!motrack::test::source(member.document))
         FAIL() << "Expected the original Tracker source envelope";
-    member.document.trackerSource->xml = modifiedXml.toStdString();
+    motrack::test::changeReduced(member.document,
+                                 [&](motrack::LegacyProject&, std::optional<motrack::TrackerSource>& source)
+                                 { source->xml = modifiedXml.toStdString(); });
     EXPECT_THROW(motrack::writeArchiveGroup(path, snapshot), motrack::ProjectError);
     EXPECT_EQ(readBytes(path), before);
 }
@@ -332,7 +369,8 @@ TEST(ArchiveGroup, NormalizesNfdMemberNamesSavedBeforeNfcIdentities)
     motrack::writeTrackerArchiveDocument(standard, reopened.members.front().document);
     const auto exported = motrack::TrackerArchive::open(standard);
     EXPECT_EQ(exported.projects(), (QStringList{nfc, "second.trk"}));
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(exported.projectPath(nfd)).project.pointMasses.front().mass, 4.5);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(exported.projectPath(nfd)).project).pointMasses.front().mass,
+                     4.5);
 }
 
 TEST(ArchiveGroup, RejectsAmbiguousGroupMetadataAndMissingPayload)
@@ -439,11 +477,16 @@ TEST(ArchiveGroup, MigratesEachMemberSavedByTheFirstReader)
     for (const auto* name : {"shifted.trk", "plain.trk"})
     {
         auto member = document(archive, name);
-        ASSERT_TRUE(member.trackerSource);
-        member.project = motrack::detail::importTracker(motrack::detail::parseTrackerXml(member.trackerSource->xml),
-                                                        motrack::TrackerReading::SavedIndices)
-                             .project;
+        ASSERT_TRUE(motrack::test::source(member));
+        // The values an earlier reader stored. A typed document of an earlier reading holds no associations; the bindings
+        // that reader recorded stay beside it for the native writer.
+        auto earlier = motrack::detail::importTracker(motrack::detail::parseTrackerXml(motrack::test::requiredSource(member).xml),
+                                                      motrack::TrackerReading::SavedIndices);
+        member.trackerReading = motrack::TrackerReading::SavedIndices;
+        motrack::test::changeProject(member, [&](motrack::LegacyProject& project) { project = std::move(earlier.project); });
+        ASSERT_TRUE(member.trackerBindingsKept);
         auto encoded = motrack::detail::encodeWorkspaceDocument(member);
+        ASSERT_TRUE(encoded.value("trackerSource").toObject().value("bindings").isArray());
         encoded.remove("trackerReading");
         members.append(
             QJsonObject{{"documentId", QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"member", name}, {"document", encoded}});
@@ -460,15 +503,15 @@ TEST(ArchiveGroup, MigratesEachMemberSavedByTheFirstReader)
     EXPECT_TRUE(migrated.trackerReadingMigrated);
     EXPECT_FALSE(migrated.trackerReadingOutdated);
     EXPECT_EQ(migrated.trackerReading, motrack::CURRENT_TRACKER_READING);
-    EXPECT_EQ(migrated.project.clip.firstFrame, 1);
-    ASSERT_FALSE(migrated.project.pointMasses.empty());
-    EXPECT_EQ(migrated.project.pointMasses.front().marks.front().frame, 0);
-    EXPECT_TRUE(migrated.project.calibration.has_value());
+    EXPECT_EQ(motrack::test::reduced(migrated.project).clip.firstFrame, 1);
+    ASSERT_FALSE(motrack::test::reduced(migrated.project).pointMasses.empty());
+    EXPECT_EQ(motrack::test::reduced(migrated.project).pointMasses.front().marks.front().frame, 0);
+    EXPECT_TRUE(motrack::test::reduced(migrated.project).calibration.has_value());
     const auto& unchanged = group.members[1].document;
     EXPECT_FALSE(unchanged.trackerReadingMigrated);
     EXPECT_FALSE(unchanged.trackerReadingOutdated);
-    ASSERT_TRUE(unchanged.trackerSource);
-    EXPECT_EQ(unchanged.project, motrack::parseLegacyProject(unchanged.trackerSource->xml));
+    ASSERT_TRUE(motrack::test::source(unchanged));
+    EXPECT_EQ(motrack::test::reduced(unchanged.project), motrack::parseLegacyProject(motrack::test::requiredSource(unchanged).xml));
 }
 
 } // namespace

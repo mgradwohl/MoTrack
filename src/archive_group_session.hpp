@@ -57,9 +57,12 @@ class ArchiveGroupSession
 
     [[nodiscard]] std::vector<QUuid> memberIds() const;
     [[nodiscard]] const WorkspaceDocument& document(QUuid id) const;
-    /// Use this project's history for edits. Do not reset history or mutate source/member bindings.
-    [[nodiscard]] LegacyProject& project(QUuid id);
+    /// The member's live typed document, edited only through its history. Do not reset history or mutate
+    /// source/member bindings.
+    [[nodiscard]] model::TrackerDocument& project(QUuid id);
     [[nodiscard]] TrackEdits& history(QUuid id);
+    /// Installs a member's typed document changed outside history (DocumentSession::updateProject).
+    void updateProject(QUuid id, model::TrackerDocument next);
     /// Restore one retained member without replacing the group, other histories or output identities.
     /// The caller must destroy its view and refuse all outstanding source writes first.
     [[nodiscard]] bool restoreSavedMember(QUuid id);
@@ -90,6 +93,7 @@ class ArchiveGroupSession
 
   private:
     friend class WorkspaceSession; // Registry media-index completion may update derived metadata, never source ownership.
+    friend std::shared_ptr<const LegacyProject> legacyView(const ArchiveGroupSession& group, QUuid member);
     struct Member
     {
         QUuid id;
@@ -98,7 +102,7 @@ class ArchiveGroupSession
     };
     [[nodiscard]] const Member& findMember(QUuid id) const;
     [[nodiscard]] Member& findMember(QUuid id);
-    using SavedProjects = QHash<QUuid, std::shared_ptr<const LegacyProject>>;
+    using SavedProjects = QHash<QUuid, std::shared_ptr<const model::TrackerDocument>>;
     [[nodiscard]] SavedProjects captureSavedProjects(const SaveCheckpoint& checkpoint, const ArchiveGroup* snapshot) const;
     SaveOutcome applyUpdate(const SaveCheckpoint& checkpoint, const SaveUpdate& update, const SavedProjects& snapshots = {});
 
@@ -110,5 +114,8 @@ class ArchiveGroupSession
     std::array<std::optional<std::uint64_t>, 2> m_SavedMembership{};
     bool m_InheritedPairedSaving = false;
 };
+
+/// The read-only legacy view of one member's live document (see `legacyView(const DocumentSession&)`).
+[[nodiscard]] std::shared_ptr<const LegacyProject> legacyView(const ArchiveGroupSession& group, QUuid member);
 
 } // namespace motrack

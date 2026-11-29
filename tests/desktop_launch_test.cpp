@@ -4,6 +4,7 @@
 #include "filesystem_path.hpp"
 #include "local_media_path.hpp"
 #include "main_window.hpp"
+#include "reduced_documents.hpp"
 #include "tracker_tabset.hpp"
 #include "workspace_document.hpp"
 #include "workspace_input.hpp"
@@ -408,8 +409,8 @@ TEST(DesktopLaunch, OpensRequestedFilesInOrderOnceWithinTheTwoInputBound)
     EXPECT_TRUE(contains(problems, "https://example.com/remote.trk is not a local file"));
     auto& session = context->session();
     const auto& tabs = session.tabs();
-    EXPECT_EQ(session.project(tabs[3]).clip.stepCount, 1);
-    EXPECT_FALSE(session.project(tabs[3]).clip.frameDurationMs);
+    EXPECT_EQ(motrack::test::reduced(session.project(tabs[3])).clip.stepCount, 1);
+    EXPECT_FALSE(motrack::test::reduced(session.project(tabs[3])).clip.frameDurationMs);
     EXPECT_TRUE(session.document(tabs.back()).movie);
     EXPECT_EQ(window.currentDocument(), tabs.back());
     auto* summary = window.findChild<QMessageBox*>("workspaceRequestedFileProblems");
@@ -1439,10 +1440,10 @@ TEST(DesktopLaunch, ASecondInstanceOpeningTheSameProjectLeavesTheFirstInstanceAn
     original.close();
     EXPECT_EQ(folderEntries(folder), entries);
     EXPECT_TRUE(context->session().isModified(source));
-    EXPECT_DOUBLE_EQ(context->session().project(document).pointMasses.front().mass, 42);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(context->session().project(document)).pointMasses.front().mass, 42);
     // The first instance still owns and saves its edits; the other process left no lock or journal behind.
     ASSERT_TRUE(window.saveAll());
-    EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(project).project.pointMasses.front().mass, 42);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(project).project).pointMasses.front().mass, 42);
     EXPECT_EQ(folderEntries(folder), entries);
 }
 

@@ -93,9 +93,12 @@ class WorkspaceSession
     appendMember(QUuid source, std::unique_ptr<DocumentSession>& incoming, WorkspaceActivation activation = WorkspaceActivation::SelectNew);
 
     [[nodiscard]] const WorkspaceDocument& document(QUuid id) const;
-    /// Edit only through this record's history; do not reset source/member bindings or history.
-    [[nodiscard]] LegacyProject& project(QUuid id);
+    /// The record's live typed document. Edit only through this record's history; do not reset source/member
+    /// bindings or history.
+    [[nodiscard]] model::TrackerDocument& project(QUuid id);
     [[nodiscard]] TrackEdits& history(QUuid id);
+    /// The read-only legacy view of the record's live document, cached by its owner per document revision.
+    [[nodiscard]] std::shared_ptr<const LegacyProject> legacyView(QUuid id) const;
     [[nodiscard]] QUuid sourceId(QUuid document) const;
     [[nodiscard]] std::vector<QUuid> sources() const;
     [[nodiscard]] std::vector<QUuid> sourceDocuments(QUuid source) const;

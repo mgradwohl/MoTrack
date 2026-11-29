@@ -1,4 +1,5 @@
 #include "capture_dialog.hpp"
+#include "reduced_documents.hpp"
 #include "video_reader.hpp"
 #include "workspace_window.hpp"
 
@@ -280,8 +281,8 @@ TEST(CameraCapture, SavesEachRecordingAutomaticallyAndOpensItWithCameraFrameTime
     const auto& experiment = session.document(*document);
     EXPECT_TRUE(experiment.movie);
     EXPECT_EQ(QFileInfo(session.sourcePath(session.sourceId(*document))).canonicalFilePath(), QFileInfo(saved).canonicalFilePath());
-    EXPECT_EQ(experiment.project.clip.stepCount, 5);
-    EXPECT_FALSE(experiment.project.clip.frameDurationMs); // Frame times come from the file, not a nominal rate.
+    EXPECT_EQ(motrack::test::reduced(experiment.project).clip.stepCount, 5);
+    EXPECT_FALSE(motrack::test::reduced(experiment.project).clip.frameDurationMs); // Frame times come from the file, not a nominal rate.
     ASSERT_EQ(experiment.movieFrameTimes.size(), FRAME_TIMES.size());
     for (std::size_t frame = 0; frame < FRAME_TIMES.size(); ++frame)
         EXPECT_NEAR(experiment.movieFrameTimes.at(frame), FRAME_TIMES.at(frame), 1e-9) << frame;

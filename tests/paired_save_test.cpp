@@ -2,6 +2,7 @@
 
 #include "filesystem_path.hpp"
 #include "local_media_path.hpp"
+#include "reduced_documents.hpp"
 #include "track_edits.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
@@ -110,7 +111,7 @@ TEST(PairedSave, NativeCopiesPreserveDestinationsOnCancellationAndPendingRecover
     const auto saved = motrack::writeNativeDocument(native, snapshot);
     EXPECT_TRUE(saved.saved);
     EXPECT_GT(saved.observation, 0);
-    EXPECT_EQ(motrack::readWorkspaceDocument(native).project, snapshot.project);
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project), motrack::test::reduced(snapshot.project));
 }
 
 TEST(PairedSave, PostCommitObserverFailuresStillReturnTheWrittenNativeResult)
@@ -135,7 +136,7 @@ TEST(PairedSave, PostCommitObserverFailuresStillReturnTheWrittenNativeResult)
         EXPECT_TRUE(saved.saved);
         EXPECT_GT(saved.observation, previous);
         EXPECT_EQ(saved.mediaLocations, snapshot.mediaLocations);
-        EXPECT_EQ(motrack::readWorkspaceDocument(native).project, snapshot.project);
+        EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project), motrack::test::reduced(snapshot.project));
         previous = saved.observation;
     }
 }
@@ -146,7 +147,7 @@ TEST(PairedSave, SavesBothLinkedDocumentsAndKeepsTheInputSnapshot)
     const auto input = fixture();
     const auto originalBytes = bytes(input);
     const auto document = editedDocument();
-    const auto original = document.project;
+    const auto original = motrack::test::reduced(document.project);
     const auto destination = temporary.filePath(QString::fromUtf8("élève & paired.trk"));
     std::vector<motrack::PairedSaveProgress> progress;
     const auto result =
@@ -163,19 +164,20 @@ TEST(PairedSave, SavesBothLinkedDocumentsAndKeepsTheInputSnapshot)
                            motrack::PairedSaveProgress::NativeSaved}));
     const auto native = motrack::readWorkspaceDocument(result.nativePath);
     const auto standard = motrack::importTrackerDocument(result.standardPath);
-    EXPECT_EQ(native.project, standard.project);
-    EXPECT_DOUBLE_EQ(native.project.pointMasses.at(0).mass, 5.0);
-    EXPECT_EQ(native.project.pointMasses.at(0).marks, original.pointMasses.at(0).marks);
-    if (!native.trackerSource)
+    EXPECT_EQ(motrack::test::reduced(native.project), motrack::test::reduced(standard.project));
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(native.project).pointMasses.at(0).mass, 5.0);
+    EXPECT_EQ(motrack::test::reduced(native.project).pointMasses.at(0).marks, original.pointMasses.at(0).marks);
+    if (!motrack::test::source(native))
         FAIL() << "Saved native source envelope is missing.";
-    EXPECT_EQ(native.trackerSource->xml, originalBytes.toStdString());
-    ASSERT_EQ(native.project.clip.mediaReferences.size(), 4u);
-    for (std::size_t i = 0; i < native.project.clip.mediaReferences.size(); ++i)
+    EXPECT_EQ(motrack::test::requiredSource(native).xml, originalBytes.toStdString());
+    ASSERT_EQ(motrack::test::reduced(native.project).clip.mediaReferences.size(), 4u);
+    for (std::size_t i = 0; i < motrack::test::reduced(native.project).clip.mediaReferences.size(); ++i)
     {
-        const auto resolved = motrack::resolveLocalMediaPath(result.nativePath, native.project.clip.mediaReferences[i]);
+        const auto resolved =
+            motrack::resolveLocalMediaPath(result.nativePath, motrack::test::reduced(native.project).clip.mediaReferences[i]);
         EXPECT_EQ(bytes(resolved), bytes(fixture(QString("images/frame%1.png").arg(i))));
     }
-    EXPECT_EQ(document.project, original);
+    EXPECT_EQ(motrack::test::reduced(document.project), original);
     EXPECT_EQ(bytes(input), originalBytes);
     const auto standardBytes = bytes(result.standardPath);
     const auto nativeBytes = bytes(result.nativePath);
@@ -229,8 +231,9 @@ TEST(PairedSave, LongAsciiAndUnicodeNamesShareNativePairedAndRecoveryLocks)
         const auto recovered = motrack::recoverPairedDocuments(partial.recoveryPath);
         ASSERT_EQ(recovered.status, motrack::PairedSaveStatus::Saved) << recovered.diagnostic.toStdString();
         EXPECT_EQ(recovered.recoveryIdentity, partial.recoveryIdentity);
-        EXPECT_EQ(motrack::readWorkspaceDocument(native).project, motrack::importTrackerDocument(target).project);
-        EXPECT_EQ(motrack::importTrackerDocument(target).project, snapshot.project);
+        EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project),
+                  motrack::test::reduced(motrack::importTrackerDocument(target).project));
+        EXPECT_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project), motrack::test::reduced(snapshot.project));
         EXPECT_TRUE(motrack::writeNativeDocument(native, snapshot).saved);
         EXPECT_EQ(files(temporary), (QStringList{stem + ".motrack", stem + ".trk"}));
     }
@@ -263,7 +266,7 @@ TEST(PairedSave, LongNamesFollowFilesystemCaseIdentityForEverySaveEntryPoint)
     EXPECT_EQ(recovery.recoveryIdentity == partial.recoveryIdentity, aliases);
     if (!aliases)
         ASSERT_EQ(motrack::recoverPairedDocuments(partial.recoveryPath).status, motrack::PairedSaveStatus::Saved);
-    EXPECT_EQ(motrack::readWorkspaceDocument(partial.nativePath).project, snapshot.project);
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(partial.nativePath).project), motrack::test::reduced(snapshot.project));
 }
 
 TEST(PairedSave, BothJournalFormsBlockReplacementAndRemainDistinctRecoverySlots)
@@ -293,7 +296,8 @@ TEST(PairedSave, BothJournalFormsBlockReplacementAndRemainDistinctRecoverySlots)
     EXPECT_EQ(blocked.recoveryIdentity, conflicting.recoveryIdentity);
     EXPECT_THROW(motrack::writeNativeDocument(native, document), motrack::SaveDestinationError);
     ASSERT_EQ(motrack::recoverPairedDocuments(compact).status, motrack::PairedSaveStatus::Saved);
-    EXPECT_EQ(motrack::readWorkspaceDocument(native).project, motrack::importTrackerDocument(target).project);
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project),
+              motrack::test::reduced(motrack::importTrackerDocument(target).project));
     EXPECT_EQ(files(temporary), (QStringList{"saved.motrack", "saved.trk"}));
 }
 
@@ -327,7 +331,7 @@ TEST(PairedSave, SavesAnArchivePairAfterTheOriginalInputIsRemoved)
     motrack::TrackEdits edits;
     ASSERT_TRUE(edits.setPointMassValue(document.project, 0, 5));
     ASSERT_TRUE(edits.markPointMass(document.project, 0, {.frame = 1, .x = 8, .y = 12}));
-    const auto expectedProject = document.project;
+    const auto expectedProject = motrack::test::reduced(document.project);
     ASSERT_TRUE(QFile::remove(input));
     const auto result = motrack::writePairedDocuments(temporary.filePath("saved.trz"), document, input);
     ASSERT_EQ(result.status, motrack::PairedSaveStatus::Saved) << result.diagnostic.toStdString();
@@ -335,13 +339,13 @@ TEST(PairedSave, SavesAnArchivePairAfterTheOriginalInputIsRemoved)
     payload.reset();
     const auto native = motrack::readWorkspaceDocument(result.nativePath);
     ASSERT_TRUE(native.archivePayload);
-    EXPECT_EQ(native.project, expectedProject);
+    EXPECT_EQ(motrack::test::reduced(native.project), expectedProject);
     EXPECT_EQ(bytes(native.archivePayload->sourcePath()), originalArchive);
     const auto standard = motrack::TrackerArchive::open(result.standardPath);
     EXPECT_EQ(standard.projects(), native.archivePayload->projects());
     EXPECT_EQ(bytes(standard.projectPath("second.trk")), otherExperiment);
     const auto selected = motrack::importTrackerDocument(standard.projectPath("experiment.trk"));
-    EXPECT_EQ(selected.project.pointMasses, native.project.pointMasses);
+    EXPECT_EQ(motrack::test::reduced(selected.project).pointMasses, motrack::test::reduced(native.project).pointMasses);
     for (int i = 0; i < 4; ++i)
     {
         const auto member = QString("images/frame%1.png").arg(i);
@@ -386,8 +390,8 @@ TEST(PairedSave, CancellationAtEveryBoundaryRetainsARecoverablePair)
         const auto recovered = motrack::recoverPairedDocuments(result.recoveryPath, &cancelled);
         ASSERT_EQ(recovered.status, motrack::PairedSaveStatus::Saved) << recovered.diagnostic.toStdString();
         EXPECT_TRUE(recovered.standardCurrent && recovered.nativeCurrent);
-        EXPECT_EQ(motrack::readWorkspaceDocument(recovered.nativePath).project,
-                  motrack::importTrackerDocument(recovered.standardPath).project);
+        EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(recovered.nativePath).project),
+                  motrack::test::reduced(motrack::importTrackerDocument(recovered.standardPath).project));
         EXPECT_EQ(files(temporary), (QStringList{"saved.motrack", "saved.trk"}));
     }
 }
@@ -412,7 +416,7 @@ TEST(PairedSave, RefusesExternalChangesDuringRecoveryAndPreservesThePreviousComp
                                           [&cancelled](auto state) { cancelled = state == motrack::PairedSaveProgress::StandardSaved; });
         ASSERT_EQ(partial.status, motrack::PairedSaveStatus::RecoveryRequired);
         EXPECT_EQ(bytes(partial.nativePath), previousNative);
-        EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(target).project.pointMasses.at(0).mass, 5);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).pointMasses.at(0).mass, 5);
         const auto changedPath = changed == 0 ? target : partial.nativePath;
         const auto restore = bytes(changedPath);
         put(changedPath, "external edit");
@@ -426,7 +430,7 @@ TEST(PairedSave, RefusesExternalChangesDuringRecoveryAndPreservesThePreviousComp
         put(changedPath, restore);
         const auto recovered = motrack::recoverPairedDocuments(partial.recoveryPath);
         ASSERT_EQ(recovered.status, motrack::PairedSaveStatus::Saved) << recovered.diagnostic.toStdString();
-        EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(partial.nativePath).project.pointMasses.at(0).mass, 5);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(partial.nativePath).project).pointMasses.at(0).mass, 5);
     }
 }
 
@@ -669,7 +673,7 @@ TEST(PairedSave, ChecksTheExpectedTransactionBeforeRecoveryCanChangeEitherOutput
               motrack::PairedSaveStatus::RecoveryRequired);
     EXPECT_EQ(motrack::recoverPairedDocuments(second.recoveryPath, nullptr, {}, second.transactionId).status,
               motrack::PairedSaveStatus::Saved);
-    EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(second.nativePath).project.pointMasses.at(0).mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(second.nativePath).project).pointMasses.at(0).mass, 7);
 }
 
 TEST(PairedSave, RefusesRecoveryWithAnInvalidTransactionIdentity)
@@ -718,7 +722,8 @@ TEST(PairedSave, RecoversAfterTheWriterProcessExitsWithoutCleanup)
         const auto recovery = stem == "saved" ? QString(".saved.motrack-save.json") : stem + '!';
         const auto result = motrack::recoverPairedDocuments(temporary.filePath(recovery));
         ASSERT_EQ(result.status, motrack::PairedSaveStatus::Saved) << result.diagnostic.toStdString();
-        EXPECT_EQ(motrack::readWorkspaceDocument(result.nativePath).project, motrack::importTrackerDocument(target).project);
+        EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(result.nativePath).project),
+                  motrack::test::reduced(motrack::importTrackerDocument(target).project));
         EXPECT_EQ(files(temporary), (QStringList{stem + ".motrack", stem + ".trk"}));
     }
 }
@@ -741,10 +746,16 @@ TEST(PairedSave, RetainedMediaCannotBeOverwrittenAfterItsProjectDirectoryIsRemov
         const auto standardBefore = bytes(standard);
         const auto nativeBefore = bytes(native);
         auto document = motrack::importTrackerDocument(input);
-        for (int frame = 0; frame < 4; ++frame)
-            document.project.clip.mediaReferences[static_cast<std::size_t>(frame)] =
-                fixture("images/frame" + QString::number(frame) + ".png").toStdString();
-        document.project.clip.mediaReferences.front() = (QString("../media/") + mediaName).toStdString();
+        motrack::test::changeProject(document,
+                                     [&](motrack::LegacyProject& project)
+                                     {
+                                         for (int frame = 0; frame < 4; ++frame)
+                                             project.clip.mediaReferences[static_cast<std::size_t>(frame)] =
+                                                 fixture("images/frame" + QString::number(frame) + ".png").toStdString();
+                                     });
+        motrack::test::changeProject(document,
+                                     [&](motrack::LegacyProject& project)
+                                     { project.clip.mediaReferences.front() = (QString("../media/") + mediaName).toStdString(); });
         motrack::retainWorkspaceMediaLocations(document, input);
         ASSERT_TRUE(QFile::remove(input));
         ASSERT_TRUE(QDir(temporary.path()).rmdir("import"));
@@ -1087,7 +1098,8 @@ TEST(PairedSave, RefusesInvalidInputsUnsupportedDocumentsAndConcurrentWritersBef
     put(destination, "previous standard");
     put(native, "previous native");
     auto unsupported = document;
-    unsupported.trackerSource.reset();
+    motrack::test::changeReduced(unsupported,
+                                 [](motrack::LegacyProject&, std::optional<motrack::TrackerSource>& source) { source.reset(); });
     EXPECT_EQ(motrack::writePairedDocuments(destination, unsupported, fixture()).status, motrack::PairedSaveStatus::Failed);
     EXPECT_EQ(bytes(destination), "previous standard");
     EXPECT_EQ(bytes(native), "previous native");
@@ -1147,11 +1159,11 @@ TEST(PairedSave, ReturnsRefreshedBindingsForImagesRestoredThroughAnAlias)
     ASSERT_EQ(resaved.status, motrack::PairedSaveStatus::Saved) << resaved.diagnostic.toStdString();
     const auto standard = motrack::importTrackerDocument(resaved.standardPath);
     const auto native = motrack::readWorkspaceDocument(resaved.nativePath);
-    EXPECT_EQ(standard.project.clip.mediaReferences, native.project.clip.mediaReferences);
+    EXPECT_EQ(motrack::test::reduced(standard.project).clip.mediaReferences, motrack::test::reduced(native.project).clip.mediaReferences);
     for (int frame = 0; frame < 4; ++frame)
     {
         const auto name = "frame" + QString::number(frame) + ".png";
-        EXPECT_EQ(standard.project.clip.mediaReferences.at(frame), ("../media/" + name).toStdString());
+        EXPECT_EQ(motrack::test::reduced(standard.project).clip.mediaReferences.at(frame), ("../media/" + name).toStdString());
     }
 }
 
@@ -1206,9 +1218,10 @@ TEST(PairedSave, RejectsFileAliasesAndRecoversThroughADirectoryAlias)
     const auto result = motrack::recoverPairedDocuments(alias + "/.saved.motrack-save.json");
     ASSERT_EQ(result.status, motrack::PairedSaveStatus::Saved) << result.diagnostic.toStdString();
     const auto reopened = motrack::readWorkspaceDocument(result.nativePath);
-    for (std::size_t i = 0; i < reopened.project.clip.mediaReferences.size(); ++i)
-        EXPECT_EQ(bytes(motrack::resolveLocalMediaPath(result.nativePath, reopened.project.clip.mediaReferences[i])),
-                  bytes(fixture(QString("images/frame%1.png").arg(i))));
+    for (std::size_t i = 0; i < motrack::test::reduced(reopened.project).clip.mediaReferences.size(); ++i)
+        EXPECT_EQ(
+            bytes(motrack::resolveLocalMediaPath(result.nativePath, motrack::test::reduced(reopened.project).clip.mediaReferences[i])),
+            bytes(fixture(QString("images/frame%1.png").arg(i))));
 }
 #endif
 } // namespace

@@ -10,8 +10,11 @@ view and the conversion from the reduced model. B2.2 adds the ID-addressed comma
 `TrackEdits`. B2.3 is implemented
 ([PR #355](https://github.com/mgradwohl/MoTrack/pull/355), [`tracker_compose.hpp`](../src/tracker_compose.hpp)): the descriptor composition makes B1's decision, with B1's bytes,
 on every writer test, corpus case and fixture, and O8 covers the bytes outside nodes (#316); production export still
-uses B1's composition. Nothing in the application uses the commands or the descriptor composition yet. B2.4 and B2.5
-are not implemented. The sections below describe the intended behavior and name the existing code each part replaces. B3
+uses B1's composition. B2.4a is implemented ([PR #409](https://github.com/mgradwohl/MoTrack/pull/409)): `WorkspaceDocument::project` is the typed document, `TrackEdits`
+is the index-based façade over the commands, sessions and archive members hold typed baselines and owner-held
+revisions, and index-based consumers read the cached legacy view; export and native files keep their bytes
+([as built](#as-built-in-b24a)). B2.4b and B2.5 are not implemented. The sections below describe the intended behavior
+and name the existing code each part replaces. B3
 then moves the track list, selection and inspector to identities and deletes
 `LegacyProject` and the legacy writer; B4 makes O3–O8 required checks. Wave 2 families build on this model and
 on the [dependency graph](dependency-graph.md) (C0), which the typed document builds and the commands maintain.
@@ -185,7 +188,10 @@ against a rewind only because the document revision always advances on assignmen
 either: an assignment or an update takes the higher counter and the lower countdown low-water mark of the outgoing
 and incoming values (`installedValue`), so a reverted value keeps the counter's high-water mark and no identity a
 discarded or recorded edit holds is handed out again. A history belongs to the live document it is first given and
-refuses any other.
+refuses any other. Opening another document into an existing owner is not an assignment in this sense
+(`DocumentHistory::replace`): nothing of the replaced document or its history survives, so the incoming value is
+installed exactly, with its own allocators and the same graph floor, and the identities an unrelated file saves do not
+depend on what the owner held before. Revert and updates outside history use `installedValue`.
 
 ### Behind `WorkspaceDocument::project`
 
@@ -197,6 +203,38 @@ field name stays, so session, group, paired-save and recovery code keep their st
 revision but not the history revision, so they do not mark the document modified, as now. Saved baselines
 become `std::shared_ptr<const TrackerDocument>`, and Revert keeps its rules: the counter's high-water mark and
 a discovered movie extent survive restoration.
+
+**As built in B2.4a.** <a id="as-built-in-b24a"></a>
+- The live owner is `DocumentSession` (also inside each `ArchiveGroupSession` member). Its `TrackEdits` façade holds
+  the `DocumentHistory` and the legacy view cache; `legacyView(session)`, `legacyView(group, member)` and
+  `WorkspaceSession::legacyView(id)` return the cached view, and `DocumentSession::updateProject` installs an update
+  outside history. `DocumentSession::replace` builds the first view where the session is prepared: on the open worker
+  for the workspace, and on the GUI thread for the standalone editor, whose `MainWindow::applyProject` replaces its
+  session there.
+- Opening another document into a reused owner (`DocumentHistory::replace`, the standalone editor window) installs
+  exactly the incoming value with its own allocators, so the identities and `nextTrackId` of an unrelated file do not
+  depend on what the window held before; only Revert (`assign`) and updates carry the allocators forward.
+- The façade keeps one of the two differences from B1's history and reconciles the other. A calibration that changes
+  nothing still records an undo step (`DocumentHistory::recordUnchanged`), so Undo and the modified state behave as
+  before. New names and units pass the codecs: creating or renaming a track with a name standard export cannot store
+  is refused at once rather than at export; the editor generates the names of new tracks itself, so only **Rename
+  track…** shows the difference.
+- A tracking run's cost per mark no longer grows with the track: before the element-addressed `keyFrames` command
+  each mark recorded the track's key list twice. In the optimized `benchmark` build, 10,000 new marks on a created
+  point mass took 609 ms and left 399 MB allocated before, and take 60 ms and 8 MB now
+  (`motrack_autotracker_benchmark … --history`).
+- Frame-keyed edits made through the façade bring a view that nobody else holds up to date in place
+  (`LegacyViewCache::patch`), as [open question 5](#7-open-questions) recommends; a view handed to a worker is never
+  touched and the next request rebuilds.
+- The native reader (`detail::decodeReducedDocument`, then `typedDocumentFromReduced`) and writer keep versions 5 and
+  6. A file whose stored model the baseline's typed import cannot hold (the `v5-dom-unknown-track` fixture) opens with
+  stale associations and native-only objects, as §3 describes. Its recorded bindings stay beside the document
+  (`WorkspaceDocument::trackerBindingsKept`) for B1's writers alone, so export makes B1's decision with B1's message
+  and a native resave writes them back, as before; they are what version 7 stores as `staleBindings`.
+- Revert's "matching baselines" compares what the saved files hold (source, associations and legacy view), not typed
+  equality, which would also compare the countdown low-water mark, countdown identities and frame nodes that no
+  version 5 or 6 file stores; B2.5 revisits it for version 7. Typed equality is used everywhere else.
+- `DocumentParts::trackOrder` stays; [B2.4a's follow-up](#implementation-slices-follow-up) removes it.
 
 ### What `LegacyProject` keeps until B3
 
@@ -225,7 +263,15 @@ Today's edits map onto these: creation is `Insert`; rename, mass, unit labels, m
 `SetField`; calibration (keys and length label together) and clip range or timing are each a `Batch`; deletion
 is `Remove`. A mark is a `SetField` of `framedata`, batched with one of `keyFrames` when B1's key rule changes them:
 for a bound point mass the baseline's keys without its removed marks and with every mark that differs from the
-baseline's, for a created one every mark (`setMark`). `DocumentHistory` keeps `TrackEdits`' per-output save heads,
+baseline's, for a created one every mark (`setMark`). Under that rule a mark can change only its own frame's key, so
+the `keyFrames` command is element-addressed: its element key is the frame and its `before` and `after` are booleans,
+whether the frame is a key frame. The list becomes the baseline's own reading again when its frames are the
+baseline's, and unsaved for a created point mass without key frames; a saved empty list, which Tracker loads as
+"every mark is a key frame", is told from "no key frame left" by whether the baseline's marks are still there. A
+mark's command and undo entry therefore hold one mark and one frame however long the track is, and the baseline's
+reading of a point mass is taken once per document (`baselineReading`), not for every mark. The whole-list form of
+`keyFrames` (no element key) remains; an element command that replaces a list it would not have written itself is
+undone by restoring that list as a whole. `DocumentHistory` keeps `TrackEdits`' per-output save heads,
 `isModified` and `invalidateSaved`; `SaveState` checkpoints keep using the history revision. A command that advances
 the counter leaves every saved output stale, as creation does today; the countdown low-water mark is not saved before
 native v7.
@@ -500,8 +546,8 @@ corresponding state.
 
 ## 6. Implementation slices
 
-Order: the loader-fidelity prerequisite, B2.1, then B2.2 and B2.3 in parallel, then B2.4a, then B2.4b and B2.5 in
-parallel. Each slice depends on merged slices only, so no stack is more than one PR deep. Each slice updates the
+Order: the loader-fidelity prerequisite, B2.1, then B2.2 and B2.3 in parallel, then B2.4a and its follow-up, then
+B2.4b and B2.5 in parallel. Each slice depends on merged slices only, so no stack is more than one PR deep. Each slice updates the
 R02–R04 rows of the migration plan and the status line of this document.
 
 **Prerequisite — loader fidelity** ([#330](https://github.com/mgradwohl/MoTrack/pull/330) and the rest of
@@ -548,19 +594,32 @@ R02–R04 rows of the migration plan and the status line of this document.
 **B2.4a — Type switch** (after B2.2 and B2.3)
 - Content: `WorkspaceDocument::project` becomes `TrackerDocument`; the `TrackEdits` façade; sessions, groups and
   Revert on typed baselines with owner-held revisions; non-edit updates as document operations. Export still
-  runs B1's writer over the legacy view, and native files stay v5 and v6. `DocumentParts::trackOrder` and its
-  validation are removed: the track list follows the export order ([track UI design](track-ui.md#rows)), which
-  B2.2's commands keep `trackOrder` equal to until then, and the v1–6 conversion compares each family's tracks by
-  identity.
-- Files: `src/workspace_document.*`, `src/document_session.*`, `src/archive_group_session.*`,
-  `src/workspace_session.*`, `src/workspace_input.cpp`, `src/main_window.*`, `src/bound_workspace.cpp`,
-  `src/track_edits.*`, `src/track_identity.*`, `src/tracker_archive.*`, `src/tracker_image_package.cpp`,
-  `src/paired_save.cpp`, `src/measurements.*`, `src/model/tracker_document.*`, `src/model/commands.*`,
-  `src/legacy_view.cpp`; `docs/workspace-sessions.md`. Existing tests change only where they build a
-  `LegacyProject` directly, and where `trackOrder` is dumped or checked: `tests/model/document_dump.hpp`, the
-  `tests/fixtures/native/*.document.json` dumps and `tests/model/legacy_view_parity_test.cpp`.
+  runs B1's writer over the legacy view, and native files stay v5 and v6. `DocumentParts::trackOrder` stays, kept
+  equal to the export order by B2.2's commands.
+- Files, as built: `src/workspace_document.*`, `src/workspace_document_codec.hpp`, `src/document_session.*`,
+  `src/archive_group_session.*`, `src/archive_group.cpp`, `src/workspace_session.*`, `src/workspace_input.cpp`,
+  `src/workspace_window.cpp`, `src/main_window.*`, `src/bound_workspace.cpp`, `src/track_edits.*`,
+  `src/track_identity.*`, `src/tracker_archive.*`, `src/tracker_image_package.cpp`, `src/tracker_writer.cpp`,
+  `src/paired_save.cpp`, `src/legacy_project.*`, `src/legacy_view.*`, `src/model/tracker_document.*`,
+  `src/model/commands.*`, `src/model/document_history.*`; `benchmarks/autotracker_benchmark.cpp`;
+  `docs/workspace-sessions.md`. `measurements.cpp` reads the legacy view and did not change. Existing tests change
+  only where they build a `LegacyProject` directly.
 - Exit: the full wave-1 gate on Windows, macOS and Linux CI with no user-visible change; the two-document
   isolation tests pass.
+
+**B2.4a's follow-up — No stored track order** <a id="implementation-slices-follow-up"></a> (after B2.4a, before
+B2.4b and B2.5)
+- Content: `DocumentParts::trackOrder` and its validation are removed, with `Insert::trackPosition` and
+  `Placement::trackPosition`: the track list follows the export order ([track UI design](track-ui.md#rows)), and the
+  v1–6 conversion compares each family's tracks by identity.
+- Tests to redesign, because they keep a reordered list through a typed document: the reversals before save and
+  export in `tests/tracker_writer_test.cpp` (about ten) and `tests/tracker_references_test.cpp` (five), the swapped
+  point masses in `tests/workspace_document_test.cpp`, the two reversing export modes of `tests/corpus_probe.cpp`,
+  and the two "…AfterTheTrackOrderChanges" scenarios of `tests/model/history_parity_test.cpp`. The command and
+  document tests that use `trackPosition` or the order's validation (`tests/model/commands_test.cpp`,
+  `command_json.hpp`, `tracker_document_test.cpp`) and the dumps that record `trackOrder`
+  (`tests/model/document_dump.hpp`, `tests/fixtures/native/*.document.json`) change with it.
+- Exit: the wave-1 gate, with every `.motrack` golden's bytes unchanged.
 
 **B2.4b — Export through the descriptors** (after B2.4a, parallel with B2.5)
 - Content: standard export uses B2.3's composition; B1's composition remains only as the comparison test, which
@@ -572,7 +631,7 @@ R02–R04 rows of the migration plan and the status line of this document.
 **B2.5 — Native version 7** (after B2.4a, parallel with B2.4b; its codec needs only B2.1)
 - Content: the v7 reader and writer for standalone documents and groups, `readerRevision` and `base` handling,
   allocation ranges and the countdown low-water mark, #317. It never reads or writes a presentation order of
-  `tracks`, which B2.4a has removed from `DocumentParts`.
+  `tracks`, which B2.4a's follow-up has removed from `DocumentParts`.
 - Files: new `src/native_document.*`; `src/workspace_document.cpp`, `src/workspace_document_codec.hpp`,
   `src/archive_group.cpp`; `tests/workspace_document_test.cpp`, `tests/archive_group_test.cpp`; `tools/corpus.py`
   for the native route; `docs/native-format.md`, `docs/workspace-sessions.md`.
