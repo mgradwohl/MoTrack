@@ -493,6 +493,8 @@ TEST(ImagePackageWorkspace, MenuExportsAndRejectsAnObsoleteFilenameDialog)
         QTimer poll;
         QTimer watchdog;
         bool selected = false;
+        bool accepted = false;
+        QString statusBefore;
         QObject::connect(&poll,
                          &QTimer::timeout,
                          &window,
@@ -513,6 +515,8 @@ TEST(ImagePackageWorkspace, MenuExportsAndRejectsAnObsoleteFilenameDialog)
                                  dialog->selectFile(target);
                                  ASSERT_TRUE(QTest::qWaitFor([&] { return dialog->selectedFiles() == QStringList{target}; }, 1500));
                                  selected = true;
+                                 QObject::connect(dialog, &QDialog::accepted, &window, [&] { accepted = true; });
+                                 statusBefore = window.statusBar()->currentMessage();
                                  QMetaObject::invokeMethod(dialog, "accept");
                              }
                          });
@@ -530,7 +534,12 @@ TEST(ImagePackageWorkspace, MenuExportsAndRejectsAnObsoleteFilenameDialog)
         watchdog.start(3000);
         action->trigger();
         EXPECT_TRUE(selected);
-        EXPECT_EQ(QFileInfo::exists(target), !replaceDocument) << window.statusBar()->currentMessage().toStdString();
+        EXPECT_TRUE(accepted);
+        EXPECT_EQ(QFileInfo::exists(target), !replaceDocument);
+        // Why nothing was written matters too: a canceled or failed export says so, and the check for a replaced document
+        // stops before the export starts, without a message.
+        EXPECT_EQ(window.statusBar()->currentMessage().toStdString(),
+                  replaceDocument ? statusBefore.toStdString() : "Portable Tracker archive exported.");
         EXPECT_FALSE(window.isWindowModified());
     }
 }
