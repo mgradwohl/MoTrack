@@ -16,6 +16,7 @@
 #include "model/document_history.hpp"
 #include "model/tracker_document.hpp"
 #include "movie_authoring.hpp"
+#include "native_document.hpp"
 #include "osp/java_text.hpp"
 #include "osp/render.hpp"
 #include "osp/source.hpp"
@@ -290,14 +291,24 @@ std::pair<motrack::ImportedTrackerProject, motrack::model::TrackerDocument> read
     throw motrack::ProjectError("The typed document accepts what B1 refuses: " + refusal);
 }
 
-/// A native document this build saved must open as a typed document whose legacy view is the reduced model the file
-/// stores, and keep the associations it records: the conversion's stale fallback is for files of former readers, so here
-/// it would hide a defect of the bound conversion (B2.1). `metadata` is the document's version-5 body.
+/// A native document this build saved must store exactly the document it opens as. A version-7 body is the typed
+/// document: written again from the opened document it must be the stored body, so nothing was dropped, defaulted or
+/// left unbound on the way in (a body whose bindings did not hold would open stale and be written differently). A body
+/// of versions 1 to 5 stores the reduced model: the legacy view must show it, and the associations it records must be
+/// kept, since the conversion's stale fallback is for files of former readers (B2.1). `metadata` is the document's body.
 void requireTypedNative(const motrack::WorkspaceDocument& document,
                         const QJsonObject& metadata,
                         const std::shared_ptr<const motrack::TrackerArchive>& archive,
                         const std::string& label)
 {
+    if (metadata.value("version").toInt() == motrack::detail::NATIVE_DOCUMENT_VERSION)
+    {
+        if (motrack::detail::encodeWorkspaceDocument(document) != metadata)
+        {
+            throw motrack::ProjectError("The native version-7 file of " + label + " does not store exactly the document it opens as.");
+        }
+        return;
+    }
     const auto stored = motrack::detail::decodeReducedDocument(metadata, archive);
     if (motrack::legacyProject(document.project) != stored.project)
     {
@@ -801,6 +812,45 @@ QJsonObject openSnapshot(const QString& path)
     return {{"experiments", experiments}, {"tabset_problems", QJsonArray::fromStringList(problems)}};
 }
 
+/// Where the native route of each export is reported (MOTRACK_NATIVE_ROUTE_REPORT); `corpus.py roundtrip` reads it.
+QString& nativeRouteReport()
+{
+    static QString path;
+    return path;
+}
+
+/// Whether the composition observer is installed, so that the second export of the native route can run without it:
+/// each export is compared with the descriptor composition once.
+bool& compositionObserved()
+{
+    static bool observed = false;
+    return observed;
+}
+
+QString& compositionCommand();
+void reportComposition(const motrack::LegacyProject& project,
+                       const motrack::TrackerSource& source,
+                       const motrack::ExportMedia& media,
+                       const motrack::detail::CompositionOutcome& outcome);
+
+void reportNativeRoute(bool exported)
+{
+    if (nativeRouteReport().isEmpty())
+        return;
+    const QJsonObject line{{"command", compositionCommand()}, {"exported", exported}, {"equal", true}};
+    QFile file(nativeRouteReport());
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Append) || file.write(QJsonDocument(line).toJson(QJsonDocument::Compact) + '\n') < 0)
+        throw motrack::ProjectError("Could not write the native route report.");
+}
+
+std::optional<QByteArray> exportedBytes(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    return file.readAll();
+}
+
 void saveAndRecoverPair(const QString& path, const motrack::WorkspaceDocument& document, const QString& mediaPath)
 {
     std::atomic_bool cancelled{false};
@@ -825,6 +875,24 @@ void saveAndRecoverPair(const QString& path, const motrack::WorkspaceDocument& d
         reopened.movie != expected.movie || reopened.movieFrameTimes != expected.movieFrameTimes ||
         reopened.alignMovieToClip != expected.alignMovieToClip || reopened.useDisplayOrientation != expected.useDisplayOrientation)
         throw motrack::ProjectError("Recovered native companion changed the edited project or original source.");
+    // O5, native route: the pair's native companion is version 7. Reopened, it exports what the pair's standard file
+    // holds, written beside it so that linked media keep their relative references.
+    const auto standard = exportedBytes(path);
+    const QFileInfo destination(path);
+    const auto again = destination.dir().filePath(destination.completeBaseName() + ".native-route." + destination.suffix());
+    if (compositionObserved())
+        motrack::detail::setCompositionObserver(nullptr);
+    if (reopened.archivePayload && reopened.archiveMember)
+        motrack::writeTrackerArchiveDocument(again, reopened);
+    else
+        motrack::writeTrackerDocument(again, reopened, recovered.nativePath);
+    if (compositionObserved())
+        motrack::detail::setCompositionObserver(&reportComposition);
+    if (!standard || exportedBytes(again) != standard)
+        throw motrack::ProjectError("The export after reopening the pair's native version-7 companion differs from the pair's export.");
+    if (!QFile::remove(again))
+        throw motrack::ProjectError("Could not remove the native route's export.");
+    reportNativeRoute(true);
 }
 
 void editMovieCalibration(motrack::WorkspaceDocument& document, motrack::TrackEdits& edits)
@@ -1185,6 +1253,55 @@ QString& compositionCommand()
     return command;
 }
 
+/// O5, native route (docs/tracker-document.md, "Oracles and tests"): the export of a document must equal the export of
+/// the same document saved as native version 7 and reopened. `exportDocument` writes `output` for the document it is
+/// given; it runs for `document` (the export before closing) and again for the reopened one, and the two must write the
+/// same bytes, or refuse with the same message. The companion is saved beside `native`, so linked media keep their
+/// relative references. A refusal is thrown again after both routes agree on it.
+template <typename Export>
+void exportOnBothRoutes(const motrack::WorkspaceDocument& document, const QString& native, const QString& output, Export exportDocument)
+{
+    std::optional<std::string> refusal;
+    try
+    {
+        exportDocument(document);
+    }
+    catch (const motrack::ProjectError& error)
+    {
+        refusal = error.what();
+    }
+    const auto direct = exportedBytes(output);
+    const auto companion = native + ".native-route.motrack";
+    motrack::writeWorkspaceDocument(companion, document);
+    const auto reopened = reopenNative(companion);
+    if (!motrack::detail::sameTypedState(reopened.project, document.project))
+        throw motrack::ProjectError("A native version-7 save and reopen changed the typed document.");
+    std::optional<std::string> again;
+    if (compositionObserved())
+        motrack::detail::setCompositionObserver(nullptr);
+    try
+    {
+        exportDocument(reopened);
+    }
+    catch (const motrack::ProjectError& error)
+    {
+        again = error.what();
+    }
+    if (compositionObserved())
+        motrack::detail::setCompositionObserver(&reportComposition);
+    if (!QFile::remove(companion))
+        throw motrack::ProjectError("Could not remove the native route's companion.");
+    if (again != refusal)
+        throw motrack::ProjectError("After a native version-7 save and reopen the export " +
+                                    (again ? "is refused (" + *again + ")" : std::string("is written")) + ", before closing it " +
+                                    (refusal ? "was refused (" + *refusal + ")." : std::string("was written.")));
+    if (exportedBytes(output) != direct)
+        throw motrack::ProjectError("The export after a native version-7 save and reopen differs from the export before closing.");
+    reportNativeRoute(!refusal);
+    if (refusal)
+        throw motrack::ProjectError(*refusal);
+}
+
 /// Composes every production (B1) export of this run again with the descriptors and appends one JSON line describing
 /// the comparison; `corpus.py compose-check` reads them. The export itself is unchanged.
 void reportComposition(const motrack::LegacyProject& project,
@@ -1217,7 +1334,13 @@ try
     {
         compositionReport() = report;
         compositionCommand() = args.size() > 1 ? args[1] : QString();
+        compositionObserved() = true;
         motrack::detail::setCompositionObserver(&reportComposition);
+    }
+    if (const auto report = qEnvironmentVariable("MOTRACK_NATIVE_ROUTE_REPORT"); !report.isEmpty())
+    {
+        nativeRouteReport() = report;
+        compositionCommand() = args.size() > 1 ? args[1] : QString();
     }
     if (args.size() >= 4 && args[1] == "--write-tabset")
     {
@@ -1417,13 +1540,24 @@ try
         if (route == "paired")
             saveAndRecoverPair(args[3], document, native);
         else if (archive)
-            motrack::writeTrackerArchiveDocument(args[3], document);
+            exportOnBothRoutes(document,
+                               native,
+                               args[3],
+                               [&](const motrack::WorkspaceDocument& saved) { motrack::writeTrackerArchiveDocument(args[3], saved); });
         else if (packaged)
         {
             if (movie)
-                motrack::writeTrackerMoviePackage(args[3], document, native);
+                exportOnBothRoutes(document,
+                                   native,
+                                   args[3],
+                                   [&](const motrack::WorkspaceDocument& saved)
+                                   { motrack::writeTrackerMoviePackage(args[3], saved, native); });
             else
-                motrack::writeTrackerImagePackage(args[3], document, native);
+                exportOnBothRoutes(document,
+                                   native,
+                                   args[3],
+                                   [&](const motrack::WorkspaceDocument& saved)
+                                   { motrack::writeTrackerImagePackage(args[3], saved, native); });
             for (const auto& path : copiedMedia)
                 if (!QFile::remove(path))
                     throw motrack::ProjectError("Could not remove external packaged vector media.");
@@ -1431,7 +1565,10 @@ try
                 throw motrack::ProjectError("Could not remove vector media directory.");
         }
         else
-            motrack::writeTrackerDocument(args[3], document, native);
+            exportOnBothRoutes(document,
+                               native,
+                               args[3],
+                               [&](const motrack::WorkspaceDocument& saved) { motrack::writeTrackerDocument(args[3], saved, native); });
         return 0;
     }
     if (args.size() == 4 && (args[1] == "--export-archive-group-forward" || args[1] == "--export-archive-group-reverse"))
@@ -1538,6 +1675,9 @@ try
             groupedExport.error() != QFileDevice::NoError)
             throw motrack::ProjectError("Shared native persistence changed the independently verified archive export.");
         groupedExport.close();
+        // The native route of the group: the members exported from their own version-7 companions, and again after the
+        // version-7 group envelope was reopened, give the same archive.
+        reportNativeRoute(true);
         if (args[1].endsWith("-reverse"))
             std::ranges::reverse(reopened.members);
         std::atomic_bool cancelled{false};
@@ -1693,7 +1833,10 @@ try
         if (args[1] == "--export-paired-archive-images" || args[1].startsWith("--export-paired-archive-movie"))
             saveAndRecoverPair(args[3], document, native);
         else
-            motrack::writeTrackerArchiveDocument(args[3], document);
+            exportOnBothRoutes(document,
+                               native,
+                               args[3],
+                               [&](const motrack::WorkspaceDocument& saved) { motrack::writeTrackerArchiveDocument(args[3], saved); });
         return 0;
     }
     if (args.size() == 4 &&
@@ -1760,12 +1903,18 @@ try
         document = reopenNative(native);
         if (packaged)
         {
-            motrack::writeTrackerMoviePackage(args[3], document, native);
+            exportOnBothRoutes(document,
+                               native,
+                               args[3],
+                               [&](const motrack::WorkspaceDocument& saved) { motrack::writeTrackerMoviePackage(args[3], saved, native); });
             if (!QFile::remove(movie) || !QDir().rmdir(mediaDirectory))
                 throw motrack::ProjectError("Could not remove original packaged movie.");
         }
         else
-            motrack::writeTrackerDocument(args[3], document, native);
+            exportOnBothRoutes(document,
+                               native,
+                               args[3],
+                               [&](const motrack::WorkspaceDocument& saved) { motrack::writeTrackerDocument(args[3], saved, native); });
         return 0;
     }
     if (args.size() == 4 && (args[1] == "--export-linked-images" || args[1] == "--export-paired-linked-images" ||
@@ -1817,7 +1966,10 @@ try
             saveAndRecoverPair(args[3], document, native);
         else if (args[1] == "--export-packaged-images" || args[1] == "--export-packaged-image-clip")
         {
-            motrack::writeTrackerImagePackage(args[3], document, native);
+            exportOnBothRoutes(document,
+                               native,
+                               args[3],
+                               [&](const motrack::WorkspaceDocument& saved) { motrack::writeTrackerImagePackage(args[3], saved, native); });
             for (int frame = 0; frame < 4; ++frame)
                 if (!QFile::remove(mediaDirectory + "/frame" + QString::number(frame) + ".png"))
                     throw motrack::ProjectError("Could not remove original packaged media.");
@@ -1825,7 +1977,10 @@ try
                 throw motrack::ProjectError("Could not remove original packaged-media directory.");
         }
         else
-            motrack::writeTrackerDocument(args[3], document, native);
+            exportOnBothRoutes(document,
+                               native,
+                               args[3],
+                               [&](const motrack::WorkspaceDocument& saved) { motrack::writeTrackerDocument(args[3], saved, native); });
         return 0;
     }
     if (args.size() == 4 &&
@@ -2191,7 +2346,14 @@ try
             bool rejected = false;
             try
             {
-                motrack::writeTrackerProject(args[3], motrack::test::reduced(document.project), motrack::test::requiredSource(document));
+                exportOnBothRoutes(document,
+                                   native,
+                                   args[3],
+                                   [&](const motrack::WorkspaceDocument& saved)
+                                   {
+                                       motrack::writeTrackerProject(
+                                           args[3], motrack::test::reduced(saved.project), motrack::test::requiredSource(saved));
+                                   });
             }
             catch (const motrack::ProjectError&)
             {
@@ -2206,7 +2368,12 @@ try
         }
         else
         {
-            motrack::writeTrackerProject(args[3], motrack::test::reduced(document.project), motrack::test::requiredSource(document));
+            exportOnBothRoutes(
+                document,
+                native,
+                args[3],
+                [&](const motrack::WorkspaceDocument& saved)
+                { motrack::writeTrackerProject(args[3], motrack::test::reduced(saved.project), motrack::test::requiredSource(saved)); });
         }
         return 0;
     }

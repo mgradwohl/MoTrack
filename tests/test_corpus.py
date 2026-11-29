@@ -6095,5 +6095,85 @@ class ComposeCheckTests(unittest.TestCase):
         self.assertNotIn(corpus.COMPOSE_REPORT, os.environ)
 
 
+class NativeRouteTest(unittest.TestCase):
+    """The round trip's report of the native route (O5): every export equals the export after a version-7 reopen."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name).resolve()
+
+    @staticmethod
+    def line(command, *, exported=True, equal=True):
+        return json.dumps({"command": command, "exported": exported, "equal": equal}) + "\n"
+
+    def test_the_report_path_is_set_only_while_active_and_restored(self):
+        path = self.root / "routes.jsonl"
+        path.write_text("stale\n", encoding="utf-8")
+        with patch.dict(os.environ, {corpus.NATIVE_ROUTE_REPORT: "earlier"}):
+            with corpus.native_route_report(path):
+                self.assertEqual(os.environ[corpus.NATIVE_ROUTE_REPORT], str(path))
+                self.assertFalse(path.exists())
+            self.assertEqual(os.environ[corpus.NATIVE_ROUTE_REPORT], "earlier")
+        with patch.dict(os.environ):
+            os.environ.pop(corpus.NATIVE_ROUTE_REPORT, None)
+            with corpus.native_route_report(path):
+                self.assertEqual(os.environ[corpus.NATIVE_ROUTE_REPORT], str(path))
+            self.assertNotIn(corpus.NATIVE_ROUTE_REPORT, os.environ)
+            with corpus.native_route_report(None):
+                self.assertNotIn(corpus.NATIVE_ROUTE_REPORT, os.environ)
+
+    def test_the_summary_counts_exports_and_equal_refusals(self):
+        path = self.root / "routes.jsonl"
+        path.write_text(self.line("--export-mass") + self.line("--export-marks") + self.line("--export-snap-origin", exported=False),
+                        encoding="utf-8")
+        output = io.StringIO()
+        with redirect_stdout(output):
+            routes = corpus.read_native_route_report(path, "roundtrip")
+        self.assertEqual(len(routes), 3)
+        self.assertEqual(output.getvalue(),
+                         "roundtrip: the native route (save as version 7, reopen, export again) gives the export before closing "
+                         "in all 3 exports (2 exported with equal bytes, 1 refused alike)\n")
+
+    def test_a_missing_report_fails_only_where_routes_are_required(self):
+        path = self.root / "absent.jsonl"
+        self.assertEqual(corpus.read_native_route_report(path, "roundtrip", required=False), [])
+        with self.assertRaisesRegex(ValueError, "roundtrip: the probe reported no native routes"):
+            corpus.read_native_route_report(path, "roundtrip")
+
+    def test_a_route_that_is_not_reported_equal_fails(self):
+        path = self.root / "routes.jsonl"
+        path.write_text(self.line("--export-mass") + self.line("--export-marks", equal=False) + '{"command": "--export-clip"}\n',
+                        encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "the export after a native version-7 reopen differs in 2 of 3 exports: "
+                                                "--export-marks, --export-clip"):
+            corpus.read_native_route_report(path, "roundtrip")
+
+    def test_the_roundtrip_reads_the_routes_its_probe_exports_report(self):
+        manifest = copy.deepcopy(corpus.load_manifest())
+        manifest["cases"] = [case for case in manifest["cases"] if case["id"] in {"archived-movie", "linked-mov", "secondary-images"}]
+        for case in manifest["cases"]:
+            if case["id"] != "archived-movie":
+                for key in [key for key in case if key.startswith("native_")]:
+                    del case[key]
+        seen = []
+
+        def archive_tabs(*arguments):
+            seen.append(os.environ[corpus.NATIVE_ROUTE_REPORT])
+            with open(os.environ[corpus.NATIVE_ROUTE_REPORT], "a", encoding="utf-8") as report:
+                report.write(self.line("--export-" + arguments[-1]))
+
+        output = io.StringIO()
+        with patch.object(corpus.sys, "platform", "linux"), patch.object(corpus, "private_display", return_value=nullcontext(":77")), \
+                patch.object(corpus, "artifacts", return_value=[]), patch.object(corpus, "run"), \
+                patch.object(corpus, "check_archive_tabs", side_effect=archive_tabs), redirect_stdout(output):
+            corpus.check_sessions(manifest, self.root, "java", "native-probe")
+        self.assertTrue(seen)
+        self.assertEqual(set(seen), {str(self.root / "reports" / "roundtrip-native-routes.jsonl")})
+        self.assertIn(f"roundtrip: the native route (save as version 7, reopen, export again) gives the export before closing in all "
+                      f"{len(seen)} exports ({len(seen)} exported with equal bytes, 0 refused alike)", output.getvalue())
+        self.assertNotIn(corpus.NATIVE_ROUTE_REPORT, os.environ)
+
+
 if __name__ == "__main__":
     unittest.main()
