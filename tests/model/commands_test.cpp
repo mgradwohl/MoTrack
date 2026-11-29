@@ -27,6 +27,7 @@
 namespace
 {
 
+using motrack::model::AffectedObject;
 using motrack::model::AllocationRange;
 using motrack::model::ApplyMode;
 using motrack::model::Batch;
@@ -38,8 +39,10 @@ using motrack::model::DocumentHistory;
 using motrack::model::Facet;
 using motrack::model::Family;
 using motrack::model::FrameElement;
+using motrack::model::HistoryStep;
 using motrack::model::Insert;
 using motrack::model::Mark;
+using motrack::model::ObjectChange;
 using motrack::model::ObjectId;
 using motrack::model::ObjectSlot;
 using motrack::model::ObjectState;
@@ -987,6 +990,205 @@ TEST(DocumentHistory, BelongsToTheLiveDocumentItWasFirstGiven)
     EXPECT_TRUE(history.canUndo());
     EXPECT_EQ(stateOf<motrack::model::PointMassState>(other, A).mass, motrack::model::Read<double>(2.0));
     ASSERT_TRUE(history.undo(document));
+}
+
+TEST(DocumentHistory, CountsOnlyAssignmentsThatInstalledAValue)
+{
+    auto document = import(experiment(false));
+    const auto original = document;
+    DocumentHistory history;
+    EXPECT_EQ(history.assignmentCount(), 0u);
+
+    // Nothing that keeps the live document counts: commands, refusals, undo, redo, steps that change nothing, saves,
+    // updates outside history and clearing the history.
+    ASSERT_TRUE(history.apply(document, SetField{.object = A, .field = "mass", .before = 2.0, .after = 3.0}));
+    ASSERT_FALSE(history.apply(document, SetField{.object = A, .field = "mass", .before = 2.0, .after = 4.0}));
+    ASSERT_TRUE(history.recordUnchanged(document));
+    ASSERT_TRUE(history.undo(document));
+    ASSERT_TRUE(history.undo(document));
+    ASSERT_TRUE(history.redo(document));
+    history.markSaved();
+    history.invalidateSaved();
+    history.update(document, motrack::model::adoptMediaExtent(document, 100));
+    history.clear();
+    EXPECT_EQ(history.assignmentCount(), 0u);
+
+    // Revert and replacement each count once, an equal value included.
+    history.assign(document, original);
+    EXPECT_EQ(history.assignmentCount(), 1u);
+    history.replace(document, original);
+    EXPECT_EQ(history.assignmentCount(), 2u);
+    history.replace(document, document);
+    EXPECT_EQ(history.assignmentCount(), 3u);
+
+    // A refused foreign document installs nothing, so it counts nothing.
+    auto other = original;
+    EXPECT_THROW(history.assign(other, original), std::logic_error);
+    EXPECT_THROW(history.replace(other, original), std::logic_error);
+    EXPECT_THROW(history.update(other, original), std::logic_error);
+    EXPECT_FALSE(history.apply(other, SetField{.object = A, .field = "mass", .before = 2.0, .after = 3.0}));
+    EXPECT_EQ(history.assignmentCount(), 3u);
+}
+
+/// The objects that differ between two documents, found without the history: those live in only one of them and those
+/// live in both with another value.
+std::map<ObjectId, ObjectChange> realChanges(const TrackerDocument& before, const TrackerDocument& after)
+{
+    const auto live = [](const TrackerDocument& document)
+    {
+        std::map<ObjectId, const ObjectSlot*> objects;
+        for (const auto& object : document.objects())
+        {
+            if (object.state == ObjectState::Live)
+            {
+                objects.emplace(object.id, &object);
+            }
+        }
+        return objects;
+    };
+    const auto first = live(before);
+    const auto second = live(after);
+    std::map<ObjectId, ObjectChange> changes;
+    for (const auto& [id, object] : first)
+    {
+        const auto found = second.find(id);
+        if (found == second.end())
+        {
+            changes.emplace(id, ObjectChange::Removed);
+        }
+        else if (*object->value != *found->second->value)
+        {
+            changes.emplace(id, ObjectChange::Edited);
+        }
+    }
+    for (const auto& [id, object] : second)
+    {
+        if (!first.contains(id))
+        {
+            changes.emplace(id, ObjectChange::Restored);
+        }
+    }
+    return changes;
+}
+
+std::map<ObjectId, ObjectChange> asMap(const std::vector<AffectedObject>& affected)
+{
+    std::map<ObjectId, ObjectChange> result;
+    for (const auto& [object, change] : affected)
+    {
+        EXPECT_TRUE(result.emplace(object, change).second) << "listed twice: " << object.value;
+    }
+    return result;
+}
+
+TEST(DocumentHistory, AffectedObjectsAreWhatUndoAndRedoReallyChange)
+{
+    auto document = import(experiment(false));
+    DocumentHistory history;
+    EXPECT_TRUE(history.affectedObjects(HistoryStep::Undo).empty());
+    EXPECT_TRUE(history.affectedObjects(HistoryStep::Redo).empty());
+
+    const auto panelId = document.singleton(Role::Panel)->id;
+    const auto tape = named(document, cls("TapeMeasure")).id;
+    const std::vector<std::function<Command()>> edits{
+        [] { return SetField{.object = A, .field = "mass", .before = 2.0, .after = 3.0}; },
+        [] { return SetField{.object = B, .field = "name", .before = std::string("B"), .after = std::string("Ball")}; },
+        // A mark and its key frame: two commands on one object.
+        [&] { return motrack::model::setMark(document, A, 5, Mark{.x = 5, .y = 6}).value(); },
+        // A created track, then its removal; a bound typed track; a preserved track; a singleton.
+        [&] { return required(motrack::model::createTrack(document, Family::Vector, "w")); },
+        [&] { return Remove{.object = ObjectId{document.nextObjectId() - 1}}; },
+        [] { return Remove{.object = V}; },
+        [&] { return Remove{.object = tape}; },
+        [&] { return required(motrack::model::createSingleton(document, Role::Coordinates, motrack::model::CoordinatesState{})); },
+        // Batches within batches: an object inserted and edited, one edited and removed, one edited at two depths.
+        [&]
+        {
+            const auto created = required(motrack::model::createTrack(document, Family::PointMass, "C"));
+            const SetField unit{.object = panelId, .field = "mass_unit", .before = std::string("g"), .after = std::string("kg")};
+            const SetField createdMass{.object = created.object.id, .field = "mass", .before = 1.0, .after = 8.0};
+            return Batch{
+                .commands = {Batch{.commands = {unit, Batch{.commands = {created, createdMass}}}},
+                             SetField{.object = B, .field = "name", .before = std::string("Ball"), .after = std::string("Cart")},
+                             Batch{.commands = {Batch{.commands = {SetField{.object = A, .field = "mass", .before = 3.0, .after = 4.0}}},
+                                                Remove{.object = B}}},
+                             SetField{.object = A, .field = "name", .before = std::string("A"), .after = std::string("Z")}}};
+        },
+    };
+    for (std::size_t index = 0; index < edits.size(); ++index)
+    {
+        ASSERT_TRUE(history.apply(document, edits[index]())) << index;
+        EXPECT_TRUE(history.affectedObjects(HistoryStep::Redo).empty()) << index;
+    }
+
+    // Down to the opened document, back up and down again: each step lists exactly what differs between the documents
+    // around it.
+    std::size_t crossed = 0;
+    for (const auto step : {HistoryStep::Undo, HistoryStep::Redo, HistoryStep::Undo})
+    {
+        while (step == HistoryStep::Undo ? history.canUndo() : history.canRedo())
+        {
+            SCOPED_TRACE(crossed);
+            const auto before = document;
+            const auto affected = history.affectedObjects(step);
+            ASSERT_TRUE(step == HistoryStep::Undo ? history.undo(document) : history.redo(document));
+            EXPECT_FALSE(affected.empty());
+            EXPECT_EQ(asMap(affected), realChanges(before, document));
+            ++crossed;
+        }
+        EXPECT_TRUE(history.affectedObjects(step).empty());
+    }
+    EXPECT_EQ(crossed, 3 * edits.size());
+}
+
+TEST(DocumentHistory, AffectedObjectsListEachObjectOnceInTheOrderTheStepReachesIt)
+{
+    auto document = import(experiment(false));
+    DocumentHistory history;
+    const auto created = required(motrack::model::createTrack(document, Family::PointMass, "C"));
+    const auto id = created.object.id;
+    const SetField createdMass{.object = id, .field = "mass", .before = 1.0, .after = 8.0};
+    ASSERT_TRUE(history.apply(document,
+                              Batch{.commands = {SetField{.object = A, .field = "mass", .before = 2.0, .after = 3.0},
+                                                 Batch{.commands = {created, createdMass}},
+                                                 Remove{.object = B},
+                                                 SetField{.object = A, .field = "mass", .before = 3.0, .after = 4.0}}}));
+    // Undo applies the inverses in reverse order.
+    EXPECT_EQ(history.affectedObjects(HistoryStep::Undo),
+              (std::vector<AffectedObject>{{.object = A, .change = ObjectChange::Edited},
+                                           {.object = B, .change = ObjectChange::Restored},
+                                           {.object = id, .change = ObjectChange::Removed}}));
+    ASSERT_TRUE(history.undo(document));
+    EXPECT_TRUE(history.affectedObjects(HistoryStep::Undo).empty());
+    EXPECT_EQ(history.affectedObjects(HistoryStep::Redo),
+              (std::vector<AffectedObject>{{.object = A, .change = ObjectChange::Edited},
+                                           {.object = id, .change = ObjectChange::Restored},
+                                           {.object = B, .change = ObjectChange::Removed}}));
+
+    // Asking changes nothing.
+    const auto before = snapshot(document, history);
+    static_cast<void>(history.affectedObjects(HistoryStep::Redo));
+    EXPECT_EQ(snapshot(document, history), before);
+
+    // An object that one batch creates and removes is addressed in both directions and live after neither.
+    const auto passing = required(motrack::model::createTrack(document, Family::Vector, "passing"));
+    ASSERT_TRUE(history.apply(document, Batch{.commands = {passing, Remove{.object = passing.object.id}}}));
+    const std::vector<AffectedObject> removed{{.object = passing.object.id, .change = ObjectChange::Removed}};
+    EXPECT_EQ(history.affectedObjects(HistoryStep::Undo), removed);
+    ASSERT_TRUE(history.undo(document));
+    EXPECT_EQ(history.affectedObjects(HistoryStep::Redo), removed);
+    EXPECT_EQ(document.object(passing.object.id), nullptr);
+
+    // A step that changes nothing addresses nothing, and neither does a history that was cleared.
+    ASSERT_TRUE(history.recordUnchanged(document));
+    EXPECT_TRUE(history.canUndo());
+    EXPECT_TRUE(history.affectedObjects(HistoryStep::Undo).empty());
+    ASSERT_TRUE(history.undo(document));
+    EXPECT_TRUE(history.canRedo());
+    EXPECT_TRUE(history.affectedObjects(HistoryStep::Redo).empty());
+    ASSERT_TRUE(history.apply(document, SetField{.object = A, .field = "mass", .before = 2.0, .after = 3.0}));
+    history.clear();
+    EXPECT_TRUE(history.affectedObjects(HistoryStep::Undo).empty());
 }
 
 TEST(DocumentHistory, AnUnboundRestorationTakesTheEndOfAListThatShrank)
