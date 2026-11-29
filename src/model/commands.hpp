@@ -1,6 +1,7 @@
 #pragma once
 
 #include "model/dependencies/dependency_graph.hpp"
+#include "model/descriptors.hpp"
 #include "model/families.hpp"
 #include "model/object_id.hpp"
 #include "model/tracker_document.hpp"
@@ -45,11 +46,17 @@ using CommandValue = std::variant<std::monostate,
 /// Sets one field of a live object, or one element of a frame-keyed field. `before` must equal the current value, so a
 /// command built from stale state is refused; `after` replaces it (an absent element removes it). A new element keeps
 /// the node of the element it replaces, and its `after` names no node of its own.
+///
+/// A point mass's `keyFrames` has two forms. Without an element key it sets the whole list. With one it adds or removes
+/// that frame: `before` and `after` are booleans, whether the frame is a key frame, and the list becomes the baseline's
+/// own reading again when its frames are the baseline's (unsaved for a created point mass without key frames). A mark
+/// uses this form, so its command and undo entry hold one frame however long the track is.
 struct SetField
 {
     ObjectId object{};
     std::string field{}; ///< The descriptor's id.
-    /// Tracker's loaded (original) frame of a frame-keyed field's element; absent for a scalar field.
+    /// Tracker's loaded (original) frame of a frame-keyed field's element, or of one key frame of a point mass's
+    /// `keyFrames`; absent for a scalar field.
     std::optional<std::int32_t> frame{};
     CommandValue before{};
     CommandValue after{};
@@ -75,8 +82,6 @@ struct Insert
     ObjectSlot object{};
     /// The object's index in the document's objects; ignored when a bound object returns to the slot it kept.
     std::size_t position = 0;
-    /// The index in the track list (`trackOrder`) of a point mass or vector track; absent for anything else.
-    std::optional<std::size_t> trackPosition{};
     /// New objects only.
     std::vector<OwnedDependency> dependencies{};
     /// Restorations only: what `DependencyGraph::removeObject` returned.
@@ -87,12 +92,11 @@ struct Insert
     bool operator==(const Insert&) const = default;
 };
 
-/// Where an object goes back into the document: its index in the objects and, for a point mass or vector, in the track
-/// list.
+/// Where an unbound object goes back into the document: its index in the objects. The track list has no stored
+/// position: it follows the export order, which the object's binding and identity decide.
 struct Placement
 {
     std::size_t position = 0;
-    std::optional<std::size_t> trackPosition{};
 
     bool operator==(const Placement&) const = default;
 };
@@ -105,8 +109,7 @@ struct Remove
     ObjectId object{};
     /// Where the restoration that undoes this removal puts the object back; absent: where it was. The inverse of an
     /// `Insert` keeps the insertion's placement, so every undo and redo of one history entry reinserts the object where
-    /// the entry was recorded, as TrackEdits does, whatever reordered the tracks in between. A bound object takes the
-    /// recorded track list position and returns to the slot it kept; only an unbound one takes the recorded index.
+    /// the entry was recorded. A bound object returns to the slot it kept; only an unbound one takes the recorded index.
     std::optional<Placement> restoreAt{};
 
     bool operator==(const Remove&) const = default;
@@ -168,6 +171,12 @@ struct CommandError
 {
     CommandErrorCode code = CommandErrorCode::UnknownObject;
     std::string message{};
+    /// For `InvalidValue` from a new command's domain check: why `validateField` refuses the value, so that an editor
+    /// shows the same translated reason for a refused command as while typing. A new `SetField` (the refusal of its
+    /// `after`) and every field or element of an inserted object set it. It is absent when the value is not at fault:
+    /// an inserted element at a negative frame, or a `keyFrames` element command whose `before` is no boolean. Absent
+    /// for every other code, and in undo and redo.
+    std::optional<FieldRefusal> refusal{};
 
     bool operator==(const CommandError&) const = default;
 };
@@ -192,6 +201,21 @@ prepare(const TrackerDocument& document, const Command& command, const ApplyOpti
 /// of its graph is marked changed at max(its own graph revision + 1, the outgoing graph revision + 1), so nothing
 /// computed against either value stays current.
 [[nodiscard]] TrackerDocument installedValue(TrackerDocument incoming, const TrackerDocument& outgoing);
+/// The value an owner installs when another document takes the place of `outgoing` (opening a file into a reused
+/// owner): `incoming` exactly, its own allocators included, since nothing of the outgoing document or its history
+/// survives, with the graph's nodes marked changed as `installedValue` marks them.
+[[nodiscard]] TrackerDocument replacementValue(TrackerDocument incoming, const TrackerDocument& outgoing);
+
+/// Updates that are not edits (docs/tracker-document.md, "Behind `WorkspaceDocument::project`"). Each returns the
+/// document with a changed media extension and everything else shared. A live owner installs the result with
+/// `DocumentHistory::update`, which advances the document revision but not the history revision, so the update never
+/// marks the document modified; a document that has no owner yet (one being prepared) is simply replaced.
+
+/// The source frame count that indexing discovered for the document's media; absent when it is unknown.
+[[nodiscard]] TrackerDocument adoptMediaExtent(TrackerDocument document, std::optional<std::int32_t> sourceFrameCount);
+/// The current spellings of the document's media references: an archive resolves its members' references to member
+/// names, and a save rebases a snapshot's references on its destination.
+[[nodiscard]] TrackerDocument resolveArchiveMedia(TrackerDocument document, std::vector<std::string> references);
 
 /// The identity a new object of `range` takes: the counter (when it stays below the countdown low-water mark), or
 /// the highest unused value below the low-water mark and at or above the counter. Nothing when the range is exhausted.
@@ -204,8 +228,8 @@ fieldValue(const TypedValue& value, std::string_view field, std::optional<std::i
 /// Writes a field or element as `SetField` does, without checks beyond the value's type; false when it does not fit.
 [[nodiscard]] bool setFieldValue(TypedValue& value, std::string_view field, std::optional<std::int32_t> frame, const CommandValue& written);
 
-/// A new point mass or vector named `name`, appended after the last track of its family, with Tracker's default mass
-/// for a point mass. Nothing when the counter is exhausted or the family is neither.
+/// A new point mass or vector named `name`, with Tracker's default mass for a point mass. The track list shows it after
+/// the other tracks of its family, as the export order does. Nothing when the counter is exhausted or the family is neither.
 [[nodiscard]] std::optional<Insert> createTrack(const TrackerDocument& document, Family family, std::string name);
 /// A new unbound singleton of `role` (the clip, clip control or coordinate system) holding `value`, at the end of the
 /// document's objects. Nothing when the countdown is exhausted. A new command sets only the fields commands edit, and the
@@ -214,8 +238,14 @@ fieldValue(const TypedValue& value, std::string_view field, std::optional<std::i
 [[nodiscard]] std::optional<Insert> createSingleton(const TrackerDocument& document, Role role, TypedValue value);
 /// Sets or removes (`mark` absent) the mark of a point mass at a loaded frame, with the key frames B1's export writes:
 /// for a bound point mass, the baseline's keys without its marks that are gone and with every mark that differs from the
-/// baseline's; for a created one, every mark. One `SetField`, or a `Batch` with the key frames when they change.
+/// baseline's; for a created one, every mark. Only the marked frame's key can change, so the result is one `SetField`,
+/// or a `Batch` with the `SetField` that adds or removes that one key frame. O(log marks) after the first read of the
+/// object's baseline.
 [[nodiscard]] std::expected<Command, CommandError>
 setMark(const TrackerDocument& document, ObjectId pointMass, std::int32_t frame, std::optional<Mark> mark);
+
+/// A size proxy for tests and the benchmark: the number of values a command holds, a list counting each of its items.
+/// What a history keeps for a mark must not grow with the track.
+[[nodiscard]] std::size_t storedValues(const Command& command);
 
 } // namespace motrack::model

@@ -390,6 +390,18 @@ public final class FitOracle {
             "non-finite-initial-guess", null);
         add("power/negative-x", "degenerate", "power", grid(-1.0, 0.25, 12), noisy(grid(-1.7, 0.4, 12), 0.05, 99), null);
         add("log/nonpositive-x", "degenerate", "log", grid(0, 0.25, 10), noisy(grid(0.1, 0.2, 10), 0.05, 98), null);
+        // Dense noisy data: Tracker's Sine guess counts every sign change about the mid-range, so noise near each
+        // true crossing adds crossings, the frequency guess is several times too high and the fit ends at a wrong
+        // local minimum that Tracker reports as a fit (MoTrack #310). 501 points of (0.8, 3, 0.4, -0.2) on x = 0..10
+        // with Gaussian noise of a tenth of the amplitude.
+        double[] denseX = grid(0, 0.02, 501);
+        double[] denseY = noisy(evaluate("sinusoid", new double[] {0.8, 3.0, 0.4, -0.2}, denseX), 0.08, 310);
+        add("sinusoid/dense-noise", "degenerate", "sinusoid", denseX, denseY, null, null, true, true, null,
+            "noise-crossing-guess", null);
+        // The same data from the generating values: the minimum is there and Tracker reaches it, so only the guess
+        // keeps the from-scratch fit away from it.
+        add("sinusoid/dense-noise-from-truth", "current", "sinusoid", denseX, denseY, new double[] {0.8, 3.0, 0.4, -0.2},
+            new boolean[4], true, false, null, null, null);
         // Finite model values whose squared deviations overflow: Tracker sums them to Infinity, cannot compare the
         // vectors it tries and reports a fit with an infinite rms (MoTrack #372).
         double[] overflowX = grid(0, 0.5, 21);
@@ -763,6 +775,19 @@ public final class FitOracle {
         return field(owner, name).get(target);
     }
 
+    /** The fitter's nested number field: `NumberField` in Tracker 6.3.5, renamed `DCFNumberField` in later OSP. */
+    private static Class<?> numberFieldClass() {
+        List<String> names = List.of(FITTER.getName() + "$NumberField", FITTER.getName() + "$DCFNumberField");
+        for (String name : names) {
+            try {
+                return Class.forName(name);
+            } catch (ClassNotFoundException absent) {
+                // Try the other name.
+            }
+        }
+        throw new IllegalStateException("This JAR has neither of the fitter's number field classes: " + names);
+    }
+
     /** Allocates a Swing component without its constructor and gives it the AWT lock object it synchronizes on. */
     private static <T> T allocate(Class<T> type) throws ReflectiveOperationException {
         T object = type.cast(UNSAFE.allocateInstance(type));
@@ -827,7 +852,7 @@ public final class FitOracle {
         field(FITTER, "autofit").setBoolean(fitter, autofit);
         set(fitter, FITTER, "autofitCheckBox", new JCheckBox());
         set(fitter, FITTER, "eqnField", new JTextField());
-        Constructor<?> numberField = Class.forName(FITTER.getName() + "$NumberField").getDeclaredConstructor(int.class);
+        Constructor<?> numberField = numberFieldClass().getDeclaredConstructor(int.class);
         numberField.setAccessible(true);
         set(fitter, FITTER, "rmsField", numberField.newInstance(6));
         Class<?> modelClass = Class.forName(FITTER.getName() + "$ParamTableModel");
@@ -1144,7 +1169,7 @@ public final class FitOracle {
         try {
             if (args.length != 1) throw new IllegalArgumentException("Usage: FitOracle output.json");
             Locale.setDefault(Locale.US);
-            if (!OSPRuntime.VERSION.equals("6.3.5")) throw new IllegalStateException("Expected Tracker 6.3.5");
+            if (!OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION"))) throw new IllegalStateException("Expected Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION"));
             // As Tracker.start does (Tracker 6.3.5), unlike a standalone OSP Data Tool.
             Dataset.maxPointsMultiplier = TRACKER_MAX_POINTS_MULTIPLIER;
             restoreDefaults();

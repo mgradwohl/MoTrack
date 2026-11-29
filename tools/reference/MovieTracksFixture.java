@@ -14,8 +14,8 @@ import org.opensourcephysics.display.OSPRuntime;
 public final class MovieTracksFixture {
     public static void main(String[] args) {
         try {
-            if (args.length != 2 || !OSPRuntime.VERSION.equals("6.3.5"))
-                throw new IllegalArgumentException("Expected Tracker 6.3.5, linked-MOV directory and fresh output directory");
+            if (args.length != 2 || !OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION")))
+                throw new IllegalArgumentException("Expected Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION") + ", linked-MOV directory and fresh output directory");
             Path source = Path.of(args[0]).toAbsolutePath();
             Path output = Path.of(args[1]).toAbsolutePath();
             Files.createDirectory(output);

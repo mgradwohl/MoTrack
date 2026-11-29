@@ -1,3 +1,4 @@
+#include "../legacy_track_edits.hpp"
 #include "command_checks.hpp"
 #include "legacy_project_dump.hpp"
 #include "legacy_view.hpp"
@@ -25,21 +26,19 @@
 #include <utility>
 #include <vector>
 
-/// Replays the scenarios of track_edits_test.cpp through ID-addressed commands and compares the legacy view of the
-/// typed document with the project TrackEdits edits, after every step: refusals, track identities, the counter, the
-/// revision, undo and redo, and the save heads. The façade below resolves list positions through the legacy view, as
-/// the TrackEdits façade of B2.4a will; it reuses TrackEdits only for the calibration arithmetic, which B1 owns.
+/// Replays the scenarios of track_edits_test.cpp through the TrackEdits façade (ID-addressed commands on a typed
+/// document, since B2.4a) and compares the document's legacy view with the project that B1's history edits in place,
+/// after every step: refusals, track identities, the counter, the revision, undo and redo, and the save heads. B1's
+/// history is the tests' reference, `LegacyTrackEdits`; below, `TrackEdits` names it, as the scenarios were written.
 namespace
 {
 
 namespace model = motrack::model;
 using motrack::LegacyProject;
-using motrack::TrackEdits;
+using TrackEdits = motrack::test::LegacyTrackEdits;
 using motrack::test::required;
 
-std::string lastError;
-
-/// TrackEdits' index-based operations over a typed document and its history.
+/// The façade's index-based operations on the typed document it owns the history of.
 class TypedEdits
 {
   public:
@@ -51,244 +50,116 @@ class TypedEdits
         return m_Document;
     }
 
-    [[nodiscard]] model::DocumentHistory& history()
+    [[nodiscard]] motrack::TrackEdits& history()
     {
         return m_History;
     }
 
+    /// Built from the document, never the façade's cached view, so that the comparison also covers the cache.
     [[nodiscard]] LegacyProject view() const
     {
         return motrack::legacyProject(m_Document);
     }
 
+    /// The façade's cached view, which frame-keyed edits bring up to date in place.
+    [[nodiscard]] LegacyProject cachedView() const
+    {
+        return *m_History.view(m_Document);
+    }
+
     bool createPointMass(std::string name)
     {
-        auto insert = model::createTrack(m_Document, model::Family::PointMass, std::move(name));
-        return insert && apply(*insert);
+        return m_History.createPointMass(m_Document, std::move(name));
     }
 
     bool renamePointMass(std::size_t track, std::string name)
     {
-        const auto project = view();
-        if (track >= project.pointMasses.size() || name.empty() ||
-            std::ranges::any_of(project.pointMasses, [&](const auto& mass) { return mass.name == name; }))
-        {
-            return false;
-        }
-        return set(id(project.pointMasses[track].id), "name", std::move(name));
+        return m_History.renamePointMass(m_Document, track, std::move(name));
     }
 
     bool setPointMassValue(std::size_t track, double mass)
     {
-        const auto project = view();
-        if (track >= project.pointMasses.size() || !std::isfinite(mass) || mass < motrack::MIN_POINT_MASS)
-        {
-            return false;
-        }
-        return mass == project.pointMasses[track].mass || set(id(project.pointMasses[track].id), "mass", mass);
+        return m_History.setPointMassValue(m_Document, track, mass);
     }
 
     bool setMassUnit(std::string unit)
     {
-        return !unit.empty() && (unit == view().massUnit || set(panel(), "mass_unit", std::move(unit)));
+        return m_History.setMassUnit(m_Document, std::move(unit));
     }
 
     bool setTimeUnit(std::string unit)
     {
-        return !unit.empty() && (unit == view().timeUnit || set(panel(), "time_unit", std::move(unit)));
+        return m_History.setTimeUnit(m_Document, std::move(unit));
     }
 
     bool removePointMass(std::size_t track)
     {
-        const auto project = view();
-        return track < project.pointMasses.size() && apply(model::Remove{.object = id(project.pointMasses[track].id)});
+        return m_History.removePointMass(m_Document, track);
     }
 
     bool markPointMass(std::size_t track, motrack::Mark mark)
     {
-        const auto project = view();
-        if (track >= project.pointMasses.size() || mark.frame < 0 || !std::isfinite(mark.x) || !std::isfinite(mark.y))
-        {
-            return false;
-        }
-        const auto& marks = project.pointMasses[track].marks;
-        if (std::ranges::find(marks, mark) != marks.end())
-        {
-            return true;
-        }
-        auto command = model::setMark(m_Document, id(project.pointMasses[track].id), mark.frame, model::Mark{.x = mark.x, .y = mark.y});
-        return command && apply(*command);
+        return m_History.markPointMass(m_Document, track, mark);
     }
 
     bool removeMark(std::size_t track, int frame)
     {
-        const auto project = view();
-        if (track >= project.pointMasses.size() ||
-            std::ranges::find(project.pointMasses[track].marks, frame, &motrack::Mark::frame) == project.pointMasses[track].marks.end())
-        {
-            return false;
-        }
-        auto command = model::setMark(m_Document, id(project.pointMasses[track].id), frame, std::nullopt);
-        return command && apply(*command);
+        return m_History.removeMark(m_Document, track, frame);
     }
 
     bool createVector(std::string name)
     {
-        if (name.empty() || std::ranges::any_of(view().vectors, [&](const auto& vector) { return vector.name == name; }))
-        {
-            return false;
-        }
-        auto insert = model::createTrack(m_Document, model::Family::Vector, std::move(name));
-        return insert && apply(*insert);
+        return m_History.createVector(m_Document, std::move(name));
     }
 
     bool renameVector(std::size_t track, std::string name)
     {
-        const auto project = view();
-        if (track >= project.vectors.size() || name.empty() ||
-            std::ranges::any_of(project.vectors, [&](const auto& vector) { return vector.name == name; }))
-        {
-            return false;
-        }
-        return set(id(project.vectors[track].id), "name", std::move(name));
+        return m_History.renameVector(m_Document, track, std::move(name));
     }
 
     bool removeVector(std::size_t track)
     {
-        const auto project = view();
-        return track < project.vectors.size() && apply(model::Remove{.object = id(project.vectors[track].id)});
+        return m_History.removeVector(m_Document, track);
     }
 
     bool markVector(std::size_t track, motrack::VectorSample sample)
     {
-        const auto project = view();
-        const model::VectorSample value{
-            .xTail = sample.tailX, .yTail = sample.tailY, .xComponent = sample.componentX, .yComponent = sample.componentY};
-        if (track >= project.vectors.size() || sample.frame < 0)
-        {
-            return false;
-        }
-        const auto& samples = project.vectors[track].samples;
-        if (std::ranges::find(samples, sample) != samples.end())
-        {
-            return true;
-        }
-        return setElement(id(project.vectors[track].id), sample.frame, model::FrameElement<model::VectorSample>{.value = value});
+        return m_History.markVector(m_Document, track, sample);
     }
 
     bool removeVectorSample(std::size_t track, int frame)
     {
-        const auto project = view();
-        if (track >= project.vectors.size() ||
-            std::ranges::find(project.vectors[track].samples, frame, &motrack::VectorSample::frame) == project.vectors[track].samples.end())
-        {
-            return false;
-        }
-        return setElement(id(project.vectors[track].id), frame, std::monostate{});
+        return m_History.removeVectorSample(m_Document, track, frame);
     }
 
     bool calibrateDistance(motrack::CalibrationDistance distance)
     {
-        auto target = view();
-        TrackEdits arithmetic;
-        return arithmetic.calibrateDistance(target, std::move(distance)) && target.calibration &&
-               calibrate(*target.calibration, target.lengthUnit);
+        return m_History.calibrateDistance(m_Document, std::move(distance));
     }
 
     bool setCoordinateAxes(motrack::AxesPlacement axes)
     {
-        auto target = view();
-        TrackEdits arithmetic;
-        return arithmetic.setCoordinateAxes(target, axes) && target.calibration && calibrate(*target.calibration, target.lengthUnit);
+        return m_History.setCoordinateAxes(m_Document, axes);
     }
 
     bool setClipRange(int firstFrame, int lastFrame, int stepSize)
     {
-        const auto clip = view().clip;
-        if (firstFrame < 0 || lastFrame < firstFrame || stepSize < 1 || (clip.sourceFrameCount && lastFrame >= *clip.sourceFrameCount))
-        {
-            return false;
-        }
-        const auto count = 1 + (static_cast<std::int64_t>(lastFrame) - firstFrame) / stepSize;
-        if (!std::in_range<int>(count) ||
-            motrack::ClipRange{.firstFrame = firstFrame, .stepSize = stepSize, .stepCount = static_cast<int>(count)} ==
-                motrack::clipRange(clip))
-        {
-            return false;
-        }
-        const auto* slot = typedSingleton(model::Role::Clip);
-        if (slot == nullptr)
-        {
-            auto insert = model::createSingleton(
-                m_Document,
-                model::Role::Clip,
-                model::ClipState{.startFrame = firstFrame, .stepSize = stepSize, .stepCount = static_cast<std::int32_t>(count)});
-            return insert && apply(*insert);
-        }
-        const auto& state = std::get<model::ClipState>(*slot->value);
-        model::Batch batch;
-        if (clip.firstFrame != firstFrame)
-        {
-            // The saved start that loads at the first frame: VideoClip.Loader subtracts the frame shift.
-            const auto saved = std::int64_t{firstFrame} + model::clipFrameShift(state.frameShift);
-            batch.commands.emplace_back(
-                setCommand(slot->id, "startframe", std::in_range<std::int32_t>(saved) ? static_cast<std::int32_t>(saved) : firstFrame));
-        }
-        if (clip.stepSize != stepSize)
-        {
-            batch.commands.emplace_back(setCommand(slot->id, "stepsize", stepSize));
-        }
-        if (clip.stepCount != count)
-        {
-            batch.commands.emplace_back(setCommand(slot->id, "stepcount", static_cast<std::int32_t>(count)));
-        }
-        return apply(batch);
+        return m_History.setClipRange(m_Document, firstFrame, lastFrame, stepSize);
     }
 
     bool setClipTiming(double frameDurationMs, double startTimeMs)
     {
-        const auto project = view();
-        auto candidate = project.clip;
-        candidate.frameDurationMs = frameDurationMs;
-        candidate.startTimeMs = startTimeMs;
-        if (!motrack::supportsConstantClipTimingEdits(project) || !motrack::validConstantClipTiming(candidate) ||
-            motrack::clipTiming(candidate) == motrack::clipTiming(project.clip))
-        {
-            return false;
-        }
-        model::Batch batch;
-        if (project.clip.frameDurationMs != frameDurationMs)
-        {
-            if (const auto* control = typedSingleton(model::Role::ClipControl))
-            {
-                batch.commands.emplace_back(setCommand(control->id, "delta_t", frameDurationMs));
-            }
-            else
-            {
-                batch.commands.emplace_back(required(
-                    model::createSingleton(m_Document, model::Role::ClipControl, model::ClipControlState{.deltaT = frameDurationMs})));
-            }
-        }
-        if (project.clip.startTimeMs != startTimeMs)
-        {
-            const auto* clip = typedSingleton(model::Role::Clip);
-            if (clip == nullptr)
-            {
-                return false; // Every document these scenarios convert has a clip.
-            }
-            batch.commands.emplace_back(setCommand(clip->id, "starttime", startTimeMs));
-        }
-        return apply(batch);
+        return m_History.setClipTiming(m_Document, frameDurationMs, startTimeMs);
     }
 
     bool undo()
     {
-        return record(m_History.undo(m_Document));
+        return m_History.undo(m_Document);
     }
 
     bool redo()
     {
-        return record(m_History.redo(m_Document));
+        return m_History.redo(m_Document);
     }
 
     /// An update outside history, as another path changes the live document.
@@ -304,122 +175,8 @@ class TypedEdits
     }
 
   private:
-    static model::ObjectId id(motrack::TrackId value)
-    {
-        return model::ObjectId{value};
-    }
-
-    static bool record(const std::expected<void, model::CommandError>& result)
-    {
-        lastError = result ? std::string() : result.error().message;
-        return result.has_value();
-    }
-
-    bool apply(const model::Command& command)
-    {
-        return record(m_History.apply(m_Document, command));
-    }
-
-    [[nodiscard]] model::ObjectId panel() const
-    {
-        return m_Document.singleton(model::Role::Panel)->id;
-    }
-
-    [[nodiscard]] const model::ObjectSlot* typedSingleton(model::Role role) const
-    {
-        const auto* slot = m_Document.singleton(role);
-        return slot != nullptr && slot->family() != model::Family::Unknown ? slot : nullptr;
-    }
-
-    [[nodiscard]] model::SetField setCommand(model::ObjectId object, std::string field, model::CommandValue after) const
-    {
-        auto before = required(model::fieldValue(*m_Document.object(object)->value, field));
-        return {.object = object, .field = std::move(field), .before = std::move(before), .after = std::move(after)};
-    }
-
-    bool set(model::ObjectId object, std::string field, model::CommandValue after)
-    {
-        return apply(setCommand(object, std::move(field), std::move(after)));
-    }
-
-    bool setElement(model::ObjectId object, std::int32_t frame, model::CommandValue after)
-    {
-        auto before = required(model::fieldValue(*m_Document.object(object)->value, "framedata", frame));
-        if (auto* element = std::get_if<model::FrameElement<model::VectorSample>>(&before))
-        {
-            element->node.reset();
-        }
-        return apply(model::SetField{
-            .object = object, .field = "framedata", .frame = frame, .before = std::move(before), .after = std::move(after)});
-    }
-
-    /// The commands that turn the typed calibration and length label into the ones TrackEdits computed.
-    bool calibrate(const motrack::Calibration& next, const std::string& unit)
-    {
-        model::Batch batch;
-        const auto key = [](const motrack::CalibrationKey& item)
-        {
-            return model::CoordKey{
-                .xOrigin = item.originX, .yOrigin = item.originY, .angle = item.angleDegrees, .xScale = item.scaleX, .yScale = item.scaleY};
-        };
-        if (const auto* coords = typedSingleton(model::Role::Coordinates))
-        {
-            const auto& state = std::get<model::CoordinatesState>(*coords->value);
-            if (state.fixedOrigin.value_or(false) != next.fixedOrigin || state.fixedAngle.value_or(false) != next.fixedAngle ||
-                state.fixedScale.value_or(false) != next.fixedScale)
-            {
-                return false; // TrackEdits sets the fixed flags only when it creates a calibration.
-            }
-            for (const auto& [frame, element] : state.keys.entries())
-            {
-                if (std::ranges::find(next.keyframes, frame, &motrack::CalibrationKey::frame) == next.keyframes.end())
-                {
-                    batch.commands.emplace_back(model::SetField{.object = coords->id,
-                                                                .field = "framedata",
-                                                                .frame = frame,
-                                                                .before = model::FrameElement<model::CoordKey>{.value = element.value},
-                                                                .after = std::monostate{}});
-                }
-            }
-            for (const auto& item : next.keyframes)
-            {
-                const auto* current = state.keys.find(item.frame);
-                if (current == nullptr || current->value != key(item))
-                {
-                    batch.commands.emplace_back(model::SetField{
-                        .object = coords->id,
-                        .field = "framedata",
-                        .frame = item.frame,
-                        .before = current != nullptr ? model::CommandValue(model::FrameElement<model::CoordKey>{.value = current->value})
-                                                     : model::CommandValue{},
-                        .after = model::FrameElement<model::CoordKey>{.value = key(item)}});
-                }
-            }
-        }
-        else
-        {
-            model::CoordinatesState state{.fixedOrigin = next.fixedOrigin, .fixedAngle = next.fixedAngle, .fixedScale = next.fixedScale};
-            for (const auto& item : next.keyframes)
-            {
-                state.keys.set(item.frame, {.value = key(item)});
-            }
-            auto insert = model::createSingleton(m_Document, model::Role::Coordinates, std::move(state));
-            if (!insert)
-            {
-                return false;
-            }
-            batch.commands.emplace_back(*std::move(insert));
-        }
-        if (view().lengthUnit != unit)
-        {
-            batch.commands.emplace_back(setCommand(panel(), "length_unit", unit));
-        }
-        // TrackEdits records even an unchanged calibration; a command must change something, so none is recorded.
-        return batch.commands.empty() || apply(batch);
-    }
-
     model::TrackerDocument m_Document;
-    model::DocumentHistory m_History;
+    motrack::TrackEdits m_History;
 };
 
 model::SaveTarget typedTarget(motrack::SaveTarget target)
@@ -467,10 +224,9 @@ class Twin
 
     template <typename Legacy, typename Typed> bool both(Legacy legacy, Typed typed)
     {
-        lastError.clear();
         const bool expected = legacy(m_Edits, m_Project);
         const bool actual = typed(m_Typed);
-        EXPECT_EQ(actual, expected) << lastError;
+        EXPECT_EQ(actual, expected);
         check();
         return expected;
     }
@@ -478,6 +234,7 @@ class Twin
     void check()
     {
         EXPECT_EQ(motrack::test::legacyProjectText(m_Typed.view()), motrack::test::legacyProjectText(m_Project));
+        EXPECT_EQ(motrack::test::legacyProjectText(m_Typed.cachedView()), motrack::test::legacyProjectText(m_Project));
         EXPECT_EQ(m_Typed.history().revision(), m_Edits.revision());
         EXPECT_EQ(m_Typed.history().canUndo(), m_Edits.canUndo());
         EXPECT_EQ(m_Typed.history().canRedo(), m_Edits.canRedo());
@@ -696,29 +453,11 @@ PartsEdit clipState(const std::function<void(model::ClipState&)>& edit)
     };
 }
 
-/// Swaps the first and last point masses (or vectors) in the track list.
-PartsEdit swapEnds(model::Family family)
-{
-    return [family](model::DocumentParts& parts)
-    {
-        std::vector<std::size_t> positions;
-        for (std::size_t index = 0; index < parts.trackOrder.size(); ++index)
-        {
-            if (slotOf(parts, parts.trackOrder[index]).family() == family)
-            {
-                positions.push_back(index);
-            }
-        }
-        std::swap(parts.trackOrder[positions.front()], parts.trackOrder[positions.back()]);
-    };
-}
-
 /// Takes a created track out of the document, as erasing it from the project does.
 PartsEdit eraseTrack(motrack::TrackId id)
 {
     return [id](model::DocumentParts& parts)
     {
-        std::erase(parts.trackOrder, model::ObjectId{id});
         std::erase_if(parts.objects, [&](const model::ObjectSlot& object) { return object.id == model::ObjectId{id}; });
     };
 }
@@ -746,9 +485,6 @@ PartsEdit appendPointMass(const motrack::PointMass& added)
                                  .role = model::Role::Track,
                                  .className = std::string(motrack::tracker::POINT_MASS_CLASS),
                                  .value = std::make_shared<const model::TypedValue>(std::move(state))});
-        const auto last = std::ranges::find_if(parts.trackOrder,
-                                               [&](model::ObjectId id) { return slotOf(parts, id).family() != model::Family::PointMass; });
-        parts.trackOrder.insert(last, model::ObjectId{track.id});
         parts.nextObjectId = std::max(parts.nextObjectId, track.id + 1);
     };
 }
@@ -771,7 +507,6 @@ PartsEdit appendVector(const motrack::VectorTrack& added)
                                  .role = model::Role::Track,
                                  .className = std::string(motrack::tracker::VECTOR_CLASS),
                                  .value = std::make_shared<const model::TypedValue>(std::move(state))});
-        parts.trackOrder.push_back(model::ObjectId{track.id});
     };
 }
 
@@ -789,6 +524,13 @@ PartsEdit unsupportedTracks(std::vector<std::string> classes)
                                      .value = std::make_shared<const model::TypedValue>(model::UnknownState{})});
         }
     };
+}
+
+/// Returns a track taken out of the reduced project to where the export order lists it: after the tracks of lower
+/// identity. A typed document stores no list order, so the reference project is kept in the same order.
+template <typename Track> void putInOrder(std::vector<Track>& tracks, const Track& track)
+{
+    tracks.insert(std::ranges::lower_bound(tracks, track.id, {}, &Track::id), track);
 }
 
 TEST(HistoryParity, KeepsIndependentSaveTargetsAcrossUndoRedoAndNewHistoryBranches)
@@ -816,71 +558,87 @@ TEST(HistoryParity, KeepsIndependentSaveTargetsAcrossUndoRedoAndNewHistoryBranch
     EXPECT_FALSE(twin.isModified(motrack::SaveTarget::Tracker));
 }
 
-TEST(HistoryParity, PointMassCommandsFollowIdentityAfterTheTrackOrderChanges)
+TEST(HistoryParity, PointMassCommandsFollowIdentityWhenListPositionsShift)
 {
+    // No list order is stored (B2.4a's follow-up): the list follows the export order, here ascending identity. What
+    // can still change under a recorded edit is the position of its track, when a track before it leaves the document.
     Twin twin;
     ASSERT_TRUE(twin.createPointMass("A"));
     ASSERT_TRUE(twin.createPointMass("B"));
     const auto a = twin.project().pointMasses.front().id;
     const auto b = twin.project().pointMasses.back().id;
-    const auto swap = [&]
-    {
-        twin.outOfBand([](auto& p) { std::swap(p.pointMasses.front(), p.pointMasses.back()); }, swapEnds(model::Family::PointMass));
-    };
-    ASSERT_TRUE(twin.markPointMass(1, {.frame = 3, .x = 99, .y = 99}));
+    ASSERT_LT(a, b);
+    ASSERT_TRUE(twin.markPointMass(0, {.frame = 3, .x = 99, .y = 99}));
     twin.clear();
-    ASSERT_TRUE(twin.setPointMassValue(0, 3.5));
-    ASSERT_TRUE(twin.renamePointMass(0, "Target"));
-    ASSERT_TRUE(twin.markPointMass(0, {.frame = 3, .x = 7, .y = 8}));
-    swap();
+    // Edits of B, recorded at list position 1.
+    ASSERT_TRUE(twin.setPointMassValue(1, 3.5));
+    ASSERT_TRUE(twin.renamePointMass(1, "Target"));
+    ASSERT_TRUE(twin.markPointMass(1, {.frame = 3, .x = 7, .y = 8}));
+    // A leaves the document outside history, so B moves to position 0: undo and redo still reach B.
+    const auto first = twin.project().pointMasses.front();
+    twin.outOfBand([&](auto& p) { std::erase_if(p.pointMasses, [&](const auto& mass) { return mass.id == a; }); }, eraseTrack(a));
+    ASSERT_EQ(twin.project().pointMasses.front().id, b);
     ASSERT_TRUE(twin.undo());
     ASSERT_TRUE(twin.undo());
     ASSERT_TRUE(twin.undo());
+    EXPECT_EQ(twin.project().pointMasses.front().name, "B");
     ASSERT_TRUE(twin.redo());
     ASSERT_TRUE(twin.redo());
     ASSERT_TRUE(twin.redo());
-    EXPECT_EQ(twin.project().pointMasses.back().id, a);
-    ASSERT_TRUE(twin.removePointMass(1));
+    EXPECT_EQ(twin.project().pointMasses.front().name, "Target");
+    EXPECT_EQ(twin.project().pointMasses.front().mass, 3.5);
+    // A returns, and the list shows it first again: the export order, whatever order the tracks came back in.
+    twin.outOfBand([&](auto& p) { putInOrder(p.pointMasses, first); }, appendPointMass(first));
+    EXPECT_EQ(twin.project().pointMasses.front().id, a);
+    EXPECT_EQ(twin.project().pointMasses.back().id, b);
+    // Deleting the first track and undoing puts it back first; redoing leaves B first.
+    ASSERT_TRUE(twin.removePointMass(0));
     ASSERT_TRUE(twin.undo());
-    swap();
+    EXPECT_EQ(twin.project().pointMasses.front().id, a);
     ASSERT_TRUE(twin.redo());
     EXPECT_EQ(twin.project().pointMasses.front().id, b);
     twin.clear();
     ASSERT_TRUE(twin.createPointMass("C"));
-    swap();
+    EXPECT_EQ(twin.project().pointMasses.back().name, "C");
     ASSERT_TRUE(twin.undo());
     ASSERT_TRUE(twin.redo());
+    EXPECT_EQ(twin.project().pointMasses.back().name, "C");
 }
 
-TEST(HistoryParity, VectorCommandsFollowIdentityAfterTheTrackOrderChanges)
+TEST(HistoryParity, VectorCommandsFollowIdentityWhenListPositionsShift)
 {
     Twin twin;
     ASSERT_TRUE(twin.createVector("A"));
     ASSERT_TRUE(twin.createVector("B"));
+    const auto a = twin.project().vectors.front().id;
     const auto b = twin.project().vectors.back().id;
-    const auto swap = [&]
-    {
-        twin.outOfBand([](auto& p) { std::swap(p.vectors.front(), p.vectors.back()); }, swapEnds(model::Family::Vector));
-    };
-    ASSERT_TRUE(twin.markVector(1, {.frame = 3, .tailX = 99, .tailY = 0, .componentX = 1, .componentY = 2}));
+    ASSERT_LT(a, b);
+    ASSERT_TRUE(twin.markVector(0, {.frame = 3, .tailX = 99, .tailY = 0, .componentX = 1, .componentY = 2}));
     twin.clear();
-    ASSERT_TRUE(twin.renameVector(0, "Target"));
-    ASSERT_TRUE(twin.markVector(0, {.frame = 3, .tailX = 7, .tailY = 8, .componentX = 1, .componentY = 2}));
-    swap();
+    // Edits of B, recorded at list position 1.
+    ASSERT_TRUE(twin.renameVector(1, "Target"));
+    ASSERT_TRUE(twin.markVector(1, {.frame = 3, .tailX = 7, .tailY = 8, .componentX = 1, .componentY = 2}));
+    // A leaves the document outside history, so B moves to position 0: undo and redo still reach B.
+    const auto first = twin.project().vectors.front();
+    twin.outOfBand([&](auto& p) { std::erase_if(p.vectors, [&](const auto& vector) { return vector.id == a; }); }, eraseTrack(a));
     ASSERT_TRUE(twin.undo());
     ASSERT_TRUE(twin.undo());
+    EXPECT_EQ(twin.project().vectors.front().name, "B");
     ASSERT_TRUE(twin.redo());
     ASSERT_TRUE(twin.redo());
-    ASSERT_TRUE(twin.removeVector(1));
+    EXPECT_EQ(twin.project().vectors.front().name, "Target");
+    twin.outOfBand([&](auto& p) { putInOrder(p.vectors, first); }, appendVector(first));
+    EXPECT_EQ(twin.project().vectors.front().id, a);
+    ASSERT_TRUE(twin.removeVector(0));
     ASSERT_TRUE(twin.undo());
-    swap();
+    EXPECT_EQ(twin.project().vectors.front().id, a);
     ASSERT_TRUE(twin.redo());
     EXPECT_EQ(twin.project().vectors.front().id, b);
     twin.clear();
     ASSERT_TRUE(twin.createVector("C"));
-    swap();
     ASSERT_TRUE(twin.undo());
     ASSERT_TRUE(twin.redo());
+    EXPECT_EQ(twin.project().vectors.back().name, "C");
 }
 
 TEST(HistoryParity, RejectsMissingAndRestoredTargetsWithoutAdvancingHistory)
@@ -903,7 +661,8 @@ TEST(HistoryParity, RejectsMissingAndRestoredTargetsWithoutAdvancingHistory)
     };
     const auto put = [&](const motrack::PointMass& track)
     {
-        twin.outOfBand([&](auto& p) { p.pointMasses.push_back(track); }, appendPointMass(track));
+        // Back where the export order lists it: no document stores another order.
+        twin.outOfBand([&](auto& p) { putInOrder(p.pointMasses, track); }, appendPointMass(track));
     };
 
     auto removed = take();
@@ -925,9 +684,11 @@ TEST(HistoryParity, RejectsMissingAndRestoredTargetsWithoutAdvancingHistory)
     EXPECT_TRUE(twin.canRedo());
     put(removed);
     ASSERT_TRUE(twin.redo());
-    EXPECT_EQ(twin.project().pointMasses.back().marks.front().x, 7);
-    const auto marked = twin.project().pointMasses.back();
-    ASSERT_TRUE(twin.removePointMass(1));
+    // A returned to the front, where the export order lists it; it is still the track the steps below delete.
+    EXPECT_EQ(twin.project().pointMasses.front().id, a);
+    EXPECT_EQ(twin.project().pointMasses.front().marks.front().x, 7);
+    const auto marked = twin.project().pointMasses.front();
+    ASSERT_TRUE(twin.removePointMass(0));
     put(marked); // Another owner already restored this identity.
     const auto removedRevision = twin.revision();
     EXPECT_FALSE(twin.undo());
@@ -1615,9 +1376,9 @@ std::string corpusFile(std::string_view name)
     return {std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
 }
 
-/// The reorder and delete scenarios on tracks bound to a baseline: TrackEdits on B1's import, commands on the typed import.
-/// Bound tracks keep their slots while removed, and every restoration returns where its history entry recorded it.
-TEST(HistoryParity, BoundTracksFollowIdentityAndReturnWhereTheirEntriesRecordedThem)
+/// The delete and edit scenarios on tracks bound to a baseline: TrackEdits on B1's import, commands on the typed import.
+/// Bound tracks keep their slots while removed, and every restoration returns to its place in the baseline's order.
+TEST(HistoryParity, BoundTracksFollowIdentityAndReturnToTheirPlaceInTheBaselineOrder)
 {
     for (const auto* name : {"center-of-mass.trk", "independent-vectors.trk"})
     {
@@ -1625,7 +1386,6 @@ TEST(HistoryParity, BoundTracksFollowIdentityAndReturnWhereTheirEntriesRecordedT
         Twin twin(FromTracker{.xml = corpusFile(name)});
         ASSERT_EQ(twin.document().associations(), model::Associations::Known);
         const bool masses = !twin.project().pointMasses.empty();
-        const auto family = masses ? model::Family::PointMass : model::Family::Vector;
         const auto count = [&]
         {
             return masses ? twin.project().pointMasses.size() : twin.project().vectors.size();
@@ -1635,22 +1395,18 @@ TEST(HistoryParity, BoundTracksFollowIdentityAndReturnWhereTheirEntriesRecordedT
         {
             return masses ? twin.project().pointMasses.at(index).id : twin.project().vectors.at(index).id;
         };
-        const auto swap = [&]
+        const auto order = [&]
         {
-            twin.outOfBand(
-                [&](auto& p)
-                {
-                    if (masses)
-                    {
-                        std::swap(p.pointMasses.front(), p.pointMasses.back());
-                    }
-                    else
-                    {
-                        std::swap(p.vectors.front(), p.vectors.back());
-                    }
-                },
-                swapEnds(family));
+            std::vector<motrack::TrackId> ids;
+            ids.reserve(count());
+            for (std::size_t index = 0; index < count(); ++index)
+            {
+                ids.push_back(id(index));
+            }
+            return ids;
         };
+        // The list is the export order, which for bound tracks is the baseline's; it never changes while they live.
+        const auto baselineOrder = order();
         const auto remove = [&](std::size_t index)
         {
             return masses ? twin.removePointMass(index) : twin.removeVector(index);
@@ -1666,29 +1422,36 @@ TEST(HistoryParity, BoundTracksFollowIdentityAndReturnWhereTheirEntriesRecordedT
         };
         const auto first = id(0);
 
-        // Removed at position 0, the track returns there after a reorder between its undo and redo.
+        // Removed at position 0, the track returns there on every undo.
         ASSERT_TRUE(remove(0));
         ASSERT_TRUE(twin.undo());
-        swap();
+        EXPECT_EQ(order(), baselineOrder);
         ASSERT_TRUE(twin.redo());
         ASSERT_TRUE(twin.undo());
         EXPECT_EQ(id(0), first);
+        EXPECT_EQ(order(), baselineOrder);
         const auto* restored = twin.document().object(model::ObjectId{first});
         ASSERT_NE(restored, nullptr);
         EXPECT_TRUE(restored->binding);
 
-        // Edits follow identity across a reorder.
+        // Edits of the last track follow its identity while the track before it is deleted and restored.
         twin.clear();
-        ASSERT_TRUE(rename(0, "Renamed"));
-        ASSERT_TRUE(mark(0, 7, 11));
-        swap();
+        const auto last = count() - 1;
+        ASSERT_TRUE(rename(last, "Renamed"));
+        ASSERT_TRUE(mark(last, 7, 11));
+        ASSERT_TRUE(remove(0));
+        EXPECT_EQ(id(count() - 1), baselineOrder.back());
+        ASSERT_TRUE(twin.undo());
         ASSERT_TRUE(twin.undo());
         ASSERT_TRUE(twin.undo());
         ASSERT_TRUE(twin.redo());
         ASSERT_TRUE(twin.redo());
+        ASSERT_TRUE(twin.redo());
+        ASSERT_TRUE(twin.undo());
+        EXPECT_EQ(order(), baselineOrder);
         ASSERT_TRUE(remove(count() - 1));
-        swap();
         ASSERT_TRUE(twin.undo());
+        EXPECT_EQ(order(), baselineOrder);
         ASSERT_TRUE(twin.redo());
 
         // Every track deleted, then every step undone and redone.

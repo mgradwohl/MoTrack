@@ -4,6 +4,7 @@
 #include "model/tracker_document.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -14,8 +15,9 @@
 namespace motrack
 {
 
-/// The reduced project that B1's import policy presents for the typed state: track lists in presentation order,
-/// B1's defaults and clamps, and `unsupportedTrackTypes` from the Unknown tracks.
+/// The reduced project that B1's import policy presents for the typed state: B1's defaults and clamps,
+/// `unsupportedTrackTypes` from the Unknown tracks, and each family's tracks in export order, which is the only order a
+/// document has: tracks bound to the baseline in baseline order, then the unbound ones in ascending identity.
 [[nodiscard]] LegacyProject legacyProject(const model::TrackerDocument& document);
 
 /// The `TrackerSource` that writer code still takes: the baseline bytes and, with known associations, a binding for
@@ -36,7 +38,9 @@ namespace motrack
 /// stored value equals the baseline's reading keeps that reading, so no conversion turns it into an edit. When the
 /// stored model does not match that import beyond the bindings (an unknown track MoTrack's former DOM reader saw), every
 /// stored value is kept native-only with stale associations instead. Throws ProjectError only when even that result's
-/// legacy view would differ from `project`, so a conversion never changes data silently.
+/// legacy view would differ from `project`, so a conversion never changes data silently. The comparison matches each
+/// family's tracks by identity: a stored list in another order than the export order converts, and the view then lists
+/// it in export order.
 [[nodiscard]] model::TrackerDocument typedDocumentFromReduced(const LegacyProject& project,
                                                               const std::optional<TrackerSource>& source,
                                                               bool associationsDropped = false,
@@ -86,12 +90,19 @@ class LegacyViewCache
     [[nodiscard]] std::shared_ptr<const LegacyProject> view(const model::TrackerDocument& document, DocumentStamp stamp);
     /// Adopts a view built elsewhere, such as the first view built on the open worker.
     void prime(DocumentStamp stamp, std::shared_ptr<const LegacyProject> view);
+    /// Brings the view of `from` to `to` by editing it in place, for an edit whose effect on the view the owner knows
+    /// (a frame-keyed edit, so that a long tracking run does not rebuild the view for every mark). Only a view this
+    /// cache built and nobody else holds is edited: one handed to a worker, or adopted from elsewhere, stays as it is
+    /// and the next `view` rebuilds. False when nothing was edited.
+    bool patch(DocumentStamp from, DocumentStamp to, const std::function<void(LegacyProject&)>& edit);
     void clear() noexcept;
     [[nodiscard]] std::optional<DocumentStamp> stamp() const noexcept;
 
   private:
     std::optional<DocumentStamp> m_Stamp;
     std::shared_ptr<const LegacyProject> m_View;
+    /// The same object as `m_View` when this cache built it, for `patch`; null for an adopted view.
+    std::shared_ptr<LegacyProject> m_Own;
 };
 
 } // namespace motrack

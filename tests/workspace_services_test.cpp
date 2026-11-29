@@ -2,6 +2,7 @@
 
 #include "main_window.hpp"
 #include "movie_worker.hpp"
+#include "reduced_documents.hpp"
 #include "track_identity.hpp"
 #include "tracker_archive.hpp"
 
@@ -169,8 +170,9 @@ TEST(WorkspaceServices, DecoderRetainsArchiveUntilItsHandleCloses)
             motrack::TrackerArchive::open(fixturePath("../corpus/fixtures/linked-mov/archived-movie.trz")));
         auto project = motrack::importTrackerDocument(current.archive->projectPath("experiment.trk")).project;
         current.archive->resolveMedia(project, "experiment.trk");
-        ASSERT_FALSE(project.clip.mediaReferences.empty());
-        current.path = QDir(current.archive->root()).filePath(QString::fromStdString(project.clip.mediaReferences.front()));
+        ASSERT_FALSE(motrack::test::reduced(project).clip.mediaReferences.empty());
+        current.path =
+            QDir(current.archive->root()).filePath(QString::fromStdString(motrack::test::reduced(project).clip.mediaReferences.front()));
         owned = current.archive->sourcePath();
         weak = current.archive;
         document = current.token.document;
@@ -285,12 +287,18 @@ TEST(WorkspaceServices, TwoWindowsShareLimitsAndClosingOneKeepsTheOthersTracking
 {
     QTemporaryDir temporary;
     motrack::WorkspaceDocument document;
-    document.project.pointMasses.push_back(
-        {.name = "Ball", .marks = {{.frame = 0, .x = 22, .y = 22}}, .id = motrack::allocateTrackId(document.project)});
+    motrack::test::changeProject(document,
+                                 [&](motrack::LegacyProject& project)
+                                 {
+                                     project.pointMasses.push_back({.name = "Ball",
+                                                                    .marks = {{.frame = 0, .x = 22, .y = 22}},
+                                                                    .id = motrack::allocateTrackId(project)});
+                                 });
     for (int frame = 0; frame < 3; ++frame)
     {
         const auto name = QString("frame%1.png").arg(frame);
-        document.project.clip.mediaReferences.push_back(name.toStdString());
+        motrack::test::changeProject(document,
+                                     [&](motrack::LegacyProject& project) { project.clip.mediaReferences.push_back(name.toStdString()); });
         QImage image(64, 48, QImage::Format_Grayscale8);
         image.fill(30);
         for (int y = -5; y <= 5; ++y)

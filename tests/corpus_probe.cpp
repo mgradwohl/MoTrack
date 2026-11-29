@@ -20,6 +20,7 @@
 #include "osp/render.hpp"
 #include "osp/source.hpp"
 #include "paired_save.hpp"
+#include "reduced_documents.hpp"
 #include "track_edits.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_compose.hpp"
@@ -28,8 +29,10 @@
 #include "tracker_writer.hpp"
 #include "video_reader.hpp"
 #include "workspace_document.hpp"
+#include "workspace_document_codec.hpp"
 #include "workspace_input.hpp"
 #include "workspace_session.hpp"
+#include "workspace_storage.hpp"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -287,14 +290,20 @@ std::pair<motrack::ImportedTrackerProject, motrack::model::TrackerDocument> read
     throw motrack::ProjectError("The typed document accepts what B1 refuses: " + refusal);
 }
 
-/// A native document this build saved must convert into a typed document whose legacy view it is, and keep the
-/// associations it records: the conversion's stale fallback is for files of former readers, so here it would hide a
-/// defect of the bound conversion (B2.1).
-void requireTypedNative(const motrack::WorkspaceDocument& document, const std::string& label)
+/// A native document this build saved must open as a typed document whose legacy view is the reduced model the file
+/// stores, and keep the associations it records: the conversion's stale fallback is for files of former readers, so here
+/// it would hide a defect of the bound conversion (B2.1). `metadata` is the document's version-5 body.
+void requireTypedNative(const motrack::WorkspaceDocument& document,
+                        const QJsonObject& metadata,
+                        const std::shared_ptr<const motrack::TrackerArchive>& archive,
+                        const std::string& label)
 {
-    const bool dropped = document.trackerBindingsReset || document.trackerReadingOutdated || !document.trackerSourceRefusal.empty();
-    const auto typed = motrack::typedDocumentFromReduced(document.project, document.trackerSource, dropped, document.trackerReading);
-    if (!motrack::keepsRecordedAssociations(typed, document.trackerSource, dropped, document.trackerReading))
+    const auto stored = motrack::detail::decodeReducedDocument(metadata, archive);
+    if (motrack::legacyProject(document.project) != stored.project)
+    {
+        throw motrack::ProjectError("The typed document of " + label + " does not show the reduced model the native file stores.");
+    }
+    if (!motrack::keepsRecordedAssociations(document.project, stored.source, stored.associationsDropped, stored.document.trackerReading))
     {
         throw motrack::ProjectError("The typed conversion of " + label +
                                     " lost the source associations the native file records; its bound conversion failed.");
@@ -304,16 +313,27 @@ void requireTypedNative(const motrack::WorkspaceDocument& document, const std::s
 motrack::WorkspaceDocument reopenNative(const QString& path)
 {
     auto document = motrack::readWorkspaceDocument(path);
-    requireTypedNative(document, QFileInfo(path).fileName().toStdString());
+    const auto storage = motrack::readWorkspaceStorage(path, nullptr);
+    requireTypedNative(document, QJsonDocument::fromJson(storage.json).object(), storage.archive, QFileInfo(path).fileName().toStdString());
     return document;
 }
 
 motrack::ArchiveGroup reopenGroup(const QString& path)
 {
     auto group = motrack::readArchiveGroup(path);
-    for (const auto& member : group.members)
+    const auto storage = motrack::readWorkspaceStorage(path, nullptr);
+    const auto members = QJsonDocument::fromJson(storage.json).object().value("members").toArray();
+    if (std::cmp_not_equal(members.size(), group.members.size()))
     {
-        requireTypedNative(member.document, QFileInfo(path).fileName().toStdString() + "!" + member.member);
+        throw motrack::ProjectError("The native group does not list the members it opened.");
+    }
+    for (std::size_t index = 0; index < group.members.size(); ++index)
+    {
+        const auto& member = group.members[index];
+        requireTypedNative(member.document,
+                           members.at(static_cast<qsizetype>(index)).toObject().value("document").toObject(),
+                           group.archive,
+                           QFileInfo(path).fileName().toStdString() + "!" + member.member);
     }
     return group;
 }
@@ -708,16 +728,16 @@ QJsonObject applySnapshot(const QString& operationsPath, const std::filesystem::
 QJsonObject openedExperiment(const motrack::WorkspaceDocument& document)
 {
     QJsonArray unsupported;
-    for (const auto& type : document.project.unsupportedTrackTypes)
+    for (const auto& type : motrack::test::reduced(document.project).unsupportedTrackTypes)
     {
         unsupported.append(QString::fromStdString(type));
     }
     return {{"member", document.archiveMember ? QJsonValue(QString::fromStdString(*document.archiveMember)) : QJsonValue::Null},
-            {"source_version", QString::fromStdString(document.project.version)},
-            {"point_masses", static_cast<qint64>(document.project.pointMasses.size())},
-            {"vectors", static_cast<qint64>(document.project.vectors.size())},
+            {"source_version", QString::fromStdString(motrack::test::reduced(document.project).version)},
+            {"point_masses", static_cast<qint64>(motrack::test::reduced(document.project).pointMasses.size())},
+            {"vectors", static_cast<qint64>(motrack::test::reduced(document.project).vectors.size())},
             {"unsupported_tracks", unsupported},
-            {"media_references", static_cast<qint64>(document.project.clip.mediaReferences.size())},
+            {"media_references", static_cast<qint64>(motrack::test::reduced(document.project).clip.mediaReferences.size())},
             {"movie", document.movie},
             {"movie_frames", static_cast<qint64>(document.movieFrameTimes.size())}};
 }
@@ -800,42 +820,42 @@ void saveAndRecoverPair(const QString& path, const motrack::WorkspaceDocument& d
     auto expected = document;
     motrack::rebaseWorkspaceMedia(expected, mediaPath, recovered.nativePath);
     const auto reopened = reopenNative(recovered.nativePath);
-    if (reopened.project != expected.project || reopened.archiveMember != expected.archiveMember || !reopened.trackerSource ||
-        !expected.trackerSource || reopened.trackerSource->xml != expected.trackerSource->xml || reopened.movie != expected.movie ||
-        reopened.movieFrameTimes != expected.movieFrameTimes || reopened.alignMovieToClip != expected.alignMovieToClip ||
-        reopened.useDisplayOrientation != expected.useDisplayOrientation)
+    if (reopened.project != expected.project || reopened.archiveMember != expected.archiveMember || !motrack::test::source(reopened) ||
+        !motrack::test::source(expected) || motrack::test::requiredSource(reopened).xml != motrack::test::requiredSource(expected).xml ||
+        reopened.movie != expected.movie || reopened.movieFrameTimes != expected.movieFrameTimes ||
+        reopened.alignMovieToClip != expected.alignMovieToClip || reopened.useDisplayOrientation != expected.useDisplayOrientation)
         throw motrack::ProjectError("Recovered native companion changed the edited project or original source.");
 }
 
 void editMovieCalibration(motrack::WorkspaceDocument& document, motrack::TrackEdits& edits)
 {
-    const auto before = document.project;
+    const auto before = motrack::test::reduced(document.project);
     if (!edits.setCoordinateAxes(document.project, {.frame = 1, .originX = 10, .originY = 18, .positiveX = 10, .positiveY = 10}) ||
         !edits.calibrateDistance(document.project, {.frame = 2, .imageDeltaX = 8, .imageDeltaY = 0, .knownLength = 2, .unit = "cm"}))
         throw motrack::ProjectError("Could not calibrate the movie reference.");
-    const auto edited = document.project;
-    if (!edits.undo(document.project) || !edits.undo(document.project) || document.project != before || !edits.redo(document.project) ||
-        !edits.redo(document.project) || document.project != edited)
+    const auto edited = motrack::test::reduced(document.project);
+    if (!edits.undo(document.project) || !edits.undo(document.project) || motrack::test::reduced(document.project) != before ||
+        !edits.redo(document.project) || !edits.redo(document.project) || motrack::test::reduced(document.project) != edited)
         throw motrack::ProjectError("Movie calibration history did not preserve the experiment.");
 }
 
 void editKeyedMovieCalibration(motrack::WorkspaceDocument& document, motrack::TrackEdits& edits)
 {
-    const auto before = document.project;
+    const auto before = motrack::test::reduced(document.project);
     if (!edits.calibrateDistance(document.project, {.frame = 2, .imageDeltaX = 8, .imageDeltaY = 0, .knownLength = 1, .unit = "cm"}) ||
         !edits.setCoordinateAxes(document.project, {.frame = 2, .originX = 12, .originY = 16, .positiveX = 20, .positiveY = 16}) ||
         !edits.setCoordinateAxes(document.project, {.frame = 1, .originX = 6, .originY = 14, .positiveX = 6, .positiveY = 22}))
         throw motrack::ProjectError("Could not edit keyed movie calibration.");
-    const auto edited = document.project;
+    const auto edited = motrack::test::reduced(document.project);
     for (int index = 0; index < 3; ++index)
         if (!edits.undo(document.project))
             throw motrack::ProjectError("Could not undo keyed movie calibration.");
-    if (document.project != before)
+    if (motrack::test::reduced(document.project) != before)
         throw motrack::ProjectError("Undo changed the original keyed movie project.");
     for (int index = 0; index < 3; ++index)
         if (!edits.redo(document.project))
             throw motrack::ProjectError("Could not redo keyed movie calibration.");
-    if (document.project != edited)
+    if (motrack::test::reduced(document.project) != edited)
         throw motrack::ProjectError("Redo changed the edited keyed movie project.");
 }
 
@@ -1358,7 +1378,8 @@ try
             document = motrack::importTrackerDocument(source);
             if (!QDir().mkdir(mediaDirectory))
                 throw motrack::ProjectError("Could not prepare vector media relocation.");
-            for (auto& reference : document.project.clip.mediaReferences)
+            auto references = document.project.media().references;
+            for (auto& reference : references)
             {
                 const auto original = originalDirectory.filePath(QString::fromStdString(reference));
                 const auto copy = QDir(mediaDirectory).filePath(QFileInfo(original).fileName());
@@ -1367,6 +1388,7 @@ try
                 copiedMedia.append(copy);
                 reference = QDir(temporary.path()).relativeFilePath(copy).toStdString();
             }
+            document.project = motrack::model::resolveArchiveMedia(std::move(document.project), std::move(references));
             moviePath = QDir(mediaDirectory).filePath("constant-rate.mov");
         }
         if (movie)
@@ -1378,18 +1400,19 @@ try
             document.movie = true;
             document.alignMovieToClip = true;
             document.movieFrameTimes = index.frameTimes;
-            document.project.clip.sourceFrameCount = index.frameCount;
+            motrack::test::changeProject(document,
+                                         [&](motrack::LegacyProject& project) { project.clip.sourceFrameCount = index.frameCount; });
         }
         motrack::TrackEdits edits;
         editMediaVectors(document.project, edits, scenario);
         motrack::writeWorkspaceDocument(native, document);
-        const auto expectedProject = document.project;
+        const auto expectedProject = motrack::legacyProject(document.project);
         document = {};
         payload.reset();
         if (!QFile::remove(source))
             throw motrack::ProjectError("Could not remove original media vector project.");
         document = reopenNative(native);
-        if (document.project != expectedProject)
+        if (motrack::legacyProject(document.project) != expectedProject)
             throw motrack::ProjectError("Native reopen changed the edited media vectors.");
         if (route == "paired")
             saveAndRecoverPair(args[3], document, native);
@@ -1431,9 +1454,9 @@ try
         for (int i = 0; i < members.size(); ++i)
         {
             auto document = initialGroup.members[static_cast<std::size_t>(i)].document;
-            if (document.project.clip.mediaReferences == std::vector<std::string>{"constant-rate.mov"})
+            if (motrack::test::reduced(document.project).clip.mediaReferences == std::vector<std::string>{"constant-rate.mov"})
             {
-                if (!document.movie || !document.alignMovieToClip || document.project.clip.sourceFrameCount != 4 ||
+                if (!document.movie || !document.alignMovieToClip || motrack::test::reduced(document.project).clip.sourceFrameCount != 4 ||
                     document.movieFrameTimes != std::vector<double>{0.0, 0.125, 0.25, 0.375})
                     throw motrack::ProjectError("Multi-member movie timing differs from the independent reference.");
             }
@@ -1442,7 +1465,7 @@ try
                 !edits.markPointMass(document.project, 0, {.frame = 1, .x = 8.0 + i, .y = 12.0 - i}) || !edits.undo(document.project) ||
                 !edits.redo(document.project))
                 throw motrack::ProjectError("Could not edit both archived experiments.");
-            expected.push_back(document.project);
+            expected.push_back(motrack::legacyProject(document.project));
             if (nativeGroup)
                 (void)motrack::appendArchiveGroupDocument(*nativeGroup, document);
             else
@@ -1478,7 +1501,7 @@ try
         for (std::size_t i = 0; i < expected.size(); ++i)
         {
             auto document = reopenNative(QDir(relocated).filePath(QString("saved-%1.motrack").arg(i)));
-            if (document.project != expected[i])
+            if (motrack::test::reduced(document.project) != expected[i])
                 throw motrack::ProjectError("Native reopen changed an edited archive experiment.");
             documents.push_back(std::move(document));
         }
@@ -1503,7 +1526,7 @@ try
         {
             const auto& member = reopened.members[i];
             if (member.id != documentIds[i] || member.member != members[static_cast<qsizetype>(i)].toStdString() ||
-                member.document.project != expected[i] || member.document.archivePayload != reopened.archive)
+                motrack::test::reduced(member.document.project) != expected[i] || member.document.archivePayload != reopened.archive)
                 throw motrack::ProjectError("Native group reopen changed an experiment or its shared ownership.");
             documents.push_back(member.document);
         }
@@ -1538,7 +1561,8 @@ try
             const auto index = args[1].endsWith("-reverse") ? expected.size() - 1 - i : i;
             const auto& member = recoveredGroup.members[i];
             if (member.id != documentIds[index] || member.member != members[static_cast<qsizetype>(index)].toStdString() ||
-                member.document.project != expected[index] || member.document.archivePayload != recoveredGroup.archive)
+                motrack::test::reduced(member.document.project) != expected[index] ||
+                member.document.archivePayload != recoveredGroup.archive)
                 throw motrack::ProjectError("Shared-group recovery changed an experiment or its owner.");
         }
         if (!groupedExport.open(QIODevice::ReadOnly) || groupedExport.readAll() != separateBytes ||
@@ -1559,7 +1583,8 @@ try
         const auto staleRequest = live.beginSave(liveId);
         if (!staleRequest)
             throw motrack::ProjectError("Could not capture the workspace group save.");
-        if (!live.history(liveId).setPointMassValue(live.project(liveId), 0, live.project(liveId).pointMasses.front().mass + 1.0))
+        if (!live.history(liveId).setPointMassValue(
+                live.project(liveId), 0, motrack::test::reduced(live.project(liveId)).pointMasses.front().mass + 1.0))
             throw motrack::ProjectError("Could not prepare an edit while the group snapshot was pending.");
         const auto staleSaved = motrack::writeWorkspacePair(*staleRequest, args[3]);
         if (live.completePairedSave(*staleRequest, staleSaved) != motrack::SaveOutcome::Stale || !live.isModified(opened.source) ||
@@ -1593,7 +1618,8 @@ try
             throw motrack::ProjectError("Live group coordination changed persisted membership.");
         for (std::size_t i = 0; i < finalGroup.members.size(); ++i)
             if (finalGroup.members[i].id != recoveredGroup.members[i].id ||
-                finalGroup.members[i].document.project != recoveredGroup.members[i].document.project)
+                motrack::test::reduced(finalGroup.members[i].document.project) !=
+                    motrack::test::reduced(recoveredGroup.members[i].document.project))
                 throw motrack::ProjectError("Live group coordination changed an independently checked experiment.");
         if (!groupedExport.open(QIODevice::ReadOnly) || groupedExport.readAll() != separateBytes ||
             groupedExport.error() != QFileDevice::NoError)
@@ -1626,7 +1652,7 @@ try
         document.archiveMember = "experiment.trk";
         if (movie)
         {
-            if (document.project.clip.mediaReferences != std::vector<std::string>{"constant-rate.mov"})
+            if (motrack::test::reduced(document.project).clip.mediaReferences != std::vector<std::string>{"constant-rate.mov"})
                 throw motrack::ProjectError("Expected the pinned archived movie.");
             const std::atomic_bool cancelled{false};
             const auto index = motrack::buildMovieIndex(
@@ -1636,7 +1662,8 @@ try
             document.movie = true;
             document.alignMovieToClip = true;
             document.movieFrameTimes = index.frameTimes;
-            document.project.clip.sourceFrameCount = index.frameCount;
+            motrack::test::changeProject(document,
+                                         [&](motrack::LegacyProject& project) { project.clip.sourceFrameCount = index.frameCount; });
         }
         motrack::TrackEdits edits;
         if (!edits.setPointMassValue(document.project, 0, 5.0) ||
@@ -1693,7 +1720,7 @@ try
             !QFile::copy(originalDirectory.filePath(name), movie))
             throw motrack::ProjectError("Could not prepare linked-movie round trip.");
         auto document = motrack::importTrackerDocument(source);
-        if (document.project.clip.mediaReferences != std::vector<std::string>{name.toStdString()})
+        if (motrack::test::reduced(document.project).clip.mediaReferences != std::vector<std::string>{name.toStdString()})
             throw motrack::ProjectError("Expected the pinned movie reference.");
         const std::atomic_bool cancelled{false};
         const auto index = motrack::buildMovieIndex(movie, motrack::VideoOrientation::Encoded, cancelled);
@@ -1702,8 +1729,11 @@ try
         document.movie = true;
         document.alignMovieToClip = true;
         document.movieFrameTimes = index.frameTimes;
-        document.project.clip.sourceFrameCount = index.frameCount;
-        document.project.clip.mediaReferences.front() = QDir(inputDirectory).relativeFilePath(movie).toStdString();
+        motrack::test::changeProject(document, [&](motrack::LegacyProject& project) { project.clip.sourceFrameCount = index.frameCount; });
+        motrack::test::changeProject(
+            document,
+            [&](motrack::LegacyProject& project)
+            { project.clip.mediaReferences.front() = QDir(inputDirectory).relativeFilePath(movie).toStdString(); });
         motrack::TrackEdits edits;
         if (!edits.setPointMassValue(document.project, 0, 5.0) ||
             !edits.markPointMass(document.project, 0, {.frame = 1, .x = 8.0, .y = 12.0}) || !edits.undo(document.project) ||
@@ -1751,17 +1781,19 @@ try
         if (!temporary.isValid() || !QFile::copy(args[2], source) || !QDir().mkdir(mediaDirectory))
             throw motrack::ProjectError("Could not prepare linked-image round trip.");
         auto document = motrack::importTrackerDocument(source);
-        if (document.project.clip.mediaReferences.size() != 4)
+        if (motrack::test::reduced(document.project).clip.mediaReferences.size() != 4)
             throw motrack::ProjectError("Expected four reference images.");
         for (int frame = 0; frame < 4; ++frame)
         {
             const auto name = "frame" + QString::number(frame) + ".png";
             const auto original = "images/" + name;
-            if (document.project.clip.mediaReferences[static_cast<std::size_t>(frame)] != original.toStdString() ||
+            if (motrack::test::reduced(document.project).clip.mediaReferences[static_cast<std::size_t>(frame)] != original.toStdString() ||
                 !QFile::copy(originalDirectory.absoluteFilePath(original), mediaDirectory + "/" + name))
                 throw motrack::ProjectError("Could not relocate the reference image.");
-            document.project.clip.mediaReferences[static_cast<std::size_t>(frame)] =
+            auto references = document.project.media().references;
+            references[static_cast<std::size_t>(frame)] =
                 QDir(temporary.path()).relativeFilePath(mediaDirectory + "/" + name).toStdString();
+            document.project = motrack::model::resolveArchiveMedia(std::move(document.project), std::move(references));
         }
         motrack::TrackEdits edits;
         if (!edits.setPointMassValue(document.project, 0, 5.0) ||
@@ -1826,7 +1858,7 @@ try
         if (args[1] == "--export-delete-first-table-owner" || args[1] == "--export-delete-selected-table-owner" ||
             args[1] == "--export-delete-last-table-owner" || args[1] == "--export-delete-all-table-owners")
         {
-            if (document.project.pointMasses.size() != 3)
+            if (motrack::test::reduced(document.project).pointMasses.size() != 3)
                 throw motrack::ProjectError("Expected the round-trip table owners.");
             const std::size_t index = args[1] == "--export-delete-selected-table-owner" ? 1
                                       : args[1] == "--export-delete-last-table-owner"   ? 2
@@ -1842,7 +1874,7 @@ try
                  args[1] == "--export-delete-first-plot-guest")
         {
             const std::size_t index = args[1] == "--export-delete-plot-owner" ? 0 : args[1] == "--export-delete-plot-guest" ? 1 : 2;
-            if (document.project.pointMasses.size() != 3 || !edits.removePointMass(document.project, index) ||
+            if (motrack::test::reduced(document.project).pointMasses.size() != 3 || !edits.removePointMass(document.project, index) ||
                 !edits.undo(document.project) || !edits.redo(document.project))
                 throw motrack::ProjectError("Could not replay the round-trip plot deletion.");
         }
@@ -1852,8 +1884,9 @@ try
             const bool mass =
                 args[1] == "--export-delete-mass" || args[1] == "--export-delete-selected-mass" || args[1] == "--export-delete-all-masses";
             const std::size_t massIndex = args[1] == "--export-delete-mass" ? 0 : 1;
-            if ((mass && (document.project.pointMasses.size() != 2 || !edits.removePointMass(document.project, massIndex))) ||
-                (!mass && (document.project.vectors.size() != 2 || !edits.removeVector(document.project, 0))))
+            if ((mass && (motrack::test::reduced(document.project).pointMasses.size() != 2 ||
+                          !edits.removePointMass(document.project, massIndex))) ||
+                (!mass && (motrack::test::reduced(document.project).vectors.size() != 2 || !edits.removeVector(document.project, 0))))
                 throw motrack::ProjectError("Could not delete the round-trip track.");
             if (args[1] == "--export-delete-all-vectors" && !edits.removeVector(document.project, 0))
                 throw motrack::ProjectError("Could not delete the final round-trip vector.");
@@ -1865,7 +1898,7 @@ try
         else if (args[1] == "--export-create-vector" || args[1] == "--export-create-empty-vector")
         {
             const auto name = QString::fromUtf8("vecteur β & <C>").toStdString();
-            if (document.project.vectors.size() != 2 || !edits.createVector(document.project, "discarded") ||
+            if (motrack::test::reduced(document.project).vectors.size() != 2 || !edits.createVector(document.project, "discarded") ||
                 !edits.undo(document.project) || !edits.createVector(document.project, name))
                 throw motrack::ProjectError("Could not create the round-trip vector.");
             if (args[1] == "--export-create-vector")
@@ -1878,12 +1911,15 @@ try
             if (!edits.undo(document.project) || !edits.redo(document.project) || !edits.removeVector(document.project, 2) ||
                 !edits.undo(document.project))
                 throw motrack::ProjectError("Could not restore the new round-trip vector.");
-            std::ranges::reverse(document.project.vectors);
+            // No list order is stored: the list is the export order, the imported vectors and then the created one.
+            if (const auto listed = motrack::test::reduced(document.project).vectors;
+                listed.size() != 3 || listed[0].id >= listed[2].id || listed[1].id >= listed[2].id || listed[2].name != name)
+                throw motrack::ProjectError("The created round-trip vector is not listed in export order.");
         }
         else if (args[1] == "--export-create-mass" || args[1] == "--export-create-empty-mass")
         {
             const auto name = QString::fromUtf8("nouvelle β & <C>").toStdString();
-            if (document.project.pointMasses.size() != 2 || !edits.createPointMass(document.project, "discarded") ||
+            if (motrack::test::reduced(document.project).pointMasses.size() != 2 || !edits.createPointMass(document.project, "discarded") ||
                 !edits.undo(document.project) || !edits.createPointMass(document.project, name) ||
                 !edits.setPointMassValue(document.project, 2, 3))
                 throw motrack::ProjectError("Could not create the round-trip point mass.");
@@ -1895,13 +1931,17 @@ try
             if (!edits.undo(document.project) || !edits.redo(document.project) || !edits.removePointMass(document.project, 2) ||
                 !edits.undo(document.project))
                 throw motrack::ProjectError("Could not restore the new round-trip point mass.");
-            std::ranges::reverse(document.project.pointMasses);
+            // No list order is stored: the list is the export order, the imported point masses and then the created one.
+            if (const auto listed = motrack::test::reduced(document.project).pointMasses;
+                listed.size() != 3 || listed[0].id >= listed[2].id || listed[1].id >= listed[2].id || listed[2].name != name)
+                throw motrack::ProjectError("The created round-trip point mass is not listed in export order.");
         }
         else if (args[1] == "--export-model-booster-name")
         {
             const auto name = QString::fromUtf8("élève β & <B>").toStdString();
-            if (document.project.pointMasses.size() != 1 || !edits.renamePointMass(document.project, 0, "temporary rename") ||
-                !edits.renamePointMass(document.project, 0, name) || !edits.undo(document.project) || !edits.redo(document.project))
+            if (motrack::test::reduced(document.project).pointMasses.size() != 1 ||
+                !edits.renamePointMass(document.project, 0, "temporary rename") || !edits.renamePointMass(document.project, 0, name) ||
+                !edits.undo(document.project) || !edits.redo(document.project))
             {
                 throw motrack::ProjectError("Could not rename the round-trip model booster.");
             }
@@ -1910,7 +1950,8 @@ try
         {
             const std::size_t index = args[1] == "--export-attachment-first-name" ? 0 : 1;
             const auto name = QString::fromUtf8("élève β & <B>").toStdString();
-            if (document.project.pointMasses.size() != 2 || !edits.renamePointMass(document.project, index, "temporary rename") ||
+            if (motrack::test::reduced(document.project).pointMasses.size() != 2 ||
+                !edits.renamePointMass(document.project, index, "temporary rename") ||
                 !edits.renamePointMass(document.project, index, name) || !edits.undo(document.project) || !edits.redo(document.project))
             {
                 throw motrack::ProjectError("Could not rename the round-trip attachment target.");
@@ -1919,8 +1960,9 @@ try
         else if (args[1] == "--export-center-member-name")
         {
             const auto name = QString::fromUtf8("élève β & <B>").toStdString();
-            if (document.project.pointMasses.size() != 2 || !edits.renamePointMass(document.project, 0, "temporary rename") ||
-                !edits.renamePointMass(document.project, 0, name) || !edits.undo(document.project) || !edits.redo(document.project))
+            if (motrack::test::reduced(document.project).pointMasses.size() != 2 ||
+                !edits.renamePointMass(document.project, 0, "temporary rename") || !edits.renamePointMass(document.project, 0, name) ||
+                !edits.undo(document.project) || !edits.redo(document.project))
             {
                 throw motrack::ProjectError("Could not rename the round-trip center constituent.");
             }
@@ -1929,7 +1971,8 @@ try
         {
             const std::size_t index = args[1] == "--export-plot-owner-name" ? 0 : 1;
             const auto name = QString::fromUtf8("élève β & <B>").toStdString();
-            if (document.project.pointMasses.size() != 3 || !edits.renamePointMass(document.project, index, "temporary rename") ||
+            if (motrack::test::reduced(document.project).pointMasses.size() != 3 ||
+                !edits.renamePointMass(document.project, index, "temporary rename") ||
                 !edits.renamePointMass(document.project, index, name) || !edits.undo(document.project) || !edits.redo(document.project))
             {
                 throw motrack::ProjectError("Could not rename the round-trip comparison track.");
@@ -1938,8 +1981,9 @@ try
         else if (args[1] == "--export-vector-name")
         {
             const auto name = QString::fromUtf8("élève β & <B>").toStdString();
-            if (document.project.vectors.size() != 2 || !edits.renameVector(document.project, 1, "temporary rename") ||
-                !edits.renameVector(document.project, 1, name) || !edits.undo(document.project) || !edits.redo(document.project))
+            if (motrack::test::reduced(document.project).vectors.size() != 2 ||
+                !edits.renameVector(document.project, 1, "temporary rename") || !edits.renameVector(document.project, 1, name) ||
+                !edits.undo(document.project) || !edits.redo(document.project))
             {
                 throw motrack::ProjectError("Could not rename the round-trip vector.");
             }
@@ -1948,7 +1992,8 @@ try
         {
             const std::size_t index = args[1] == "--export-name" ? 1 : 0;
             const auto name = QString::fromUtf8("élève β & <B>").toStdString();
-            if (document.project.pointMasses.size() != 2 || !edits.renamePointMass(document.project, index, "temporary rename") ||
+            if (motrack::test::reduced(document.project).pointMasses.size() != 2 ||
+                !edits.renamePointMass(document.project, index, "temporary rename") ||
                 !edits.renamePointMass(document.project, index, name) || !edits.undo(document.project) || !edits.redo(document.project))
             {
                 throw motrack::ProjectError("Could not rename the round-trip point mass.");
@@ -1956,8 +2001,8 @@ try
         }
         else if (args[1] == "--export-mass")
         {
-            if (document.project.pointMasses.empty() ||
-                !edits.setPointMassValue(document.project, 0, document.project.pointMasses.front().mass * 2.5))
+            if (motrack::test::reduced(document.project).pointMasses.empty() ||
+                !edits.setPointMassValue(document.project, 0, motrack::test::reduced(document.project).pointMasses.front().mass * 2.5))
             {
                 throw motrack::ProjectError("Could not edit round-trip mass.");
             }
@@ -2001,7 +2046,7 @@ try
                                           .knownLength = 1,
                                           .defaultOriginX = 0,
                                           .defaultOriginY = 0,
-                                          .unit = document.project.lengthUnit}) ||
+                                          .unit = motrack::test::reduced(document.project).lengthUnit}) ||
                 !edits.setCoordinateAxes(document.project,
                                          {.frame = 4, .originX = 120, .originY = 140, .positiveX = 128, .positiveY = 140}) ||
                 !edits.setCoordinateAxes(document.project, {.frame = 3, .originX = 80, .originY = 90, .positiveX = 80, .positiveY = 98}))
@@ -2018,7 +2063,7 @@ try
                                           .knownLength = 2,
                                           .defaultOriginX = 320,
                                           .defaultOriginY = 240,
-                                          .unit = document.project.lengthUnit}) ||
+                                          .unit = motrack::test::reduced(document.project).lengthUnit}) ||
                 !edits.setCoordinateAxes(document.project,
                                          {.frame = 0, .originX = 100, .originY = 120, .positiveX = 100, .positiveY = 112}))
             {
@@ -2044,7 +2089,7 @@ try
         else if (args[1].startsWith("--export-snap-"))
         {
             const bool origin = args[1] == "--export-snap-origin";
-            if (document.project.vectors.size() != 2 ||
+            if (motrack::test::reduced(document.project).vectors.size() != 2 ||
                 !edits.markVector(document.project,
                                   origin ? 0 : 1,
                                   origin ? motrack::VectorSample{.frame = 0, .tailX = 321, .tailY = 240, .componentX = 3, .componentY = -4}
@@ -2055,7 +2100,7 @@ try
         }
         else if (args[1].contains("vector"))
         {
-            if (document.project.vectors.size() != 2)
+            if (motrack::test::reduced(document.project).vectors.size() != 2)
             {
                 throw motrack::ProjectError("Expected the pinned two-vector case.");
             }
@@ -2073,7 +2118,7 @@ try
             }
             else if (args[1] == "--export-empty-vectors")
             {
-                const auto original = document.project.vectors.front().samples;
+                const auto original = motrack::test::reduced(document.project).vectors.front().samples;
                 for (const auto& sample : original)
                 {
                     if (!edits.removeVectorSample(document.project, 0, sample.frame))
@@ -2082,7 +2127,7 @@ try
                     }
                 }
             }
-            else if (!document.project.vectors.front().samples.empty() ||
+            else if (!motrack::test::reduced(document.project).vectors.front().samples.empty() ||
                      !edits.markVector(document.project, 0, {.frame = 4, .tailX = 11.25, .tailY = 22.5, .componentX = 0, .componentY = 0}))
             {
                 throw motrack::ProjectError("Could not add the first round-trip vector sample.");
@@ -2090,11 +2135,12 @@ try
         }
         else if (args[1] == "--export-marks")
         {
-            if (document.project.pointMasses.size() != 2 || document.project.pointMasses.front().marks.empty())
+            if (motrack::test::reduced(document.project).pointMasses.size() != 2 ||
+                motrack::test::reduced(document.project).pointMasses.front().marks.empty())
             {
                 throw motrack::ProjectError("Expected the pinned two-point-mass mark case.");
             }
-            const auto original = document.project.pointMasses.front().marks.front();
+            const auto original = motrack::test::reduced(document.project).pointMasses.front().marks.front();
             if (!edits.markPointMass(document.project, 0, {.frame = original.frame, .x = original.x + 12.5, .y = original.y - 3.25}) ||
                 !edits.markPointMass(document.project, 0, {.frame = 3, .x = 100.125, .y = 200.5}) ||
                 !edits.removeMark(document.project, 1, 0) || !edits.markPointMass(document.project, 1, {.frame = 7, .x = 50, .y = 60}))
@@ -2104,13 +2150,13 @@ try
         }
         else
         {
-            if (document.project.pointMasses.size() != 2)
+            if (motrack::test::reduced(document.project).pointMasses.size() != 2)
             {
                 throw motrack::ProjectError("Expected the pinned empty-mark case.");
             }
             if (args[1] == "--export-empty-marks")
             {
-                const auto original = document.project.pointMasses.front().marks;
+                const auto original = motrack::test::reduced(document.project).pointMasses.front().marks;
                 for (const auto& mark : original)
                 {
                     if (!edits.removeMark(document.project, 0, mark.frame))
@@ -2119,7 +2165,7 @@ try
                     }
                 }
             }
-            else if (!document.project.pointMasses.front().marks.empty() ||
+            else if (!motrack::test::reduced(document.project).pointMasses.front().marks.empty() ||
                      !edits.markPointMass(document.project, 0, {.frame = 4, .x = 11.25, .y = 22.5}))
             {
                 throw motrack::ProjectError("Could not add the first round-trip mark.");
@@ -2132,7 +2178,7 @@ try
             throw motrack::ProjectError("Could not remove round-trip source copy.");
         }
         document = reopenNative(native);
-        if (!document.trackerSource)
+        if (!motrack::test::source(document))
         {
             throw motrack::ProjectError("Native reopen lost Tracker source.");
         }
@@ -2145,21 +2191,22 @@ try
             bool rejected = false;
             try
             {
-                motrack::writeTrackerProject(args[3], document.project, *document.trackerSource);
+                motrack::writeTrackerProject(args[3], motrack::test::reduced(document.project), motrack::test::requiredSource(document));
             }
             catch (const motrack::ProjectError&)
             {
                 rejected = true;
             }
             QFile output(args[3]);
-            if (!rejected || !output.open(QIODevice::ReadOnly) || output.readAll().toStdString() != document.trackerSource->xml)
+            if (!rejected || !output.open(QIODevice::ReadOnly) ||
+                output.readAll().toStdString() != motrack::test::requiredSource(document).xml)
             {
                 throw motrack::ProjectError("Snapping export was not rejected without replacing its destination.");
             }
         }
         else
         {
-            motrack::writeTrackerProject(args[3], document.project, *document.trackerSource);
+            motrack::writeTrackerProject(args[3], motrack::test::reduced(document.project), motrack::test::requiredSource(document));
         }
         return 0;
     }

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <mutex>
 #include <ranges>
 #include <set>
 #include <stdexcept>
@@ -511,26 +512,6 @@ std::expected<void, DocumentError> validate(const DocumentParts& parts)
             return invalid("A known document binds every addressable baseline object exactly once.");
         }
     }
-    std::unordered_set<ObjectId> ordered;
-    for (const auto id : parts.trackOrder)
-    {
-        const auto found = std::ranges::find(parts.objects, id, &ObjectSlot::id);
-        if (found == parts.objects.end() || found->role != Role::Track || found->state != ObjectState::Live ||
-            (found->family() != Family::PointMass && found->family() != Family::Vector) || !ordered.insert(id).second)
-        {
-            return invalid("Invalid document track order.");
-        }
-    }
-    const auto typedTracks = std::ranges::count_if(parts.objects,
-                                                   [](const ObjectSlot& object)
-                                                   {
-                                                       return object.role == Role::Track && object.state == ObjectState::Live &&
-                                                              (object.family() == Family::PointMass || object.family() == Family::Vector);
-                                                   });
-    if (std::cmp_not_equal(typedTracks, parts.trackOrder.size()))
-    {
-        return invalid("Invalid document track order.");
-    }
     return {};
 }
 
@@ -616,10 +597,25 @@ bool operator==(const ObjectSlot& left, const ObjectSlot& right)
            (left.value == right.value || (left.value && right.value && *left.value == *right.value));
 }
 
+/// Guarded by its mutex: copies of a document on other threads share it. An entry holds the track frame shift it was
+/// read with; no command edits the shift, so a mismatch only means another document assembled over the same parts.
+class BaselineReadings
+{
+  public:
+    struct Entry
+    {
+        std::int32_t shift = 0;
+        std::shared_ptr<const BaselinePointMass> reading;
+    };
+
+    std::mutex mutex;
+    std::unordered_map<ObjectId, Entry> entries;
+};
+
 TrackerDocument::TrackerDocument() : TrackerDocument(assemble(emptyParts()).value())
 {}
 
-TrackerDocument::TrackerDocument(DocumentParts parts) : m_Parts(std::move(parts))
+TrackerDocument::TrackerDocument(DocumentParts parts) : m_Parts(std::move(parts)), m_Baselines(std::make_shared<BaselineReadings>())
 {}
 
 std::expected<TrackerDocument, DocumentError> TrackerDocument::importBaseline(std::shared_ptr<const osp::Source> baseline)
@@ -747,17 +743,6 @@ std::expected<TrackerDocument, DocumentError> TrackerDocument::importBaseline(st
         {
             object.range = AllocationRange::Counter;
             object.id = ObjectId{parts.nextObjectId++};
-        }
-    }
-    // The track list shows point masses, then vectors, each in source order.
-    for (const auto family : {Family::PointMass, Family::Vector})
-    {
-        for (const auto& object : objects)
-        {
-            if (object.role == Role::Track && object.family() == family)
-            {
-                parts.trackOrder.push_back(object.id);
-            }
         }
     }
     return assemble(std::move(parts));
@@ -897,11 +882,6 @@ const ObjectSlot* TrackerDocument::singleton(Role role) const
     return findSingleton(m_Parts.objects, role);
 }
 
-std::span<const ObjectId> TrackerDocument::trackOrder() const noexcept
-{
-    return m_Parts.trackOrder;
-}
-
 std::uint64_t TrackerDocument::nextObjectId() const noexcept
 {
     return m_Parts.nextObjectId;
@@ -947,8 +927,10 @@ std::vector<std::string> TrackerDocument::unknownTrackClasses() const
     std::vector<std::string> classes;
     for (const auto& object : m_Parts.objects)
     {
+        // B1 lists no class for a `tracks` item of the baseline that names none. A placeholder (unbound) stands for an
+        // entry of a native file's stored list, which is kept as stored, an empty entry included.
         if (object.role == Role::Track && object.state == ObjectState::Live && object.family() == Family::Unknown &&
-            !object.className.empty())
+            (!object.className.empty() || !object.binding))
         {
             classes.push_back(object.className);
         }
@@ -967,8 +949,7 @@ bool operator==(const TrackerDocument& left, const TrackerDocument& right)
     const auto& b = right.m_Parts;
     const bool sameBaseline = a.baseline == b.baseline || (a.baseline && b.baseline && a.baseline->bytes() == b.baseline->bytes());
     return sameBaseline && a.associations == b.associations && a.readerRevision == b.readerRevision && a.objects == b.objects &&
-           a.trackOrder == b.trackOrder && a.nextObjectId == b.nextObjectId && a.countdownLowWater == b.countdownLowWater &&
-           a.media == b.media;
+           a.nextObjectId == b.nextObjectId && a.countdownLowWater == b.countdownLowWater && a.media == b.media;
 }
 
 void TrackerDocument::swap(TrackerDocument& other) noexcept
@@ -980,6 +961,7 @@ void TrackerDocument::swap(TrackerDocument& other) noexcept
     m_Index.swap(other.m_Index);
     m_Graph.swap(other.m_Graph);
     m_ReferenceIssues.swap(other.m_ReferenceIssues);
+    m_Baselines.swap(other.m_Baselines);
 }
 
 std::optional<std::string> graphLabel(const ObjectSlot& object)
@@ -1064,26 +1046,54 @@ ClipTimeline clipTimeline(const TrackerDocument& document)
     return clipTimeline(document.objects(), document.media());
 }
 
-std::optional<PointMassState> baselinePointMass(const TrackerDocument& document, ObjectId id)
+std::shared_ptr<const BaselinePointMass> baselineReading(const TrackerDocument& document, ObjectId id)
 {
     const auto* object = document.object(id);
     if (object == nullptr || !object->binding || document.associations() != Associations::Known || object->family() != Family::PointMass)
     {
-        return std::nullopt;
+        return nullptr;
     }
     // Tracker's application loader shifts every track's frames by the clip's positive frame shift (#313); no command
     // edits the shift, so the document's clip holds the baseline's.
     const auto* clip = findSingleton(document.objects(), Role::Clip);
     const auto* clipState = clip ? std::get_if<ClipState>(clip->value.get()) : nullptr;
-    const auto& source = *document.baseline();
-    try
+    const auto shift = clipState ? trackFrameShift(*clipState) : 0;
+    const auto read = [&]() -> std::shared_ptr<const BaselinePointMass>
     {
-        return pointMass(source, tracker::loadPointMass(source, *object->binding), clipState ? trackFrameShift(*clipState) : 0);
-    }
-    catch (const Refusal&)
+        const auto& source = *document.baseline();
+        try
+        {
+            auto state = pointMass(source, tracker::loadPointMass(source, *object->binding), shift);
+            auto keys = loadedKeyFrames(state);
+            return std::make_shared<const BaselinePointMass>(BaselinePointMass{.state = std::move(state), .keys = std::move(keys)});
+        }
+        catch (const Refusal&)
+        {
+            return nullptr; // Unreachable: importing the same baseline typed this object.
+        }
+    };
+    if (!document.m_Baselines)
     {
-        return std::nullopt; // Unreachable: importing the same baseline typed this object.
+        return read(); // A moved-from document shares nothing.
     }
+    auto& readings = *document.m_Baselines;
+    const std::scoped_lock lock(readings.mutex);
+    if (const auto found = readings.entries.find(id); found != readings.entries.end() && found->second.shift == shift)
+    {
+        return found->second.reading;
+    }
+    auto reading = read();
+    if (reading)
+    {
+        readings.entries.insert_or_assign(id, BaselineReadings::Entry{.shift = shift, .reading = reading});
+    }
+    return reading;
+}
+
+std::optional<PointMassState> baselinePointMass(const TrackerDocument& document, ObjectId id)
+{
+    const auto reading = baselineReading(document, id);
+    return reading ? std::optional(reading->state) : std::nullopt;
 }
 
 std::vector<PathStep> baselinePath(const osp::Source& source, osp::NodeId node)

@@ -1,4 +1,5 @@
 #include "paired_save.hpp"
+#include "reduced_documents.hpp"
 #include "track_edits.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
@@ -48,7 +49,7 @@ motrack::WorkspaceDocument indexedDocument(const QString& path = fixture())
     document.movie = true;
     document.alignMovieToClip = true;
     document.movieFrameTimes = index.frameTimes;
-    document.project.clip.sourceFrameCount = index.frameCount;
+    motrack::test::changeProject(document, [&](motrack::LegacyProject& project) { project.clip.sourceFrameCount = index.frameCount; });
     return document;
 }
 
@@ -74,18 +75,18 @@ TEST(TrackerMoviePackage, RetainsEditedClipAndCompleteMovieAfterNativeReopenAndS
     ASSERT_TRUE(QFile::remove(source));
     document = motrack::readWorkspaceDocument(native);
     motrack::retainWorkspaceMediaLocations(document, native);
-    const auto before = document.project;
+    const auto before = motrack::test::reduced(document.project);
     const auto bindings = document.mediaLocations;
-    if (!document.trackerSource)
+    if (!motrack::test::source(document))
         FAIL() << "Native reopen lost its source.";
-    const auto originalXml = document.trackerSource->xml;
+    const auto originalXml = motrack::test::requiredSource(document).xml;
     const auto target = temporary.filePath(QString::fromUtf8("portable é & movie.trz"));
     motrack::writeTrackerMoviePackageCopy(target, document, native);
-    EXPECT_EQ(document.project, before);
+    EXPECT_EQ(motrack::test::reduced(document.project), before);
     EXPECT_EQ(document.mediaLocations, bindings);
-    if (!document.trackerSource)
+    if (!motrack::test::source(document))
         FAIL() << "Packaging removed the native source.";
-    EXPECT_EQ(document.trackerSource->xml, originalXml);
+    EXPECT_EQ(motrack::test::requiredSource(document).xml, originalXml);
     ASSERT_TRUE(QFile::remove(native));
     ASSERT_TRUE(QFile::remove(movie));
     ASSERT_TRUE(QDir(temporary.path()).mkdir("relocated"));
@@ -98,7 +99,7 @@ TEST(TrackerMoviePackage, RetainsEditedClipAndCompleteMovieAfterNativeReopenAndS
     auto expected = before;
     expected.clip.sourceFrameCount.reset();
     expected.clip.mediaReferences = {"media/movie.mov"};
-    EXPECT_EQ(reopened.project, expected);
+    EXPECT_EQ(motrack::test::reduced(reopened.project), expected);
     const auto packagedMovie = QDir(archive->root()).filePath("media/movie.mov");
     EXPECT_EQ(bytes(packagedMovie), bytes(fixture("constant-rate.mov")));
     const std::atomic_bool cancelled{false};
@@ -108,7 +109,7 @@ TEST(TrackerMoviePackage, RetainsEditedClipAndCompleteMovieAfterNativeReopenAndS
     reopened.movie = true;
     reopened.alignMovieToClip = true;
     reopened.movieFrameTimes = index.frameTimes;
-    reopened.project.clip.sourceFrameCount = index.frameCount;
+    motrack::test::changeProject(reopened, [&](motrack::LegacyProject& project) { project.clip.sourceFrameCount = index.frameCount; });
     reopened.archivePayload = archive;
     reopened.archiveMember = "experiment.trk";
     const auto portableNative = temporary.filePath("portable.motrack");
@@ -117,11 +118,13 @@ TEST(TrackerMoviePackage, RetainsEditedClipAndCompleteMovieAfterNativeReopenAndS
     archive.reset();
     ASSERT_TRUE(QFile::remove(relocated));
     reopened = motrack::readWorkspaceDocument(portableNative);
-    ASSERT_TRUE(edits.setPointMassValue(reopened.project, 0, 7));
+    motrack::TrackEdits reopenedEdits; // A history belongs to one live document.
+    ASSERT_TRUE(reopenedEdits.setPointMassValue(reopened.project, 0, 7));
     const auto saved = temporary.filePath("resaved.trz");
     motrack::writeTrackerArchiveDocument(saved, reopened);
     const auto again = motrack::TrackerArchive::open(saved);
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(again.projectPath("experiment.trk")).project.pointMasses.at(0).mass, 7);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::importTrackerDocument(again.projectPath("experiment.trk")).project).pointMasses.at(0).mass, 7);
     EXPECT_EQ(bytes(QDir(again.root()).filePath("media/movie.mov")), bytes(fixture("constant-rate.mov")));
 }
 
@@ -136,7 +139,8 @@ TEST(TrackerMoviePackage, RefusesUnsupportedOrUnindexedInputsWithoutReplacingDes
         switch (kind)
         {
         case 1:
-            document.trackerSource.reset();
+            motrack::test::changeReduced(document,
+                                         [](motrack::LegacyProject&, std::optional<motrack::TrackerSource>& source) { source.reset(); });
             break;
         case 2:
             document.movie = false;
@@ -154,16 +158,20 @@ TEST(TrackerMoviePackage, RefusesUnsupportedOrUnindexedInputsWithoutReplacingDes
             document.archiveMember = "experiment.trk";
             break;
         case 7:
-            document.project.clip.mediaReferences = {"missing.mov"};
+            motrack::test::changeProject(document,
+                                         [&](motrack::LegacyProject& project) { project.clip.mediaReferences = {"missing.mov"}; });
             break;
         case 8:
-            document.project.clip.mediaReferences = {fixture("../linked-movie/constant-rate.avi").toStdString()};
+            motrack::test::changeProject(document,
+                                         [&](motrack::LegacyProject& project)
+                                         { project.clip.mediaReferences = {fixture("../linked-movie/constant-rate.avi").toStdString()}; });
             break;
         case 9:
-            document.project.clip.frameDurationMs = 250;
+            motrack::test::changeProject(document, [&](motrack::LegacyProject& project) { project.clip.frameDurationMs = 250; });
             break;
         case 10:
-            document.project.pointMasses.front().name = "invalid,name";
+            motrack::test::changeProject(document,
+                                         [&](motrack::LegacyProject& project) { project.pointMasses.front().name = "invalid,name"; });
             break;
         default:
             break;

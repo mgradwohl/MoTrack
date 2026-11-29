@@ -21,10 +21,17 @@ import xml.dom.minidom as minidom
 import xml.etree.ElementTree as ET
 import zipfile
 
+# tools/, for corpus_library: python -I leaves the script's directory off sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "tests/corpus"
 MAX_XML_BYTES = 32 * 1024 * 1024
+# How the programs in tools/reference learn which Tracker version their JAR must be: each refuses a JAR whose
+# OSPRuntime.VERSION differs from this environment variable (or runs without it) and labels its output with
+# the JAR's own version.
+REFERENCE_VERSION_VARIABLE = "MOTRACK_REFERENCE_VERSION"
 
 # Commands that check the reference corpus; kernel oracles register themselves below with @kernel_oracle.
 CORPUS_COMMANDS = ["fetch", "verify", "reference", "check", "session", "roundtrip", "compose-check", "xml-oracle", "library-oracle",
@@ -231,6 +238,14 @@ def project_path(case, cache):
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(xml)
     return destination
+
+
+def expect_reference_version(version):
+    """Make every later reference program require a JAR of exactly this Tracker version (run() passes the
+    environment on): the manifest's version for the pinned reference."""
+    if not isinstance(version, str) or not version or "\0" in version:
+        raise ValueError("Invalid reference version")
+    os.environ[REFERENCE_VERSION_VARIABLE] = version
 
 
 def compare(expected, actual, tolerance, location="project"):
@@ -5212,7 +5227,7 @@ FIT_AGREEMENTS = {"exact", "polynomial", "transcendental", "chaotic"}
 
 FIT_DEFECTS = {"duplicate-x-initial-guess", "dataset-append-duplicates", "dataset-capacity", "singular-polynomial",
                "non-finite-initial-guess", "normal-equation-conditioning", "text-substitution", "zero-width-model",
-               "deviation-overflow"}
+               "deviation-overflow", "noise-crossing-guess"}
 
 
 FIT_HEADER_KEYS = ["schema_version", "reference_version", "fits", "user_fits", "minimizers", "format"]
@@ -6043,6 +6058,7 @@ def main():
         return
     args.java = args.java or "java"
     manifest = load_manifest()
+    expect_reference_version(manifest["reference"]["version"])
     cache = args.cache.resolve()
     if args.command == "state-oracle":
         check_state_oracle(manifest, cache, args.java, record=args.record, abstract_socket=args.xvfb_abstract_socket)

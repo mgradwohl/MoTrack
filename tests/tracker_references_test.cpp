@@ -1,6 +1,7 @@
 #include "tracker_references.hpp"
 
 #include "osp_layout.hpp"
+#include "reduced_documents.hpp"
 #include "track_edits.hpp"
 #include "workspace_document.hpp"
 
@@ -145,12 +146,13 @@ TEST(TrackerReferences, OriginalBindingsSurviveRenameReorderDeletionUndoAndNativ
         project(point("original") + point("other") + dependent("CenterOfMass", membersXml("masses", property("item", "original"))),
                 property("selectedtrack", "original") + savedViews(viewXml("TableTView", property("selected_track", "original")))));
     const auto originalId = imported.project.pointMasses.front().id;
-    motrack::WorkspaceDocument document{.project = imported.project, .movieFrameTimes = {}, .trackerSource = imported.source};
+    auto document = motrack::workspaceDocument(imported.project, imported.source);
     motrack::TrackEdits edits;
     ASSERT_TRUE(edits.renamePointMass(document.project, 0, "renamed"));
-    std::ranges::reverse(document.project.pointMasses);
-    ASSERT_TRUE(edits.removePointMass(document.project, 1));
-    const auto removed = motrack::indexTrackerReferences(imported.source, document.project);
+    // The list is the export order, so the renamed track stays first; it is the one deleted.
+    ASSERT_EQ(motrack::test::reduced(document.project).pointMasses.front().name, "renamed");
+    ASSERT_TRUE(edits.removePointMass(document.project, 0));
+    const auto removed = motrack::indexTrackerReferences(imported.source, motrack::test::reduced(document.project));
     ASSERT_EQ(removed.tracks.size(), 3u);
     EXPECT_EQ(removed.tracks[0].nativeId, originalId);
     EXPECT_EQ(removed.tracks[0].originalName, "original");
@@ -162,11 +164,12 @@ TEST(TrackerReferences, OriginalBindingsSurviveRenameReorderDeletionUndoAndNativ
     const auto path = temporary.filePath("references.motrack");
     motrack::writeWorkspaceDocument(path, document);
     const auto reopened = motrack::readWorkspaceDocument(path);
-    if (!reopened.trackerSource)
+    if (!motrack::test::source(reopened))
     {
         FAIL() << "Expected preserved source";
     }
-    const auto restored = motrack::indexTrackerReferences(*reopened.trackerSource, reopened.project);
+    const auto restored =
+        motrack::indexTrackerReferences(motrack::test::requiredSource(reopened), motrack::test::reduced(reopened.project));
     EXPECT_EQ(restored.tracks[0].nativeId, originalId);
     EXPECT_EQ(restored.references[0].candidateSourceIndices, (std::vector<std::size_t>{0}));
     ASSERT_EQ(restored.references.size(), 3u);
@@ -174,9 +177,9 @@ TEST(TrackerReferences, OriginalBindingsSurviveRenameReorderDeletionUndoAndNativ
     EXPECT_EQ(restored.references[2].candidateSourceIndices, (std::vector<std::size_t>{0}));
     EXPECT_EQ(restored.references[1].candidateSourceIndices, (std::vector<std::size_t>{0}));
     EXPECT_EQ(restored.references[1].originalName, "original");
-    auto unbound = *reopened.trackerSource;
+    auto unbound = motrack::test::requiredSource(reopened);
     unbound.bindings.reset();
-    const auto oldNative = motrack::indexTrackerReferences(unbound, reopened.project);
+    const auto oldNative = motrack::indexTrackerReferences(unbound, motrack::test::reduced(reopened.project));
     EXPECT_FALSE(oldNative.tracks[0].nativeId);
     EXPECT_EQ(oldNative.references[0].resolution, Resolution::Resolved);
     EXPECT_EQ(oldNative.references[0].candidateSourceIndices, (std::vector<std::size_t>{0}));
@@ -456,12 +459,13 @@ TEST(TrackerReferences, PlotGuestIdentitySurvivesNativeRenameDeleteUndoAndReopen
     auto imported =
         motrack::parseTrackerProject(project(point("original") + point("other"), savedViews(viewXml("PlotTView", fields, "[0]"))));
     const auto id = imported.project.pointMasses[0].id;
-    motrack::WorkspaceDocument document{.project = imported.project, .movieFrameTimes = {}, .trackerSource = imported.source};
+    auto document = motrack::workspaceDocument(imported.project, imported.source);
     motrack::TrackEdits edits;
     ASSERT_TRUE(edits.renamePointMass(document.project, 0, "new name"));
-    std::ranges::reverse(document.project.pointMasses);
-    ASSERT_TRUE(edits.removePointMass(document.project, 1));
-    const auto deleted = motrack::indexTrackerReferences(imported.source, document.project);
+    // The list is the export order, so the renamed track stays first; it is the one deleted.
+    ASSERT_EQ(motrack::test::reduced(document.project).pointMasses.front().name, "new name");
+    ASSERT_TRUE(edits.removePointMass(document.project, 0));
+    const auto deleted = motrack::indexTrackerReferences(imported.source, motrack::test::reduced(document.project));
     ASSERT_EQ(deleted.references.size(), 1u);
     EXPECT_EQ(deleted.tracks[0].nativeId, id);
     EXPECT_EQ(deleted.references[0].candidateSourceIndices, (std::vector<std::size_t>{0}));
@@ -470,16 +474,17 @@ TEST(TrackerReferences, PlotGuestIdentitySurvivesNativeRenameDeleteUndoAndReopen
     const auto file = temporary.filePath("plot-guests.motrack");
     motrack::writeWorkspaceDocument(file, document);
     const auto reopened = motrack::readWorkspaceDocument(file);
-    if (!reopened.trackerSource)
+    if (!motrack::test::source(reopened))
     {
         FAIL() << "Expected original source";
     }
-    const auto restored = motrack::indexTrackerReferences(*reopened.trackerSource, reopened.project);
+    const auto restored =
+        motrack::indexTrackerReferences(motrack::test::requiredSource(reopened), motrack::test::reduced(reopened.project));
     ASSERT_EQ(restored.references.size(), 1u);
     EXPECT_EQ(restored.tracks[0].nativeId, id);
     EXPECT_EQ(restored.references[0].originalName, "original");
     EXPECT_EQ(restored.references[0].candidateSourceIndices, (std::vector<std::size_t>{0}));
-    EXPECT_EQ(reopened.trackerSource->xml, imported.source.xml);
+    EXPECT_EQ(motrack::test::requiredSource(reopened).xml, imported.source.xml);
 }
 
 TEST(TrackerReferences, IndexesTableDatasetOwnersWithoutInterpretingSettingsAsNames)
@@ -591,12 +596,13 @@ TEST(TrackerReferences, TableDatasetIdentitySurvivesNativeRenameDeleteUndoRedoAn
         arrayXml("dataset_indices", "[[Ljava.lang.String;", stringRow("[0]", property("[0]", "original") + property("[1]", "0")));
     auto imported = motrack::parseTrackerProject(project(point("original") + point("other"), savedViews(viewXml("TableTView", fields))));
     const auto id = imported.project.pointMasses[0].id;
-    motrack::WorkspaceDocument document{.project = imported.project, .movieFrameTimes = {}, .trackerSource = imported.source};
+    auto document = motrack::workspaceDocument(imported.project, imported.source);
     motrack::TrackEdits edits;
     ASSERT_TRUE(edits.renamePointMass(document.project, 0, "new name"));
-    std::ranges::reverse(document.project.pointMasses);
-    ASSERT_TRUE(edits.removePointMass(document.project, 1));
-    const auto deleted = motrack::indexTrackerReferences(imported.source, document.project);
+    // The list is the export order, so the renamed track stays first; it is the one deleted.
+    ASSERT_EQ(motrack::test::reduced(document.project).pointMasses.front().name, "new name");
+    ASSERT_TRUE(edits.removePointMass(document.project, 0));
+    const auto deleted = motrack::indexTrackerReferences(imported.source, motrack::test::reduced(document.project));
     ASSERT_EQ(deleted.references.size(), 1u);
     EXPECT_EQ(deleted.tracks[0].nativeId, id);
     EXPECT_EQ(deleted.references[0].candidateSourceIndices, (std::vector<std::size_t>{0}));
@@ -607,16 +613,17 @@ TEST(TrackerReferences, TableDatasetIdentitySurvivesNativeRenameDeleteUndoRedoAn
     const auto file = temporary.filePath("table-datasets.motrack");
     motrack::writeWorkspaceDocument(file, document);
     const auto reopened = motrack::readWorkspaceDocument(file);
-    if (!reopened.trackerSource)
+    if (!motrack::test::source(reopened))
     {
         FAIL() << "Expected original source";
     }
-    const auto restored = motrack::indexTrackerReferences(*reopened.trackerSource, reopened.project);
+    const auto restored =
+        motrack::indexTrackerReferences(motrack::test::requiredSource(reopened), motrack::test::reduced(reopened.project));
     ASSERT_EQ(restored.references.size(), 1u);
     EXPECT_EQ(restored.tracks[0].nativeId, id);
     EXPECT_EQ(restored.references[0].originalName, "original");
     EXPECT_EQ(restored.references[0].candidateSourceIndices, (std::vector<std::size_t>{0}));
-    EXPECT_EQ(reopened.trackerSource->xml, imported.source.xml);
+    EXPECT_EQ(motrack::test::requiredSource(reopened).xml, imported.source.xml);
 }
 
 TEST(TrackerReferences, IndexesAttachmentSlotsIncludingEmptyAndLiteralNullNames)
@@ -730,12 +737,13 @@ TEST(TrackerReferences, AttachmentIdentitySurvivesNativeEditsUndoAndReopen)
                 dependent("TapeMeasure",
                           stringRow("attachments", "<property name='[0]' type='object'>null</property>" + property("[1]", "original")))));
     const auto id = imported.project.pointMasses[0].id;
-    motrack::WorkspaceDocument document{.project = imported.project, .movieFrameTimes = {}, .trackerSource = imported.source};
+    auto document = motrack::workspaceDocument(imported.project, imported.source);
     motrack::TrackEdits edits;
     ASSERT_TRUE(edits.renamePointMass(document.project, 0, "new name"));
-    std::ranges::reverse(document.project.pointMasses);
-    ASSERT_TRUE(edits.removePointMass(document.project, 1));
-    const auto deleted = motrack::indexTrackerReferences(imported.source, document.project);
+    // The list is the export order, so the renamed track stays first; it is the one deleted.
+    ASSERT_EQ(motrack::test::reduced(document.project).pointMasses.front().name, "new name");
+    ASSERT_TRUE(edits.removePointMass(document.project, 0));
+    const auto deleted = motrack::indexTrackerReferences(imported.source, motrack::test::reduced(document.project));
     ASSERT_EQ(deleted.references.size(), 2u);
     EXPECT_EQ(deleted.tracks[0].nativeId, id);
     EXPECT_EQ(deleted.references[1].candidateSourceIndices, (std::vector<std::size_t>{0}));
@@ -746,17 +754,18 @@ TEST(TrackerReferences, AttachmentIdentitySurvivesNativeEditsUndoAndReopen)
     const auto file = temporary.filePath("attachments.motrack");
     motrack::writeWorkspaceDocument(file, document);
     const auto reopened = motrack::readWorkspaceDocument(file);
-    if (!reopened.trackerSource)
+    if (!motrack::test::source(reopened))
     {
         FAIL() << "Expected original source";
     }
-    const auto restored = motrack::indexTrackerReferences(*reopened.trackerSource, reopened.project);
+    const auto restored =
+        motrack::indexTrackerReferences(motrack::test::requiredSource(reopened), motrack::test::reduced(reopened.project));
     ASSERT_EQ(restored.references.size(), 2u);
     EXPECT_EQ(restored.references[0].resolution, Resolution::NoTarget);
     EXPECT_EQ(restored.tracks[0].nativeId, id);
     EXPECT_EQ(restored.references[1].originalName, "original");
     EXPECT_EQ(restored.references[1].candidateSourceIndices, (std::vector<std::size_t>{0}));
-    EXPECT_EQ(reopened.trackerSource->xml, imported.source.xml);
+    EXPECT_EQ(motrack::test::requiredSource(reopened).xml, imported.source.xml);
 }
 
 TEST(TrackerReferences, IndexesModelBoostersAndCartesianPolarSystemMembers)
@@ -863,12 +872,13 @@ TEST(TrackerReferences, BoosterSourceIdentitySurvivesNativeEditsUndoAndReopen)
     auto imported = motrack::parseTrackerProject(
         project(point("original") + point("other") + dependent("DynamicParticle", property("booster", "original"))));
     const auto id = imported.project.pointMasses[0].id;
-    motrack::WorkspaceDocument document{.project = imported.project, .movieFrameTimes = {}, .trackerSource = imported.source};
+    auto document = motrack::workspaceDocument(imported.project, imported.source);
     motrack::TrackEdits edits;
     ASSERT_TRUE(edits.renamePointMass(document.project, 0, "new name"));
-    std::ranges::reverse(document.project.pointMasses);
-    ASSERT_TRUE(edits.removePointMass(document.project, 1));
-    const auto deleted = motrack::indexTrackerReferences(imported.source, document.project);
+    // The list is the export order, so the renamed track stays first; it is the one deleted.
+    ASSERT_EQ(motrack::test::reduced(document.project).pointMasses.front().name, "new name");
+    ASSERT_TRUE(edits.removePointMass(document.project, 0));
+    const auto deleted = motrack::indexTrackerReferences(imported.source, motrack::test::reduced(document.project));
     ASSERT_EQ(deleted.references.size(), 1u);
     EXPECT_EQ(deleted.tracks[0].nativeId, id);
     EXPECT_EQ(deleted.references[0].candidateSourceIndices, (std::vector<std::size_t>{0}));
@@ -879,16 +889,17 @@ TEST(TrackerReferences, BoosterSourceIdentitySurvivesNativeEditsUndoAndReopen)
     const auto file = temporary.filePath("model-links.motrack");
     motrack::writeWorkspaceDocument(file, document);
     const auto reopened = motrack::readWorkspaceDocument(file);
-    if (!reopened.trackerSource)
+    if (!motrack::test::source(reopened))
     {
         FAIL() << "Expected original source";
     }
-    const auto restored = motrack::indexTrackerReferences(*reopened.trackerSource, reopened.project);
+    const auto restored =
+        motrack::indexTrackerReferences(motrack::test::requiredSource(reopened), motrack::test::reduced(reopened.project));
     ASSERT_EQ(restored.references.size(), 1u);
     EXPECT_EQ(restored.tracks[0].nativeId, id);
     EXPECT_EQ(restored.references[0].originalName, "original");
     EXPECT_EQ(restored.references[0].candidateSourceIndices, (std::vector<std::size_t>{0}));
-    EXPECT_EQ(reopened.trackerSource->xml, imported.source.xml);
+    EXPECT_EQ(motrack::test::requiredSource(reopened).xml, imported.source.xml);
 }
 
 TEST(TrackerReferences, RejectsMalformedViewContainersIndicesAndObjects)

@@ -1,17 +1,24 @@
 #pragma once
 
+#include "reduced_documents.hpp"
 #include "track_edits.hpp"
 
 #include <QString>
 
 // Public authoring operations shared by native tests and the reference export probe.
 // Expected XML and scientific values live in an independent Python oracle.
-inline void editMediaVectors(motrack::LegacyProject& project, motrack::TrackEdits& edits, const QString& mode)
+/// `Project` and `Edits` are the application's pair (a typed document and the `TrackEdits` façade) or the tests'
+/// reference pair (a `LegacyProject` and `LegacyTrackEdits`); the reduced model is read through `current()`.
+template <typename Project, typename Edits> void editMediaVectors(Project& project, Edits& edits, const QString& mode)
 {
-    if (project.vectors.size() != 3 || project.vectors[0].name != "vector A" || project.vectors[1].name != "vector B" ||
-        project.vectors[2].name != "empty vector" || !project.vectors[2].samples.empty())
+    const auto current = [&project]() -> decltype(auto)
+    {
+        return motrack::test::reduced(project);
+    };
+    if (current().vectors.size() != 3 || current().vectors[0].name != "vector A" || current().vectors[1].name != "vector B" ||
+        current().vectors[2].name != "empty vector" || !current().vectors[2].samples.empty())
         throw motrack::ProjectError("Unexpected media vector baseline.");
-    auto before = project;
+    auto before = current();
     int count = 0;
     const auto apply = [&](bool result)
     {
@@ -43,9 +50,9 @@ inline void editMediaVectors(motrack::LegacyProject& project, motrack::TrackEdit
     }
     else if (mode == "empty")
     {
-        for (std::size_t index = 0; index < project.vectors.size(); ++index)
-            while (!project.vectors[index].samples.empty())
-                apply(edits.removeVectorSample(project, index, project.vectors[index].samples.back().frame));
+        for (std::size_t index = 0; index < current().vectors.size(); ++index)
+            while (!current().vectors[index].samples.empty())
+                apply(edits.removeVectorSample(project, index, current().vectors[index].samples.back().frame));
     }
     else if (mode == "authoring")
     {
@@ -64,21 +71,22 @@ inline void editMediaVectors(motrack::LegacyProject& project, motrack::TrackEdit
     }
     else if (mode == "delete-all")
     {
-        while (!project.vectors.empty())
-            apply(edits.removeVector(project, project.vectors.size() - 1));
+        while (!current().vectors.empty())
+            apply(edits.removeVector(project, current().vectors.size() - 1));
     }
     else
         throw motrack::ProjectError("Unknown media vector scenario.");
-    const auto edited = project;
+    // NOLINTNEXTLINE(performance-unnecessary-copy-initialization): a copy, since the undo below changes the project.
+    const auto edited = current();
     before.nextTrackId = edited.nextTrackId;
     for (int index = 0; index < count; ++index)
         if (!edits.undo(project))
             throw motrack::ProjectError("Could not undo media vector edits.");
-    if (project != before)
+    if (current() != before)
         throw motrack::ProjectError("Media vector undo changed original identity or data.");
     for (int index = 0; index < count; ++index)
         if (!edits.redo(project))
             throw motrack::ProjectError("Could not redo media vector edits.");
-    if (project != edited)
+    if (current() != edited)
         throw motrack::ProjectError("Media vector redo changed the edited experiment.");
 }

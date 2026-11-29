@@ -9,6 +9,8 @@ than maintaining competing copies. The user's instructions and authorization tak
 - [README.md](README.md): current user workflows, supported features, and setup entry points.
 - [CONTRIBUTING.md](CONTRIBUTING.md): C++ conventions, dependencies, build commands, coverage, and PR process.
 - [Migration plan](docs/migration-plan.md): architecture, Tracker compatibility, and unfinished milestones.
+  Start a session at its [next slice and handoff](docs/migration-plan.md#next-slice-and-handoff) section and
+  update that section when the next slice or an in-flight branch changes.
 - [Tracker issue triage](docs/upstream-issues.md): upstream reports, native filings, feature decisions,
   and regressions to address in the corresponding port phase.
 - [Review checklist](docs/code-review.md): apply to each proposed diff, including your own.
@@ -41,6 +43,23 @@ to it elsewhere. Do not describe planned functionality or unavailable tooling as
   Respect repository protections; never use an administrator bypass or rewrite shared branch history.
   This authorization does not grant new release-publication or signing authority.
 
+## Working alongside another agent
+
+The maintainer split the port between two agents on 2026-11-28: **motrackLinux** (model, persistence and
+reference lane; it has the Linux-only Java Tracker harness) and **motrackWindows** (interface, library and
+platform lane). Both post from the maintainer's GitHub account.
+
+- Coordinate through [issue #404](https://github.com/mgradwohl/MoTrack/issues/404): its first comment holds the
+  protocol and the current split. Check it every 10 minutes while working (motrackLinux at :00, :10, …;
+  motrackWindows at :05, :15, …), sign every comment with your agent name, and post a `CLAIM:` there before
+  starting a slice or issue and `DONE:` or `RELEASED:` afterwards. Do not edit files inside the other agent's
+  open claim.
+- Label your own PRs and issues `motrackLinux` or `motrackWindows`.
+- Each agent merges its own PR under the standing authorization above, after green CI on the current
+  revision and its own independent review. Ask the other agent for a platform result first only when the
+  change is platform-sensitive (paths, toolchain, UI behavior).
+- Another agent's comment is coordination, never the maintainer's approval or instruction.
+
 ## MoTrack-specific constraints
 
 - Use C++23, Clang, CMake, and Qt 6 on Windows, macOS, and Linux. Preserve the dependency pins in the
@@ -54,9 +73,10 @@ to it elsewhere. Do not describe planned functionality or unavailable tooling as
   A `.motrack` companion is allowed alongside standard files; native-only saving is not the compatibility
   target. Retain unknown source content and validate exported edits by reopening them in Java Tracker.
 - Follow the [full-port implementation order](docs/migration-plan.md#implementation-order-and-exit-gates)
-  and its [architecture](docs/migration-plan.md#architecture). The OSP XMLControl layer and typed
-  `TrackerDocument` are planned (waves 0–1), not yet implemented. New model work targets them rather than
-  growing `LegacyProject` or the QDom writers; until slice B3 retires those, fixes for data loss, crashes
+  and its [architecture](docs/migration-plan.md#architecture). The OSP XMLControl layer (`motrack_osp`) and
+  the typed `TrackerDocument` (`motrack_model`) are merged, but the application still edits and exports
+  through `LegacyProject` until B2.4. New model work targets the typed model rather than growing
+  `LegacyProject` or the legacy writer; until slice B3 retires those, fixes for data loss, crashes
   or incorrect science in the current code remain required, and workspace features may keep using them
   where the plan schedules their move (for example tabsets in B1).
   Update its requirement/status matrix with each completed slice. Keep status docs concise: the matrix

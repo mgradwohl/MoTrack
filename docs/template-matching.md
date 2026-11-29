@@ -92,9 +92,10 @@ these to 1 ulp, and platform libms differ more: Windows UCRT differs from Java f
 on the oracle's domain. A 1-ulp difference can change which pixels a tilted axis crosses, and so the
 1D score.
 
-MoTrack therefore uses its own `javaSin/javaCos/javaTan` (`src/science/matching/java_trigonometry.cpp`, private
-to the kernel until #263 consolidates the Java Math ports), which are correctly
-rounded through a double-double evaluation and identical on every platform. Correct rounding was
+MoTrack therefore uses `java::sin/cos/tan` from the shared `motrack_java_math` library
+(`science/java_math.hpp`, `src/science/java_trigonometry.cpp`; the video filters' `sinCos` is the same
+evaluation), which are correctly rounded through a double-double evaluation and identical on every
+platform. Correct rounding was
 chosen over an fdlibm (`StrictMath`) port because it agrees better with HotSpot x86-64, the oracle's
 JVM. Over 40,001 angles in [-pi, pi], HotSpot's intrinsics differ from correct rounding for 36 sines,
 54 cosines and 108 tangents, and from fdlibm for about 1,300 of each.
@@ -121,7 +122,9 @@ demonstrably wrong:
 | Match preview | `refreshMatchImage` cuts the preview at `match + (1, 1)` instead of the trim offset, so whole-pixel rectangle masks (trim 0) preview pixels one row and column off. This is display only. | Not built by the kernel. C6 must cut previews at the trim offset. | [MoTrack #218](https://github.com/mgradwohl/MoTrack/issues/218) (with #71 / Tracker #24) |
 | Mask with no included pixel | A 1 x 1 transparent template that scores NaN everywhere. AutoTracker's minimum mask size makes this unreachable. | `TemplateMatcher::create` refuses it, as it refuses masks above 2^22 bounds pixels. | Defensive. |
 
-None of these has an upstream report (searched 2026-11-21). They are recorded in the
+None had an earlier upstream report (searched 2026-11-21). They are filed as [osp#27](https://github.com/OpenSourcePhysics/osp/issues/27) (boundary
+fit, #216), [osp#28](https://github.com/OpenSourcePhysics/osp/issues/28)–[osp#30](https://github.com/OpenSourcePhysics/osp/issues/30) (one-dimensional tracking, #217) and [osp#40](https://github.com/OpenSourcePhysics/osp/issues/40)
+(match preview, #218), and recorded in the
 [reference-defect table](upstream-issues.md#defects-discovered-by-the-reference-harness). Two
 quirks are kept for compatibility because neither misplaces a match. At 100%, evolution blends 254/255
 of the new crop. NaN scores, from uniform areas, count as possible matches.

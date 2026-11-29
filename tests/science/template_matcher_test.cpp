@@ -203,42 +203,6 @@ TEST(TemplateMatcher, AlphaTablesAndSrcOverFollowLibawt)
     EXPECT_EQ(detail::srcOver(0xffff0000U, 0x00000000U, 128), 0x80ff0000U);
 }
 
-TEST(TemplateMatcher, JavaTrigonometryIsCorrectlyRoundedAndPlatformIndependent)
-{
-    // Values Java's Math returns (HotSpot x86-64; correctly rounded for these arguments).
-    EXPECT_EQ(detail::javaTan(std::numbers::pi / 4), 0.9999999999999999);
-    EXPECT_EQ(detail::javaTan(-std::numbers::pi / 4), -0.9999999999999999);
-    EXPECT_EQ(detail::javaTan(std::numbers::pi / 2), 1.633123935319537E16);
-    EXPECT_EQ(detail::javaTan(std::numbers::pi), -1.2246467991473532E-16);
-    EXPECT_EQ(detail::javaTan(0.3), 0.30933624960962325);
-    EXPECT_EQ(detail::javaTan(2.0), -2.185039863261519);
-    EXPECT_EQ(detail::javaTan(-1.0), -1.5574077246549023);
-    EXPECT_EQ(detail::javaSin(std::numbers::pi), 1.2246467991473532E-16);
-    EXPECT_EQ(detail::javaCos(std::numbers::pi / 2), 6.123233995736766E-17);
-    EXPECT_EQ(detail::javaCos(std::numbers::pi), -1.0);
-    EXPECT_EQ(detail::javaSin(-std::numbers::pi / 2), -1.0);
-    EXPECT_EQ(detail::javaTan(1e-11), 1e-11);
-    // Signed zeros, non-finite and far arguments follow <cmath>.
-    EXPECT_TRUE(std::signbit(detail::javaSin(-0.0)));
-    EXPECT_TRUE(std::signbit(detail::javaTan(-0.0)));
-    EXPECT_EQ(detail::javaCos(0.0), 1.0);
-    EXPECT_TRUE(std::isnan(detail::javaSin(NOT_A_NUMBER)));
-    EXPECT_TRUE(std::isnan(detail::javaCos(INFINITE)));
-    EXPECT_TRUE(std::isnan(detail::javaTan(-INFINITE)));
-    EXPECT_EQ(detail::javaSin(1e300), std::sin(1e300));
-    EXPECT_EQ(detail::javaCos(-1e300), std::cos(-1e300));
-    EXPECT_EQ(detail::javaTan(3e7), std::tan(3e7));
-    // Every quadrant: sin^2 + cos^2 = 1 and tan = sin / cos to rounding.
-    for (const double angle : {0.7, 2.4, -2.4, -0.7, 4.0, -4.0, 1000.25})
-    {
-        const double s = detail::javaSin(angle);
-        const double c = detail::javaCos(angle);
-        EXPECT_NEAR(s * s + c * c, 1.0, 1e-15) << angle;
-        EXPECT_NEAR(detail::javaTan(angle), s / c, 4e-16 * std::abs(s / c)) << angle;
-        EXPECT_NEAR(s, std::sin(angle), 2e-16) << angle;
-    }
-}
-
 TEST(TemplateMatcher, ParabolaFitsThreeEquallySpacedPoints)
 {
     const auto fit = detail::fitParabola(9.0, 4.0, 3.0); // 4 - 3x + 2x^2

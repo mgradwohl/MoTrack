@@ -1,5 +1,6 @@
 #include "tracker_archive.hpp"
 
+#include "model/commands.hpp"
 #include "utf8_thread_locale.hpp"
 
 #include <QCoreApplication>
@@ -433,8 +434,20 @@ bool TrackerArchive::memberMatchesSource(const QString& member, const std::atomi
 
 void TrackerArchive::resolveMedia(LegacyProject& project, const QString& projectMember) const
 {
+    project.clip.mediaReferences = resolvedMedia(project.clip.mediaReferences, projectMember);
+}
+
+void TrackerArchive::resolveMedia(model::TrackerDocument& document, const QString& projectMember) const
+{
+    auto references = resolvedMedia(document.media().references, projectMember);
+    document = model::resolveArchiveMedia(std::move(document), std::move(references));
+}
+
+std::vector<std::string> TrackerArchive::resolvedMedia(const std::vector<std::string>& references, const QString& projectMember) const
+{
     const auto parent = projectMember.isEmpty() ? QString(".") : QFileInfo(projectMember).path();
-    for (auto& reference : project.clip.mediaReferences)
+    auto resolved = references;
+    for (auto& reference : resolved)
     {
         auto value = QString::fromStdString(reference).replace('\\', '/');
         const auto separator = value.lastIndexOf("!/");
@@ -458,6 +471,7 @@ void TrackerArchive::resolveMedia(LegacyProject& project, const QString& project
         }
         reference = !external && m_MemberDigests.contains(member) ? member.toStdString() : std::string{};
     }
+    return resolved;
 }
 
 } // namespace motrack

@@ -128,9 +128,19 @@ const WorkspaceDocument& ArchiveGroupSession::document(QUuid id) const
     return findMember(id).session->document;
 }
 
-LegacyProject& ArchiveGroupSession::project(QUuid id)
+model::TrackerDocument& ArchiveGroupSession::project(QUuid id)
 {
     return findMember(id).session->document.project;
+}
+
+void ArchiveGroupSession::updateProject(QUuid id, model::TrackerDocument next)
+{
+    findMember(id).session->updateProject(std::move(next));
+}
+
+std::shared_ptr<const LegacyProject> legacyView(const ArchiveGroupSession& group, QUuid member)
+{
+    return legacyView(*group.findMember(member).session);
 }
 
 TrackEdits& ArchiveGroupSession::history(QUuid id)
@@ -216,7 +226,7 @@ ArchiveGroupSession::SavedProjects ArchiveGroupSession::captureSavedProjects(con
     captured.reserve(static_cast<qsizetype>(checkpoint.members.size()));
     for (const auto& member : checkpoint.members)
         captured.insert(member.id, &member);
-    QHash<QUuid, const LegacyProject*> originals;
+    QHash<QUuid, const model::TrackerDocument*> originals;
     if (snapshot)
     {
         originals.reserve(static_cast<qsizetype>(snapshot->members.size()));

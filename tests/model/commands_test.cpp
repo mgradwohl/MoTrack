@@ -3,12 +3,14 @@
 #include "../corpus_documents.hpp"
 #include "../osp_layout.hpp"
 #include "command_checks.hpp"
+#include "command_json.hpp"
 #include "document_dump.hpp"
 #include "legacy_view.hpp"
 #include "model/document_history.hpp"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -358,13 +360,15 @@ TEST(Commands, InsertionTakesFreshIdentitiesAndUndoNeverRewindsTheAllocators)
     auto created = motrack::model::createTrack(document, Family::PointMass, "C");
     ASSERT_TRUE(created);
     EXPECT_EQ(created->object.id, ObjectId{next});
-    EXPECT_EQ(created->trackPosition, std::optional<std::size_t>(2)); // After the point masses, before the vector.
+    // A created track carries no list position: the list follows the export order, its family's bound tracks first.
+    EXPECT_EQ(created->position, document.objects().size());
     const auto before = snapshot(document, history);
     history.markSaved();
     ASSERT_TRUE(history.apply(document, *created));
     const auto afterCreation = motrack::test::documentDumpText(document);
     EXPECT_EQ(document.nextObjectId(), next + 1);
-    EXPECT_EQ(document.trackOrder()[2], ObjectId{next});
+    EXPECT_EQ(motrack::legacyProject(document).pointMasses.back().id, next);
+    EXPECT_EQ(motrack::legacyProject(document).pointMasses.size(), 3u); // After the two imported point masses.
     EXPECT_EQ(document.graph().object(ObjectId{next})->label, std::optional<std::string>("C"));
     EXPECT_EQ(motrack::legacyProject(document).pointMasses.back().name, "C");
     EXPECT_EQ(motrack::legacyProject(document).pointMasses.back().mass, 1.0);
@@ -416,21 +420,15 @@ TEST(Commands, InsertionTakesFreshIdentitiesAndUndoNeverRewindsTheAllocators)
     };
     expectRefused([](Insert& item) { item.object.binding = motrack::osp::NodeId{1}; }, CommandErrorCode::InvalidObject);
     expectRefused([](Insert& item) { item.object.className = cls("PointMass"); }, CommandErrorCode::InvalidObject);
-    expectRefused(
-        [](Insert& item)
-        {
-            item.object.value = std::make_shared<const motrack::model::TypedValue>(motrack::model::UnknownState{});
-            item.trackPosition.reset();
-        },
-        CommandErrorCode::InvalidObject);
+    expectRefused([](Insert& item)
+                  { item.object.value = std::make_shared<const motrack::model::TypedValue>(motrack::model::UnknownState{}); },
+                  CommandErrorCode::InvalidObject);
     expectRefused([](Insert& item) { item.object.role = Role::Panel; }, CommandErrorCode::InvalidObject);
     expectRefused([](Insert& item) { item.object.state = ObjectState::Removed; }, CommandErrorCode::InvalidObject);
     expectRefused([](Insert& item) { item.object.id = ObjectId{item.object.id.value + 1}; }, CommandErrorCode::InvalidIdentity);
     expectRefused([](Insert& item) { item.object.id = A; }, CommandErrorCode::InvalidIdentity);
     expectRefused([](Insert& item) { item.object.range = AllocationRange::Countdown; }, CommandErrorCode::InvalidIdentity);
     expectRefused([](Insert& item) { item.position = 1000; }, CommandErrorCode::InvalidPosition);
-    expectRefused([](Insert& item) { item.trackPosition.reset(); }, CommandErrorCode::InvalidPosition);
-    expectRefused([](Insert& item) { item.trackPosition = 1000; }, CommandErrorCode::InvalidPosition);
     expectRefused([](Insert& item) { item.restores = motrack::model::RemovedObject{.id = item.object.id}; },
                   CommandErrorCode::InvalidObject);
     expectRefused(
@@ -485,7 +483,7 @@ TEST(Commands, RemovalKeepsBoundSlotsWhileReferencesDangleAndUndoBindsThemAgain)
     ASSERT_NE(removed, nullptr);
     EXPECT_EQ(removed->state, ObjectState::Removed);
     EXPECT_EQ(removed->binding, original.object(A)->binding);
-    EXPECT_EQ(std::ranges::count(document.trackOrder(), A), 0);
+    EXPECT_TRUE(std::ranges::none_of(motrack::legacyProject(document).pointMasses, [](const auto& mass) { return mass.id == A.value; }));
     EXPECT_FALSE(document.graph().contains(A));
     EXPECT_TRUE(document.graph().wasRemoved(A));
     for (const auto& reference : references)
@@ -1105,7 +1103,7 @@ TEST(DocumentHistory, RestorationsSurviveAGraphRebuiltByAnUpdate)
 
     DocumentHistory second;
     ASSERT_TRUE(second.apply(document, required(motrack::model::createTrack(document, Family::Vector, "x"))));
-    const auto id = document.trackOrder().back();
+    const ObjectId id{motrack::legacyProject(document).vectors.back().id};
     ASSERT_TRUE(second.undo(document));
     second.update(document, *TrackerDocument::assemble(document.parts()));
     ASSERT_TRUE(second.redo(document));
@@ -1176,6 +1174,261 @@ TEST(Commands, DeletingAndRestoringReferencedObjectsInTheCorpusKeepsTheirReferen
     EXPECT_TRUE(kinds.contains(DependencyKind::BoosterOf));
     EXPECT_GE(targets, 5u);
     EXPECT_GE(owners, 5u);
+}
+
+/// B1's key rule, computed from the whole track as an independent expectation: for a bound point mass the baseline's
+/// keys without its removed marks and with every mark that differs from the baseline's, restored to the baseline's own
+/// reading when the frames are the baseline's; for a created one every mark, unsaved without marks.
+motrack::model::Read<std::vector<std::int32_t>> ruleKeys(const TrackerDocument& document, ObjectId id)
+{
+    const auto& marks = stateOf<motrack::model::PointMassState>(document, id).marks;
+    std::set<std::int32_t> keys;
+    const auto baseline = motrack::model::baselinePointMass(document, id);
+    std::vector<std::int32_t> baselineKeys;
+    if (baseline)
+    {
+        baselineKeys = motrack::model::loadedKeyFrames(*baseline);
+        keys.insert(baselineKeys.begin(), baselineKeys.end());
+        baseline->marks.forEach(
+            [&](std::int32_t frame, const FrameElement<Mark>& /*mark*/)
+            {
+                if (marks.find(frame) == nullptr)
+                {
+                    keys.erase(frame);
+                }
+            });
+    }
+    marks.forEach(
+        [&](std::int32_t frame, const FrameElement<Mark>& mark)
+        {
+            const auto* original = baseline ? baseline->marks.find(frame) : nullptr;
+            if (original == nullptr || original->value != mark.value)
+            {
+                keys.insert(frame);
+            }
+        });
+    if (baseline && std::ranges::equal(keys, baselineKeys))
+    {
+        return baseline->keyFrames;
+    }
+    if (!baseline && keys.empty())
+    {
+        return motrack::model::missing<std::vector<std::int32_t>>();
+    }
+    return std::vector<std::int32_t>(keys.begin(), keys.end());
+}
+
+/// Point masses with every shape of saved key frames: a list, none, an empty list (Tracker then keys every mark), a
+/// single mark under an empty list, and a list out of order that names a frame without a mark.
+std::string keyedExperiment()
+{
+    const auto keys = [](std::string_view list)
+    {
+        return "<property name='keyFrames' type='array' class='[I'><property name='array' type='string'>" + std::string(list) +
+               "</property></property>";
+    };
+    const std::string empty = "<property name='keyFrames' type='array' class='[I'/>";
+    const auto three = marks(mark(0, "1.0", "2.0") + mark(1, "3.0", "4.0") + mark(3, "5.0", "6.0"));
+    return panel("<property name='tracks' type='collection' class='java.util.ArrayList'>" +
+                 track("PointMass", "listed", three + keys("{0,1}")) + track("PointMass", "unsaved", three) +
+                 track("PointMass", "empty", three + empty) + track("PointMass", "single", marks(mark(2, "1.0", "2.0")) + empty) +
+                 track("PointMass", "bare", empty) + track("PointMass", "unordered", three + keys("{5,0}")) + "</property>");
+}
+
+TEST(Commands, AMarksKeyFrameFollowsB1sRuleForEverySavedShapeThroughEditsUndoAndRedo)
+{
+    const auto original = import(keyedExperiment());
+    auto document = original;
+    // The creation has its own history, so that the walk below never undoes it.
+    DocumentHistory setup;
+    auto created = required(motrack::model::createTrack(document, Family::PointMass, "created"));
+    ASSERT_TRUE(setup.apply(document, created));
+    DocumentHistory history;
+    std::vector<ObjectId> masses;
+    for (const auto& object : document.objects())
+    {
+        if (object.family() == Family::PointMass)
+        {
+            masses.push_back(object.id);
+        }
+    }
+    ASSERT_EQ(masses.size(), 7u);
+    for (const auto id : masses)
+    {
+        ASSERT_EQ(stateOf<motrack::model::PointMassState>(document, id).keyFrames, ruleKeys(document, id));
+    }
+    // A fixed pseudo-random walk (a linear congruential generator, the same on every platform).
+    std::uint32_t seed = 20261128;
+    const auto pick = [&seed](std::uint32_t bound)
+    {
+        seed = seed * 1664525U + 1013904223U;
+        return (seed >> 8U) % bound;
+    };
+    std::size_t applied = 0;
+    std::size_t keyed = 0;
+    for (int step = 0; step < 6000; ++step)
+    {
+        const auto choice = pick(12);
+        if (choice == 0 && history.canUndo())
+        {
+            ASSERT_TRUE(history.undo(document)) << step;
+        }
+        else if (choice == 1 && history.canRedo())
+        {
+            ASSERT_TRUE(history.redo(document)) << step;
+        }
+        else
+        {
+            const auto id = masses[pick(static_cast<std::uint32_t>(masses.size()))];
+            const auto frame = static_cast<std::int32_t>(pick(7));
+            std::optional<Mark> value;
+            const auto baseline = motrack::model::baselinePointMass(document, id);
+            const auto* saved = baseline ? baseline->marks.find(frame) : nullptr;
+            if (const auto kind = pick(4); kind == 0 && saved != nullptr)
+            {
+                value = saved->value; // Back to the baseline's own mark.
+            }
+            else if (kind != 1)
+            {
+                value = Mark{.x = static_cast<double>(pick(5)), .y = 1.0};
+            }
+            const auto command = motrack::model::setMark(document, id, frame, value);
+            ASSERT_TRUE(command) << step;
+            // One mark, and at most one key frame: never a list.
+            EXPECT_LE(motrack::model::storedValues(*command), 4u);
+            if (const auto* batch = std::get_if<Batch>(&*command))
+            {
+                ASSERT_EQ(batch->commands.size(), 2u);
+                const auto& key = std::get<SetField>(batch->commands[1]);
+                EXPECT_EQ(key.field, "keyFrames");
+                EXPECT_EQ(key.frame, std::optional(frame));
+                EXPECT_TRUE(std::holds_alternative<bool>(key.before) && std::holds_alternative<bool>(key.after));
+                ++keyed;
+            }
+            const auto result = history.apply(document, *command);
+            if (!result)
+            {
+                EXPECT_EQ(result.error().code, CommandErrorCode::NoChange) << result.error().message; // The same mark again.
+                continue;
+            }
+            ++applied;
+        }
+        for (const auto id : masses)
+        {
+            ASSERT_EQ(stateOf<motrack::model::PointMassState>(document, id).keyFrames, ruleKeys(document, id)) << "step " << step;
+        }
+    }
+    EXPECT_GT(applied, 3000u);
+    EXPECT_GT(keyed, 500u);
+    while (history.canUndo())
+    {
+        ASSERT_TRUE(history.undo(document));
+    }
+    ASSERT_TRUE(setup.undo(document));
+    // Everything undone, the creation included: the imported document, except the allocators, which never rewind.
+    auto expected = original.parts();
+    expected.nextObjectId = document.nextObjectId();
+    expected.countdownLowWater = document.countdownLowWater();
+    EXPECT_EQ(motrack::test::documentDumpText(document), motrack::test::documentDumpText(*TrackerDocument::assemble(expected)));
+}
+
+TEST(Commands, WhatAHistoryKeepsForAMarkDoesNotGrowWithTheTrack)
+{
+    // A tracking run: marks at new frames, on a created point mass and on bound ones with listed and with unsaved
+    // keys. Each new mark is a key frame; its undo entry holds that one frame, not the track's key list.
+    auto document = import(keyedExperiment());
+    DocumentHistory history;
+    auto created = required(motrack::model::createTrack(document, Family::PointMass, "created"));
+    ASSERT_TRUE(history.apply(document, created));
+    const auto listed = named(document, cls("PointMass")).id;
+    constexpr int RUN = 1500;
+    std::size_t entries = 1;
+    for (const auto id : {created.object.id, listed, ObjectId{listed.value + 1}})
+    {
+        const auto before = history.storedValues();
+        for (int frame = 10; frame < 10 + RUN; ++frame)
+        {
+            const auto command = motrack::model::setMark(document, id, frame, Mark{.x = 1.0 + frame, .y = 2.0});
+            ASSERT_TRUE(command);
+            ASSERT_TRUE(std::holds_alternative<Batch>(*command));
+            ASSERT_EQ(motrack::model::storedValues(*command), 4u) << "frame " << frame;
+            ASSERT_TRUE(history.apply(document, *command));
+            ++entries;
+        }
+        // The entries hold the inverses: still four values each, whatever the track's length.
+        EXPECT_EQ(history.storedValues() - before, 4u * RUN);
+        const auto& keys = stateOf<motrack::model::PointMassState>(document, id).keyFrames;
+        ASSERT_TRUE(keys.has_value());
+        EXPECT_GE(keys->size(), static_cast<std::size_t>(RUN));
+        EXPECT_EQ(keys, ruleKeys(document, id));
+    }
+    EXPECT_EQ(history.storedValues(), 1u + 4u * (entries - 1));
+    // The whole-list form still exists and is what counts as large.
+    EXPECT_GT(motrack::model::storedValues(SetField{.object = listed,
+                                                    .field = "keyFrames",
+                                                    .before = std::vector<std::int32_t>{0, 1},
+                                                    .after = std::vector<std::int32_t>{0, 1, 2, 3, 4, 5}}),
+              4u);
+}
+
+TEST(Commands, AKeyFrameCommandChecksItsFrameAndRestoresAnyListItReplaces)
+{
+    auto document = import(experiment());
+    DocumentHistory history;
+    const auto key = [](std::int32_t frame, bool before, bool after)
+    {
+        return SetField{.object = A, .field = "keyFrames", .frame = frame, .before = before, .after = after};
+    };
+    // A saves the keys {0, 1}. A stale expectation, a command that changes nothing, a value that is not a boolean and
+    // a negative frame are refused.
+    EXPECT_EQ(refusal(document, history, key(0, false, true)), CommandErrorCode::StaleValue);
+    EXPECT_EQ(refusal(document, history, key(4, true, false)), CommandErrorCode::StaleValue);
+    EXPECT_EQ(refusal(document, history, key(4, false, false)), CommandErrorCode::NoChange);
+    EXPECT_EQ(refusal(document, history, key(-1, false, true)), CommandErrorCode::InvalidElement);
+    EXPECT_EQ(refusal(document,
+                      history,
+                      SetField{.object = A, .field = "keyFrames", .frame = 4, .before = false, .after = std::vector<std::int32_t>{4}}),
+              CommandErrorCode::InvalidValue);
+    // Only a point mass's key frames take an element key among the scalar fields.
+    EXPECT_EQ(refusal(document, history, SetField{.object = A, .field = "mass", .frame = 0, .before = 2.0, .after = 3.0}),
+              CommandErrorCode::InvalidElement);
+    const auto keys = [&]
+    {
+        return stateOf<motrack::model::PointMassState>(document, A).keyFrames;
+    };
+    const auto baseline = keys();
+    ASSERT_TRUE(history.apply(document, key(4, false, true)));
+    EXPECT_EQ(keys(), motrack::model::Read<std::vector<std::int32_t>>(std::vector<std::int32_t>{0, 1, 4}));
+    ASSERT_TRUE(history.apply(document, key(0, true, false)));
+    EXPECT_EQ(keys(), motrack::model::Read<std::vector<std::int32_t>>(std::vector<std::int32_t>{1, 4}));
+    ASSERT_TRUE(history.undo(document));
+    ASSERT_TRUE(history.undo(document));
+    EXPECT_EQ(keys(), baseline);
+    ASSERT_TRUE(history.redo(document));
+    EXPECT_EQ(keys(), motrack::model::Read<std::vector<std::int32_t>>(std::vector<std::int32_t>{0, 1, 4}));
+    // The command has a JSON form like every other.
+    EXPECT_EQ(motrack::test::decodeCommand(motrack::test::encodeCommand(key(4, false, true))), Command(key(4, false, true)));
+
+    // B saves no keys and has no marks. A whole-list command can give it an explicit empty list, which is not the form
+    // a key frame command leaves for no key frames (the unsaved reading). Undoing a key frame added to such a list
+    // restores that exact list, as a whole.
+    const auto keysOf = [&](ObjectId id)
+    {
+        return stateOf<motrack::model::PointMassState>(document, id).keyFrames;
+    };
+    const motrack::model::Read<std::vector<std::int32_t>> explicitEmpty = std::vector<std::int32_t>{};
+    ASSERT_TRUE(history.apply(
+        document,
+        SetField{.object = B, .field = "keyFrames", .before = motrack::osp::DecodeError::Missing, .after = std::vector<std::int32_t>{}}));
+    ASSERT_EQ(keysOf(B), explicitEmpty);
+    ASSERT_TRUE(history.apply(document, SetField{.object = B, .field = "keyFrames", .frame = 3, .before = false, .after = true}));
+    EXPECT_EQ(keysOf(B), motrack::model::Read<std::vector<std::int32_t>>(std::vector<std::int32_t>{3}));
+    ASSERT_TRUE(history.undo(document));
+    EXPECT_EQ(keysOf(B), explicitEmpty);
+    ASSERT_TRUE(history.redo(document));
+    ASSERT_TRUE(history.undo(document));
+    ASSERT_TRUE(history.undo(document));
+    EXPECT_EQ(keysOf(B), motrack::model::missing<std::vector<std::int32_t>>());
 }
 
 } // namespace

@@ -6,11 +6,6 @@
 
 namespace motrack::science::java
 {
-namespace
-{
-constexpr double LONG_RANGE = 9223372036854775808.0; // 2^63: (double) Long.MAX_VALUE and -Long.MIN_VALUE
-} // namespace
-
 double pow(double base, double exponent) noexcept
 {
     if (std::isnan(exponent) || (std::fabs(base) == 1.0 && std::isinf(exponent)))
@@ -20,24 +15,20 @@ double pow(double base, double exponent) noexcept
     return std::pow(base, exponent);
 }
 
-double round(double value) noexcept
+std::int64_t roundToLong(double value) noexcept
 {
     if (std::isnan(value))
     {
-        return 0.0;
+        return 0;
     }
-    if (value >= LONG_RANGE)
-    {
-        return LONG_RANGE;
-    }
-    if (value <= -LONG_RANGE)
-    {
-        return -LONG_RANGE;
-    }
-    // Exact below 2^52; larger magnitudes are already integers, so the difference is zero.
+    // value - floor is exact; floor + 1 is exact below 2^53 and value is already integral above it.
     const double floor = std::floor(value);
-    const double nearest = value - floor >= 0.5 ? floor + 1.0 : floor;
-    return static_cast<double>(static_cast<std::int64_t>(nearest));
+    return toLong(value - floor >= 0.5 ? floor + 1.0 : floor);
+}
+
+double roundToDouble(double value) noexcept
+{
+    return static_cast<double>(roundToLong(value));
 }
 
 double rint(double value) noexcept

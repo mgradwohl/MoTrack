@@ -2,6 +2,7 @@
 #include "archive_fixture.hpp"
 #include "image_sequence.hpp"
 #include "main_window.hpp"
+#include "reduced_documents.hpp"
 #include "track_identity.hpp"
 #include "video_canvas.hpp"
 #include "workspace_document.hpp"
@@ -157,7 +158,7 @@ TEST(Workspace, OpensATrackerArchiveAndReopensASavedCopy)
     ASSERT_TRUE(canvas->pick({1, 2}, true));
     const auto path = temporary.filePath("archived.motrack");
     ASSERT_TRUE(window.saveWorkspace(path));
-    const auto source = motrack::readWorkspaceDocument(path).trackerSource;
+    const auto source = motrack::test::source(motrack::readWorkspaceDocument(path));
     if (!source.has_value())
     {
         FAIL() << "Expected preserved Tracker source.";
@@ -169,15 +170,15 @@ TEST(Workspace, OpensATrackerArchiveAndReopensASavedCopy)
     EXPECT_EQ(marks->rowCount(), 2);
     ASSERT_TRUE(window.saveWorkspace(path));
     const auto resaved = motrack::readWorkspaceDocument(path);
-    if (!resaved.trackerSource.has_value())
+    if (!motrack::test::source(resaved).has_value())
     {
         FAIL() << "Expected preserved Tracker source.";
     }
-    EXPECT_EQ(resaved.trackerSource->xml, source->xml);
+    EXPECT_EQ(motrack::test::requiredSource(resaved).xml, source->xml);
     ASSERT_TRUE(resaved.archivePayload);
     EXPECT_EQ(resaved.archiveMember, "image-sequence.trk");
-    EXPECT_EQ(resaved.project.pointMasses.front().marks.front().x, 1);
-    EXPECT_EQ(resaved.project.pointMasses.front().marks.front().y, 2);
+    EXPECT_EQ(motrack::test::reduced(resaved.project).pointMasses.front().marks.front().x, 1);
+    EXPECT_EQ(motrack::test::reduced(resaved.project).pointMasses.front().marks.front().y, 2);
 }
 
 TEST(Workspace, ReopensEmbeddedMediaRelativeToTheArchiveRootForANestedTab)
@@ -211,7 +212,7 @@ TEST(Workspace, ReopensEmbeddedMediaRelativeToTheArchiveRootForANestedTab)
     EXPECT_EQ(canvas->accessibleName(), "Frame 2");
     const auto reopened = motrack::readWorkspaceDocument(native);
     EXPECT_EQ(reopened.archiveMember, "nested/tab.trk");
-    EXPECT_EQ(reopened.project.clip.mediaReferences.front(), "nested/frames/frame00.ppm");
+    EXPECT_EQ(motrack::test::reduced(reopened.project).clip.mediaReferences.front(), "nested/frames/frame00.ppm");
 }
 
 TEST(Workspace, MigratesAnExternalArchiveWithoutInventingASelectedTab)
@@ -347,9 +348,13 @@ TEST(Workspace, UsesPersistedTimeUnitInPlotsAndDerivedQuantityLabels)
 {
     QTemporaryDir temporary;
     auto document = motrack::importTrackerDocument(fixturePath("image-sequence.trk"));
-    for (auto& reference : document.project.clip.mediaReferences)
-        reference = fixturePath(QString::fromStdString(reference)).toStdString();
-    document.project.timeUnit = "tick";
+    motrack::test::changeProject(document,
+                                 [&](motrack::LegacyProject& project)
+                                 {
+                                     for (auto& reference : project.clip.mediaReferences)
+                                         reference = fixturePath(QString::fromStdString(reference)).toStdString();
+                                 });
+    motrack::test::changeProject(document, [&](motrack::LegacyProject& project) { project.timeUnit = "tick"; });
     const auto path = temporary.filePath("time-unit.motrack");
     motrack::writeWorkspaceDocument(path, document);
     motrack::MainWindow window;
@@ -368,7 +373,7 @@ TEST(Workspace, UsesPersistedTimeUnitInPlotsAndDerivedQuantityLabels)
     quantities->setCurrentIndex(9);
     EXPECT_EQ(plot->accessibleName(), QString::fromUtf8("kinetic energy (kg·m²/tick²) versus Time (tick)"));
     ASSERT_TRUE(window.saveWorkspace(path));
-    EXPECT_EQ(motrack::readWorkspaceDocument(path).project.timeUnit, "tick");
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(path).project).timeUnit, "tick");
 }
 
 TEST(Workspace, PreservesAndDrawsVectorsAtTheirOriginalFrame)
@@ -376,12 +381,19 @@ TEST(Workspace, PreservesAndDrawsVectorsAtTheirOriginalFrame)
     QTemporaryDir temporary;
     ASSERT_TRUE(temporary.isValid());
     auto document = motrack::WorkspaceDocument{};
-    document.project.clip.stepCount = 1;
-    document.project.clip.mediaReferences.push_back(fixturePath("frames/frame00.ppm").toStdString());
-    document.project.vectors.push_back({.name = "Vector A",
-                                        .samples = {{.frame = 0, .tailX = 1, .tailY = 1, .componentX = 2, .componentY = 1},
-                                                    {.frame = 2, .tailX = 1, .tailY = 2, .componentX = 1, .componentY = 0}},
-                                        .id = motrack::allocateTrackId(document.project)});
+    motrack::test::changeProject(document, [&](motrack::LegacyProject& project) { project.clip.stepCount = 1; });
+    motrack::test::changeProject(document,
+                                 [&](motrack::LegacyProject& project)
+                                 { project.clip.mediaReferences.push_back(fixturePath("frames/frame00.ppm").toStdString()); });
+    motrack::test::changeProject(document,
+                                 [&](motrack::LegacyProject& project)
+                                 {
+                                     project.vectors.push_back(
+                                         {.name = "Vector A",
+                                          .samples = {{.frame = 0, .tailX = 1, .tailY = 1, .componentX = 2, .componentY = 1},
+                                                      {.frame = 2, .tailX = 1, .tailY = 2, .componentX = 1, .componentY = 0}},
+                                          .id = motrack::allocateTrackId(project)});
+                                 });
     const auto input = temporary.filePath("vectors.motrack");
     motrack::writeWorkspaceDocument(input, document);
 
@@ -408,8 +420,8 @@ TEST(Workspace, PreservesAndDrawsVectorsAtTheirOriginalFrame)
     const auto savedPath = temporary.filePath("vectors-saved.motrack");
     ASSERT_TRUE(window.saveWorkspace(savedPath));
     const auto saved = motrack::readWorkspaceDocument(savedPath);
-    ASSERT_EQ(saved.project.vectors.size(), 1u);
-    const auto& vectors = saved.project.vectors.front();
+    ASSERT_EQ(motrack::test::reduced(saved.project).vectors.size(), 1u);
+    const auto vectors = motrack::test::reduced(saved.project).vectors.front();
     EXPECT_EQ(vectors.name, "Vector A");
     ASSERT_EQ(vectors.samples.size(), 2u);
     EXPECT_EQ(vectors.samples.back().frame, 2);
@@ -447,19 +459,30 @@ TEST(Workspace, ExportsTrackersFivePointAccelerationForTheSelectedTrack)
     QTemporaryDir temporary;
     ASSERT_TRUE(temporary.isValid());
     auto document = motrack::WorkspaceDocument{};
-    document.project.clip.stepCount = 5;
-    document.project.clip.frameDurationMs = 500.0;
+    motrack::test::changeProject(document,
+                                 [&](motrack::LegacyProject& project)
+                                 {
+                                     project.clip.stepCount = 5;
+                                     project.clip.frameDurationMs = 500.0;
+                                 });
     for (int frame = 0; frame < 5; ++frame)
     {
-        document.project.clip.mediaReferences.push_back(fixturePath("frames/frame00.ppm").toStdString());
+        motrack::test::changeProject(document,
+                                     [&](motrack::LegacyProject& project)
+                                     { project.clip.mediaReferences.push_back(fixturePath("frames/frame00.ppm").toStdString()); });
     }
-    motrack::PointMass mass{.name = "Cart", .id = motrack::allocateTrackId(document.project)};
+    motrack::PointMass mass{.name = "Cart"};
     constexpr std::array X{0.0, 3.0, 2.0, 7.0, 8.0};
     for (int frame = 0; frame < 5; ++frame)
     {
         mass.marks.push_back({.frame = frame, .x = X.at(static_cast<std::size_t>(frame)), .y = 1.0});
     }
-    document.project.pointMasses.push_back(mass);
+    motrack::test::changeProject(document,
+                                 [&](motrack::LegacyProject& project)
+                                 {
+                                     mass.id = motrack::allocateTrackId(project);
+                                     project.pointMasses.push_back(mass);
+                                 });
     const auto input = temporary.filePath("five-marks.motrack");
     motrack::writeWorkspaceDocument(input, document);
 
@@ -618,7 +641,7 @@ TEST(Workspace, IndexesAnImportedMoviesTimebase)
     ASSERT_EQ(saved.movieFrameTimes.size(), 4u);
     EXPECT_NEAR(saved.movieFrameTimes.at(1), 0.128, 1e-12);
     EXPECT_NEAR(saved.movieFrameTimes.at(3), 0.328, 1e-12);
-    EXPECT_DOUBLE_EQ(saved.project.clip.startTimeMs, -200.0);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(saved.project).clip.startTimeMs, -200.0);
 }
 
 TEST(Workspace, OpensStandaloneMovieAndKeepsTheWorkspaceAfterAFailedOpen)
@@ -646,7 +669,7 @@ TEST(Workspace, OpensStandaloneMovieAndKeepsTheWorkspaceAfterAFailedOpen)
     const auto destination = temporary.filePath("movie.motrack");
     ASSERT_TRUE(window.saveWorkspace(destination));
     EXPECT_TRUE(motrack::readWorkspaceDocument(destination).useDisplayOrientation);
-    EXPECT_FALSE(motrack::readWorkspaceDocument(destination).trackerSource);
+    EXPECT_FALSE(motrack::test::source(motrack::readWorkspaceDocument(destination)));
     ASSERT_TRUE(window.loadProject(destination));
     ASSERT_TRUE(QTest::qWaitFor([canvas] { return canvas->accessibleName() == "Frame 0"; }));
     EXPECT_EQ(slider->maximum(), 3);
@@ -672,8 +695,8 @@ TEST(Workspace, OpensStandaloneImagesAndSavesTheirTiming)
     EXPECT_EQ(canvas->accessibleName(), "Frame 1");
     const auto destination = temporary.filePath("images.motrack");
     ASSERT_TRUE(window.saveWorkspace(destination));
-    EXPECT_EQ(motrack::readWorkspaceDocument(destination).project.clip.frameDurationMs, 250.0);
-    EXPECT_FALSE(motrack::readWorkspaceDocument(destination).trackerSource);
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(destination).project).clip.frameDurationMs, 250.0);
+    EXPECT_FALSE(motrack::test::source(motrack::readWorkspaceDocument(destination)));
     ASSERT_TRUE(window.loadProject(destination));
     EXPECT_EQ(canvas->accessibleName(), "Frame 0");
     EXPECT_EQ(slider->maximum(), 1);
@@ -707,7 +730,7 @@ TEST(Workspace, OpensAnImageThroughTheFileMenu)
     ASSERT_TRUE(temporary.isValid());
     const auto saved = temporary.filePath("timed.motrack");
     ASSERT_TRUE(window.saveWorkspace(saved));
-    EXPECT_EQ(motrack::readWorkspaceDocument(saved).project.clip.frameDurationMs, 200.0);
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(saved).project).clip.frameDurationMs, 200.0);
 }
 
 TEST(Workspace, TrimsAnImageSequenceAndRestoresItWithUndo)
@@ -847,12 +870,18 @@ TEST(Workspace, NativeSaveKeepsAnActiveAutoTrackerMatchAndContinuesToTheEnd)
 {
     QTemporaryDir temporary;
     motrack::WorkspaceDocument document;
-    document.project.pointMasses.push_back(
-        {.name = "Ball", .marks = {{.frame = 0, .x = 22, .y = 22}}, .id = motrack::allocateTrackId(document.project)});
+    motrack::test::changeProject(document,
+                                 [&](motrack::LegacyProject& project)
+                                 {
+                                     project.pointMasses.push_back({.name = "Ball",
+                                                                    .marks = {{.frame = 0, .x = 22, .y = 22}},
+                                                                    .id = motrack::allocateTrackId(project)});
+                                 });
     for (int frame = 0; frame < 3; ++frame)
     {
         const auto name = QString("frame%1.png").arg(frame);
-        document.project.clip.mediaReferences.push_back(name.toStdString());
+        motrack::test::changeProject(document,
+                                     [&](motrack::LegacyProject& project) { project.clip.mediaReferences.push_back(name.toStdString()); });
         QImage image(64, 48, QImage::Format_Grayscale8);
         image.fill(30);
         for (int y = -5; y <= 5; ++y)
@@ -906,7 +935,7 @@ TEST(Workspace, NativeSaveKeepsAnActiveAutoTrackerMatchAndContinuesToTheEnd)
     EXPECT_EQ(marks->item(2, 2)->text(), "34");
     EXPECT_TRUE(window.isWindowModified());
     ASSERT_TRUE(window.saveWorkspace(path));
-    EXPECT_EQ(motrack::readWorkspaceDocument(path).project.pointMasses.front().marks.size(), 3u);
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(path).project).pointMasses.front().marks.size(), 3u);
 }
 
 TEST(Workspace, AutoTracksATexturedMarkAndStopsWhenItDisappears)
@@ -914,12 +943,18 @@ TEST(Workspace, AutoTracksATexturedMarkAndStopsWhenItDisappears)
     QTemporaryDir temporary;
     ASSERT_TRUE(temporary.isValid());
     motrack::WorkspaceDocument document;
-    document.project.pointMasses.push_back(
-        {.name = "Ball", .marks = {{.frame = 0, .x = 22, .y = 22}}, .id = motrack::allocateTrackId(document.project)});
+    motrack::test::changeProject(document,
+                                 [&](motrack::LegacyProject& project)
+                                 {
+                                     project.pointMasses.push_back({.name = "Ball",
+                                                                    .marks = {{.frame = 0, .x = 22, .y = 22}},
+                                                                    .id = motrack::allocateTrackId(project)});
+                                 });
     for (int frame = 0; frame < 3; ++frame)
     {
         const auto name = QString("frame%1.png").arg(frame);
-        document.project.clip.mediaReferences.push_back(name.toStdString());
+        motrack::test::changeProject(document,
+                                     [&](motrack::LegacyProject& project) { project.clip.mediaReferences.push_back(name.toStdString()); });
         QImage image(64, 48, QImage::Format_Grayscale8);
         image.fill(30);
         if (frame < 2)
@@ -976,14 +1011,15 @@ TEST(Workspace, AutoTracksATexturedMarkAndStopsWhenItDisappears)
     undo->trigger();
     EXPECT_EQ(marks->rowCount(), 1);
 
-    document.project.clip.stepCount = 2;
+    motrack::test::changeProject(document, [&](motrack::LegacyProject& project) { project.clip.stepCount = 2; });
     motrack::writeWorkspaceDocument(path, document);
     ASSERT_TRUE(window.loadProject(path));
     action->trigger();
     ASSERT_TRUE(QTest::qWaitFor([slider, action] { return slider->value() == 1 && !action->isChecked(); }));
     EXPECT_EQ(window.statusBar()->currentMessage(), "AutoTracker reached the end of the clip.");
 
-    document.project.pointMasses.front().marks.push_back({.frame = 1, .x = 30, .y = 22});
+    motrack::test::changeProject(
+        document, [&](motrack::LegacyProject& project) { project.pointMasses.front().marks.push_back({.frame = 1, .x = 30, .y = 22}); });
     motrack::writeWorkspaceDocument(path, document);
     ASSERT_TRUE(window.loadProject(path));
     action->trigger();
@@ -1085,10 +1121,17 @@ TEST(Workspace, SavingRetainsMediaLocationsAfterTheOriginalProjectDirectoryIsRem
             ASSERT_TRUE(
                 QFile::copy(fixturePath(movie ? "vfr.mp4" : "frames/frame00.ppm"), temporary.filePath(QString("media/") + mediaName)));
             auto document = motrack::importTrackerDocument(fixturePath("image-sequence.trk"));
-            document.project.clip.mediaReferences.assign(movie ? 1u : 3u, (QString("../media/") + mediaName).toStdString());
-            document.project.clip.stepSize = 1;
-            document.project.clip.stepCount = movie ? 4 : 3;
-            document.project.clip.sourceFrameCount = movie ? 4 : 3;
+            motrack::test::changeProject(
+                document,
+                [&](motrack::LegacyProject& project)
+                { project.clip.mediaReferences.assign(movie ? 1u : 3u, (QString("../media/") + mediaName).toStdString()); });
+            motrack::test::changeProject(document,
+                                         [&](motrack::LegacyProject& project)
+                                         {
+                                             project.clip.stepSize = 1;
+                                             project.clip.stepCount = movie ? 4 : 3;
+                                             project.clip.sourceFrameCount = movie ? 4 : 3;
+                                         });
             document.movie = movie;
             const auto input = temporary.filePath("import/input.motrack");
             motrack::writeWorkspaceDocument(input, document);
@@ -1152,7 +1195,7 @@ TEST(Workspace, SavingRetainsMediaLocationsAfterTheOriginalProjectDirectoryIsRem
                 save->trigger();
             EXPECT_FALSE(window.isWindowModified());
             const auto saved = motrack::readWorkspaceDocument(destination);
-            EXPECT_EQ(saved.project.clip.mediaReferences,
+            EXPECT_EQ(motrack::test::reduced(saved.project).clip.mediaReferences,
                       std::vector<std::string>(movie ? 1u : 3u, (QString("../../media/") + mediaName).toStdString()));
             // A second Save As still uses the captured source locations, regardless of the old base.
             const auto second = temporary.filePath("second.motrack");
@@ -1176,11 +1219,16 @@ TEST(Workspace, SavesRestoredMissingMediaWithoutReopeningItsOriginalProject)
         ASSERT_TRUE(QDir(temporary.path()).mkpath("media"));
         ASSERT_TRUE(QDir(temporary.path()).mkpath("exports/deep"));
         auto document = motrack::importTrackerDocument(fixturePath("image-sequence.trk"));
-        document.project.clip.mediaReferences = {"../media/frame00.ppm"};
-        document.project.clip.firstFrame = 0;
-        document.project.clip.stepSize = 1;
-        document.project.clip.stepCount = 1;
-        document.project.clip.sourceFrameCount = 1;
+        motrack::test::changeProject(document,
+                                     [&](motrack::LegacyProject& project) { project.clip.mediaReferences = {"../media/frame00.ppm"}; });
+        motrack::test::changeProject(document,
+                                     [&](motrack::LegacyProject& project)
+                                     {
+                                         project.clip.firstFrame = 0;
+                                         project.clip.stepSize = 1;
+                                         project.clip.stepCount = 1;
+                                         project.clip.sourceFrameCount = 1;
+                                     });
         const auto input = temporary.filePath("import/input.motrack");
         motrack::writeWorkspaceDocument(input, document);
         motrack::MainWindow window;
@@ -1195,8 +1243,8 @@ TEST(Workspace, SavesRestoredMissingMediaWithoutReopeningItsOriginalProject)
         ASSERT_TRUE(window.saveWorkspace(target));
         EXPECT_FALSE(window.isWindowModified());
         const auto saved = motrack::readWorkspaceDocument(target);
-        EXPECT_EQ(saved.project.clip.mediaReferences, std::vector<std::string>{"../../media/frame00.ppm"});
-        const auto sequence = motrack::ImageSequence::open(target, saved.project.clip);
+        EXPECT_EQ(motrack::test::reduced(saved.project).clip.mediaReferences, std::vector<std::string>{"../../media/frame00.ppm"});
+        const auto sequence = motrack::ImageSequence::open(target, motrack::test::reduced(saved.project).clip);
         if (!sequence)
             FAIL() << "Saved restored media could not be reopened.";
         const auto frame = sequence->readStep(0);
@@ -1214,8 +1262,9 @@ TEST(Workspace, UnresolvedMediaRebasingKeepsTheExistingDestinationAndDirtyState)
 {
     QTemporaryDir temporary;
     auto document = motrack::importTrackerDocument(fixturePath("image-sequence.trk"));
-    document.project.clip.mediaReferences = {"https://example.invalid/frame.png"};
-    document.project.clip.stepCount = 1;
+    motrack::test::changeProject(
+        document, [&](motrack::LegacyProject& project) { project.clip.mediaReferences = {"https://example.invalid/frame.png"}; });
+    motrack::test::changeProject(document, [&](motrack::LegacyProject& project) { project.clip.stepCount = 1; });
     const auto input = temporary.filePath("input.motrack");
     motrack::writeWorkspaceDocument(input, document);
     motrack::MainWindow window;
@@ -1368,8 +1417,8 @@ TEST(Workspace, SavesStandaloneMediaBesideADirectoryEndingInExclamation)
         const auto destination = temporary.filePath("source!/saved.motrack");
         ASSERT_TRUE(window.saveWorkspace(destination));
         const auto saved = motrack::readWorkspaceDocument(destination);
-        ASSERT_EQ(saved.project.clip.mediaReferences.size(), 1u);
-        EXPECT_EQ(saved.project.clip.mediaReferences.front(), movie ? "movie.mp4" : "image.ppm");
+        ASSERT_EQ(motrack::test::reduced(saved.project).clip.mediaReferences.size(), 1u);
+        EXPECT_EQ(motrack::test::reduced(saved.project).clip.mediaReferences.front(), movie ? "movie.mp4" : "image.ppm");
         ASSERT_TRUE(window.loadProject(destination));
         ASSERT_TRUE(QTest::qWaitFor([canvas] { return canvas->accessibleName() == "Frame 0"; }));
         if (movie)
@@ -1380,7 +1429,7 @@ TEST(Workspace, SavesStandaloneMediaBesideADirectoryEndingInExclamation)
         }
         else
         {
-            const auto sequence = motrack::ImageSequence::open(destination, saved.project.clip);
+            const auto sequence = motrack::ImageSequence::open(destination, motrack::test::reduced(saved.project).clip);
             if (!sequence)
                 FAIL() << "Saved image sequence is missing.";
             const auto frame = sequence->readStep(0);
@@ -1414,7 +1463,7 @@ TEST(Workspace, ReopensASingleImageWithoutARecognizedFilenameExtension)
         EXPECT_EQ(canvas->accessibleName(), "Frame 0");
         const auto saved = motrack::readWorkspaceDocument(destination);
         EXPECT_FALSE(saved.movie);
-        const auto sequence = motrack::ImageSequence::open(destination, saved.project.clip);
+        const auto sequence = motrack::ImageSequence::open(destination, motrack::test::reduced(saved.project).clip);
         if (!sequence)
             FAIL() << "Saved image sequence is missing.";
         const auto frame = sequence->readStep(0);
@@ -1479,10 +1528,10 @@ TEST(Workspace, SavesAndReopensStandaloneMediaOpenedThroughFileAliases)
         ASSERT_TRUE(window.saveWorkspace(destination));
         const auto saved = motrack::readWorkspaceDocument(destination);
         EXPECT_EQ(saved.movie, movie);
-        ASSERT_EQ(saved.project.clip.mediaReferences.size(), 1u);
+        ASSERT_EQ(motrack::test::reduced(saved.project).clip.mediaReferences.size(), 1u);
         if (!movie)
         {
-            const auto sequence = motrack::ImageSequence::open(destination, saved.project.clip);
+            const auto sequence = motrack::ImageSequence::open(destination, motrack::test::reduced(saved.project).clip);
             if (!sequence)
                 FAIL() << "Saved image sequence is missing.";
             const auto frame = sequence->readStep(0);
@@ -1525,11 +1574,11 @@ TEST(Workspace, SavesAndReopensMediaThroughDirectoryAndProjectAliases)
         EXPECT_FALSE(window.isWindowModified());
         EXPECT_TRUE(QFileInfo(alias).isSymLink());
         const auto saved = motrack::readWorkspaceDocument(target);
-        ASSERT_EQ(saved.project.pointMasses.size(), 2u);
+        ASSERT_EQ(motrack::test::reduced(saved.project).pointMasses.size(), 2u);
         for (const auto& path : {destination, target})
         {
             SCOPED_TRACE(path.toStdString());
-            const auto sequence = motrack::ImageSequence::open(path, saved.project.clip);
+            const auto sequence = motrack::ImageSequence::open(path, motrack::test::reduced(saved.project).clip);
             if (!sequence)
                 FAIL() << "Saved media could not be reopened through the project or its alias.";
             for (int step = 0; step < 2; ++step)
@@ -1562,11 +1611,18 @@ TEST(Workspace, ResolvesDanglingSaveAliasesBeforeProtectingMissingMedia)
         ASSERT_TRUE(QFile::link(target, alias));
         auto document = motrack::importTrackerDocument(fixturePath("image-sequence.trk"));
         // The real target must be protected; a missing image sharing only the alias basename must not block saving.
-        document.project.clip.mediaReferences = {targetIsMedia ? "physical/actual.motrack" : "physical/alias.motrack"};
-        document.project.clip.firstFrame = 0;
-        document.project.clip.stepSize = 1;
-        document.project.clip.stepCount = 1;
-        document.project.clip.sourceFrameCount = 1;
+        motrack::test::changeProject(
+            document,
+            [&](motrack::LegacyProject& project)
+            { project.clip.mediaReferences = {targetIsMedia ? "physical/actual.motrack" : "physical/alias.motrack"}; });
+        motrack::test::changeProject(document,
+                                     [&](motrack::LegacyProject& project)
+                                     {
+                                         project.clip.firstFrame = 0;
+                                         project.clip.stepSize = 1;
+                                         project.clip.stepCount = 1;
+                                         project.clip.sourceFrameCount = 1;
+                                     });
         const auto input = temporary.filePath("input.motrack");
         motrack::writeWorkspaceDocument(input, document);
         motrack::MainWindow window;
@@ -1581,7 +1637,7 @@ TEST(Workspace, ResolvesDanglingSaveAliasesBeforeProtectingMissingMedia)
         if (!targetIsMedia)
         {
             const auto saved = motrack::readWorkspaceDocument(target);
-            EXPECT_EQ(saved.project.clip.mediaReferences, std::vector<std::string>{"alias.motrack"});
+            EXPECT_EQ(motrack::test::reduced(saved.project).clip.mediaReferences, std::vector<std::string>{"alias.motrack"});
             EXPECT_FALSE(QFileInfo::exists(temporary.filePath("physical/alias.motrack")));
         }
     }
@@ -1604,11 +1660,16 @@ TEST(Workspace, ProtectsMissingMediaReachedThroughDanglingAliases)
             if (!lateAlias)
                 ASSERT_TRUE(QFile::link(target, mediaAlias));
             auto document = motrack::importTrackerDocument(fixturePath("image-sequence.trk"));
-            document.project.clip.mediaReferences = {"missing.png"};
-            document.project.clip.firstFrame = 0;
-            document.project.clip.stepSize = 1;
-            document.project.clip.stepCount = 1;
-            document.project.clip.sourceFrameCount = 1;
+            motrack::test::changeProject(document,
+                                         [&](motrack::LegacyProject& project) { project.clip.mediaReferences = {"missing.png"}; });
+            motrack::test::changeProject(document,
+                                         [&](motrack::LegacyProject& project)
+                                         {
+                                             project.clip.firstFrame = 0;
+                                             project.clip.stepSize = 1;
+                                             project.clip.stepCount = 1;
+                                             project.clip.sourceFrameCount = 1;
+                                         });
             const auto input = temporary.filePath("input.motrack");
             motrack::writeWorkspaceDocument(input, document);
             motrack::MainWindow window;
@@ -1639,11 +1700,17 @@ TEST(Workspace, KeepsRestoredAliasBindingsAfterSavingAndRemovingTheOriginalDirec
         const auto media = temporary.filePath("media/frame00.ppm");
         const auto alias = temporary.filePath(directoryAlias ? "import/frames" : "import/frame00.ppm");
         auto document = motrack::importTrackerDocument(fixturePath("image-sequence.trk"));
-        document.project.clip.mediaReferences.assign(2, directoryAlias ? "frames/frame00.ppm" : "frame00.ppm");
-        document.project.clip.firstFrame = 0;
-        document.project.clip.stepSize = 1;
-        document.project.clip.stepCount = 2;
-        document.project.clip.sourceFrameCount = 2;
+        motrack::test::changeProject(document,
+                                     [&](motrack::LegacyProject& project)
+                                     { project.clip.mediaReferences.assign(2, directoryAlias ? "frames/frame00.ppm" : "frame00.ppm"); });
+        motrack::test::changeProject(document,
+                                     [&](motrack::LegacyProject& project)
+                                     {
+                                         project.clip.firstFrame = 0;
+                                         project.clip.stepSize = 1;
+                                         project.clip.stepCount = 2;
+                                         project.clip.sourceFrameCount = 2;
+                                     });
         const auto input = temporary.filePath("import/input.motrack");
         motrack::writeWorkspaceDocument(input, document);
         motrack::MainWindow window;
@@ -1671,8 +1738,9 @@ TEST(Workspace, KeepsRestoredAliasBindingsAfterSavingAndRemovingTheOriginalDirec
         const auto output = temporary.filePath("exports/second.motrack");
         ASSERT_TRUE(window.saveWorkspace(output));
         const auto saved = motrack::readWorkspaceDocument(output);
-        EXPECT_EQ(saved.project.clip.mediaReferences, (std::vector<std::string>{"../media/frame00.ppm", "../media/frame00.ppm"}));
-        const auto sequence = motrack::ImageSequence::open(output, saved.project.clip);
+        EXPECT_EQ(motrack::test::reduced(saved.project).clip.mediaReferences,
+                  (std::vector<std::string>{"../media/frame00.ppm", "../media/frame00.ppm"}));
+        const auto sequence = motrack::ImageSequence::open(output, motrack::test::reduced(saved.project).clip);
         if (!sequence)
             FAIL() << "Media restored through a removed alias could not be reopened.";
         const auto frame = sequence->readStep(0);
@@ -1691,11 +1759,15 @@ TEST(Workspace, RetainsDanglingDirectoryAliasTargetsAfterTheOriginalDirectoryIsR
     const auto alias = temporary.filePath("import/frames");
     ASSERT_TRUE(QFile::link(media, alias));
     auto document = motrack::importTrackerDocument(fixturePath("image-sequence.trk"));
-    document.project.clip.mediaReferences = {"frames/frame00.ppm"};
-    document.project.clip.firstFrame = 0;
-    document.project.clip.stepSize = 1;
-    document.project.clip.stepCount = 1;
-    document.project.clip.sourceFrameCount = 1;
+    motrack::test::changeProject(document,
+                                 [&](motrack::LegacyProject& project)
+                                 {
+                                     project.clip.mediaReferences = {"frames/frame00.ppm"};
+                                     project.clip.firstFrame = 0;
+                                     project.clip.stepSize = 1;
+                                     project.clip.stepCount = 1;
+                                     project.clip.sourceFrameCount = 1;
+                                 });
     const auto input = temporary.filePath("import/input.motrack");
     motrack::writeWorkspaceDocument(input, document);
     motrack::MainWindow window;
@@ -1709,8 +1781,8 @@ TEST(Workspace, RetainsDanglingDirectoryAliasTargetsAfterTheOriginalDirectoryIsR
     const auto output = temporary.filePath("exports/saved.motrack");
     ASSERT_TRUE(window.saveWorkspace(output));
     const auto saved = motrack::readWorkspaceDocument(output);
-    EXPECT_EQ(saved.project.clip.mediaReferences, std::vector<std::string>{"../restored/frame00.ppm"});
-    const auto sequence = motrack::ImageSequence::open(output, saved.project.clip);
+    EXPECT_EQ(motrack::test::reduced(saved.project).clip.mediaReferences, std::vector<std::string>{"../restored/frame00.ppm"});
+    const auto sequence = motrack::ImageSequence::open(output, motrack::test::reduced(saved.project).clip);
     if (!sequence)
         FAIL() << "Restored media from a dangling directory alias could not be reopened.";
     const auto frame = sequence->readStep(0);
@@ -1727,11 +1799,15 @@ TEST(Workspace, RejectsCyclicMediaDirectoriesAndSavesAfterRepairWithoutReopening
     ASSERT_TRUE(QFile::link(second, first));
     ASSERT_TRUE(QFile::link(first, second));
     auto document = motrack::importTrackerDocument(fixturePath("image-sequence.trk"));
-    document.project.clip.mediaReferences = {"first/frame.png"};
-    document.project.clip.firstFrame = 0;
-    document.project.clip.stepSize = 1;
-    document.project.clip.stepCount = 1;
-    document.project.clip.sourceFrameCount = 1;
+    motrack::test::changeProject(document,
+                                 [&](motrack::LegacyProject& project)
+                                 {
+                                     project.clip.mediaReferences = {"first/frame.png"};
+                                     project.clip.firstFrame = 0;
+                                     project.clip.stepSize = 1;
+                                     project.clip.stepCount = 1;
+                                     project.clip.sourceFrameCount = 1;
+                                 });
     const auto input = temporary.filePath("input.motrack");
     motrack::writeWorkspaceDocument(input, document);
     EXPECT_TRUE(motrack::resolveLocalMediaPath(input, "first/frame.png").isEmpty());
@@ -1763,7 +1839,7 @@ TEST(Workspace, RejectsCyclicMediaDirectoriesAndSavesAfterRepairWithoutReopening
     EXPECT_EQ(canvas->accessibleName(), "Frame 0");
     EXPECT_TRUE(settings->isEnabled());
     const auto saved = motrack::readWorkspaceDocument(destination);
-    const auto sequence = motrack::ImageSequence::open(destination, saved.project.clip);
+    const auto sequence = motrack::ImageSequence::open(destination, motrack::test::reduced(saved.project).clip);
     if (!sequence)
         FAIL() << "Repaired media directory could not be reopened.";
     const auto frame = sequence->readStep(0);
@@ -1832,23 +1908,23 @@ TEST(Workspace, RetainsTrackIdentityThroughDesktopUndoAndReopen)
     vector->trigger();
     const auto path = temporary.filePath("identities.motrack");
     ASSERT_TRUE(window.saveWorkspace(path));
-    const auto saved = motrack::readWorkspaceDocument(path).project;
+    const auto saved = motrack::test::reduced(motrack::readWorkspaceDocument(path).project);
     ASSERT_EQ(saved.pointMasses.size(), 2u);
     ASSERT_EQ(saved.vectors.size(), 1u);
-    EXPECT_NE(saved.pointMasses.front().id, saved.pointMasses.back().id);
+    EXPECT_NE(saved.pointMasses.front().id, motrack::test::reduced(saved).pointMasses.back().id);
     undo->trigger();
     redo->trigger();
     ASSERT_TRUE(window.saveWorkspace(path));
-    EXPECT_EQ(motrack::readWorkspaceDocument(path).project.vectors.front().id, saved.vectors.front().id);
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(path).project).vectors.front().id, saved.vectors.front().id);
     ASSERT_TRUE(window.loadProject(path));
     vector->trigger();
     ASSERT_TRUE(window.saveWorkspace(path));
-    const auto reopened = motrack::readWorkspaceDocument(path).project;
-    EXPECT_EQ(reopened.pointMasses.front().id, saved.pointMasses.front().id);
-    EXPECT_EQ(reopened.pointMasses.back().id, saved.pointMasses.back().id);
+    const auto reopened = motrack::test::reduced(motrack::readWorkspaceDocument(path).project);
+    EXPECT_EQ(reopened.pointMasses.front().id, motrack::test::reduced(saved).pointMasses.front().id);
+    EXPECT_EQ(reopened.pointMasses.back().id, motrack::test::reduced(saved).pointMasses.back().id);
     ASSERT_EQ(reopened.vectors.size(), 2u);
-    EXPECT_EQ(reopened.vectors.front().id, saved.vectors.front().id);
-    EXPECT_GT(reopened.vectors.back().id, saved.vectors.front().id);
+    EXPECT_EQ(reopened.vectors.front().id, motrack::test::reduced(saved).vectors.front().id);
+    EXPECT_GT(reopened.vectors.back().id, motrack::test::reduced(saved).vectors.front().id);
 }
 
 TEST(Workspace, PromptsToSaveAnUndoneCreationAndDoesNotReuseItsIdentityAfterReopen)
@@ -1861,7 +1937,7 @@ TEST(Workspace, PromptsToSaveAnUndoneCreationAndDoesNotReuseItsIdentityAfterReop
         ASSERT_TRUE(window.loadProject(fixturePath("point-mass.trk")));
         const auto path = temporary.filePath("identity.motrack");
         ASSERT_TRUE(window.saveWorkspace(path));
-        const auto originalCounter = motrack::readWorkspaceDocument(path).project.nextTrackId;
+        const auto originalCounter = motrack::test::reduced(motrack::readWorkspaceDocument(path).project).nextTrackId;
         auto* create = window.findChild<QAction*>(action);
         auto* undo = window.findChild<QAction*>("undoEdit");
         ASSERT_TRUE(create && undo);
@@ -1884,12 +1960,12 @@ TEST(Workspace, PromptsToSaveAnUndoneCreationAndDoesNotReuseItsIdentityAfterReop
                            });
         EXPECT_TRUE(window.close());
         EXPECT_TRUE(prompted);
-        EXPECT_EQ(motrack::readWorkspaceDocument(path).project.nextTrackId, originalCounter + 1);
+        EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(path).project).nextTrackId, originalCounter + 1);
         ASSERT_TRUE(window.loadProject(path));
         create->trigger();
         ASSERT_TRUE(window.saveWorkspace(path));
-        const auto project = motrack::readWorkspaceDocument(path).project;
-        const auto newId = project.vectors.empty() ? project.pointMasses.back().id : project.vectors.back().id;
+        const auto project = motrack::test::reduced(motrack::readWorkspaceDocument(path).project);
+        const auto newId = project.vectors.empty() ? motrack::test::reduced(project).pointMasses.back().id : project.vectors.back().id;
         EXPECT_GT(newId, originalCounter);
     }
 }
@@ -1898,7 +1974,8 @@ TEST(Workspace, DisablesCreationWhenTheSavedIdentityCounterIsExhausted)
 {
     QTemporaryDir temporary;
     motrack::WorkspaceDocument document;
-    document.project.nextTrackId = std::numeric_limits<motrack::TrackId>::max();
+    motrack::test::changeProject(
+        document, [&](motrack::LegacyProject& project) { project.nextTrackId = std::numeric_limits<motrack::TrackId>::max(); });
     const auto path = temporary.filePath("exhausted.motrack");
     motrack::writeWorkspaceDocument(path, document);
     motrack::MainWindow window;
@@ -1948,13 +2025,13 @@ TEST(Workspace, ProcessesEventsDuringSaveWithoutMarkingNewerEditsSaved)
     EXPECT_FALSE(window.saveWorkspace(path));
     EXPECT_TRUE(processed);
     EXPECT_TRUE(window.isWindowModified());
-    EXPECT_EQ(motrack::readWorkspaceDocument(path).project.pointMasses.size(), 2u);
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(path).project).pointMasses.size(), 2u);
     undo->trigger();
     undo->trigger(); // Back to A, but the file now contains B: it must still be dirty.
     EXPECT_TRUE(window.isWindowModified());
     ASSERT_TRUE(window.saveWorkspace(path));
     EXPECT_FALSE(window.isWindowModified());
-    EXPECT_EQ(motrack::readWorkspaceDocument(path).project.pointMasses.size(), 1u);
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(path).project).pointMasses.size(), 1u);
 }
 
 TEST(Workspace, AppliesPreparedOpensAfterSavingAndRejectsCanceledResults)
@@ -2021,7 +2098,7 @@ TEST(Workspace, AppliesPreparedOpensAfterSavingAndRejectsCanceledResults)
                 }
                 if (!failSave)
                 {
-                    EXPECT_EQ(motrack::readWorkspaceDocument(path).project.pointMasses.front().mass, 125.5);
+                    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(path).project).pointMasses.front().mass, 125.5);
                 }
             }
         }
@@ -2055,7 +2132,7 @@ TEST(Workspace, DoesNotApplySaveCompletionToAReplacementDocument)
     EXPECT_FALSE(window.saveWorkspace(path));
     EXPECT_TRUE(window.windowTitle().contains("point-mass.trk"));
     EXPECT_FALSE(window.isWindowModified());
-    EXPECT_EQ(motrack::readWorkspaceDocument(path).project.pointMasses.front().mass, 125.5);
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(path).project).pointMasses.front().mass, 125.5);
 }
 
 TEST(Workspace, KeepsOnlySuccessfulSaveAsDestinationsAndCheckpoints)
@@ -2099,12 +2176,13 @@ TEST(Workspace, KeepsOnlySuccessfulSaveAsDestinationsAndCheckpoints)
         EXPECT_EQ(QFile::exists(destination), !failWrite);
         if (!failWrite)
         {
-            EXPECT_EQ(motrack::readWorkspaceDocument(destination).project.pointMasses.size(), 2u);
+            EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(destination).project).pointMasses.size(), 2u);
         }
         save->trigger();
         EXPECT_FALSE(window.isWindowModified());
-        EXPECT_EQ(motrack::readWorkspaceDocument(failWrite ? original : destination).project.pointMasses.size(), 1u);
-        EXPECT_EQ(motrack::readWorkspaceDocument(original).project.pointMasses.size(), 1u);
+        EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(failWrite ? original : destination).project).pointMasses.size(),
+                  1u);
+        EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(original).project).pointMasses.size(), 1u);
     }
 }
 
@@ -2180,7 +2258,7 @@ TEST(Workspace, EditsAndSavesTheSelectedMass)
     window.show();
     const auto imported = temporary.filePath("imported.trk");
     ASSERT_TRUE(QFile::copy(fixturePath("point-mass.trk"), imported));
-    const auto original = motrack::importTrackerDocument(imported).trackerSource;
+    const auto original = motrack::test::source(motrack::importTrackerDocument(imported));
     if (!original.has_value())
     {
         FAIL() << "Expected preserved Tracker source.";
@@ -2203,34 +2281,34 @@ TEST(Workspace, EditsAndSavesTheSelectedMass)
     const auto path = temporary.filePath("mass.motrack");
     ASSERT_TRUE(window.saveWorkspace(path));
     const auto saved = motrack::readWorkspaceDocument(path);
-    EXPECT_EQ(saved.project.massUnit, "g");
-    ASSERT_EQ(saved.project.pointMasses.size(), 1u);
-    EXPECT_DOUBLE_EQ(saved.project.pointMasses.front().mass, 250.25);
-    if (!saved.trackerSource.has_value())
+    EXPECT_EQ(motrack::test::reduced(saved.project).massUnit, "g");
+    ASSERT_EQ(motrack::test::reduced(saved.project).pointMasses.size(), 1u);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(saved.project).pointMasses.front().mass, 250.25);
+    if (!motrack::test::source(saved).has_value())
     {
         FAIL() << "Expected preserved Tracker source.";
     }
-    EXPECT_EQ(saved.trackerSource->xml, original->xml);
+    EXPECT_EQ(motrack::test::requiredSource(saved).xml, original->xml);
     ASSERT_TRUE(QFile::remove(imported));
     motrack::MainWindow reopened;
     ASSERT_TRUE(reopened.loadProject(path));
     const auto copy = temporary.filePath("reopened.motrack");
     ASSERT_TRUE(reopened.saveWorkspace(copy));
     const auto resaved = motrack::readWorkspaceDocument(copy);
-    if (!resaved.trackerSource.has_value())
+    if (!motrack::test::source(resaved).has_value())
     {
         FAIL() << "Expected preserved Tracker source.";
     }
-    EXPECT_EQ(resaved.trackerSource->xml, original->xml);
-    EXPECT_DOUBLE_EQ(resaved.project.pointMasses.front().mass, 250.25);
+    EXPECT_EQ(motrack::test::requiredSource(resaved).xml, original->xml);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(resaved.project).pointMasses.front().mass, 250.25);
     EXPECT_FALSE(reopened.loadProject(imported));
     ASSERT_TRUE(reopened.saveWorkspace(copy));
     const auto afterFailedOpen = motrack::readWorkspaceDocument(copy);
-    if (!afterFailedOpen.trackerSource.has_value())
+    if (!motrack::test::source(afterFailedOpen).has_value())
     {
         FAIL() << "Expected preserved Tracker source.";
     }
-    EXPECT_EQ(afterFailedOpen.trackerSource->xml, original->xml);
+    EXPECT_EQ(motrack::test::requiredSource(afterFailedOpen).xml, original->xml);
 }
 
 TEST(Workspace, CreatesEditsRepeatsAndReopensVectorTracks)
@@ -2265,8 +2343,8 @@ TEST(Workspace, CreatesEditsRepeatsAndReopensVectorTracks)
     const auto path = temporary.filePath("edited-vectors.motrack");
     ASSERT_TRUE(window.saveWorkspace(path));
     auto saved = motrack::readWorkspaceDocument(path);
-    ASSERT_EQ(saved.project.vectors.size(), 1u);
-    const auto& samples = saved.project.vectors.front().samples;
+    ASSERT_EQ(motrack::test::reduced(saved.project).vectors.size(), 1u);
+    const auto samples = motrack::test::reduced(saved.project).vectors.front().samples;
     ASSERT_EQ(samples.size(), 2u);
     EXPECT_EQ(samples.front().frame, 0);
     EXPECT_EQ(samples.back().frame, 2);
@@ -2304,11 +2382,11 @@ TEST(Workspace, CreatesEditsRepeatsAndReopensVectorTracks)
     ASSERT_TRUE(window.saveWorkspace(path));
     ASSERT_TRUE(window.loadProject(path));
     saved = motrack::readWorkspaceDocument(path);
-    ASSERT_EQ(saved.project.vectors.size(), 1u);
-    EXPECT_EQ(saved.project.vectors.front().name, "Force");
-    EXPECT_DOUBLE_EQ(saved.project.vectors.front().samples.front().tailX, 2);
-    EXPECT_DOUBLE_EQ(saved.project.vectors.front().samples.front().componentX, -1);
-    EXPECT_EQ(saved.project.pointMasses.front().marks.size(), 2u);
+    ASSERT_EQ(motrack::test::reduced(saved.project).vectors.size(), 1u);
+    EXPECT_EQ(motrack::test::reduced(saved.project).vectors.front().name, "Force");
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(saved.project).vectors.front().samples.front().tailX, 2);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(saved.project).vectors.front().samples.front().componentX, -1);
+    EXPECT_EQ(motrack::test::reduced(saved.project).pointMasses.front().marks.size(), 2u);
     picker->setCurrentIndex(1);
     EXPECT_FALSE(window.findChild<QAction*>("autoTracker")->isEnabled());
     picker->setCurrentIndex(0);
@@ -2349,7 +2427,7 @@ TEST(Workspace, CancelsPartialVectorsOnFrameTrackToolAndEscapeChanges)
     EXPECT_TRUE(window.statusBar()->currentMessage().isEmpty());
     ASSERT_TRUE(window.saveWorkspace(path));
     auto saved = motrack::readWorkspaceDocument(path);
-    EXPECT_TRUE(saved.project.vectors.front().samples.empty());
+    EXPECT_TRUE(motrack::test::reduced(saved.project).vectors.front().samples.empty());
     // A real mouse click starts a new vector after Escape; it must not finish the old one.
     QTest::mouseClick(canvas, Qt::LeftButton, Qt::ShiftModifier, canvas->rect().center());
     EXPECT_FALSE(window.isWindowModified());
@@ -2361,8 +2439,8 @@ TEST(Workspace, CancelsPartialVectorsOnFrameTrackToolAndEscapeChanges)
     canvas->pick({2, 2}, true);
     ASSERT_TRUE(window.saveWorkspace(path));
     saved = motrack::readWorkspaceDocument(path);
-    ASSERT_EQ(saved.project.vectors.front().samples.size(), 1u);
-    EXPECT_EQ(saved.project.vectors.front().samples.front().frame, 2);
+    ASSERT_EQ(motrack::test::reduced(saved.project).vectors.front().samples.size(), 1u);
+    EXPECT_EQ(motrack::test::reduced(saved.project).vectors.front().samples.front().frame, 2);
 }
 
 TEST(Workspace, MarksASelectedPointMassAdvancesAndSupportsUndo)

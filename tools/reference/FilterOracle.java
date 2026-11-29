@@ -784,7 +784,7 @@ public final class FilterOracle {
     public static void main(String[] args) {
         try {
             if (args.length != 1) throw new IllegalArgumentException("Usage: FilterOracle output.json");
-            if (!OSPRuntime.VERSION.equals("6.3.5")) throw new IllegalStateException("Expected Tracker 6.3.5");
+            if (!OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION"))) throw new IllegalStateException("Expected Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION"));
             List<Object> registry = new ArrayList<>();
             for (String name : REGISTRY) registry.add(CORE + name);
             List<Object> results = new ArrayList<>();

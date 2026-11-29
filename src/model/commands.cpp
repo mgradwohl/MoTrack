@@ -43,6 +43,17 @@ class DocumentEditor
         document.m_Parts.nextObjectId = nextObjectId;
         document.m_Parts.countdownLowWater = countdownLowWater;
     }
+
+    static MediaExtension& media(TrackerDocument& document) noexcept
+    {
+        return document.m_Parts.media;
+    }
+
+    /// A document a command produces has its original's baseline, so it shares the readings taken from it.
+    static void shareBaselines(TrackerDocument& document, const TrackerDocument& original) noexcept
+    {
+        document.m_Baselines = original.m_Baselines;
+    }
 };
 
 static_assert(std::is_nothrow_move_constructible_v<Command> && std::is_nothrow_move_assignable_v<Command>,
@@ -51,9 +62,20 @@ static_assert(std::is_nothrow_move_constructible_v<Command> && std::is_nothrow_m
 namespace
 {
 
-std::unexpected<CommandError> refuse(CommandErrorCode code, std::string message)
+std::unexpected<CommandError> refuse(CommandErrorCode code, std::string message, std::optional<FieldRefusal> refusal = std::nullopt)
 {
-    return std::unexpected(CommandError{.code = code, .message = std::move(message)});
+    return std::unexpected(CommandError{.code = code, .message = std::move(message), .refusal = refusal});
+}
+
+// `validateField` checks exactly the values a `SetField` writes.
+static_assert(std::is_same_v<CommandValue, FieldInput>);
+
+/// Why `validateField` refuses a value that a new command writes; nothing when it accepts it.
+std::optional<FieldRefusal>
+domainRefusal(Family family, std::string_view field, const CommandValue& value, ValueForm form = ValueForm::Whole)
+{
+    const auto valid = validateField(family, field, value, form);
+    return valid ? std::nullopt : std::optional(valid.error());
 }
 
 template <typename T> CommandValue fromRead(const Read<T>& value)
@@ -281,11 +303,6 @@ bool fitsRole(const ObjectSlot& object)
     return kind && kind->role == object.role;
 }
 
-bool typedTrack(const ObjectSlot& object)
-{
-    return object.role == Role::Track && (object.family() == Family::PointMass || object.family() == Family::Vector);
-}
-
 /// The working copy a command edits: the document's parts, its graph (copied on the first change) and its issues.
 struct Working
 {
@@ -370,6 +387,106 @@ bool baselineKeyFrames(const TrackerDocument& original, ObjectId id, const Comma
     return sameValue(value, baseline ? fromRead(baseline->keyFrames) : CommandValue(osp::DecodeError::Missing));
 }
 
+/// Whether a point mass holds the key list its baseline reads, which stands for the baseline's key frames; a created
+/// point mass has no baseline and reads as unsaved.
+///
+/// One baseline reading is ambiguous: a saved empty list, which Tracker loads as "every mark is a key frame". The same
+/// empty list is what B1's key rule leaves when every one of those marks is gone and no key frame remains. The marks
+/// tell the two apart, since the rule keeps the baseline's frames only while the baseline's marks are there: the list
+/// stands for the baseline's frames while a baseline mark other than `edited` exists. `edited` is the frame a command
+/// is changing, whose mark may already have changed; when it is the only baseline frame, `editedWasKey` decides.
+bool holdsBaselineKeys(const PointMassState& state, const BaselinePointMass* baseline, std::int32_t edited, bool editedWasKey)
+{
+    if (baseline == nullptr)
+    {
+        return !state.keyFrames && state.keyFrames.error() == osp::DecodeError::Missing;
+    }
+    if (state.keyFrames != baseline->state.keyFrames)
+    {
+        return false;
+    }
+    if (!state.keyFrames || !state.keyFrames->empty() || baseline->keys.empty())
+    {
+        return true;
+    }
+    const auto probe = std::ranges::find_if(baseline->keys, [edited](std::int32_t frame) { return frame != edited; });
+    return probe != baseline->keys.end() ? state.marks.find(*probe) != nullptr : editedWasKey;
+}
+
+/// Whether `frame` is one of a point mass's key frames: of the baseline's while it holds the baseline's reading, else
+/// of the list it holds, which commands keep in ascending order. For a frame whose mark has not changed yet.
+bool keyFrameMember(const PointMassState& state, const BaselinePointMass* baseline, std::int32_t frame)
+{
+    if (holdsBaselineKeys(state, baseline, frame, state.marks.find(frame) != nullptr))
+    {
+        return baseline != nullptr && std::ranges::binary_search(baseline->keys, frame);
+    }
+    return state.keyFrames && std::ranges::binary_search(*state.keyFrames, frame);
+}
+
+/// Adds or removes one key frame of a point mass (`SetField` of `keyFrames` with an element key and boolean values).
+/// The list becomes the baseline's own reading again whenever its frames are the baseline's, and unsaved for a created
+/// point mass without key frames, as B1's key rule gives it; otherwise it lists the frames in ascending order.
+std::expected<Command, CommandError>
+applyKeyFrame(Working& working, ObjectSlot& object, const SetField& set, std::int32_t frame, const FieldDescriptor& field)
+{
+    const auto* before = std::get_if<bool>(&set.before);
+    const auto* after = std::get_if<bool>(&set.after);
+    if (before == nullptr || after == nullptr)
+    {
+        return refuse(CommandErrorCode::InvalidValue, "A key frame is present or absent.");
+    }
+    const auto& state = std::get<PointMassState>(*object.value);
+    const auto baseline = baselineReading(working.original, set.object);
+    const std::vector<std::int32_t> none;
+    const auto& baselineKeys = baseline ? baseline->keys : none;
+    // The frame's mark may already have changed in this batch, so the command's own `before` stands for it.
+    const bool onBaseline = holdsBaselineKeys(state, baseline.get(), frame, *before);
+    auto keys = onBaseline ? baselineKeys : state.keyFrames ? *state.keyFrames : none;
+    if (std::ranges::binary_search(keys, frame) != *before)
+    {
+        return refuse(CommandErrorCode::StaleValue, "The field 'keyFrames' no longer holds the command's expected value.");
+    }
+    if (*after == *before)
+    {
+        return refuse(CommandErrorCode::NoChange, "The command does not change the field 'keyFrames'.");
+    }
+    // The element command that undoes this one restores the list exactly when the list is in the form this function
+    // gives it. Any other list (one a whole-list command set to the baseline's frames) is restored as a whole.
+    const bool canonical = onBaseline || (state.keyFrames && keys != baselineKeys);
+    const auto place = std::ranges::lower_bound(keys, frame);
+    if (*after)
+    {
+        keys.insert(place, frame);
+    }
+    else
+    {
+        keys.erase(place);
+    }
+    auto previous = state.keyFrames;
+    auto next = state;
+    if (keys == baselineKeys)
+    {
+        next.keyFrames = baseline ? baseline->state.keyFrames : missing<std::vector<std::int32_t>>();
+    }
+    else
+    {
+        next.keyFrames = std::move(keys);
+    }
+    auto written = fromRead(next.keyFrames);
+    object.value = std::make_shared<const TypedValue>(std::move(next));
+    if (field.facet && !working.editGraph().markChanged({.object = set.object, .facet = *field.facet}))
+    {
+        return refuse(CommandErrorCode::GraphRefused, "The dependency graph does not hold the object.");
+    }
+    if (canonical)
+    {
+        return SetField{.object = set.object, .field = set.field, .frame = set.frame, .before = *after, .after = *before};
+    }
+    return SetField{
+        .object = set.object, .field = set.field, .frame = std::nullopt, .before = std::move(written), .after = fromRead(previous)};
+}
+
 std::expected<Command, CommandError> applySet(Working& working, const SetField& set, ApplyMode mode)
 {
     auto* object = working.live(set.object);
@@ -384,9 +501,16 @@ std::expected<Command, CommandError> applySet(Working& working, const SetField& 
         return refuse(CommandErrorCode::UnknownField,
                       "No command edits the field '" + set.field + "' of a " + std::string(familyName(family)) + ".");
     }
-    if ((field->kind == FieldKind::FrameKeyed) != set.frame.has_value() || (mode == ApplyMode::New && set.frame && *set.frame < 0))
+    // A point mass's key frames are also addressed one frame at a time, so that a mark's command stays small.
+    const bool keyFrame = set.frame.has_value() && family == Family::PointMass && field->id == "keyFrames";
+    if ((!keyFrame && (field->kind == FieldKind::FrameKeyed) != set.frame.has_value()) ||
+        (mode == ApplyMode::New && set.frame && *set.frame < 0))
     {
         return refuse(CommandErrorCode::InvalidElement, "The element key does not fit the field '" + set.field + "'.");
+    }
+    if (keyFrame && set.frame)
+    {
+        return applyKeyFrame(working, *object, set, *set.frame, *field);
     }
     const auto current = fieldValue(*object->value, set.field, set.frame).value_or(CommandValue{});
     if (!sameValue(current, set.before))
@@ -459,26 +583,14 @@ std::expected<Command, CommandError> applyRemove(Working& working, const Remove&
     {
         return refuse(CommandErrorCode::GraphRefused, std::string(errorMessage(removed.error().code)));
     }
-    Insert inverse{
-        .object = object, .position = *index, .trackPosition = std::nullopt, .dependencies = {}, .restores = *std::move(removed)};
+    Insert inverse{.object = object, .position = *index, .dependencies = {}, .restores = *std::move(removed)};
     const auto owned = std::ranges::stable_partition(working.issues, [&](const ReferenceIssue& issue) { return issue.owner != object.id; });
     inverse.issues.assign(owned.begin(), owned.end());
     working.issues.erase(owned.begin(), owned.end());
-    auto& order = working.parts.trackOrder;
-    if (const auto found = std::ranges::find(order, object.id); found != order.end())
+    // A bound object returns to the slot it keeps, an unbound one to the index the history entry recorded.
+    if (remove.restoreAt && !object.binding)
     {
-        inverse.trackPosition = static_cast<std::size_t>(found - order.begin());
-        order.erase(found);
-    }
-    // The track list position comes from the history entry; a bound object returns to the slot it keeps, an unbound one
-    // to the index the entry recorded.
-    if (remove.restoreAt)
-    {
-        inverse.trackPosition = remove.restoreAt->trackPosition;
-        if (!object.binding)
-        {
-            inverse.position = remove.restoreAt->position;
-        }
+        inverse.position = remove.restoreAt->position;
     }
     if (object.binding)
     {
@@ -513,21 +625,32 @@ std::expected<void, CommandError> addNewObject(Working& working, const Insert& i
             if (field.kind == FieldKind::FrameKeyed)
             {
                 bool valid = true;
+                // Why `validateField` refuses the first element that is at fault; none for a negative frame.
+                std::optional<FieldRefusal> refusal;
                 std::visit(
                     [&](const auto& state)
                     {
                         seriesField(state,
                                     [&](const auto& series)
                                     {
-                                        series.forEach([&](std::int32_t frame, const auto& element)
-                                                       { valid = valid && frame >= 0 && !element.node && finite(element.value); });
+                                        series.forEach(
+                                            [&](std::int32_t frame, const auto& element)
+                                            {
+                                                const bool accepted = frame >= 0 && !element.node && finite(element.value);
+                                                if (valid && !accepted && frame >= 0)
+                                                {
+                                                    refusal = domainRefusal(family, field.id, CommandValue(element));
+                                                }
+                                                valid = valid && accepted;
+                                            });
                                     });
                     },
                     *object.value);
                 if (!valid)
                 {
                     return refuse(CommandErrorCode::InvalidValue,
-                                  "A new object's elements must be finite, at loaded frames, without nodes.");
+                                  "A new object's elements must be finite, at loaded frames, without nodes.",
+                                  refusal);
                 }
                 continue;
             }
@@ -537,13 +660,16 @@ std::expected<void, CommandError> addNewObject(Working& working, const Insert& i
             if (field.commandEdits && !(missing && !field.label) && !validNewValue(family, field, value))
             {
                 return refuse(CommandErrorCode::InvalidValue,
-                              "A new object's field '" + std::string(field.id) + "' fails its domain check.");
+                              "A new object's field '" + std::string(field.id) + "' fails its domain check.",
+                              domainRefusal(family, field.id, value));
             }
             // Fields no command edits stay unsaved (a created clip has no frame shift, a created clip control no rate),
             // except the fixed flags a new calibration chooses.
             if (!field.commandEdits && !missing && !(family == Family::Coordinates && std::holds_alternative<bool>(value)))
             {
-                return refuse(CommandErrorCode::InvalidValue, "A new object saves no value for the field '" + std::string(field.id) + "'.");
+                return refuse(CommandErrorCode::InvalidValue,
+                              "A new object saves no value for the field '" + std::string(field.id) + "'.",
+                              domainRefusal(family, field.id, value));
             }
         }
     }
@@ -648,11 +774,9 @@ std::expected<Command, CommandError> applyInsert(Working& working, const Insert&
         return refuse(CommandErrorCode::InvalidIdentity, "The inserted identity is already live.");
     }
     const auto& parts = working.parts;
-    if (typedTrack(object) != insert.trackPosition.has_value() ||
-        (insert.trackPosition && *insert.trackPosition > parts.trackOrder.size()) ||
-        (!insert.restores && insert.position > parts.objects.size()))
+    if (!insert.restores && insert.position > parts.objects.size())
     {
-        return refuse(CommandErrorCode::InvalidPosition, "The insertion position is past the end, or a track position is wrong.");
+        return refuse(CommandErrorCode::InvalidPosition, "The insertion position is past the end.");
     }
     if (object.role != Role::Track && std::ranges::any_of(parts.objects,
                                                           [&](const ObjectSlot& slot)
@@ -672,12 +796,7 @@ std::expected<Command, CommandError> applyInsert(Working& working, const Insert&
     {
         return std::unexpected(std::move(added.error()));
     }
-    if (insert.trackPosition)
-    {
-        auto& order = working.parts.trackOrder;
-        order.insert(order.begin() + static_cast<std::ptrdiff_t>(*insert.trackPosition), object.id);
-    }
-    return Remove{.object = object.id, .restoreAt = Placement{.position = insert.position, .trackPosition = insert.trackPosition}};
+    return Remove{.object = object.id, .restoreAt = Placement{.position = insert.position}};
 }
 
 std::expected<Command, CommandError> applyBatch(Working& working, const Batch& batch, ApplyMode mode)
@@ -701,6 +820,24 @@ std::expected<Command, CommandError> applyBatch(Working& working, const Batch& b
     return inverse;
 }
 
+/// A refused `SetField` with the reason `validateField` gives, when a new command's value failed its domain check.
+/// A refused command changed nothing, so the object and its family are still the ones the check saw.
+std::expected<Command, CommandError>
+withFieldRefusal(Working& working, const SetField& set, ApplyMode mode, std::expected<Command, CommandError> result)
+{
+    if (!result && result.error().code == CommandErrorCode::InvalidValue && mode == ApplyMode::New)
+    {
+        if (const auto* object = working.live(set.object))
+        {
+            // An element key on a frame list addresses one item of it (a key frame of a point mass).
+            const auto* semantics = fieldSemantics(object->family(), set.field);
+            const bool item = set.frame.has_value() && semantics != nullptr && semantics->domain.kind == DomainKind::FrameList;
+            result.error().refusal = domainRefusal(object->family(), set.field, set.after, item ? ValueForm::Element : ValueForm::Whole);
+        }
+    }
+    return result;
+}
+
 std::expected<Command, CommandError> applyCommand(Working& working, const Command& command, ApplyMode mode)
 {
     return std::visit(
@@ -709,7 +846,7 @@ std::expected<Command, CommandError> applyCommand(Working& working, const Comman
             using Item = std::decay_t<decltype(item)>;
             if constexpr (std::is_same_v<Item, SetField>)
             {
-                return applySet(working, item, mode);
+                return withFieldRefusal(working, item, mode, applySet(working, item, mode));
             }
             else if constexpr (std::is_same_v<Item, Insert>)
             {
@@ -755,45 +892,6 @@ std::expected<void, CommandError> checkClip(const TrackerDocument& before, const
         return refuse(CommandErrorCode::TimingInvariant, "The clip would extend past the source frames.");
     }
     return {};
-}
-
-/// The key frames B1's mark export writes for a point mass whose marks become `marks`.
-Read<std::vector<std::int32_t>> keyFramesFor(const TrackerDocument& document, ObjectId id, const FrameSeries<Mark>& marks)
-{
-    if (const auto baseline = baselinePointMass(document, id))
-    {
-        const auto baselineKeys = loadedKeyFrames(*baseline);
-        std::set<std::int32_t> keys(baselineKeys.begin(), baselineKeys.end());
-        baseline->marks.forEach(
-            [&](std::int32_t frame, const FrameElement<Mark>& /*mark*/)
-            {
-                if (marks.find(frame) == nullptr)
-                {
-                    keys.erase(frame);
-                }
-            });
-        marks.forEach(
-            [&](std::int32_t frame, const FrameElement<Mark>& mark)
-            {
-                if (const auto* original = baseline->marks.find(frame); original == nullptr || original->value != mark.value)
-                {
-                    keys.insert(frame);
-                }
-            });
-        if (std::ranges::equal(keys, baselineKeys))
-        {
-            return baseline->keyFrames;
-        }
-        return std::vector<std::int32_t>(keys.begin(), keys.end());
-    }
-    // A created point mass: every mark is a key frame, and one without marks saves none.
-    std::vector<std::int32_t> keys;
-    marks.forEach([&](std::int32_t frame, const FrameElement<Mark>& /*mark*/) { keys.push_back(frame); });
-    if (keys.empty())
-    {
-        return missing<std::vector<std::int32_t>>();
-    }
-    return keys;
 }
 
 } // namespace
@@ -879,8 +977,10 @@ std::expected<PreparedCommand, CommandError> prepare(const TrackerDocument& docu
         return std::unexpected(std::move(checked.error()));
     }
     auto graph = working.takeGraph();
-    return PreparedCommand{.document = DocumentEditor::make(std::move(working.parts), std::move(graph), std::move(working.issues)),
-                           .inverse = *std::move(inverse)};
+    PreparedCommand prepared{.document = DocumentEditor::make(std::move(working.parts), std::move(graph), std::move(working.issues)),
+                             .inverse = *std::move(inverse)};
+    DocumentEditor::shareBaselines(prepared.document, document);
+    return prepared;
 }
 
 TrackerDocument installedValue(TrackerDocument incoming, const TrackerDocument& outgoing)
@@ -895,6 +995,26 @@ TrackerDocument installedValue(TrackerDocument incoming, const TrackerDocument& 
     graph->markAllChanged(Revision{.value = outgoing.graph().revision().value + 1});
     DocumentEditor::setGraph(incoming, std::move(graph));
     return incoming;
+}
+
+TrackerDocument replacementValue(TrackerDocument incoming, const TrackerDocument& outgoing)
+{
+    auto graph = std::make_shared<DependencyGraph>(incoming.graph());
+    graph->markAllChanged(Revision{.value = outgoing.graph().revision().value + 1});
+    DocumentEditor::setGraph(incoming, std::move(graph));
+    return incoming;
+}
+
+TrackerDocument adoptMediaExtent(TrackerDocument document, std::optional<std::int32_t> sourceFrameCount)
+{
+    DocumentEditor::media(document).sourceFrameCount = sourceFrameCount;
+    return document;
+}
+
+TrackerDocument resolveArchiveMedia(TrackerDocument document, std::vector<std::string> references)
+{
+    DocumentEditor::media(document).references = std::move(references);
+    return document;
 }
 
 std::optional<ObjectId> freshIdentity(const TrackerDocument& document, AllocationRange range)
@@ -996,17 +1116,7 @@ std::optional<Insert> createTrack(const TrackerDocument& document, Family family
     }
     auto value = family == Family::PointMass ? TypedValue(PointMassState{.name = std::move(name), .mass = 1.0})
                                              : TypedValue(VectorState{.name = std::move(name)});
-    // After the last track of its family: the track list shows point masses, then vectors.
-    const auto order = document.trackOrder();
-    std::size_t trackPosition = family == Family::PointMass ? 0 : order.size();
-    for (std::size_t index = order.size(); index > 0; --index)
-    {
-        if (document.object(order[index - 1])->family() == family)
-        {
-            trackPosition = index;
-            break;
-        }
-    }
+    // The track list needs no position: a created track is listed after its family's others, by its identity.
     return Insert{.object = {.id = *id,
                              .range = AllocationRange::Counter,
                              .role = Role::Track,
@@ -1014,8 +1124,7 @@ std::optional<Insert> createTrack(const TrackerDocument& document, Family family
                              .binding = std::nullopt,
                              .state = ObjectState::Live,
                              .value = std::make_shared<const TypedValue>(std::move(value))},
-                  .position = document.objects().size(),
-                  .trackPosition = trackPosition};
+                  .position = document.objects().size()};
 }
 
 std::optional<Insert> createSingleton(const TrackerDocument& document, Role role, TypedValue value)
@@ -1051,24 +1160,51 @@ setMark(const TrackerDocument& document, ObjectId pointMass, std::int32_t frame,
                    .frame = frame,
                    .before = current != nullptr ? CommandValue(FrameElement<Mark>{.value = current->value}) : CommandValue{},
                    .after = mark ? CommandValue(FrameElement<Mark>{.value = *mark}) : CommandValue{}};
-    auto after = state.marks;
-    if (mark)
-    {
-        after.set(frame, {.value = *mark, .node = current != nullptr ? current->node : std::nullopt});
-    }
-    else
-    {
-        after.erase(frame);
-    }
-    const auto keysBefore = fromRead(state.keyFrames);
-    const auto keysAfter = fromRead(keyFramesFor(document, pointMass, after));
-    if (sameValue(keysBefore, keysAfter))
+    // B1's key rule, for this frame alone: a baseline key frame stays one unless its baseline mark is removed, and a
+    // mark that is new or differs from the baseline's is one. No other frame's membership depends on this mark, so the
+    // command carries one key frame, never the list.
+    const auto baseline = baselineReading(document, pointMass);
+    const auto* original = baseline ? baseline->state.marks.find(frame) : nullptr;
+    const bool baselineKey = baseline && std::ranges::binary_search(baseline->keys, frame);
+    const bool keyBefore = keyFrameMember(state, baseline.get(), frame);
+    const bool keyAfter = (baselineKey && (original == nullptr || mark.has_value())) ||
+                          (mark.has_value() && (original == nullptr || original->value != *mark));
+    if (keyBefore == keyAfter)
     {
         return marks;
     }
-    return Batch{
-        .commands = {std::move(marks),
-                     SetField{.object = pointMass, .field = "keyFrames", .frame = std::nullopt, .before = keysBefore, .after = keysAfter}}};
+    return Batch{.commands = {std::move(marks),
+                              SetField{.object = pointMass, .field = "keyFrames", .frame = frame, .before = keyBefore, .after = keyAfter}}};
+}
+
+std::size_t storedValues(const Command& command)
+{
+    const auto values = [](const CommandValue& value) -> std::size_t
+    {
+        if (const auto* list = std::get_if<std::vector<std::int32_t>>(&value))
+        {
+            return std::max<std::size_t>(1, list->size());
+        }
+        if (const auto* list = std::get_if<std::vector<std::string>>(&value))
+        {
+            return std::max<std::size_t>(1, list->size());
+        }
+        return 1;
+    };
+    if (const auto* set = std::get_if<SetField>(&command))
+    {
+        return values(set->before) + values(set->after);
+    }
+    if (const auto* batch = std::get_if<Batch>(&command))
+    {
+        std::size_t total = 0;
+        for (const auto& member : batch->commands)
+        {
+            total += storedValues(member);
+        }
+        return total;
+    }
+    return 1;
 }
 
 } // namespace motrack::model

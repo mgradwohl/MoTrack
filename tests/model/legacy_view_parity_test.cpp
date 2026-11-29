@@ -1,13 +1,18 @@
 #include "../corpus_documents.hpp"
+#include "../legacy_track_edits.hpp"
+#include "../reduced_documents.hpp"
 #include "archive_group.hpp"
 #include "document_dump.hpp"
 #include "legacy_project_dump.hpp"
 #include "legacy_view.hpp"
 #include "track_edits.hpp"
 #include "tracker_archive.hpp"
+#include "tracker_compose.hpp"
 #include "tracker_import.hpp"
 #include "tracker_writer.hpp"
 #include "workspace_document.hpp"
+#include "workspace_document_codec.hpp"
+#include "workspace_storage.hpp"
 
 #include <QDir>
 #include <QFile>
@@ -177,7 +182,7 @@ TEST(LegacyViewParity, ConvertsEditedReducedModelsWithoutTurningUnchangedReading
     const auto unchanged = motrack::typedDocumentFromReduced(project, imported.source);
     EXPECT_EQ(unchanged, motrack::importTypedTracker(boundSource()));
 
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     ASSERT_TRUE(edits.renamePointMass(project, 0, "renamed"));
     ASSERT_TRUE(edits.markPointMass(project, 0, {.frame = 1, .x = 9.0, .y = 9.5}));
     ASSERT_TRUE(edits.markPointMass(project, 0, {.frame = 7, .x = 1.0, .y = 1.5}));
@@ -267,6 +272,34 @@ TEST(LegacyViewParity, ConvertsSourcesWithoutAssociationsToNativeOnlyObjects)
     EXPECT_EQ(motrack::legacyProject(motrack::typedDocumentFromReduced(project, std::nullopt)), project);
 }
 
+TEST(LegacyViewParity, AReducedModelInAnyListOrderConvertsToTheSameDocumentInExportOrder)
+{
+    // A typed document stores no track order, so a list order other than the export order cannot be built: the
+    // conversion from the reduced model matches each family's tracks by identity, and the legacy view lists the
+    // result in export order (the baseline's tracks in baseline order, then created ones by identity).
+    auto imported = importedBaseline();
+    motrack::test::LegacyTrackEdits edits;
+    ASSERT_TRUE(edits.createPointMass(imported.project, "created"));
+    ASSERT_TRUE(edits.markPointMass(imported.project, imported.project.pointMasses.size() - 1, {.frame = 4, .x = 1.0, .y = 2.0}));
+    ASSERT_TRUE(edits.createVector(imported.project, "arrow"));
+    ASSERT_GE(imported.project.pointMasses.size(), 3u);
+    ASSERT_GE(imported.project.vectors.size(), 2u);
+    for (const bool withSource : {true, false})
+    {
+        SCOPED_TRACE(withSource);
+        const auto source = withSource ? std::optional(imported.source) : std::nullopt;
+        const auto straight = motrack::typedDocumentFromReduced(imported.project, source);
+        auto reordered = imported.project;
+        std::ranges::reverse(reordered.pointMasses);
+        std::ranges::rotate(reordered.vectors, reordered.vectors.begin() + 1);
+        ASSERT_NE(reordered, imported.project);
+        const auto document = motrack::typedDocumentFromReduced(reordered, source);
+        EXPECT_EQ(document, straight);
+        EXPECT_EQ(document.associations(), withSource ? motrack::model::Associations::Known : motrack::model::Associations::None);
+        EXPECT_EQ(motrack::legacyProject(document), imported.project);
+    }
+}
+
 TEST(LegacyViewParity, KeepsStoredValuesWithStaleAssociationsWhenTheBaselineCannotHoldThemAndRefusesOtherwise)
 {
     // Bound values that the baseline's typed import cannot hold (here a calibration removed, which no MoTrack edit
@@ -302,9 +335,9 @@ TEST(LegacyViewParity, KeepsStoredValuesWithStaleAssociationsWhenTheBaselineCann
     EXPECT_THROW((void)motrack::typedDocumentFromReduced(unordered, std::nullopt), motrack::ProjectError);
 }
 
-// Native migration fixtures (tests/fixtures/native, provenance in tests/fixtures/README.md). Each opens with today's
-// reader, converts into a typed document that matches its committed dump, and exports as its committed B1 export or
-// with its committed refusal. They pin today's reading before B2.4a switches the native reader to typed documents.
+// Native migration fixtures (tests/fixtures/native, provenance in tests/fixtures/README.md). Each opens, with the native
+// reader that converts versions 1-6 since B2.4a, into a typed document that matches its committed dump, and exports as
+// its committed B1 export or with its committed refusal. The dumps and exports were recorded before the switch.
 
 QString nativeFixture(const QString& name)
 {
@@ -354,15 +387,6 @@ QByteArray nativeExport(const motrack::WorkspaceDocument& document)
     }
 }
 
-motrack::model::TrackerDocument converted(const motrack::WorkspaceDocument& document)
-{
-    return motrack::typedDocumentFromReduced(document.project,
-                                             document.trackerSource,
-                                             document.trackerBindingsReset || document.trackerReadingOutdated ||
-                                                 !document.trackerSourceRefusal.empty(),
-                                             document.trackerReading);
-}
-
 /// The documents of one native fixture, each with the stem of its goldens: one per member for a group.
 std::vector<std::pair<QString, motrack::WorkspaceDocument>> nativeDocuments(const QString& name)
 {
@@ -387,7 +411,7 @@ std::map<QString, QByteArray> nativeGoldens(const QString& name)
     std::map<QString, QByteArray> goldens;
     for (const auto& [stem, document] : nativeDocuments(name))
     {
-        goldens.emplace(stem + ".document.json", QByteArray::fromStdString(motrack::test::documentDumpText(converted(document))));
+        goldens.emplace(stem + ".document.json", QByteArray::fromStdString(motrack::test::documentDumpText(document.project)));
         goldens.emplace(stem + ".export.txt", nativeExport(document));
     }
     return goldens;
@@ -445,6 +469,45 @@ TEST(LegacyViewParity, NativeFixturesOpenToTheirDocumentDumpsAndExports)
             ASSERT_FALSE(expected.isEmpty()) << "Missing golden; regenerate with MOTRACK_WRITE_NATIVE_FIXTURES.";
             EXPECT_EQ(actual.toStdString(), expected.toStdString());
         }
+        // No committed fixture stores its tracks in another order than the export order, so every one of them shows the
+        // list it stores (a file that stores another order still opens: WorkspaceDocument.OpensTracksStoredInAnotherOrder).
+        {
+            const auto storage = motrack::readWorkspaceStorage(nativeFixture(name), nullptr);
+            const auto root = QJsonDocument::fromJson(storage.json).object();
+            std::vector<QJsonObject> bodies;
+            if (name.startsWith("v6-"))
+            {
+                for (const auto& member : root.value("members").toArray())
+                {
+                    bodies.push_back(member.toObject().value("document").toObject());
+                }
+            }
+            else
+            {
+                bodies.push_back(root);
+            }
+            const auto documents = nativeDocuments(name);
+            ASSERT_EQ(bodies.size(), documents.size());
+            for (std::size_t index = 0; index < bodies.size(); ++index)
+            {
+                const auto stored = motrack::detail::decodeReducedDocument(bodies[index], storage.archive);
+                const auto& document = documents[index].second.project;
+                EXPECT_EQ(motrack::test::listedTracks(motrack::legacyProject(document)), motrack::test::listedTracks(stored.project));
+                // The same order as the export's, each family taken from it.
+                std::vector<motrack::TrackId> exported;
+                for (const auto family : {motrack::model::Family::PointMass, motrack::model::Family::Vector})
+                {
+                    for (const auto id : motrack::exportOrder(document))
+                    {
+                        if (document.object(id)->family() == family)
+                        {
+                            exported.push_back(id.value);
+                        }
+                    }
+                }
+                EXPECT_EQ(motrack::test::listedTracks(motrack::legacyProject(document)), exported);
+            }
+        }
         // The converted document's key frames are the ones B1's export writes, edited, created and unedited alike.
         for (const auto& [stem, document] : nativeDocuments(name))
         {
@@ -456,7 +519,7 @@ TEST(LegacyViewParity, NativeFixturesOpenToTheirDocumentDumpsAndExports)
             }
             const auto expected = loadedKeys(motrack::importTypedTracker(exported.toStdString()));
             EXPECT_FALSE(expected.empty());
-            EXPECT_EQ(loadedKeys(converted(document)), expected);
+            EXPECT_EQ(loadedKeys(document.project), expected);
             ++exports;
         }
     }
@@ -465,7 +528,7 @@ TEST(LegacyViewParity, NativeFixturesOpenToTheirDocumentDumpsAndExports)
     // but refuses to import opens native-only (v5-unloadable-track-frames, v5-classless-coords; #315).
     try
     {
-        static_cast<void>(motrack::readWorkspaceDocument(nativeFixture("v4-refused-baseline.motrack")));
+        static_cast<void>(motrack::test::reducedDocument(motrack::readWorkspaceDocument(nativeFixture("v4-refused-baseline.motrack"))));
         ADD_FAILURE() << "The refused baseline opened.";
     }
     catch (const motrack::ProjectError& error)
@@ -478,33 +541,48 @@ TEST(LegacyViewParity, NativeFixturesOpenToTheirDocumentDumpsAndExports)
 
 TEST(LegacyViewParity, ReportsABoundConversionFailureOfAFileThisBuildSaved)
 {
-    // A save whose stored model the baseline's typed import cannot hold (a calibration removed, which no MoTrack edit
-    // does) still converts, stale, but a round-trip check that this build's own save kept its associations fails.
+    // A native file whose stored model the baseline's typed import cannot hold (a calibration removed, which no MoTrack
+    // edit does) still opens, stale, but a round-trip check that this build's own save kept its associations fails.
+    // This build's writer serializes typed documents, which cannot hold such a model with its associations, so the
+    // stored body is doctored instead.
     QTemporaryDir temporary;
     ASSERT_TRUE(temporary.isValid());
     const auto source = temporary.filePath("bound.trk");
     ASSERT_TRUE(writeBytes(source, QByteArray::fromStdString(boundSource())));
     const auto native = temporary.filePath("bound.motrack");
-    const auto reopen = [&](const motrack::WorkspaceDocument& document)
-    {
-        motrack::writeWorkspaceDocument(native, document);
-        return motrack::readWorkspaceDocument(native);
-    };
     const auto imported = motrack::importTrackerDocument(source);
-    auto doctored = imported;
-    doctored.project.calibration.reset();
-    const auto broken = reopen(doctored);
-    ASSERT_TRUE(broken.trackerSource && broken.trackerSource->bindings);
-    ASSERT_FALSE(broken.trackerBindingsReset || broken.trackerReadingOutdated);
-    const auto stale = converted(broken);
+    motrack::writeWorkspaceDocument(native, imported);
+    const auto intactBody = QJsonDocument::fromJson(readBytes(native)).object();
+    auto doctoredBody = intactBody;
+    ASSERT_FALSE(doctoredBody.value("calibration").isNull());
+    doctoredBody.insert("calibration", QJsonValue::Null);
+    ASSERT_TRUE(writeBytes(native, QJsonDocument(doctoredBody).toJson(QJsonDocument::Compact)));
+
+    const auto stored = motrack::detail::decodeReducedDocument(doctoredBody, {});
+    ASSERT_TRUE(stored.source && stored.source->bindings);
+    ASSERT_FALSE(stored.associationsDropped);
+    const auto broken = motrack::readWorkspaceDocument(native);
+    const auto& stale = broken.project;
     EXPECT_EQ(stale.associations(), motrack::model::Associations::Stale);
-    EXPECT_FALSE(motrack::keepsRecordedAssociations(stale, broken.trackerSource, false, broken.trackerReading));
+    EXPECT_EQ(motrack::legacyProject(stale), stored.project);
+    // B1's writers still receive the recorded bindings, so export decides and a native save writes them, as before.
+    EXPECT_EQ(broken.trackerBindingsKept, stored.source->bindings);
+    EXPECT_FALSE(motrack::trackerBindingsReset(broken));
+    EXPECT_EQ(motrack::test::requiredSource(broken).bindings, stored.source->bindings);
+    const auto typedSource = motrack::trackerSourceView(broken.project);
+    ASSERT_TRUE(typedSource);
+    EXPECT_FALSE(typedSource->bindings);
+    EXPECT_FALSE(motrack::keepsRecordedAssociations(stale, stored.source, false, broken.trackerReading));
     // An unchanged save keeps its associations; a file whose associations opening dropped, or whose values follow an
     // earlier reading, records none to keep.
-    const auto intact = reopen(imported);
-    EXPECT_TRUE(motrack::keepsRecordedAssociations(converted(intact), intact.trackerSource, false, intact.trackerReading));
-    EXPECT_TRUE(motrack::keepsRecordedAssociations(stale, broken.trackerSource, true, broken.trackerReading));
-    EXPECT_TRUE(motrack::keepsRecordedAssociations(stale, broken.trackerSource, false, motrack::TrackerReading::SavedIndices));
+    const auto intactStored = motrack::detail::decodeReducedDocument(intactBody, {});
+    const auto intact = motrack::detail::decodeWorkspaceDocument(intactBody, {});
+    EXPECT_EQ(intact.project.associations(), motrack::model::Associations::Known);
+    EXPECT_FALSE(motrack::trackerBindingsReset(intact));
+    EXPECT_FALSE(intact.trackerBindingsKept);
+    EXPECT_TRUE(motrack::keepsRecordedAssociations(intact.project, intactStored.source, false, intact.trackerReading));
+    EXPECT_TRUE(motrack::keepsRecordedAssociations(stale, stored.source, true, broken.trackerReading));
+    EXPECT_TRUE(motrack::keepsRecordedAssociations(stale, stored.source, false, motrack::TrackerReading::SavedIndices));
     EXPECT_TRUE(motrack::keepsRecordedAssociations(motrack::model::TrackerDocument{}, std::nullopt));
 }
 
@@ -653,7 +731,7 @@ QByteArray withBaseline(const QByteArray& json, const QByteArray& xml)
 /// timing. (B1 exports no vector samples beside point masses, so the baseline's vector has none.)
 void editBaseline(motrack::LegacyProject& project)
 {
-    motrack::TrackEdits edits;
+    motrack::test::LegacyTrackEdits edits;
     const auto require = [](bool done)
     {
         if (!done)
@@ -682,7 +760,7 @@ void editBaseline(motrack::LegacyProject& project)
     require(edits.setClipTiming(project, 50.0, 10.0));
 }
 
-QByteArray nativeJson(const motrack::WorkspaceDocument& document, const QString& scratch)
+QByteArray nativeJson(const motrack::test::ReducedWorkspaceDocument& document, const QString& scratch)
 {
     motrack::writeWorkspaceDocument(scratch, document);
     return readBytes(scratch);
@@ -703,7 +781,7 @@ TEST(LegacyViewParity, WriteNativeFixtures)
     {
         const auto path = temporary.filePath("baseline.trk");
         EXPECT_TRUE(writeBytes(path, xml));
-        return motrack::importTrackerDocument(path);
+        return motrack::test::reducedDocument(motrack::importTrackerDocument(path));
     };
     const auto write = [&](const QString& name, const QByteArray& bytes)
     {
@@ -720,7 +798,7 @@ TEST(LegacyViewParity, WriteNativeFixtures)
     // Without associations nothing is exported, so these also hold a vector created with a sample (vectors are stored
     // from cd710be on).
     auto withVector = edited;
-    motrack::TrackEdits vectorEdits;
+    motrack::test::LegacyTrackEdits vectorEdits;
     ASSERT_TRUE(vectorEdits.createVector(withVector.project, "arrow"));
     ASSERT_TRUE(
         vectorEdits.markVector(withVector.project, 1, {.frame = 1, .tailX = 1.0, .tailY = 2.0, .componentX = 3.0, .componentY = 4.0}));
@@ -772,7 +850,7 @@ TEST(LegacyViewParity, WriteNativeFixtures)
         ASSERT_NE(xml, baselineXml);
         auto earlier =
             motrack::detail::importTracker(motrack::detail::parseTrackerXml(xml.toStdString()), motrack::TrackerReading::SavedIndices);
-        motrack::WorkspaceDocument document;
+        motrack::test::ReducedWorkspaceDocument document;
         document.project = std::move(earlier.project);
         document.trackerSource = motrack::TrackerSource{.xml = xml.toStdString(), .bindings = std::move(earlier.bindings)};
         document.trackerReading = motrack::TrackerReading::SavedIndices;
@@ -805,11 +883,11 @@ TEST(LegacyViewParity, WriteNativeFixtures)
         motrack::TrackerArchive::open(QString::fromUtf8(MOTRACK_CORPUS_FIXTURES) + "/linked-images/multitab-images.trz"));
     const auto member = [&](const char* name, double mass)
     {
-        auto document = motrack::importTrackerDocument(archive->projectPath(name));
+        auto document = motrack::test::reducedDocument(motrack::importTrackerDocument(archive->projectPath(name)));
         archive->resolveMedia(document.project, name);
         document.archivePayload = archive;
         document.archiveMember = name;
-        motrack::TrackEdits edits;
+        motrack::test::LegacyTrackEdits edits;
         EXPECT_TRUE(edits.setPointMassValue(document.project, 0, mass));
         return document;
     };

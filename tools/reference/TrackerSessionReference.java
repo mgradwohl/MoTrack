@@ -71,7 +71,7 @@ public final class TrackerSessionReference {
             if (multiple ? args.length < 5 || args.length > 11
                     : (args.length != 3 && args.length != 4) || !(args[2].equals("save") || args[2].equals("reopen")))
                 throw new IllegalArgumentException("Usage: TrackerSessionReference input.trk|trz output-directory save|reopen [selected-xml], or save-tabs member-xml...");
-            if (!OSPRuntime.VERSION.equals("6.3.5")) throw new IllegalStateException("Expected Tracker 6.3.5");
+            if (!OSPRuntime.VERSION.equals(System.getenv("MOTRACK_REFERENCE_VERSION"))) throw new IllegalStateException("Expected Tracker " + System.getenv("MOTRACK_REFERENCE_VERSION"));
             // Unhandled asynchronous loader/EDT failures must fail this isolated reference
             // immediately with their cause, rather than disappearing behind a later timeout.
             Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {

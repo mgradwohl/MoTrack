@@ -60,7 +60,8 @@ target_link_libraries(motrack_library PUBLIC motrack_osp)
 # ID-addressed commands and history, and the unit and name codecs. Public headers are standard-only; Qt Core is linked privately for the codecs' QChar
 # classification only.
 add_library(motrack_model STATIC src/model/codecs.cpp src/model/commands.cpp src/model/descriptors.cpp src/model/document_history.cpp
-    src/model/families.cpp src/model/source_edits.cpp src/model/tracker_document.cpp src/model/tracker_loaders.cpp)
+    src/model/families.cpp src/model/source_edits.cpp src/model/tracker_document.cpp src/model/tracker_loaders.cpp
+    src/model/track_rows.cpp)
 target_include_directories(motrack_model PUBLIC src)
 target_link_libraries(motrack_model PUBLIC motrack_osp motrack_dependencies PRIVATE Qt6::Core)
 
@@ -91,8 +92,8 @@ add_library(motrack_motion STATIC src/science/motion/motion_derivatives.cpp src/
     src/science/motion/motion_filters.cpp src/science/motion/numerical_derivative.cpp src/science/motion/timestamp_precision.cpp)
 target_include_directories(motrack_motion PUBLIC src)
 target_compile_options(motrack_motion PRIVATE ${MOTRACK_JAVA_FP_OPTIONS})
-# Java Math semantics shared by the kernels checked against OSP (src/science/java_math.hpp; #263).
-add_library(motrack_java_math STATIC src/science/java_math.cpp)
+# Java Math and Java arithmetic shared by every kernel checked against OSP (src/science/java_math.hpp).
+add_library(motrack_java_math STATIC src/science/java_math.cpp src/science/java_trigonometry.cpp)
 target_include_directories(motrack_java_math PUBLIC src)
 target_compile_options(motrack_java_math PRIVATE ${MOTRACK_JAVA_FP_OPTIONS})
 target_link_libraries(motrack_expression PUBLIC motrack_java_math)
@@ -159,10 +160,11 @@ add_library(motrack_sampling STATIC src/science/sampling/argb_image.cpp src/scie
 target_include_directories(motrack_sampling PUBLIC src)
 target_compile_options(motrack_sampling PRIVATE ${MOTRACK_JAVA_FP_OPTIONS})
 # Qt-free ports of Tracker's video filters (docs/video-filters.md).
-add_library(motrack_filters STATIC src/science/filters/filter_image.cpp src/science/filters/java_arithmetic.cpp src/science/filters/video_filter.cpp
+add_library(motrack_filters STATIC src/science/filters/filter_image.cpp src/science/filters/video_filter.cpp
     src/science/filters/point_filters.cpp src/science/filters/temporal_filters.cpp src/science/filters/geometric_filters.cpp)
 target_include_directories(motrack_filters PUBLIC src)
 target_compile_options(motrack_filters PRIVATE ${MOTRACK_JAVA_FP_OPTIONS})
+target_link_libraries(motrack_filters PRIVATE motrack_java_math)
 
 # Camera capture: Qt Multimedia supplies cameras and frames; MoTrack's FFmpeg (motrack_media) records them.
 add_library(motrack_capture STATIC src/camera_source.cpp src/capture_dialog.cpp src/capture_pipeline.cpp)
@@ -182,14 +184,29 @@ set(motrack_ts_files
     translations/motrack_sv.ts translations/motrack_th.ts translations/motrack_tr.ts translations/motrack_uk.ts
     translations/motrack_vi.ts translations/motrack_zh_CN.ts translations/motrack_zh_TW.ts)
 # English plural forms only; shipping it also keeps an English-first language list from selecting a later language.
-qt_add_translations(motrack
-    TS_FILES ${motrack_ts_files}
-    PLURALS_TS_FILE translations/motrack_en.ts
-    SOURCES src/main_window.cpp src/bound_workspace.cpp src/workspace_window.cpp src/number_input.cpp src/position_plot.cpp src/tracker_image_package.cpp
-            src/tracker_archive.cpp src/workspace_input.cpp src/legacy_project.cpp
-            src/camera_source.cpp src/capture_dialog.cpp src/capture_pipeline.cpp
-    RESOURCE_PREFIX "/i18n"
-)
+# Qt postpones qt_add_translations to the end of this directory by writing its arguments into CMake code that it parses
+# again, which splits the build directory and every catalog path at a space (#413, QTBUG-149035). MoTrack postpones
+# the call itself and passes IMMEDIATE_CALL: the call Qt would make, at the same point, with every path kept whole. Qt
+# writes a stub into the source tree for a catalog that does not exist, so a missing one stops the configuration first.
+function(motrack_add_translations)
+    foreach(catalog IN LISTS motrack_ts_files ITEMS translations/motrack_en.ts)
+        if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${catalog}")
+            message(FATAL_ERROR "The translation catalog ${catalog} does not exist (CONTRIBUTING.md, Translations).")
+        endif()
+    endforeach()
+    # Absolute, as Qt forwarded them: on macOS Qt reads each catalog's language with xmllint from the directory
+    # CMake was started in, which is not the source directory in a nested or automatic configure.
+    list(TRANSFORM motrack_ts_files PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+    qt_add_translations(motrack IMMEDIATE_CALL
+        TS_FILES ${motrack_ts_files}
+        PLURALS_TS_FILE translations/motrack_en.ts
+        SOURCES src/main_window.cpp src/bound_workspace.cpp src/workspace_window.cpp src/number_input.cpp src/position_plot.cpp src/tracker_image_package.cpp
+                src/tracker_archive.cpp src/workspace_input.cpp src/legacy_project.cpp
+                src/camera_source.cpp src/capture_dialog.cpp src/capture_pipeline.cpp
+        RESOURCE_PREFIX "/i18n"
+    )
+endfunction()
+cmake_language(DEFER CALL motrack_add_translations)
 
 if(MOTRACK_STAGE_DESKTOP)
     include(GNUInstallDirs)
@@ -260,8 +277,9 @@ endif()
 
 # Qt-free port of OSP's TemplateMatcher behind Tracker's AutoTracker (docs/template-matching.md).
 add_library(motrack_matching STATIC src/science/matching/template_matcher.cpp src/science/matching/java_geometry.cpp
-    src/science/matching/java_numerics.cpp src/science/matching/java_trigonometry.cpp)
+    src/science/matching/java_numerics.cpp)
 target_include_directories(motrack_matching PUBLIC src)
+target_link_libraries(motrack_matching PRIVATE motrack_java_math)
 target_compile_options(motrack_matching PRIVATE ${MOTRACK_JAVA_FP_OPTIONS})
 list(APPEND motrack_targets motrack_matching)
 list(APPEND motrack_targets motrack_sampling)
@@ -310,13 +328,14 @@ if(BUILD_TESTING)
     )
     FetchContent_MakeAvailable(googletest)
 
-    add_executable(motrack_tests tests/workspace_session_test.cpp tests/archive_group_session_test.cpp tests/archive_group_save_test.cpp tests/archive_group_test.cpp tests/paired_save_test.cpp tests/legacy_project_test.cpp tests/measurements_test.cpp tests/track_edits_test.cpp
+    add_executable(motrack_tests tests/workspace_session_test.cpp tests/archive_group_session_test.cpp tests/archive_group_save_test.cpp tests/archive_group_test.cpp tests/paired_save_test.cpp tests/legacy_project_test.cpp tests/measurements_test.cpp tests/track_edits_test.cpp tests/typed_session_test.cpp
         tests/tracker_archive_test.cpp tests/tracker_archive_writer_test.cpp tests/tracker_compose_test.cpp tests/tracker_image_package_test.cpp tests/tracker_movie_package_test.cpp tests/tracker_references_test.cpp tests/tracker_tabset_test.cpp tests/tracker_writer_test.cpp
         tests/science/decimal_conversion_test.cpp tests/science/expression_reference_test.cpp tests/science/expression_test.cpp tests/science/java_math_test.cpp
         tests/osp_java_text_test.cpp tests/osp_source_test.cpp tests/source_edits_test.cpp tests/osp_render_test.cpp tests/osp_corpus_test.cpp
         tests/science/ode_solver_test.cpp tests/science/data_analysis_test.cpp tests/science/fft_test.cpp tests/science/analysis_reference_test.cpp
         tests/model/dependency_graph_test.cpp tests/model/name_binding_test.cpp tests/model/tracker_document_test.cpp tests/model/legacy_view_parity_test.cpp
         tests/model/commands_test.cpp tests/model/history_parity_test.cpp tests/model/command_sequence_test.cpp
+        tests/model/descriptor_semantics_test.cpp tests/model/track_rows_test.cpp
         tests/library_paths_test.cpp tests/library_collection_test.cpp tests/library_compadre_test.cpp tests/library_limits_test.cpp)
     target_link_libraries(motrack_tests PRIVATE motrack_osp motrack_library motrack_model motrack_project motrack_dependencies motrack_java_math motrack_expression motrack_ode motrack_analysis
         motrack_image_package GTest::gtest_main motrack_archive Qt6::Xml Qt6::Gui)
@@ -416,6 +435,8 @@ if(BUILD_TESTING)
     target_compile_definitions(motrack_media_tests PRIVATE
         MOTRACK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     add_test(NAME video_reader COMMAND motrack_media_tests)
+    # The supported codec and container matrix (docs/media-formats.md) over the clips in tests/fixtures/media.
+    target_sources(motrack_media_tests PRIVATE tests/media_matrix_test.cpp)
     # The locale setup and comma-decimal formatting, in their own process: main() starts in a German or French
     # environment where one is installed, and the cases change the process's locales.
     add_executable(motrack_locale_tests tests/app_locale_test.cpp tests/locale_formats_test.cpp)
@@ -425,7 +446,7 @@ if(BUILD_TESTING)
     add_test(NAME locale COMMAND motrack_locale_tests)
     # The matching kernel's tests read the Java oracle fixture with Qt Core's JSON support only.
     add_executable(motrack_matching_tests tests/science/template_matcher_test.cpp tests/science/template_matcher_reference_test.cpp)
-    target_link_libraries(motrack_matching_tests PRIVATE motrack_matching GTest::gtest_main Qt6::Core)
+    target_link_libraries(motrack_matching_tests PRIVATE motrack_matching motrack_java_math GTest::gtest_main Qt6::Core)
     target_compile_definitions(motrack_matching_tests PRIVATE
         MOTRACK_MATCH_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/tests/science/match-reference.json")
     # The synthetic frame generator must round like tools/reference/MatchOracle.java.
@@ -437,6 +458,21 @@ if(BUILD_TESTING)
         check --lupdate "$<TARGET_FILE:Qt6::lupdate>" --lrelease "$<TARGET_FILE:Qt6::lrelease>")
     add_test(NAME translation_tool COMMAND Python3::Interpreter -I -X utf8 -m unittest discover -s tests -p test_translations.py
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    # A probe run that finishes leaves nothing in the temporary directory, whatever it did with its input (#340).
+    add_test(NAME probe_temp_cleanup COMMAND Python3::Interpreter -I -X utf8
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/temp_cleanup_check.py" probe "$<TARGET_FILE:motrack_corpus_probe>"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    # Six runs of at most 60 s each (tests/temp_cleanup_check.py).
+    set_tests_properties(probe_temp_cleanup PROPERTIES TIMEOUT 420)
+    # A checkout or build path with a space must keep configuring and must leave the source tree alone (#413): this
+    # configures the project again, without building it, with this build's toolchain and GoogleTest sources.
+    add_test(NAME configure_path_with_space COMMAND "${CMAKE_COMMAND}"
+        "-DMOTRACK_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}" "-DMOTRACK_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+        "-DCMAKE_GENERATOR=${CMAKE_GENERATOR}" "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}" "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+        "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}" "-DQt6_DIR=${Qt6_DIR}" "-DMOTRACK_FFMPEG_ROOT=${MOTRACK_FFMPEG_ROOT}"
+        "-DMOTRACK_GCC_INSTALL_DIR=${MOTRACK_GCC_INSTALL_DIR}" "-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=${googletest_SOURCE_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/MoTrackPathWithSpaceTest.cmake")
+    set_tests_properties(configure_path_with_space PROPERTIES TIMEOUT 300)
     add_test(NAME desktop_smoke COMMAND motrack --smoke-test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/point-mass.trk")
     add_test(NAME desktop_invalid_project COMMAND motrack --smoke-test
@@ -462,6 +498,13 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/point-mass.trk")
         add_test(NAME autotracker_benchmark_smoke COMMAND motrack_autotracker_benchmark
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native/baseline.trk" 300)
+        # The autotracker benchmark extracts an archive to the temporary directory and leaves nothing there
+        # (#340). The import benchmark creates no temporary files, so there is nothing to check for it.
+        add_test(NAME autotracker_benchmark_temp_cleanup COMMAND Python3::Interpreter -I -X utf8
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/temp_cleanup_check.py" command
+            "$<TARGET_FILE:motrack_autotracker_benchmark>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/archive.trz!image-sequence.trk" 300)
+        set_tests_properties(autotracker_benchmark_temp_cleanup PROPERTIES TIMEOUT 150)
     endif()
 
     # Windows loads Qt's and FFmpeg's DLLs from PATH. Prepend their directories for every test, so CTest also

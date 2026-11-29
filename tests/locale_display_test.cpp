@@ -6,9 +6,11 @@
 
 #include "filesystem_path.hpp"
 #include "legacy_project.hpp"
+#include "legacy_track_edits.hpp"
 #include "main_window.hpp"
 #include "number_input.hpp"
 #include "position_plot.hpp"
+#include "reduced_documents.hpp"
 #include "test_locales.hpp"
 #include "track_identity.hpp"
 #include "video_canvas.hpp"
@@ -254,7 +256,7 @@ QString fitSummary(motrack::MainWindow& window)
 /// Two marks of an uncalibrated, timed clip with values large enough to show digit grouping and negative y.
 QString writeLargeValues(const QTemporaryDir& temporary)
 {
-    auto document = motrack::WorkspaceDocument{};
+    auto document = motrack::test::ReducedWorkspaceDocument{};
     document.project.clip.stepCount = 2;
     document.project.clip.frameDurationMs = 1000.0;
     document.project.clip.mediaReferences = {fixturePath("frames/frame00.ppm").toStdString(),
