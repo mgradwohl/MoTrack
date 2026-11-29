@@ -227,11 +227,12 @@ before the end changes nothing.
 
 Tests: `DecideEnd.*` for the rules on their own; `ContainerParts.*` and `ProgramStreamTail.*` for the work that a
 container check may do and for a Flash file's last bytes; `MediaMatrix.KeepsOnlyTheWholeFrames*`, `FindsACut*`,
-`LeavesOut*`, `OpensA*`, `ReportsNoCut*`, `ReportsNoMissingFrame*`, `TakesNoOtherData*`, `KeepsIdenticalFrames*` and
-`NeverShowsAWrongFrame*` for movies. The tests that expect a certain number of frames from a cut movie read it in
-order, without converting its pictures, by the index, and after a seek to each frame of the whole movie.
-`NeverShowsAWrongFrame*` cuts every clip at 16 lengths and reads it in order and by the index. In both, every frame
-must be equal to the same frame of the whole movie. No program stream with repeated fields is tested.
+`LeavesOut*`, `OpensA*`, `ReportsNoCut*`, `ReportsNoMissingFrame*`, `ReportsTheCut*`, `TakesNoOtherData*`,
+`KeepsIdenticalFrames*` and `NeverShowsAWrongFrame*` for movies. The tests that expect a certain number of frames
+from a cut movie read it in order, without converting its pictures, by the index, and after a seek to each frame of
+the whole movie. `NeverShowsAWrongFrame*` cuts every clip at 16 lengths and reads it in order and by the index. In
+both, every frame must be equal to the same frame of the whole movie. No program stream with repeated fields is
+tested.
 
 ## Not verified
 

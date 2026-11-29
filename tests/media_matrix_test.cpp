@@ -2505,6 +2505,42 @@ void expectComplete(const QString& path, int frames)
     EXPECT_FALSE(index.cut.has_value());
 }
 
+// When no frame is left, the movie is refused, and only the index's report says why. A file that cannot be read and
+// an index that was cancelled have no frames either, but no report.
+TEST(MediaMatrix, ReportsTheCutOfAMovieWithNoFramesLeft)
+{
+    constexpr const char* CLIP = "h264-mp4-bframes.mp4";
+    struct Cut
+    {
+        qsizetype bytes = 0;
+        int dropped = 0;
+    };
+    // Frame 0 is bytes 935 to 1399, and frame 3 comes next. First, frame 0 is incomplete. Then it is whole, but
+    // frame 3 is not. The decoder holds frame 0 back, so nothing shows that no frame comes before it.
+    constexpr std::array CUTS{Cut{.bytes = 1135, .dropped = 1}, Cut{.bytes = 1410, .dropped = 2}};
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto movie = indexFirst(CLIP);
+    ASSERT_EQ(movie.size(), 1783);
+    const auto whole = wholeMovie(fixture(CLIP));
+    for (const auto& cut : CUTS)
+    {
+        SCOPED_TRACE(cut.bytes);
+        const auto path = writeFile(temporary, "nothing-left.mp4", movie.first(cut.bytes));
+        const auto index = indexOf(path);
+        EXPECT_EQ(index.frameCount, 0);
+        EXPECT_TRUE(index.frameTimes.empty());
+        EXPECT_TRUE(index.presentationTimes.empty());
+        EXPECT_TRUE(index.cut.has_value());
+        expectCut(path, whole, cutReport(0, cut.dropped), 0);
+        const std::atomic_bool cancelled{true};
+        EXPECT_FALSE(motrack::buildMovieIndex(path, motrack::VideoOrientation::Display, cancelled).cut.has_value());
+    }
+    const auto unreadable = indexOf(writeFile(temporary, "not-a-movie.mp4", "not a movie"));
+    EXPECT_EQ(unreadable.frameCount, 0);
+    EXPECT_FALSE(unreadable.cut.has_value());
+}
+
 // Files can be followed by other data, such as padding or what a phone adds after the movie. It is not part of the
 // movie, so it does not show that the movie was cut short, even if it looks like the start of something.
 TEST(MediaMatrix, ReportsNoCutInACompleteClipWithOrWithoutOtherDataAfterIt)
