@@ -104,7 +104,8 @@ class TrackEdits
     /// When the command edits only point-mass marks (with their key frames) and vector samples, a view that nobody else
     /// holds takes the document's new values in place, so that a tracking run does not rebuild it for every mark. Any
     /// other command leaves the cached view out of date, and the next request rebuilds it.
-    std::expected<void, model::CommandError> apply(model::TrackerDocument& document, const model::Command& command);
+    /// A caller that ignored the result would hide a refusal from the user.
+    [[nodiscard]] std::expected<void, model::CommandError> apply(model::TrackerDocument& document, const model::Command& command);
     /// The history the commands are recorded in, to read: the runtime identity, the assignment count and what the next
     /// undo or redo affects. Only this class's methods change it.
     [[nodiscard]] const model::DocumentHistory& documentHistory() const noexcept;
