@@ -1199,10 +1199,12 @@ struct VideoReader::Impl
         return *containerEnd;
     }
 
-    /// Whether the newest packet is other data after a Flash movie. FFmpeg does not check a tag's stream ID. So it
-    /// takes data that otherwise starts like a video tag in the movie's codec for a frame, and marks that as
-    /// incomplete. The packet's position is where FFmpeg found the tag's header.
-    bool newestIsOtherData()
+    /// Whether the newest packet is not from a frame of a Flash movie, although FFmpeg takes it for an incomplete one.
+    /// FFmpeg does not check a tag's stream ID, so it takes other data after the movie that otherwise starts like a
+    /// video tag in the movie's codec for a frame. And if the file ends inside a tag's header, it can take the last
+    /// bytes of that for a frame. flashMovieCut() decides whether either shows a cut. The packet's position is where
+    /// FFmpeg found the header.
+    bool newestIsNoFrame()
     {
         if (!hasNewest || (newest->flags & AV_PKT_FLAG_CORRUPT) == 0 || newest->pos < 0 || std::string_view(format->iformat->name) != "flv")
         {
@@ -1211,7 +1213,7 @@ struct VideoReader::Impl
         FileBytes bytes(file);
         const auto header = bytes.read(newest->pos, FLASH_TAG_HEADER);
         // Without a video tag's type, the position is not that of a header, and shows nothing.
-        return header.size() == FLASH_TAG_HEADER && (byteAt(header, 0) & 0x1FU) == FLASH_VIDEO && flashTagType(header) == 0;
+        return !header.isEmpty() && (byteAt(header, 0) & 0x1FU) == FLASH_VIDEO && flashTagType(header) == 0;
     }
 
     using FramePointer = std::unique_ptr<AVFrame, FreeFrame>;
@@ -1243,7 +1245,7 @@ struct VideoReader::Impl
         const bool isMpegStream = isProgramStream || isTransportStream;
         const bool isMpegVideo = codec->codec_id == AV_CODEC_ID_MPEG1VIDEO || codec->codec_id == AV_CODEC_ID_MPEG2VIDEO;
         detail::MovieEnd end{.framesHaveSizes = !isMpegStream, .fixedFrameRate = isMpegStream && isMpegVideo, .afterSeek = afterSeek};
-        if (newestIsOtherData())
+        if (newestIsNoFrame())
         {
             av_packet_unref(newest.get());
             hasNewest = false;

@@ -2407,9 +2407,11 @@ TEST(MediaMatrix, KeepsOnlyTheWholeFramesOfAMovieCutShortAndReportsTheCut)
         CutClip{.file = "h264-mp4-fragmented.mp4", .bytes = 1821, .kept = 4},
         // 90%: inside frame 6, which repeated frame 5.
         CutClip{.file = "flv1-flv.flv", .bytes = 623, .kept = 6, .dropped = 1},
-        // Inside the length after frame 5's tag, and inside the header of frame 6's tag.
+        // Inside the length after frame 5's tag, and inside the header of frame 6's tag. When only the last byte of the
+        // header is missing, FFmpeg takes its last two bytes for part of a frame, which must not count as one.
         CutClip{.file = "flv1-flv.flv", .bytes = 595, .kept = 6},
         CutClip{.file = "flv1-flv.flv", .bytes = 600, .kept = 6},
+        CutClip{.file = "flv1-flv.flv", .bytes = 607, .kept = 6},
         // 90%: inside the header of frame 3's chunk. 97%: inside frame 6, a damaged copy of frame 5.
         CutClip{.file = "h264-avi.avi", .bytes = 6507, .kept = 3},
         CutClip{.file = "h264-avi.avi", .bytes = 7013, .kept = 6, .dropped = 1},

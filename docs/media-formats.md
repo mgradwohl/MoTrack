@@ -218,8 +218,9 @@ before the end changes nothing.
   index, a Matroska file's index or tags, an ASF file's index, or a fragmented MP4's `mfra` box.
 - **Other data after a complete movie** is not taken for part of it, unless it starts like the next part of the
   container. One or two bytes can be enough for that, such as 9 and 0 after a Flash movie. FFmpeg does not check a
-  Flash tag's stream ID, so it can return such data as an incomplete last frame. Unless that ID is 0, the reader
-  ignores it.
+  Flash tag's stream ID, so it can return such data as an incomplete last frame. It can also do that with the end of
+  a tag's header that lacks only its last byte. Unless the header is whole and its stream ID is 0, the reader
+  ignores such a frame, and only the check in the table above decides whether the file was cut short.
 - **What can still be wrong.** A file that is cut where nothing shows it, as the last column of the table says, is
   read as a complete movie, with no report:
   - In a transport or program stream, its last frame can still be damaged if the decoder reports nothing.
