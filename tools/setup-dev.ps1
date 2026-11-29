@@ -130,7 +130,7 @@ function Get-MoTrackMsvcToolset {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     if (-not (Test-Path -LiteralPath $vswhere)) { return $null }
     $best = $null
-    foreach ($install in @(& $vswhere -all -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)) {
+    foreach ($install in @(Invoke-MoTrackUtf8 { & $vswhere -utf8 -all -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath })) {
         $toolsets = Join-Path "$install".Trim() 'VC\Tools\MSVC'
         foreach ($dir in Get-ChildItem -LiteralPath $toolsets -Directory -ErrorAction SilentlyContinue) {
             $parsed = $null
@@ -397,6 +397,14 @@ function Install-PinnedLlvm {
     Write-Host "  $LlvmDir\bin\clang.exe is LLVM $after."
 }
 
+# The .dev-tools directory tools/dev_sdk.py chooses. The Python tools run as python -I -X utf8 (CONTRIBUTING.md,
+# "Text encoding and locale"): they print the checkout's path, which a legacy code page, or a PYTHONIOENCODING
+# in the user's environment, may be unable to encode.
+function Get-MoTrackDevTools {
+    param([Parameter(Mandatory)][string]$Python)
+    Invoke-MoTrackUtf8 { & $Python -I -X utf8 (Join-Path $PSScriptRoot 'dev_sdk.py') dev-tools }
+}
+
 # Sourced by tools/test-setup-dev.ps1 through the parser; the steps below run only as a script.
 if ($MyInvocation.InvocationName -eq '.') { return }
 
@@ -449,7 +457,7 @@ Install-PinnedLlvm
 
 # The SDKs go in the one .dev-tools a checkout shares with its linked worktrees (CONTRIBUTING.md#developer-setup).
 if ($DryRun) {
-    $sdks = if ($python) { & $python (Join-Path $PSScriptRoot 'dev_sdk.py') dev-tools } else { 'the shared .dev-tools' }
+    $sdks = if ($python) { Get-MoTrackDevTools $python } else { 'the shared .dev-tools' }
     Write-Host "[dry-run] python tools/dev_sdk.py install (Qt $($pins.MOTRACK_QT_VERSION) with Qt Multimedia through aqtinstall, or verified archives from download.qt.io, into $sdks)"
     Write-Host "[dry-run] python tools/media_sdk.py install (FFmpeg and libarchive through the pinned vcpkg, into $sdks)"
     Write-Host '[dry-run] tools/check-prereqs.ps1'
@@ -458,10 +466,10 @@ if ($DryRun) {
     Initialize-MoTrackEnvironment
     $python = Get-MoTrackPython
     if (-not $python) { throw "Python $($pins.MOTRACK_PYTHON_VERSION) or newer is required. Open a new PowerShell and rerun setup." }
-    Write-Host "==> Qt, FFmpeg and libarchive SDKs in $(& $python (Join-Path $PSScriptRoot 'dev_sdk.py') dev-tools)"
-    & $python (Join-Path $PSScriptRoot 'dev_sdk.py') install
+    Write-Host "==> Qt, FFmpeg and libarchive SDKs in $(Get-MoTrackDevTools $python)"
+    & $python -I -X utf8 (Join-Path $PSScriptRoot 'dev_sdk.py') install
     if ($LASTEXITCODE -ne 0) { throw 'MoTrack SDK installation failed.' }
-    & $python (Join-Path $PSScriptRoot 'media_sdk.py') install
+    & $python -I -X utf8 (Join-Path $PSScriptRoot 'media_sdk.py') install
     if ($LASTEXITCODE -ne 0) { throw 'MoTrack media SDK installation failed.' }
     & (Join-Path $PSScriptRoot 'check-prereqs.ps1')
     if ($LASTEXITCODE -ne 0) { throw 'MoTrack prerequisites check failed.' }
