@@ -141,32 +141,30 @@ message with a hint about privacy settings.
 ## Differences from Tracker
 
 Tracker after 6.3.5 captures through **Video → Capture…** ([upstream delta U4](upstream-delta.md)):
-it starts an HTTP server on `127.0.0.1` with an ephemeral port, opens the system browser at
-`/capture`, and receives either an MP4 recorded by the browser (imported with its encoded timing) or a
-stack of JPEG frames (written to temporary files and imported at the frame rate the page sends), into
-the current tab. MoTrack deliberately differs:
+it opens a capture page in the system browser and imports what the page records, either an MP4 (with its
+encoded timing) or a stack of JPEG frames (written to temporary files and imported at the frame rate the
+page sends), into the current tab. MoTrack deliberately differs:
 
 | Tracker | MoTrack |
 | --- | --- |
-| Localhost HTTP server and a browser page | A native Qt window; no listener, browser or JavaScript |
+| A local server and a browser page | A native Qt window; no listener, browser or JavaScript |
 | Video → Capture… loads into the current tab | File → Capture from camera… opens a new experiment, next to the other ways to open media; the current experiment is unchanged |
 | Browser MP4 timing, or a JPEG stack at a requested frame rate | The camera's own frame times, never a requested rate |
-| Captures open at once from files in the system temporary folder (`capture-<id>.mp4` or numbered JPEG files), which Tracker never moves or removes | Captures open at once too, after an automatic, collision-free save to `MoTrack` in the Videos folder (Movies on macOS); the experiment refers to that file, and temporary files are removed. **Ask where to save each recording** offers a Save dialog first |
+| Captures open at once from files in the system temporary folder (an MP4 file or numbered JPEG files), which Tracker never moves or removes | Captures open at once too, after an automatic, collision-free save to `MoTrack` in the Videos folder (Movies on macOS); the experiment refers to that file, and temporary files are removed. **Ask where to save each recording** offers a Save dialog first |
 | Camera choice and format belong to the browser | Camera and reported resolution/frame-rate choice in the window |
 
-Reading the upstream source (`TrackerCameraServer.java`, `Tracker.importVideoCapture` and
-`importMP4Capture` at `34b1b503`) also shows defects that MoTrack's design avoids, recorded in
-[#262](https://github.com/mgradwohl/MoTrack/issues/262) as candidates for upstream reports (not filed):
+Reading the upstream source (at `34b1b503`) also shows defects that MoTrack's design avoids
+([#262](https://github.com/mgradwohl/MoTrack/issues/262)):
 
-1. `/upload` accepts unauthenticated POSTs with `Access-Control-Allow-Origin: *`, so any web page the
-   user visits can find the port and inject a video or image stack into Tracker.
-2. The image-stack path is built as `java.io.tmpdir + "capture-…"` without a separator; on Linux
-   (`/tmp`) the frames are written as `/tmpcapture-…jpg`, outside the temporary folder.
-3. The frame count and each frame length are read from the request and allocated without a limit.
-4. The `fps` query value is parsed without validation; zero, negative or non-finite rates reach
-   `loadVideo`.
-5. Captured files are never deleted, and after the first capture the server keeps listening until
-   Tracker's window closes.
+- The image-stack path is built as `java.io.tmpdir + "capture-…"` without a separator; on Linux
+  (`/tmp`) the frames are written as `/tmpcapture-…jpg`, outside the temporary folder
+  ([tracker#87](https://github.com/OpenSourcePhysics/tracker/issues/87)).
+- Captured files are never deleted
+  ([tracker#88](https://github.com/OpenSourcePhysics/tracker/issues/88)).
+- The requested frame rate is not checked. No functional defect that Tracker's own page can reach was found,
+  so this was not filed.
+- The security problems were reported privately to the Tracker developers. Their details are left out until
+  the developers publish a fix or their own advisory.
 
 ## Checking with a real camera
 
