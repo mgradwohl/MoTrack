@@ -9,13 +9,14 @@ view and the conversion from the reduced model. B2.2 adds the ID-addressed comma
 ([commands.hpp](../src/model/commands.hpp), [document_history.hpp](../src/model/document_history.hpp)), at parity with
 `TrackEdits`. B2.3 is implemented
 ([PR #355](https://github.com/mgradwohl/MoTrack/pull/355), [`tracker_compose.hpp`](../src/tracker_compose.hpp)): the descriptor composition makes B1's decision, with B1's bytes,
-on every writer test, corpus case and fixture, and O8 covers the bytes outside nodes (#316); production export still
-uses B1's composition. B2.4a is implemented ([PR #409](https://github.com/mgradwohl/MoTrack/pull/409)): `WorkspaceDocument::project` is the typed document, `TrackEdits`
+on every writer test, corpus case and fixture, and O8 covers the bytes outside nodes (#316); production export
+used B1's composition until B2.4b. B2.4a is implemented ([PR #409](https://github.com/mgradwohl/MoTrack/pull/409)): `WorkspaceDocument::project` is the typed document, `TrackEdits`
 is the index-based façade over the commands, sessions and archive members hold typed baselines and owner-held
 revisions, and index-based consumers read the cached legacy view; export and native files keep their bytes
 ([as built](#as-built-in-b24a)). B2.4a's follow-up is implemented ([PR #428](https://github.com/mgradwohl/MoTrack/pull/428)): a document stores no track order, and
-the track list follows the export order ([as built](#implementation-slices-follow-up)). B2.4b and B2.5 are not
-implemented. The sections below describe the intended behavior
+the track list follows the export order ([as built](#implementation-slices-follow-up)). B2.4b is implemented (PR
+TBD): production export is the descriptor composition, and B1's composition is only the required comparison
+([as built](#implementation-slices-b24b)). B2.5 is not implemented. The sections below describe the intended behavior
 and name the existing code each part replaces. B3
 then moves the track list, selection and inspector to identities and deletes
 `LegacyProject` and the legacy writer; B4 makes O3–O8 required checks. Wave 2 families build on this model and
@@ -640,12 +641,30 @@ B2.4b and B2.5)
     every document this build imported or saved, so the sorting changes nothing there. B3.5b deletes it with the
     writer.
 
-**B2.4b — Export through the descriptors** (after B2.4a, parallel with B2.5)
+**B2.4b — Export through the descriptors** <a id="implementation-slices-b24b"></a> (after B2.4a, parallel with B2.5)
 - Content: standard export uses B2.3's composition; B1's composition remains only as the comparison test, which
   becomes a required CI check until B3 deletes it.
 - Files: `src/tracker_writer.*`, `src/tracker_compose.*`, `tools/corpus.py`, `.github/workflows/ci.yml`;
   `docs/native-format.md` (writer sections).
 - Exit: the 237 cases and the required comparison pass on all three platforms.
+- As built (PR TBD):
+  - Every production route (`writeTrackerDocument`, the archive member and multi-member writers, the image and movie
+    packages and the paired saves, which all prepare their XML in `prepareTrackerDocument`) composes with
+    `composeTrackerExport` from the snapshot's typed document, given the media extension the destination needs
+    (rebased references, no native frame bound). No exported byte, decision or message changed.
+  - Production runs one composition and no comparison at run time: the comparison is a test, as this slice says.
+    What protects a save is in the production path itself: the admission checks, O8 on every render and the typed
+    reimport of the output against the intended state.
+  - The comparison runs wherever an observer is installed (`detail::setCompositionObserver`): `motrack_tests`
+    installs it for the whole binary and fails on a different decision or different bytes, on all three CI
+    platforms; `corpus.py compose-check`, now a step of the CI build on all three platforms, and `roundtrip` (Linux,
+    with Java) do the same for every corpus scenario and export through the probe.
+  - One use of B1's composition remains in production: a document without known associations, which the descriptor
+    composition refuses whatever it holds, is refused with the message B1's composition gives, so the wording users
+    see did not change. Nothing B1 composes is written. B3 replaces it with the descriptor composition's message.
+  - `renderTrackerProject` and `writeTrackerProject`, which take the reduced model and which only tests call, stay
+    B1's composition, compared under the observer with the descriptor composition of the document the model converts
+    to. B3 deletes them with `LegacyProject`.
 
 **B2.5 — Native version 7** (after B2.4a, parallel with B2.4b; its codec needs only B2.1)
 - Content: the v7 reader and writer for standalone documents and groups, `readerRevision` and `base` handling,
