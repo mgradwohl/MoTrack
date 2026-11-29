@@ -13,7 +13,9 @@ on every writer test, corpus case and fixture, and O8 covers the bytes outside n
 uses B1's composition. B2.4a is implemented ([PR #409](https://github.com/mgradwohl/MoTrack/pull/409)): `WorkspaceDocument::project` is the typed document, `TrackEdits`
 is the index-based façade over the commands, sessions and archive members hold typed baselines and owner-held
 revisions, and index-based consumers read the cached legacy view; export and native files keep their bytes
-([as built](#as-built-in-b24a)). B2.4b and B2.5 are not implemented. The sections below describe the intended behavior
+([as built](#as-built-in-b24a)). B2.4a's follow-up is implemented (PR TBD): a document stores no track order, and
+the track list follows the export order ([as built](#implementation-slices-follow-up)). B2.4b and B2.5 are not
+implemented. The sections below describe the intended behavior
 and name the existing code each part replaces. B3
 then moves the track list, selection and inspector to identities and deletes
 `LegacyProject` and the legacy writer; B4 makes O3–O8 required checks. Wave 2 families build on this model and
@@ -234,7 +236,7 @@ a discovered movie extent survive restoration.
 - Revert's "matching baselines" compares what the saved files hold (source, associations and legacy view), not typed
   equality, which would also compare the countdown low-water mark, countdown identities and frame nodes that no
   version 5 or 6 file stores; B2.5 revisits it for version 7. Typed equality is used everywhere else.
-- `DocumentParts::trackOrder` stays; [B2.4a's follow-up](#implementation-slices-follow-up) removes it.
+- B2.4a kept `DocumentParts::trackOrder`; [its follow-up](#implementation-slices-follow-up) removed it.
 
 ### What `LegacyProject` keeps until B3
 
@@ -594,8 +596,8 @@ R02–R04 rows of the migration plan and the status line of this document.
 **B2.4a — Type switch** (after B2.2 and B2.3)
 - Content: `WorkspaceDocument::project` becomes `TrackerDocument`; the `TrackEdits` façade; sessions, groups and
   Revert on typed baselines with owner-held revisions; non-edit updates as document operations. Export still
-  runs B1's writer over the legacy view, and native files stay v5 and v6. `DocumentParts::trackOrder` stays, kept
-  equal to the export order by B2.2's commands.
+  runs B1's writer over the legacy view, and native files stay v5 and v6. `DocumentParts::trackOrder` stayed until
+  the follow-up, kept equal to the export order by B2.2's commands.
 - Files, as built: `src/workspace_document.*`, `src/workspace_document_codec.hpp`, `src/document_session.*`,
   `src/archive_group_session.*`, `src/archive_group.cpp`, `src/workspace_session.*`, `src/workspace_input.cpp`,
   `src/workspace_window.cpp`, `src/main_window.*`, `src/bound_workspace.cpp`, `src/track_edits.*`,
@@ -620,6 +622,23 @@ B2.4b and B2.5)
   `command_json.hpp`, `tracker_document_test.cpp`) and the dumps that record `trackOrder`
   (`tests/model/document_dump.hpp`, `tests/fixtures/native/*.document.json`) change with it.
 - Exit: the wave-1 gate, with every `.motrack` golden's bytes unchanged.
+- As built (PR TBD):
+  - A document has no stored order. The legacy view lists each family's live tracks in export order: tracks bound to
+    the baseline in baseline order, then unbound ones in ascending identity (`listedTracks` in
+    [legacy_view.cpp](../src/legacy_view.cpp)). For every document this build could hold before, that is the order it
+    already showed, so no list changes.
+  - `Insert` and `Placement` carry only the object's index in the document's objects. Undoing a deletion returns the
+    track to the place the export order gives it, which is where it was.
+  - The v1–6 conversion (`typedDocumentFromReduced`) builds the same document whatever order the stored lists are
+    in, and compares its view with the stored model by identity within each family. A native file whose lists are
+    not in export order opens with every track's data under its own identity, is shown in export order, and is saved
+    in that order. No committed fixture stores another order, which the fixture test asserts.
+  - The reordering tests keep their other steps and assert the export order. Reordered lists still reach B1's writer
+    directly in `TrackerWriter` tests that call `renderTrackerProject` or `writeTrackerProject` with a reduced model,
+    which keeps the writer's identity sorting (`sortTracks`, `remapIds` in
+    [tracker_compose.cpp](../src/tracker_compose.cpp)) covered. From production the writer now receives the legacy view, whose lists are already in identity order for
+    every document this build imported or saved, so the sorting changes nothing there. B3.5b deletes it with the
+    writer.
 
 **B2.4b — Export through the descriptors** (after B2.4a, parallel with B2.5)
 - Content: standard export uses B2.3's composition; B1's composition remains only as the comparison test, which

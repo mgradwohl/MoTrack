@@ -71,7 +71,7 @@ wave 2 and 3 slices are the large, user-facing ones. Details are in the
 | Wave | Delivers | Slices merged | State |
 | --- | --- | --- | --- |
 | 0 Foundations and kernels | Lossless Tracker file layer, corpus and oracles, kernels K1–K8, library model | 11 of 12 | A2 partial: a source-built post-6.3.5 reference JAR exists as a candidate, not pinned, without cases yet |
-| 1 Model switch-over | Typed `TrackerDocument`, ID-based track UI, oracles O3–O8 as CI gates | B1 and B2.1–B2.4a of B1–B4 | **Current.** B2.4a, the type switch, is implemented ([PR #409](https://github.com/mgradwohl/MoTrack/pull/409)). Next: B2.4a's follow-up (no stored track order), then B2.4b and B2.5, B3, B4 ([handoff](#next-slice-and-handoff)) |
+| 1 Model switch-over | Typed `TrackerDocument`, ID-based track UI, oracles O3–O8 as CI gates | B1 and B2.1–B2.4a of B1–B4 | **Current.** B2.4a, the type switch ([PR #409](https://github.com/mgradwohl/MoTrack/pull/409)), and its follow-up, no stored track order (PR TBD), are implemented. Next: B2.4b and B2.5, then B3, B4 ([handoff](#next-slice-and-handoff)) |
 | 2 Track and object families | Coordinates, full point mass, tools, centers of mass and frames, models, media and filters, AutoTracker, saved views, data functions | 0 of 9 | C0's dependency core is a library nothing evaluates through yet; C1–C8 wait on wave 1 |
 | 3 Interface | Plot/table parity, views, menus, Data Tool, builders, Library Browser, exports, preferences | 0 of 8 | Parts of I8 landed early: camera capture, every Tracker locale, opening from the desktop |
 | 4 Close parity | Upstream reconciliation, accessibility, help, clean-machine acceptance | — | Not started |
@@ -142,11 +142,11 @@ steps and in-flight state; requirements stay in the matrix and designs in their 
 
 1. **B2.4a, type switch** (implemented, [PR #409](https://github.com/mgradwohl/MoTrack/pull/409)): `WorkspaceDocument::project` is a `model::TrackerDocument`,
    with `LegacyProject` a read-only derived view ([design](tracker-document.md#as-built-in-b24a)).
-2. **B2.4a's follow-up** (next): remove `DocumentParts::trackOrder`, so the track list follows the export order;
-   it redesigns the tests that reorder the list
+2. **B2.4a's follow-up** (implemented, PR TBD): `DocumentParts::trackOrder` is removed, so the track list follows
+   the export order; the tests that reordered the list assert that order instead
    ([slice](tracker-document.md#implementation-slices-follow-up)).
-3. **B2.4b** (production export through the descriptor composition) and **B2.5** (native version 7), in
-   parallel after the follow-up.
+3. **B2.4b** (production export through the descriptor composition) and **B2.5** (native version 7), next and in
+   parallel.
 4. **B3**, the ID-based track list, selection and inspector, which deletes `LegacyProject` and the legacy
    writer ([design](track-ui.md)), then **B4**, which makes O3–O8 required CI gates.
 
