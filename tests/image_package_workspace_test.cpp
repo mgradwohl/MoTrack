@@ -477,6 +477,14 @@ TEST(ImagePackageWorkspace, MenuExportsAndRejectsAnObsoleteFilenameDialog)
         const auto target = temporary.filePath("portable.trz");
         const auto replacement = temporary.filePath("replacement.trk");
         ASSERT_TRUE(QFile::copy(fixture(), replacement));
+        // With its images the replacement can be exported too, so only the check for a replaced document stops that.
+        const QDir images(QFileInfo(fixture()).dir().filePath("images"));
+        ASSERT_FALSE(images.entryList(QDir::Files).isEmpty());
+        ASSERT_TRUE(QDir(temporary.path()).mkdir("images"));
+        for (const auto& image : images.entryList(QDir::Files))
+        {
+            ASSERT_TRUE(QFile::copy(images.filePath(image), temporary.filePath("images/" + image)));
+        }
         motrack::MainWindow window;
         window.show();
         ASSERT_TRUE(window.loadProject(fixture()));
@@ -485,6 +493,8 @@ TEST(ImagePackageWorkspace, MenuExportsAndRejectsAnObsoleteFilenameDialog)
         QTimer poll;
         QTimer watchdog;
         bool selected = false;
+        bool accepted = false;
+        QString statusBefore;
         QObject::connect(&poll,
                          &QTimer::timeout,
                          &window,
@@ -505,22 +515,31 @@ TEST(ImagePackageWorkspace, MenuExportsAndRejectsAnObsoleteFilenameDialog)
                                  dialog->selectFile(target);
                                  ASSERT_TRUE(QTest::qWaitFor([&] { return dialog->selectedFiles() == QStringList{target}; }, 1500));
                                  selected = true;
+                                 QObject::connect(dialog, &QDialog::accepted, &window, [&] { accepted = true; });
+                                 statusBefore = window.statusBar()->currentMessage();
                                  QMetaObject::invokeMethod(dialog, "accept");
                              }
                          });
+        // Closes only a file chooser that was left open. Closing the export's own progress dialog cancels the export,
+        // which can still be running on a slow machine when this fires (#431).
         QObject::connect(&watchdog,
                          &QTimer::timeout,
                          &window,
                          []
                          {
-                             if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
+                             if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget()))
                                  dialog->reject();
                          });
         poll.start(10);
         watchdog.start(3000);
         action->trigger();
         EXPECT_TRUE(selected);
+        EXPECT_TRUE(accepted);
         EXPECT_EQ(QFileInfo::exists(target), !replaceDocument);
+        // Why nothing was written matters too: a canceled or failed export says so, and the check for a replaced document
+        // stops before the export starts, without a message.
+        EXPECT_EQ(window.statusBar()->currentMessage().toStdString(),
+                  replaceDocument ? statusBefore.toStdString() : "Portable Tracker archive exported.");
         EXPECT_FALSE(window.isWindowModified());
     }
 }
