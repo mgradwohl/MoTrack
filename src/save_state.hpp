@@ -24,8 +24,9 @@ struct SaveLimits
 {
     /// The source file is protected, so it is not a save path.
     bool protectedSource = false;
-    /// The project cannot be exported to Tracker. Only a native save gives it a save path: otherwise, a pair that was
-    /// interrupted earlier could make every later save an export, which is always refused.
+    /// The project cannot be exported to Tracker. It never needs a paired save and has no Tracker save path, also if it
+    /// was saved as a pair before: otherwise, every later save would be an export, which is always refused. Recovery
+    /// gives it no save path.
     bool lostData = false;
 };
 
@@ -80,8 +81,10 @@ class SaveState
     };
 
     void reset(const QString& source, DocumentSourceKind kind = DocumentSourceKind::Project, SaveLimits limits = {});
-    /// A project that has lost data joined the group that this state saves. Its paths do not change.
+    /// A project that has lost data joined the group that this state saves. Its native path does not change. A pair
+    /// that was already being saved can still set it: that file is complete, and holds the group as it was before.
     void limitToNative() noexcept;
+    [[nodiscard]] bool isNativeOnly() const noexcept;
     [[nodiscard]] const QString& sourcePath() const;
     [[nodiscard]] const QString& nativeSavePath() const;
     [[nodiscard]] const QString& standardSavePath() const;

@@ -700,6 +700,18 @@ void writePairNative(const QString& path, const ArchiveGroup& snapshot, const QS
     }
 }
 
+void requireComplete(const WorkspaceDocument& document, PairedSaveResult& result)
+{
+    result.lostData = result.lostData || !document.missingData.empty();
+    requireNoMissingData(document.missingData);
+}
+
+void requireComplete(const ArchiveGroup& group, PairedSaveResult& result)
+{
+    for (const auto& member : group.members)
+        requireComplete(member.document, result);
+}
+
 template <typename Snapshot>
 PairedSaveResult writePairedSnapshot(const QString& standardPath,
                                      const Snapshot& document,
@@ -711,6 +723,7 @@ PairedSaveResult writePairedSnapshot(const QString& standardPath,
     try
     {
         checkCancelled(cancelled);
+        requireComplete(document, result);
         const QFileInfo target(standardPath);
         require(!target.isSymLink(), "Paired saving cannot replace file aliases.");
         const auto parent = QFileInfo(target.absolutePath()).canonicalFilePath();

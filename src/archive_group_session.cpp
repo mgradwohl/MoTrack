@@ -172,7 +172,7 @@ bool ArchiveGroupSession::canRestoreSavedMember(QUuid id) const
 
 bool ArchiveGroupSession::requiresPairedSave() const
 {
-    return m_InheritedPairedSaving || m_SaveState.requiresPairedSave();
+    return !m_SaveState.isNativeOnly() && (m_InheritedPairedSaving || m_SaveState.requiresPairedSave());
 }
 
 bool ArchiveGroupSession::isModified() const

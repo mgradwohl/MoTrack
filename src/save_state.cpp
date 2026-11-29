@@ -44,6 +44,11 @@ void SaveState::limitToNative() noexcept
     m_LostData = true;
 }
 
+bool SaveState::isNativeOnly() const noexcept
+{
+    return m_LostData;
+}
+
 const QString& SaveState::sourcePath() const
 {
     return m_SourcePath;
@@ -56,7 +61,8 @@ const QString& SaveState::nativeSavePath() const
 
 const QString& SaveState::standardSavePath() const
 {
-    return m_StandardSavePath;
+    static const QString none;
+    return m_LostData ? none : m_StandardSavePath;
 }
 
 const QString& SaveState::recoveryPath() const
@@ -67,7 +73,7 @@ const QString& SaveState::recoveryPath() const
 
 bool SaveState::requiresPairedSave() const
 {
-    return m_PairedSaving;
+    return m_PairedSaving && !m_LostData;
 }
 
 SaveState::Checkpoint SaveState::saveCheckpoint(std::uint64_t revision) const
@@ -202,9 +208,8 @@ SaveUpdate SaveState::completePairedSave(const Checkpoint& checkpoint, std::uint
     // A blocked retry only reports an existing journal; it must not restore an older destination.
     const bool olderStandard = result.observation < m_StandardDestinationObservation;
     const bool olderNative = result.observation < m_NativeDestinationObservation;
-    // With lost data, no pair can be written, but a record of an earlier one can be reported here.
-    const bool adoptStandard = !m_LostData && !olderStandard && (!m_PairedSaving || m_StandardSavePath.isEmpty() || result.standardCurrent);
-    m_PairedSaving = m_PairedSaving || !m_LostData;
+    const bool adoptStandard = !olderStandard && (!m_PairedSaving || m_StandardSavePath.isEmpty() || result.standardCurrent);
+    m_PairedSaving = true;
     const bool changedRevision = checkpoint.revision != revision;
     const bool nativeStale = changedRevision || checkpoint.nativeInvalidation != m_NativeInvalidation;
     const bool trackerStale = changedRevision || checkpoint.trackerInvalidation != m_TrackerInvalidation;

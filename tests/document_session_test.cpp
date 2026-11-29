@@ -337,6 +337,15 @@ TEST(DocumentSession, AnEarlierPairCannotGiveAProjectWithLostDataASavePath)
                                           [&cancelled](auto state) { cancelled = state == motrack::PairedSaveProgress::StandardSaved; });
         ASSERT_EQ(partial.status, motrack::PairedSaveStatus::RecoveryRequired);
         auto document = undamaged;
+        // The record of the earlier pair is not read for a project that has lost data.
+        auto refused = undamaged;
+        refused.missingData.push_back(
+            {.object = motrack::model::ObjectId{1}, .className = "a class", .name = {}, .withheld = false, .fields = {}, .kept = {}});
+        const auto pair = motrack::writePairedDocuments(temporary.filePath(name + ".trk"), refused, source);
+        EXPECT_EQ(pair.status, motrack::PairedSaveStatus::Failed);
+        EXPECT_TRUE(pair.lostData);
+        EXPECT_TRUE(pair.recoveryPath.isEmpty());
+        EXPECT_FALSE(partial.lostData);
         if (lost)
             document.missingData.push_back(
                 {.object = motrack::model::ObjectId{1}, .className = "a class", .name = {}, .withheld = false, .fields = {}, .kept = {}});

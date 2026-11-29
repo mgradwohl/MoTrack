@@ -1337,8 +1337,9 @@ An object without an entry in `state` is preserved, not modeled: bound, it is th
 is the class-only placeholder of an unsupported track.
 
 `typed` (a boolean) says whether the object has typed state. An object with `typed: false` and a `state` entry is
-refused. One with `typed: true` and no `state` entry has lost it ([missing data](#missing-data)). The class cannot decide this, because an object that the import cannot
-present, such as a vector with unreadable samples, has no typed state whatever its class.
+refused. One with `typed: true` and no `state` entry has lost it ([missing data](#missing-data)). The class cannot
+decide this, because an object that the import cannot present, such as a vector with unreadable samples, has no
+typed state whatever its class.
 
 **`state` entries.** `family` (`"panel"`, `"clip"`, `"video"`, `"clip-control"`, `"coordinates"`, `"point-mass"` or
 `"vector"`) and `fields`, keyed by the [field descriptor's](tracker-document.md#field-descriptors) id. The writer
@@ -1517,9 +1518,12 @@ lost its name.
 **The original file.** If opening a file finds damage that it does not list, MoTrack protects that file from its own
 saves while any copy of the document is open, including after a save to another file. It protects the file first and
 then reads it again. If the contents differ from what it opened, opening fails and nothing stays protected. For a
-group, every member holds the protection. A protected file is not the project's save path, so Save asks for a new file. While anything is listed,
-neither a paired save nor its recovery gives the project a save path. A file that lists all of its damage is not
-protected, so a saved copy can be saved again. A file with no missing data has no `missing` key, and its bytes are unchanged.
+group, every member holds the protection. A protected file is not the project's save path, so Save asks for a new
+file. While anything is listed, the project never needs a paired save and has no Tracker save path, even if it was
+saved as a pair before. A paired save is refused before anything is written, and recovery gives the project no save
+path. If a damaged project joins a group while a pair of that group is being saved, that save can still set the
+group's native path. A file that lists all of its damage is not protected, so a saved copy can be saved again. A
+file with no missing data has no `missing` key, and its bytes are unchanged.
 
 ### Writing
 
