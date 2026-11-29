@@ -103,7 +103,7 @@ QUuid appendArchiveGroupDocument(ArchiveGroup& group, WorkspaceDocument document
 ArchiveGroup readArchiveGroup(const QString& path, const std::atomic_bool* cancelled)
 {
     auto storage = readWorkspaceStorage(path, cancelled);
-    return detail::decodeArchiveGroup(QJsonDocument::fromJson(storage.json).object(), std::move(storage.archive), cancelled);
+    return detail::decodeArchiveGroup(parseWorkspaceJson(storage.json), std::move(storage.archive), cancelled);
 }
 
 ArchiveGroup
