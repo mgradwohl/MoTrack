@@ -613,7 +613,8 @@ std::vector<osp::PropertyValue> saverProperties(const TypedValue& value)
 namespace
 {
 
-constexpr Quantity FRAME{.kind = QuantityKind::Frame};
+constexpr Quantity SAVED_FRAME{.kind = QuantityKind::SavedFrame};
+constexpr Quantity SAVED_FRAME_COUNT{.kind = QuantityKind::SavedFrameCount};
 constexpr Quantity COUNT{.kind = QuantityKind::Count};
 constexpr Quantity PIXELS{.kind = QuantityKind::Pixels};
 constexpr Quantity PIXELS_PER_LENGTH{.kind = QuantityKind::Pixels, .powers = {.length = -1}};
@@ -647,8 +648,10 @@ constexpr std::array VECTOR_COMPONENTS{
     ComponentSemantics{.id = "xcomponent", .quantity = PIXELS, .space = CoordinateSpace::ImageDisplacement},
     ComponentSemantics{.id = "ycomponent", .quantity = PIXELS, .space = CoordinateSpace::ImageDisplacement},
 };
-// ImageCoordSystem$FrameData: the origin in image pixels, the saved angle in degrees, and pixels per world length,
-// which must be invertible into world coordinates.
+// ImageCoordSystem$FrameData: the origin in image pixels; the angle of the world x-axis from the image x-axis in
+// degrees, positive counterclockwise as displayed (ImageCoordSystem maps the world x unit vector to the image direction
+// (xscale cos, -yscale sin), toward decreasing image y); and pixels per world length, which must be invertible into
+// world coordinates.
 constexpr std::array COORD_COMPONENTS{
     ComponentSemantics{.id = "xorigin", .quantity = PIXELS, .space = CoordinateSpace::ImagePosition},
     ComponentSemantics{.id = "yorigin", .quantity = PIXELS, .space = CoordinateSpace::ImagePosition},
@@ -665,6 +668,10 @@ constexpr std::array COORD_FIXING_FLAGS{
     FixingFlag{.field = "fixedangle", .components = ANGLE_COMPONENTS},
     FixingFlag{.field = "fixedscale", .components = SCALE_COMPONENTS},
 };
+
+// Marks and vector samples: each frame stands alone, and Tracker's loader moves the saved array by the frame shift.
+// Coordinate keys are saved at their loaded frames: the frame shift never moves them.
+constexpr KeySemantics TRACK_KEYS{.policy = KeyPolicy::Sparse, .savedIndex = SavedKeyIndex::ShiftedByTrackFrameShift};
 
 struct SemanticsEntry
 {
@@ -683,10 +690,12 @@ constexpr std::array PANEL_SEMANTICS{
     // A view reference: the saved selection is no graph dependency and may name any track.
     SemanticsEntry{.id = "selectedtrack", .semantics = {.domain = REFERENCE, .referenceSlots = SlotSemantics{}}},
 };
-// Clip frames are the file's original frame numbers; the step size and count are whole numbers of frames and steps.
+// `startframe` and `video_framecount` are in the file's saved numbering, before `frameshift`: Tracker's clip starts at
+// the saved start minus the shift (VideoClip.Loader; `loadedStartFrame`). The step size, the step count and the shift
+// itself are whole numbers that the shift does not change.
 constexpr std::array CLIP_SEMANTICS{
-    SemanticsEntry{.id = "video_framecount", .semantics = {.quantity = COUNT, .domain = ANY_INTEGER}},
-    SemanticsEntry{.id = "startframe", .semantics = {.quantity = FRAME, .domain = integerFrom(0.0)}},
+    SemanticsEntry{.id = "video_framecount", .semantics = {.quantity = SAVED_FRAME_COUNT, .domain = ANY_INTEGER}},
+    SemanticsEntry{.id = "startframe", .semantics = {.quantity = SAVED_FRAME, .domain = integerFrom(0.0)}},
     SemanticsEntry{.id = "stepsize", .semantics = {.quantity = COUNT, .domain = integerFrom(1.0)}},
     SemanticsEntry{.id = "stepcount", .semantics = {.quantity = COUNT, .domain = integerFrom(1.0)}},
     SemanticsEntry{.id = "starttime", .semantics = {.quantity = MILLISECONDS, .domain = ANY_NUMBER}},
@@ -703,7 +712,8 @@ constexpr std::array CLIP_CONTROL_SEMANTICS{
     SemanticsEntry{.id = "delta_t",
                    .semantics = {.quantity = MILLISECONDS,
                                  .domain = {.kind = DomainKind::Number, .range = {.minimum = Bound{.value = 0.0, .inclusive = false}}}}},
-    SemanticsEntry{.id = "frame", .semantics = {.quantity = FRAME, .domain = ANY_INTEGER}},
+    // The saved current frame, before the clip's frame shift (ClipControl.Loader steps to `frame - frameshift`).
+    SemanticsEntry{.id = "frame", .semantics = {.quantity = SAVED_FRAME, .domain = ANY_INTEGER}},
     SemanticsEntry{.id = "looping", .semantics = {.domain = BOOLEAN}},
 };
 constexpr std::array COORDINATES_SEMANTICS{
@@ -714,14 +724,16 @@ constexpr std::array COORDINATES_SEMANTICS{
     SemanticsEntry{.id = "framedata",
                    .semantics = {.domain = ELEMENT,
                                  .components = COORD_COMPONENTS,
-                                 .keys = KeySemantics{.policy = KeyPolicy::HeldUntilNextKey, .fixedBy = COORD_FIXING_FLAGS}}},
+                                 .keys = KeySemantics{.policy = KeyPolicy::HeldUntilNextKey,
+                                                      .savedIndex = SavedKeyIndex::LoadedFrame,
+                                                      .fixedBy = COORD_FIXING_FLAGS}}},
 };
 constexpr std::array POINT_MASS_SEMANTICS{
     SemanticsEntry{
         .id = "mass",
         .semantics = {.quantity = MASS, .domain = {.kind = DomainKind::Number, .range = {.minimum = Bound{.value = MINIMUM_POINT_MASS}}}}},
     SemanticsEntry{.id = "name", .semantics = {.domain = NAME}},
-    SemanticsEntry{.id = "framedata", .semantics = {.domain = ELEMENT, .components = MARK_COMPONENTS, .keys = KeySemantics{}}},
+    SemanticsEntry{.id = "framedata", .semantics = {.domain = ELEMENT, .components = MARK_COMPONENTS, .keys = TRACK_KEYS}},
 };
 // Follow-up: `keyFrames` gets its semantics once B2.4a's element-addressed form of the field has merged; until then
 // it is the one typed field without them (docs/track-ui.md, status).
@@ -729,7 +741,7 @@ constexpr std::array<std::string_view, 1> POINT_MASS_PENDING{"keyFrames"};
 constexpr std::array<std::string_view, 0> NONE_PENDING{};
 constexpr std::array VECTOR_SEMANTICS{
     SemanticsEntry{.id = "name", .semantics = {.domain = NAME}},
-    SemanticsEntry{.id = "framedata", .semantics = {.domain = ELEMENT, .components = VECTOR_COMPONENTS, .keys = KeySemantics{}}},
+    SemanticsEntry{.id = "framedata", .semantics = {.domain = ELEMENT, .components = VECTOR_COMPONENTS, .keys = TRACK_KEYS}},
 };
 
 /// The domain kinds `validateField` checks. A slice that lets a command edit a field of another kind adds its check.
@@ -739,9 +751,32 @@ constexpr bool hasDomainCheck(DomainKind kind)
            kind == DomainKind::Element;
 }
 
+/// Whether a property of the type Tracker's saver writes can hold a value of the domain kind.
+constexpr bool savedAs(PropertyType type, DomainKind kind)
+{
+    switch (kind)
+    {
+    case DomainKind::Boolean:
+        return type == PropertyType::Boolean;
+    case DomainKind::Integer:
+        return type == PropertyType::Int;
+    case DomainKind::Number:
+        return type == PropertyType::Double;
+    case DomainKind::Text:
+    case DomainKind::Name:
+    case DomainKind::UnitLabel:
+    case DomainKind::Reference:
+        return type == PropertyType::String;
+    case DomainKind::TextList:
+    case DomainKind::Element:
+        break;
+    }
+    return type == PropertyType::Array;
+}
+
 /// Whether every descriptor outside `pending` has its semantics, in the tables' order, with the shape its kind needs:
-/// components and a key policy for exactly the frame-keyed fields, slots for exactly the references, the name codec for
-/// exactly the labels, and a domain check for every field a command edits.
+/// a domain of the saved property's type, components and a key policy for exactly the frame-keyed fields, slots for
+/// exactly the references, the name codec for exactly the labels, and a domain check for every field a command edits.
 template <std::size_t Fields, std::size_t Entries, std::size_t Pending>
 constexpr bool describes(const std::array<FieldDescriptor, Fields>& fields,
                          const std::array<SemanticsEntry, Entries>& entries,
@@ -761,9 +796,9 @@ constexpr bool describes(const std::array<FieldDescriptor, Fields>& fields,
         const auto& semantics = entries[next++].semantics;
         const bool keyed = field.kind == FieldKind::FrameKeyed;
         const auto kind = semantics.domain.kind;
-        if (keyed != (kind == DomainKind::Element) || keyed == semantics.components.empty() || keyed != semantics.keys.has_value() ||
-            (kind == DomainKind::Reference) != semantics.referenceSlots.has_value() || field.label != (kind == DomainKind::Name) ||
-            (field.commandEdits && !hasDomainCheck(kind)))
+        if (!savedAs(field.type, kind) || keyed != (kind == DomainKind::Element) || keyed == semantics.components.empty() ||
+            keyed != semantics.keys.has_value() || (kind == DomainKind::Reference) != semantics.referenceSlots.has_value() ||
+            field.label != (kind == DomainKind::Name) || (field.commandEdits && !hasDomainCheck(kind)))
         {
             return false;
         }
@@ -882,6 +917,12 @@ Validity validateLabel(DomainKind kind, std::string_view text)
 }
 
 } // namespace
+
+std::int32_t loadedFrameNumber(std::int32_t saved, const Read<std::int32_t>& frameShift) noexcept
+{
+    // Java's int subtraction wraps.
+    return static_cast<std::int32_t>(static_cast<std::uint32_t>(saved) - static_cast<std::uint32_t>(clipFrameShift(frameShift)));
+}
 
 SlotSemantics slotSemantics(const ReferenceDescriptor& field) noexcept
 {

@@ -12,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -47,6 +48,7 @@ using motrack::model::ObjectState;
 using motrack::model::Quantity;
 using motrack::model::QuantityKind;
 using motrack::model::QuantityPowers;
+using motrack::model::SavedKeyIndex;
 using motrack::model::SetField;
 using motrack::model::SlotLayout;
 using motrack::model::SlotSemantics;
@@ -172,17 +174,30 @@ TEST(DescriptorSemantics, EveryTypedFieldHasSemanticsExceptThePendingKeyFrames)
 TEST(DescriptorSemantics, QuantitiesNameUnitsFramesAndStoredUnits)
 {
     const Quantity milliseconds{.kind = QuantityKind::Physical, .powers = {.time = 1}, .stored = StoredUnit::Milliseconds};
-    const Quantity frame{.kind = QuantityKind::Frame};
+    const Quantity savedFrame{.kind = QuantityKind::SavedFrame};
     const Quantity count{.kind = QuantityKind::Count};
     EXPECT_EQ(semanticsOf(Family::PointMass, "mass").quantity, (Quantity{.kind = QuantityKind::Physical, .powers = {.mass = 1}}));
     EXPECT_EQ(semanticsOf(Family::Clip, "starttime").quantity, milliseconds);
     EXPECT_EQ(semanticsOf(Family::ClipControl, "delta_t").quantity, milliseconds);
     EXPECT_EQ(semanticsOf(Family::Video, "delta_t").quantity, milliseconds);
-    EXPECT_EQ(semanticsOf(Family::Clip, "startframe").quantity, frame);
-    EXPECT_EQ(semanticsOf(Family::ClipControl, "frame").quantity, frame);
-    for (const auto* field : {"video_framecount", "stepsize", "stepcount", "frameshift"})
+    // The two saved frame numbers and the saved frame count are in the file's numbering, before the frame shift; no
+    // scalar field holds a loaded frame.
+    EXPECT_EQ(semanticsOf(Family::Clip, "startframe").quantity, savedFrame);
+    EXPECT_EQ(semanticsOf(Family::ClipControl, "frame").quantity, savedFrame);
+    EXPECT_EQ(semanticsOf(Family::Clip, "video_framecount").quantity, (Quantity{.kind = QuantityKind::SavedFrameCount}));
+    for (const auto* field : {"stepsize", "stepcount", "frameshift"})
     {
         EXPECT_EQ(semanticsOf(Family::Clip, field).quantity, count) << field;
+    }
+    for (const auto family : FAMILIES)
+    {
+        for (const auto& field : motrack::model::fieldDescriptors(family))
+        {
+            if (const auto* semantics = motrack::model::fieldSemantics(family, field.id))
+            {
+                EXPECT_NE(semantics->quantity.kind, QuantityKind::LoadedFrame) << field.id;
+            }
+        }
     }
     EXPECT_EQ(semanticsOf(Family::ClipControl, "rate").quantity, (Quantity{.kind = QuantityKind::Dimensionless}));
     EXPECT_EQ(semanticsOf(Family::Panel, "length_unit").quantity, Quantity{});
@@ -235,6 +250,7 @@ TEST(DescriptorSemantics, FrameKeyedFieldsListTheirComponentsSpacesAndKeyPolicie
         EXPECT_EQ(component.range, NumberRange{});
     }
     EXPECT_EQ(keysOf(marks).policy, KeyPolicy::Sparse);
+    EXPECT_EQ(keysOf(marks).savedIndex, SavedKeyIndex::ShiftedByTrackFrameShift);
     EXPECT_TRUE(keysOf(marks).fixedBy.empty());
 
     const auto& samples = semanticsOf(Family::Vector, "framedata");
@@ -243,6 +259,7 @@ TEST(DescriptorSemantics, FrameKeyedFieldsListTheirComponentsSpacesAndKeyPolicie
     EXPECT_EQ(samples.components[2].space, CoordinateSpace::ImageDisplacement);
     EXPECT_EQ(samples.components[3].quantity, pixels);
     EXPECT_EQ(keysOf(samples).policy, KeyPolicy::Sparse);
+    EXPECT_EQ(keysOf(samples).savedIndex, SavedKeyIndex::ShiftedByTrackFrameShift);
 
     const auto& keys = semanticsOf(Family::Coordinates, "framedata");
     EXPECT_EQ(componentIds(keys), (std::vector<std::string_view>{"xorigin", "yorigin", "angle", "xscale", "yscale"}));
@@ -256,6 +273,7 @@ TEST(DescriptorSemantics, FrameKeyedFieldsListTheirComponentsSpacesAndKeyPolicie
         EXPECT_TRUE(keys.components[index].range.nonZero);
     }
     ASSERT_EQ(keysOf(keys).policy, KeyPolicy::HeldUntilNextKey);
+    EXPECT_EQ(keysOf(keys).savedIndex, SavedKeyIndex::LoadedFrame);
     // Each fixing flag is a boolean field of the family and fixes components of the element.
     std::map<std::string_view, std::vector<std::string_view>> fixed;
     for (const auto& flag : keysOf(keys).fixedBy)
@@ -565,6 +583,22 @@ std::string frames(const std::string& frameClass, const std::string& elements)
     return "<property name='framedata' type='array' class='[L" + frameClass + ";'>" + elements + "</property>";
 }
 
+TrackerDocument imported(const std::string& panelProperties)
+{
+    const auto xml = motrack::test::ospLayout("<object class='" + std::string(TRACKER) + "TrackerPanel'>" + panelProperties + "</object>");
+    auto source = motrack::osp::parse(xml);
+    if (!source)
+    {
+        throw std::runtime_error(source.error().message);
+    }
+    auto document = TrackerDocument::importBaseline(std::move(*source));
+    if (!document)
+    {
+        throw std::runtime_error(document.error().message);
+    }
+    return std::move(*document);
+}
+
 /// A media-free experiment with one object of every family commands edit: unit labels, a clip of ten steps, a clip
 /// control, a coordinate system with a key at frame 0, a point mass marked at frames 0 and 1 and a vector with a sample
 /// at frame 1.
@@ -599,21 +633,130 @@ TrackerDocument experiment()
                       sampleClass,
                       number("xtail", "1.0") + number("ytail", "2.0") + number("xcomponent", "3.0") + number("ycomponent", "4.0"))) +
         "</object></property>";
-    const auto xml = motrack::test::ospLayout("<object class='" + tracker + "TrackerPanel'>" + text("time_unit", "s") +
-                                              text("length_unit", "m") + text("mass_unit", "g") + clip + control + coords +
-                                              "<property name='tracks' type='collection' class='java.util.ArrayList'>" + mass + vector +
-                                              "</property></object>");
-    auto source = motrack::osp::parse(xml);
-    if (!source)
+    return imported(text("time_unit", "s") + text("length_unit", "m") + text("mass_unit", "g") + clip + control + coords +
+                    "<property name='tracks' type='collection' class='java.util.ArrayList'>" + mass + vector + "</property>");
+}
+
+/// The experiment of the frame numbering test: a clip saved with `frameshift` 5, `startframe` 8 and `video_framecount`
+/// 20, a clip control saved at `frame` 9, coordinate keys saved at indices 0 and 7, a point mass with marks saved at
+/// indices 6 and 8 and a vector with a sample saved at index 7.
+TrackerDocument shiftedExperiment()
+{
+    const auto tracker = std::string(TRACKER);
+    const auto media = std::string(MEDIA);
+    const auto markClass = tracker + "PointMass$FrameData";
+    const auto sampleClass = tracker + "Vector$FrameData";
+    const auto keyClass = media + "ImageCoordSystem$FrameData";
+    const auto coordKey = [&](std::string_view index)
     {
-        throw std::runtime_error(source.error().message);
-    }
-    auto document = TrackerDocument::importBaseline(std::move(*source));
-    if (!document)
+        return object(index,
+                      keyClass,
+                      number("xorigin", "10.0") + number("yorigin", "20.0") + number("angle", "0.0") + number("xscale", "2.0") +
+                          number("yscale", "2.0"));
+    };
+    const auto savedMark = [&](std::string_view index)
     {
-        throw std::runtime_error(document.error().message);
+        return object(index, markClass, number("x", "1.0") + number("y", "2.0"));
+    };
+    const auto clip = object("videoclip",
+                             media + "VideoClip",
+                             number("video_framecount", "20", "int") + number("startframe", "8", "int") + number("stepsize", "1", "int") +
+                                 number("stepcount", "4", "int") + number("starttime", "0.0") + number("frameshift", "5", "int"));
+    const auto control = object("clipcontrol", media + "StepperClipControl", number("delta_t", "40.0") + number("frame", "9", "int"));
+    const auto coords = object("coords", media + "ImageCoordSystem", frames(keyClass, coordKey("[0]") + coordKey("[7]")));
+    const auto mass = "<property name='item'><object class='" + tracker + "PointMass'>" + number("mass", "2.0") + text("name", "A") +
+                      frames(markClass, savedMark("[6]") + savedMark("[8]")) + "</object></property>";
+    const auto vector =
+        "<property name='item'><object class='" + tracker + "Vector'>" + text("name", "v") +
+        frames(sampleClass,
+               object("[7]",
+                      sampleClass,
+                      number("xtail", "1.0") + number("ytail", "2.0") + number("xcomponent", "3.0") + number("ycomponent", "4.0"))) +
+        "</object></property>";
+    return imported(clip + control + coords + "<property name='tracks' type='collection' class='java.util.ArrayList'>" + mass + vector +
+                    "</property>");
+}
+
+template <typename State> const State& stateOf(const TrackerDocument& document, Family family)
+{
+    for (const auto& slot : document.objects())
+    {
+        if (slot.family() == family)
+        {
+            return std::get<State>(*slot.value);
+        }
     }
-    return std::move(*document);
+    throw std::runtime_error("The document has no object of the family.");
+}
+
+std::vector<std::int32_t> framesOf(const auto& series)
+{
+    std::vector<std::int32_t> result;
+    result.reserve(series.size());
+    series.forEach([&](std::int32_t frame, const auto& /*element*/) { result.push_back(frame); });
+    return result;
+}
+
+// Expected values are Tracker's, computed by hand from its loaders: VideoClip.Loader subtracts `frameshift` from the
+// saved start frame and frame count, ClipControl.Loader from the saved frame, and `adjustFrameData` moves track frames
+// down by it, while coordinate keys stay where they are saved.
+TEST(DescriptorSemantics, SavedFrameNumbersAreNotLoadedFramesWhenTheClipIsShifted)
+{
+    using motrack::model::ClipControlState;
+    using motrack::model::ClipState;
+    using motrack::model::loadedFrameNumber;
+    const auto document = shiftedExperiment();
+    const auto& clip = stateOf<ClipState>(document, Family::Clip);
+    const auto& control = stateOf<ClipControlState>(document, Family::ClipControl);
+
+    // The typed fields hold the saved numbers, and their semantics say so.
+    const auto savedStart = clip.startFrame.value_or(-1);
+    const auto savedCount = clip.frameCount.value_or(-1);
+    const auto savedFrame = control.frame.value_or(-1);
+    EXPECT_EQ(savedStart, 8);
+    EXPECT_EQ(savedCount, 20);
+    EXPECT_EQ(clip.frameShift.value_or(-1), 5);
+    EXPECT_EQ(savedFrame, 9);
+    EXPECT_EQ(semanticsOf(Family::Clip, "startframe").quantity.kind, QuantityKind::SavedFrame);
+    EXPECT_EQ(semanticsOf(Family::ClipControl, "frame").quantity.kind, QuantityKind::SavedFrame);
+    EXPECT_EQ(semanticsOf(Family::Clip, "video_framecount").quantity.kind, QuantityKind::SavedFrameCount);
+
+    // Tracker's clip starts at frame 3, has 15 frames and stands at frame 4: the named conversion gives those numbers,
+    // and the document's own timeline agrees on the start.
+    EXPECT_EQ(loadedFrameNumber(savedStart, clip.frameShift), 3);
+    EXPECT_EQ(loadedFrameNumber(savedCount, clip.frameShift), 15);
+    EXPECT_EQ(loadedFrameNumber(savedFrame, clip.frameShift), 4);
+    EXPECT_EQ(motrack::model::loadedStartFrame(clip), 3);
+    EXPECT_EQ(motrack::model::clipTimeline(document).firstFrame, 3);
+
+    // Element keys are loaded frames. The marks saved at 6 and 8 load at 1 and 3 and the vector sample saved at 7 at 2,
+    // so the clip's loaded start, 3, is the frame of the second mark; the saved start, 8, is the frame of nothing here.
+    const auto marks = framesOf(stateOf<motrack::model::PointMassState>(document, Family::PointMass).marks);
+    EXPECT_EQ(marks, (std::vector<std::int32_t>{1, 3}));
+    EXPECT_EQ(framesOf(stateOf<motrack::model::VectorState>(document, Family::Vector).samples), (std::vector<std::int32_t>{2}));
+    EXPECT_EQ(keysOf(semanticsOf(Family::PointMass, "framedata")).savedIndex, SavedKeyIndex::ShiftedByTrackFrameShift);
+    ASSERT_FALSE(marks.empty());
+    EXPECT_EQ(marks.back(), loadedFrameNumber(savedStart, clip.frameShift));
+    EXPECT_NE(marks.back(), savedStart);
+    // Coordinate keys never shift: saved at 0 and 7, loaded at 0 and 7.
+    EXPECT_EQ(framesOf(stateOf<motrack::model::CoordinatesState>(document, Family::Coordinates).keys), (std::vector<std::int32_t>{0, 7}));
+    EXPECT_EQ(keysOf(semanticsOf(Family::Coordinates, "framedata")).savedIndex, SavedKeyIndex::LoadedFrame);
+}
+
+TEST(DescriptorSemantics, LoadedFrameNumbersFollowJavasFrameShiftRules)
+{
+    using motrack::model::loadedFrameNumber;
+    using Shift = motrack::model::Read<std::int32_t>;
+    constexpr auto LOWEST = std::numeric_limits<std::int32_t>::lowest();
+    EXPECT_EQ(loadedFrameNumber(8, Shift(5)), 3);
+    EXPECT_EQ(loadedFrameNumber(8, Shift(-2)), 10);
+    EXPECT_EQ(loadedFrameNumber(2, Shift(5)), -3); // Only the clip's start is kept at or after frame 0.
+    // No shift: none saved, an unreadable one, or Java's Integer.MIN_VALUE, which the loader ignores.
+    EXPECT_EQ(loadedFrameNumber(8, motrack::model::missing<std::int32_t>()), 8);
+    EXPECT_EQ(loadedFrameNumber(8, Shift(motrack::osp::makeUnexpected(DecodeError::Malformed))), 8);
+    EXPECT_EQ(loadedFrameNumber(8, Shift(LOWEST)), 8);
+    // Java's int subtraction wraps.
+    EXPECT_EQ(loadedFrameNumber(LOWEST, Shift(1)), std::numeric_limits<std::int32_t>::max());
 }
 
 /// Sends every sample of the object's family to the object as a new `SetField` with a current `before`, and requires
@@ -772,8 +915,52 @@ TEST(DescriptorSemantics, RefusedInsertionsAndBatchMembersCarryTheFieldRefusal)
     ASSERT_FALSE(member.has_value());
     EXPECT_EQ(member.error().code, CommandErrorCode::InvalidValue);
     EXPECT_EQ(member.error().refusal, FieldRefusal::NotFinite);
+}
+
+TEST(DescriptorSemantics, RefusedInsertionsCarryTheRefusalOfElementsAndReadOnlyFields)
+{
+    using motrack::model::PointMassState;
+    using motrack::model::prepare;
+    const auto document = experiment();
+    const auto refusedWith = [&](const std::function<void(PointMassState&)>& change)
+    {
+        auto insert = newTrack(document, Family::PointMass, "B");
+        PointMassState state{.name = std::string("B"), .mass = 1.0};
+        change(state);
+        insert.object.value = std::make_shared<const motrack::model::TypedValue>(std::move(state));
+        const auto prepared = prepare(document, insert);
+        EXPECT_FALSE(prepared.has_value());
+        EXPECT_EQ(prepared ? CommandErrorCode::UnknownObject : prepared.error().code, CommandErrorCode::InvalidValue);
+        return prepared ? std::nullopt : prepared.error().refusal;
+    };
+    // A created point mass with a mark that is not finite, or that names a node of its own.
+    EXPECT_EQ(refusedWith([](PointMassState& state) { state.marks.set(2, {.value = {.x = NAN_VALUE, .y = 1.0}}); }),
+              FieldRefusal::NotFinite);
+    EXPECT_EQ(refusedWith(
+                  [](PointMassState& state)
+                  {
+                      state.marks.set(1, {.value = {.x = 1.0, .y = 1.0}});
+                      state.marks.set(2, {.value = {.x = 1.0, .y = 1.0}, .node = motrack::osp::NodeId{1}});
+                  }),
+              FieldRefusal::ElementNode);
+    // A mark at a negative frame is refused for its key, which no field refusal describes.
+    EXPECT_EQ(refusedWith([](PointMassState& state) { state.marks.set(-1, {.value = {.x = 1.0, .y = 1.0}}); }), std::nullopt);
+
+    // A created clip control that saves a value for a field no command edits.
+    const auto bare =
+        imported("<property name='tracks' type='collection' class='java.util.ArrayList'><property name='item'><object class='" +
+                 std::string(TRACKER) + "PointMass'>" + text("name", "A") + "</object></property></property>");
+    ASSERT_EQ(bare.singleton(motrack::model::Role::ClipControl), nullptr);
+    const auto control = motrack::model::createSingleton(
+        bare, motrack::model::Role::ClipControl, motrack::model::ClipControlState{.rate = 2.0, .deltaT = 40.0});
+    ASSERT_TRUE(control.has_value());
+    const auto saved = prepare(bare, control ? *control : motrack::model::Insert{});
+    ASSERT_FALSE(saved.has_value());
+    EXPECT_EQ(saved.error().code, CommandErrorCode::InvalidValue);
+    EXPECT_EQ(saved.error().refusal, FieldRefusal::ReadOnly);
 
     // Refusals for another reason name no field refusal.
+    const motrack::model::ObjectId mass{1};
     const auto stale = prepare(document, SetField{.object = mass, .field = "mass", .before = 7.0, .after = 3.0});
     ASSERT_FALSE(stale.has_value());
     EXPECT_EQ(stale.error().code, CommandErrorCode::StaleValue);

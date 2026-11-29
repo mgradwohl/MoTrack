@@ -401,20 +401,44 @@ Decisions where the merged code differed from what this design assumed, or the d
   choices, colours and variable-length elements come with the wave-2 fields that use them.
 - **Refusals.** `validateField(family, field, value)` returns `std::expected<void, FieldRefusal>` and takes the value
   type of `SetField` (`FieldInput`, which is `CommandValue`). It reads no document, so stale values, element keys and
-  family invariants stay with the command. A refused command carries the code in `CommandError::refusal`.
+  family invariants stay with the command. A refused new `SetField`, and an inserted object whose field or element
+  fails its check, carry the code in `CommandError::refusal`.
 - **Follow-up after B2.4a: `keyFrames` and the single check.** PointMass `keyFrames` is the one typed field without
   semantics: B2.4a gives it an element-addressed form, and its semantics follow that merge. `validateField` refuses it
   as an unknown field, and the tests list the exception by name. For the same reason `SetField` still decides with
   B2.2's own domain check and takes only the refusal code from `validateField`; the tests require both to agree on
   every sample, for the synthetic fixture and every typed object of the corpus. The follow-up makes `SetField` call
   `validateField` and deletes the second check.
-- **Rows.** `trackRows` returns user tracks, then tools, as Tracker's Select menu lists them, each group in export
-  order; unbound Unknown tracks (the class-only placeholders of a document without a usable baseline, which standard
-  export never writes) come last in document order. The kind is `Typed` for a typed family and `Preserved` for an
-  Unknown object, whatever its class. The class table follows `TrackerPanel.addTrack`: `CoordAxes`, `TapeMeasure`
-  (a calibration or a measuring tool by its `readonly` flag, a tool either way), `Protractor`, `CircleFitter`,
-  `Calibration`, `OffsetOrigin` and `PerspectiveTrack` are tools, and every other class is a user track. A row's
-  reference dangles only when it is bound to a deleted object; a saved name that never resolved is not counted.
+- **Frame numberings.** A file with a `frameshift` has two. VideoClip `startframe` and ClipControl `frame` are
+  `SavedFrame`s and `video_framecount` is a `SavedFrameCount`: the numbers the file saves, from which Tracker's loaders
+  subtract the shift (`loadedFrameNumber`; the clip's start also stays at or after frame 0, `loadedStartFrame`). The
+  key of every frame-keyed element is a `LoadedFrame`, the numbering of clip steps and times; `KeySemantics::savedIndex`
+  says where the file saves it: marks and vector samples `trackFrameShift` slots later, coordinate keys at the loaded
+  frame, since Tracker never shifts them. With `frameshift` 5 and `startframe` 8 the field holds 8 and the clip starts
+  at frame 3, where a mark saved at index 8 loads. The step size, the step count and the shift itself are plain
+  counts. An editor converts a saved frame before showing it beside steps, times or element keys.
+- **Angles and slots.** A coordinate key's angle is the world x-axis measured from the image x-axis in degrees,
+  positive counterclockwise as the image is displayed (toward decreasing image y), as `ImageCoordSystem` defines it.
+  For positional slots (`tool.attachments`) `maxSlots` is only the reader's bound on the array index; the number of ends
+  or vertices of each tool class comes with the slice that types the tools. No typed field has a maximum yet, so only
+  `validateNumber` returns `AboveMaximum`.
+- **Rows.** `trackRows` returns one row per live element of `tracks` in three groups, each in export order: `User`
+  and `Tool`, the two parts of Tracker's Select menu (`TTrackBar.getSelectTrackPopup`), then `Unlisted`. Unbound
+  Unknown tracks (the class-only placeholders of a document without a usable baseline, which standard export never
+  writes) come last in document order. The kind is `Typed` for a typed family and `Preserved` for an Unknown object,
+  whatever its class. A row's reference dangles only when it is bound to a deleted object; a saved name that never
+  resolved is not counted.
+- **The class table against Tracker's menu.** `TrackerPanel.addTrack` and `getUserTracks` make `CoordAxes`,
+  `TapeMeasure` (a calibration or a measuring tool by its `readonly` flag, a tool either way), `Protractor`,
+  `CircleFitter`, `Calibration` and `OffsetOrigin` tools, listed after the menu's separator; no Tracker class extends
+  one of them. The menu lists every user track and every tool whether it is hidden, locked, dependent or not viewable
+  (`isViewable` only keeps the axes, calibration tools and perspective tracks out of plot and table views), and
+  choosing a hidden tool shows it. Two things differ from a plain class table. A `PerspectiveTrack` is saved in
+  `tracks` but never listed: the menu skips it, the track bar gives it no button, and Tracker selects it itself while
+  its perspective filter's dialog is open; its row is `Unlisted`, so that it keeps an identity and its place in export
+  order, and B3.2's list leaves it out or marks it. And Tracker omits the axes and the calibration tools that the
+  file's enabled-features configuration (`TrackerPanel.isEnabled`) turns off; MoTrack does not read that
+  configuration, so they stay `Tool` rows, a deliberate difference for B3.2's user documentation.
 
 **B3.2 — ID-based track list and selection** (after B2.4a and B3.1; parallel with B2.4b and B2.5)
 - Content: `TrackListModel` and the list dock, `TrackSelection` with its keys and rules, the enablement table,

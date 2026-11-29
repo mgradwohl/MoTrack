@@ -19,19 +19,20 @@ namespace
 
 constexpr std::string_view TRACKER_PACKAGE = "org.opensourcephysics.cabrillo.tracker.";
 
-// The classes TrackerPanel.getUserTracks leaves out (Tracker 6.3.5, TrackerPanel.addTrack's switch on the base type):
-// the axes; the calibration tools (a calibration tape or stick, the offset origin and calibration points); the
-// measuring tools (a read-only tape, the protractor and the circle fitter); and perspective tracks. A TapeMeasure is a
-// calibration or a measuring tool by its saved `readonly` flag, and a tool either way.
-constexpr std::array<std::string_view, 7> TOOL_CLASSES{
+// The classes TrackerPanel.getUserTracks leaves out and TTrackBar.getSelectTrackPopup lists after its separator
+// (Tracker 6.3.5, TrackerPanel.addTrack's switch on the base type): the axes; the calibration tools (a calibration tape
+// or stick, the offset origin and calibration points); and the measuring tools (a read-only tape, the protractor and the
+// circle fitter). A TapeMeasure is a calibration or a measuring tool by its saved `readonly` flag, and a tool either way.
+constexpr std::array<std::string_view, 6> TOOL_CLASSES{
     "CoordAxes",
     "TapeMeasure",
     "Protractor",
     "CircleFitter",
     "Calibration",
     "OffsetOrigin",
-    "PerspectiveTrack",
 };
+// getUserTracks leaves a perspective track out too, and the popup skips it (`case TYPE_PERSPECTIVE: continue`).
+constexpr std::string_view UNLISTED_CLASS = "PerspectiveTrack";
 
 /// Where a live track stands in the export order: the bound objects by baseline node (which follows the source), then
 /// created point masses and created vectors by identity, then the unbound Unknown tracks as the document lists them.
@@ -49,27 +50,38 @@ ExportPlace exportPlace(const ObjectSlot& object, std::size_t index)
     {
         return {.section = 0, .order = std::to_underlying(*object.binding)};
     }
+    // Every family is listed, so that a family a later slice lets commands create must be given its place here, as in
+    // the export order of the standard writer.
     switch (object.family())
     {
     case Family::PointMass:
         return {.section = 1, .order = object.id.value};
     case Family::Vector:
         return {.section = 2, .order = object.id.value};
-    default:
-        return {.section = 3, .order = index};
+    case Family::Panel:
+    case Family::Clip:
+    case Family::Video:
+    case Family::ClipControl:
+    case Family::Coordinates:
+    case Family::Unknown:
+        break;
     }
+    // Only an Unknown object is a track here; the singleton families never have the track role.
+    return {.section = 3, .order = index};
 }
 
 /// Whether one of the object's references is bound to an identity that is no longer live.
 bool danglingReference(const DependencyGraph& graph, ObjectId id)
 {
-    return std::ranges::any_of(std::array{Facet::Definition, Facet::Geometry, Facet::Data},
-                               [&](Facet facet)
-                               {
-                                   return std::ranges::any_of(graph.dependencies({.object = id, .facet = facet}),
-                                                              [&](const Dependency& dependency)
-                                                              { return dependency.target && !graph.contains(*dependency.target); });
-                               });
+    for (std::size_t facet = 0; facet < FACET_COUNT; ++facet)
+    {
+        if (std::ranges::any_of(graph.dependencies({.object = id, .facet = static_cast<Facet>(facet)}),
+                                [&](const Dependency& dependency) { return dependency.target && !graph.contains(*dependency.target); }))
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace
@@ -81,6 +93,10 @@ TrackRowGroup trackRowGroup(std::string_view className) noexcept
         return TrackRowGroup::User;
     }
     className.remove_prefix(TRACKER_PACKAGE.size());
+    if (className == UNLISTED_CLASS)
+    {
+        return TrackRowGroup::Unlisted;
+    }
     return std::ranges::find(TOOL_CLASSES, className) != TOOL_CLASSES.end() ? TrackRowGroup::Tool : TrackRowGroup::User;
 }
 
@@ -109,7 +125,8 @@ std::vector<TrackRow> trackRows(const TrackerDocument& document)
                         .group = trackRowGroup(object->className),
                         .danglingReference = danglingReference(document.graph(), object->id)});
     }
-    std::ranges::stable_partition(rows, [](const TrackRow& row) { return row.group == TrackRowGroup::User; });
+    // The groups in the enumeration's order: user tracks, tools, unlisted.
+    std::ranges::stable_sort(rows, {}, &TrackRow::group);
     return rows;
 }
 

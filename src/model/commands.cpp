@@ -528,21 +528,32 @@ std::expected<void, CommandError> addNewObject(Working& working, const Insert& i
             if (field.kind == FieldKind::FrameKeyed)
             {
                 bool valid = true;
+                // Why `validateField` refuses the first element that is at fault; none for a negative frame.
+                std::optional<FieldRefusal> refusal;
                 std::visit(
                     [&](const auto& state)
                     {
                         seriesField(state,
                                     [&](const auto& series)
                                     {
-                                        series.forEach([&](std::int32_t frame, const auto& element)
-                                                       { valid = valid && frame >= 0 && !element.node && finite(element.value); });
+                                        series.forEach(
+                                            [&](std::int32_t frame, const auto& element)
+                                            {
+                                                const bool accepted = frame >= 0 && !element.node && finite(element.value);
+                                                if (valid && !accepted && frame >= 0)
+                                                {
+                                                    refusal = domainRefusal(family, field.id, CommandValue(element));
+                                                }
+                                                valid = valid && accepted;
+                                            });
                                     });
                     },
                     *object.value);
                 if (!valid)
                 {
                     return refuse(CommandErrorCode::InvalidValue,
-                                  "A new object's elements must be finite, at loaded frames, without nodes.");
+                                  "A new object's elements must be finite, at loaded frames, without nodes.",
+                                  refusal);
                 }
                 continue;
             }
@@ -559,7 +570,9 @@ std::expected<void, CommandError> addNewObject(Working& working, const Insert& i
             // except the fixed flags a new calibration chooses.
             if (!field.commandEdits && !missing && !(family == Family::Coordinates && std::holds_alternative<bool>(value)))
             {
-                return refuse(CommandErrorCode::InvalidValue, "A new object saves no value for the field '" + std::string(field.id) + "'.");
+                return refuse(CommandErrorCode::InvalidValue,
+                              "A new object saves no value for the field '" + std::string(field.id) + "'.",
+                              domainRefusal(family, field.id, value));
             }
         }
     }

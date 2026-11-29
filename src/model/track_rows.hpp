@@ -21,11 +21,21 @@ enum class TrackRowKind : std::uint8_t
     Preserved, ///< An Unknown object, kept from the Tracker file: it can only be selected and inspected.
 };
 
-/// Where Tracker's Select menu lists a track.
+/// Where Tracker's track control (the track bar's Select menu, `TTrackBar.getSelectTrackPopup`) lists a track.
 enum class TrackRowGroup : std::uint8_t
 {
-    User, ///< A track of `TrackerPanel.getUserTracks`.
-    Tool, ///< What that list leaves out: the axes, the calibration and measuring tools and perspective tracks.
+    /// A track of `TrackerPanel.getUserTracks`, listed first. The menu lists every one, hidden and locked ones included.
+    User,
+    /// Listed after the separator: the axes, the calibration tools and the measuring tools. Choosing a hidden one shows
+    /// it. Tracker leaves out the axes and the calibration tools that the file's enabled-features configuration turns
+    /// off (`TrackerPanel.isEnabled`), which MoTrack does not read: such a tool is still a `Tool` row.
+    Tool,
+    /// Never listed there: a perspective track, which Tracker saves in `tracks` and uses to autotrack the corners of
+    /// its perspective filter. Tracker selects it itself while that filter's dialog is open and deselects it when the
+    /// dialog closes; it has no Select menu item, no track button, no entry in Edit > Copy Object and no plot or table
+    /// view. The row exists so that every saved track has an identity and a place in export order; a track list
+    /// leaves it out or marks it.
+    Unlisted,
 };
 
 struct TrackRow
@@ -45,15 +55,17 @@ struct TrackRow
     bool operator==(const TrackRow&) const = default;
 };
 
-/// The group of a track of this exact class, as `TrackerPanel.addTrack` sorts Tracker 6.3.5's classes: `CoordAxes`,
-/// `TapeMeasure`, `Protractor`, `CircleFitter`, `Calibration`, `OffsetOrigin` and `PerspectiveTrack` are tools, and any
-/// other class, an unknown one included, is a user track.
+/// The group of a track of this exact class, as `TrackerPanel.addTrack` and `getUserTracks` sort Tracker 6.3.5's
+/// classes: `CoordAxes`, `TapeMeasure`, `Protractor`, `CircleFitter`, `Calibration` and `OffsetOrigin` are tools,
+/// `PerspectiveTrack` is unlisted, and any other class, an unknown one included, is a user track. No Tracker class
+/// extends one of these seven.
 [[nodiscard]] TrackRowGroup trackRowGroup(std::string_view className) noexcept;
 
-/// One row per live element of the panel's `tracks`: user tracks first, then tools, as Tracker's Select menu lists
-/// them, and within each group in export order (the bound objects in baseline order, then created point masses, then
-/// created vectors, each in ascending identity; unbound Unknown tracks, which standard export never writes, come
-/// last in document order). Removed objects and the singletons are not rows.
+/// One row per live element of the panel's `tracks`: user tracks, then tools, in the two parts of Tracker's Select
+/// menu, then the unlisted tracks, which that menu omits. Within each group rows are in export order (the bound objects
+/// in baseline order, then created point masses, then created vectors, each in ascending identity; unbound Unknown
+/// tracks, which standard export never writes, come last in document order). Removed objects and the singletons are
+/// not rows.
 [[nodiscard]] std::vector<TrackRow> trackRows(const TrackerDocument& document);
 
 } // namespace motrack::model

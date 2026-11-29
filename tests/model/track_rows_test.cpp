@@ -84,9 +84,9 @@ TrackerDocument import(const std::string& tracks)
     return std::move(*document);
 }
 
-/// Tracks in a file order that mixes user tracks and tools: axes first, as Tracker saves them, a point mass, a tape
-/// attached to it, a vector, a center of mass with the point mass as a member, the other tools, a model boosted by the
-/// point mass and a track without a name.
+/// Tracks in a file order that mixes user tracks, tools and a perspective track: axes first, as Tracker saves them, a
+/// point mass, a tape attached to it, a vector, a center of mass with the point mass as a member, measuring tools, the
+/// perspective track before the calibration tools, a model boosted by the point mass and a track without a name.
 TrackerDocument mixed()
 {
     return import(track("CoordAxes", "axes") + track("PointMass", "A") +
@@ -95,8 +95,8 @@ TrackerDocument mixed()
                         "cm",
                         "<property name='masses' type='collection' class='java.util.ArrayList'>" + text("item", "A") +
                             text("item", "gone") + "</property>") +
-                  track("Protractor", "angle") + track("CircleFitter", "circle") + track("Calibration", "points") +
-                  track("OffsetOrigin", "offset") + track("PerspectiveTrack", "perspective") +
+                  track("Protractor", "angle") + track("CircleFitter", "circle") + track("PerspectiveTrack", "perspective") +
+                  track("Calibration", "points") + track("OffsetOrigin", "offset") +
                   track("DynamicParticle", "model", text("booster", "A")) + track("LineProfile", std::nullopt) + track("PointMass", "B"));
 }
 
@@ -175,7 +175,7 @@ struct Session
     }
 };
 
-TEST(TrackRows, ListsUserTracksThenToolsEachInFileOrder)
+TEST(TrackRows, ListsUserTracksThenToolsThenUnlistedTracksEachInFileOrder)
 {
     const auto document = mixed();
     const auto rows = trackRows(document);
@@ -184,7 +184,13 @@ TEST(TrackRows, ListsUserTracksThenToolsEachInFileOrder)
         (std::vector<std::string>{"A", "v", "cm", "model", "", "B", "axes", "tape", "angle", "circle", "points", "offset", "perspective"}));
     for (std::size_t index = 0; index < rows.size(); ++index)
     {
-        EXPECT_EQ(rows[index].group, index < 6 ? TrackRowGroup::User : TrackRowGroup::Tool) << rows[index].label;
+        // Six user tracks, six tools, and last the perspective track, which Tracker's Select menu never lists although
+        // the file saves it before two of the tools.
+        EXPECT_EQ(rows[index].group,
+                  index < 6    ? TrackRowGroup::User
+                  : index < 12 ? TrackRowGroup::Tool
+                               : TrackRowGroup::Unlisted)
+            << rows[index].label;
         EXPECT_FALSE(rows[index].danglingReference) << rows[index].label;
         EXPECT_EQ(document.object(rows[index].id)->className, rows[index].className);
     }
@@ -213,10 +219,12 @@ TEST(TrackRows, ListsUserTracksThenToolsEachInFileOrder)
 
 TEST(TrackRows, GroupsClassesAsTrackersUserTracksDo)
 {
-    for (const auto* tool : {"CoordAxes", "TapeMeasure", "Protractor", "CircleFitter", "Calibration", "OffsetOrigin", "PerspectiveTrack"})
+    for (const auto* tool : {"CoordAxes", "TapeMeasure", "Protractor", "CircleFitter", "Calibration", "OffsetOrigin"})
     {
         EXPECT_EQ(motrack::model::trackRowGroup(cls(tool)), TrackRowGroup::Tool) << tool;
     }
+    EXPECT_EQ(motrack::model::trackRowGroup(cls("PerspectiveTrack")), TrackRowGroup::Unlisted);
+    EXPECT_EQ(motrack::model::trackRowGroup("PerspectiveTrack"), TrackRowGroup::User);
     for (const auto* user : {"PointMass",
                              "Vector",
                              "CenterOfMass",
@@ -374,17 +382,17 @@ TEST(TrackRows, UnboundPreservedTracksComeLastInDocumentOrder)
     EXPECT_EQ(rows[4].group, TrackRowGroup::Tool);
 }
 
-/// The classes Tracker 6.3.5 keeps out of `getUserTracks`, listed here independently of the table under test.
-bool toolClass(std::string_view className)
+/// Where Tracker 6.3.5's Select menu puts a class, written here independently of the table under test: the classes
+/// `getUserTracks` leaves out are listed after the separator, except the perspective track, which the menu skips.
+TrackRowGroup menuGroup(std::string_view className)
 {
-    static const std::set<std::string, std::less<>> tools{cls("CoordAxes"),
-                                                          cls("TapeMeasure"),
-                                                          cls("Protractor"),
-                                                          cls("CircleFitter"),
-                                                          cls("Calibration"),
-                                                          cls("OffsetOrigin"),
-                                                          cls("PerspectiveTrack")};
-    return tools.contains(className);
+    static const std::set<std::string, std::less<>> tools{
+        cls("CoordAxes"), cls("TapeMeasure"), cls("Protractor"), cls("CircleFitter"), cls("Calibration"), cls("OffsetOrigin")};
+    if (className == cls("PerspectiveTrack"))
+    {
+        return TrackRowGroup::Unlisted;
+    }
+    return tools.contains(className) ? TrackRowGroup::Tool : TrackRowGroup::User;
 }
 
 TEST(TrackRows, EveryCorpusDocumentListsItsLiveTracksGroupedInExportOrder)
@@ -422,7 +430,7 @@ TEST(TrackRows, EveryCorpusDocumentListsItsLiveTracksGroupedInExportOrder)
             EXPECT_EQ(row.label, motrack::model::graphLabel(*object).value_or(std::string()));
             EXPECT_EQ(row.kind,
                       row.family == Family::PointMass || row.family == Family::Vector ? TrackRowKind::Typed : TrackRowKind::Preserved);
-            EXPECT_EQ(row.group, toolClass(row.className) ? TrackRowGroup::Tool : TrackRowGroup::User);
+            EXPECT_EQ(row.group, menuGroup(row.className));
             EXPECT_FALSE(row.danglingReference); // Nothing has been deleted.
             ++kinds[row.kind];
             ++groups[row.group];
@@ -432,17 +440,13 @@ TEST(TrackRows, EveryCorpusDocumentListsItsLiveTracksGroupedInExportOrder)
                                         { return object.role == Role::Track && object.state == ObjectState::Live; }),
                   std::ssize(rows));
 
-        // User tracks, then tools; each group in the order standard export writes the tracks.
-        EXPECT_TRUE(std::ranges::is_partitioned(rows, [](const TrackRow& row) { return row.group == TrackRowGroup::User; }));
+        // User tracks, then tools, then unlisted tracks; each group in the order standard export writes the tracks.
         std::vector<ObjectId> expected;
         const auto exported = motrack::exportOrder(*document);
-        for (const auto group : {TrackRowGroup::User, TrackRowGroup::Tool})
+        for (const auto group : {TrackRowGroup::User, TrackRowGroup::Tool, TrackRowGroup::Unlisted})
         {
             std::ranges::copy_if(
-                exported,
-                std::back_inserter(expected),
-                [&](ObjectId id)
-                { return (toolClass(document->object(id)->className) ? TrackRowGroup::Tool : TrackRowGroup::User) == group; });
+                exported, std::back_inserter(expected), [&](ObjectId id) { return menuGroup(document->object(id)->className) == group; });
         }
         std::vector<ObjectId> actual;
         std::ranges::transform(rows, std::back_inserter(actual), &TrackRow::id);
@@ -453,6 +457,8 @@ TEST(TrackRows, EveryCorpusDocumentListsItsLiveTracksGroupedInExportOrder)
     EXPECT_GE(kinds[TrackRowKind::Preserved], 20u);
     EXPECT_GE(groups[TrackRowGroup::User], 20u);
     EXPECT_GE(groups[TrackRowGroup::Tool], 20u);
+    // No committed fixture saves a perspective track (the five projects of tests/corpus/README.md are library files, not
+    // fixtures), so the synthetic file above is what covers the unlisted group.
 }
 
 } // namespace
