@@ -208,10 +208,10 @@ before the end changes nothing.
   when it is read after the frame before it.
 
 Tests: `DecideEnd.*` for the rules on their own; `MediaMatrix.KeepsOnlyTheWholeFrames*`, `FindsACut*`,
-`LeavesOut*`, `OpensA*`, `ReportsNoCut*`, `KeepsIdenticalFrames*` and `NeverShowsAWrongFrame*` for movies. Each cut
-movie is read in order, without converting its pictures, by the index, and after a seek to each of its frames. Every
-frame must be equal to the same frame of the whole movie. During development, every clip and several other
-combinations were also cut at every length, from 5% of the file up (MP4 with its index first from 20%).
+`LeavesOut*`, `OpensA*`, `ReportsNoCut*`, `KeepsIdenticalFrames*` and `NeverShowsAWrongFrame*` for movies. The tests
+that expect a certain number of frames from a cut movie read it in order, without converting its pictures, by the
+index, and after a seek to each frame of the whole movie. `NeverShowsAWrongFrame*` cuts every clip at 16 lengths
+and reads it in order and by the index. In both, every frame must be equal to the same frame of the whole movie.
 
 ## Not verified
 
