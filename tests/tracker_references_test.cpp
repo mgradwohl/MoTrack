@@ -149,8 +149,9 @@ TEST(TrackerReferences, OriginalBindingsSurviveRenameReorderDeletionUndoAndNativ
     auto document = motrack::workspaceDocument(imported.project, imported.source);
     motrack::TrackEdits edits;
     ASSERT_TRUE(edits.renamePointMass(document.project, 0, "renamed"));
-    motrack::test::changeProject(document, edits, [](motrack::LegacyProject& project) { std::ranges::reverse(project.pointMasses); });
-    ASSERT_TRUE(edits.removePointMass(document.project, 1));
+    // The list is the export order, so the renamed track stays first; it is the one deleted.
+    ASSERT_EQ(motrack::test::reduced(document.project).pointMasses.front().name, "renamed");
+    ASSERT_TRUE(edits.removePointMass(document.project, 0));
     const auto removed = motrack::indexTrackerReferences(imported.source, motrack::test::reduced(document.project));
     ASSERT_EQ(removed.tracks.size(), 3u);
     EXPECT_EQ(removed.tracks[0].nativeId, originalId);
@@ -461,8 +462,9 @@ TEST(TrackerReferences, PlotGuestIdentitySurvivesNativeRenameDeleteUndoAndReopen
     auto document = motrack::workspaceDocument(imported.project, imported.source);
     motrack::TrackEdits edits;
     ASSERT_TRUE(edits.renamePointMass(document.project, 0, "new name"));
-    motrack::test::changeProject(document, edits, [](motrack::LegacyProject& project) { std::ranges::reverse(project.pointMasses); });
-    ASSERT_TRUE(edits.removePointMass(document.project, 1));
+    // The list is the export order, so the renamed track stays first; it is the one deleted.
+    ASSERT_EQ(motrack::test::reduced(document.project).pointMasses.front().name, "new name");
+    ASSERT_TRUE(edits.removePointMass(document.project, 0));
     const auto deleted = motrack::indexTrackerReferences(imported.source, motrack::test::reduced(document.project));
     ASSERT_EQ(deleted.references.size(), 1u);
     EXPECT_EQ(deleted.tracks[0].nativeId, id);
@@ -597,8 +599,9 @@ TEST(TrackerReferences, TableDatasetIdentitySurvivesNativeRenameDeleteUndoRedoAn
     auto document = motrack::workspaceDocument(imported.project, imported.source);
     motrack::TrackEdits edits;
     ASSERT_TRUE(edits.renamePointMass(document.project, 0, "new name"));
-    motrack::test::changeProject(document, edits, [](motrack::LegacyProject& project) { std::ranges::reverse(project.pointMasses); });
-    ASSERT_TRUE(edits.removePointMass(document.project, 1));
+    // The list is the export order, so the renamed track stays first; it is the one deleted.
+    ASSERT_EQ(motrack::test::reduced(document.project).pointMasses.front().name, "new name");
+    ASSERT_TRUE(edits.removePointMass(document.project, 0));
     const auto deleted = motrack::indexTrackerReferences(imported.source, motrack::test::reduced(document.project));
     ASSERT_EQ(deleted.references.size(), 1u);
     EXPECT_EQ(deleted.tracks[0].nativeId, id);
@@ -737,8 +740,9 @@ TEST(TrackerReferences, AttachmentIdentitySurvivesNativeEditsUndoAndReopen)
     auto document = motrack::workspaceDocument(imported.project, imported.source);
     motrack::TrackEdits edits;
     ASSERT_TRUE(edits.renamePointMass(document.project, 0, "new name"));
-    motrack::test::changeProject(document, edits, [](motrack::LegacyProject& project) { std::ranges::reverse(project.pointMasses); });
-    ASSERT_TRUE(edits.removePointMass(document.project, 1));
+    // The list is the export order, so the renamed track stays first; it is the one deleted.
+    ASSERT_EQ(motrack::test::reduced(document.project).pointMasses.front().name, "new name");
+    ASSERT_TRUE(edits.removePointMass(document.project, 0));
     const auto deleted = motrack::indexTrackerReferences(imported.source, motrack::test::reduced(document.project));
     ASSERT_EQ(deleted.references.size(), 2u);
     EXPECT_EQ(deleted.tracks[0].nativeId, id);
@@ -871,8 +875,9 @@ TEST(TrackerReferences, BoosterSourceIdentitySurvivesNativeEditsUndoAndReopen)
     auto document = motrack::workspaceDocument(imported.project, imported.source);
     motrack::TrackEdits edits;
     ASSERT_TRUE(edits.renamePointMass(document.project, 0, "new name"));
-    motrack::test::changeProject(document, edits, [](motrack::LegacyProject& project) { std::ranges::reverse(project.pointMasses); });
-    ASSERT_TRUE(edits.removePointMass(document.project, 1));
+    // The list is the export order, so the renamed track stays first; it is the one deleted.
+    ASSERT_EQ(motrack::test::reduced(document.project).pointMasses.front().name, "new name");
+    ASSERT_TRUE(edits.removePointMass(document.project, 0));
     const auto deleted = motrack::indexTrackerReferences(imported.source, motrack::test::reduced(document.project));
     ASSERT_EQ(deleted.references.size(), 1u);
     EXPECT_EQ(deleted.tracks[0].nativeId, id);

@@ -76,8 +76,8 @@ subsequent saves retain them and the counter, including after the highest-ID tra
 This migration does not infer associations with original Tracker XML from names or current list order.
 
 Edit commands resolve the selected list position to an ID when recorded. Undo/redo look up that ID,
-including when removing a created track or reapplying a deletion; saved list positions are used only
-to restore insertion order. Missing, duplicate, wrong-type or colliding identities reject the operation
+including when removing a created track or reapplying a deletion. No list position is recorded: the
+list follows the export order, so a restored track returns to its place in it. Missing, duplicate, wrong-type or colliding identities reject the operation
 without advancing history or the revision. A history belongs to one live document and is cleared on
 replacement. Native files retain project data and IDs, not a serialized undo log.
 
