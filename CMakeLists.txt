@@ -372,7 +372,8 @@ if(BUILD_TESTING)
         "project_corpus|TrackerCompose.*:CommandSequences.*:OspCorpus.*:LegacyViewParity.*"
         "archive_sessions|ArchiveGroupSession.*:ArchiveGroupSave.*"
         "paired_sessions|WorkspaceSession.*:PairedSave.*"
-        "curve_fit|CurveFit.*:CurveFitReference.*")
+        "curve_fit|CurveFit.*:CurveFitReference.*"
+        "native_checksum|NativeChecksum.*")
     set(motrack_grouped_suites "")
     foreach(group IN LISTS motrack_test_groups)
         string(REPLACE "|" ";" group "${group}")

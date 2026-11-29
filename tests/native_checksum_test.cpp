@@ -568,6 +568,63 @@ TEST(NativeChecksum, AGroupCoversItsMembersTheirOrderAndTheArchive)
     EXPECT_EQ(parseNativeStorage({.json = plain, .archive = otherArchive}).checksum, ChecksumResult::DoesNotMatch);
 }
 
+TEST(NativeChecksum, FindsChangesToTheFilesInsideABundle)
+{
+    QTemporaryDir temporary;
+    const auto path = temporary.filePath("bundle.motrack");
+    const auto original = readBytes(native("v7-archive.motrack"));
+    const auto storage = motrack::readWorkspaceStorage(native("v7-archive.motrack"), nullptr);
+    const auto archive = readBytes(storage.archive->sourcePath());
+    ASSERT_EQ(motrack::readWorkspaceDocument(native("v7-archive.motrack")).verification, Verification::Verified);
+    std::size_t refused = 0;
+    std::size_t mismatches = 0;
+    const auto check = [&](qsizetype at)
+    {
+        try
+        {
+            EXPECT_EQ(motrack::readWorkspaceDocument(path).verification, Verification::FoundUnverified) << "byte " << at;
+            ++mismatches;
+        }
+        catch (const motrack::ProjectError&)
+        {
+            ++refused;
+        }
+    };
+    // In the ZIP itself, as a disk or a download could damage it. Its own checks can refuse it first. Both files are
+    // stored uncompressed.
+    for (const auto& [member, step] : {std::pair{storage.json, qsizetype{5}}, std::pair{archive, qsizetype{23}}})
+    {
+        const auto start = original.indexOf(member);
+        ASSERT_GE(start, 0);
+        for (qsizetype at = 0; at < member.size(); at += step)
+        {
+            auto changed = original;
+            changed[start + at] = static_cast<char>(changed.at(start + at) ^ '\x01');
+            ASSERT_TRUE(writeBytes(path, changed));
+            check(start + at);
+        }
+    }
+    std::cout << "bundle, bytes of the ZIP: " << refused << " refused, " << mismatches << " mismatches\n";
+    refused = 0;
+    mismatches = 0;
+    // In a new ZIP, whose own checks are right. Only the checksum can find a change that is still a valid project.
+    for (const bool inArchive : {false, true})
+    {
+        const auto& member = inArchive ? archive : storage.json;
+        for (qsizetype at = 0; at < member.size(); at += inArchive ? 23 : 5)
+        {
+            auto changed = member;
+            changed[at] = static_cast<char>(changed.at(at) ^ '\x01');
+            ASSERT_TRUE(motrack::test::writeArchive(path,
+                                                    {{.name = "project.json", .bytes = inArchive ? storage.json : changed},
+                                                     {.name = "tracker/source.trz", .bytes = inArchive ? changed : archive}}));
+            check(at);
+        }
+    }
+    EXPECT_GT(mismatches, 0u);
+    std::cout << "bundle, a new ZIP: " << refused << " refused, " << mismatches << " mismatches\n";
+}
+
 TEST(NativeChecksum, TheLimitAppliesToTheFinalBytesAndChecksCanBeCancelled)
 {
     const auto limit = motrack::MAX_WORKSPACE_JSON_BYTES;
