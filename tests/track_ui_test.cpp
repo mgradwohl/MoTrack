@@ -2246,6 +2246,24 @@ TEST(TrackUi, ARowsMenuActsOnItsRowAndUndoSelectsWhatItRestores)
     // Any other step keeps the selection and names the track it changed.
     undo.trigger();
     choose(window, "C");
+    // No mass is saved for B or C, so a mass meant for B would also fit the selected track, C.
+    const auto massOf = [&](std::string_view name)
+    {
+        return std::get<model::PointMassState>(*bench.document().object(idOf(bench.document(), name))->value).mass;
+    };
+    ASSERT_EQ(massOf("B"), massOf("C"));
+    const auto unsaved = massOf("C");
+    {
+        const DialogAnswers answers({typeMass("7")});
+        rowMenu(window, "B").findChild<QAction*>("setRowMass")->trigger();
+        EXPECT_EQ(answers.given(), 1u);
+    }
+    EXPECT_EQ(massOf("B"), 7.0);
+    EXPECT_EQ(massOf("C"), unsaved);
+    EXPECT_EQ(chosen(window), "C");
+    undo.trigger();
+    EXPECT_EQ(massOf("B"), unsaved);
+    EXPECT_EQ(chosen(window), "C");
     const QPointer<QMenu> rename = &rowMenu(window, "B");
     {
         // Showing the dialog closes the menu, so the menu and its key are gone before the dialog is answered.
