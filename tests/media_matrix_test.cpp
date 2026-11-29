@@ -3403,24 +3403,27 @@ TEST(ProgramStreamTail, TriesEveryStartThatCanStillShowACut)
     }
 }
 
-// The limit of reads through the reader. The clip has no sizes, so its last cluster goes on to the end: here with
-// padding that has no content, and then a block whose content is missing.
+// The limit of reads through the reader. The segment says that it has 4 GiB, so this file is cut short, after the
+// cluster with all the frames and then padding without content. With too much padding, the check stops early. What
+// it returns then, here that the file is cut short, must not count.
 TEST(MediaMatrix, ReportsNoCutWhenACheckReachesItsLimit)
 {
-    constexpr const char* CLIP = "h264-mkv.mkv";
+    constexpr qsizetype ID_SIZE = 4;
     const QTemporaryDir temporary;
     ASSERT_TRUE(temporary.isValid());
-    const auto movie = withUnknownElementSize(withUnknownElementSize(fixtureBytes(CLIP), "18538067"), "1f43b675");
-    ASSERT_FALSE(movie.isEmpty());
-    // The index after the cluster would end it. Its name is also in the seek head before the cluster.
+    auto movie = fixtureBytes("h264-mkv.mkv");
+    const auto segment = movie.indexOf(QByteArray::fromHex("18538067"));
+    ASSERT_GT(segment, 0);
+    ASSERT_EQ(byteAt(movie, segment + ID_SIZE), 0x01); // The size takes eight bytes.
+    movie = withBytes(movie, segment + ID_SIZE, QByteArray::fromHex("0100000100000000"));
+    // The index comes after the cluster. Its ID is also in the seek head before the cluster.
     const auto index = movie.indexOf(QByteArray::fromHex("1c53bb6b"), movie.indexOf(QByteArray::fromHex("1f43b675")));
-    ASSERT_GT(index, 0);
+    ASSERT_GT(index, segment);
     for (const bool withinLimit : {true, false})
     {
         SCOPED_TRACE(withinLimit ? "within the limit" : "beyond the limit");
         const qsizetype padding = withinLimit ? 1000 : qsizetype{4} * FileBytes::MAX_READS;
-        const auto path = writeFile(
-            temporary, "padding.mkv", movie.first(index) + QByteArray::fromHex("ec80").repeated(padding) + QByteArray::fromHex("a38a"));
+        const auto path = writeFile(temporary, "padding.mkv", movie.first(index) + QByteArray::fromHex("ec80").repeated(padding));
         ASSERT_FALSE(path.isEmpty());
         const auto result = indexOf(path);
         EXPECT_EQ(result.frameCount, 8);
