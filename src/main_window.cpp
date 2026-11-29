@@ -1436,17 +1436,25 @@ void MainWindow::editClipSettings()
     {
         return;
     }
-    if (documentKey() != document || clipRange(viewProject().clip) != before)
+    if (documentKey() != document || clipRange(viewProject().clip) != before || request != m_RequestGeneration)
     {
         refreshEditViews();
         statusBar()->showMessage(staleText());
         return;
     }
-    if (request == m_RequestGeneration && viewHistory().setClipRange(liveProject(), first->value(), end->value(), stride->value()))
+    // `setClipRange` also returns false for the range the clip already has, which is no refusal.
+    const auto steps = 1 + (static_cast<std::int64_t>(end->value()) - first->value()) / stride->value();
+    if (first->value() == before.firstFrame && stride->value() == before.stepSize && before.stepCount == steps)
     {
-        syncClipControls();
-        refreshEditViews();
+        return;
     }
+    if (!viewHistory().setClipRange(liveProject(), first->value(), end->value(), stride->value()))
+    {
+        statusBar()->showMessage(tr("This edit could not be made."));
+        return;
+    }
+    syncClipControls();
+    refreshEditViews();
 }
 
 bool MainWindow::confirmDiscard()
@@ -1775,8 +1783,9 @@ void MainWindow::renameTrack(std::optional<TrackKey> key)
         const auto label = problem.isEmpty() ? tr("Track name") : problem + '\n' + tr("Track name");
         typed = QInputDialog::getText(this, tr("Rename track"), label, QLineEdit::Normal, typed, &accepted);
         const auto name = typed.trimmed();
-        // Not accepted also means that this window is gone, if it was destroyed while the dialog was open.
-        if (!accepted || name == current)
+        // Not accepted also means that this window is gone, if it was destroyed while the dialog was open. A name from a
+        // file can have spaces at its ends, so accepting it as it is must not trim it.
+        if (!accepted || typed == current || name == current)
         {
             return;
         }

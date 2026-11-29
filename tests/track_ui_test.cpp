@@ -1744,6 +1744,104 @@ TEST(TrackUi, ARefusedRenameKeepsTheTypedNameAndSaysWhy)
     EXPECT_EQ(chosen(window), "A");
 }
 
+TEST(TrackUi, AcceptingAnUnchangedNameWithSpacesAtItsEndsIsNoEdit)
+{
+    const QTemporaryDir folder;
+    const Bench bench(writeExperiment(folder, "spaces.trk", {massTrack("Ball "), massTrack(" Cart")}));
+    auto& window = *bench.window;
+    const auto before = bench.snapshot();
+    for (const QString name : {"Ball ", " Cart"})
+    {
+        SCOPED_TRACE(name.toStdString());
+        const auto id = idOf(bench.document(), name.toStdString());
+        ASSERT_EQ(model::graphLabel(*bench.document().object(id)), name.toStdString()); // No command can make such a name.
+        choose(window, name);
+        const DialogAnswers answers({[&](QDialog& dialog)
+                                     {
+                                         EXPECT_EQ(nameDialog(dialog).textValue(), name);
+                                         dialog.accept();
+                                     }});
+        child<QAction>(window, "renamePointMass").trigger();
+        EXPECT_EQ(answers.given(), 1u);
+        EXPECT_EQ(bench.document(), before);
+        EXPECT_FALSE(bench.edits().canUndo());
+        EXPECT_FALSE(window.isWindowModified());
+    }
+
+    // Typing the name without its space is still a rename, in one step.
+    choose(window, "Ball ");
+    const DialogAnswers answers({typeName("Ball")});
+    child<QAction>(window, "renamePointMass").trigger();
+    EXPECT_EQ(answers.given(), 1u);
+    EXPECT_EQ(chosen(window), "Ball");
+    child<QAction>(window, "undoEdit").trigger();
+    EXPECT_EQ(chosen(window), "Ball ");
+    EXPECT_FALSE(bench.edits().canUndo());
+}
+
+TEST(TrackUi, ClipSettingsSayWhyTheyWereNotChangedAndNothingWhenAcceptedUnchanged)
+{
+    const auto run = [](Bench& bench, const std::function<void(QDialog&)>& change)
+    {
+        bench.window->statusBar()->clearMessage();
+        const DialogAnswers answers({[&](QDialog& dialog)
+                                     {
+                                         change(dialog);
+                                         dialog.accept();
+                                     }});
+        child<QAction>(*bench.window, "clipSettings").trigger();
+        EXPECT_EQ(answers.given(), 1u);
+    };
+    {
+        const QTemporaryDir folder;
+        Bench bench(writeExperiment(folder, "clip.trk", {massTrack("A")}));
+        const auto before = bench.snapshot();
+        run(bench, [](QDialog&) {});
+        EXPECT_EQ(status(*bench.window), QString());
+        EXPECT_EQ(bench.document(), before);
+        EXPECT_FALSE(bench.edits().canUndo());
+
+        run(bench, [](QDialog& dialog) { dialog.findChild<QSpinBox*>("clipEnd")->setValue(1); });
+        EXPECT_EQ(status(*bench.window), QString());
+        EXPECT_TRUE(bench.edits().canUndo());
+        EXPECT_EQ(child<QSlider>(*bench.window, "stepSlider").maximum(), 1);
+
+        // The source turns out to have two frames while the dialog still offers the third.
+        std::optional<TrackerDocument> shorter;
+        const auto revision = bench.edits().revision();
+        run(bench,
+            [&](QDialog& dialog)
+            {
+                bench.edits().update(bench.document(), model::adoptMediaExtent(bench.document(), 2));
+                shorter = bench.document();
+                auto* end = dialog.findChild<QSpinBox*>("clipEnd");
+                end->setValue(2);
+                EXPECT_EQ(end->value(), 2);
+            });
+        EXPECT_EQ(status(*bench.window), "This edit could not be made.");
+        EXPECT_EQ(bench.document(), shorter);
+        EXPECT_EQ(bench.edits().revision(), revision);
+    }
+
+    // Another movie frame is requested while the dialog is open. The movie's index is complete, so it changes nothing.
+    Bench bench(QString::fromUtf8(MOTRACK_FIXTURES) + "/movie.trk");
+    const auto& canvas = child<QWidget>(*bench.window, "videoCanvas");
+    ASSERT_TRUE(QTest::qWaitFor(
+        [&] { return canvas.accessibleName() == "Frame 1" && !bench.workspace->session().document(bench.id).movieFrameTimes.empty(); }));
+    const auto before = bench.snapshot();
+    run(bench,
+        [&](QDialog& dialog)
+        {
+            child<QSlider>(*bench.window, "stepSlider").setValue(1);
+            auto* stride = dialog.findChild<QSpinBox*>("clipStride");
+            stride->setValue(1);
+            EXPECT_EQ(stride->value(), 1);
+        });
+    EXPECT_EQ(status(*bench.window), STALE);
+    EXPECT_EQ(bench.document(), before);
+    EXPECT_FALSE(bench.edits().canUndo());
+}
+
 TEST(TrackUi, ARefusedMassKeepsTheTypedMassAndSaysWhy)
 {
     const QTemporaryDir folder;
