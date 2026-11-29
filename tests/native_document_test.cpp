@@ -12,6 +12,7 @@
 #include "model/commands.hpp"
 #include "model/descriptors.hpp"
 #include "model/document_dump.hpp"
+#include "model/document_history.hpp"
 #include "native_version5.hpp"
 #include "protected_originals.hpp"
 #include "tracker_archive.hpp"
@@ -1716,6 +1717,57 @@ TEST(MissingData, FieldsThatNoResultNeedsStayWithoutAValueUntilTheyAreSet)
     ASSERT_EQ(removed.missingData.size(), 1u);
     EXPECT_EQ(removed.missingData.front().object, mass);
     EXPECT_EQ(removed.missingData.front().fields.front().kind, Kind::TrackName);
+}
+
+TEST(MissingData, OnlyUndoCanTakeAwayTheNewValueOfALostField)
+{
+    const auto document = edited();
+    const auto body = encodeNativeDocument(document);
+    const auto mass = named(document.project, "renamed A").id;
+    const auto panel = document.project.singleton(Role::Panel)->id;
+    const auto control = document.project.singleton(Role::ClipControl)->id;
+    // No new command writes a missing value: not over the stored one, and not over a lost one.
+    const CommandValue missing = motrack::osp::DecodeError::Missing;
+    for (const auto& [id, field] : {std::pair{mass, "name"},
+                                    std::pair{panel, "description"},
+                                    std::pair{panel, "selectedtrack"},
+                                    std::pair{panel, "semantic_version"},
+                                    std::pair{control, "rate"},
+                                    std::pair{control, "frame"},
+                                    std::pair{control, "looping"}})
+    {
+        SCOPED_TRACE(field);
+        for (const auto& project : {document.project, decodeNativeDocument(withoutField(body, id, field), {}).project})
+        {
+            const auto current = required(motrack::model::fieldValue(*project.object(id)->value, field));
+            const auto prepared = motrack::model::prepare(
+                project,
+                motrack::model::SetField{.object = id, .field = field, .frame = std::nullopt, .before = current, .after = missing});
+            EXPECT_FALSE(prepared.has_value());
+        }
+    }
+    // Undo gives the lost value back, and redo the new one. Each is saved as what it is, and the record stays.
+    auto opened = decodeNativeDocument(withoutField(body, mass, "name"), {});
+    motrack::model::DocumentHistory history;
+    const auto before = required(motrack::model::fieldValue(*opened.project.object(mass)->value, "name"));
+    EXPECT_EQ(before, missing);
+    ASSERT_TRUE(
+        history.apply(opened.project,
+                      motrack::model::SetField{
+                          .object = mass, .field = "name", .frame = std::nullopt, .before = before, .after = std::string("new name")}));
+    const auto check = [&](const QJsonObject& stored)
+    {
+        const auto saved = motrack::detail::encodeWorkspaceDocument(opened);
+        EXPECT_EQ(fieldOf(saved, mass, "name"), stored);
+        const auto again = decodeNativeDocument(saved, {});
+        ASSERT_EQ(again.missingData.size(), 1u);
+        EXPECT_FALSE(motrack::detail::foundMissingData(again));
+    };
+    check({{"value", "new name"}});
+    ASSERT_TRUE(history.undo(opened.project));
+    check({{"lost", true}});
+    ASSERT_TRUE(history.redo(opened.project));
+    check({{"value", "new name"}});
 }
 
 TEST(MissingData, ATrackWithoutItsMarksIsWithheldAndKeepsTheRest)
