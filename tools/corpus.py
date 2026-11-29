@@ -2940,7 +2940,8 @@ def rename_source(project, output, mode):
 
 @contextmanager
 def composition_report(path):
-    """While active, every probe export also composes with the descriptors (B2.3) and appends the comparison to `path`."""
+    """While active, every probe export (the descriptor composition since B2.4b) also composes with B1's composition and
+    appends the comparison to `path`."""
     if path is None:
         yield
         return
@@ -3046,7 +3047,8 @@ def roundtrip_export(probe, manifest, cache, case, mode, output):
 
 
 def check_compositions(manifest, cache, probe, scratch=ROOT / "build"):
-    """B2.3's comparison of the descriptor composition with B1's, without Java: every edit scenario of every corpus case
+    """The required comparison of the descriptor composition, which production exports with since B2.4b, with B1's,
+    without Java: every edit scenario of every corpus case
     (tests/compose_scenarios.hpp), then every MoTrack export of the round trip whose input exists without Tracker.
     Exports go to a temporary directory under this checkout's (ignored) build directory, never into the reference cache,
     which worktrees may share, and on the fixtures' file system, so linked media keep relative references."""

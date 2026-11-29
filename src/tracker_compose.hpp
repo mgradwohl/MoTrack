@@ -15,8 +15,10 @@
 /// `composeTrackerExport` composes the edits of an export from a typed document's state through the field descriptors
 /// and renders them under O8. The checks that encode Tracker's behavior are admission checks, run on the legacy view and
 /// the baseline before anything is composed and on the composed output before anything is written; the last of them is
-/// the reimport check. B1's composition, which diffs the reduced project against a fresh import of its source, stays the
-/// production export until B2.4b switches to this one; until then every B1 export can be compared with it.
+/// the reimport check. It is the production export since B2.4b. B1's composition, which diffs the reduced project
+/// against a fresh import of its source, stays only as the comparison: tests and the corpus probe install an observer,
+/// under which every export is composed both ways, and a different decision or different bytes fails them. Production
+/// runs no comparison. B3 deletes B1's composition.
 namespace motrack
 {
 
@@ -53,8 +55,10 @@ namespace detail
 /// it reloads to the same object, or to the same unresolved candidates. Throws ProjectError naming the owner, field and name.
 void requireFaithfulReferences(const model::TrackerDocument& document);
 
-/// B1's composition (production export until B2.4b; B3 deletes it): the reduced project diffed against a fresh import
-/// of its source, sharing the admission checks and patchers of the descriptor composition. Throws ProjectError.
+/// B1's composition (the production export until B2.4b, now the comparison; B3 deletes it): the reduced project diffed
+/// against a fresh import of its source, sharing the admission checks and patchers of the descriptor composition.
+/// Production still calls it for one thing, the wording of the refusal of a document without known associations,
+/// which the descriptor composition refuses whatever it holds. Throws ProjectError.
 [[nodiscard]] std::string composeLegacyExport(const LegacyProject& project, const TrackerSource& source, const ExportMedia& media);
 
 /// A composition's result: the exported XML, or the refusal message.
@@ -83,18 +87,17 @@ struct CompositionComparison
 };
 
 /// Composes the export B1 composed from `project` and `source` with the descriptors, from the typed document the reduced
-/// model converts to (as B2.4a's documents will hold it), and compares the two outcomes.
+/// model converts to, and compares the two outcomes.
 [[nodiscard]] CompositionComparison compareWithDescriptorComposition(const LegacyProject& project,
                                                                      const TrackerSource& source,
                                                                      const ExportMedia& media,
                                                                      CompositionOutcome legacy);
 
-/// Called with every production composition and its outcome, so tests and the corpus probe compare each B1 export with
-/// the descriptor composition (B2.3's exit criterion). Unset in production; tests install it before exporting.
-using CompositionObserver = void (*)(const LegacyProject& project,
-                                     const TrackerSource& source,
-                                     const ExportMedia& media,
-                                     const CompositionOutcome& outcome);
+/// Called with both compositions of every export while it is installed: the production export of a typed document
+/// (the descriptor composition) with B1's composition of its legacy view, and B1's export of a reduced model
+/// (`renderTrackerProject`, tests only) with the descriptor composition of the document it converts to. Unset in
+/// production, which then composes once; tests and the corpus probe install it before exporting.
+using CompositionObserver = void (*)(const CompositionComparison& comparison);
 void setCompositionObserver(CompositionObserver observer) noexcept;
 [[nodiscard]] CompositionObserver compositionObserver() noexcept;
 

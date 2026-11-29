@@ -3,6 +3,7 @@
 #include "legacy_view.hpp"
 #include "measurements.hpp"
 #include "model/codecs.hpp"
+#include "model/commands.hpp"
 #include "model/dependencies/name_binding.hpp"
 #include "model/descriptors.hpp"
 #include "model/source_edits.hpp"
@@ -2073,11 +2074,102 @@ std::vector<model::ObjectId> exportOrder(const model::TrackerDocument& document)
     return ids;
 }
 
-std::string composeTrackerExport(const model::TrackerDocument& document, const ExportMedia& exportMedia)
+namespace
+{
+
+/// The document as an export compares it with its baseline: a command that writes a value which loads as the baseline's
+/// (a unit label, mass or clip value edited back to an unsaved default, or a start frame the frame shift clamps) leaves
+/// an explicit value where the baseline saves none or another. Loading decides whether a value changed, as in B1, so
+/// each such field takes the baseline's own reading again, and a clip or clip control that MoTrack inserted and that no
+/// longer changes anything goes. A value the view does not show, such as a movie's `delta_t`, is never taken for
+/// unchanged. The fields return through the commands' undo rules, which can restore an unsaved value and keep the
+/// dependency graph; the caller's document stays as it is. `view` and `baseline` are the two documents' legacy views.
+model::TrackerDocument withReturnedReadings(const model::TrackerDocument& document,
+                                            const LegacyProject& view,
+                                            const LegacyProject& baseline,
+                                            const std::map<NodeId, const ObjectSlot*>& before)
+{
+    model::Batch batch;
+    const auto restore = [&](const ObjectSlot& object, std::string_view field)
+    {
+        const auto found = object.binding ? before.find(*object.binding) : before.end();
+        if (found == before.end() || found->second->family() != object.family())
+        {
+            return;
+        }
+        const auto current = model::fieldValue(*object.value, field);
+        const auto original = model::fieldValue(*found->second->value, field);
+        require(current && original);
+        if (current && original && !model::sameValue(*current, *original))
+        {
+            batch.commands.emplace_back(
+                model::SetField{.object = object.id, .field = std::string(field), .frame = {}, .before = *current, .after = *original});
+        }
+    };
+    if (const auto* panel = document.singleton(Role::Panel))
+    {
+        if (view.lengthUnit == baseline.lengthUnit)
+            restore(*panel, "length_unit");
+        if (view.massUnit == baseline.massUnit)
+            restore(*panel, "mass_unit");
+        if (view.timeUnit == baseline.timeUnit)
+            restore(*panel, "time_unit");
+    }
+    const auto& clip = view.clip;
+    const auto& clipBefore = baseline.clip;
+    if (const auto* object = document.singleton(Role::Clip); object && object->family() == model::Family::Clip)
+    {
+        const bool sameStart = clip.firstFrame == clipBefore.firstFrame;
+        const bool sameStep = clip.stepSize == clipBefore.stepSize;
+        const bool sameCount = clip.stepCount == clipBefore.stepCount;
+        const bool sameTime = clip.startTimeMs == clipBefore.startTimeMs;
+        if (!object->binding && sameStart && sameStep && sameCount && sameTime)
+            batch.commands.emplace_back(model::Remove{.object = object->id, .restoreAt = {}});
+        if (sameStart)
+            restore(*object, "startframe");
+        if (sameStep)
+            restore(*object, "stepsize");
+        if (sameCount)
+            restore(*object, "stepcount");
+        if (sameTime)
+            restore(*object, "starttime");
+    }
+    if (const auto* object = document.singleton(Role::ClipControl); object && object->family() == model::Family::ClipControl &&
+                                                                    clip.frameDurationMs &&
+                                                                    clip.frameDurationMs == clipBefore.frameDurationMs)
+    {
+        if (!object->binding)
+            batch.commands.emplace_back(model::Remove{.object = object->id, .restoreAt = {}});
+        restore(*object, "delta_t");
+    }
+    for (const auto& mass : view.pointMasses)
+    {
+        const auto original = std::ranges::find(baseline.pointMasses, mass.id, &PointMass::id);
+        const auto* object = document.object(model::ObjectId{mass.id});
+        if (object && original != baseline.pointMasses.end() && original->mass == mass.mass)
+            restore(*object, "mass");
+    }
+    if (batch.commands.empty())
+    {
+        return document;
+    }
+    auto prepared = model::prepare(document, batch, {.mode = model::ApplyMode::Undo, .restoresTimeline = model::clipTimeline(document)});
+    if (!prepared)
+    {
+        throw ProjectError(prepared.error().message);
+    }
+    // Only how unchanged values are saved may differ.
+    require(legacyProject(prepared->document) == view);
+    return std::move(prepared->document);
+}
+
+} // namespace
+
+std::string composeTrackerExport(const model::TrackerDocument& snapshot, const ExportMedia& exportMedia)
 {
     const auto media = exportMedia.kind;
     const auto movie = media == LinkedMedia::Movie;
-    const auto& baselineSource = document.baseline();
+    const auto& baselineSource = snapshot.baseline();
     if (!baselineSource)
     {
         throw ProjectError("Tracker export requires its original source.");
@@ -2085,11 +2177,11 @@ std::string composeTrackerExport(const model::TrackerDocument& document, const E
     const auto& xml = *baselineSource;
     // Admission on the legacy view and the baseline, in B1's order: the view is what B1's checks encode Tracker's
     // behavior on, and the source view carries the bindings its reference index validates.
-    const auto view = legacyProject(document);
-    const auto source = trackerSourceView(document).value_or(TrackerSource{});
+    const auto view = legacyProject(snapshot);
+    const auto source = trackerSourceView(snapshot).value_or(TrackerSource{});
     require(media != LinkedMedia::None || view.clip.mediaReferences.empty());
     auto imported = detail::validatedTrackerSource(source, view);
-    if (document.associations() != model::Associations::Known || !source.bindings)
+    if (snapshot.associations() != model::Associations::Known || !source.bindings)
     {
         throw ProjectError("Tracker export requires original object associations.");
     }
@@ -2113,6 +2205,8 @@ std::string composeTrackerExport(const model::TrackerDocument& document, const E
             before.emplace(*object.binding, &object);
         }
     }
+    const auto document = withReturnedReadings(snapshot, view, baseline, before);
+
     const auto baselineOf = [&](const ObjectSlot& object) -> const ObjectSlot*
     {
         if (!object.binding)
@@ -2430,6 +2524,8 @@ std::string composeTrackerExport(const model::TrackerDocument& document, const E
             require(field.commandEdits || !differs(*object.value, *original->value, field));
         }
     }
+    // A media-free document's source frame count is not in Tracker's XML. A linked route cleared it before composing.
+    require(media != LinkedMedia::None || expected.clip.sourceFrameCount == baseline.clip.sourceFrameCount);
     if (!changed)
     {
         return std::string(xml.bytes());
