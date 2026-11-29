@@ -1401,9 +1401,12 @@ std::vector<MissingData> resolveMissing(Body& body, const std::vector<MissingRec
         const auto name = trackName(stored.value);
         data.name = name.value_or(std::string{});
         const bool shown = std::ranges::all_of(stored.missing, [family](const auto& field) { return isShownWithout(family, field); });
-        // Without its marks or samples there is nothing to show of a track, whatever else it has lost.
-        const bool withhold = !shown && entry.role == Role::Track && entry.state == ObjectState::Live &&
-                              trackFamily(entry.className) == family && stored.missing.contains("framedata");
+        // Results can need any field of a track but its name. Its key frames say which marks were placed by hand, and an
+        // edit without them would count every mark as placed by hand.
+        // The role and the class contradict each other in no file that MoTrack wrote. Such a file is refused, and checking
+        // the role here only makes its error list what is missing.
+        const bool withhold =
+            !shown && entry.role == Role::Track && entry.state == ObjectState::Live && trackFamily(entry.className) == family;
         std::set<std::string, std::less<>> all = stored.missing;
         if (withhold)
         {

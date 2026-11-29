@@ -1472,8 +1472,7 @@ any value. **It never replaces lost data with a default or with the baseline's v
 | What is missing | What happens |
 | --- | --- |
 | A live track's `name`; the panel's `description`, `selectedtrack` or `semantic_version`; the clip control's `rate`, `frame` or `looping` | The object opens with no value there. |
-| A live point mass's or vector's `framedata` (its marks or samples), with or without other fields; or its whole `state` entry | The track is **withheld**: it stays in the list of tracks and cannot be shown. The rest of its state is kept as it was read and is not used. |
-| Only a track's `mass` or `keyFrames`, with or without its name | The file is refused. |
+| Any field of a live point mass or vector except `name`, with or without its name; or its whole `state` entry | The track is **withheld**: it stays in the list of tracks and cannot be shown. The rest of its state is kept as it was read and is not used. |
 | Any other field, or the whole `state` entry, of the panel, clip, video, clip control or axes, and anything of a removed object | The file is refused. |
 
 A refused file gives a `MissingDataError` that lists everything that stops it from opening. If nothing does, the

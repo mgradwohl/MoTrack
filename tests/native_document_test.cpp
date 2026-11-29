@@ -31,6 +31,7 @@
 #include <QThread>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <exception>
@@ -41,6 +42,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1458,16 +1460,11 @@ TEST(NativeDocument, RejectsInvalidTypedState)
         for (const auto* const field : {"mass", "name", "framedata", "keyFrames"})
         {
             const auto damaged = with(withMassField(field, QJsonValue::Undefined), "readerRevision", static_cast<int>(revision));
-            if (std::string_view(field) == "mass" || std::string_view(field) == "keyFrames")
-            {
-                EXPECT_EQ(refusedMissing(damaged), (std::vector{massKey.toStdString() + ':' + field}));
-                continue;
-            }
             const auto opened = decodeNativeDocument(damaged, {});
             EXPECT_EQ(opened.project.associations(), motrack::model::Associations::Stale);
             ASSERT_EQ(opened.missingData.size(), 1u);
             EXPECT_EQ(opened.missingData.front().object, massA.id);
-            EXPECT_EQ(opened.missingData.front().withheld, std::string_view(field) == "framedata");
+            EXPECT_EQ(opened.missingData.front().withheld, std::string_view(field) != "name");
             ASSERT_EQ(opened.missingData.front().fields.size(), 1u);
             EXPECT_EQ(opened.missingData.front().fields.front().id, field);
             EXPECT_TRUE(opened.missingData.front().fields.front().foundNow);
@@ -1631,7 +1628,10 @@ TEST(NativeDocument, RefusesAnObjectWhoseStateIsMissingOrUnexpected)
     }
     for (const auto* const field : {"mass", "keyFrames"})
     {
-        EXPECT_EQ(refusedMissing(withoutField(body, createdId, field)), (std::vector{std::to_string(createdId.value) + ':' + field}));
+        const auto opened = decodeNativeDocument(withoutField(body, createdId, field), {});
+        ASSERT_EQ(opened.missingData.size(), 1u);
+        EXPECT_TRUE(opened.missingData.front().withheld);
+        EXPECT_EQ(opened.missingData.front().name, "created here");
     }
     // The entry says whether it is typed, because the class cannot: an object the import cannot present is Unknown
     // whatever its class. A contradiction in either direction, or no answer, is damage.
@@ -1859,6 +1859,75 @@ TEST(MissingData, ATrackWithoutItsMarksIsWithheldAndKeepsTheRest)
     EXPECT_NE(writes(known).find("could be taken from its Tracker source"), std::string::npos) << writes(known);
 }
 
+TEST(MissingData, ATrackThatLostAnyFieldButItsNameIsWithheldAndKeepsTheRest)
+{
+    auto document = edited();
+    const auto mass = named(document.project, "created").id;
+    auto vector = required(motrack::model::createTrack(document.project, Family::Vector, "force"));
+    const auto force = vector.object.id;
+    document.project = applied(document.project, vector);
+    const auto body = encodeNativeDocument(document);
+    for (const auto& [id, family, name] : {std::tuple{mass, Family::PointMass, "created"}, std::tuple{force, Family::Vector, "force"}})
+    {
+        const auto stored = stateOf(body, id);
+        for (const auto& descriptor : motrack::model::fieldDescriptors(family))
+        {
+            const std::string field(descriptor.id);
+            if (field == "name")
+            {
+                continue;
+            }
+            for (const bool nameToo : {false, true})
+            {
+                SCOPED_TRACE(std::string(name) + ' ' + field + (nameToo ? " and its name" : ""));
+                auto damaged = withoutField(body, id, field.c_str());
+                if (nameToo)
+                {
+                    damaged = withoutField(damaged, id, "name");
+                }
+                const auto opened = decodeNativeDocument(damaged, {});
+                EXPECT_EQ(opened.project.associations(), motrack::model::Associations::Stale);
+                ASSERT_EQ(opened.missingData.size(), 1u);
+                const auto& data = opened.missingData.front();
+                EXPECT_TRUE(data.withheld);
+                EXPECT_EQ(data.name, nameToo ? "" : name);
+                std::vector<std::string> lost{field};
+                if (nameToo)
+                {
+                    lost.emplace_back("name");
+                }
+                std::ranges::sort(lost);
+                std::vector<std::string> listed;
+                for (const auto& entry : data.fields)
+                {
+                    EXPECT_TRUE(entry.foundNow);
+                    EXPECT_EQ(entry.kind, motrack::missingKind(family, entry.id));
+                    listed.push_back(entry.id);
+                }
+                EXPECT_EQ(listed, lost);
+                // All that the file still had is kept as it was, and only there.
+                auto expected = stored;
+                auto fields = expected.value("fields").toObject();
+                for (const auto& entry : lost)
+                {
+                    fields.remove(QString::fromStdString(entry));
+                }
+                expected.insert("fields", fields);
+                EXPECT_EQ(data.kept, expected);
+                const auto* object = opened.project.object(id);
+                ASSERT_NE(object, nullptr);
+                EXPECT_EQ(object->family(), Family::Unknown);
+                const auto saved = motrack::detail::encodeWorkspaceDocument(opened);
+                EXPECT_TRUE(stateOf(saved, id).isEmpty());
+                const auto again = decodeNativeDocument(saved, {});
+                EXPECT_TRUE(motrack::detail::sameNativeDocument(again, opened));
+                EXPECT_FALSE(motrack::detail::foundMissingData(again));
+                EXPECT_EQ(motrack::detail::encodeWorkspaceDocument(again), saved);
+            }
+        }
+    }
+}
+
 TEST(MissingData, ANameThatIsStillLostIsNotKeptWhenTheTrackIsWithheldLater)
 {
     const auto document = edited();
@@ -1903,8 +1972,22 @@ TEST(MissingData, DataThatCannotBeLeftOutIsRefusedWithAllThatIsMissing)
     };
     EXPECT_EQ(refusedMissing(withoutField(body, panel, "mass_unit")), (std::vector{entry(panel, "mass_unit")}));
     // Everything that stops the file is listed, not only the first one.
-    const auto several = refusedMissing(withoutState(withoutField(withoutField(body, created, "keyFrames"), mass, "mass"), clip));
-    EXPECT_EQ(several, (std::vector{entry(mass, "mass"), entry(created, "keyFrames"), entry(clip, "all")}));
+    const auto several = refusedMissing(withoutState(withoutField(body, panel, "mass_unit"), clip));
+    auto expected = std::vector{entry(panel, "mass_unit"), entry(clip, "all")};
+    if (clip.value < panel.value)
+    {
+        std::ranges::reverse(expected);
+    }
+    EXPECT_EQ(several, expected);
+    // Tracks that could be withheld are not listed, because they do not stop the file from opening.
+    EXPECT_EQ(refusedMissing(withoutState(withoutField(withoutField(body, created, "keyFrames"), mass, "mass"), clip)),
+              (std::vector{entry(clip, "all")}));
+    // Its class says that this is a vector, and its state that it is a point mass. That cannot be withheld.
+    const auto contradiction =
+        withEntry(withoutField(body, created, "mass"),
+                  created,
+                  [](QJsonObject& object) { object.insert("class", "org.opensourcephysics.cabrillo.tracker.Vector"); });
+    EXPECT_EQ(refusedMissing(contradiction), (std::vector{entry(created, "mass")}));
     // A removed object that is damaged is refused until the maintainer decides otherwise.
     ObjectId removed;
     for (const auto& object : document.project.objects())
@@ -2032,10 +2115,18 @@ TEST(MissingData, OneDamagedMemberProtectsAGroupThroughEveryMember)
     for (qsizetype index = 0; index < refusedMembers.size(); ++index)
     {
         auto entry = refusedMembers.at(index).toObject();
-        const auto id = named(group.members.at(static_cast<std::size_t>(index)).document.project, "mass A").id;
-        entry.insert("document", withoutField(entry.value("document").toObject(), id, "mass"));
+        const auto panel = group.members.at(static_cast<std::size_t>(index)).document.project.singleton(Role::Panel)->id;
+        const auto name = entry.value("member").toString().toStdString();
+        auto damaged = withoutField(entry.value("document").toObject(), panel, "mass_unit");
+        if (index == 1)
+        {
+            // It could be shown without this, but the record of an object that is refused lists all that it has lost.
+            damaged = withoutField(damaged, panel, "description");
+            expected.push_back(name + ":description");
+        }
+        entry.insert("document", damaged);
         refusedMembers.replace(index, entry);
-        expected.push_back(entry.value("member").toString().toStdString() + ":mass");
+        expected.push_back(name + ":mass_unit");
     }
     std::vector<std::string> found;
     try
@@ -2052,8 +2143,7 @@ TEST(MissingData, OneDamagedMemberProtectsAGroupThroughEveryMember)
             }
         }
     }
-    // The second member has lost its name too. It could be shown without it, but its own record lists all of it.
-    expected.push_back(expected.back().substr(0, expected.back().find(':')) + ":name");
+    // A track of the second member has lost its name. That does not stop the group from opening, so it is not here.
     EXPECT_EQ(found, expected);
 
     const auto path = temporary.filePath("group.motrack");
