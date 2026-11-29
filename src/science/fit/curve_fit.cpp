@@ -806,11 +806,19 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
     };
     double largestX = 0;
     double largestY = 0;
+    double lowX = points.x.front();
+    double highX = lowX;
+    double lowY = points.y.front();
+    double highY = lowY;
     forEachPoint(
         [&](double x, double y)
         {
             largestX = std::max(largestX, std::abs(x));
             largestY = std::max(largestY, std::abs(y));
+            lowX = std::min(lowX, x);
+            highX = std::max(highX, x);
+            lowY = std::min(lowY, y);
+            highY = std::max(highY, y);
         });
     // Powers of two that bring the largest |x| and |y| to between 1/2 and 1. Scaling is exact, apart from values that
     // are too small beside the largest one to matter. Each value is scaled, because 1 / scale can overflow.
@@ -819,7 +827,6 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
     const double firstX = std::ldexp(points.x.front(), -exponentX);
     const double firstY = std::ldexp(points.y.front(), -exponentY);
     largestX = std::ldexp(largestX, -exponentX);
-    largestY = std::ldexp(largestY, -exponentY);
     double meanX = 0;
     double meanY = 0;
     forEachPoint(
@@ -840,9 +847,12 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
     const double slope = products / squares;
     // At a slow rate A and C are huge and nearly cancel, so A * exp(B * x) + C is off by up to about EPSILON * |A| at
     // each point. By luck that can make a curve that is worse than the line look better. (A + C) + A * expm1(B * x)
-    // does not lose those digits: A + C is then exact, and the rest is only as large as the change in y. The plain form
-    // must pass too, because it is what is drawn. Only for a small B * x: otherwise A * expm1(B * x) can be as large as
-    // A while A * exp(B * x) is ordinary, as for a decay far from x = 0, and this form is the one that loses digits.
+    // does not lose those digits: A + C is then exact, and the rest is only as large as the change in y. A + C is
+    // subtracted from y first: adding the rest to it would round by the size of y, which the limit below does not
+    // allow for. That changes few results, by up to about 3e-5 of the rms at y near 1e6. The plain form must pass too,
+    // because it is what is drawn. The rounding in the plain form grows with |A| * exp(B * x), and in this one with
+    // |A * expm1(B * x)|, which is no larger while B * x is at least -log(2), about -0.69. Below that this form is the
+    // worse one, as for a decay far from x = 0, so it is used only up to 0.5.
     constexpr double SMALL_EXPONENT = 0.5;
     const bool slow = std::abs(parameters[1]) * std::ldexp(largestX, exponentX) <= SMALL_EXPONENT;
     double line = 0;
@@ -859,8 +869,9 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
             exponential += fromExponential * fromExponential;
             if (slow)
             {
-                const double value = (parameters[0] + parameters[2]) + (parameters[0] * std::expm1(parameters[1] * x));
-                const double fromAccurate = scaledY - std::ldexp(value, -exponentY);
+                const double value = parameters[0] * std::expm1(parameters[1] * x);
+                const double fromAccurate =
+                    (scaledY - std::ldexp(parameters[0] + parameters[2], -exponentY)) - std::ldexp(value, -exponentY);
                 accurate += fromAccurate * fromAccurate;
             }
         });
@@ -869,7 +880,12 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
         return false; // Stopped, or there is no line to compare with.
     }
     const double lineRms = std::sqrt(line / count);
-    const double limit = (lineRms * (1 + ((count + 8) * EPSILON))) + (4 * EPSILON * (largestY + (std::abs(slope) * largestX)));
+    // The rounding in the differences above. A difference is rounded by its own size, which the ranges limit, and not by
+    // the size of x and y. How x and y were rounded before does not matter: both curves are compared with the same
+    // values. What is left out is the rounding of A * expm1(B * x), which grows with x far from 0.
+    const double rangeX = std::ldexp(highX, -exponentX) - std::ldexp(lowX, -exponentX);
+    const double rangeY = std::ldexp(highY, -exponentY) - std::ldexp(lowY, -exponentY);
+    const double limit = (lineRms * (1 + ((count + 8) * EPSILON))) + (4 * EPSILON * (rangeY + (std::abs(slope) * rangeX)));
     // Not `>`: an exponential whose deviation is NaN is not better than the line either.
     return std::isfinite(limit) && (!(std::sqrt(exponential / count) <= limit) || !(std::sqrt(accurate / count) <= limit));
 }

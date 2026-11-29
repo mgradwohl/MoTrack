@@ -481,7 +481,7 @@ bool correctedExponentialGuess(const SortedData& data,
             return std::numeric_limits<double>::infinity();
         }
         const double magnitude = fixedMagnitude ? *fixedMagnitude : scale * rangeY * std::exp(-rate * reference);
-        const double offset = fixedOffset ? *fixedOffset : data.minimum + (rangeY * level);
+        double offset = fixedOffset ? *fixedOffset : data.minimum + (rangeY * level);
         if (!std::isfinite(rate) || !std::isfinite(magnitude) || !std::isfinite(offset) || !std::isfinite(deviation))
         {
             return std::numeric_limits<double>::infinity();
@@ -493,6 +493,17 @@ bool correctedExponentialGuess(const SortedData& data,
             // by luck also better than the best curve there is, at a rate that has nothing to do with the data. So a
             // rate counts as the worse of the two: its exact curve keeps luck from winning, and the rounded one keeps
             // out parameters that cannot be used.
+            // Rounding A moves the whole curve up or down. The best offset for the stored A and B takes that back, as
+            // far as C can be stored. Only for a small B * x, as in the check against the line: there this sum keeps its
+            // digits, and elsewhere A is not much larger than the values of the curve.
+            constexpr double SMALL_EXPONENT = 0.5;
+            if (!fixedOffset && std::abs(rate) * std::max(std::abs(sx.front()), std::abs(sx.back())) <= SMALL_EXPONENT)
+            {
+                double mean = 0; // Of the data less the changing part of the curve, above the smallest y.
+                forEachPoint([&](std::size_t i) { mean += ((data.y[i] - data.minimum) - (magnitude * std::expm1(rate * sx[i]))) / count; });
+                const double best = (mean + data.minimum) - magnitude;
+                offset = std::isfinite(best) ? best : offset;
+            }
             double rounded = 0;
             forEachPoint(
                 [&](std::size_t i)

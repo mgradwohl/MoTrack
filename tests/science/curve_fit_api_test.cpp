@@ -1676,16 +1676,110 @@ TEST(CurveFit, CorrectedExponentialIsNotFittedByLuckyRounding)
     }
 }
 
+TEST(CurveFit, CorrectedExponentialIsComparedWithTheLineFarFromZero)
+{
+    // Lines recorded to 5 decimals, with a large offset in x or y. The check against the line must not allow for the
+    // size of x and y, only for their ranges: with 50 digits, dozens of these curves are worse than the line by more
+    // than 5e-5, and were Fitted. An offset in y rounds nothing in (y - (A + C)) - A * expm1(B * x). An offset of 1e6 in x
+    // rounds each point by about 1e-10, beside an rms of 3e-6.
+    struct Offset
+    {
+        double x;
+        double y;
+    };
+    for (const Offset& offset : {Offset{.x = 1e6, .y = 0}, Offset{.x = 0, .y = 1e6}})
+    {
+        SCOPED_TRACE(testing::Message() << offset.x << ' ' << offset.y);
+        std::size_t fitted = 0;
+        for (const std::size_t count : {12U, 40U})
+        {
+            for (int line = 101; line <= 160; ++line)
+            {
+                std::vector<double> x;
+                std::vector<double> y;
+                for (const double value : grid(0, 0.1, count))
+                {
+                    x.push_back(offset.x + value);
+                    y.push_back(offset.y + (std::round((1 + (line * 0.0041421356237) + (line * 0.0061803398875 * value)) * 1e5) / 1e5));
+                }
+                const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
+                if (result.status != FitStatus::Fitted)
+                {
+                    continue;
+                }
+                ++fitted;
+                // Where B * x is not small, the expm1 form loses its digits, and the plain form does not.
+                if (std::abs(result.parameters[1]) * x.back() > 0.5)
+                {
+                    EXPECT_LE(exponentialRms(x, y, result.parameters), lineRms(x, y) * (1 + 5e-5)) << line << ' ' << count;
+                    continue;
+                }
+                const double atZero = result.parameters[0] + result.parameters[2];
+                double sum = 0;
+                for (std::size_t i = 0; i < x.size(); ++i)
+                {
+                    const double difference = (y[i] - atZero) - (result.parameters[0] * std::expm1(result.parameters[1] * x[i]));
+                    sum += difference * difference;
+                }
+                EXPECT_LE(std::sqrt(sum / static_cast<double>(x.size())), lineRms(x, y) * (1 + 5e-5)) << line << ' ' << count;
+            }
+        }
+        EXPECT_GT(fitted, 40u); // Refusing them all would be wrong too.
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialOffsetFitsTheStoredValues)
+{
+    // Rounding A moves the whole curve up or down, and C must take that back as far as it can be stored. So the mean
+    // of the deviations is at most half of the distance to the next C, apart from rounding. The best C of the A before
+    // rounding leaves up to twice that, which makes the curve worse where it hardly beats the line.
+    std::size_t fitted = 0;
+    for (const std::size_t count : {12U, 40U})
+    {
+        for (int line = 101; line <= 200; ++line)
+        {
+            const auto x = grid(0, 0.1, count);
+            std::vector<double> y;
+            y.reserve(x.size());
+            for (const double value : x)
+            {
+                y.push_back(std::round((1 + (line * 0.0041421356237) + (line * 0.0061803398875 * value)) * 1e6) / 1e6);
+            }
+            const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
+            if (result.status != FitStatus::Fitted)
+            {
+                continue;
+            }
+            ++fitted;
+            const double atZero = result.parameters[0] + result.parameters[2];
+            double mean = 0;
+            for (std::size_t i = 0; i < x.size(); ++i)
+            {
+                mean +=
+                    ((y[i] - atZero) - (result.parameters[0] * std::expm1(result.parameters[1] * x[i]))) / static_cast<double>(x.size());
+            }
+            const double offset = std::abs(result.parameters[2]);
+            const double spacing = std::nextafter(offset, INFINITE) - offset;
+            EXPECT_LE(std::abs(mean), (0.5 * spacing) + 1e-13) << line << ' ' << count;
+        }
+    }
+    EXPECT_GT(fitted, 100u);
+}
+
 TEST(CurveFit, CorrectedExponentialFitsCurvesFarFromZero)
 {
-    // Far from x = 0, A can be huge while A * exp(B * x) is ordinary. (A + C) + A * expm1(B * x) then loses every digit,
-    // so the check against the line must not use it there.
+    // Far from x = 0, A can be huge while A * exp(B * x) is ordinary. The expm1 form then loses its digits, so the check
+    // against the line must not use it there. Near B * x = -33 its error is about 0.03, more than the deviations of a
+    // line from the two curves with a rate of 0.1, so it would refuse them. Near -100 it is 0 at every point.
     struct Case
     {
         double rate;
         double shift;
     };
-    for (const Case& c : {Case{.rate = 1.2, .shift = -100}, Case{.rate = 0.3, .shift = -300}, Case{.rate = -0.3, .shift = 300}})
+    for (const Case& c : {Case{.rate = 0.1, .shift = -330},
+                          Case{.rate = -0.1, .shift = 330},
+                          Case{.rate = 1.2, .shift = -100},
+                          Case{.rate = -0.3, .shift = 300}})
     {
         SCOPED_TRACE(c.shift);
         const auto x = grid(c.shift, 0.1, 31);
@@ -1698,6 +1792,40 @@ TEST(CurveFit, CorrectedExponentialFitsCurvesFarFromZero)
         const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, wiggle(y, 0.001));
         EXPECT_EQ(result.status, FitStatus::Fitted);
         EXPECT_NEAR(result.parameters[1], c.rate, 0.01);
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialFindsSlowRatesWithAFixedValue)
+{
+    // The data of CorrectedExponentialSearchesBothSidesOfZero, with A or C fixed at the best curve's value. The best of
+    // the other two is then that curve's as well. A or C decides a slow rate almost alone, so unlike there the rate is
+    // sharp: it must be right to 1e-5. Searching one side ends 6e-4 and 3e-3 away.
+    struct Case
+    {
+        std::vector<double> y;
+        std::vector<double> expected; ///< A, B and C, from a search with 80 digits.
+    };
+    const std::vector<Case> cases = {{.y = {0.9463, 1.7180, 2.4897, 3.2614, 4.0330, 4.8047, 5.5764, 6.3481, 7.1198, 7.8914},
+                                      .expected = {-3.9302719601556e5, -1.9634438176863e-6, 3.9302814232647e5}},
+                                     {.y = {-0.40594, -1.11793, -1.82992, -2.54190, -3.25389, -3.96588, -4.67787, -5.38985},
+                                      .expected = {2.1290925326398e6, -3.3440923932180e-7, -2.1290929385806e6}}};
+    for (const Case& c : cases)
+    {
+        for (const std::size_t which : {0U, 2U})
+        {
+            SCOPED_TRACE(testing::Message() << c.y.size() << " points, fixed " << which);
+            const auto x = grid(0, 1, c.y.size());
+            std::vector<double> start{1, -1, 0};
+            start[which] = c.expected[which];
+            FitOptions settings;
+            settings.fixed = {which == 0, false, which == 2};
+            const FitResult result = fitCurve(exponentialWith(start), x, c.y, settings);
+            EXPECT_EQ(result.status, FitStatus::Fitted);
+            for (std::size_t i = 0; i < c.expected.size(); ++i)
+            {
+                EXPECT_NEAR(result.parameters[i] / c.expected[i], 1, 1e-5) << i;
+            }
+        }
     }
 }
 
