@@ -141,6 +141,11 @@ Corrected minimizes in four steps:
    deviation decreased, or Levenberg-Marquardt's shrinking steps found nothing lower around the start (a
    minimum already).
 
+Otherwise Corrected keeps the start (`FitStatus::NotImproved`), or the lower values reached without
+convergence (`FitStatus::NotConverged`, such as a Gaussian fitted to a valley, whose best width is
+unbounded). In both cases it estimates no uncertainty. The finite-difference derivatives (steps
+(|p|+1)/1e5) still limit both dialects in valleys whose curvatures differ by more than about 10⁸.
+
 **An Exponential with nothing fixed must also be better than the best straight line,** whatever the start. As B
 approaches 0, the curve approaches that line, so the best exponential is never worse than it. Otherwise the result is
 `NotConverged` or, if it did not improve on the start, `NotImproved`. **It can still be a real local minimum,** as from
@@ -148,11 +153,6 @@ a user's start near a second minimum, so for these fits `NotConverged` does not 
 This is a deliberate change from before #426, when such a fit was `Fitted`. In 400 generated data sets of 5 to 8
 points, with whole numbers for y and a fit from the worse of two minima, all 400 were `Fitted` before and 226 are now.
 The other 174 are 0.009 % to 10.2 % worse than the line. A fit that is better than the line need not be the best one.
-
-Otherwise Corrected keeps the start (`FitStatus::NotImproved`), or the lower values reached without
-convergence (`FitStatus::NotConverged`, such as a Gaussian fitted to a valley, whose best width is
-unbounded). In both cases it estimates no uncertainty. The finite-difference derivatives (steps
-(|p|+1)/1e5) still limit both dialects in valleys whose curvatures differ by more than about 10⁸.
 
 | Tracker 6.3.5 | Corrected | Issue |
 | --- | --- | --- |
