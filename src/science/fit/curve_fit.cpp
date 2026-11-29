@@ -797,11 +797,20 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                 }
                 return start;
             };
+            std::vector<std::optional<double>> fixedValues(count);
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                if (fixed[i])
+                {
+                    fixedValues[i] = values[i];
+                }
+            }
             if (const auto guess = fit_detail::initialGuess(*function.builtIn,
                                                             points.x,
                                                             points.y,
                                                             fallback,
                                                             dialect,
+                                                            fixedValues,
                                                             [&session](std::size_t evaluations) { return session.poll(evaluations); }))
             {
                 values = startFrom(*guess);

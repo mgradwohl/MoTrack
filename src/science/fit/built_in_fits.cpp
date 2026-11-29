@@ -365,8 +365,12 @@ void exponentialGuess(const SortedData& data, std::vector<double>& params)
 /// of both signs and the rate through Tracker's three points, which is exact for evenly spaced data without noise,
 /// keeps the one that leaves the smallest deviation from all the data and refines it. The other rates are multiples of
 /// 1 / (range of x), so the guess does not depend on the units of x or y, and nothing decides on which
-/// side of the data the offset is. False when no rate gives a finite guess, as for constant y, or when `poll` stops it.
-bool correctedExponentialGuess(const SortedData& data, std::vector<double>& params, const std::function<bool(std::size_t)>& poll)
+/// side of the data the offset is. A fixed parameter keeps its value, and only the others are solved for or searched.
+/// False when no rate gives a finite guess, as for constant y, or when `poll` stops it.
+bool correctedExponentialGuess(const SortedData& data,
+                               std::span<const std::optional<double>> fixed,
+                               std::vector<double>& params,
+                               const std::function<bool(std::size_t)>& poll)
 {
     constexpr double SLOWEST = 1e-3;
     constexpr double FASTEST = 100.0;
@@ -374,6 +378,13 @@ bool correctedExponentialGuess(const SortedData& data, std::vector<double>& para
     constexpr int REFINEMENTS = 40;
     constexpr std::size_t BLOCK = 4096;
     const auto& sx = data.x;
+    const auto given = [&fixed](std::size_t i)
+    {
+        return i < fixed.size() ? fixed[i] : std::nullopt;
+    };
+    const std::optional<double> fixedMagnitude = given(0);
+    const std::optional<double> fixedRate = given(1);
+    const std::optional<double> fixedOffset = given(2);
     const double rangeX = sx.back() - sx.front();
     const double rangeY = data.maximum - data.minimum;
     if (!(rangeX > 0) || !std::isfinite(rangeX) || !(rangeY > 0) || !std::isfinite(rangeY))
@@ -415,29 +426,56 @@ bool correctedExponentialGuess(const SortedData& data, std::vector<double>& para
                 meanBasis += basis[i];
             });
         meanBasis /= count;
-        double squares = 0;
-        double products = 0;
-        forEachPoint(
-            [&](std::size_t i)
-            {
-                squares += (basis[i] - meanBasis) * (basis[i] - meanBasis);
-                products += (basis[i] - meanBasis) * (y[i] - meanY);
-            });
-        const double scale = products / squares;
+        const double rate = fixedRate.value_or(size / rangeX);
+        double scale = 0; // Of the basis plus 1, in units of rangeY.
+        double level = 0; // The offset above the smallest y, in units of rangeY.
+        if (fixedMagnitude)
+        {
+            scale = *fixedMagnitude * std::exp(rate * reference) / rangeY;
+            level = fixedOffset ? (*fixedOffset - data.minimum) / rangeY : meanY - (scale * (meanBasis + 1));
+        }
+        else if (fixedOffset)
+        {
+            level = (*fixedOffset - data.minimum) / rangeY;
+            double squares = 0;
+            double products = 0;
+            forEachPoint(
+                [&](std::size_t i)
+                {
+                    squares += (basis[i] + 1) * (basis[i] + 1);
+                    products += (basis[i] + 1) * (y[i] - level);
+                });
+            scale = products / squares;
+        }
+        else
+        {
+            double squares = 0;
+            double products = 0;
+            forEachPoint(
+                [&](std::size_t i)
+                {
+                    squares += (basis[i] - meanBasis) * (basis[i] - meanBasis);
+                    products += (basis[i] - meanBasis) * (y[i] - meanY);
+                });
+            scale = products / squares;
+            level = meanY - (scale * (meanBasis + 1));
+        }
+        const bool bothFree = !fixedMagnitude && !fixedOffset;
         double deviation = 0;
         forEachPoint(
             [&](std::size_t i)
             {
-                const double difference = (y[i] - meanY) - (scale * (basis[i] - meanBasis));
+                // About the means when both are free, which keeps the digits of a slow rate.
+                const double difference =
+                    bothFree ? (y[i] - meanY) - (scale * (basis[i] - meanBasis)) : y[i] - ((scale * (basis[i] + 1)) + level);
                 deviation += difference * difference;
             });
         if (stopped)
         {
             return std::numeric_limits<double>::infinity();
         }
-        const double rate = size / rangeX;
-        const double magnitude = scale * rangeY * std::exp(-rate * reference);
-        const double offset = data.minimum + (rangeY * (meanY - (scale * (meanBasis + 1))));
+        const double magnitude = fixedMagnitude ? *fixedMagnitude : scale * rangeY * std::exp(-rate * reference);
+        const double offset = fixedOffset ? *fixedOffset : data.minimum + (rangeY * level);
         if (!std::isfinite(rate) || !std::isfinite(magnitude) || !std::isfinite(offset) || !std::isfinite(deviation))
         {
             return std::numeric_limits<double>::infinity();
@@ -462,6 +500,11 @@ bool correctedExponentialGuess(const SortedData& data, std::vector<double>& para
         }
         return deviation;
     };
+    if (fixedRate)
+    {
+        static_cast<void>(deviationAt(*fixedRate * rangeX));
+        return !stopped && std::isfinite(smallest);
+    }
     for (double size = SLOWEST; size <= FASTEST && !stopped; size *= RATIO)
     {
         static_cast<void>(deviationAt(-size));
@@ -707,6 +750,7 @@ std::optional<std::vector<double>> initialGuess(BuiltInFit kind,
                                                 std::span<const double> y,
                                                 std::span<const double> fallback,
                                                 FitDialect dialect,
+                                                std::span<const std::optional<double>> fixed,
                                                 const std::function<bool(std::size_t)>& poll)
 {
     if (kind == BuiltInFit::Line || kind == BuiltInFit::Parabola || kind == BuiltInFit::Cubic)
@@ -730,7 +774,7 @@ std::optional<std::vector<double>> initialGuess(BuiltInFit kind,
         {
             exponentialGuess(data, params);
         }
-        else if (!correctedExponentialGuess(data, params, poll))
+        else if (!correctedExponentialGuess(data, fixed, params, poll))
         {
             return std::nullopt;
         }
