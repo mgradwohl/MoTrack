@@ -56,10 +56,14 @@ bool safeMember(const QString& path)
         return false;
     }
     const auto parts = path.split('/');
-    return std::ranges::none_of(
-        parts,
-        [](const QString& part)
-        { return part.isEmpty() || part.endsWith('.') || part.endsWith(' ') || part.section('.', 0, 0).trimmed().contains(device); });
+    return std::ranges::none_of(parts,
+                                [](const QString& part)
+                                {
+                                    return part.isEmpty() || part.endsWith('.') || part.endsWith(' ') ||
+                                           part.section('.', 0, 0).trimmed().contains(device) ||
+                                           // Names are stored as UTF-8 and read back.
+                                           QString::fromUtf8(part.toUtf8()) != part;
+                                });
 }
 
 /// Platform-independent comparison form shared by duplicate detection and media lookup: '\' read as '/',
