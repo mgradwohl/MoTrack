@@ -5,8 +5,9 @@ Usage: temp_cleanup_check.py probe <motrack_corpus_probe> <fixtures directory>
 
 Each run gets a private temporary directory through TMP, TEMP and TMPDIR, and that directory must be empty when
 the process has exited. A check of a run that never creates a temporary file proves nothing, so every run that
-is expected to succeed is repeated as a control with the three variables naming a directory that does not exist:
-the control must fail, which shows that the run depends on the temporary directory.
+is expected to succeed is repeated as a control with the three variables naming a regular file, where no
+directory can be created whoever runs the test: the control must fail, which shows that the run depends on the
+temporary directory.
 
 `probe` runs the corpus probe's modes that create a temporary directory: an export, an export of an input it
 refuses, opening an archive and opening a file that is not an archive. `command` runs one program that is
@@ -25,29 +26,42 @@ REFUSED = 1
 
 
 def run(program, arguments, scratch, temporary):
-    """Run the program with `temporary` as its temporary directory; return its exit status, or None if it hung."""
+    """Run the program with `temporary` as its temporary directory.
+
+    Returns its exit status (None if it hung) and the end of what it wrote to stderr.
+    """
     environment = dict(os.environ, TMP=str(temporary), TEMP=str(temporary), TMPDIR=str(temporary), QT_QPA_PLATFORM="offscreen")
     try:
-        return subprocess.run([str(program), *arguments], cwd=scratch, env=environment, capture_output=True,
-                              timeout=RUN_SECONDS).returncode
+        completed = subprocess.run([str(program), *arguments], cwd=scratch, env=environment, capture_output=True,
+                                   timeout=RUN_SECONDS)
     except subprocess.TimeoutExpired:
-        return None
+        return None, ""
+    return completed.returncode, completed.stderr.decode("utf-8", errors="replace").strip()[-600:]
+
+
+def status(code):
+    return "none (timed out)" if code is None else str(code)
 
 
 def check(label, program, arguments, expected, scratch):
     """Return the failures of one run: its exit status, what it left behind, and its control run."""
     failures = []
     with tempfile.TemporaryDirectory(prefix="motrack-temp-check-") as private:
-        code = run(program, arguments, scratch, private)
+        code, errors = run(program, arguments, scratch, private)
         left = sorted(entry.name for entry in Path(private).iterdir())
-        missing = Path(private) / "missing"
-        control = run(program, arguments, scratch, missing) if expected == 0 else None
     if code != expected:
-        failures.append(f"{label}: exit status {'none (timed out)' if code is None else code}, expected {expected}")
+        failures.append(f"{label}: exit status {status(code)}, expected {expected}" + (f": {errors}" if errors else ""))
     if left:
         failures.append(f"{label}: left {len(left)} entries in the temporary directory: {', '.join(left[:5])}")
-    if expected == 0 and control == 0:
-        failures.append(f"{label}: succeeds without a temporary directory, so this run cannot show a leftover")
+    if expected == 0:
+        with tempfile.TemporaryDirectory(prefix="motrack-temp-check-") as holder:
+            not_a_directory = Path(holder) / "file"
+            not_a_directory.write_bytes(b"")
+            control, _ = run(program, arguments, scratch, not_a_directory)
+        if control == 0:
+            failures.append(f"{label}: succeeds without a temporary directory, so this run cannot show a leftover")
+        elif control is None:
+            failures.append(f"{label}: the control run without a temporary directory timed out")
     return failures
 
 
