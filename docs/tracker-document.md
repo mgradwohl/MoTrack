@@ -661,7 +661,9 @@ B2.4b and B2.5)
     never counts as unchanged. The copy uses the commands' undo rules, so it keeps the graph; the live document is
     untouched. Scenarios that convert a reduced model cannot cover this, because that conversion drops such values.
     `TrackerCompose.LiveDocumentsWhoseValuesReturnExportAsB1Does` therefore edits live typed documents, on each
-    file's own media route.
+    file's own media route. CI runs every saved
+    file and a sample of the modified copies that covers each edit, source variant and media route;
+    `MOTRACK_ALL_LIVE_EDITS=1` runs them all.
     `TrackerCompose.UnobservedProductionExportIsNotB1s` fails if production composes with B1.
   - Production runs one composition and no comparison at run time: the comparison is a test, as this slice says.
     What protects a save is in the production path itself: the admission checks, O8 on every render and the typed
