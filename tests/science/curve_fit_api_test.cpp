@@ -2324,29 +2324,45 @@ TEST(CurveFit, CancellationStopsTheExponentialGuess)
     }
 }
 
-TEST(CurveFit, CancellationStopsTheCheckAgainstTheLine)
+TEST(CurveFit, CancellationStopsTheChecksAfterTheFit)
 {
-    // The check after the fit never evaluates the model, and the minimizers evaluate it between any two polls. So once
-    // the model has been evaluated, several polls in a row without an evaluation are inside the check.
+    // The checks after the fit never evaluate the model, and the minimizers evaluate it between any two polls. So once
+    // the model has been evaluated, several polls in a row without an evaluation are inside the checks.
     const FitFunction exponential = builtInFit(BuiltInFit::Exponential);
     const auto x = grid(0, 1e-4, 30'000);
     const auto y = wiggle(evaluate(exponential, std::vector<double>{2, -1.5, 0.5}, x), 0.02);
-    // The check makes four passes over 30,000 points and polls after every 4,096 of them, counted across passes: 29
-    // polls, with one stop in each pass.
-    for (const std::size_t stopAfter : {3U, 12U, 18U, 25U})
+    // Each pass over the 30,000 points polls about every 4,096 of them. The check against the line makes four passes,
+    // with one stop in each, and then the score of the fitted rate makes three. From the user's values, two more scores
+    // follow: one for a faster and one for a slower rate.
+    struct Stop
     {
+        FitStart start;
+        std::size_t after;
+    };
+    for (const auto [start, stopAfter] : {Stop{.start = FitStart::FromScratch, .after = 3},
+                                          Stop{.start = FitStart::FromScratch, .after = 12},
+                                          Stop{.start = FitStart::FromScratch, .after = 18},
+                                          Stop{.start = FitStart::FromScratch, .after = 25},
+                                          Stop{.start = FitStart::FromScratch, .after = 33},
+                                          Stop{.start = FitStart::FromScratch, .after = 40},
+                                          Stop{.start = FitStart::FromScratch, .after = 46},
+                                          Stop{.start = FitStart::FromCurrent, .after = 60},
+                                          Stop{.start = FitStart::FromCurrent, .after = 80}})
+    {
+        SCOPED_TRACE(testing::Message() << (start == FitStart::FromScratch ? "from scratch" : "from the user's values"));
         std::size_t evaluations = 0;
         std::size_t evaluationsAtLastPoll = 0;
         std::size_t pollsWithoutEvaluation = 0;
         std::size_t stops = 0;
         std::size_t evaluationsAtStop = 0;
-        FitFunction counting = exponential;
+        FitFunction counting = exponentialWith({2, -1.5, 0.5});
         counting.model = [&evaluations, model = exponential.model](double value, std::span<const double> parameters)
         {
             ++evaluations;
             return model(value, parameters);
         };
         FitOptions settings;
+        settings.start = start;
         settings.cancelled = [&]
         {
             pollsWithoutEvaluation = evaluations > 0 && evaluations == evaluationsAtLastPoll ? pollsWithoutEvaluation + 1 : 0;
