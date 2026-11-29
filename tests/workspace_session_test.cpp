@@ -1,5 +1,6 @@
 #include "workspace_session.hpp"
 
+#include "reduced_documents.hpp"
 #include "tracker_archive.hpp"
 
 #include <QDir>
@@ -91,8 +92,8 @@ TEST(WorkspaceSession, SelectionOrderAndHiddenRecordsPreserveIndependentHistorie
     EXPECT_FALSE(workspace.isModified(a.source));
     EXPECT_TRUE(workspace.isModified(b.source));
     ASSERT_TRUE(workspace.history(first).redo(workspace.project(first)));
-    EXPECT_DOUBLE_EQ(workspace.document(first).project.pointMasses.front().mass, 5);
-    EXPECT_DOUBLE_EQ(workspace.document(second).project.pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace.document(first).project).pointMasses.front().mass, 5);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace.document(second).project).pointMasses.front().mass, 7);
     workspace.moveDocument(third, 0);
     EXPECT_EQ(workspace.tabs(), (std::vector<QUuid>{third, first, second}));
     workspace.moveDocument(third, 2);
@@ -290,8 +291,8 @@ TEST(WorkspaceSession, SavingHiddenArchiveMembersRetainsBothEditsAfterNativeReop
         const auto fresh = workspace.addGroup(reopened);
         EXPECT_NE(fresh.source, opened.source);
         EXPECT_NE(fresh.documents, opened.documents);
-        EXPECT_DOUBLE_EQ(workspace.document(fresh.documents[reverse ? 1 : 0]).project.pointMasses.front().mass, 5);
-        EXPECT_DOUBLE_EQ(workspace.document(fresh.documents[reverse ? 0 : 1]).project.pointMasses.front().mass, 7);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace.document(fresh.documents[reverse ? 1 : 0]).project).pointMasses.front().mass, 5);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace.document(fresh.documents[reverse ? 0 : 1]).project).pointMasses.front().mass, 7);
         EXPECT_FALSE(workspace.isModified(fresh.source));
     }
 }
@@ -332,7 +333,7 @@ TEST(WorkspaceSession, AppendingMemberPreservesHistoryAndInvalidatesEarlierWhole
     ASSERT_EQ(workspace.completePairedSave(*fresh, motrack::writeWorkspacePair(*fresh, temporary.filePath("group.trz"))),
               motrack::SaveOutcome::Saved);
     EXPECT_FALSE(workspace.isModified(opened.source));
-    EXPECT_DOUBLE_EQ(motrack::readArchiveGroup(target).members[1].document.project.pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readArchiveGroup(target).members[1].document.project).pointMasses.front().mass, 7);
 }
 
 TEST(WorkspaceSession, StandaloneSaveAsRebasesMediaAndCompletesOnlyItsOwnHistory)
@@ -351,16 +352,16 @@ TEST(WorkspaceSession, StandaloneSaveAsRebasesMediaAndCompletesOnlyItsOwnHistory
     const auto native = workspace.beginSave(a.documents[0]);
     if (!native.has_value())
         FAIL() << "Expected an available workspace operation.";
-    const auto originalReferences = workspace.document(a.documents[0]).project.clip.mediaReferences;
+    const auto originalReferences = motrack::test::reduced(workspace.document(a.documents[0]).project).clip.mediaReferences;
     const auto result = motrack::writeWorkspaceNative(*native, nativePath);
     EXPECT_EQ(workspace.completeSave(*native, nativePath, result), motrack::SaveOutcome::Saved);
     EXPECT_FALSE(workspace.isModified(a.source)); // Explicit native-only mode, before any paired save.
     EXPECT_TRUE(workspace.isModified(b.source));
-    EXPECT_EQ(workspace.document(a.documents[0]).project.clip.mediaReferences, originalReferences);
+    EXPECT_EQ(motrack::test::reduced(workspace.document(a.documents[0]).project).clip.mediaReferences, originalReferences);
     const auto reopened = motrack::readWorkspaceDocument(nativePath);
-    EXPECT_DOUBLE_EQ(reopened.project.pointMasses.front().mass, 5);
-    ASSERT_EQ(reopened.project.clip.mediaReferences.size(), originalReferences.size());
-    for (const auto& reference : reopened.project.clip.mediaReferences)
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(reopened.project).pointMasses.front().mass, 5);
+    ASSERT_EQ(motrack::test::reduced(reopened.project).clip.mediaReferences.size(), originalReferences.size());
+    for (const auto& reference : motrack::test::reduced(reopened.project).clip.mediaReferences)
         EXPECT_TRUE(QFileInfo::exists(motrack::workspaceMediaPath(reopened, nativePath, reference)));
     const auto pair = workspace.beginSave(a.documents[0]);
     if (!pair.has_value())
@@ -369,7 +370,7 @@ TEST(WorkspaceSession, StandaloneSaveAsRebasesMediaAndCompletesOnlyItsOwnHistory
     ASSERT_EQ(workspace.completePairedSave(*pair, motrack::writeWorkspacePair(*pair, standardPath)), motrack::SaveOutcome::Saved);
     EXPECT_FALSE(workspace.isModified(a.source));
     EXPECT_TRUE(workspace.isModified(b.source));
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(standardPath).project.pointMasses.front().mass, 5);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(standardPath).project).pointMasses.front().mass, 5);
     EXPECT_EQ(workspace.nativeSavePath(a.source), nativePath);
     EXPECT_EQ(workspace.standardSavePath(a.source), standardPath);
     EXPECT_TRUE(workspace.requiresPairedSave(a.source));
@@ -380,8 +381,8 @@ TEST(WorkspaceSession, StandaloneSaveAsRebasesMediaAndCompletesOnlyItsOwnHistory
     ASSERT_EQ(workspace.completeSave(*nativeAfterPair, nativePath, motrack::writeWorkspaceNative(*nativeAfterPair, nativePath)),
               motrack::SaveOutcome::Saved);
     EXPECT_TRUE(workspace.isModified(a.source)); // The established Tracker target still has mass 5.
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(standardPath).project.pointMasses.front().mass, 5);
-    EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(nativePath).project.pointMasses.front().mass, 9);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(standardPath).project).pointMasses.front().mass, 5);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(nativePath).project).pointMasses.front().mass, 9);
 }
 
 TEST(WorkspaceSession, BoundsPendingSnapshotsAndKeepsCancelledWritesOwnedUntilCompletion)
@@ -438,10 +439,11 @@ TEST(WorkspaceSession, ReorderedCompletionUsesPhysicalWriteOrderAndKeepsLateEdit
         EXPECT_EQ(workspace.completePairedSave(*newer, newResult), motrack::SaveOutcome::Saved);
         EXPECT_EQ(workspace.completePairedSave(*old, oldResult), motrack::SaveOutcome::Stale);
         EXPECT_TRUE(workspace.isModified(opened.source));
-        EXPECT_DOUBLE_EQ(workspace.document(id).project.pointMasses.front().mass, 7);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace.document(id).project).pointMasses.front().mass, 7);
         const auto native = workspace.nativeSavePath(opened.source);
-        const auto diskMass = groupMode ? motrack::readArchiveGroup(native).members.front().document.project.pointMasses.front().mass
-                                        : motrack::readWorkspaceDocument(native).project.pointMasses.front().mass;
+        const auto diskMass =
+            groupMode ? motrack::test::reduced(motrack::readArchiveGroup(native).members.front().document.project).pointMasses.front().mass
+                      : motrack::test::reduced(motrack::readWorkspaceDocument(native).project).pointMasses.front().mass;
         EXPECT_DOUBLE_EQ(diskMass, 5);
         const auto final = workspace.beginSave(id);
         if (!final.has_value())
@@ -617,8 +619,8 @@ TEST(WorkspaceSession, RestoreSavedExperimentUsesActualStalePairAndKeepsOtherMem
         const auto archive = workspace.document(id).archivePayload;
         workspace.hideDocument(id);
         ASSERT_TRUE(workspace.restoreSavedDocument(id));
-        EXPECT_DOUBLE_EQ(workspace.project(id).pointMasses.front().mass, 7);
-        EXPECT_DOUBLE_EQ(workspace.project(other).pointMasses.front().mass, 13);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace.project(id)).pointMasses.front().mass, 7);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace.project(other)).pointMasses.front().mass, 13);
         EXPECT_EQ(workspace.documentCheckpoint(id).identity, identity);
         EXPECT_EQ(workspace.document(id).archivePayload, archive);
         EXPECT_EQ(workspace.history(other).revision(), revision);
@@ -632,10 +634,12 @@ TEST(WorkspaceSession, RestoreSavedExperimentUsesActualStalePairAndKeepsOtherMem
         ASSERT_EQ(workspace.completePairedSave(*fresh, motrack::writeWorkspacePair(*fresh, target)), motrack::SaveOutcome::Saved);
         const auto saved = grouped ? motrack::readArchiveGroup(temporary.filePath("saved.motrack")).members.front().document
                                    : motrack::readWorkspaceDocument(temporary.filePath("saved.motrack"));
-        EXPECT_DOUBLE_EQ(saved.project.pointMasses.front().mass, 7);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(saved.project).pointMasses.front().mass, 7);
         if (grouped)
             EXPECT_DOUBLE_EQ(
-                motrack::readArchiveGroup(temporary.filePath("saved.motrack")).members.back().document.project.pointMasses.front().mass,
+                motrack::test::reduced(motrack::readArchiveGroup(temporary.filePath("saved.motrack")).members.back().document.project)
+                    .pointMasses.front()
+                    .mass,
                 13);
     }
 }
@@ -669,7 +673,7 @@ TEST(WorkspaceSession, RestoreRefusesDivergentPairAndRecoveryUntilFreshCommonSna
         workspace.hideDocument(id);
         EXPECT_FALSE(workspace.canRestoreSavedDocument(id));
         EXPECT_FALSE(workspace.restoreSavedDocument(id));
-        EXPECT_DOUBLE_EQ(workspace.project(id).pointMasses.front().mass, 9);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace.project(id)).pointMasses.front().mass, 9);
         const auto partial = workspace.beginSave(id);
         if (!partial)
             FAIL() << "Expected a paired save request.";
@@ -691,7 +695,7 @@ TEST(WorkspaceSession, RestoreRefusesDivergentPairAndRecoveryUntilFreshCommonSna
         ASSERT_EQ(save(), motrack::SaveOutcome::Saved);
         setMass(workspace, id, 11);
         ASSERT_TRUE(workspace.restoreSavedDocument(id));
-        EXPECT_DOUBLE_EQ(workspace.project(id).pointMasses.front().mass, 9);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace.project(id)).pointMasses.front().mass, 9);
         EXPECT_FALSE(workspace.isModified(source.source));
     }
 }
@@ -751,23 +755,26 @@ TEST(WorkspaceSession, RestoreRejectsDelayedSaveSnapshotsAfterNewerRecovery)
             EXPECT_FALSE(workspace.canRestoreSavedDocument(id));
             workspace.hideDocument(id);
             EXPECT_FALSE(workspace.restoreSavedDocument(id));
-            EXPECT_DOUBLE_EQ(workspace.project(id).pointMasses.front().mass, 9);
+            EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace.project(id)).pointMasses.front().mass, 9);
             EXPECT_TRUE(workspace.isModified(opened.source));
             const auto native = temporary.filePath("saved.motrack");
             const auto saved =
                 grouped ? motrack::readArchiveGroup(native).members.front().document : motrack::readWorkspaceDocument(native);
-            EXPECT_DOUBLE_EQ(saved.project.pointMasses.front().mass, 9);
+            EXPECT_DOUBLE_EQ(motrack::test::reduced(saved.project).pointMasses.front().mass, 9);
             if (grouped)
             {
                 const auto archive = motrack::TrackerArchive::open(target);
-                EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(archive.projectPath("experiment.trk")).project.pointMasses.front().mass, 9);
+                EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(archive.projectPath("experiment.trk")).project)
+                                     .pointMasses.front()
+                                     .mass,
+                                 9);
             }
             else
-                EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(target).project.pointMasses.front().mass, 9);
+                EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).pointMasses.front().mass, 9);
             ASSERT_EQ(save(), motrack::SaveOutcome::Saved);
             setMass(workspace, id, 11);
             ASSERT_TRUE(workspace.restoreSavedDocument(id));
-            EXPECT_DOUBLE_EQ(workspace.project(id).pointMasses.front().mass, 9);
+            EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace.project(id)).pointMasses.front().mass, 9);
         }
 }
 

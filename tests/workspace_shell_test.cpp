@@ -1,5 +1,6 @@
 #include "archive_fixture.hpp"
 #include "main_window.hpp"
+#include "reduced_documents.hpp"
 #include "track_identity.hpp"
 #include "tracker_archive.hpp"
 #include "workspace_input.hpp"
@@ -157,7 +158,7 @@ TEST(WorkspaceShell, TabsKeepPlayheadsHistoriesMenusAndKeyboardEditsIndependent)
     ASSERT_TRUE(openProject(window, nativeCopy(temporary, "one")));
     const auto first = currentDocument(window);
     auto* firstView = editor(window);
-    const auto original = window.context()->session().project(first).pointMasses.front().mass;
+    const auto original = motrack::test::reduced(window.context()->session().project(first)).pointMasses.front().mass;
     ASSERT_TRUE(editMass(window, 7));
     firstView->findChild<QSlider*>("stepSlider")->setValue(2);
     ASSERT_TRUE(openProject(window, nativeCopy(temporary, "two")));
@@ -187,10 +188,10 @@ TEST(WorkspaceShell, TabsKeepPlayheadsHistoriesMenusAndKeyboardEditsIndependent)
         }
     };
     sendShortcut(QKeySequence::Undo);
-    EXPECT_DOUBLE_EQ(window.context()->session().project(first).pointMasses.front().mass, original);
-    EXPECT_DOUBLE_EQ(window.context()->session().project(second).pointMasses.front().mass, 9);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(window.context()->session().project(first)).pointMasses.front().mass, original);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(window.context()->session().project(second)).pointMasses.front().mass, 9);
     sendShortcut(QKeySequence::Redo);
-    EXPECT_DOUBLE_EQ(window.context()->session().project(first).pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(window.context()->session().project(first)).pointMasses.front().mass, 7);
     tabs(window)->tabBar()->moveTab(0, 1);
     EXPECT_EQ(window.context()->session().tabs(), (std::vector<QUuid>{second, first}));
     EXPECT_EQ(window.currentDocument(), first);
@@ -199,8 +200,10 @@ TEST(WorkspaceShell, TabsKeepPlayheadsHistoriesMenusAndKeyboardEditsIndependent)
     ASSERT_TRUE(window.saveAll());
     EXPECT_FALSE(window.context()->session().isModified(window.context()->session().sourceId(first)));
     EXPECT_FALSE(window.context()->session().isModified(window.context()->session().sourceId(second)));
-    EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(temporary.filePath("one.motrack")).project.pointMasses.front().mass, 7);
-    EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(temporary.filePath("two.motrack")).project.pointMasses.front().mass, 9);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::readWorkspaceDocument(temporary.filePath("one.motrack")).project).pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::readWorkspaceDocument(temporary.filePath("two.motrack")).project).pointMasses.front().mass, 9);
 }
 
 TEST(WorkspaceShell, ArchiveTabsAreLazyAndHiddenEditsSaveOnceWithTheWholeSource)
@@ -230,11 +233,15 @@ TEST(WorkspaceShell, ArchiveTabsAreLazyAndHiddenEditsSaveOnceWithTheWholeSource)
     EXPECT_FALSE(window.context()->session().isModified(source));
     const auto saved = motrack::readArchiveGroup(temporary.filePath("group.motrack"));
     ASSERT_EQ(saved.members.size(), 2u);
-    EXPECT_DOUBLE_EQ(saved.members[0].document.project.pointMasses.front().mass, 7);
-    EXPECT_DOUBLE_EQ(saved.members[1].document.project.pointMasses.front().mass, 9);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(saved.members[0].document.project).pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(saved.members[1].document.project).pointMasses.front().mass, 9);
     const auto archive = motrack::TrackerArchive::open(path);
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(archive.projectPath(archive.projects()[0])).project.pointMasses.front().mass, 7);
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(archive.projectPath(archive.projects()[1])).project.pointMasses.front().mass, 9);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::importTrackerDocument(archive.projectPath(archive.projects()[0])).project).pointMasses.front().mass,
+        7);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::importTrackerDocument(archive.projectPath(archive.projects()[1])).project).pointMasses.front().mass,
+        9);
     auto* menu = window.findChild<QMenu*>("workspaceExperimentsMenu");
     ASSERT_NE(menu, nullptr);
     Q_EMIT menu->aboutToShow();
@@ -243,7 +250,7 @@ TEST(WorkspaceShell, ArchiveTabsAreLazyAndHiddenEditsSaveOnceWithTheWholeSource)
     EXPECT_EQ(window.currentDocument(), documents[0]);
     editor(window)->findChild<QAction*>("undoEdit")->trigger();
     EXPECT_TRUE(window.context()->session().isModified(source));
-    EXPECT_DOUBLE_EQ(window.context()->session().project(documents[1]).pointMasses.front().mass, 9);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(window.context()->session().project(documents[1])).pointMasses.front().mass, 9);
     EXPECT_FALSE(window.hideDocument(documents[1]));
 }
 
@@ -306,7 +313,8 @@ TEST(WorkspaceShell, ReportsSkippedArchiveMembersOnOpenAndTheirOmissionOnSave)
     EXPECT_EQ(archive.skippedMembers(),
               (QStringList{"C:/Users/x/AppData/Local/Temp/tracker1/html/experiment_info.html", "html/Icon\r", "images/Icon\r"}));
     EXPECT_EQ(archive.projects(), (QStringList{"also-broken.trk", "broken.trk", "experiment.trk"}));
-    EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(archive.projectPath("experiment.trk")).project.pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::importTrackerDocument(archive.projectPath("experiment.trk")).project).pointMasses.front().mass, 7);
     // Closing the project removes its failed entries from the menu.
     ASSERT_TRUE(window.closeSource(window.context()->session().sources().front()));
     Q_EMIT menu->aboutToShow();
@@ -340,7 +348,7 @@ TEST(WorkspaceShell, CloseProjectCancelSaveAndDiscardIncludeHiddenMembers)
     EXPECT_TRUE(window.context()->session().sources().empty());
     EXPECT_EQ(tabs(window)->count(), 0);
     const auto saved = motrack::readArchiveGroup(temporary.filePath("group.motrack"));
-    EXPECT_DOUBLE_EQ(saved.members[0].document.project.pointMasses.front().mass, 11);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(saved.members[0].document.project).pointMasses.front().mass, 11);
     ASSERT_TRUE(openProject(window, temporary.filePath("group.motrack")));
     const auto again = window.context()->session().sources().front();
     ASSERT_TRUE(editMass(window, 19));
@@ -348,8 +356,8 @@ TEST(WorkspaceShell, CloseProjectCancelSaveAndDiscardIncludeHiddenMembers)
         CloseChoices choices({QMessageBox::Discard});
         EXPECT_TRUE(window.closeSource(again));
     }
-    EXPECT_EQ(motrack::readArchiveGroup(temporary.filePath("group.motrack")).members[0].document.project,
-              saved.members[0].document.project);
+    EXPECT_EQ(motrack::test::reduced(motrack::readArchiveGroup(temporary.filePath("group.motrack")).members[0].document.project),
+              motrack::test::reduced(saved.members[0].document.project));
 }
 
 TEST(WorkspaceShell, CancelingWholeWindowCloseKeepsPreviouslyApprovedSourcesAndHiddenRecords)
@@ -371,14 +379,15 @@ TEST(WorkspaceShell, CancelingWholeWindowCloseKeepsPreviouslyApprovedSourcesAndH
     }
     EXPECT_EQ(window.context()->session().sources(), sources);
     EXPECT_TRUE(window.context()->session().isModified(sources[0]));
-    EXPECT_DOUBLE_EQ(window.context()->session().project(first).pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(window.context()->session().project(first)).pointMasses.front().mass, 7);
     {
         CloseChoices choices({QMessageBox::Discard, QMessageBox::Save});
         EXPECT_TRUE(window.close());
         EXPECT_EQ(choices.count(), 2u);
     }
     EXPECT_TRUE(window.context()->session().sources().empty());
-    EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(temporary.filePath("two.motrack")).project.pointMasses.front().mass, 9);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::readWorkspaceDocument(temporary.filePath("two.motrack")).project).pointMasses.front().mass, 9);
 }
 
 TEST(WorkspaceShell, PendingSaveRefusesCloseAndSaveFailureRetainsEverySource)
@@ -425,8 +434,8 @@ TEST(WorkspaceShell, RawImagesAndMoviesOpenWithoutBecomingSaveDestinations)
     ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1; }));
     const auto images = currentDocument(window);
     auto& model = window.context()->session();
-    EXPECT_EQ(model.project(images).clip.frameDurationMs, 40);
-    EXPECT_EQ(model.project(images).clip.stepCount, 2);
+    EXPECT_EQ(motrack::test::reduced(model.project(images)).clip.frameDurationMs, 40);
+    EXPECT_EQ(motrack::test::reduced(model.project(images)).clip.stepCount, 2);
     EXPECT_TRUE(model.nativeSavePath(model.sourceId(images)).isEmpty());
     EXPECT_TRUE(model.standardSavePath(model.sourceId(images)).isEmpty());
     ASSERT_TRUE(window.openMovie(fixture("linked-mov/constant-rate.mov")));
@@ -437,7 +446,7 @@ TEST(WorkspaceShell, RawImagesAndMoviesOpenWithoutBecomingSaveDestinations)
     EXPECT_FALSE(model.document(movie).alignMovieToClip);
     EXPECT_EQ(model.document(movie).movieFrameTimes, (std::vector<double>{0, .125, .25, .375}));
     EXPECT_TRUE(model.nativeSavePath(model.sourceId(movie)).isEmpty());
-    EXPECT_EQ(model.project(images).clip.frameDurationMs, 40);
+    EXPECT_EQ(motrack::test::reduced(model.project(images)).clip.frameDurationMs, 40);
     const std::atomic_bool cancelled{true};
     EXPECT_THROW((void)motrack::prepareWorkspaceMovie(fixture(), &cancelled), motrack::ProjectError);
     EXPECT_THROW((void)motrack::prepareWorkspaceMovie("missing.mov"), motrack::ProjectError);
@@ -448,7 +457,7 @@ TEST(WorkspaceShell, RawImagesAndMoviesOpenWithoutBecomingSaveDestinations)
     EXPECT_THROW((void)motrack::prepareWorkspaceImages({image}, 25, &cancelled), motrack::ProjectError);
     EXPECT_THROW((void)motrack::prepareWorkspaceImages({image, "missing.png"}, 25), motrack::ProjectError);
     auto unknown = motrack::prepareWorkspaceImages({image}, 0);
-    EXPECT_FALSE(unknown.document->document.project.clip.frameDurationMs);
+    EXPECT_FALSE(motrack::test::reduced(unknown.document->document.project).clip.frameDurationMs);
 }
 
 TEST(WorkspaceShell, OpenControlsBoundAndCancelOnlyTheirOwnRequestWhileFailuresKeepEdits)
@@ -494,7 +503,7 @@ TEST(WorkspaceShell, OpenControlsBoundAndCancelOnlyTheirOwnRequestWhileFailuresK
     ASSERT_TRUE(window.openProject("missing.trk"));
     ASSERT_TRUE(QTest::qWaitFor([&] { return failed.count() == 1; }));
     EXPECT_TRUE(window.statusBar()->currentMessage().contains("Could not open"));
-    EXPECT_DOUBLE_EQ(context->session().project(original).pointMasses.front().mass, 8);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(context->session().project(original)).pointMasses.front().mass, 8);
     EXPECT_TRUE(context->session().history(original).canUndo());
 }
 
@@ -511,7 +520,7 @@ TEST(WorkspaceShell, DestructionDuringCloseQuestionAndSaveKeepsOwnedRecordsUsabl
     QTimer::singleShot(0, window.get(), [&] { window.reset(); });
     EXPECT_FALSE(window->closeSource(source));
     EXPECT_FALSE(window);
-    EXPECT_DOUBLE_EQ(context->session().project(document).pointMasses.front().mass, 8);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(context->session().project(document)).pointMasses.front().mass, 8);
     context->session().showDocument(document);
     window = std::make_unique<motrack::WorkspaceWindow>(context);
     QSemaphore entered;
@@ -543,14 +552,24 @@ TEST(WorkspaceShell, SwitchingReorderingAndClosingAnotherTabDoNotStopAutoTracker
 {
     QTemporaryDir temporary;
     motrack::WorkspaceDocument document;
-    document.project.pointMasses.push_back(
-        {.name = "Ball", .marks = {{.frame = 0, .x = 22, .y = 22}}, .id = motrack::allocateTrackId(document.project)});
-    document.project.clip.frameDurationMs = 50;
-    document.project.lengthUnit = "cm";
+    motrack::test::changeProject(document,
+                                 [&](motrack::LegacyProject& project)
+                                 {
+                                     project.pointMasses.push_back({.name = "Ball",
+                                                                    .marks = {{.frame = 0, .x = 22, .y = 22}},
+                                                                    .id = motrack::allocateTrackId(project)});
+                                 });
+    motrack::test::changeProject(document,
+                                 [&](motrack::LegacyProject& project)
+                                 {
+                                     project.clip.frameDurationMs = 50;
+                                     project.lengthUnit = "cm";
+                                 });
     for (int frame = 0; frame < 3; ++frame)
     {
         const auto name = QString("frame%1.png").arg(frame);
-        document.project.clip.mediaReferences.push_back(name.toStdString());
+        motrack::test::changeProject(document,
+                                     [&](motrack::LegacyProject& project) { project.clip.mediaReferences.push_back(name.toStdString()); });
         QImage image(64, 48, QImage::Format_Grayscale8);
         image.fill(30);
         for (int y = -5; y <= 5; ++y)
@@ -611,10 +630,10 @@ TEST(WorkspaceShell, SwitchingReorderingAndClosingAnotherTabDoNotStopAutoTracker
     EXPECT_EQ(marks->item(1, 2)->text(), "28");
     EXPECT_EQ(marks->item(2, 2)->text(), "34");
     EXPECT_EQ(currentDocument(window), tracking);
-    EXPECT_EQ(model.project(tracking).lengthUnit, "cm");
-    EXPECT_EQ(model.project(tracking).clip.frameDurationMs, 50);
+    EXPECT_EQ(motrack::test::reduced(model.project(tracking)).lengthUnit, "cm");
+    EXPECT_EQ(motrack::test::reduced(model.project(tracking)).clip.frameDurationMs, 50);
     ASSERT_TRUE(window.saveAll());
-    EXPECT_EQ(motrack::readWorkspaceDocument(path).project.pointMasses.front().marks.size(), 3u);
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(path).project).pointMasses.front().marks.size(), 3u);
     first->findChild<QAction*>("undoEdit")->trigger();
     EXPECT_EQ(marks->rowCount(), 2);
     first->findChild<QAction*>("undoEdit")->trigger();
@@ -748,14 +767,14 @@ TEST(WorkspaceShell, LaterClosePromptCannotDiscardAnEarlierSourcesNewerEdits)
     responses.start(1);
     EXPECT_FALSE(window.close());
     EXPECT_EQ(window.context()->session().sources(), sources);
-    EXPECT_DOUBLE_EQ(window.context()->session().project(first).pointMasses.front().mass, 12);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(window.context()->session().project(first)).pointMasses.front().mass, 12);
 }
 
 TEST(WorkspaceShell, SaveAllRefusesTwoModifiedSourcesThatShareAFile)
 {
     QTemporaryDir temporary;
     const auto path = nativeCopy(temporary, "same");
-    const auto original = motrack::readWorkspaceDocument(path).project;
+    const auto original = motrack::test::reduced(motrack::readWorkspaceDocument(path).project);
     motrack::WorkspaceWindow window;
     window.show();
     ASSERT_TRUE(openProject(window, path));
@@ -765,7 +784,7 @@ TEST(WorkspaceShell, SaveAllRefusesTwoModifiedSourcesThatShareAFile)
     const auto second = currentDocument(window);
     ASSERT_TRUE(editMass(window, 9));
     EXPECT_FALSE(window.saveAll());
-    EXPECT_EQ(motrack::readWorkspaceDocument(path).project, original);
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(path).project), original);
     auto& model = window.context()->session();
     EXPECT_TRUE(model.isModified(model.sourceId(first)));
     EXPECT_TRUE(model.isModified(model.sourceId(second)));
@@ -776,8 +795,9 @@ TEST(WorkspaceShell, SaveAllRefusesTwoModifiedSourcesThatShareAFile)
     EXPECT_EQ(model.sources().size(), 2u);
     ASSERT_TRUE(editor(window)->saveWorkspace(temporary.filePath("separate.motrack")));
     ASSERT_TRUE(window.saveAll());
-    EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(path).project.pointMasses.front().mass, 7);
-    EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(temporary.filePath("separate.motrack")).project.pointMasses.front().mass, 9);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(path).project).pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(
+        motrack::test::reduced(motrack::readWorkspaceDocument(temporary.filePath("separate.motrack")).project).pointMasses.front().mass, 9);
 }
 
 TEST(WorkspaceShell, SaveAllProtectsAStandardSourcesCompanionFromAnotherEditedNativeSource)
@@ -799,13 +819,18 @@ TEST(WorkspaceShell, SaveAllProtectsAStandardSourcesCompanionFromAnotherEditedNa
     ASSERT_TRUE(editMass(window, 11));
     EXPECT_FALSE(window.saveAll());
     EXPECT_TRUE(window.statusBar()->currentMessage().contains("Two modified projects share"));
-    EXPECT_DOUBLE_EQ(motrack::readArchiveGroup(native).members.front().document.project.pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readArchiveGroup(native).members.front().document.project).pointMasses.front().mass,
+                     7);
     ASSERT_TRUE(window.showDocument(second));
     ASSERT_TRUE(editor(window)->saveTrackerProject(temporary.filePath("separate.trz")));
     ASSERT_TRUE(window.saveAll());
-    EXPECT_DOUBLE_EQ(motrack::readArchiveGroup(native).members.front().document.project.pointMasses.front().mass, 11);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readArchiveGroup(native).members.front().document.project).pointMasses.front().mass,
+                     11);
     EXPECT_DOUBLE_EQ(
-        motrack::readArchiveGroup(temporary.filePath("separate.motrack")).members.front().document.project.pointMasses.front().mass, 9);
+        motrack::test::reduced(motrack::readArchiveGroup(temporary.filePath("separate.motrack")).members.front().document.project)
+            .pointMasses.front()
+            .mass,
+        9);
 }
 
 TEST(WorkspaceShell, FirstOrdinarySaveProtectsExistingCompanionsAcrossAllSaveEntryPoints)
@@ -889,7 +914,7 @@ TEST(WorkspaceShell, FirstOrdinarySaveProtectsExistingCompanionsAcrossAllSaveEnt
         ASSERT_TRUE(window.saveAll());
         EXPECT_EQ(confirmations, 4); // Established pairs keep automatic Save.
         const auto saved = archive ? motrack::readArchiveGroup(native).members.front().document : motrack::readWorkspaceDocument(native);
-        EXPECT_DOUBLE_EQ(saved.project.pointMasses.front().mass, 9);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(saved.project).pointMasses.front().mass, 9);
     }
 }
 
@@ -985,7 +1010,7 @@ TEST(WorkspaceShell, RevertRestoresOneSavedExperimentAndKeepsOtherEditsTabOrderA
         EXPECT_FALSE(answerRevert(window, first, QMessageBox::Cancel));
         EXPECT_EQ(editor(window), original);
         EXPECT_EQ(slider->value(), 1);
-        EXPECT_DOUBLE_EQ(session.project(first).pointMasses.front().mass, 9);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(session.project(first)).pointMasses.front().mass, 9);
         auto* revert = window.findChild<QAction*>("revertExperiment");
         ASSERT_TRUE(revert && revert->isEnabled());
         EXPECT_TRUE(window.menuBar()->actions().front()->menu()->actions().contains(revert));
@@ -993,8 +1018,8 @@ TEST(WorkspaceShell, RevertRestoresOneSavedExperimentAndKeepsOtherEditsTabOrderA
         EXPECT_EQ(session.tabs(), order);
         EXPECT_EQ(currentDocument(window), first);
         EXPECT_EQ(session.documentCheckpoint(first).identity, identity);
-        EXPECT_DOUBLE_EQ(session.project(first).pointMasses.front().mass, 7);
-        EXPECT_DOUBLE_EQ(session.project(other).pointMasses.front().mass, 17);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(session.project(first)).pointMasses.front().mass, 7);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(session.project(other)).pointMasses.front().mass, 17);
         EXPECT_FALSE(session.history(first).canUndo());
         EXPECT_TRUE(session.history(other).canUndo());
         EXPECT_EQ(session.isModified(source), archive);
@@ -1003,18 +1028,21 @@ TEST(WorkspaceShell, RevertRestoresOneSavedExperimentAndKeepsOtherEditsTabOrderA
         ASSERT_TRUE(answerRevert(window, first, QMessageBox::Discard));
         EXPECT_EQ(tabs(window)->count(), 1);
         EXPECT_EQ(currentDocument(window), other);
-        EXPECT_DOUBLE_EQ(session.project(first).pointMasses.front().mass, 7);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(session.project(first)).pointMasses.front().mass, 7);
         ASSERT_TRUE(window.saveAll());
         if (archive)
         {
             const auto saved = motrack::readArchiveGroup(temporary.filePath("group.motrack"));
-            EXPECT_DOUBLE_EQ(saved.members.front().document.project.pointMasses.front().mass, 7);
-            EXPECT_DOUBLE_EQ(saved.members.back().document.project.pointMasses.front().mass, 17);
+            EXPECT_DOUBLE_EQ(motrack::test::reduced(saved.members.front().document.project).pointMasses.front().mass, 7);
+            EXPECT_DOUBLE_EQ(motrack::test::reduced(saved.members.back().document.project).pointMasses.front().mass, 17);
         }
         else
         {
-            EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(path).project.pointMasses.front().mass, 7);
-            EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(temporary.filePath("other.motrack")).project.pointMasses.front().mass, 17);
+            EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(path).project).pointMasses.front().mass, 7);
+            EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(temporary.filePath("other.motrack")).project)
+                                 .pointMasses.front()
+                                 .mass,
+                             17);
         }
     }
 }
@@ -1039,7 +1067,7 @@ TEST(WorkspaceShell, RevertRefusesPendingWritesAndChangesArrivingDuringConfirmat
     EXPECT_FALSE(answerRevert(
         window, id, QMessageBox::Discard, [&] { EXPECT_TRUE(session.history(id).setPointMassValue(session.project(id), 0, 9)); }));
     EXPECT_EQ(editor(window), original);
-    EXPECT_DOUBLE_EQ(session.project(id).pointMasses.front().mass, 9);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(session.project(id)).pointMasses.front().mass, 9);
     EXPECT_TRUE(window.statusBar()->currentMessage().contains("changed during confirmation"));
     EXPECT_FALSE(answerRevert(window, id, QMessageBox::Discard, [&] { pending = session.beginSave(id); }));
     if (!pending)
@@ -1061,7 +1089,7 @@ TEST(WorkspaceShell, DestructionDuringRevertQuestionPreservesRetainedEdits)
     QTimer::singleShot(0, context.get(), [&] { window.reset(); });
     EXPECT_FALSE(window->revertDocument(id));
     EXPECT_FALSE(window);
-    EXPECT_DOUBLE_EQ(context->session().project(id).pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(context->session().project(id)).pointMasses.front().mass, 7);
     EXPECT_TRUE(context->session().isModified(context->session().sourceId(id)));
     EXPECT_TRUE(context->session().tabs().empty());
 }
@@ -1071,8 +1099,12 @@ TEST(WorkspaceShell, RevertKeepsMovieExtentDiscoveredAfterOpeningAnOlderNativeFi
     QTemporaryDir temporary;
     auto input = motrack::prepareWorkspaceMovie(QString::fromUtf8(MOTRACK_FIXTURES) + "/vfr.mp4");
     auto snapshot = input.document->document;
-    snapshot.project.clip.sourceFrameCount = 1;
-    snapshot.project.clip.stepCount = 1;
+    motrack::test::changeProject(snapshot,
+                                 [&](motrack::LegacyProject& project)
+                                 {
+                                     project.clip.sourceFrameCount = 1;
+                                     project.clip.stepCount = 1;
+                                 });
     motrack::TrackEdits edits;
     ASSERT_TRUE(edits.createPointMass(snapshot.project, "mass"));
     const auto path = temporary.filePath("older.motrack");
@@ -1083,13 +1115,13 @@ TEST(WorkspaceShell, RevertKeepsMovieExtentDiscoveredAfterOpeningAnOlderNativeFi
     ASSERT_TRUE(openProject(window, path));
     const auto id = currentDocument(window);
     auto& session = window.context()->session();
-    ASSERT_TRUE(QTest::qWaitFor([&] { return session.project(id).clip.sourceFrameCount == 4; }));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return motrack::test::reduced(session.project(id)).clip.sourceFrameCount == 4; }));
     const auto timeline = session.document(id).movieTimeline;
     ASSERT_TRUE(timeline);
     ASSERT_TRUE(editMass(window, 7));
     ASSERT_TRUE(answerRevert(window, id, QMessageBox::Discard));
-    EXPECT_EQ(session.project(id).clip.stepCount, 1);
-    EXPECT_EQ(session.project(id).clip.sourceFrameCount, 4);
+    EXPECT_EQ(motrack::test::reduced(session.project(id)).clip.stepCount, 1);
+    EXPECT_EQ(motrack::test::reduced(session.project(id)).clip.sourceFrameCount, 4);
     EXPECT_EQ(session.document(id).movieTimeline, timeline);
     EXPECT_FALSE(session.isModified(session.sourceId(id)));
     EXPECT_TRUE(session.history(id).setClipRange(session.project(id), 0, 3, 1));

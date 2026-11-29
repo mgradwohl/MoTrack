@@ -2,6 +2,7 @@
 
 #include "frame_time_base.hpp"
 #include "legacy_project.hpp"
+#include "model/tracker_document.hpp"
 
 #include <QHash>
 #include <QString>
@@ -39,7 +40,10 @@ struct NativeSaveResult
 
 struct WorkspaceDocument
 {
-    LegacyProject project;
+    /// The typed document: the Tracker baseline (the preserved source), whether its objects are still associated with
+    /// it, the typed objects and the media extension. Index-based code reads `legacyProject(project)`, or the cached
+    /// `legacyView` of a live session; code that takes a `TrackerSource` reads `trackerSourceView(project)`.
+    model::TrackerDocument project;
     /// Decoded movie frame times in seconds from the first frame, indexed by original frame number.
     std::vector<double> movieFrameTimes;
     /// The movie stream's time base those times were quantized to, with the precision inferred from the
@@ -50,15 +54,18 @@ struct WorkspaceDocument
     bool useDisplayOrientation = false;
     bool alignMovieToClip = false;
     std::string archiveReference = {};
-    std::optional<TrackerSource> trackerSource = std::nullopt;
     std::shared_ptr<const TrackerArchive> archivePayload = {};
     std::optional<std::string> archiveMember = std::nullopt;
+    /// The source associations a native file of versions 4-6 records, for a document whose typed state cannot hold
+    /// them: its stored model does not match the typed import of its source, as in files of MoTrack's former DOM
+    /// reader, so its objects are native-only and its associations stale. B1's writers still receive these bindings
+    /// (`trackerSourceView(const WorkspaceDocument&)`), so standard export makes B1's decision and a native save writes
+    /// them back, as before B2.4a; native version 7 keeps them as `staleBindings` (B2.5). Never set with known
+    /// associations.
+    std::optional<std::vector<TrackSourceBinding>> trackerBindingsKept = std::nullopt;
     // Runtime source locations captured when opening a desktop document. Never serialized.
     QHash<QString, QString> mediaLocations = {};
-    /// Runtime: opening dropped source bindings that no longer name the preserved source's tracks, so standard
-    /// export is unavailable until the original Tracker file is imported again. Never serialized.
-    bool trackerBindingsReset = false;
-    /// The reading of `trackerSource` that the typed values follow, serialized as `trackerReading`. A native file
+    /// The reading of the Tracker baseline that the typed values follow, serialized as `trackerReading`. A native file
     /// that saves none was written by TrackerReading::SavedIndices; opening migrates it when that is safe.
     TrackerReading trackerReading = CURRENT_TRACKER_READING;
     /// Runtime: the typed values follow an earlier reading of the source and could not be migrated without overwriting
@@ -73,6 +80,29 @@ struct WorkspaceDocument
     std::string trackerSourceRefusal = {};
     std::shared_ptr<const MovieTimeline> movieTimeline = {};
 };
+
+/// A document from the reduced model, as the native reader of versions 1-6 and the creation of media documents build
+/// it: `typedDocumentFromReduced` for the project, every other field as given by `fields` (whose `project` and kept
+/// bindings are ignored). `associationsDropped`: opening dropped the source associations (stale bindings, an outdated
+/// reading or a refused source). Bindings that were not dropped but that the typed document cannot hold are kept in
+/// `trackerBindingsKept`.
+[[nodiscard]] WorkspaceDocument workspaceDocument(const LegacyProject& project,
+                                                  const std::optional<TrackerSource>& source = std::nullopt,
+                                                  WorkspaceDocument fields = {},
+                                                  bool associationsDropped = false);
+/// The `TrackerSource` that B1's writers and the native writer of versions 5 and 6 take for a document: the view of its
+/// typed document, with the bindings the document keeps for them when its associations are stale.
+[[nodiscard]] std::optional<TrackerSource> trackerSourceView(const WorkspaceDocument& document);
+/// Whether opening dropped source associations that no longer name the preserved source's tracks, so standard export is
+/// unavailable until the original Tracker file is imported again: stale associations that neither an outdated reading,
+/// a refused source nor kept bindings explain. Native versions 5 and 6 do not record it, so it lasts until the next
+/// native save (#317).
+[[nodiscard]] bool trackerBindingsReset(const WorkspaceDocument& document);
+
+/// The source frame count a document adopts when indexing finds `frameCount` frames in its movie: at least the count it
+/// already knows, so the extent never shrinks. Nothing when the saved clip does not fit the index, or nothing changes.
+/// Apply it with `model::adoptMediaExtent`; a live session installs the result with `DocumentSession::updateProject`.
+[[nodiscard]] std::optional<std::int32_t> indexedMediaExtent(const model::TrackerDocument& project, int frameCount);
 
 /// Retains physical media locations before the original project directory can disappear.
 /// Call when adopting an external document; clear/rebuild when rebinding its media.

@@ -1,5 +1,6 @@
 #include "archive_group_session.hpp"
 
+#include "reduced_documents.hpp"
 #include "tracker_archive.hpp"
 
 #include <QFile>
@@ -80,7 +81,7 @@ TEST(ArchiveGroupSession, PromotionPreservesHistoryIdentityAndStableRecords)
     EXPECT_EQ(&live.document(id), address);
     EXPECT_NE(id, secondId);
     EXPECT_FALSE(live.history(secondId).canUndo());
-    EXPECT_DOUBLE_EQ(live.document(id).project.pointMasses.front().mass, 5);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(live.document(id).project).pointMasses.front().mass, 5);
 }
 
 TEST(ArchiveGroupSession, RetainsEverySavedExperimentWhileEditingAnotherAndReopening)
@@ -133,17 +134,19 @@ TEST(ArchiveGroupSession, RetainsEverySavedExperimentWhileEditingAnotherAndReope
         EXPECT_FALSE(reopened.isModified());
         EXPECT_EQ(reopened.memberIds(), ids);
         EXPECT_EQ(reopened.prepareSave().snapshot.id, groupId);
-        EXPECT_DOUBLE_EQ(reopened.document(ids[0]).project.pointMasses.front().mass, 5);
-        EXPECT_DOUBLE_EQ(reopened.document(ids[1]).project.pointMasses.front().mass, 7);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(reopened.document(ids[0]).project).pointMasses.front().mass, 5);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(reopened.document(ids[1]).project).pointMasses.front().mass, 7);
         const auto standard = motrack::TrackerArchive::open(target);
-        EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(standard.projectPath(reverse ? "second.trk" : "experiment.trk"))
-                             .project.pointMasses.front()
-                             .mass,
-                         5);
-        EXPECT_DOUBLE_EQ(motrack::importTrackerDocument(standard.projectPath(reverse ? "experiment.trk" : "second.trk"))
-                             .project.pointMasses.front()
-                             .mass,
-                         7);
+        EXPECT_DOUBLE_EQ(
+            motrack::test::reduced(motrack::importTrackerDocument(standard.projectPath(reverse ? "second.trk" : "experiment.trk")).project)
+                .pointMasses.front()
+                .mass,
+            5);
+        EXPECT_DOUBLE_EQ(
+            motrack::test::reduced(motrack::importTrackerDocument(standard.projectPath(reverse ? "experiment.trk" : "second.trk")).project)
+                .pointMasses.front()
+                .mass,
+            7);
     }
 }
 
@@ -153,7 +156,7 @@ TEST(ArchiveGroupSession, StandaloneNativePromotionRequiresANewGroupTarget)
     const auto oldNative = temporary.filePath("standalone.motrack");
     auto incoming = std::make_unique<motrack::DocumentSession>();
     incoming->replace(document(sourceArchive(), "experiment.trk"), oldNative);
-    const auto oldMass = incoming->document.project.pointMasses.front().mass;
+    const auto oldMass = motrack::test::reduced(incoming->document.project).pointMasses.front().mass;
     motrack::writeWorkspaceDocument(oldNative, incoming->document);
     ASSERT_TRUE(incoming->history.setPointMassValue(incoming->document.project, 0, 6));
     motrack::ArchiveGroupSession live;
@@ -167,8 +170,9 @@ TEST(ArchiveGroupSession, StandaloneNativePromotionRequiresANewGroupTarget)
     const auto saved = motrack::writeNativeArchiveGroup(newNative, request.snapshot);
     EXPECT_EQ(live.completeSave(request.checkpoint, newNative, saved), motrack::SaveOutcome::Saved);
     EXPECT_FALSE(live.isModified());
-    EXPECT_DOUBLE_EQ(motrack::readWorkspaceDocument(oldNative).project.pointMasses.front().mass, oldMass);
-    EXPECT_DOUBLE_EQ(motrack::readArchiveGroup(newNative).members.front().document.project.pointMasses.front().mass, 6);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(oldNative).project).pointMasses.front().mass, oldMass);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readArchiveGroup(newNative).members.front().document.project).pointMasses.front().mass,
+                     6);
     EXPECT_TRUE(live.history(id).canUndo());
 }
 
@@ -235,8 +239,9 @@ TEST(ArchiveGroupSession, LateEditsAndReorderedWritesCannotClearAStaleDiskSnapsh
                 (void)complete(oldCallbackLast ? 1 : 0);
                 (void)complete(oldCallbackLast ? 0 : 1);
                 EXPECT_EQ(live.isModified(), oldWrittenLast);
-                EXPECT_DOUBLE_EQ(motrack::readArchiveGroup(native).members.front().document.project.pointMasses.front().mass,
-                                 oldWrittenLast ? 5 : 7);
+                EXPECT_DOUBLE_EQ(
+                    motrack::test::reduced(motrack::readArchiveGroup(native).members.front().document.project).pointMasses.front().mass,
+                    oldWrittenLast ? 5 : 7);
                 if (oldWrittenLast)
                 {
                     ASSERT_TRUE(live.history(id).undo(live.project(id)));
@@ -325,7 +330,8 @@ TEST(ArchiveGroupSession, RecoveryNeverMarksCurrentMembersCleanOrRevivesComplete
         const auto saved = motrack::writePairedArchiveGroup(standard, fresh.snapshot);
         EXPECT_EQ(live.completePairedSave(fresh.checkpoint, saved), motrack::SaveOutcome::Saved);
         EXPECT_FALSE(live.isModified());
-        EXPECT_DOUBLE_EQ(motrack::readArchiveGroup(native).members.back().document.project.pointMasses.front().mass, 9);
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readArchiveGroup(native).members.back().document.project).pointMasses.front().mass,
+                         9);
     }
 }
 
@@ -346,7 +352,7 @@ TEST(ArchiveGroupSession, CopiedPersistentIdsAndReplacedMembersHaveIndependentRu
     EXPECT_FALSE(second.isModified());
     const auto id = original.members.front().id;
     auto replacement = original.members.front().document;
-    replacement.project.pointMasses.front().mass = 11;
+    motrack::test::changeProject(replacement, [&](motrack::LegacyProject& project) { project.pointMasses.front().mass = 11; });
     first.replaceMember(id, std::move(replacement));
     EXPECT_FALSE(first.history(id).isModified());
     EXPECT_TRUE(first.isModified());
@@ -391,7 +397,7 @@ TEST(ArchiveGroupSession, FailedTransfersAndInvalidReplacementPreserveExistingOw
     EXPECT_THROW(live.replace(group(), temporary.filePath("bad.trz")), motrack::ProjectError);
     EXPECT_EQ(live.saveCheckpoint().group.identity, before.group.identity);
     EXPECT_EQ(live.memberIds().size(), 1u);
-    EXPECT_DOUBLE_EQ(live.document(id).project.pointMasses.front().mass, 5);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(live.document(id).project).pointMasses.front().mass, 5);
     EXPECT_THROW((void)live.document(QUuid{}), motrack::ProjectError);
     EXPECT_THROW((void)live.project(QUuid{}), motrack::ProjectError);
     EXPECT_THROW((void)live.history(QUuid{}), motrack::ProjectError);
@@ -485,7 +491,8 @@ TEST(ArchiveGroupSession, FrozenWorkerSnapshotsOutliveGroupReplacement)
     EXPECT_EQ(live.completeSave(request->checkpoint, target, saved), motrack::SaveOutcome::Replaced);
     request.reset();
     EXPECT_FALSE(QFileInfo::exists(ownedSource));
-    EXPECT_DOUBLE_EQ(motrack::readArchiveGroup(target).members.front().document.project.pointMasses.front().mass, 5);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readArchiveGroup(target).members.front().document.project).pointMasses.front().mass,
+                     5);
 }
 
 TEST(ArchiveGroupSession, RestoreBaselineDoesNotApplyToAppendedOrReplacedMembers)
@@ -512,7 +519,7 @@ TEST(ArchiveGroupSession, RestoreBaselineDoesNotApplyToAppendedOrReplacedMembers
     EXPECT_TRUE(live.canRestoreSavedMember(other));
     const auto beforeReplacement = live.prepareSave();
     auto replacement = document(archive, "experiment.trk");
-    replacement.project.pointMasses.front().mass = 23;
+    motrack::test::changeProject(replacement, [&](motrack::LegacyProject& project) { project.pointMasses.front().mass = 23; });
     live.replaceMember(id, std::move(replacement));
     EXPECT_EQ(live.completeSave(beforeReplacement.checkpoint,
                                 path,
@@ -521,7 +528,7 @@ TEST(ArchiveGroupSession, RestoreBaselineDoesNotApplyToAppendedOrReplacedMembers
               motrack::SaveOutcome::Stale);
     EXPECT_FALSE(live.canRestoreSavedMember(id));
     EXPECT_FALSE(live.restoreSavedMember(id));
-    EXPECT_DOUBLE_EQ(live.project(id).pointMasses.front().mass, 23);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(live.project(id)).pointMasses.front().mass, 23);
     EXPECT_TRUE(live.canRestoreSavedMember(other));
     setMass(live, other, 29);
     EXPECT_TRUE(live.restoreSavedMember(other));
