@@ -1678,53 +1678,59 @@ TEST(CurveFit, CorrectedExponentialIsNotFittedByLuckyRounding)
 
 TEST(CurveFit, CorrectedExponentialIsComparedWithTheLineFarFromZero)
 {
-    // Lines recorded to 5 decimals, with a large offset in x or y. The check against the line must not allow for the
-    // size of x and y, only for their ranges: with 50 digits, dozens of these curves are worse than the line by more
-    // than 5e-5, and were Fitted. An offset in y rounds nothing in (y - (A + C)) - A * expm1(B * x). An offset of 1e6 in x
-    // rounds each point by about 1e-10, beside an rms of 3e-6.
-    struct Offset
+    // Recorded lines with a large offset in x or y. The check against the line must allow for the ranges of x and y and
+    // not for their sizes, must measure x from the first point, and must subtract that point's value from y before it
+    // adds the change. Otherwise some of these curves are Fitted although, with 50 digits, they are worse than the line:
+    // by more than 1e-4 with 5 decimals, and by 2e-8 with 3 decimals. This calculates the curve in the same way, which
+    // agrees with 50 digits to well within the limit.
+    struct Case
     {
-        double x;
+        double x; ///< The offsets.
         double y;
+        double digits;
+        std::size_t count;
     };
-    for (const Offset& offset : {Offset{.x = 1e6, .y = 0}, Offset{.x = 0, .y = 1e6}})
+    for (const Case& c : {Case{.x = 1e6, .y = 0, .digits = 1e3, .count = 20},
+                          Case{.x = 1e6, .y = 0, .digits = 1e5, .count = 12},
+                          Case{.x = 0, .y = 1e6, .digits = 1e3, .count = 20},
+                          Case{.x = 0, .y = 1e6, .digits = 1e5, .count = 12}})
     {
-        SCOPED_TRACE(testing::Message() << offset.x << ' ' << offset.y);
+        SCOPED_TRACE(testing::Message() << c.x << ' ' << c.y << ' ' << c.digits);
         std::size_t fitted = 0;
-        for (const std::size_t count : {12U, 40U})
+        for (int line = 101; line <= 160; ++line)
         {
-            for (int line = 101; line <= 160; ++line)
+            std::vector<double> x;
+            std::vector<double> y;
+            for (const double value : grid(0, 0.1, c.count))
             {
-                std::vector<double> x;
-                std::vector<double> y;
-                for (const double value : grid(0, 0.1, count))
-                {
-                    x.push_back(offset.x + value);
-                    y.push_back(offset.y + (std::round((1 + (line * 0.0041421356237) + (line * 0.0061803398875 * value)) * 1e5) / 1e5));
-                }
-                const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
-                if (result.status != FitStatus::Fitted)
-                {
-                    continue;
-                }
-                ++fitted;
-                // Where B * x is not small, the expm1 form loses its digits, and the plain form does not.
-                if (std::abs(result.parameters[1]) * x.back() > 0.5)
-                {
-                    EXPECT_LE(exponentialRms(x, y, result.parameters), lineRms(x, y) * (1 + 5e-5)) << line << ' ' << count;
-                    continue;
-                }
-                const double atZero = result.parameters[0] + result.parameters[2];
-                double sum = 0;
-                for (std::size_t i = 0; i < x.size(); ++i)
-                {
-                    const double difference = (y[i] - atZero) - (result.parameters[0] * std::expm1(result.parameters[1] * x[i]));
-                    sum += difference * difference;
-                }
-                EXPECT_LE(std::sqrt(sum / static_cast<double>(x.size())), lineRms(x, y) * (1 + 5e-5)) << line << ' ' << count;
+                x.push_back(c.x + value);
+                y.push_back(c.y + (std::round((1 + (line * 0.0041421356237) + (line * 0.0061803398875 * value)) * c.digits) / c.digits));
             }
+            const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
+            if (result.status != FitStatus::Fitted)
+            {
+                continue;
+            }
+            ++fitted;
+            const double magnitude = result.parameters[0];
+            const double rate = result.parameters[1];
+            // Where B * x is not small, the expm1 form loses its digits, and the plain form does not.
+            if (std::abs(rate) * x.back() > 0.5)
+            {
+                EXPECT_LE(exponentialRms(x, y, result.parameters), lineRms(x, y) * (1 + 5e-5)) << line;
+                continue;
+            }
+            const double first = (magnitude + result.parameters[2]) + (magnitude * std::expm1(rate * x.front()));
+            double sum = 0;
+            for (std::size_t i = 0; i < x.size(); ++i)
+            {
+                const double change = magnitude * std::exp(rate * x.front()) * std::expm1(rate * (x[i] - x.front()));
+                const double difference = (y[i] - first) - change;
+                sum += difference * difference;
+            }
+            EXPECT_LE(std::sqrt(sum / static_cast<double>(x.size())), lineRms(x, y) * (1 + 1e-9)) << line;
         }
-        EXPECT_GT(fitted, 40u); // Refusing them all would be wrong too.
+        EXPECT_GT(fitted, 10u); // Refusing them all would be wrong too.
     }
 }
 

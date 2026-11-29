@@ -847,14 +847,22 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
     const double slope = products / squares;
     // At a slow rate A and C are huge and nearly cancel, so A * exp(B * x) + C is off by up to about EPSILON * |A| at
     // each point. By luck that can make a curve that is worse than the line look better. (A + C) + A * expm1(B * x)
-    // does not lose those digits: A + C is then exact, and the rest is only as large as the change in y. A + C is
-    // subtracted from y first: adding the rest to it would round by the size of y, which the limit below does not
-    // allow for. That changes few results, by up to about 3e-5 of the rms at y near 1e6. The plain form must pass too,
-    // because it is what is drawn. The rounding in the plain form grows with |A| * exp(B * x), and in this one with
-    // |A * expm1(B * x)|, which is no larger while B * x is at least -log(2), about -0.69. Below that this form is the
-    // worse one, as for a decay far from x = 0, so it is used only up to 0.5.
+    // does not lose those digits: A + C is then exact, and the rest is only as large as the change in y since x = 0.
+    // Far from x = 0 that is much more than the change over the data, so it is used for the first point's value only,
+    // and the other points add their change from there. The rounding of the first value is then the same at every
+    // point, which hardly changes the deviation, because the deviations of a good curve add up to about 0. It is
+    // subtracted from y first: adding the change to it would round by the size of y, which the limit below does not
+    // allow for.
+    //
+    // The plain form must pass too, because it is what is drawn. The rounding in the plain form grows with
+    // |A| * exp(B * x), and in this one with |A * expm1(B * x)|, which is no larger while B * x is at least -log(2),
+    // about -0.69. Below that this form is the worse one, as for a decay far from x = 0, so it is used only up to 0.5.
     constexpr double SMALL_EXPONENT = 0.5;
     const bool slow = std::abs(parameters[1]) * std::ldexp(largestX, exponentX) <= SMALL_EXPONENT;
+    const double startX = points.x.front();
+    const double startExponent = parameters[1] * startX;
+    const double startValue = (parameters[0] + parameters[2]) + (parameters[0] * std::expm1(startExponent));
+    const double startMagnitude = parameters[0] * std::exp(startExponent);
     double line = 0;
     double exponential = 0;
     double accurate = 0;
@@ -869,9 +877,8 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
             exponential += fromExponential * fromExponential;
             if (slow)
             {
-                const double value = parameters[0] * std::expm1(parameters[1] * x);
-                const double fromAccurate =
-                    (scaledY - std::ldexp(parameters[0] + parameters[2], -exponentY)) - std::ldexp(value, -exponentY);
+                const double value = startMagnitude * std::expm1(parameters[1] * (x - startX));
+                const double fromAccurate = (scaledY - std::ldexp(startValue, -exponentY)) - std::ldexp(value, -exponentY);
                 accurate += fromAccurate * fromAccurate;
             }
         });
@@ -882,7 +889,7 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
     const double lineRms = std::sqrt(line / count);
     // The rounding in the differences above. A difference is rounded by its own size, which the ranges limit, and not by
     // the size of x and y. How x and y were rounded before does not matter: both curves are compared with the same
-    // values. What is left out is the rounding of A * expm1(B * x), which grows with x far from 0.
+    // values. What is left out is the rounding of the first point's value, which grows with x far from 0.
     const double rangeX = std::ldexp(highX, -exponentX) - std::ldexp(lowX, -exponentX);
     const double rangeY = std::ldexp(highY, -exponentY) - std::ldexp(lowY, -exponentY);
     const double limit = (lineRms * (1 + ((count + 8) * EPSILON))) + (4 * EPSILON * (rangeY + (std::abs(slope) * rangeX)));
