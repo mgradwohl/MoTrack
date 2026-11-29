@@ -357,6 +357,31 @@ void exponentialGuess(const SortedData& data, std::vector<double>& params)
     params[0] = (sy[mid] - offset) / std::exp(params[1] * sx[mid]);
 }
 
+/// The differences (y - meanY) - scale * (basis - meanBasis) of a least-squares fit, as they are added up.
+struct Differences
+{
+    double squares = 0;
+    double sum = 0;
+    double products = 0; // With basis - meanBasis.
+
+    void add(double difference, double fromMeanBasis)
+    {
+        squares += difference * difference;
+        sum += difference;
+        products += difference * fromMeanBasis;
+    }
+
+    /// The sum of squares, less the part that comes from the rounding of the two means and of the scale. Exact ones
+    /// would make `sum` and `products` 0. Their rounding grows with the number of points and depends on their order.
+    /// Without this, 30,000 shuffled points of an exact curve had scores up to 128 * EPSILON apart for equally good
+    /// rates.
+    [[nodiscard]] double corrected(double count, double basisSquares) const
+    {
+        const double result = squares - (sum * sum / count) - (products * products / basisSquares);
+        return result < 0 ? 0 : result; // Not std::max: NaN stays NaN.
+    }
+};
+
 /// Corrected's guess for A*exp(B*x)+C. Tracker's takes the offset from three points and keeps it below all the data, so
 /// it misses every curve whose offset is above them, such as A*(1-exp(-x)) (osp#71), and it takes the margin from the
 /// range of x, so it is far off for small y (osp#70). Three noisy points can also bend the wrong way (#426).
@@ -444,8 +469,9 @@ bool correctedExponentialGuess(const SortedData& data,
             });
         meanBasis /= count;
         const double rate = fixedRate.value_or(size / rangeX);
-        double scale = 0; // Of the basis plus 1, in units of rangeY.
-        double level = 0; // The offset above the smallest y, in units of rangeY.
+        double scale = 0;        // Of the basis plus 1, in units of rangeY.
+        double level = 0;        // The offset above the smallest y, in units of rangeY.
+        double basisSquares = 0; // About the mean, when both are free.
         if (fixedMagnitude)
         {
             scale = *fixedMagnitude * std::exp(rate * reference) / rangeY;
@@ -476,17 +502,18 @@ bool correctedExponentialGuess(const SortedData& data,
                 });
             scale = products / squares;
             level = meanY - (scale * (meanBasis + 1));
+            basisSquares = squares;
         }
         const bool bothFree = !fixedMagnitude && !fixedOffset;
-        double deviation = 0;
+        Differences differences;
         forEachPoint(
             [&](std::size_t i)
             {
                 // About the means when both are free, which keeps the digits of a slow rate.
-                const double difference =
-                    bothFree ? (y[i] - meanY) - (scale * (basis[i] - meanBasis)) : y[i] - ((scale * (basis[i] + 1)) + level);
-                deviation += difference * difference;
+                const double fromMean = basis[i] - meanBasis;
+                differences.add(bothFree ? (y[i] - meanY) - (scale * fromMean) : y[i] - ((scale * (basis[i] + 1)) + level), fromMean);
             });
+        const double deviation = bothFree ? differences.corrected(count, basisSquares) : differences.squares;
         if (stopped)
         {
             return std::numeric_limits<double>::infinity();
@@ -895,14 +922,14 @@ double exponentialRmsAtRate(std::span<const double> x, std::span<const double> y
             products += (basis - meanBasis) * (value - meanY);
         });
     const double scale = products / squares;
-    double deviation = 0;
+    Differences differences;
     forEachPoint(
         [&](double basis, double value)
         {
-            const double difference = (value - meanY) - (scale * (basis - meanBasis));
-            deviation += difference * difference;
+            const double fromMean = basis - meanBasis;
+            differences.add((value - meanY) - (scale * fromMean), fromMean);
         });
-    return std::sqrt(deviation / count);
+    return std::sqrt(differences.corrected(count, squares) / count);
 }
 
 double lowestExponentialRmsNear(

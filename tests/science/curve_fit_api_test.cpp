@@ -2027,6 +2027,57 @@ TEST(CurveFit, CorrectedExponentialSearchesBothSidesOfARate)
     EXPECT_EQ(polls, 1u);
 }
 
+TEST(CurveFit, CorrectedExponentialScoresLongDataInAnyOrder)
+{
+    // Exact curves, whose scores must be no more than the rounding of y. The rounding of the two means and of the scale
+    // grows with the number of points and depends on their order. Without the corrections for them, these scores were
+    // up to 41 EPSILON, and up to 16 with only the one for the means. The check after the fit allows a difference of 8 EPSILON, so it
+    // refused good rates.
+    constexpr std::size_t COUNT = 30'000;
+    constexpr double EPSILON = std::numeric_limits<double>::epsilon();
+    const auto never = [](std::size_t)
+    {
+        return false;
+    };
+    for (const double rate : {-9.0, -3.0, -1.0, 1.0, 3.0, 9.0})
+    {
+        const std::array<std::vector<std::size_t>, 3> orders = [&]
+        {
+            std::array<std::vector<std::size_t>, 3> result;
+            for (std::size_t i = 0; i < COUNT; ++i)
+            {
+                result[0].push_back(i);
+                result[1].push_back(COUNT - 1 - i);
+                result[2].push_back((i * 7919) % COUNT); // 7919 is prime and no factor of COUNT, so each comes once.
+            }
+            return result;
+        }();
+        for (std::size_t order = 0; order < orders.size(); ++order)
+        {
+            SCOPED_TRACE(testing::Message() << "rate " << rate << ", order " << order);
+            std::vector<double> x;
+            std::vector<double> y;
+            x.reserve(COUNT);
+            y.reserve(COUNT);
+            for (const std::size_t i : orders.at(order))
+            {
+                x.push_back(static_cast<double>(i) / static_cast<double>(COUNT - 1));
+                y.push_back((2 * std::exp(rate * x.back())) + 0.5);
+            }
+            EXPECT_LT(motrack::science::fit_detail::exponentialRmsAtRate(x, y, rate, never), EPSILON);
+            if (order == 0)
+            {
+                // The guess sorts the points, so one order is enough. It only tries rates near the exact one.
+                double lowest = std::numeric_limits<double>::infinity();
+                const std::vector<double> fallback{1, -1, 0};
+                ASSERT_TRUE(motrack::science::fit_detail::initialGuess(
+                    BuiltInFit::Exponential, x, y, fallback, FitDialect::Corrected, {}, {}, &lowest));
+                EXPECT_LT(lowest, 3 * EPSILON);
+            }
+        }
+    }
+}
+
 TEST(CurveFit, CorrectedExponentialWithOneOrTwoDifferentX)
 {
     // With a single x, every curve through the mean is equally good, and no rate is better than another.

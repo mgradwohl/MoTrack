@@ -941,7 +941,9 @@ bool worseThanAnotherRate(const Points& points, double rate, double lowestRms, S
         return false;
     }
     // The second allowance is for rounding in the rms itself. An rms is a length, so an error in the deviations changes
-    // it by no more than that error, however small it is. The last one is for y: rounding each y and the last addition
+    // it by no more than that error, however small it is. It does not grow with the number of points: the rounding of
+    // the means and the scale does, but it is taken out of both rms. A wider allowance would hide real differences in
+    // long data with little noise. The last one is for y: rounding each y and the last addition
     // of the curve's value change a point by up to EPSILON * |y|, so a curve within that agrees with the data as closely
     // as doubles can show.
     const double limit = std::max((lowestRms * (1 + 1e-6)) + (8 * EPSILON), EPSILON * std::max(std::abs(lowY), std::abs(highY)) / rangeY);
