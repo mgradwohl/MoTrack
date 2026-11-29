@@ -484,12 +484,7 @@ inline QJsonObject encodeCommand(const model::Command& command)
                 {
                     throw CommandJsonError("Only the insertion of a new object without dependencies has a JSON form.");
                 }
-                QJsonObject insert{{"object", encodeObject(item.object)}, {"position", static_cast<qint64>(item.position)}};
-                if (item.trackPosition)
-                {
-                    insert.insert("track_position", static_cast<qint64>(*item.trackPosition));
-                }
-                return {{"insert", insert}};
+                return {{"insert", QJsonObject{{"object", encodeObject(item.object)}, {"position", static_cast<qint64>(item.position)}}}};
             }
             else if constexpr (std::is_same_v<Item, model::Remove>)
             {
@@ -527,10 +522,7 @@ inline model::Command decodeCommand(const QJsonObject& json)
     if (const auto insert = json["insert"]; insert.isObject())
     {
         const auto object = insert.toObject();
-        return model::Insert{.object = decodeObject(object["object"]),
-                             .position = readIndex(object["position"]),
-                             .trackPosition =
-                                 object.contains("track_position") ? std::optional(readIndex(object["track_position"])) : std::nullopt};
+        return model::Insert{.object = decodeObject(object["object"]), .position = readIndex(object["position"])};
     }
     if (const auto remove = json["remove"]; remove.isObject())
     {

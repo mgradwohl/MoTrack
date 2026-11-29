@@ -292,11 +292,6 @@ bool fitsRole(const ObjectSlot& object)
     return kind && kind->role == object.role;
 }
 
-bool typedTrack(const ObjectSlot& object)
-{
-    return object.role == Role::Track && (object.family() == Family::PointMass || object.family() == Family::Vector);
-}
-
 /// The working copy a command edits: the document's parts, its graph (copied on the first change) and its issues.
 struct Working
 {
@@ -577,26 +572,14 @@ std::expected<Command, CommandError> applyRemove(Working& working, const Remove&
     {
         return refuse(CommandErrorCode::GraphRefused, std::string(errorMessage(removed.error().code)));
     }
-    Insert inverse{
-        .object = object, .position = *index, .trackPosition = std::nullopt, .dependencies = {}, .restores = *std::move(removed)};
+    Insert inverse{.object = object, .position = *index, .dependencies = {}, .restores = *std::move(removed)};
     const auto owned = std::ranges::stable_partition(working.issues, [&](const ReferenceIssue& issue) { return issue.owner != object.id; });
     inverse.issues.assign(owned.begin(), owned.end());
     working.issues.erase(owned.begin(), owned.end());
-    auto& order = working.parts.trackOrder;
-    if (const auto found = std::ranges::find(order, object.id); found != order.end())
+    // A bound object returns to the slot it keeps, an unbound one to the index the history entry recorded.
+    if (remove.restoreAt && !object.binding)
     {
-        inverse.trackPosition = static_cast<std::size_t>(found - order.begin());
-        order.erase(found);
-    }
-    // The track list position comes from the history entry; a bound object returns to the slot it keeps, an unbound one
-    // to the index the entry recorded.
-    if (remove.restoreAt)
-    {
-        inverse.trackPosition = remove.restoreAt->trackPosition;
-        if (!object.binding)
-        {
-            inverse.position = remove.restoreAt->position;
-        }
+        inverse.position = remove.restoreAt->position;
     }
     if (object.binding)
     {
@@ -766,11 +749,9 @@ std::expected<Command, CommandError> applyInsert(Working& working, const Insert&
         return refuse(CommandErrorCode::InvalidIdentity, "The inserted identity is already live.");
     }
     const auto& parts = working.parts;
-    if (typedTrack(object) != insert.trackPosition.has_value() ||
-        (insert.trackPosition && *insert.trackPosition > parts.trackOrder.size()) ||
-        (!insert.restores && insert.position > parts.objects.size()))
+    if (!insert.restores && insert.position > parts.objects.size())
     {
-        return refuse(CommandErrorCode::InvalidPosition, "The insertion position is past the end, or a track position is wrong.");
+        return refuse(CommandErrorCode::InvalidPosition, "The insertion position is past the end.");
     }
     if (object.role != Role::Track && std::ranges::any_of(parts.objects,
                                                           [&](const ObjectSlot& slot)
@@ -790,12 +771,7 @@ std::expected<Command, CommandError> applyInsert(Working& working, const Insert&
     {
         return std::unexpected(std::move(added.error()));
     }
-    if (insert.trackPosition)
-    {
-        auto& order = working.parts.trackOrder;
-        order.insert(order.begin() + static_cast<std::ptrdiff_t>(*insert.trackPosition), object.id);
-    }
-    return Remove{.object = object.id, .restoreAt = Placement{.position = insert.position, .trackPosition = insert.trackPosition}};
+    return Remove{.object = object.id, .restoreAt = Placement{.position = insert.position}};
 }
 
 std::expected<Command, CommandError> applyBatch(Working& working, const Batch& batch, ApplyMode mode)
@@ -1097,17 +1073,7 @@ std::optional<Insert> createTrack(const TrackerDocument& document, Family family
     }
     auto value = family == Family::PointMass ? TypedValue(PointMassState{.name = std::move(name), .mass = 1.0})
                                              : TypedValue(VectorState{.name = std::move(name)});
-    // After the last track of its family: the track list shows point masses, then vectors.
-    const auto order = document.trackOrder();
-    std::size_t trackPosition = family == Family::PointMass ? 0 : order.size();
-    for (std::size_t index = order.size(); index > 0; --index)
-    {
-        if (document.object(order[index - 1])->family() == family)
-        {
-            trackPosition = index;
-            break;
-        }
-    }
+    // The track list needs no position: a created track is listed after its family's others, by its identity.
     return Insert{.object = {.id = *id,
                              .range = AllocationRange::Counter,
                              .role = Role::Track,
@@ -1115,8 +1081,7 @@ std::optional<Insert> createTrack(const TrackerDocument& document, Family family
                              .binding = std::nullopt,
                              .state = ObjectState::Live,
                              .value = std::make_shared<const TypedValue>(std::move(value))},
-                  .position = document.objects().size(),
-                  .trackPosition = trackPosition};
+                  .position = document.objects().size()};
 }
 
 std::optional<Insert> createSingleton(const TrackerDocument& document, Role role, TypedValue value)
