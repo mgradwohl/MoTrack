@@ -193,6 +193,9 @@ function(motrack_add_translations)
             message(FATAL_ERROR "The translation catalog ${catalog} does not exist (CONTRIBUTING.md, Translations).")
         endif()
     endforeach()
+    # Absolute, as Qt forwarded them: on macOS Qt reads each catalog's language with xmllint from the directory
+    # CMake was started in, which is not the source directory in a nested or automatic configure.
+    list(TRANSFORM motrack_ts_files PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
     qt_add_translations(motrack IMMEDIATE_CALL
         TS_FILES ${motrack_ts_files}
         PLURALS_TS_FILE translations/motrack_en.ts
