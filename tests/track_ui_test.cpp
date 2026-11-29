@@ -1442,9 +1442,9 @@ QInputDialog& nameDialog(QDialog& dialog)
 }
 
 /// Types a name into the rename dialog and accepts it, after `before`.
-DialogAnswers::Answer typeName(const QString& name, std::function<void()> before = {})
+DialogAnswers::Answer typeName(const QString& name, const std::function<void()>& before = {})
 {
-    return [name, before = std::move(before)](QDialog& dialog)
+    return [name, before](QDialog& dialog)
     {
         if (before)
         {
@@ -1456,9 +1456,9 @@ DialogAnswers::Answer typeName(const QString& name, std::function<void()> before
 }
 
 /// Types a mass into its dialog and accepts it, after `before`.
-DialogAnswers::Answer typeMass(const QString& mass, std::function<void()> before = {})
+DialogAnswers::Answer typeMass(const QString& mass, const std::function<void()>& before = {})
 {
-    return [mass, before = std::move(before)](QDialog& dialog)
+    return [mass, before](QDialog& dialog)
     {
         if (before)
         {

@@ -1660,6 +1660,7 @@ void MainWindow::markAt(const QPointF& position)
     {
         return;
     }
+    const auto frame = m_DisplayedFrame->number;
     const auto key = m_Tracks->current();
     const auto* track = requireTrack(key, &TrackActions::mark);
     if (track == nullptr || !key)
@@ -1671,7 +1672,6 @@ void MainWindow::markAt(const QPointF& position)
         markVectorAt(*key, position);
         return;
     }
-    const auto frame = m_DisplayedFrame->number;
     const auto before = frameValue(*track, frame);
     stopAutoTracking();
     setPlaying(false);
@@ -2028,6 +2028,7 @@ void MainWindow::pickAxesPoint(const QPointF& position)
         statusBar()->showMessage(tr("Click a point along the positive x axis."));
         return;
     }
+    const auto currentFrame = m_DisplayedFrame->number;
     const auto origin = m_AxesOrigin->position;
     if (m_AxesOrigin->start != calibrationStart())
     {
@@ -2035,7 +2036,6 @@ void MainWindow::pickAxesPoint(const QPointF& position)
         statusBar()->showMessage(staleText());
         return;
     }
-    const auto currentFrame = m_DisplayedFrame->number;
     if (!viewHistory().setCoordinateAxes(
             liveProject(),
             {.frame = currentFrame, .originX = origin.x(), .originY = origin.y(), .positiveX = position.x(), .positiveY = position.y()}))
@@ -2162,6 +2162,9 @@ void MainWindow::pickCalibrationPoint(const QPointF& position)
         statusBar()->showMessage(tr("Click the second calibration endpoint."));
         return;
     }
+    const auto frame = m_DisplayedFrame->number;
+    const auto imageSize = m_DisplayedFrame->image.size();
+    const auto delta = position - m_CalibrationFirst->position;
     const auto start = m_CalibrationFirst->start;
     if (start != calibrationStart())
     {
@@ -2169,14 +2172,11 @@ void MainWindow::pickCalibrationPoint(const QPointF& position)
         statusBar()->showMessage(staleText());
         return;
     }
-    const auto delta = position - m_CalibrationFirst->position;
     if (delta.isNull())
     {
         statusBar()->showMessage(tr("Choose a different calibration endpoint."));
         return;
     }
-    const auto frame = m_DisplayedFrame->number;
-    const auto imageSize = m_DisplayedFrame->image.size();
 
     QDialog dialog(this);
     dialog.setObjectName("calibrationDialog");
@@ -2942,8 +2942,11 @@ void MainWindow::applyAutoTrackMatch(int frame, const std::optional<QPoint>& poi
                                      : refusalText(marked.error()));
         return;
     }
-    m_AutoTrack->lastFrame = frame;
-    m_AutoTrack->predicted = *point;
+    if (m_AutoTrack)
+    {
+        m_AutoTrack->lastFrame = frame;
+        m_AutoTrack->predicted = *point;
+    }
     refreshEditViews();
     if (!m_AutoTrack)
     {
