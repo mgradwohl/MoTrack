@@ -80,6 +80,65 @@ class RgbaFrameConverter
     std::uint64_t m_ContextsCreated = 0;
 };
 
+/// A frame at or just before the end of a movie, as far as it matters to whether the frame is shown (#415).
+struct EndFrame
+{
+    /// The decoder's own timestamp, if it has one, and how long the frame is shown, or 0 or less when unknown.
+    /// Both are in ticks of the stream's time base. A derived timestamp says nothing about the frames before it.
+    std::optional<std::int64_t> ticks;
+    std::int64_t duration = 0;
+    /// The video packet the frame was decoded from. Packets are numbered from 1 in the order they are read.
+    std::uint64_t packet = 0;
+    /// FFmpeg says that the frame is corrupt, or that it decoded it with errors or concealed missing data.
+    bool damaged = false;
+    /// The decoder returned the frame only when it was flushed. Until then it kept the frame back for frames that
+    /// are shown earlier but stored later.
+    bool heldBack = false;
+};
+
+/// What is known about the end of a movie file besides its last frames (#415).
+struct MovieEnd
+{
+    /// The container shows that the file was cut short.
+    bool cut = false;
+    /// The container gives each frame's size, so it shows whether the last frame is whole. Errors in a whole frame
+    /// do not come from a cut. Without sizes (MPEG program and transport streams) only the decoder can show it.
+    bool framesHaveSizes = false;
+    /// The decoder rejected the last packet of a container without frame sizes.
+    bool lastPacketRejected = false;
+    /// The last packet that was decoded, or 0.
+    std::uint64_t lastPacket = 0;
+    /// The codec shows frames at a fixed rate, so a gap between two of its frames is a missing frame.
+    bool fixedFrameRate = false;
+    /// The frames were read after a seek.
+    bool afterSeek = false;
+};
+
+struct EndDecision
+{
+    /// How many of the frames are shown: the first ones, up to the first one that is not.
+    std::size_t kept = 0;
+    /// Set when the file was cut short, even if every frame is kept.
+    std::optional<MovieCutReason> reason;
+};
+
+/// Decides which of the frames that the decoder returned after the last packet are shown (#415). They are given in
+/// presentation order, and `previous` is the frame shown just before them. Everything after a frame that is not
+/// shown is not shown either. In order:
+///
+/// - Without frame sizes, the last packet's frame is not shown when the decoder reports damage in it. The frame
+///   before it must not be damaged too: some streams make FFmpeg report damage in every frame.
+/// - Once the file is known to be cut short, a frame that the decoder held back may follow a missing frame. It is
+///   shown only when its own timestamp is exactly where the frame before it ends.
+/// - Otherwise, for a codec with a fixed frame rate, a held-back frame is not shown when a frame that was stored
+///   after it but is shown before it ends at least one frame before it starts, to within one tick of rounding. The
+///   frames for that gap were to be stored next. Right after a seek there is nothing to compare with, so a
+///   held-back frame that other packets followed is not shown.
+///
+/// Apart from a seek, only the frame directly before counts, so a frame that the index keeps is also returned when
+/// it is read after its predecessor.
+[[nodiscard]] EndDecision decideEnd(std::span<const EndFrame> frames, const std::optional<EndFrame>& previous, const MovieEnd& end);
+
 /// Collects a movie's frames, in presentation order, into its index, and decides which derived times it keeps
 /// (#414). A run is the frames with a derived time directly before a frame that has none.
 ///

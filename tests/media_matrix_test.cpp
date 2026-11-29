@@ -228,6 +228,8 @@ struct Recipe
     bool bottomUp = false;
     const char* encoderOptions = "";
     const char* muxerOptions = "";
+    /// Every frame shows frame 0's picture, as in a recording of a still scene. For tests only, not for a clip.
+    bool still = false;
 };
 
 std::vector<std::int64_t> every(std::int64_t step, int count = 8, std::int64_t first = 0)
@@ -999,7 +1001,7 @@ std::optional<QByteArray> generate(const Recipe& recipe)
     for (std::size_t number = 0; number < recipe.ticks.size(); ++number)
     {
         require(av_frame_make_writable(frame.get()), "Could not reuse the picture");
-        paint(*frame, recipe, static_cast<int>(number));
+        paint(*frame, recipe, recipe.still ? 0 : static_cast<int>(number));
         frame->pts = static_cast<std::int64_t>(number);
         frame->quality = codec->global_quality;
         require(avcodec_send_frame(codec.get(), frame.get()), "Could not submit a frame");
@@ -1292,6 +1294,7 @@ void expectFrames(const Clip& clip)
     }
     EXPECT_FALSE(reader.readNext().has_value());
     EXPECT_FALSE(reader.readNext().has_value());
+    EXPECT_FALSE(reader.cut().has_value());
 }
 
 TEST(MediaMatrix, ReadsEveryFrameInOrderWithItsPictureAndTimestamp)
@@ -1328,6 +1331,7 @@ void expectIndexedTimes(const Clip& clip)
     EXPECT_EQ(index.derivedTimes, clip.lastTimeDerived ? 1 : 0);
     EXPECT_TRUE(index.untimedFrames.empty());
     EXPECT_TRUE(index.knownTimes.empty());
+    EXPECT_FALSE(index.cut.has_value());
 }
 
 TEST(MediaMatrix, IndexesEveryFrameTimeWithItsTimeBaseAndPrecision)
@@ -2019,6 +2023,44 @@ TEST(MediaMatrix, AFrameFoundBySeekingToItsTimeIsThatFrame)
     }
 }
 
+// The movie worker seeks from wherever it has read to. The reader keeps the newest packet back until it has read
+// another (#415), and must not decode that packet after the seek.
+TEST(MediaMatrix, ReadsTheWholeMovieAfterASeekFromItsMiddle)
+{
+    int landed = 0;
+    for (const auto& clip : clips())
+    {
+        if (!clip.seekLands)
+            continue;
+        SCOPED_TRACE(clip.file);
+        const auto path = fixture(clip.file);
+        std::vector<QImage> whole;
+        motrack::VideoReader reference(path);
+        while (const auto frame = reference.readNext())
+            whole.push_back(frame->image);
+        ASSERT_EQ(whole.size(), clip.ticks.size());
+        for (const std::size_t read : {std::size_t{1}, whole.size() / 2})
+        {
+            SCOPED_TRACE(read);
+            motrack::VideoReader reader(path);
+            for (std::size_t number = 0; number < read; ++number)
+                ASSERT_TRUE(reader.readNext().has_value());
+            ASSERT_TRUE(reader.seekTo(exactTime(clip.ticks.front(), clip.timeBase)));
+            ++landed;
+            for (std::size_t number = 0; number < whole.size(); ++number)
+            {
+                const auto frame = reader.readNext();
+                ASSERT_TRUE(frame.has_value()) << number;
+                EXPECT_EQ(frame->ordinal, number);
+                EXPECT_EQ(frame->image, whole.at(number)) << number;
+            }
+            EXPECT_FALSE(reader.readNext().has_value());
+            EXPECT_FALSE(reader.cut().has_value());
+        }
+    }
+    EXPECT_GT(landed, 0);
+}
+
 TEST(MediaMatrix, OpensClipsUnderAPathWithSpacesAndNonAsciiCharacters)
 {
     const QTemporaryDir temporary;
@@ -2068,10 +2110,9 @@ QString cutShort(const QTemporaryDir& directory, const Cut& cut)
 /// An MP4 or QuickTime clip with its index moved in front of the frames ("fast start"), as files prepared for
 /// the web have it: the `moov` box before `mdat`, and every chunk offset larger by the size of the moved box.
 /// Nothing if the clip is not laid out as the fixtures are.
-QByteArray indexFirst(const char* file)
+QByteArray indexFirst(const QByteArray& movie)
 {
     constexpr qsizetype BOX_HEADER = 8;
-    const auto movie = fixtureBytes(file);
     const auto word = [](const QByteArray& bytes, qsizetype at)
     {
         return qFromBigEndian<quint32>(bytes.constData() + at);
@@ -2100,6 +2141,11 @@ QByteArray indexFirst(const char* file)
         }
     }
     return movie.first(frames) + moved + movie.mid(frames, index - frames) + movie.mid(index + indexSize);
+}
+
+QByteArray indexFirst(const char* file)
+{
+    return indexFirst(fixtureBytes(file));
 }
 
 // An MP4, QuickTime or 3GP movie keeps its index after the frames, so a file that stops early has no usable
@@ -2151,62 +2197,901 @@ TEST(MediaMatrix, OpensAnMp4WithItsIndexBeforeItsFrames)
             ASSERT_TRUE(frame.has_value());
             EXPECT_EQ(shownNumber(frame->image, 16, Turn::None), number);
         }
-        // Cut at three quarters of the file, which is two bytes into the fourth H.264 frame's data: the index
-        // promises more than the file holds.
-        const auto cut =
-            writeFile(temporary, QString::fromUtf8("cut-index-first-") + QString::fromUtf8(file), movie.first(movie.size() * 3 / 4));
-        ASSERT_FALSE(cut.isEmpty());
-        if (std::string_view(file) == "h264-mp4-ntsc.mp4")
-            EXPECT_EQ(indexOf(cut).frameCount, 0); // Refused: the H.264 decoder rejects the incomplete frame.
+        EXPECT_FALSE(reader.readNext().has_value());
+        EXPECT_FALSE(reader.cut().has_value());
+        EXPECT_FALSE(index.cut.has_value());
     }
 }
 
-// #415: a file cut short in a container that is read as a stream opens as a shorter movie, and its last frame can
-// repeat an earlier picture (Flash Video, AVI, H.264 in a transport stream) or a frame can be missing (MPEG-2 in a
-// transport stream). Whether to refuse such a file or to open it with a warning is that issue's decision; this
-// expects a refusal. Each cut here can be told from a whole movie: it ends inside a frame's data or inside a
-// box, or it leaves an index that promises more frames than the file holds. A transport stream cut between two
-// pictures cannot.
-TEST(MediaMatrix, DISABLED_DoesNotOpenAClipCutShortInAStreamingContainerAsAWholeMovie)
+// ---------------------------------------------------------------------------------------------------------
+// Movie files that were cut short (#415).
+// ---------------------------------------------------------------------------------------------------------
+
+/// What a reader returns from where it is to the end of the movie, and why it stopped early if it did.
+struct Rest
+{
+    std::vector<motrack::MovieFrame> frames;
+    std::string error;
+};
+
+Rest readRest(motrack::VideoReader& reader)
+{
+    Rest rest;
+    try
+    {
+        while (auto frame = reader.readNext())
+            rest.frames.push_back(std::move(*frame));
+    }
+    catch (const motrack::VideoError& error)
+    {
+        rest.error = error.what();
+    }
+    return rest;
+}
+
+/// Every frame of a complete movie. Except in a still scene, each shows its own number, so no two are equal.
+std::vector<motrack::MovieFrame> wholeMovie(const QString& path)
+{
+    motrack::VideoReader reader(path);
+    auto whole = readRest(reader);
+    EXPECT_TRUE(whole.error.empty()) << whole.error;
+    EXPECT_FALSE(reader.cut().has_value());
+    return std::move(whole.frames);
+}
+
+/// Seeks to a frame of the whole movie and reads on to the end, as the movie worker does. Only the frames that were
+/// kept may appear, and once the frame sought is found, all of the kept frames after it must follow it.
+void expectOnlyKeptFramesAfterSeeking(const QString& path,
+                                      const std::vector<motrack::MovieFrame>& whole,
+                                      std::size_t kept,
+                                      std::size_t target)
+{
+    const auto time = whole.at(target).presentationTime;
+    if (!time)
+        return;
+    motrack::VideoReader reader(path);
+    if (!reader.seekTo(*time))
+        return;
+    EXPECT_FALSE(reader.cut().has_value());
+    const auto rest = readRest(reader);
+    const auto found = std::ranges::find_if(rest.frames, [time](const auto& frame) { return frame.presentationTime == time; });
+    for (const auto& frame : rest.frames)
+    {
+        const auto shown = std::ranges::find_if(whole, [&frame](const auto& other) { return other.image == frame.image; });
+        EXPECT_LT(std::ranges::distance(whole.begin(), shown), static_cast<std::ptrdiff_t>(kept));
+    }
+    if (found == rest.frames.end() || !rest.error.empty())
+        return; // The worker reads from the first frame instead.
+    ASSERT_LT(target, kept);
+    ASSERT_EQ(std::ranges::distance(found, rest.frames.end()), static_cast<std::ptrdiff_t>(kept - target));
+    for (std::size_t number = target; number < kept; ++number)
+        EXPECT_EQ(found[static_cast<std::ptrdiff_t>(number - target)].image, whole.at(number).image) << number;
+}
+
+/// Checks that exactly the first `kept` frames of the whole movie are returned by reading in order, by skipping, by
+/// the index and after every seek, and that the cut is reported in the same way each time.
+void expectCut(const QString& path,
+               const std::vector<motrack::MovieFrame>& whole,
+               const std::optional<motrack::MovieCut>& expected,
+               int kept)
+{
+    ASSERT_FALSE(path.isEmpty());
+    const auto count = static_cast<std::size_t>(kept);
+    ASSERT_LE(count, whole.size());
+    const auto expectReport = [&expected](const std::optional<motrack::MovieCut>& cut)
+    {
+        ASSERT_EQ(cut.has_value(), expected.has_value());
+        if (cut && expected)
+        {
+            EXPECT_EQ(cut->reason, expected->reason);
+            EXPECT_EQ(cut->framesKept, expected->framesKept);
+            EXPECT_EQ(cut->framesDropped, expected->framesDropped);
+        }
+    };
+    motrack::VideoReader reader(path);
+    EXPECT_FALSE(reader.cut().has_value());
+    const auto rest = readRest(reader);
+    EXPECT_EQ(rest.error, "");
+    ASSERT_EQ(rest.frames.size(), count);
+    for (std::size_t number = 0; number < count; ++number)
+    {
+        EXPECT_EQ(rest.frames.at(number).image, whole.at(number).image) << number;
+        EXPECT_EQ(rest.frames.at(number).ordinal, number);
+    }
+    expectReport(reader.cut());
+    EXPECT_FALSE(reader.readNext().has_value()); // The end stays the end.
+    EXPECT_FALSE(reader.skipNext().has_value());
+    // Looking at the end of the file does not disturb the reader: after a seek, it reads the same movie again.
+    if (count > 0 && whole.front().presentationTime && reader.seekTo(*whole.front().presentationTime))
+    {
+        EXPECT_FALSE(reader.cut().has_value());
+        const auto again = readRest(reader);
+        if (again.error.empty() && !again.frames.empty() && again.frames.front().image == whole.front().image)
+        {
+            ASSERT_EQ(again.frames.size(), count);
+            for (std::size_t number = 0; number < count; ++number)
+                EXPECT_EQ(again.frames.at(number).image, whole.at(number).image) << number;
+            expectReport(reader.cut());
+        }
+    }
+
+    motrack::VideoReader skipping(path);
+    for (std::size_t number = 0; number < count; ++number)
+        ASSERT_TRUE(skipping.skipNext().has_value()) << number;
+    EXPECT_FALSE(skipping.skipNext().has_value());
+    expectReport(skipping.cut());
+
+    const auto index = indexOf(path);
+    EXPECT_EQ(index.frameCount, kept);
+    expectReport(index.cut);
+
+    for (std::size_t target = 0; target < whole.size(); ++target)
+    {
+        SCOPED_TRACE("seek to frame " + std::to_string(target));
+        expectOnlyKeptFramesAfterSeeking(path, whole, count, target);
+    }
+}
+
+motrack::MovieCut cutReport(int kept, int dropped, motrack::MovieCutReason reason = motrack::MovieCutReason::FileEndsEarly)
+{
+    return {.reason = reason, .framesKept = kept, .framesDropped = dropped};
+}
+
+/// The first bytes of a clip, how many whole frames they hold, and how many more the reader gets but leaves out.
+struct CutClip
+{
+    const char* file = "";
+    qsizetype bytes = 0;
+    int kept = 0;
+    int dropped = 0;
+    motrack::MovieCutReason reason = motrack::MovieCutReason::FileEndsEarly;
+    /// The clip's index is moved before its frames first (indexFirst()).
+    bool indexFirst = false;
+};
+
+// The cuts of #415 with the corrections in its comments, then one for each other way a wrong frame was shown. A cut
+// clip keeps exactly the frames that are whole and directly follow one another, whatever the reader is asked.
+TEST(MediaMatrix, KeepsOnlyTheWholeFramesOfAMovieCutShortAndReportsTheCut)
+{
+    using enum motrack::MovieCutReason;
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    constexpr std::array CUTS{
+        // 90%: inside frame 6. The Matroska reader passes on no part of it.
+        CutClip{.file = "h264-mkv.mkv", .bytes = 1769, .kept = 6},
+        // 50%: inside frame 3.
+        CutClip{.file = "ffv1-mkv-bgr0.mkv", .bytes = 1238, .kept = 3},
+        // 72%: inside a packet of frame 4, which the decoder filled in with frame 3.
+        CutClip{.file = "h264-ts.ts", .bytes = 2707, .kept = 4, .dropped = 1},
+        // 75%: inside a packet of the tables after frame 4. Frame 6 was stored before frame 4, and frame 5 is missing.
+        CutClip{.file = "mpeg2-ts-bframes.ts", .bytes = 2115, .kept = 5, .dropped = 1},
+        // 75%: inside the header of the second fragment.
+        CutClip{.file = "h264-mp4-fragmented.mp4", .bytes = 1821, .kept = 4},
+        // 90%: inside frame 6, which repeated frame 5.
+        CutClip{.file = "flv1-flv.flv", .bytes = 623, .kept = 6, .dropped = 1},
+        // Inside the length after frame 5's tag, and inside the header of frame 6's tag.
+        CutClip{.file = "flv1-flv.flv", .bytes = 595, .kept = 6},
+        CutClip{.file = "flv1-flv.flv", .bytes = 600, .kept = 6},
+        // 90%: inside the header of frame 3's chunk. 97%: inside frame 6, a damaged copy of frame 5.
+        CutClip{.file = "h264-avi.avi", .bytes = 6507, .kept = 3},
+        CutClip{.file = "h264-avi.avi", .bytes = 7013, .kept = 6, .dropped = 1},
+        // 97%: inside frame 6, which repeated frame 5.
+        CutClip{.file = "msmpeg4v3-avi.avi", .bytes = 5996, .kept = 6, .dropped = 1},
+        // 97%: inside frame 7, which repeated frame 6. The decoder reports nothing; only the container does.
+        CutClip{.file = "cinepak-avi.avi", .bytes = 7511, .kept = 7, .dropped = 1},
+        // 75%: directly after frame 0.
+        CutClip{.file = "mjpeg-avi.avi", .bytes = 5940, .kept = 1},
+        // With the index first: directly after frame 2, 60 bytes before the end of frame 1, 56 bytes before the end
+        // of frame 7, and two bytes into frame 3, which the H.264 decoder rejects.
+        CutClip{.file = "h264-mp4-ntsc.mp4", .bytes = 1630, .kept = 3, .indexFirst = true},
+        CutClip{.file = "mjpeg-mov-capture.mov", .bytes = 1300, .kept = 1, .dropped = 1, .indexFirst = true},
+        CutClip{.file = "mjpeg-mov-capture.mov", .bytes = 3000, .kept = 7, .dropped = 1, .indexFirst = true},
+        CutClip{.file = "h264-mp4-ntsc.mp4", .bytes = 1632, .kept = 3, .dropped = 1, .indexFirst = true},
+        // Six bytes into the second fragment, which show only its size and the start of its name; and directly after
+        // its header, where its frames have no data at all.
+        CutClip{.file = "h264-mp4-fragmented.mp4", .bytes = 1739, .kept = 4},
+        CutClip{.file = "h264-mp4-fragmented.mp4", .bytes = 1853, .kept = 4},
+        // Inside frame 6 in the second fragment.
+        CutClip{.file = "h264-mp4-fragmented.mp4", .bytes = 2200, .kept = 6, .dropped = 1},
+        // After frame 4, with frame 6 stored before it: frame 5's chunk has only part of its header.
+        CutClip{.file = "mpeg4-avi-bframes.avi", .bytes = 6085, .kept = 5, .dropped = 1},
+        // Inside frame 7. FFmpeg shortens it without marking it.
+        CutClip{.file = "wmv2-asf.wmv", .bytes = 1000, .kept = 7, .dropped = 1},
+        // One byte before the end of frame 2, which was decoded slightly wrong without an error.
+        CutClip{.file = "mpeg1-ps-ntsc-stamped.mpg", .bytes = 529, .kept = 2, .dropped = 1},
+        // Inside frame 2, which was decoded wrong without an error. Frame 3 was stored before it.
+        CutClip{.file = "mpeg2-ps-bframes.mpg", .bytes = 338, .kept = 2, .dropped = 2},
+        // Exactly between two packets after frame 4, where only the time of frame 6 shows that frame 5 is missing.
+        CutClip{.file = "mpeg2-ts-bframes.ts", .bytes = 2256, .kept = 5, .dropped = 1, .reason = FrameMissing},
+        // Exactly between the two packets of frame 4: the container shows no cut, and the decoder fills in the rest.
+        CutClip{.file = "h264-ts.ts", .bytes = 2632, .kept = 4, .dropped = 1, .reason = LastFrameDamaged},
+    };
+    for (const auto& cut : CUTS)
+    {
+        SCOPED_TRACE(std::string(cut.file) + (cut.indexFirst ? " with its index first, " : ", ") + std::to_string(cut.bytes) + " bytes");
+        const auto movie = cut.indexFirst ? indexFirst(cut.file) : fixtureBytes(cut.file);
+        ASSERT_GT(movie.size(), cut.bytes);
+        const auto path = writeFile(temporary, QString::fromUtf8(cut.file), movie.first(cut.bytes));
+        expectCut(path, wholeMovie(fixture(cut.file)), cutReport(cut.kept, cut.dropped, cut.reason), cut.kept);
+    }
+}
+
+// Nothing in these files differs from a shorter movie that was finished, so they open normally. Every frame is whole
+// and in its place.
+TEST(MediaMatrix, OpensACutThatLeavesACompleteMovieWithoutAWarning)
 {
     const QTemporaryDir temporary;
     ASSERT_TRUE(temporary.isValid());
-    constexpr std::array CUTS{Cut{.file = "h264-mkv.mkv", .percent = 90},
-                              Cut{.file = "ffv1-mkv-bgr0.mkv", .percent = 50},
-                              Cut{.file = "h264-ts.ts", .percent = 72},
-                              Cut{.file = "mpeg2-ts-bframes.ts", .percent = 75},
-                              Cut{.file = "h264-mp4-fragmented.mp4", .percent = 75},
-                              Cut{.file = "flv1-flv.flv", .percent = 90},
-                              Cut{.file = "h264-avi.avi", .percent = 97},
-                              Cut{.file = "msmpeg4v3-avi.avi", .percent = 97},
-                              Cut{.file = "cinepak-avi.avi", .percent = 97},
-                              Cut{.file = "mjpeg-avi.avi", .percent = 75}};
+    constexpr std::array CUTS{
+        CutClip{.file = "h264-ts.ts", .bytes = 2820, .kept = 5},              // Between two pictures, at a packet boundary.
+        CutClip{.file = "mpeg2-ts-bframes.ts", .bytes = 2632, .kept = 7},     // The same, where no frame is missing.
+        CutClip{.file = "flv1-flv.flv", .bytes = 597, .kept = 6},             // After frame 5's tag and its length.
+        CutClip{.file = "h264-mp4-fragmented.mp4", .bytes = 1733, .kept = 4}, // After the first fragment.
+    };
     for (const auto& cut : CUTS)
     {
-        SCOPED_TRACE(std::string(cut.file) + " at " + std::to_string(cut.percent) + "%");
-        const auto path = cutShort(temporary, cut);
-        ASSERT_FALSE(path.isEmpty());
-        EXPECT_EQ(indexOf(path).frameCount, 0);
+        SCOPED_TRACE(cut.file);
+        const auto path = writeFile(temporary, QString::fromUtf8(cut.file), fixtureBytes(cut.file).first(cut.bytes));
+        expectCut(path, wholeMovie(fixture(cut.file)), std::nullopt, cut.kept);
     }
-    // With the index first: after the third H.264 frame exactly, 60 bytes before the end of the second Motion
-    // JPEG frame, and 56 bytes before the end of the last one, which open as 3, 2 and all 8 frames.
-    struct IndexFirstCut
+}
+
+// These cuts lose part of what follows the frames: an AVI's index, a Matroska file's, an ASF file's or a fragmented
+// MP4's. Every frame is still there.
+TEST(MediaMatrix, OpensAMovieWhoseCutLosesNoFramesWithoutAWarning)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    for (const auto* file :
+         {"h264-avi.avi", "mpeg4-avi-bframes.avi", "cinepak-avi.avi", "h264-mkv.mkv", "wmv2-asf.wmv", "h264-mp4-fragmented.mp4"})
+    {
+        SCOPED_TRACE(file);
+        const auto movie = fixtureBytes(file);
+        const auto whole = wholeMovie(fixture(file));
+        const auto path = writeFile(temporary, QString::fromUtf8(file), movie.first(movie.size() - 10));
+        expectCut(path, whole, std::nullopt, static_cast<int>(whole.size()));
+    }
+}
+
+/// What opening a complete movie must give: every frame of it, and no cut.
+void expectComplete(const QString& path, int frames)
+{
+    ASSERT_FALSE(path.isEmpty());
+    motrack::VideoReader reader(path);
+    const auto rest = readRest(reader);
+    EXPECT_EQ(rest.error, "");
+    EXPECT_EQ(static_cast<int>(rest.frames.size()), frames);
+    EXPECT_FALSE(reader.cut().has_value());
+    const auto index = indexOf(path);
+    EXPECT_EQ(index.frameCount, frames);
+    EXPECT_FALSE(index.cut.has_value());
+}
+
+// Files can be followed by other data, such as padding or what a phone adds after the movie. It is not part of the
+// movie, so it does not show that the movie was cut short, even if it looks like the start of something.
+TEST(MediaMatrix, ReportsNoCutInACompleteClipWithOrWithoutOtherDataAfterIt)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const std::array<QByteArray, 6> others{QByteArray(),
+                                           QByteArray(1, '\0'),
+                                           QByteArray(3, '\0'),
+                                           QByteArray(1000, '\0'),
+                                           QByteArray(1000, '\xFF'),
+                                           QByteArray("A note that another program added after the movie.\n")};
+    for (const auto& clip : clips())
+    {
+        const auto movie = fixtureBytes(clip.file);
+        const auto whole = wholeMovie(fixture(clip.file));
+        ASSERT_EQ(whole.size(), clip.ticks.size());
+        for (std::size_t number = 0; number < others.size(); ++number)
+        {
+            SCOPED_TRACE(std::string(clip.file) + " with data " + std::to_string(number));
+            const auto path = writeFile(temporary, QString::fromUtf8(clip.file), movie + others.at(number));
+            expectComplete(path, static_cast<int>(clip.ticks.size()));
+            motrack::VideoReader reader(path);
+            for (const auto& frame : whole)
+            {
+                const auto read = reader.readNext();
+                ASSERT_TRUE(read.has_value());
+                EXPECT_EQ(read->image, frame.image);
+            }
+        }
+    }
+    for (const auto* file :
+         {"vfr.mp4", "../corpus/fixtures/linked-mov/constant-rate.mov", "../corpus/fixtures/linked-movie/constant-rate.avi"})
+    {
+        SCOPED_TRACE(file);
+        expectComplete(QString::fromUtf8(MOTRACK_FIXTURES) + '/' + QString::fromUtf8(file), 4);
+    }
+}
+
+// A recording of a still scene. Its frames are all equal, and predicted ones hold almost nothing, as when FFmpeg
+// repeats a frame in place of a missing one. Only the incomplete frame may be left out when the file is cut short.
+TEST(MediaMatrix, KeepsIdenticalFramesOfAStillScene)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    int generated = 0;
+    for (const auto* file : {"mpeg4-avi.avi",
+                             "mpeg4-avi-bframes.avi",
+                             "flv1-flv.flv",
+                             "msmpeg4v3-avi.avi",
+                             "cinepak-avi.avi",
+                             "mpeg2-ts-bframes.ts",
+                             "mpeg1-ps-ntsc-stamped.mpg"})
+    {
+        SCOPED_TRACE(file);
+        auto recipe = recipeOf(file);
+        recipe.still = true;
+        const auto movie = generate(recipe);
+        if (!movie)
+            continue;
+        ++generated;
+        const auto path = writeFile(temporary, QString::fromUtf8("still-") + QString::fromUtf8(file), *movie);
+        expectComplete(path, 8);
+        const auto whole = wholeMovie(path);
+        // Cut near the end: never more frames than the movie has, and never a different picture.
+        constexpr int STILL_CUTS = 20;
+        constexpr qsizetype STEP = 23;
+        for (int cut = 1; cut <= STILL_CUTS && cut * STEP < movie->size(); ++cut)
+        {
+            const auto bytes = movie->size() - cut * STEP;
+            SCOPED_TRACE(bytes);
+            ASSERT_TRUE(QFile::resize(path, bytes));
+            const auto index = indexOf(path);
+            EXPECT_LE(index.frameCount, 8);
+            if (index.cut)
+                EXPECT_EQ(index.cut->framesKept, index.frameCount);
+            if (index.frameCount == 0)
+                continue;
+            motrack::VideoReader reader(path);
+            const auto rest = readRest(reader);
+            EXPECT_EQ(static_cast<int>(rest.frames.size()), index.frameCount);
+            for (const auto& frame : rest.frames)
+            {
+                const auto& other = whole.at(static_cast<std::size_t>(frame.ordinal));
+                EXPECT_EQ(shownNumber(frame.image, recipe.block, Turn::None), 0);
+                EXPECT_EQ(frame.image, other.image);
+            }
+        }
+    }
+    EXPECT_GT(generated, 0);
+
+    // Uncompressed: the four pictures of the movie are made the same.
+    constexpr const char* RAW = "rawvideo-avi-bgr24.avi";
+    constexpr qsizetype PICTURE = qsizetype{32} * 24 * 3;
+    auto movie = fixtureBytes(RAW);
+    const auto first = movie.indexOf("00dc", movie.indexOf("movi")) + 8;
+    const auto picture = movie.sliced(first, PICTURE);
+    for (int number = 1; number < 4; ++number)
+        movie.replace(first + number * (PICTURE + 8), PICTURE, picture);
+    const auto path = writeFile(temporary, "still.avi", movie);
+    expectComplete(path, 4);
+    const auto whole = wholeMovie(path);
+    for (const auto& frame : whole)
+        EXPECT_EQ(frame.image, whole.front().image);
+    ASSERT_TRUE(QFile::resize(path, first + 2 * (PICTURE + 8) + 100)); // Inside the third picture.
+    const auto index = indexOf(path);
+    EXPECT_EQ(index.frameCount, 2);
+    ASSERT_TRUE(index.cut.has_value());
+    EXPECT_EQ(index.cut->framesDropped, 1);
+}
+
+/// A clip whose bytes from `at` on are replaced. Nothing if they are not there, so that a wrong offset is noticed.
+QByteArray withBytes(QByteArray movie, qsizetype at, const QByteArray& bytes)
+{
+    if (at < 0 || at + bytes.size() > movie.size())
+        return {};
+    return movie.replace(at, bytes.size(), bytes);
+}
+
+/// The size field of the first Matroska element with this ID, replaced by one of the same length that says that the
+/// size is unknown: only one bits after the bits that give the length.
+QByteArray withUnknownElementSize(const QByteArray& movie, const char* id)
+{
+    const auto name = QByteArray::fromHex(id);
+    const auto at = movie.indexOf(name);
+    if (at < 0 || at + name.size() >= movie.size())
+        return {};
+    const auto size = at + name.size();
+    int length = 1;
+    while (length < 8 && (byteAt(movie, size) & (0x80 >> (length - 1))) == 0)
+        ++length;
+    QByteArray unknown(length, '\xFF');
+    unknown[0] = static_cast<char>(0xFF >> (length - 1));
+    return withBytes(movie, size, unknown);
+}
+
+// Recorders that are stopped early or that stream their output never fill in the sizes. Such a file is complete if
+// it ends after a whole part of the container, and cut short if it ends inside one.
+TEST(MediaMatrix, FindsACutInAFileThatDoesNotGiveItsSize)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+
+    // Matroska: the segment has no size, and then the cluster with its frames has none either.
+    constexpr const char* MATROSKA = "h264-mkv.mkv";
+    const auto matroska = wholeMovie(fixture(MATROSKA));
+    const auto noSegmentSize = withUnknownElementSize(fixtureBytes(MATROSKA), "18538067");
+    const auto noSizes = withUnknownElementSize(noSegmentSize, "1F43B675");
+    for (const auto& movie : {noSegmentSize, noSizes})
+    {
+        SCOPED_TRACE(movie == noSizes ? "no segment or cluster size" : "no segment size");
+        ASSERT_FALSE(movie.isEmpty());
+        ASSERT_NE(movie, fixtureBytes(MATROSKA));
+        const auto path = writeFile(temporary, "unknown.mkv", movie);
+        expectCut(path, matroska, std::nullopt, 8);
+        // Inside frame 6.
+        ASSERT_TRUE(QFile::resize(path, 1769));
+        expectCut(path, matroska, cutReport(6, 0), 6);
+    }
+    // After a whole frame, the cluster without a size may be complete. With one, it was to hold more.
+    ASSERT_TRUE(QFile::resize(writeFile(temporary, "between.mkv", noSizes), 1682));
+    expectCut(temporary.filePath("between.mkv"), matroska, std::nullopt, 6);
+    ASSERT_TRUE(QFile::resize(writeFile(temporary, "between.mkv", noSegmentSize), 1682));
+    expectCut(temporary.filePath("between.mkv"), matroska, cutReport(6, 0), 6);
+
+    // AVI: neither the RIFF list nor the list of frames has a size, and the header does not give the number of
+    // frames.
+    constexpr const char* AVI = "msmpeg4v3-avi.avi";
+    const auto frames = wholeMovie(fixture(AVI));
+    auto avi = withBytes(fixtureBytes(AVI), 4, QByteArray(4, '\xFF'));
+    avi = withBytes(avi, avi.indexOf("movi") - 4, QByteArray(4, '\xFF'));
+    avi = withBytes(avi, avi.indexOf("strh") + 40, QByteArray(4, '\0'));
+    ASSERT_FALSE(avi.isEmpty());
+    const auto aviPath = writeFile(temporary, "unknown.avi", avi);
+    expectCut(aviPath, frames, std::nullopt, 8);
+    ASSERT_TRUE(QFile::resize(aviPath, 5996)); // Inside frame 6, which FFmpeg marks.
+    expectCut(aviPath, frames, cutReport(6, 1), 6);
+    ASSERT_TRUE(QFile::resize(aviPath, 5982)); // After frame 5, where nothing shows that there was more.
+    expectCut(aviPath, frames, std::nullopt, 6);
+
+    // ASF: marked as a live broadcast, whose size of the data means nothing, or with a size that was never
+    // filled in. Neither has an index after its data packets.
+    constexpr const char* ASF = "wmv2-asf.wmv";
+    const auto windows = wholeMovie(fixture(ASF));
+    const auto asf = fixtureBytes(ASF);
+    const auto properties = asf.indexOf(QByteArray::fromHex("a1dcab8c47a9cf118ee400c00c205365"));
+    ASSERT_GT(properties, 0);
+    const auto data = asf.indexOf(QByteArray::fromHex("3626b2758e66cf11a6d900aa0062ce6c"));
+    ASSERT_GT(data, properties);
+    const auto packetSize = qFromLittleEndian<quint32>(asf.constData() + properties + 92);
+    const auto broadcast =
+        withBytes(withBytes(asf, properties + 88, QByteArray(1, '\x01')), data + 16, QByteArray::fromHex("ffffff7f00000000"));
+    const auto unfinished = withBytes(asf, data + 16, QByteArray(8, '\0'));
+    for (const auto& movie : {broadcast, unfinished})
+    {
+        SCOPED_TRACE(movie == broadcast ? "live broadcast" : "size not filled in");
+        ASSERT_FALSE(movie.isEmpty());
+        const auto asfPath = writeFile(temporary, "unknown.wmv", movie.first(data + 50 + packetSize));
+        expectCut(asfPath, windows, std::nullopt, 8);
+        ASSERT_TRUE(QFile::resize(asfPath, 1000)); // Inside frame 7, which FFmpeg shortens without marking it.
+        expectCut(asfPath, windows, cutReport(7, 1), 7);
+    }
+}
+
+// An AVI whose list of frames gives too large a size, as some programs write it. It has every frame that its header
+// promises, so it is complete.
+TEST(MediaMatrix, ReportsNoCutInAnAviWithAWrongSizeThatHasAllItsFrames)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    for (const auto* file : {"mpeg4-avi.avi", "mpeg4-avi-bframes.avi", "mjpeg-avi.avi"})
+    {
+        SCOPED_TRACE(file);
+        auto movie = fixtureBytes(file);
+        const auto size = movie.indexOf("movi") - 4;
+        ASSERT_GT(size, 0);
+        qToLittleEndian<quint32>(0x00FFFFFF, movie.data() + size);
+        const auto path = writeFile(temporary, QString::fromUtf8(file), movie);
+        expectCut(path, wholeMovie(fixture(file)), std::nullopt, 8);
+    }
+}
+
+// An OpenDML file has a list of frames for each gigabyte or so, each in its own RIFF list.
+TEST(MediaMatrix, FindsACutInAnAviWithSeveralListsOfFrames)
+{
+    constexpr qsizetype CHUNK = qsizetype{32} * 24 * 3 + 8;
+    const auto little = [](qsizetype value)
+    {
+        QByteArray bytes(4, '\0');
+        qToLittleEndian(static_cast<quint32>(value), bytes.data());
+        return bytes;
+    };
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto single = fixtureBytes("rawvideo-avi-bgr24.avi");
+    const auto whole = wholeMovie(fixture("rawvideo-avi-bgr24.avi"));
+    const auto chunks = single.indexOf("movi") + 4;
+    ASSERT_EQ(single.sliced(chunks, 4), "00dc");
+    // Two frames in each list, and no index.
+    auto first = single.first(chunks + 2 * CHUNK);
+    first = withBytes(first, chunks - 8, little(4 + 2 * CHUNK));
+    first = withBytes(first, 4, little(first.size() - 8));
+    ASSERT_FALSE(first.isEmpty());
+    const auto second =
+        "RIFF" + little(16 + 2 * CHUNK) + "AVIXLIST" + little(4 + 2 * CHUNK) + "movi" + single.sliced(chunks + 2 * CHUNK, 2 * CHUNK);
+    const auto path = writeFile(temporary, "opendml.avi", first + second);
+    expectCut(path, whole, std::nullopt, 4);
+    // Directly after frame 2, inside the headers of the second list, and inside its RIFF list's header.
+    ASSERT_TRUE(QFile::resize(path, first.size() + 24 + CHUNK));
+    expectCut(path, whole, cutReport(3, 0), 3);
+    ASSERT_TRUE(QFile::resize(path, first.size() + 18));
+    expectCut(path, whole, cutReport(2, 0), 2);
+    ASSERT_TRUE(QFile::resize(path, first.size() + 6));
+    expectCut(path, whole, cutReport(2, 0), 2);
+    // Exactly between the two, nothing says that another list was to follow.
+    ASSERT_TRUE(QFile::resize(path, first.size()));
+    expectCut(path, whole, std::nullopt, 2);
+}
+
+// Files over 4 GB need 64-bit box sizes, which must be followed to the fragments after such a box.
+TEST(MediaMatrix, FindsACutAfterABoxWithA64BitSize)
+{
+    constexpr qsizetype SECOND_FRAGMENT = 1733;
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto movie = fixtureBytes("h264-mp4-fragmented.mp4");
+    ASSERT_EQ(movie.sliced(SECOND_FRAGMENT + 4, 4), "moof");
+    const auto box = QByteArray::fromHex("00000001") + "free" + QByteArray::fromHex("0000000000000018") + QByteArray(8, '\0');
+    const auto whole = wholeMovie(fixture("h264-mp4-fragmented.mp4"));
+    const auto path = writeFile(temporary, "large-box.mp4", movie.first(SECOND_FRAGMENT) + box + movie.sliced(SECOND_FRAGMENT));
+    expectComplete(path, 8);
+    ASSERT_TRUE(QFile::resize(path, SECOND_FRAGMENT + box.size() + 60)); // Inside the header of the second fragment.
+    expectCut(path, whole, cutReport(4, 0), 4);
+}
+
+// FFmpeg splits MPEG-1 video in QuickTime into pictures itself, so it marks the picture before the incomplete one.
+TEST(MediaMatrix, LeavesOutTheIncompletePictureWhenFFmpegMarksTheOneBeforeIt)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    auto recipe = recipeOf("mpeg1-ps-ntsc.mpg");
+    recipe.muxer = "mov";
+    recipe.muxerOptions = "";
+    const auto generated = generate(recipe);
+    if (!generated)
+        GTEST_SKIP() << "This FFmpeg has no MPEG-1 encoder.";
+    const auto movie = indexFirst(*generated);
+    ASSERT_FALSE(movie.isEmpty());
+    const auto path = writeFile(temporary, "mpeg1.mov", movie);
+    const auto whole = wholeMovie(path);
+    ASSERT_EQ(whole.size(), 8U);
+    expectCut(path, whole, std::nullopt, 8);
+    ASSERT_TRUE(QFile::resize(path, movie.size() - 3)); // Three bytes before the end of frame 7.
+    expectCut(path, whole, cutReport(7, 1), 7);
+}
+
+// Blu-ray and AVCHD put a timestamp before each packet of a transport stream, and some broadcast recordings a
+// checksum after it.
+TEST(MediaMatrix, FindsACutInEveryLayoutOfATransportStream)
+{
+    constexpr qsizetype PACKET = 188;
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto plain = fixtureBytes("mpeg2-ts-bframes.ts");
+    ASSERT_EQ(plain.size() % PACKET, 0);
+    const auto whole = wholeMovie(fixture("mpeg2-ts-bframes.ts"));
+    struct Layout
+    {
+        qsizetype before = 0;
+        qsizetype after = 0;
+    };
+    constexpr std::array LAYOUTS{Layout{}, Layout{.before = 4}, Layout{.after = 16}};
+    for (const auto& layout : LAYOUTS)
+    {
+        const auto length = layout.before + PACKET + layout.after;
+        SCOPED_TRACE(length);
+        QByteArray stream;
+        for (qsizetype at = 0; at < plain.size(); at += PACKET)
+            stream += QByteArray(layout.before, '\x01') + plain.sliced(at, PACKET) + QByteArray(layout.after, '\x02');
+        const auto path = writeFile(temporary, QString::fromUtf8("packets-of-%1.ts").arg(length), stream);
+        expectCut(path, whole, std::nullopt, 8);
+        // Inside packet 11, a table after frame 4, whose own packet is filled up, so that frame is whole.
+        ASSERT_TRUE(QFile::resize(path, (11 * length) + layout.before + 47));
+        expectCut(path, whole, cutReport(5, 1), 5);
+        // The bytes before a packet's first byte do not show that there was to be another packet. The time of
+        // frame 6 still shows that frame 5 is missing.
+        ASSERT_TRUE(QFile::resize(path, (11 * length) + layout.before));
+        expectCut(path, whole, cutReport(5, 1, motrack::MovieCutReason::FrameMissing), 5);
+    }
+}
+
+// A picture in a transport stream can give its length. One that is shorter was cut, even between two packets, where
+// the container shows nothing else. A picture as long as it says is whole.
+TEST(MediaMatrix, FindsACutBetweenTwoPacketsOfAPictureThatGivesItsLength)
+{
+    constexpr qsizetype LENGTH_FIELD = 4;
+    constexpr quint16 BEFORE_LENGTH = 6; // The length does not count the bytes up to its own end.
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    auto stream = fixtureBytes(TRANSPORT_CLIP);
+    const auto pictures = videoPesPackets(stream);
+    ASSERT_EQ(pictures.size(), 8U);
+    // Frame 4 is 176 and 29 bytes in its two packets, and frame 7 is 84 bytes in one.
+    qToBigEndian<quint16>(176 + 29 - BEFORE_LENGTH, stream.data() + pictures.at(4) + LENGTH_FIELD);
+    qToBigEndian<quint16>(84 - BEFORE_LENGTH, stream.data() + pictures.at(7) + LENGTH_FIELD);
+    const auto whole = wholeMovie(fixture(TRANSPORT_CLIP));
+    const auto path = writeFile(temporary, "lengths.ts", stream);
+    expectCut(path, whole, std::nullopt, 8);
+    ASSERT_TRUE(QFile::resize(path, 2632)); // Between the two packets of frame 4.
+    expectCut(path, whole, cutReport(4, 1), 4);
+}
+
+// Without its last byte, this picture is decoded slightly wrong, and the decoder reports nothing. Its first packet
+// is not filled up, so the picture goes on in the packet that is cut, and only the container shows it. The second
+// packet holds just that byte: zeros before the picture, which MPEG-1 allows, fill up the first one.
+TEST(MediaMatrix, LeavesOutAPictureWithoutItsLastByteThatTheDecoderAccepts)
+{
+    constexpr qsizetype PACKET = 188;
+    constexpr qsizetype HEADER = 4;
+    constexpr std::size_t PICTURE = 2;
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    auto recipe = recipeOf("mpeg1-ps-ntsc-stamped.mpg");
+    recipe.muxer = "mpegts";
+    recipe.muxerOptions = "";
+    const auto generated = generate(recipe);
+    if (!generated)
+        GTEST_SKIP() << "This FFmpeg has no MPEG-1 encoder.";
+    const auto& stream = *generated;
+    const auto pictures = videoPesPackets(stream);
+    ASSERT_EQ(pictures.size(), 8U);
+    // The picture is in one packet, whose end it fills.
+    const auto start = pictures.at(PICTURE);
+    const auto packet = start / PACKET * PACKET;
+    ASSERT_GT(pictures.at(PICTURE + 1), packet + PACKET);
+    const auto pesHeader = stream.sliced(start, PES_HEADER_BYTES + byteAt(stream, start + 8));
+    const auto picture = stream.sliced(start + pesHeader.size(), packet + PACKET - start - pesHeader.size());
+    const auto counter = byteAt(stream, packet + 3) & 0x0F;
+    auto second = stream.sliced(packet, HEADER);
+    second[1] = static_cast<char>(byteAt(second, 1) & 0xBF);      // Not the start of a PES packet.
+    second[3] = static_cast<char>(0x30 | ((counter + 1) & 0x0F)); // Filling and data.
+    second += static_cast<char>(PACKET - HEADER - 2);             // The length of the filling after this byte,
+    second += '\0';                                               // its flags, and the filling itself.
+    second += QByteArray(PACKET - second.size() - 1, '\xFF') + picture.last(1);
+    ASSERT_EQ(second.size(), PACKET);
+
+    const auto path = writeFile(temporary, "complete.ts", stream);
+    auto whole = wholeMovie(path);
+    ASSERT_EQ(whole.size(), 8U);
+    whole.erase(whole.begin() + PICTURE + 1, whole.end());
+    // Null packets, which carry nothing: FFmpeg does not recognize a transport stream of fewer than 2040 bytes.
+    const auto nothing = (QByteArray::fromHex("471fff10") + QByteArray(PACKET - HEADER, '\xFF')).repeated(12);
+    // A clock reference takes the place where the filling would be, but does not fill up the packet.
+    for (const auto& clock : {QByteArray(), QByteArray::fromHex("0710000000007e00")})
+    {
+        SCOPED_TRACE(clock.isEmpty() ? "no clock reference" : "with a clock reference");
+        const auto zeros = PACKET - HEADER - clock.size() - pesHeader.size() - (picture.size() - 1);
+        ASSERT_GE(zeros, 0);
+        auto first = stream.sliced(packet, HEADER);
+        first[3] = static_cast<char>((clock.isEmpty() ? 0x10 : 0x30) | counter); // Data, after the clock if there is one.
+        first += clock + pesHeader + QByteArray(zeros, '\0') + picture.chopped(1);
+        ASSERT_EQ(first.size(), PACKET);
+        const auto before = stream.first(packet) + nothing + first;
+        const auto shortened = writeFile(temporary, "last-byte.ts", before + second);
+        expectCut(shortened, whole, std::nullopt, 3);
+        ASSERT_TRUE(QFile::resize(shortened, before.size() + 47));
+        expectCut(shortened, whole, cutReport(2, 1), 2);
+    }
+}
+
+// The last picture of a stream without frame sizes can be too damaged to decode at all. Only that picture is left
+// out. Before #415, the whole movie was refused.
+TEST(MediaMatrix, LeavesOutALastPictureThatTheDecoderRejects)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    auto stream = fixtureBytes(TRANSPORT_CLIP);
+    const auto pictures = videoPesPackets(stream);
+    ASSERT_EQ(pictures.size(), 8U);
+    const auto slice = stream.indexOf(QByteArray::fromHex("00000161"), pictures.at(7));
+    ASSERT_GT(slice, pictures.at(7));
+    stream[slice + 3] = '\x7F'; // Unit type 31 instead of 1, which is not defined, so the picture has no slice.
+    expectCut(writeFile(temporary, "rejected.ts", stream),
+              wholeMovie(fixture(TRANSPORT_CLIP)),
+              cutReport(7, 1, motrack::MovieCutReason::LastFrameDamaged),
+              7);
+}
+
+// Damage before the end changes nothing: the reader returns every frame, as it did before, and reports no cut. The
+// decoders report the damage, or the demuxer marks it, in the same ways as at a cut.
+TEST(MediaMatrix, ReportsNoCutForDamageBeforeTheEnd)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+
+    // Transport stream: the counter in a packet of frame 3 is wrong, as where packets were lost. FFmpeg marks it.
+    constexpr qsizetype PACKET = 188;
+    auto transport = fixtureBytes(TRANSPORT_CLIP);
+    const auto pictures = videoPesPackets(transport);
+    ASSERT_EQ(pictures.size(), 8U);
+    const auto counter = (pictures.at(3) / PACKET * PACKET) + 3;
+    transport[counter] = static_cast<char>(byteAt(transport, counter) ^ 0x08);
+    expectCut(writeFile(temporary, "lost-packets.ts", transport), wholeMovie(fixture(TRANSPORT_CLIP)), std::nullopt, 8);
+
+    // A picture in the middle has some of its data overwritten. Its frame and those predicted from it may look
+    // wrong, but none is left out. In containers with frame sizes, that is so even for the last frame.
+    struct Damage
     {
         const char* file = "";
-        qsizetype bytes = 0;
+        int frame = 0;
     };
-    constexpr std::array INDEX_FIRST{IndexFirstCut{.file = "h264-mp4-ntsc.mp4", .bytes = 1630},
-                                     IndexFirstCut{.file = "mjpeg-mov-capture.mov", .bytes = 1300},
-                                     IndexFirstCut{.file = "mjpeg-mov-capture.mov", .bytes = 3000}};
-    for (const auto& cut : INDEX_FIRST)
+    constexpr std::array DAMAGES{Damage{.file = "mpeg4-avi.avi", .frame = 2},
+                                 Damage{.file = "mpeg4-avi.avi", .frame = 7},
+                                 Damage{.file = "msmpeg4v3-avi.avi", .frame = 5},
+                                 Damage{.file = "msmpeg4v3-avi.avi", .frame = 7},
+                                 Damage{.file = "cinepak-avi.avi", .frame = 3}};
+    for (const auto& damage : DAMAGES)
     {
-        SCOPED_TRACE(std::string(cut.file) + " with its index first, " + std::to_string(cut.bytes) + " bytes");
-        const auto path = writeFile(temporary,
-                                    QString::fromUtf8("%1-bytes-of-%2").arg(cut.bytes).arg(QString::fromUtf8(cut.file)),
-                                    indexFirst(cut.file).first(cut.bytes));
-        ASSERT_FALSE(path.isEmpty());
-        EXPECT_EQ(indexOf(path).frameCount, 0);
+        SCOPED_TRACE(std::string(damage.file) + " frame " + std::to_string(damage.frame));
+        auto movie = fixtureBytes(damage.file);
+        auto chunk = movie.indexOf("movi") + 4;
+        for (int frame = 0; frame < damage.frame; ++frame)
+        {
+            const auto size = qFromLittleEndian<quint32>(movie.constData() + chunk + 4);
+            chunk += 8 + static_cast<qsizetype>(size) + static_cast<qsizetype>(size & 1U);
+        }
+        const auto size = static_cast<qsizetype>(qFromLittleEndian<quint32>(movie.constData() + chunk + 4));
+        ASSERT_EQ(movie.sliced(chunk + 2, 2), "dc");
+        movie = withBytes(movie, chunk + 8 + (size * 2 / 3), QByteArray(size / 3, '\x55'));
+        ASSERT_FALSE(movie.isEmpty());
+        ASSERT_NE(movie, fixtureBytes(damage.file));
+        expectComplete(writeFile(temporary, "damaged.avi", movie), 8);
     }
+}
+
+// A sample of what every cut of every clip does. However many frames are left, they are the first ones of the whole
+// movie, in order and without a difference.
+TEST(MediaMatrix, NeverShowsAWrongFrameWhereverAClipIsCut)
+{
+    constexpr qsizetype CUTS = 16;
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    for (const auto& clip : clips())
+    {
+        const auto movie = fixtureBytes(clip.file);
+        const auto whole = wholeMovie(fixture(clip.file));
+        const auto path = writeFile(temporary, QString::fromUtf8(clip.file), movie);
+        ASSERT_FALSE(path.isEmpty());
+        for (qsizetype cut = 1; cut <= CUTS; ++cut)
+        {
+            // Closer together near the end, because some files start with a long header.
+            const auto bytes = movie.size() - (movie.size() * 9 / 10 * cut * cut / (CUTS * CUTS)) - (cut % 3);
+            SCOPED_TRACE(std::string(clip.file) + ", " + std::to_string(bytes) + " bytes");
+            ASSERT_TRUE(QFile::resize(path, bytes));
+            Rest rest;
+            std::optional<motrack::MovieCut> report;
+            try
+            {
+                motrack::VideoReader reader(path);
+                rest = readRest(reader);
+                report = reader.cut();
+            }
+            catch (const motrack::VideoError&)
+            {
+                continue; // Refused.
+            }
+            ASSERT_LE(rest.frames.size(), whole.size());
+            for (std::size_t number = 0; number < rest.frames.size(); ++number)
+                EXPECT_EQ(rest.frames.at(number).image, whole.at(number).image) << number;
+            const auto index = indexOf(path);
+            EXPECT_EQ(static_cast<std::size_t>(index.frameCount), rest.error.empty() ? rest.frames.size() : 0);
+            if (rest.error.empty() && report)
+                EXPECT_EQ(report->framesKept, index.frameCount);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Which of the frames at the end of a movie are shown (#415).
+// ---------------------------------------------------------------------------------------------------------
+
+using motrack::MovieCutReason;
+using motrack::detail::EndFrame;
+using motrack::detail::MovieEnd;
+
+/// A frame of 10 ticks that starts at `ticks`, or that the decoder left without a timestamp.
+EndFrame endFrame(std::optional<std::int64_t> ticks, std::uint64_t packet, bool heldBack = true, bool damaged = false)
+{
+    return {.ticks = ticks, .duration = 10, .packet = packet, .damaged = damaged, .heldBack = heldBack};
+}
+
+void expectDecision(const std::vector<EndFrame>& frames,
+                    const std::optional<EndFrame>& previous,
+                    const MovieEnd& end,
+                    std::size_t kept,
+                    std::optional<MovieCutReason> reason)
+{
+    const auto decision = motrack::detail::decideEnd(frames, previous, end);
+    EXPECT_EQ(decision.kept, kept);
+    EXPECT_EQ(decision.reason, reason);
+}
+
+TEST(DecideEnd, KeepsEveryFrameWhenNothingShowsACut)
+{
+    expectDecision({}, std::nullopt, {}, 0, std::nullopt);
+    // Held-back frames without a timestamp, after a gap, or first in the movie. A codec without a fixed frame rate
+    // may have any interval between two frames.
+    expectDecision({endFrame(std::nullopt, 5)}, endFrame(30, 6), {.lastPacket = 6}, 1, std::nullopt);
+    expectDecision({endFrame(90, 5), endFrame(200, 7)}, endFrame(30, 6), {.lastPacket = 7}, 2, std::nullopt);
+    expectDecision({endFrame(0, 1)}, std::nullopt, {.lastPacket = 1, .fixedFrameRate = true}, 1, std::nullopt);
+    // A whole frame that the decoder reports errors in was not damaged by a cut.
+    expectDecision({endFrame(40, 5, false, true)}, endFrame(30, 4), {.framesHaveSizes = true, .lastPacket = 5}, 1, std::nullopt);
+    // Damage in an earlier frame that the decoder only now returns is not at the end.
+    expectDecision({endFrame(40, 4, true, true), endFrame(50, 5)}, endFrame(30, 3), {.lastPacket = 5}, 2, std::nullopt);
+    // Some streams make FFmpeg report errors in every frame.
+    expectDecision({endFrame(40, 5, false, true)}, endFrame(30, 4, false, true), {.lastPacket = 5}, 1, std::nullopt);
+}
+
+TEST(DecideEnd, DropsTheDamagedFrameOfTheLastPacketAndEverythingAfterIt)
+{
+    constexpr auto DAMAGED = MovieCutReason::LastFrameDamaged;
+    expectDecision({endFrame(40, 5, false, true)}, endFrame(30, 4), {.lastPacket = 5}, 0, DAMAGED);
+    expectDecision({endFrame(40, 6, false, true), endFrame(50, 5)}, endFrame(30, 4), {.lastPacket = 6}, 0, DAMAGED);
+    expectDecision({endFrame(40, 5, false, true)}, std::nullopt, {.lastPacket = 5}, 0, DAMAGED);
+    // The stream stops in that frame, so a frame before it that the decoder held back may follow a missing one.
+    expectDecision({endFrame(40, 5), endFrame(50, 6, true, true)}, endFrame(30, 4), {.lastPacket = 6}, 1, DAMAGED);
+    expectDecision({endFrame(60, 5), endFrame(80, 6, true, true)}, endFrame(30, 4), {.lastPacket = 6}, 0, DAMAGED);
+    // The decoder rejected the last packet and returned nothing for it.
+    expectDecision({endFrame(60, 5)}, endFrame(30, 6), {.lastPacketRejected = true, .lastPacket = 7}, 0, DAMAGED);
+    // When the container shows the cut as well, that is the reason.
+    expectDecision({endFrame(40, 5, false, true)}, endFrame(30, 4), {.cut = true, .lastPacket = 5}, 0, MovieCutReason::FileEndsEarly);
+}
+
+TEST(DecideEnd, KeepsAHeldBackFrameOfACutMovieOnlyWhereThePreviousFrameEnds)
+{
+    constexpr auto EARLY = MovieCutReason::FileEndsEarly;
+    constexpr MovieEnd CUT{.cut = true, .framesHaveSizes = true, .lastPacket = 6};
+    expectDecision({}, endFrame(30, 4), CUT, 0, EARLY);
+    // A frame that was not held back follows the one before it, whatever the timestamps say.
+    expectDecision({endFrame(90, 6, false), endFrame(std::nullopt, 6, false)}, endFrame(30, 4), CUT, 2, EARLY);
+    expectDecision({endFrame(40, 5)}, endFrame(30, 4), CUT, 1, EARLY);
+    expectDecision({endFrame(40, 5), endFrame(50, 6)}, endFrame(30, 4), CUT, 2, EARLY);
+    // After a gap, and then nothing that follows it.
+    expectDecision({endFrame(50, 5), endFrame(60, 6)}, endFrame(30, 4), CUT, 0, EARLY);
+    expectDecision({endFrame(40, 5), endFrame(60, 6)}, endFrame(30, 4), CUT, 1, EARLY);
+    // Too early, one tick late, without a timestamp, after a frame without one, without a duration, or first.
+    expectDecision({endFrame(39, 5)}, endFrame(30, 4), CUT, 0, EARLY);
+    expectDecision({endFrame(41, 5)}, endFrame(30, 4), CUT, 0, EARLY);
+    expectDecision({endFrame(std::nullopt, 5)}, endFrame(30, 4), CUT, 0, EARLY);
+    expectDecision({endFrame(40, 5)}, endFrame(std::nullopt, 4), CUT, 0, EARLY);
+    expectDecision({endFrame(30, 5)}, EndFrame{.ticks = 30, .duration = 0, .packet = 4}, CUT, 0, EARLY);
+    expectDecision({endFrame(40, 5)}, std::nullopt, CUT, 0, EARLY);
+    // The end of the previous frame cannot be represented.
+    constexpr auto LATEST = std::numeric_limits<std::int64_t>::max();
+    expectDecision({endFrame(LATEST, 5)}, endFrame(LATEST - 5, 4), CUT, 0, EARLY);
+}
+
+TEST(DecideEnd, FindsAMissingFrameAtAFixedFrameRateFromTheOrderOfStorage)
+{
+    constexpr auto MISSING = MovieCutReason::FrameMissing;
+    constexpr MovieEnd FIXED{.lastPacket = 6, .fixedFrameRate = true};
+    // Stored after the held-back frame and shown before it, with room for one or more frames between them. Times
+    // rounded to whole ticks can be one tick apart.
+    expectDecision({endFrame(50, 5)}, endFrame(30, 6), FIXED, 0, MISSING);
+    expectDecision({endFrame(49, 5)}, endFrame(30, 6), FIXED, 0, MISSING);
+    expectDecision({endFrame(90, 5), endFrame(100, 7)}, endFrame(30, 6), FIXED, 0, MISSING);
+    // No room for a frame: no gap, less than a frame, and an overlap.
+    expectDecision({endFrame(40, 5)}, endFrame(30, 6), FIXED, 1, std::nullopt);
+    expectDecision({endFrame(48, 5)}, endFrame(30, 6), FIXED, 1, std::nullopt);
+    expectDecision({endFrame(35, 5)}, endFrame(30, 6), FIXED, 1, std::nullopt);
+    // Not proven: the earlier frame was stored first, as without B-frames, or has no timestamp.
+    expectDecision({endFrame(50, 6)}, endFrame(30, 5), FIXED, 1, std::nullopt);
+    expectDecision({endFrame(std::nullopt, 5)}, endFrame(30, 6), FIXED, 1, std::nullopt);
+    expectDecision({endFrame(50, 5)}, endFrame(std::nullopt, 6), FIXED, 1, std::nullopt);
+    // One tick a frame leaves no room for rounding.
+    expectDecision({EndFrame{.ticks = 4, .duration = 1, .packet = 5, .heldBack = true}},
+                   EndFrame{.ticks = 3, .duration = 1, .packet = 6},
+                   FIXED,
+                   1,
+                   std::nullopt);
+    // Right after a seek nothing was shown before the frame. Packets followed it, and their frames come first.
+    constexpr MovieEnd SOUGHT{.lastPacket = 6, .fixedFrameRate = true, .afterSeek = true};
+    expectDecision({endFrame(50, 5)}, std::nullopt, SOUGHT, 0, MISSING);
+    expectDecision({endFrame(50, 6)}, std::nullopt, SOUGHT, 1, std::nullopt);
+    expectDecision({endFrame(40, 5)}, endFrame(30, 6), SOUGHT, 1, std::nullopt);
 }
 
 TEST(MediaMatrix, RefusesFilesThatAreNotMovies)

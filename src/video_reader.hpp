@@ -90,6 +90,37 @@ enum class VideoOrientation : std::uint8_t
     Display,
 };
 
+/// How the reader knows that the end of a movie is not whole (#415).
+enum class MovieCutReason : std::uint8_t
+{
+    /// The last packet is incomplete, or the file ends inside another part of its container or before frames that
+    /// the container promises. The file was cut short, or its last packet or its container is damaged.
+    FileEndsEarly,
+    /// Only the decoder shows it: it could not decode all of the last frame. The file was cut short there, or
+    /// that frame was damaged in another way. Used only for MPEG transport and program streams.
+    LastFrameDamaged,
+    /// Only the frames show it: one that comes before the last one is missing. The file was cut short there, or
+    /// the missing frame was lost in another way. Used only for MPEG-1 and MPEG-2.
+    FrameMissing,
+};
+
+/// What was left out at the end of a movie whose end is not whole, usually because its file was cut short
+/// (#415). It says nothing about damage before the end, which the reader does not change.
+struct MovieCut
+{
+    MovieCutReason reason = MovieCutReason::FileEndsEarly;
+    /// How many frames were returned since the movie was opened or last sought. In MovieIndex::cut that is every
+    /// frame of the movie, frames 0 to framesKept - 1, and equals MovieIndex::frameCount. If it is 0, the movie
+    /// cannot be opened.
+    int framesKept = 0;
+    /// How many frames at the end FFmpeg passed on, whole or in part, and the reader left out: frames that are
+    /// incomplete or damaged, that cannot be shown to be whole, or that cannot be shown to follow the frame before
+    /// them. Data of one unfinished frame counts as one frame. This is not how many frames are missing: it does
+    /// not count frames that are not in the file, or an incomplete frame that the container's reader does not
+    /// pass on, as in Matroska. It can be 0.
+    int framesDropped = 0;
+};
+
 struct MovieIndex
 {
     int frameCount = 0;
@@ -109,9 +140,19 @@ struct MovieIndex
     std::vector<int> untimedFrames;
     /// One entry for every frame, nothing for an untimed one; empty unless there are untimed frames.
     std::vector<std::optional<std::chrono::nanoseconds>> knownTimes;
+    /// Set when the end of the movie is not whole (#415), usually because the file was cut short. If it is not
+    /// set, the file can still have been cut short: some cuts leave no trace (docs/media-formats.md).
+    std::optional<MovieCut> cut;
 };
 
 /// Decodes a local movie in presentation order. Each reader belongs to a single thread.
+///
+/// Where the reader finds that the end of the movie is not whole (MovieCut), it does not return a frame there
+/// that is incomplete or damaged, that cannot be shown to be whole, or that may follow a missing frame, whether
+/// it is reached in order or after a seek (#415). It never compares frames with each other, so a movie of a
+/// still scene keeps all of its frames. Damage before the end changes nothing.
+/// After a seek, the last frame may also be withheld when it would be the first one returned, because nothing then
+/// shows what comes before it. Reading from the start of the movie returns it.
 class VideoReader
 {
   public:
@@ -130,6 +171,9 @@ class VideoReader
     /// The video stream's time base (seconds per timestamp tick), or unknown when the container reports none. The
     /// timestamps' precision is inferred only by buildMovieIndex, so it is not inferred here.
     [[nodiscard]] FrameTimeBase timeBase() const noexcept;
+    /// Set if the end of the movie is not whole (#415), once readNext() or skipNext() has returned nothing. A seek
+    /// clears it.
+    [[nodiscard]] std::optional<MovieCut> cut() const noexcept;
 
   private:
     [[nodiscard]] std::optional<MovieFrame> decodeNext(bool convertPixels);
