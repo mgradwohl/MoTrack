@@ -418,6 +418,8 @@ if(BUILD_TESTING)
     target_compile_definitions(motrack_media_tests PRIVATE
         MOTRACK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     add_test(NAME video_reader COMMAND motrack_media_tests)
+    # The supported codec and container matrix (docs/media-formats.md) over the clips in tests/fixtures/media.
+    target_sources(motrack_media_tests PRIVATE tests/media_matrix_test.cpp)
     # The locale setup and comma-decimal formatting, in their own process: main() starts in a German or French
     # environment where one is installed, and the cases change the process's locales.
     add_executable(motrack_locale_tests tests/app_locale_test.cpp tests/locale_formats_test.cpp)
