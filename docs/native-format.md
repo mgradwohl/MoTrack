@@ -29,10 +29,12 @@ query cannot otherwise inspect. Canonicalization precedes the prefix so dot/pare
 not changed by Win32's extended-path rules. Long existing-media aliases and long missing-media names
 are covered alongside case and Unicode variants; both failure and success leave no probe artifacts.
 
-MoTrack saves bounded JSON metadata with `format: "MoTrack"`. The standalone document writer emits version 5;
-the reader accepts versions 1 through 5 and rejects unknown versions. Archive-backed documents use
-the native ZIP container described below; other documents remain plain JSON. Existing measurement, calibration,
-clip, media-reference and movie-time fields retain their version-1 meanings.
+MoTrack saves bounded JSON metadata with `format: "MoTrack"`. Every save writes [version 7](#version-7), which
+stores the typed document; the reader accepts versions 1 through 5 and 7 as standalone documents, version-6 and
+version-7 archive groups, and refuses any other version. Archive-backed documents use the native ZIP container
+described below; other documents remain plain JSON. The sections up to [Version 7](#version-7) describe the reduced
+model that versions 1–5 store and that the reader still opens: its measurement, calibration, clip, media-reference
+and movie-time fields retain their version-1 meanings.
 
 An engaged frame duration must be finite and strictly positive before the shared encoder creates JSON.
 Explicit absence remains valid and is different from an invalid numeric duration. NaN, either infinity,
@@ -325,9 +327,10 @@ reader disables libarchive's macOS-only `__MACOSX` handling, so every platform s
 
 ## Version-1 migration and remaining work
 
-Version 1 did not retain source XML. Reading it produces no source envelope; saving it emits version 5
-with `trackerSource: null`. Migration preserves its editable data but cannot recover content previously
-discarded. Earlier MoTrack builds that only accept versions 1 through 4 cannot open version-5 documents.
+Version 1 did not retain source XML. Reading it produces no source envelope; saving it emits version 7
+with `baseline: null`. Migration preserves its editable data but cannot recover content previously
+discarded. Earlier MoTrack builds cannot open the version a later build saves: builds that accept versions 1
+through 4 refuse version 5, and builds before version 7 refuse version 7 ([compatibility](#compatibility)).
 
 Only the selected archive tab is editable today. Multi-document controllers, multi-tab editing,
 and standard-file writers remain unfinished. An unknown object retained in this
@@ -1142,14 +1145,14 @@ freshly reopen and reimport with independent expectations. No new UI strings wer
 
 ## Shared archive-group snapshots
 
-The new `ArchiveGroup` persistence API uses a version-6 envelope with `kind: "archive-group"`.
-Standalone document writers remain at version 5; standalone readers accept versions 1–5 and reject
-group envelopes instead of selecting the first experiment. Desktop dispatch for groups arrived with workspace
+The `ArchiveGroup` persistence API uses an envelope with `kind: "archive-group"`: version 6 around version-5
+bodies, and since B2.5 [version 7](#version-7) around version-7 bodies, which is what it writes. Standalone readers
+reject group envelopes instead of selecting the first experiment. Desktop dispatch for groups arrived with workspace
 input preparation ([#163](https://github.com/mgradwohl/MoTrack/pull/163)).
 
 A group stores a canonical non-null UUID, the SHA-256 of its original archive, and ordered member
-records containing their own canonical UUID, exact original archive member key and complete version-5
-document metadata. The container still has exactly `project.json` and `tracker/source.trz`: every
+records containing their own canonical UUID, exact original archive member key and complete document
+metadata of the envelope's body version (5 in version 6, 7 in version 7). The container still has exactly `project.json` and `tracker/source.trz`: every
 record shares one immutable archive owner. Unknown experiments, media and opaque members remain in
 that original payload. Member records are independent of visible tabs; undo histories and live
 session identities are not serialized.
@@ -1274,3 +1277,192 @@ at `c72b6de` passed all six checks and review in
 coverage (9537/9927) and all 237 edited actual-Tracker cases. The three known defects remained
 unaccepted. This is not desktop-tab or full-port acceptance. The next
 [workspace routing layer](workspace-sessions.md) owns these groups and their view identities.
+
+## Version 7
+
+Since slice B2.5 every native save writes version 7 ([design](tracker-document.md#3-native-version-7),
+[`native_document.hpp`](../src/native_document.hpp)). It stores the typed document itself instead of the reduced
+model of versions 1–5: the import baseline, the identity of every object and its binding to a baseline node, every
+typed field with the writer's reading of each edited one, both identity allocators, the media fields and MoTrack-only
+extension data. It stores no re-rendered Tracker XML, no dependency graph, no undo history and no order of the tracks
+(the list follows the export order). The sections above describe versions 1–6, which still open, and the Tracker
+writers, which version 7 does not change.
+
+### Containers
+
+The containers are version 5's: plain JSON, or the ZIP with exactly `project.json` and `tracker/source.trz` for an
+archive-backed document, with the same limits (128 MiB metadata, 544 MiB payload, 32 MiB baseline XML) and the same
+atomic replacement and cancellation points. A standalone document is one body. An archive group is the group envelope
+of version 6 with `version: 7`, whose `members[].document` is the same body for each member; an envelope holds bodies
+of its own version only.
+
+### Body
+
+| Key | Content |
+| --- | --- |
+| `format`, `version` | `"MoTrack"`, `7` |
+| `requires` | Names of features a reader must implement. This build implements none and writes `[]`; any entry is refused by name. |
+| `readerRevision` | The [reading revision](#tracker-reading-revisions) the typed values follow: the writer's for known associations, otherwise the revision the document kept. A non-negative integer; a revision newer than the reader's is accepted (below). |
+| `nextObjectId`, `countdownLowWater` | The counter and the countdown low-water mark, as canonical positive decimal strings. |
+| `baseline` | `null`; `{"xmlBase64": …}`, the canonical Base64 of the original XML bytes as in version 2; or `{"archiveMember": name}` when the bytes are that project member of `tracker/source.trz`, so an archive-backed document and every group member store them once. The member form needs the payload and must name the document's own `media.archiveMember`; a known member's baseline is never stored as `xmlBase64`. |
+| `associations` | `"none"` (no baseline), `"known"`, `"unknown"` (a baseline that was never indexed: versions 2 and 3) or `"stale"`. |
+| `staleBindings` | Present exactly with `"stale"`: `null`, or an object holding the earlier bindings verbatim, which nothing uses at run time ([#317](https://github.com/mgradwohl/MoTrack/issues/317)). `{"trackOrdinals": […]}` holds version 4's records (`trackId`, `sourceIndex`, `kind`); `{"objects": […]}` holds the sidecar entries of a version-7 file whose bindings stopped holding. |
+| `objects` | The identity sidecar: one entry per object, in document order. |
+| `state` | The typed state: an object keyed by identity for every typed object, live or removed. |
+| `media` | The media extension and the document's media fields. |
+| `extensions` | Optional object of named MoTrack data. A reader that does not know an entry writes it back unchanged; this build knows none. Data that holds identities or depends on typed state must be named in `requires` instead. |
+
+A key the table does not list is refused at every level, because a reader that ignored it would drop it on the next
+save.
+
+**`objects` entries.** `id` (decimal string), `range` (`"counter"` or `"countdown"`, the allocator the identity came
+from, whatever its class becomes), `role` (`"panel"`, `"videoclip"`, `"video"`, `"clipcontrol"`, `"coords"` or
+`"track"`), `class` (the exact Tracker class), `path`, `state` (`"live"` or `"removed"`) and, for an unbound object
+without typed state, an optional `label`. `path` is `null` for an object MoTrack created or one without associations;
+otherwise it lists the steps from the root object to the object's node, each `[ordinal, name]`: the child ordinal
+under the parent node and the property name there (`""` for an object node). It generalizes version 4's `sourceIndex`.
+An object without an entry in `state` is preserved, not modeled: bound, it is the baseline node as it is; unbound, it
+is the class-only placeholder of an unsupported track.
+
+**`state` entries.** `family` (`"panel"`, `"clip"`, `"video"`, `"clip-control"`, `"coordinates"`, `"point-mass"` or
+`"vector"`) and `fields`, keyed by the [field descriptor's](tracker-document.md#field-descriptors) id. The writer
+stores every field of the family. A scalar field is `{"value": v}`; a frame-keyed field (`framedata`) is
+`{"elements": [[frame, bound, numbers…], …]}` in ascending frame order, where `bound` says whether the element still
+sits on the baseline node of its frame and the numbers are the family's (a mark `x, y`; a vector sample `xtail, ytail,
+xcomponent, ycomponent`; a calibration key `xorigin, yorigin, angle, xscale, yscale`), in image pixels and degrees at
+Tracker's loaded frame numbers.
+
+**Values.** A boolean is a JSON boolean, a 32-bit integer a JSON integer, a string a JSON string, and a list an array
+of strings (an image sequence's `paths`) or integers (`keyFrames`). A double is a JSON number, which Qt writes with
+the shortest digits that read back to the same value; negative zero is `"-0"`, and the accessor results JSON has no
+number for are `"NaN"`, `"Infinity"` and `"-Infinity"`. A property the file does not save, or saves unreadably, is
+`{"unread": reason}` with `missing`, `wrong-type`, `malformed`, `out-of-range` or `unsupported`, so the difference
+between "not saved" and "unreadable" survives. Frame element numbers are finite.
+
+**Edited fields.** For an object bound to the baseline, a field whose value differs from the writer's reading of the
+baseline also stores that reading as `base`: `{"value": v, "base": r}` for a scalar. A frame-keyed field stores
+`"base": [[frame, reading], …]` for every element that differs: a changed element with its earlier numbers, an
+inserted one with `null`, an element that lost its baseline node with its numbers, and a deleted one as a tombstone
+(a reading at a frame the elements no longer hold). A field without `base` is unedited. Unbound and removed objects
+record no readings.
+
+**`media`.** `references` (current spellings, relative to the document or archive-root-relative) and
+`sourceFrameCount` are the typed document's media extension; `movie`, `displayOrientation`, `alignMovieToClip`,
+`archive`, `embeddedArchive`, `archiveMember`, `movieFrameTimes`, `movieTimeBase` and `movieTimestampPrecision` have
+version 5's meanings and rules.
+
+An abridged body, with one edited point mass:
+
+```json
+{
+  "format": "MoTrack", "version": 7, "requires": [], "readerRevision": 3,
+  "nextObjectId": "5", "countdownLowWater": "18446744073709551611",
+  "baseline": {"xmlBase64": "PD94bWwg…"},
+  "associations": "known",
+  "objects": [
+    {"id": "18446744073709551615", "range": "countdown", "role": "panel",
+     "class": "org.opensourcephysics.cabrillo.tracker.TrackerPanel", "path": [], "state": "live"},
+    {"id": "1", "range": "counter", "role": "track", "class": "org.opensourcephysics.cabrillo.tracker.PointMass",
+     "path": [[5, "tracks"], [0, "item"], [0, ""]], "state": "live"},
+    {"id": "4", "range": "counter", "role": "track", "class": "org.opensourcephysics.cabrillo.tracker.PointMass",
+     "path": null, "state": "live"}
+  ],
+  "state": {
+    "1": {"family": "point-mass", "fields": {
+      "mass": {"value": 3, "base": 2},
+      "name": {"value": "renamed A", "base": "mass A"},
+      "framedata": {"elements": [[0, true, 100, 80], [1, true, 110, 78.5], [2, false, 120, 79]],
+                    "base": [[2, null], [3, [130, 77.25]]]},
+      "keyFrames": {"value": [0, 1, 2], "base": [0, 1, 3]}}}
+  },
+  "media": {"references": [], "sourceFrameCount": null, "movie": false, "displayOrientation": false,
+            "alignMovieToClip": false, "archive": "", "embeddedArchive": false, "archiveMember": null,
+            "movieFrameTimes": [], "movieTimeBase": null, "movieTimestampPrecision": null}
+}
+```
+
+### Opening
+
+The reader refuses, with a message that says what is wrong and without changing the file, anything that contradicts
+the file itself:
+
+- an identity that is zero, not a canonical decimal string, used twice, or outside its range (a counter identity at
+  or above `nextObjectId`, a countdown identity below `countdownLowWater`); a counter identity on anything but a
+  track; a removed object without a baseline path; a document without exactly one panel; an object whose family does
+  not fit its role;
+- a `state` entry that names no object, an unknown family or field id, a value of another type than its field, an
+  integer that is fractional or out of range, a string that is not valid UTF-16 (a lone surrogate has no UTF-8 form),
+  frame elements out of order, with a negative frame, the wrong number of values or a value that is not a finite
+  number, a reading that names no element, and readings or bound elements on an object without a baseline path;
+- a baseline that is not canonical Base64, exceeds 32 MiB, names an archive member other than the document's, or
+  that the reader cannot parse (the typed document needs a parsed baseline, as before); associations that do not
+  match the baseline; a baseline path on an object without known associations; `staleBindings` without stale
+  associations; media fields that break version 5's rules (frame times from zero and increasing, a time base only
+  with frame times, a precision between the tick and max(tick, 1 ms), a clip beyond the source frame count, an
+  archive flag that disagrees with the container);
+- an unknown key, a `requires` entry, or a higher `version`.
+
+Sizes and depths stay bounded by the limits above: the metadata is read only below 128 MiB, the JSON reader accepts
+at most 1024 nesting levels (reached only inside `extensions`, which is kept as data and never interpreted), a
+baseline path has at most 256 steps (OSP's nesting limit), and everything the reader allocates is proportional to the
+metadata it has already read.
+
+Bindings are different: whether they hold depends on the reader, not only on the file. Where a path names no node, a
+node of another class or role, two entries name one node, an addressable baseline object has no entry, a bound
+element has no frame in the baseline, or the reader refuses to import the baseline, the document opens with **every
+stored value, native-only, and stale associations**: typed objects keep all their fields (a panel as the unit labels
+it showed while bound), Unknown tracks become class-only placeholders, and removed objects, which exist only as
+baseline nodes, leave the document. The sidecar entries that had paths are kept verbatim as
+`staleBindings.objects`, standard export refuses, and the window's note returns on every open, because it is derived
+from the saved state. Only importing the original Tracker file again gives known associations.
+
+**Another reader revision.** With the writer's `readerRevision` the state applies as written. With any other
+revision, older or newer:
+
+- a field without `base` takes this reader's reading, so a loader fix reaches every unedited value, and the window
+  says once that measurements changed;
+- an edited field keeps its stored values, tombstones included, when every recorded reading and every element the
+  readings do not list equal this reader's reading; any other difference is a conflict;
+- a conflict keeps every stored value of the document (all of one field in one frame space, never an edit beside
+  another reader's reading of the next frame), makes the associations stale and keeps the file's `readerRevision`, so
+  every open explains it;
+- an object without a `state` entry that this reader types takes the reading and keeps its identity, countdown range
+  included; typed, unedited state of a class this reader does not type follows the reader the same way;
+- a field the state does not store was not typed by the writer's build: a bound object takes this reader's reading
+  of it, at any revision.
+
+Values without known associations keep the revision they follow, a newer one included.
+
+**Stale bindings of versions 4–6.** Opening a version 4–6 file whose bindings no longer name the source's tracks,
+whose values follow an earlier reading that cannot be migrated, or whose source the reader refuses, drops the
+bindings as before. Version 5 then wrote `bindings: null`, so the note lasted one session. Version 7 writes them
+back verbatim as `staleBindings.trackOrdinals` with stale associations, and the note returns on every open (#317).
+Bindings that still name the source's tracks although the typed import cannot hold the stored model stay available
+to B1's writers after a version-7 reopen, as after a version-5 one.
+
+### Writing
+
+A save encodes the body and decodes it again before any file is replaced; a body that would not reopen as the
+document it was written from is refused, and the existing file stays. The writer also refuses a frame element bound
+to another frame's node, a frame time that is not finite, an archive member that no longer matches the baseline, and
+bindings kept for B1's writers that contradict the document. Paired saving, recovery journals and the group writer
+use the same body, so companions are version 7.
+
+### Compatibility
+
+| File | This build | Builds before version 7 |
+| --- | --- | --- |
+| Versions 1–5, version-6 groups | Open as before, into the same typed documents ([reading versions 1–6](tracker-document.md#reading-versions-16)); the next save writes version 7 | Open |
+| Version 7 | Opens | Refused: "Invalid MoTrack workspace." for a document, "Invalid MoTrack archive group." for a group |
+| A higher version, or a `requires` entry | Refused: "This project was saved by a newer MoTrack…" | Refused |
+
+A build before version 7 checks the version before it reads anything else: its document reader accepts `version` 1
+to 5 without a `kind`, its group reader exactly 6, and both refuse everything else, as builds before version 5 refuse
+version 5. Its message does not name the newer MoTrack; from version 7 on, a higher version or required feature does.
+A version-7 body holds none of the keys the reduced reader requires (`trackerSource`, `pointMasses`, `clip`, …), so
+it cannot be taken for a reduced model even by a reader that ignored the version. Version 7 files are therefore not
+readable by earlier builds; keep the Tracker file of a pair, which every build and Tracker open.
+
+Golden files under [`tests/fixtures/native`](../tests/fixtures/README.md) pin how versions 1–7 open, and
+`NativeDocument.*`, `LegacyViewParity.Native*` and the corpus round trip's native route (every export equals the
+export after a version-7 save and reopen) cover the rules above.

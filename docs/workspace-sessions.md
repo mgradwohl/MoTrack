@@ -160,8 +160,9 @@ metadata. Existing native indexes remain intact; older unindexed native members 
 An invalid available movie rejects preparation before adoption, while missing media remains missing.
 Without this step an unopened movie would still look like an image document to whole-source saving.
 
-Native dispatch reads the container once and selects standalone versions 1–5 or the version-6 group
-envelope. A native group keeps precisely its saved membership, order, IDs and edits; preserved but
+Native dispatch reads the container once and selects a standalone document (versions 1–5 and 7) or a group
+envelope (versions 6 and 7) by its `kind`; a higher version is refused with a message naming a newer MoTrack
+([format](native-format.md#version-7)). Every save writes version 7. A native group keeps precisely its saved membership, order, IDs and edits; preserved but
 unopened payload members do not become invented live records. Older external-archive companions
 retain a snapshot of the referenced archive and clear that external reference. Standalone archive
 companions remain standalone, including old files without a known member association. Promotion is
@@ -243,10 +244,12 @@ Cross-tab import and saved layouts are not implemented by this shell; tabsets ar
 ## Saved models and per-experiment revert
 
 Each document retains immutable native and Tracker baselines, typed `TrackerDocument` values that share one initial
-snapshot when opened. Two baselines match when their sources, associations and legacy views are equal, which is
-what native versions 5 and 6 and the Tracker export store; typed state no such file holds (the countdown low-water
-mark and countdown identities, the baseline nodes of retained frames, the graph) is not compared, so Revert is
-offered where it was before the type switch. Native version 7 stores typed state and revisits the comparison (B2.5). Completed workspace saves supply their actual captured models; completion
+snapshot when opened. Two baselines match when their sources, associations and legacy views are equal. They are the
+snapshots this session's saves captured, never file contents, so the comparison does not depend on the native version
+of the session's files. Native version 7 stores the whole typed state, but the Tracker output of a pair stores only
+what the legacy view shows; typed state it cannot hold (the countdown low-water mark, the baseline nodes of retained
+frames) and the derived graph are therefore not compared, so Revert is offered where it was before the type switch
+(B2.5 revisited the comparison and kept it). Completed workspace saves supply their actual captured models; completion
 observation order chooses the baseline independently for each output, even if newer live edits make
 the callback stale. Superseded/replaced callbacks cannot replace a newer baseline. A stale legacy
 caller without a captured model leaves that baseline unknown instead of inventing one from live edits.

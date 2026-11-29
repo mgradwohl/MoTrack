@@ -363,6 +363,15 @@ comparison of its own exports, including those of Tracker-authored inputs (`firs
 `compose-check` writes its exports to a temporary directory under the checkout's `build` directory, never into the
 cache, and runs on Linux CI.
 
+Every export of the round trip also takes the **native route** (O5, slice B2.5;
+[design](../../docs/tracker-document.md#5-oracles-and-tests)): the probe saves the document as native version 7
+beside its native file, reopens it, requires the same typed state and exports again, and the two exports must hold
+the same bytes, or be refused with the same message. A paired save reopens the pair's own version-7 companion
+instead, and the archive-group modes compare the export from separate companions with the export after the group
+envelope is reopened. The probe makes the check in every export command, so `compose-check` and `roundtrip` both
+fail on a difference; with `MOTRACK_NATIVE_ROUTE_REPORT` naming a file it appends one JSON line per route, which
+`roundtrip` summarizes.
+
 `filter-oracle` runs the pinned OSP [video filters](../../docs/video-filters.md) on synthetic frames and compares
 the result with `tests/science/video-filter-reference.json` exactly; `--record` replaces the fixture for review.
 
