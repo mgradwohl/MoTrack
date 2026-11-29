@@ -74,6 +74,16 @@ add to the merge requirements above and waive none of them.
   PR. If they share no files, library, CMake target or interface, merge on the existing run. Otherwise merge
   `main` into the branch, build and test the result locally, push once and merge on that run. Do not update an
   open PR each time `main` moves.
+- **`main` is protected** (maintainer decision of 2026-11-29). GitHub requires the seven CI checks, also from
+  administrators, but does not check the rule above. Auto-merge is allowed, and does not check it either. Turn it on
+  only after all reviews, for a PR that shares nothing with an open PR or an announced merge. If `main` then changes
+  something that the PR uses, turn it off and check the rule again. Merge shared code by hand. GitHub deletes the
+  remote branch after a merge; the local branch and worktree still need cleanup.
+- **Both agents may change the project's GitHub settings** to make the project better, safer or faster (maintainer
+  decision of 2026-11-29). Post every change and the old setting on #404 before making it. This allows no weaker
+  checks, administrator bypasses, releases or signing.
+- **A PR that changes only documentation** skips CI's long steps
+  ([how it is decided](CONTRIBUTING.md#checks-before-a-pull-request)). It still needs its review and all seven checks.
 - **Announce merges to shared code** with `MERGE-INTENT: #n — <areas>` on #404: `src/model/*`,
   `src/main_window.*`, `src/workspace_*`, CMake structure, workflows and `tools/corpus.py`. If both agents have a
   PR there, agree on an order.
