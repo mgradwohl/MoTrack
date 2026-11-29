@@ -140,7 +140,9 @@ opened paths go through `addRecent` (no duplicates, at most six), and `no_search
 declared sub-library and imported paths instead of opening them, and a missing name stays null instead of
 "<home folder> Library". `saveLibrary` rewrites only changed lists and derives `recently_opened_names` as OSP does.
 Tracker overflows its stack on a library that lists itself as a sub-library (#300); the browser opens
-sub-libraries and imports with a visited set, and honors `cache` only in the user's own library (#301).
+sub-libraries and imports with a visited set (#300). The browser design keeps a cache of its own and ignores `cache`
+in every library file; #301's narrower rule, honoring it only in the user's own library, would apply only if
+Tracker's cache were shared ([design, open question 1](library-browser.md#11-open-questions)).
 
 ## Oracle
 
