@@ -12,6 +12,7 @@
 #include <limits>
 #include <map>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
@@ -339,6 +340,110 @@ void exponentialGuess(const SortedData& data, std::vector<double>& params)
     params[0] = (sy[mid] - offset) / std::exp(params[1] * sx[mid]);
 }
 
+/// Corrected's guess for A*exp(B*x)+C. Tracker's takes the offset from three points and keeps it below all the data, so
+/// it misses every curve whose offset is above them, such as A*(1-exp(-x)) (osp#71), and it takes the margin from the
+/// range of x, so it is far off for small y (osp#70). Three noisy points can also bend the wrong way (#426).
+///
+/// For a fixed rate, A and C are a linear least-squares problem, so only the rate has to be searched. This tries rates
+/// of both signs, keeps the one that leaves the smallest deviation from all the data and refines it. The rates are
+/// multiples of 1 / (range of x), so the guess does not depend on the units of x or y, and nothing decides on which
+/// side of the data the offset is. False when no rate gives a finite guess, as for constant y.
+bool correctedExponentialGuess(const SortedData& data, std::vector<double>& params)
+{
+    constexpr double SLOWEST = 0.05;
+    constexpr double FASTEST = 100.0;
+    constexpr double RATIO = 1.35;
+    constexpr int REFINEMENTS = 40;
+    const auto& sx = data.x;
+    const double rangeX = sx.back() - sx.front();
+    const double rangeY = data.maximum - data.minimum;
+    if (!(rangeX > 0) || !std::isfinite(rangeX) || !(rangeY > 0) || !std::isfinite(rangeY))
+    {
+        return false;
+    }
+    const auto count = static_cast<double>(sx.size());
+    std::vector<double> y(sx.size());
+    std::ranges::transform(data.y, y.begin(), [&](double value) { return (value - data.minimum) / rangeY; });
+    const double meanY = std::accumulate(y.begin(), y.end(), 0.0) / count;
+    std::vector<double> basis(sx.size());
+    double smallest = std::numeric_limits<double>::infinity();
+    double best = 0;
+    // The deviation with the best A and C for a rate of size / rangeX; keeps the smallest one's parameters.
+    const auto deviationAt = [&](double size)
+    {
+        // Measured from the end where the exponential is largest, so that it cannot overflow.
+        const double reference = size > 0 ? sx.back() : sx.front();
+        std::ranges::transform(sx, basis.begin(), [&](double x) { return std::exp(size * ((x - reference) / rangeX)); });
+        const double meanBasis = std::accumulate(basis.begin(), basis.end(), 0.0) / count;
+        double squares = 0;
+        double products = 0;
+        for (std::size_t i = 0; i < y.size(); ++i)
+        {
+            squares += (basis[i] - meanBasis) * (basis[i] - meanBasis);
+            products += (basis[i] - meanBasis) * (y[i] - meanY);
+        }
+        const double scale = products / squares;
+        double deviation = 0;
+        for (std::size_t i = 0; i < y.size(); ++i)
+        {
+            const double difference = (y[i] - meanY) - (scale * (basis[i] - meanBasis));
+            deviation += difference * difference;
+        }
+        const double rate = size / rangeX;
+        const double magnitude = scale * rangeY * std::exp(-rate * reference);
+        const double offset = data.minimum + (rangeY * (meanY - (scale * meanBasis)));
+        if (!std::isfinite(rate) || !std::isfinite(magnitude) || !std::isfinite(offset) || !std::isfinite(deviation))
+        {
+            return std::numeric_limits<double>::infinity();
+        }
+        if (deviation < smallest)
+        {
+            smallest = deviation;
+            best = size;
+            params = {magnitude, rate, offset};
+        }
+        return deviation;
+    };
+    for (double size = SLOWEST; size <= FASTEST; size *= RATIO)
+    {
+        static_cast<void>(deviationAt(-size));
+        static_cast<void>(deviationAt(size));
+    }
+    if (!std::isfinite(smallest))
+    {
+        return false;
+    }
+    // Golden-section search between the neighbouring rates. The minimizers' steps are absolute, so from a start that is
+    // only near the minimum they can stop early at unusual scales.
+    const double golden = (std::sqrt(5.0) - 1) / 2;
+    double low = best / RATIO;
+    double high = best * RATIO;
+    double left = high - (golden * (high - low));
+    double right = low + (golden * (high - low));
+    double leftDeviation = deviationAt(left);
+    double rightDeviation = deviationAt(right);
+    for (int i = 0; i < REFINEMENTS; ++i)
+    {
+        if (leftDeviation < rightDeviation)
+        {
+            high = right;
+            right = left;
+            rightDeviation = leftDeviation;
+            left = high - (golden * (high - low));
+            leftDeviation = deviationAt(left);
+        }
+        else
+        {
+            low = left;
+            left = right;
+            leftDeviation = rightDeviation;
+            right = low + (golden * (high - low));
+            rightDeviation = deviationAt(right);
+        }
+    }
+    return true;
+}
+
 /// Jean Jacquelin's integral-equation regression for a Gaussian (Regressions et equations integrales, p. 7).
 bool gaussianGuess(const SortedData& data, std::vector<double>& params)
 {
@@ -550,7 +655,14 @@ initialGuess(BuiltInFit kind, std::span<const double> x, std::span<const double>
         sineGuess(data, params);
         break;
     case BuiltInFit::Exponential:
-        exponentialGuess(data, params);
+        if (dialect == FitDialect::Tracker)
+        {
+            exponentialGuess(data, params);
+        }
+        else if (!correctedExponentialGuess(data, params))
+        {
+            return std::nullopt;
+        }
         break;
     case BuiltInFit::Gaussian:
         if (!gaussianGuess(data, params))
