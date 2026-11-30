@@ -1380,6 +1380,54 @@ TEST(CurveFit, CorrectedExponentialHasNoBestFitToAStraightLine)
     EXPECT_NE(fitCurve(exponentialWith(start), x, std::vector<double>(x.size(), 1.25)).status, FitStatus::DegenerateData);
 }
 
+TEST(CurveFit, CorrectedExponentialLineLimitFollowsTheSizeOfTheData)
+{
+    // Every y is offset + slope * i exactly, also after one point between the ends is moved, apart from the rounding of
+    // that point. It is moved by just under and just over the limit, 8 EPSILON * (the largest |y| + |slope * x|).
+    constexpr double EPSILON = std::numeric_limits<double>::epsilon();
+    const std::vector<double> start{5, -0.5, 7};
+    struct Line
+    {
+        double offset;
+        double slope;
+        double firstX;
+    };
+    for (const Line& line : {Line{.offset = 0, .slope = 1, .firstX = 0},
+                             Line{.offset = 1e6, .slope = 1, .firstX = 0},
+                             Line{.offset = 1e9, .slope = -2, .firstX = 0},
+                             Line{.offset = -1e9, .slope = 0.25, .firstX = 0},
+                             Line{.offset = 1e6, .slope = 0x1p-20, .firstX = 0}, // A range of y of 2.9e-5.
+                             Line{.offset = 0, .slope = 0x1p-1000, .firstX = 0},
+                             Line{.offset = 0, .slope = 0x1p900, .firstX = 0},
+                             Line{.offset = 0, .slope = 1, .firstX = 1e6}})
+    {
+        const auto x = grid(line.firstX, 1, 31);
+        std::vector<double> exact;
+        double largestY = 0;
+        for (std::size_t i = 0; i < x.size(); ++i)
+        {
+            exact.push_back(line.offset + (line.slope * static_cast<double>(i)));
+            largestY = std::max(largestY, std::abs(exact.back()));
+        }
+        const double unit = EPSILON * (largestY + (std::abs(line.slope) * x.back()));
+        for (const auto& [steps, degenerate] :
+             std::vector<std::pair<double, bool>>{{0, true}, {7, true}, {-7, true}, {9, false}, {-9, false}})
+        {
+            for (const std::size_t point : {1U, 15U, 29U})
+            {
+                SCOPED_TRACE(testing::Message() << line.offset << " + " << line.slope << " * i, x from " << line.firstX << ", point "
+                                                << point << " moved by " << steps);
+                auto y = exact;
+                y[point] += steps * unit;
+                // Rounding moved the point by less than half a step, so it is still on the same side of the limit.
+                ASSERT_NEAR((y[point] - exact[point]) / unit, steps, 0.5);
+                const FitResult result = fitCurve(exponentialWith(start), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
+                EXPECT_EQ(result.status == FitStatus::DegenerateData, degenerate);
+            }
+        }
+    }
+}
+
 TEST(CurveFit, CorrectedExponentialDoesNotTakeExtremeCurvesForLines)
 {
     // Where the slope, the limit or a distance overflows, an infinite limit or an ignored NaN would accept any curve.
