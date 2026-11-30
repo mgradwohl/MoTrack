@@ -35,7 +35,8 @@ struct MovieSource
 /// FFmpeg's read callback for a MovieSource. AVERROR_EOF only at the end that the file had when it was opened.
 [[nodiscard]] int readBytes(void* source, std::uint8_t* buffer, int size);
 /// FFmpeg's seek callback for a MovieSource. It refuses a position before the start, and modes other than SEEK_SET and
-/// AVSEEK_SIZE, with EINVAL. A demuxer can ask for them without a failed read, so they are no failure of the source.
+/// AVSEEK_SIZE, with EINVAL, and so does a position behind the end that the file system refuses. A demuxer can ask for
+/// them without a failed read, so they are no failure of the source. Any other refused seek is one.
 [[nodiscard]] std::int64_t seekBytes(void* source, std::int64_t offset, int whence);
 
 /// Row stride and allocation size, in bytes, of an RGBA destination for swscale.

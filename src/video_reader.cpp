@@ -323,7 +323,8 @@ int detail::readBytes(void* opaque, std::uint8_t* buffer, int size)
     }
     auto& file = *source.file;
     const auto read = file.read(reinterpret_cast<char*>(buffer), size);
-    // QFile returns the bytes it has when a read fails after some of them, and keeps the error.
+    // When a read fails after some bytes, QFile returns them, with or without the error. Without it, the next read goes on
+    // at the right byte or fails, so nothing is skipped.
     if (read < 0 || file.error() != QFileDevice::NoError || (read == 0 && file.pos() < source.size))
     {
         source.failed = true;
@@ -353,6 +354,12 @@ std::int64_t detail::seekBytes(void* opaque, std::int64_t offset, int whence)
     }
     if (!source.file->seek(offset))
     {
+        // Some file systems refuse very large positions, and others accept them. Behind the end, there is nothing to read.
+        if (offset > source.size)
+        {
+            source.file->unsetError(); // A read from QFile's buffer would keep it, and look like a failure.
+            return AVERROR(EINVAL);
+        }
         source.failed = true;
         return AVERROR(EIO);
     }

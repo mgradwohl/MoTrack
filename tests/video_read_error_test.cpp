@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -74,6 +75,11 @@ struct Fault
     int usesAfterFailure = 0;
     /// The size that the file reports once it has been read, or nothing for its real size.
     std::optional<qint64> laterSize;
+    /// Refuse seeks behind the end and report a file error, as some file systems do for very large positions.
+    bool refusePastEnd = false;
+    int refusedPastEnd = 0;
+    /// Called before each read.
+    std::function<void()> onRead;
     /// The size of the block, and the most bytes that one read returns.
     qint64 size = BLOCK;
     qint64 mostRead = std::numeric_limits<qint64>::max();
@@ -82,14 +88,15 @@ struct Fault
 class FaultyFile : public QFile
 {
   public:
-    FaultyFile(const QString& path, std::shared_ptr<Fault> fault) : QFile(path), m_Fault(std::move(fault))
+    FaultyFile(const QString& path, std::shared_ptr<Fault> fault, OpenMode extra = Unbuffered)
+        : QFile(path), m_Fault(std::move(fault)), m_Extra(extra)
     {}
 
     /// Without QIODevice's buffer, each read of the reader arrives in readData() at its own position.
     bool open(OpenMode mode) override
     {
         m_Failed = false;
-        return QFile::open(mode | Unbuffered);
+        return QFile::open(mode | m_Extra);
     }
 
     [[nodiscard]] qint64 size() const override
@@ -100,7 +107,14 @@ class FaultyFile : public QFile
     bool seek(qint64 position) override
     {
         noteUse();
-        if (m_Fault->armed && m_Fault->kind == Fault::Kind::Seek && position >= m_Fault->block)
+        const bool pastEnd = position > QFile::size();
+        if (pastEnd && m_Fault->refusePastEnd)
+        {
+            ++m_Fault->refusedPastEnd;
+            (void)resize(QFile::size()); // Sets error(), as below.
+            return false;
+        }
+        if (!pastEnd && m_Fault->armed && m_Fault->kind == Fault::Kind::Seek && position >= m_Fault->block)
         {
             ++m_Fault->hits;
             m_Fault->armed = false;
@@ -115,6 +129,8 @@ class FaultyFile : public QFile
     {
         noteUse();
         m_Read = true;
+        if (m_Fault->onRead)
+            m_Fault->onRead();
         size = std::min(size, m_Fault->mostRead);
         const auto position = pos();
         const auto end = m_Fault->block + m_Fault->size;
@@ -153,6 +169,7 @@ class FaultyFile : public QFile
     }
 
     std::shared_ptr<Fault> m_Fault;
+    OpenMode m_Extra;
     bool m_Failed = false;
     bool m_Read = false;
 };
@@ -766,6 +783,73 @@ TEST(MovieSource, SeeksThatCannotBeMadeAreNoReadFailures)
     EXPECT_EQ(fault->usesAfterFailure, 0);
 }
 
+/// Some file systems refuse very large positions, and others accept them (ext4 and tmpfs, for example). The test file
+/// refuses them itself, with and without Qt's buffer. A buffered read does not clear the error of the refused seek.
+TEST(MovieSource, ARefusedSeekBehindTheEndIsNoReadFailure)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("bytes");
+    QFile written(path);
+    ASSERT_TRUE(written.open(QIODevice::WriteOnly));
+    ASSERT_EQ(written.write("0123456789"), 10);
+    written.close();
+    for (const auto mode : {QIODevice::OpenMode(QIODevice::Unbuffered), QIODevice::OpenMode(QIODevice::NotOpen)})
+    {
+        SCOPED_TRACE(mode.toInt());
+        const auto fault = std::make_shared<Fault>();
+        fault->refusePastEnd = true;
+        motrack::detail::MovieSource source{.file = std::make_unique<FaultyFile>(path, fault, mode), .size = 10};
+        ASSERT_TRUE(source.file->open(QIODevice::ReadOnly));
+        std::array<std::uint8_t, 4> buffer{};
+        const auto read = [&]
+        {
+            return motrack::detail::readBytes(&source, buffer.data(), static_cast<int>(buffer.size()));
+        };
+        ASSERT_EQ(read(), 4);
+        for (const std::int64_t offset : {std::int64_t{11}, std::int64_t{1} << 50, std::numeric_limits<std::int64_t>::max()})
+            EXPECT_EQ(motrack::detail::seekBytes(&source, offset, SEEK_SET), AVERROR(EINVAL));
+        EXPECT_EQ(fault->refusedPastEnd, 3);
+        EXPECT_FALSE(source.failed);
+        // The position is still the same, and the data can be read.
+        ASSERT_EQ(read(), 4);
+        EXPECT_EQ(buffer[0], '4');
+        EXPECT_FALSE(source.failed);
+        // A refused seek inside the file is still a failure.
+        fault->kind = Fault::Kind::Seek;
+        fault->armed = true;
+        EXPECT_EQ(motrack::detail::seekBytes(&source, 10, SEEK_SET), AVERROR(EIO));
+        EXPECT_TRUE(source.failed);
+    }
+}
+
+/// QFile can return the bytes that it got before a failed read without reporting the error. The next read then goes on at
+/// the right byte, or fails. Neither one skips data.
+TEST(MovieSource, AShortReadWithoutAnErrorSkipsNothing)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("bytes");
+    QFile written(path);
+    ASSERT_TRUE(written.open(QIODevice::WriteOnly));
+    ASSERT_EQ(written.write("0123456789"), 10);
+    written.close();
+    for (const bool fails : {false, true})
+    {
+        const auto fault = std::make_shared<Fault>();
+        fault->mostRead = 3;
+        motrack::detail::MovieSource source{.file = std::make_unique<FaultyFile>(path, fault), .size = 10};
+        ASSERT_TRUE(source.file->open(QIODevice::ReadOnly));
+        std::array<std::uint8_t, 10> buffer{};
+        ASSERT_EQ(motrack::detail::readBytes(&source, buffer.data(), 10), 3);
+        EXPECT_FALSE(source.failed);
+        fault->block = 3;
+        fault->armed = fails;
+        EXPECT_EQ(motrack::detail::readBytes(&source, buffer.data(), 10), fails ? AVERROR(EIO) : 3);
+        EXPECT_EQ(source.failed, fails);
+        if (!fails)
+            EXPECT_EQ(buffer[0], '3');
+    }
+}
+
 /// At the end of this clip with B-frames, its decoder holds the last frame, which needs nothing more from the file. A seek
 /// that fails does not clear the decoder. The null packets make the clip larger than FFmpeg's buffer, so that the seek
 /// needs the file.
@@ -908,6 +992,7 @@ TEST(MovieReadErrorWindow, ShowsNoOldOrWrongPictureAndMarksNothingUntilTheMovieC
     {
         QTest::mouseClick(canvas, Qt::LeftButton, Qt::ShiftModifier, canvas->rect().center());
     };
+    ASSERT_TRUE(QTest::qWaitFor([&] { return static_cast<bool>(workspace->session().document(document).movieTimeline); }));
     ASSERT_TRUE(shows("Frame 0"));
     ASSERT_EQ(marks->rowCount(), 1);
     const auto firstPicture = canvas->grab().toImage();
@@ -1121,6 +1206,82 @@ TEST(MovieReadErrorWindow, ShowsNoFrameForATimeThatNeverMatchesAndRequestsItOnly
     useMovie(false);
     slider->setValue(3);
     ASSERT_TRUE(shows("Frame 12"));
+}
+
+TEST_P(MovieReadErrors, TheWorkerOpensTheMovieNoMoreOftenThanItNeeds)
+{
+    int opened = 0;
+    motrack::MovieWorker worker(0,
+                                [&](const QString& path, VideoOrientation orientation)
+                                {
+                                    ++opened;
+                                    return std::make_unique<VideoReader>(std::make_unique<FaultyFile>(path, m_Fault), orientation);
+                                });
+    motrack::MovieFrameRequest request{.token = {.document = QUuid::createUuid(),
+                                                 .kind = motrack::WorkspaceJob::Frame,
+                                                 .cancelled = std::make_shared<std::atomic_bool>(false)},
+                                       .media = QUuid::createUuid(),
+                                       .path = m_Path,
+                                       .frame = FRAMES + 5,
+                                       .orientation = VideoOrientation::Display,
+                                       .timestamp = {},
+                                       .archive = {}};
+    // A frame behind the end: a reader that counted from the start is not replaced.
+    for (int repeat = 0; repeat < 2; ++repeat)
+    {
+        EXPECT_TRUE(worker.readFrame(request).image.isNull());
+        EXPECT_EQ(opened, 1);
+    }
+
+    // A request that is cancelled while it reads on behind a seek does not read from the start.
+    request.token.document = QUuid::createUuid();
+    request.frame = 5;
+    request.timestamp = m_Good[5].presentationTime;
+    ASSERT_EQ(worker.readFrame(request).image, m_Good[5].image); // Read in order.
+    opened = 0;
+    request.frame = 2;
+    request.timestamp = m_Good[2].presentationTime;
+    ASSERT_EQ(worker.readFrame(request).image, m_Good[2].image); // Behind the reader, so with a seek.
+    if (opened != 0)
+        GTEST_SKIP() << "The seek does not find its frame in this format, so the reader counts from the start.";
+    request.frame = 30;
+    request.timestamp = m_Good[30].presentationTime;
+    int reads = 0;
+    m_Fault->onRead = [&]
+    {
+        ++reads;
+        request.token.cancelled->store(true);
+    };
+    EXPECT_TRUE(worker.readFrame(request).image.isNull());
+    EXPECT_GT(reads, 0);
+    EXPECT_EQ(opened, 0);
+    m_Fault->onRead = {};
+    request.token.cancelled = std::make_shared<std::atomic_bool>(false);
+    EXPECT_EQ(worker.readFrame(request).image, m_Good[30].image);
+    EXPECT_EQ(opened, 0); // The cancelled request left the reader usable.
+}
+
+TEST_P(MovieReadErrors, ASeekShowsNoFrameWithANearbyTime)
+{
+    for (const auto difference : {std::chrono::nanoseconds(-500us), std::chrono::nanoseconds(500us)})
+    {
+        SCOPED_TRACE(difference.count());
+        // A new worker seeks, because the frame is far from the start.
+        motrack::MovieWorker worker(0);
+        ASSERT_TRUE(m_Good[38].presentationTime);
+        motrack::MovieFrameRequest request{.token = {.document = QUuid::createUuid(),
+                                                     .kind = motrack::WorkspaceJob::Frame,
+                                                     .cancelled = std::make_shared<std::atomic_bool>(false)},
+                                           .media = QUuid::createUuid(),
+                                           .path = m_Path,
+                                           .frame = 38,
+                                           .orientation = VideoOrientation::Display,
+                                           .timestamp = m_Good[38].presentationTime.transform([&](auto time) { return time + difference; }),
+                                           .archive = {}};
+        EXPECT_TRUE(worker.readFrame(request).image.isNull());
+        request.timestamp = m_Good[38].presentationTime;
+        EXPECT_EQ(worker.readFrame(request).image, m_Good[38].image);
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(Formats,
