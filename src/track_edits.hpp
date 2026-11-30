@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -99,6 +100,16 @@ class TrackEdits
     /// its revision and the save heads stay, so the document is not marked modified.
     void update(model::TrackerDocument& document, model::TrackerDocument next);
 
+    /// Applies an ID-addressed command and records it, or refuses it and changes nothing (`DocumentHistory::apply`).
+    /// When the command edits only point-mass marks (with their key frames) and vector samples, a view that nobody else
+    /// holds takes the document's new values in place, so that a tracking run does not rebuild it for every mark. Any
+    /// other command leaves the cached view out of date, and the next request rebuilds it.
+    /// A caller that ignored the result would hide a refusal from the user.
+    [[nodiscard]] std::expected<void, model::CommandError> apply(model::TrackerDocument& document, const model::Command& command);
+    /// The history the commands are recorded in, to read: the runtime identity, the assignment count and what the next
+    /// undo or redo affects. Only this class's methods change it.
+    [[nodiscard]] const model::DocumentHistory& documentHistory() const noexcept;
+
     bool createPointMass(model::TrackerDocument& document, std::string name);
     bool renamePointMass(model::TrackerDocument& document, std::size_t track, std::string name);
     bool setPointMassValue(model::TrackerDocument& document, std::size_t track, double mass);
@@ -128,7 +139,8 @@ class TrackEdits
     bool redo(model::TrackerDocument& document);
 
   private:
-    bool apply(model::TrackerDocument& document, const model::Command& command);
+    /// Applies and records a command for an index-based method, without touching the cached view.
+    bool record(model::TrackerDocument& document, const model::Command& command);
     bool set(model::TrackerDocument& document, model::ObjectId object, std::string field, model::CommandValue after);
     /// Applies an edit of one frame-keyed element and brings an unshared cached view up to date in place.
     bool applyFrameEdit(model::TrackerDocument& document, const model::Command& command, const std::function<void(LegacyProject&)>& patch);

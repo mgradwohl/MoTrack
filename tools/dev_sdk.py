@@ -14,6 +14,8 @@ its pinned archives are added without replacing or deleting any file already in 
 
 Everything goes in the ``.dev-tools`` directory ``dev_tools_root`` picks (``dev-tools`` prints it), which a
 checkout shares with its linked git worktrees; tools/media_sdk.py uses it too.
+
+``ccache`` installs the pinned ccache for CI's Windows builds (``install_ccache``).
 """
 
 import argparse
@@ -34,12 +36,14 @@ import urllib.parse
 import urllib.request
 import venv
 import xml.etree.ElementTree as ET
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
 AQT_VERSION = "3.3.0"
 QT_REPOSITORY = "https://download.qt.io/online/qtsdkrepository"
 QT_HOST = "download.qt.io"
+CCACHE_RELEASES = "https://github.com/ccache/ccache/releases/download"
 TIMEOUT = 120
 # How often a request that fails temporarily is made, and the seconds before the second one (doubled each time).
 DOWNLOAD_ATTEMPTS = 3
@@ -496,14 +500,43 @@ def install(root, host, archive, directory, repository_os, source):
         raise SystemExit(f"Qt installation in {prefix} is missing {', '.join(modules)}.")
 
 
+def install_ccache(directory, releases=CCACHE_RELEASES, pins=None):
+    """Put the pinned ccache.exe (x64 Windows) in directory, and return its path.
+
+    It comes from ccache's own GitHub release. Its archive must match the SHA-256 in tools/toolchain.env before
+    anything is read from it, and only ccache.exe is extracted.
+    """
+    pins = toolchain() if pins is None else pins
+    version, checksum = pins["MOTRACK_CCACHE_VERSION"], pins["MOTRACK_CCACHE_WIN64_SHA256"]
+    name = f"ccache-{version}-windows-x86_64"
+    directory.mkdir(parents=True, exist_ok=True)
+    archive = directory / f"{name}.zip"
+    program = directory / "ccache.exe"
+    download(f"{releases}/v{version}/{archive.name}", archive)
+    try:
+        if (actual := sha256(archive)) != checksum:
+            raise SystemExit(f"{archive.name} has SHA-256 {actual}, but tools/toolchain.env pins {checksum}.")
+        with zipfile.ZipFile(archive) as source, source.open(f"{name}/{program.name}") as packed, open(program, "wb") as out:
+            shutil.copyfileobj(packed, out)
+    finally:
+        archive.unlink()
+    return program
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["install", "qt-prefix", "tools-root", "dev-tools", "qt-archive-checksums"])
+    parser.add_argument("command", choices=["install", "qt-prefix", "tools-root", "dev-tools", "qt-archive-checksums", "ccache"])
+    parser.add_argument("--directory", type=Path, help="where the ccache command puts ccache.exe (required for it)")
     parser.add_argument("--qt-source", choices=["auto", "aqt", "direct"],
                         default=os.environ.get("MOTRACK_QT_SOURCE", "auto"),
                         help="aqt, the verified download.qt.io archives, or aqt with that fallback (default; "
                              "MOTRACK_QT_SOURCE overrides it)")
     args = parser.parse_args()
+    if args.command == "ccache":
+        if args.directory is None:
+            parser.error("ccache needs --directory")
+        print(f"Installed {install_ccache(args.directory)}")
+        return
     if args.command == "dev-tools":
         print(dev_tools_root())
         return

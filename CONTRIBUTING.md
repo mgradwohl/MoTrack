@@ -49,7 +49,7 @@ The checks report each tool's path and version against the pins, print how to fi
 | clang-format, clang-tidy | From the same LLVM 23.1.5 | `clang-format-23`, `clang-tidy-23` from the same repository | Homebrew `llvm@23` (keg-only) |
 | Coverage tools | LLVM 23 `llvm-cov`, `llvm-profdata` | LLVM 23 `llvm-cov`, `llvm-profdata` | Apple's, which read Apple Clang's profiles |
 | C++ standard library | MSVC STL from Visual Studio 2026 Build Tools (toolset 14.50+; CI has 14.52) and Windows SDK 10.0.26100 | GCC 14's libstdc++ | Apple's libc++ |
-| CMake, Ninja, ccache, Python | Setup's WinGet versions: 4.4.4, 1.13.2, 4.14.3, 3.12.10 (CI uses the image's CMake and Ninja and setup-python's 3.12) | Ubuntu's packages (3.28, 1.11, 4.9, 3.12) | Homebrew's, with `python@3.12` |
+| CMake, Ninja, ccache, Python | Setup's WinGet versions: 4.4.4, 1.13.2, 4.14.3, 3.12.10 (CI uses the image's CMake and Ninja, setup-python's 3.12, and ccache 4.14.3 from its GitHub release, checked against its SHA-256) | Ubuntu's packages (3.28, 1.11, 4.9, 3.12) | Homebrew's, with `python@3.12` |
 
 Every LLVM tool except macOS's Apple Clang and its coverage tools must be the pinned major: another major fails the check, because formatting and static analysis results differ between majors. Windows installs exactly 23.1.5, and another 23.x release there passes with a note. apt.llvm.org and Homebrew publish only the current release of a major, so Linux and macOS take the newest LLVM 23 they serve; the check reports the release. apt.llvm.org's signing key is checked against its pinned fingerprint before APT trusts it. On Windows, setup leaves exactly one LLVM, of the pinned major, in `C:\Program Files\LLVM`. An installation of another major there has to be uninstalled first, all of its installer registrations included, since side-by-side LLVM installers share that directory. Setup does that only when given `-ReplaceLlvm`, and only after the new MSI has been downloaded and verified. Without `-ReplaceLlvm` it stops and lists what it would remove; `-DryRun -ReplaceLlvm` previews the removal. LLVM installed in any other directory is reported and left alone. For NSIS installations, which record no install location, setup reads the directory from the uninstaller's path. CMake, Ninja, ccache, Python, Git, the MSVC toolset and Qt are checked against floors (CMake 3.25, Ninja 1.11, Python 3.12, Git 2.30, MSVC 14.50, Qt 6.8; ccache 4.9 is recommended). Visual Studio Build Tools (WinGet's current 2026 release) and Git are installed unversioned, and only their floors are checked. WinGet keeps only recent versions of a package; when a pin has left its catalog, setup warns and installs the newest version instead.
 
@@ -212,7 +212,7 @@ developer build. It enables and builds the benchmark target before running clang
 acceptance jobs, giving each workload its own time budget as the reference corpus grows. The final
 coverage job waits for both the build and contributor-setup matrices to pass before combining reports.
 
-The workspace executable runs in twelve complementary CTest groups. General UI cases run in
+The workspace executable runs in thirteen complementary CTest groups. General UI cases run in
 `workspace`; `workspace_shell` runs the `WorkspaceShell.*` save/revert flows
 ([#283](https://github.com/mgradwohl/MoTrack/issues/283)); `workspace_tabset` runs the `WorkspaceTabset.*` tabset
 open/save flows, which left `workspace` too close to its budget; `workspace_saving` runs `PairedWorkspace.*` and
@@ -220,10 +220,11 @@ open/save flows, which left `workspace` too close to its budget; `workspace_savi
 `UiTranslations.*` (every catalog), `camera_capture` runs the fake-camera `CameraCapture.*` cases, `workspace_text`
 runs `NonAsciiRoundTrip.*` and `WorkspaceLocale.*`, `desktop_launch` runs `DesktopLaunch.*` (which also starts the
 real `motrack` executable), `menu_open` runs the `MenuOpen.*` cases that choose files through the real File menu
-dialogs, and the two session groups partition `DocumentSession.*`.
+dialogs, `track_ui` runs the `TrackUi.*` cases of the track list and its selection, and the two session groups
+partition `DocumentSession.*`.
 `document_session_journals` includes names matching `*Journal*`; `document_session` uses the complementary
 negative filter. Every current or future session case therefore runs exactly once. Each group retains
-a 60-second timeout, and ordinary CTest/coverage collection runs all twelve groups. This separates the
+a 60-second timeout, and ordinary CTest/coverage collection runs all thirteen groups. This separates the
 real-file journal matrices whose cumulative runtime caused the intermittent Windows timeout in
 [#137](https://github.com/mgradwohl/MoTrack/issues/137), without retries or omitted cases.
 
