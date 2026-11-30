@@ -464,10 +464,12 @@ if(BUILD_TESTING)
     target_sources(motrack_media_tests PRIVATE tests/media_matrix_test.cpp)
     # Failed reads of movie files, in the reader, the index and the movie worker, which is in motrack_workspace.
     add_executable(motrack_read_error_tests tests/video_read_error_test.cpp)
-    target_link_libraries(motrack_read_error_tests PRIVATE motrack_workspace motrack_media motrack_ffmpeg GTest::gtest_main)
+    target_link_libraries(motrack_read_error_tests PRIVATE motrack_workspace motrack_media motrack_locale motrack_ffmpeg
+        GTest::gtest Qt6::Test)
     target_compile_definitions(motrack_read_error_tests PRIVATE
         MOTRACK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     add_test(NAME video_read_errors COMMAND motrack_read_error_tests)
+    set_tests_properties(video_read_errors PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     # The locale setup and comma-decimal formatting, in their own process: main() starts in a German or French
     # environment where one is installed, and the cases change the process's locales.
     add_executable(motrack_locale_tests tests/app_locale_test.cpp tests/locale_formats_test.cpp)

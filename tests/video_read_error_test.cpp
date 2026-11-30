@@ -2,12 +2,29 @@
 // failed read: it passes on a packet that the failure cut short, or continues at a later place. Each frame that is
 // returned must be the one that the undamaged movie has there. Otherwise there must be an error.
 
+#include "app_locale.hpp"
+#include "main_window.hpp"
 #include "movie_worker.hpp"
+#include "reduced_documents.hpp"
+#include "track_identity.hpp"
 #include "video_reader.hpp"
 #include "video_reader_detail.hpp"
+#include "workspace_context.hpp"
+#include "workspace_document.hpp"
+#include "workspace_input.hpp"
+#include "workspace_services.hpp"
+#include "workspace_session.hpp"
 
+#include <QAction>
+#include <QApplication>
 #include <QFile>
+#include <QLocale>
+#include <QSlider>
+#include <QStatusBar>
+#include <QTableWidget>
 #include <QTemporaryDir>
+#include <QTest>
+#include <QToolButton>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -801,6 +818,169 @@ TEST_P(MovieReadErrorClips, GiveTheRightFramesAndThenAnError)
 
 INSTANTIATE_TEST_SUITE_P(Codecs, MovieReadErrorClips, testing::Values("h264.ts", "hevc.ts"));
 
+/// The window reads each picture through its worker. The movie was indexed before its file can no longer be read.
+TEST(MovieReadErrorWindow, ShowsNoOldOrWrongPictureAndMarksNothingUntilTheMovieCanBeReadAgain)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("movie.avi");
+    ASSERT_NO_THROW(writeMovie(path, {"AviMpeg4", "avi", "mpeg4", 0}));
+    const auto fault = std::make_shared<Fault>();
+    std::atomic_int opened = 0;
+    // Without a cache, each picture comes from the file.
+    auto worker = std::make_shared<motrack::MovieWorker>(0,
+                                                         [&](const QString& name, VideoOrientation orientation)
+                                                         {
+                                                             ++opened;
+                                                             return std::make_unique<VideoReader>(std::make_unique<FaultyFile>(name, fault),
+                                                                                                  orientation);
+                                                         });
+    auto services = std::make_shared<motrack::WorkspaceServices>(std::move(worker));
+    auto workspace = std::make_shared<motrack::WorkspaceContext>(services);
+    auto movie = motrack::prepareWorkspaceMovie(path);
+    auto project = movie.document->document;
+    motrack::test::changeProject(project,
+                                 [](motrack::LegacyProject& changed)
+                                 {
+                                     // Each step needs data that FFmpeg has not buffered for the one before it.
+                                     changed.clip.stepSize = 4;
+                                     changed.clip.stepCount = FRAMES / 4;
+                                     changed.pointMasses.push_back({.name = "Ball",
+                                                                    .marks = {{.frame = 0, .x = 40, .y = 40}},
+                                                                    .id = motrack::allocateTrackId(changed)});
+                                 });
+    const auto saved = directory.filePath("movie.motrack");
+    motrack::rebaseWorkspaceMedia(project, movie.mediaProjectPath, saved);
+    motrack::writeWorkspaceDocument(saved, project);
+    auto input = motrack::prepareWorkspaceInput(saved);
+    const auto document = motrack::adoptWorkspaceInput(workspace->session(), input).documents.front();
+    motrack::MainWindow window(workspace, document);
+    window.show();
+    auto* canvas = window.findChild<QWidget*>("videoCanvas");
+    auto* slider = window.findChild<QSlider*>("stepSlider");
+    auto* marks = window.findChild<QTableWidget*>("marksTable");
+    auto* play = window.findChild<QToolButton*>("playClip");
+    auto* autoTracker = window.findChild<QAction*>("autoTracker");
+    auto* repeat = window.findChild<QAction*>("repeatMark");
+    auto* calibrate = window.findChild<QAction*>("calibrationStick");
+    ASSERT_TRUE(canvas && slider && marks && play && autoTracker && repeat && calibrate);
+    const QString failed = "This video frame could not be decoded.";
+    const auto shows = [&](const QString& text)
+    {
+        return QTest::qWaitFor([&] { return canvas->accessibleName() == text; });
+    };
+    const auto shiftClick = [&]
+    {
+        QTest::mouseClick(canvas, Qt::LeftButton, Qt::ShiftModifier, canvas->rect().center());
+    };
+    ASSERT_TRUE(shows("Frame 0"));
+    ASSERT_EQ(marks->rowCount(), 1);
+    const auto firstPicture = canvas->grab().toImage();
+
+    const auto fail = [&]
+    {
+        *fault = Fault{};
+        fault->kind = Fault::Kind::Permanent;
+        fault->size = QFile(path).size(); // The whole file.
+        fault->armed = true;
+    };
+    const auto expectNoMoreRequests = [&]
+    {
+        const auto count = opened.load();
+        const auto hits = fault->hits;
+        QTest::qWait(300);
+        EXPECT_EQ(opened.load(), count);
+        EXPECT_EQ(fault->hits, hits);
+    };
+
+    // A failure in the middle of a picture's data: the window shows that picture as it is in the undamaged movie, or the
+    // error. Without the rules of #477, FFmpeg's damaged picture has the requested time and is shown.
+    slider->setValue(6);
+    ASSERT_TRUE(shows("Frame 24"));
+    const auto undamaged = canvas->grab().toImage();
+    const auto size = QFile(path).size();
+    int failures = 0;
+    for (qint64 block = size / 2 / BLOCK * BLOCK; block < size * 7 / 10; block += BLOCK)
+    {
+        SCOPED_TRACE(testing::Message() << "block at byte " << block);
+        fault->armed = false;
+        slider->setValue(0);
+        ASSERT_TRUE(shows("Frame 0"));
+        *fault = Fault{};
+        fault->block = block;
+        fault->armed = true;
+        slider->setValue(6);
+        ASSERT_TRUE(QTest::qWaitFor([&] { return canvas->accessibleName() == "Frame 24" || canvas->accessibleName() == failed; }));
+        EXPECT_EQ(canvas->accessibleName() == failed, fault->failures > 0);
+        if (canvas->accessibleName() != failed)
+            EXPECT_EQ(canvas->grab().toImage(), undamaged);
+        failures += fault->failures > 0 ? 1 : 0;
+    }
+    EXPECT_GT(failures, 0);
+    fault->armed = false;
+
+    // The same actions mark pictures that can be read. They move on to the next step.
+    slider->setValue(1);
+    ASSERT_TRUE(shows("Frame 4"));
+    shiftClick();
+    EXPECT_EQ(marks->rowCount(), 2);
+    ASSERT_TRUE(shows("Frame 8"));
+    repeat->trigger();
+    EXPECT_EQ(marks->rowCount(), 3);
+    ASSERT_TRUE(shows("Frame 12"));
+    EXPECT_TRUE(calibrate->isEnabled());
+    const auto lastPicture = canvas->grab().toImage();
+
+    // Nothing of an earlier picture is left, nothing can be marked, and the frame is only requested once.
+    fail();
+    slider->setValue(6);
+    ASSERT_TRUE(shows(failed));
+    EXPECT_GT(fault->failures, 0);
+    expectNoMoreRequests();
+    EXPECT_NE(canvas->grab().toImage(), firstPicture);
+    EXPECT_NE(canvas->grab().toImage(), lastPicture);
+    EXPECT_FALSE(calibrate->isEnabled());
+    EXPECT_FALSE(autoTracker->isEnabled());
+    shiftClick();
+    repeat->trigger();
+    EXPECT_EQ(marks->rowCount(), 3);
+    EXPECT_EQ(slider->value(), 6);
+
+    // Once the file can be read again, the next request shows the right picture.
+    fault->armed = false;
+    slider->setValue(2);
+    ASSERT_TRUE(shows("Frame 8"));
+
+    // AutoTracker stops at a frame that cannot be read, and the marks stay as they were.
+    ASSERT_TRUE(autoTracker->isEnabled());
+    fail();
+    autoTracker->trigger();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !autoTracker->isChecked() && canvas->accessibleName() == failed; }));
+    EXPECT_EQ(window.statusBar()->currentMessage(), "AutoTracker stopped because the next clip frame was unavailable.");
+    EXPECT_GT(fault->failures, 0);
+    expectNoMoreRequests();
+    EXPECT_EQ(marks->rowCount(), 3);
+    EXPECT_EQ(slider->value(), 3);
+
+    // So does playback.
+    fault->armed = false;
+    slider->setValue(4);
+    ASSERT_TRUE(shows("Frame 16"));
+    fail();
+    play->click();
+    ASSERT_EQ(play->accessibleName(), "Pause");
+    ASSERT_TRUE(QTest::qWaitFor([&] { return play->accessibleName() == "Play" && canvas->accessibleName() == failed; }));
+    EXPECT_GT(fault->failures, 0);
+    expectNoMoreRequests();
+    EXPECT_EQ(slider->value(), 5);
+
+    // After that, pictures can be marked again.
+    fault->armed = false;
+    slider->setValue(7);
+    ASSERT_TRUE(shows("Frame 28"));
+    shiftClick();
+    EXPECT_EQ(marks->rowCount(), 4);
+}
+
 INSTANTIATE_TEST_SUITE_P(Formats,
                          MovieReadErrors,
                          testing::Values(Movie{"AviMpeg4", "avi", "mpeg4", 0},
@@ -812,3 +992,14 @@ INSTANTIATE_TEST_SUITE_P(Formats,
                          [](const auto& test) { return std::string(test.param.name); });
 
 } // namespace
+
+int main(int argc, char** argv)
+{
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    const QApplication app(argc, argv);
+    motrack::configureProcessLocale();
+    // The displayed frame numbers follow QLocale.
+    QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
+    testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
+}
