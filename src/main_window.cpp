@@ -4,11 +4,12 @@
 #include "local_media_path.hpp"
 #include "measurements.hpp"
 #include "model/commands.hpp"
+#include "model/descriptors.hpp"
+#include "model/families.hpp"
 #include "movie_worker.hpp"
 #include "number_input.hpp"
 #include "paired_save.hpp"
 #include "position_plot.hpp"
-#include "track_identity.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
 #include "video_canvas.hpp"
@@ -22,6 +23,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDockWidget>
 #include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -34,9 +36,12 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QLocale>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QSignalBlocker>
@@ -55,11 +60,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <iterator>
+#include <expected>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
+#include <variant>
 
 namespace motrack
 {
@@ -160,6 +166,94 @@ QMessageBox::StandardButton askSaveQuestion(QWidget* parent,
     if (dialogAlive)
         delete dialog;
     return ownerAlive ? result : QMessageBox::Cancel;
+}
+
+/// The track list's view: narrow beside the video, and a right click opens the menu of its row without selecting it,
+/// because that menu acts on its own row whatever is selected.
+class TrackListView final : public QListView
+{
+  public:
+    [[nodiscard]] QSize sizeHint() const override
+    {
+        return {160, 160};
+    }
+
+  protected:
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        if (event->button() != Qt::RightButton)
+        {
+            QListView::mousePressEvent(event);
+        }
+    }
+};
+
+/// The first numbered name that no track of the document has, whatever its kind: the check that the command makes, so
+/// creating a track with it succeeds. `name` gives the name of a number. The numbers start after the family's tracks.
+template <typename Name> std::string freeTrackName(const model::TrackerDocument& document, model::Family family, Name name)
+{
+    auto number =
+        1 + std::ranges::count_if(
+                document.objects(),
+                [family](const model::ObjectSlot& object)
+                { return object.role == model::Role::Track && object.state == model::ObjectState::Live && object.family() == family; });
+    auto candidate = name(number).toStdString();
+    while (model::trackLabelInUse(document, candidate))
+    {
+        candidate = name(++number).toStdString();
+    }
+    return candidate;
+}
+
+/// The mark or vector sample that a track holds at a frame; `std::monostate` when it holds none.
+model::CommandValue frameValue(const model::ObjectSlot& track, int frame)
+{
+    return model::fieldValue(*track.value, "framedata", frame).value_or(model::CommandValue{});
+}
+
+/// The last element before a frame, or nothing.
+template <typename T> std::optional<T> previousElement(const model::FrameSeries<T>& series, int frame)
+{
+    std::optional<T> previous;
+    series.forEach(
+        [&](std::int32_t at, const model::FrameElement<T>& element)
+        {
+            if (at < frame)
+            {
+                previous = element.value;
+            }
+        });
+    return previous;
+}
+
+/// The edit that gives a track's frame the mark or sample `after` in place of `before`, with a point mass's key frames.
+/// Stale when the frame no longer holds `before`.
+std::expected<model::Command, model::CommandError> frameEdit(const model::TrackerDocument& document,
+                                                             model::ObjectId track,
+                                                             int frame,
+                                                             const model::CommandValue& before,
+                                                             const model::CommandValue& after)
+{
+    const auto* slot = document.object(track);
+    if (slot == nullptr || slot->family() != model::Family::PointMass)
+    {
+        return model::SetField{.object = track, .field = "framedata", .frame = frame, .before = before, .after = after};
+    }
+    // `setMark` would start from whatever mark is there now.
+    if (!model::sameValue(frameValue(*slot, frame), before))
+    {
+        return std::unexpected(model::CommandError{.code = model::CommandErrorCode::StaleValue});
+    }
+    const auto* mark = std::get_if<model::FrameElement<model::Mark>>(&after);
+    return model::setMark(document, track, frame, mark != nullptr ? std::optional(mark->value) : std::nullopt);
+}
+
+/// Whether a command was refused because its document, object or value is no longer what it was made for. Trying it
+/// again with another value cannot help.
+bool isStale(model::CommandErrorCode code)
+{
+    return code == model::CommandErrorCode::UnknownObject || code == model::CommandErrorCode::StaleValue ||
+           code == model::CommandErrorCode::ForeignDocument;
 }
 } // namespace
 
@@ -293,10 +387,52 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
     m_EditAxes->setObjectName("setCoordinateAxes");
     m_EditAxes->setCheckable(true);
     m_EditAxes->setEnabled(false);
-    m_TrackPicker = new QComboBox;
-    m_TrackPicker->setObjectName("trackPicker");
-    m_TrackPicker->setAccessibleName(tr("Selected track"));
-    tools->addWidget(m_TrackPicker);
+    m_Tracks = new TrackSelection(this);
+    auto* trackPicker = new QComboBox;
+    trackPicker->setObjectName("trackPicker");
+    trackPicker->setAccessibleName(tr("Selected track"));
+    trackPicker->setPlaceholderText(tr("No track selected"));
+    m_Tracks->attach(*trackPicker);
+    tools->addWidget(trackPicker);
+
+    // The dock never floats: a floating list would stay visible beside another tab's experiment and act on this one.
+    auto* trackDock = new QDockWidget(tr("Tracks"), this);
+    trackDock->setObjectName("trackDock");
+    trackDock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
+    auto* trackPane = new QWidget;
+    auto* trackLayout = new QVBoxLayout(trackPane);
+    auto* newTrack = new QToolButton;
+    newTrack->setObjectName("newTrack");
+    newTrack->setText(tr("New"));
+    newTrack->setPopupMode(QToolButton::InstantPopup);
+    auto* newTrackMenu = new QMenu(newTrack);
+    newTrackMenu->addActions({m_NewPointMass, m_NewVector});
+    newTrack->setMenu(newTrackMenu);
+    trackLayout->addWidget(newTrack);
+    m_TrackList = new TrackListView;
+    m_TrackList->setObjectName("trackList");
+    m_TrackList->setAccessibleName(trackDock->windowTitle());
+    m_TrackList->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_TrackList->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_Tracks->attach(*m_TrackList);
+    trackLayout->addWidget(m_TrackList);
+    trackDock->setWidget(trackPane);
+    addDockWidget(Qt::LeftDockWidgetArea, trackDock);
+    trackDock->toggleViewAction()->setObjectName("showTracks");
+    viewMenu->addAction(trackDock->toggleViewAction());
+    connect(m_TrackList, &QWidget::customContextMenuRequested, this, &MainWindow::showTrackMenu);
+    // Only with the keyboard focus in the list, so that these keys keep their meaning everywhere else.
+    const auto addListKey = [this](const char* name, const QList<QKeySequence>& keys, void (MainWindow::*run)(std::optional<TrackKey>))
+    {
+        auto* action = new QAction(m_TrackList);
+        action->setObjectName(name);
+        action->setShortcuts(keys);
+        action->setShortcutContext(Qt::WidgetShortcut);
+        m_TrackList->addAction(action);
+        connect(action, &QAction::triggered, this, [this, run] { (this->*run)(m_Tracks->current()); });
+    };
+    addListKey("renameListedTrack", {QKeySequence(Qt::Key_F2)}, &MainWindow::renameTrack);
+    addListKey("removeListedTrack", QKeySequence::keyBindings(QKeySequence::Delete), &MainWindow::removeTrack);
 
     auto* workspace = new QSplitter;
     auto* videoPane = new QWidget;
@@ -399,6 +535,12 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
     m_Plot = new PositionPlot;
     m_Plot->seekFrame = [this](int frame)
     {
+        // The plotted frames are those of the track the plot was made for.
+        if (!m_PlottedTrack || trackOf(*m_PlottedTrack) == nullptr)
+        {
+            statusBar()->showMessage(staleText());
+            return;
+        }
         m_StepSlider->setValue((frame - viewProject().clip.firstFrame) / viewProject().clip.stepSize);
     };
     auto* plotControls = new QHBoxLayout;
@@ -420,7 +562,7 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
     statusBar()->showMessage(tr("Ready"));
 
     displayStep(0);
-    refreshEditViews(0);
+    refreshEditViews();
     connect(m_StepSlider, &QSlider::valueChanged, this, &MainWindow::displayStep);
     connect(m_Previous, &QToolButton::clicked, m_StepSlider, [this] { m_StepSlider->triggerAction(QSlider::SliderSingleStepSub); });
     connect(m_Next, &QToolButton::clicked, m_StepSlider, [this] { m_StepSlider->triggerAction(QSlider::SliderSingleStepAdd); });
@@ -510,23 +652,37 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
             this,
             [this]
             {
+                const auto document = documentKey();
                 const auto path = QFileDialog::getSaveFileName(this, tr("Export measurements"), {}, tr("CSV files (*.csv)"));
-                if (!path.isEmpty())
+                if (path.isEmpty())
                 {
-                    saveMeasurements(path.endsWith(".csv", Qt::CaseInsensitive) ? path : path + ".csv");
+                    return;
                 }
+                if (documentKey() != document)
+                {
+                    statusBar()->showMessage(staleText());
+                    return;
+                }
+                saveMeasurements(path.endsWith(".csv", Qt::CaseInsensitive) ? path : path + ".csv");
             });
     connect(m_ExportPlot,
             &QAction::triggered,
             this,
             [this]
             {
+                const auto plotted = m_PlottedTrack;
                 const auto csv = m_Plot->csv();
                 const auto path = QFileDialog::getSaveFileName(this, tr("Export plot data"), {}, tr("CSV files (*.csv)"));
-                if (!path.isEmpty())
+                if (path.isEmpty())
                 {
-                    saveCsv(path.endsWith(".csv", Qt::CaseInsensitive) ? path : path + ".csv", csv);
+                    return;
                 }
+                if (!plotted || trackOf(*plotted) == nullptr)
+                {
+                    statusBar()->showMessage(staleText());
+                    return;
+                }
+                saveCsv(path.endsWith(".csv", Qt::CaseInsensitive) ? path : path + ".csv", csv);
             });
     connect(m_NewPointMass,
             &QAction::triggered,
@@ -534,19 +690,9 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
             [this]
             {
                 stopAutoTracking();
-                const auto index = viewProject().pointMasses.size();
-                auto number = index + 1;
-                auto name = tr("Point Mass %1").arg(number).toStdString();
-                while (std::ranges::any_of(viewProject().pointMasses, [&name](const auto& mass) { return mass.name == name; }))
-                {
-                    name = tr("Point Mass %1").arg(++number).toStdString();
-                }
-                if (!viewHistory().createPointMass(liveProject(), std::move(name)))
-                {
-                    return;
-                }
-                refreshEditViews(static_cast<int>(index));
-                statusBar()->showMessage(tr("Shift-click the image to mark the selected point mass."));
+                const auto name = freeTrackName(
+                    liveProject(), model::Family::PointMass, [](std::ptrdiff_t number) { return tr("Point Mass %1").arg(number); });
+                createTrack(model::Family::PointMass, name, tr("Shift-click the image to mark the selected point mass."));
             });
     connect(m_NewVector,
             &QAction::triggered,
@@ -558,22 +704,13 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
                 cancelMeasurement();
                 m_Calibrate->setChecked(false);
                 m_EditAxes->setChecked(false);
-                auto number = viewProject().vectors.size() + 1;
-                auto name = tr("Vector %1").arg(number).toStdString();
-                while (std::ranges::any_of(viewProject().vectors, [&name](const auto& track) { return track.name == name; }))
-                {
-                    name = tr("Vector %1").arg(++number).toStdString();
-                }
-                if (!viewHistory().createVector(liveProject(), name))
-                {
-                    return;
-                }
-                refreshEditViews(static_cast<int>(viewProject().pointMasses.size() + viewProject().vectors.size() - 1));
-                statusBar()->showMessage(tr("Shift-click the vector tail, then its tip. Escape cancels."));
+                const auto name =
+                    freeTrackName(liveProject(), model::Family::Vector, [](std::ptrdiff_t number) { return tr("Vector %1").arg(number); });
+                createTrack(model::Family::Vector, name, tr("Shift-click the vector tail, then its tip. Escape cancels."));
             });
-    connect(m_RenamePointMass, &QAction::triggered, this, &MainWindow::renameSelectedPointMass);
-    connect(m_SetPointMass, &QAction::triggered, this, &MainWindow::setSelectedPointMassValue);
-    connect(m_RemovePointMass, &QAction::triggered, this, &MainWindow::removeSelectedPointMass);
+    connect(m_RenamePointMass, &QAction::triggered, this, [this] { renameTrack(m_Tracks->current()); });
+    connect(m_SetPointMass, &QAction::triggered, this, [this] { setTrackMass(m_Tracks->current()); });
+    connect(m_RemovePointMass, &QAction::triggered, this, [this] { removeTrack(m_Tracks->current()); });
     connect(m_RemoveMark, &QAction::triggered, this, &MainWindow::removeCurrentMark);
     connect(m_Undo, &QAction::triggered, this, [this] { undoOrRedo(false); });
     connect(m_Redo, &QAction::triggered, this, [this] { undoOrRedo(true); });
@@ -665,8 +802,8 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
                     statusBar()->clearMessage();
                 }
             });
-    connect(m_TrackPicker,
-            &QComboBox::currentIndexChanged,
+    connect(m_Tracks,
+            &TrackSelection::currentChanged,
             this,
             [this]
             {
@@ -1155,7 +1292,7 @@ void MainWindow::activateProject(const QString& path)
                           : QString{});
     m_SourceNotice->setVisible(!sourceRefusal.empty() || bindingsReset || readingOutdated || readingMigrated);
     m_ExportArchive->setEnabled(isLinkedMediaDocument(viewDocument()));
-    refreshEditViews(0);
+    refreshEditViews();
     syncClipControls();
     setWindowTitle(tr("%1[*] — MoTrack").arg(QFileInfo(path).fileName()));
 }
@@ -1217,14 +1354,45 @@ void MainWindow::undoOrRedo(bool redo)
     cancelVectorMark();
     stopAutoTracking();
     const auto before = clipRange(viewProject().clip);
-    const bool changed = redo ? viewHistory().redo(liveProject()) : viewHistory().undo(liveProject());
-    if (changed)
+    const auto affected = viewHistory().documentHistory().affectedObjects(redo ? model::HistoryStep::Redo : model::HistoryStep::Undo);
+    // The names the list shows for the tracks that the step changes in one way; none for what it does not list.
+    const auto names = [&](model::ObjectChange change)
     {
-        if (before != clipRange(viewProject().clip))
+        QStringList shown;
+        for (const auto& item : affected)
         {
-            syncClipControls();
+            const auto row = m_Tracks->tracks().rowOf({.document = documentKey(), .track = item.object});
+            if (item.change == change && row >= 0)
+            {
+                shown.push_back(m_Tracks->tracks().index(row).data().toString());
+            }
         }
-        refreshEditViews(m_TrackPicker->currentIndex());
+        return shown;
+    };
+    const auto removed = names(model::ObjectChange::Removed); // The step takes their rows away.
+    const bool changed = redo ? viewHistory().redo(liveProject()) : viewHistory().undo(liveProject());
+    if (!changed)
+    {
+        // Something changed the document outside this history, so the step's starting point is gone.
+        refreshEditViews();
+        statusBar()->showMessage(staleText());
+        return;
+    }
+    if (before != clipRange(viewProject().clip))
+    {
+        syncClipControls();
+    }
+    refreshEditViews(affected);
+    // A restored track is selected now, so only the others are named.
+    if (const auto edited = names(model::ObjectChange::Edited); !edited.isEmpty())
+    {
+        const auto list = QLocale().createSeparatedList(edited);
+        statusBar()->showMessage(redo ? tr("Redo changed %1.").arg(list) : tr("Undo changed %1.").arg(list));
+    }
+    else if (!removed.isEmpty())
+    {
+        const auto list = QLocale().createSeparatedList(removed);
+        statusBar()->showMessage(redo ? tr("Redo removed %1.").arg(list) : tr("Undo removed %1.").arg(list));
     }
 }
 
@@ -1233,7 +1401,9 @@ void MainWindow::editClipSettings()
     stopAutoTracking();
     setPlaying(false);
     const auto request = m_RequestGeneration.load();
+    const auto document = documentKey();
     const auto& clip = viewProject().clip;
+    const auto before = clipRange(clip);
     const auto last = static_cast<std::int64_t>(clip.firstFrame) + static_cast<std::int64_t>(m_StepSlider->maximum()) * clip.stepSize;
     const auto safeLast = static_cast<int>(std::min<std::int64_t>(last, std::numeric_limits<int>::max()));
     const auto sourceLast = m_Sequence ? static_cast<int>(clip.mediaReferences.size()) - 1 : clip.sourceFrameCount.value_or(0) - 1;
@@ -1262,12 +1432,29 @@ void MainWindow::editClipSettings()
     layout->addRow(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    if (dialog.exec() == QDialog::Accepted && request == m_RequestGeneration &&
-        viewHistory().setClipRange(liveProject(), first->value(), end->value(), stride->value()))
+    if (dialog.exec() != QDialog::Accepted)
     {
-        syncClipControls();
-        refreshEditViews(m_TrackPicker->currentIndex());
+        return;
     }
+    if (documentKey() != document || clipRange(viewProject().clip) != before || request != m_RequestGeneration)
+    {
+        refreshEditViews();
+        statusBar()->showMessage(staleText());
+        return;
+    }
+    // `setClipRange` also returns false for the range the clip already has, which is no refusal.
+    const auto steps = 1 + (static_cast<std::int64_t>(end->value()) - first->value()) / stride->value();
+    if (first->value() == before.firstFrame && stride->value() == before.stepSize && before.stepCount == steps)
+    {
+        return;
+    }
+    if (!viewHistory().setClipRange(liveProject(), first->value(), end->value(), stride->value()))
+    {
+        statusBar()->showMessage(tr("This edit could not be made."));
+        return;
+    }
+    syncClipControls();
+    refreshEditViews();
 }
 
 bool MainWindow::confirmDiscard()
@@ -1311,24 +1498,88 @@ void MainWindow::closeEvent(QCloseEvent* event)
     }
 }
 
-void MainWindow::refreshEditViews(int track)
+DocumentKey MainWindow::documentKey()
+{
+    const auto& history = viewHistory().documentHistory();
+    return {.runtime = history.runtimeIdentity(), .assignments = history.assignmentCount()};
+}
+
+const model::ObjectSlot* MainWindow::trackOf(const TrackKey& key)
+{
+    if (key.document != documentKey())
+    {
+        return nullptr;
+    }
+    const auto* track = liveProject().object(key.track);
+    return track != nullptr && track->role == model::Role::Track && track->state == model::ObjectState::Live ? track : nullptr;
+}
+
+TrackActions MainWindow::selectedActions()
+{
+    const auto key = m_Tracks->current();
+    const auto* track = key ? trackOf(*key) : nullptr;
+    return track != nullptr ? trackActions(track->family()) : TrackActions{};
+}
+
+const model::ObjectSlot* MainWindow::requireTrack(const std::optional<TrackKey>& key, bool TrackActions::* action)
+{
+    const auto* track = key ? trackOf(*key) : nullptr;
+    if (track != nullptr && trackActions(track->family()).*action)
+    {
+        return track;
+    }
+    if (key && track == nullptr)
+    {
+        refreshEditViews(); // The list still shows a track that is gone.
+    }
+    statusBar()->showMessage(!key ? tr("Select a track first.") : track == nullptr ? staleText() : TrackListModel::readOnlyReason());
+    return nullptr;
+}
+
+QString MainWindow::staleText()
+{
+    return tr("The experiment changed in the meantime, so nothing was done.");
+}
+
+QString MainWindow::refusalText(const model::CommandError& error)
+{
+    if (isStale(error.code))
+    {
+        return staleText();
+    }
+    if (error.code == model::CommandErrorCode::NameInUse)
+    {
+        return tr("Another track already has this name. Choose a different name.");
+    }
+    if (error.code == model::CommandErrorCode::InvalidValue && error.refusal)
+    {
+        // Only a track's name is text here, and only a mass has a minimum.
+        switch (*error.refusal)
+        {
+        case model::FieldRefusal::EmptyText:
+            return tr("Enter a track name.");
+        case model::FieldRefusal::InvalidName:
+            return tr("Tracker files cannot store this name. It must not be “null”, have more than 4096 characters, or contain "
+                      "commas, semicolons, “]]>” or invisible characters.");
+        case model::FieldRefusal::BelowMinimum:
+            return tr("Enter a mass of at least %1.").arg(editableNumber(model::MINIMUM_POINT_MASS));
+        default:
+            break;
+        }
+    }
+    return tr("This edit could not be made.");
+}
+
+void MainWindow::refreshEditViews(std::span<const model::AffectedObject> replayed)
 {
     if (m_Workspace)
         m_Workspace->notifySourceChanged(m_Workspace->session().sourceId(m_WorkspaceDocument));
-    m_NewPointMass->setEnabled(!viewSourcePath().isEmpty() && hasTrackIdCapacity(viewDocument().project));
-    m_NewVector->setEnabled(!viewSourcePath().isEmpty() && hasTrackIdCapacity(viewDocument().project));
+    const bool canCreate = !viewSourcePath().isEmpty() && viewDocument().project.hasCounterCapacity();
+    m_NewPointMass->setEnabled(canCreate);
+    m_NewVector->setEnabled(canCreate);
     cancelVectorMark();
-    const QSignalBlocker blocker(m_TrackPicker);
-    m_TrackPicker->clear();
-    for (const auto& mass : viewProject().pointMasses)
-    {
-        m_TrackPicker->addItem(QString::fromStdString(mass.name));
-    }
-    for (const auto& vector : viewProject().vectors)
-    {
-        m_TrackPicker->addItem(tr("%1 (vector)").arg(QString::fromStdString(vector.name)));
-    }
-    m_TrackPicker->setCurrentIndex(std::min(std::max(0, track), m_TrackPicker->count() - 1));
+    m_Tracks->refreshAfterReplay(
+        viewDocument().project, viewHistory().stamp(), viewHistory().documentHistory().assignmentCount(), replayed);
     m_Undo->setEnabled(viewHistory().canUndo());
     m_Redo->setEnabled(viewHistory().canRedo());
     setWindowModified(viewModified());
@@ -1345,22 +1596,25 @@ void MainWindow::refreshEditViews(int track)
 
 void MainWindow::refreshPlot()
 {
-    const bool vector = selectedVector().has_value();
-    m_PlotQuantity->setEnabled(!vector);
-    m_FitLine->setEnabled(!vector);
+    m_PlottedTrack = selectedActions().plot ? m_Tracks->current() : std::nullopt;
+    const bool available = m_PlottedTrack || !m_Tracks->current();
+    m_PlotQuantity->setEnabled(available);
+    m_FitLine->setEnabled(available);
     const auto quantity = static_cast<PlotQuantity>(m_PlotQuantity->currentData().toInt());
-    const auto track = m_TrackPicker->currentIndex();
+    // The plot still reads the legacy view (B3.4a), where the track is found by its identity.
+    const auto& masses = viewProject().pointMasses;
+    const auto plotted = m_PlottedTrack ? std::ranges::find(masses, m_PlottedTrack->track.value, &PointMass::id) : masses.end();
     const auto first = static_cast<std::size_t>(viewProject().clip.firstFrame);
     const auto offset = viewDocument().alignMovieToClip && first < viewDocument().movieFrameTimes.size()
                             ? viewProject().clip.startTimeMs / 1000.0 - viewDocument().movieFrameTimes.at(first)
                             : 0.0;
-    auto series = track >= 0 ? measurementPlot(viewProject(),
-                                               static_cast<std::size_t>(track),
-                                               quantity,
-                                               viewDocument().movieFrameTimes,
-                                               offset,
-                                               viewDocument().movieTimeBase)
-                             : PlotSeries{};
+    auto series = plotted != masses.end() ? measurementPlot(viewProject(),
+                                                            static_cast<std::size_t>(plotted - masses.begin()),
+                                                            quantity,
+                                                            viewDocument().movieFrameTimes,
+                                                            offset,
+                                                            viewDocument().movieTimeBase)
+                                          : PlotSeries{};
     const auto timeUnit = QString::fromStdString(series.timeUnit);
     const auto horizontal = series.timed ? tr("Time (%1)").arg(timeUnit) : tr("Frame");
     auto unit = series.calibrated ? QString::fromStdString(viewProject().lengthUnit) : tr("px");
@@ -1402,35 +1656,68 @@ void MainWindow::refreshPlot()
 
 void MainWindow::markAt(const QPointF& position)
 {
-    const auto track = m_TrackPicker->currentIndex();
-    if (track < 0 || !m_DisplayedFrame || m_DisplayedFrame->image.isNull())
+    if (!m_DisplayedFrame || m_DisplayedFrame->image.isNull())
     {
         return;
     }
-    if (selectedVector())
+    const auto frame = m_DisplayedFrame->number;
+    const auto key = m_Tracks->current();
+    const auto* track = requireTrack(key, &TrackActions::mark);
+    if (track == nullptr || !key)
     {
-        markVectorAt(position);
         return;
     }
-    const Mark mark{.frame = m_DisplayedFrame->number, .x = position.x(), .y = position.y()};
+    if (track->family() == model::Family::Vector)
+    {
+        markVectorAt(*key, position);
+        return;
+    }
+    const auto before = frameValue(*track, frame);
     stopAutoTracking();
     setPlaying(false);
-    if (viewHistory().markPointMass(liveProject(), static_cast<std::size_t>(track), mark))
+    if (writeFrame(*key, frame, before, model::FrameElement<model::Mark>{.value = {.x = position.x(), .y = position.y()}}))
     {
-        refreshEditViews(track);
         m_StepSlider->triggerAction(QSlider::SliderSingleStepAdd);
     }
 }
 
-std::optional<std::size_t> MainWindow::selectedVector() const
+bool MainWindow::writeFrame(const TrackKey& key, int frame, const model::CommandValue& before, const model::CommandValue& after)
 {
-    const auto index = m_TrackPicker->currentIndex();
-    if (index < 0 || static_cast<std::size_t>(index) < viewProject().pointMasses.size())
+    std::expected<void, model::CommandError> written = std::unexpected(model::CommandError{.code = model::CommandErrorCode::UnknownObject});
+    if (const auto* track = trackOf(key))
     {
-        return std::nullopt;
+        if (model::sameValue(before, after) && model::sameValue(frameValue(*track, frame), after))
+        {
+            return true; // Marking the same place again is no edit, but it still goes on to the next step.
+        }
+        const auto command = frameEdit(liveProject(), key.track, frame, before, after);
+        written = command ? viewHistory().apply(liveProject(), *command) : std::unexpected(command.error());
     }
-    const auto vector = static_cast<std::size_t>(index) - viewProject().pointMasses.size();
-    return vector < viewProject().vectors.size() ? std::optional(vector) : std::nullopt;
+    refreshEditViews();
+    if (!written)
+    {
+        statusBar()->showMessage(refusalText(written.error()));
+    }
+    return written.has_value();
+}
+
+void MainWindow::createTrack(model::Family family, const std::string& name, const QString& hint)
+{
+    const auto insert = model::createTrack(liveProject(), family, name);
+    if (!insert)
+    {
+        statusBar()->showMessage(tr("This experiment cannot hold any more tracks."));
+        return;
+    }
+    const auto created = viewHistory().apply(liveProject(), *insert);
+    refreshEditViews();
+    if (!created)
+    {
+        statusBar()->showMessage(refusalText(created.error()));
+        return;
+    }
+    static_cast<void>(m_Tracks->select({.document = documentKey(), .track = insert->object.id}));
+    statusBar()->showMessage(hint);
 }
 
 void MainWindow::cancelVectorMark()
@@ -1443,10 +1730,10 @@ void MainWindow::cancelVectorMark()
     }
 }
 
-void MainWindow::markVectorAt(const QPointF& position)
+void MainWindow::markVectorAt(const TrackKey& key, const QPointF& position)
 {
-    const auto vector = selectedVector();
-    if (!vector || !m_DisplayedFrame)
+    const auto* track = trackOf(key);
+    if (track == nullptr || !m_DisplayedFrame)
     {
         return;
     }
@@ -1455,166 +1742,248 @@ void MainWindow::markVectorAt(const QPointF& position)
     setPlaying(false);
     if (!m_VectorTail)
     {
-        m_VectorTail = position;
+        m_VectorTail = VectorTail{.track = key, .frame = frame, .before = frameValue(*track, frame), .position = position};
         m_Video->setCalibrationPoint(position);
         statusBar()->showMessage(tr("Shift-click the vector tip. Escape cancels."));
         return;
     }
-    const VectorSample sample{.frame = frame,
-                              .tailX = m_VectorTail->x(),
-                              .tailY = m_VectorTail->y(),
-                              .componentX = position.x() - m_VectorTail->x(),
-                              .componentY = position.y() - m_VectorTail->y()};
-    if (viewHistory().markVector(liveProject(), *vector, sample))
+    const auto tail = *m_VectorTail;
+    cancelVectorMark(); // Before the edit, whose message stays.
+    if (tail.track != key || tail.frame != frame)
     {
-        refreshEditViews(m_TrackPicker->currentIndex());
+        statusBar()->showMessage(staleText());
+        return;
+    }
+    const model::VectorSample sample{.xTail = tail.position.x(),
+                                     .yTail = tail.position.y(),
+                                     .xComponent = position.x() - tail.position.x(),
+                                     .yComponent = position.y() - tail.position.y()};
+    if (writeFrame(key, frame, tail.before, model::FrameElement<model::VectorSample>{.value = sample}))
+    {
         m_StepSlider->triggerAction(QSlider::SliderSingleStepAdd);
     }
 }
 
-void MainWindow::renameSelectedPointMass()
+void MainWindow::renameTrack(std::optional<TrackKey> key)
 {
-    const auto selected = m_TrackPicker->currentIndex();
-    if (selected < 0)
+    const auto* track = requireTrack(key, &TrackActions::edit);
+    if (track == nullptr || !key)
     {
         return;
     }
     stopAutoTracking();
     setPlaying(false);
-    const auto index = static_cast<std::size_t>(selected);
-    const auto vector = selectedVector();
-    const auto before = QString::fromStdString(vector ? viewProject().vectors.at(*vector).name : viewProject().pointMasses.at(index).name);
-    const auto request = m_RequestGeneration.load();
-    bool accepted = false;
-    const auto after = QInputDialog::getText(this, tr("Rename track"), tr("Track name"), QLineEdit::Normal, before, &accepted).trimmed();
-    if (!accepted || request != m_RequestGeneration || before == after)
+    const auto before = model::fieldValue(*track->value, "name").value_or(model::CommandValue{});
+    const auto current = QString::fromStdString(model::graphLabel(*track).value_or(std::string()));
+    auto typed = current;
+    QString problem;
+    while (true)
     {
-        return;
-    }
-    if (vector ? viewHistory().renameVector(liveProject(), *vector, after.toStdString())
-               : viewHistory().renamePointMass(liveProject(), index, after.toStdString()))
-    {
-        refreshEditViews(selected);
-    }
-    else
-    {
-        statusBar()->showMessage(tr("Choose a unique, nonempty track name."));
+        bool accepted = false;
+        const auto label = problem.isEmpty() ? tr("Track name") : problem + '\n' + tr("Track name");
+        typed = QInputDialog::getText(this, tr("Rename track"), label, QLineEdit::Normal, typed, &accepted);
+        const auto name = typed.trimmed();
+        // Not accepted also means that this window is gone, if it was destroyed while the dialog was open. A name from a
+        // file can have spaces at its ends, so accepting it as it is must not trim it.
+        if (!accepted || typed == current || name == current)
+        {
+            return;
+        }
+        std::expected<void, model::CommandError> renamed =
+            std::unexpected(model::CommandError{.code = model::CommandErrorCode::UnknownObject});
+        if (trackOf(*key) != nullptr)
+        {
+            renamed = viewHistory().apply(
+                liveProject(), model::SetField{.object = key->track, .field = "name", .before = before, .after = name.toStdString()});
+        }
+        if (renamed || isStale(renamed.error().code))
+        {
+            refreshEditViews();
+            if (!renamed)
+            {
+                statusBar()->showMessage(refusalText(renamed.error()));
+            }
+            return;
+        }
+        problem = refusalText(renamed.error()); // The dialog opens again with the typed name and why it was refused.
     }
 }
 
-void MainWindow::removeSelectedPointMass()
+void MainWindow::removeTrack(std::optional<TrackKey> key)
 {
-    const auto selected = m_TrackPicker->currentIndex();
-    const auto vector = selectedVector();
-    if (selected >= 0 && (vector ? viewHistory().removeVector(liveProject(), *vector)
-                                 : viewHistory().removePointMass(liveProject(), static_cast<std::size_t>(selected))))
-    {
-        stopAutoTracking();
-        setPlaying(false);
-        refreshEditViews(selected);
-    }
-}
-
-void MainWindow::setSelectedPointMassValue()
-{
-    const auto selected = m_TrackPicker->currentIndex();
-    if (selected < 0 || selectedVector())
+    if (requireTrack(key, &TrackActions::edit) == nullptr || !key)
     {
         return;
     }
     stopAutoTracking();
     setPlaying(false);
-    const auto index = static_cast<std::size_t>(selected);
-    const auto request = m_RequestGeneration.load();
-    const auto before = viewProject().pointMasses.at(index).mass;
+    const auto removed = viewHistory().apply(liveProject(), model::Remove{.object = key->track});
+    refreshEditViews();
+    if (!removed)
+    {
+        statusBar()->showMessage(refusalText(removed.error()));
+    }
+}
+
+void MainWindow::setTrackMass(std::optional<TrackKey> key)
+{
+    const auto* track = requireTrack(key, &TrackActions::mass);
+    const auto* state = track != nullptr ? std::get_if<model::PointMassState>(track->value.get()) : nullptr;
+    if (state == nullptr || !key)
+    {
+        return;
+    }
+    stopAutoTracking();
+    setPlaying(false);
+    const auto before = model::fieldValue(*track->value, "mass").value_or(model::CommandValue{});
+    const auto current = model::loadedMass(*state);
     const auto massUnit = QString::fromStdString(viewProject().massUnit);
     const auto label = massUnit.isEmpty() ? tr("Mass") : tr("Mass (%1)").arg(massUnit);
-    // The dialog keeps ambiguous or invalid text open for correction; its OK button accepts only a positive mass.
-    const auto mass = askNumber(this,
-                                tr("Set point-mass value"),
-                                "<qt>" + label.toHtmlEscaped() + "</qt>",
-                                before,
-                                std::numeric_limits<double>::denorm_min(),
-                                std::numeric_limits<double>::max(),
-                                tr("Enter a finite, positive mass."));
-    if (!mass || request != m_RequestGeneration || *mass == before)
+    auto shown = current;
+    QString problem;
+    while (true)
+    {
+        // The dialog keeps ambiguous or invalid text open for correction; its OK button accepts only a positive mass.
+        const auto heading = (problem.isEmpty() ? QString{} : problem.toHtmlEscaped() + "<br>") + label.toHtmlEscaped();
+        const auto mass = askNumber(this,
+                                    tr("Set point-mass value"),
+                                    "<qt>" + heading + "</qt>",
+                                    shown,
+                                    std::numeric_limits<double>::denorm_min(),
+                                    std::numeric_limits<double>::max(),
+                                    tr("Enter a finite, positive mass."));
+        // No number also means that this window is gone, if it was destroyed while the dialog was open.
+        if (!mass || *mass == current)
+        {
+            return;
+        }
+        std::expected<void, model::CommandError> changed =
+            std::unexpected(model::CommandError{.code = model::CommandErrorCode::UnknownObject});
+        if (trackOf(*key) != nullptr)
+        {
+            changed = viewHistory().apply(liveProject(),
+                                          model::SetField{.object = key->track, .field = "mass", .before = before, .after = *mass});
+        }
+        if (changed || isStale(changed.error().code))
+        {
+            refreshEditViews();
+            if (!changed)
+            {
+                statusBar()->showMessage(refusalText(changed.error()));
+            }
+            return;
+        }
+        problem = refusalText(changed.error()); // The dialog opens again with the typed mass and why it was refused.
+        shown = *mass;
+    }
+}
+
+void MainWindow::showTrackMenu(const QPoint& position)
+{
+    const auto key = m_Tracks->tracks().keyAt(m_TrackList->indexAt(position).row());
+    if (!key)
     {
         return;
     }
-    if (viewHistory().setPointMassValue(liveProject(), index, *mass))
+    const auto* track = trackOf(*key);
+    if (track == nullptr)
     {
-        refreshEditViews(selected);
+        refreshEditViews();
+        statusBar()->showMessage(staleText());
+        return;
     }
-    else
+    const auto actions = trackActions(track->family());
+    auto* menu = new QMenu(this);
+    menu->setObjectName("trackRowMenu");
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    if (!actions.edit)
     {
-        statusBar()->showMessage(tr("Enter a finite, positive mass."));
+        menu->addAction(TrackListModel::readOnlyReason())->setEnabled(false);
     }
+    const auto add = [&](const char* name, const QString& text, bool enabled, void (MainWindow::*run)(std::optional<TrackKey>))
+    {
+        auto* action = menu->addAction(text);
+        action->setObjectName(name);
+        action->setEnabled(enabled);
+        // The row's track when the menu opened, whatever is selected or listed there when an item is chosen.
+        connect(action, &QAction::triggered, this, [this, key, run] { (this->*run)(key); });
+    };
+    add("renameRowTrack", tr("&Rename track…"), actions.edit, &MainWindow::renameTrack);
+    if (actions.mass)
+    {
+        add("setRowMass", tr("Set &mass…"), true, &MainWindow::setTrackMass);
+    }
+    add("removeRowTrack", tr("&Delete track"), actions.edit, &MainWindow::removeTrack);
+    menu->popup(m_TrackList->viewport()->mapToGlobal(position));
 }
 
 void MainWindow::removeCurrentMark()
 {
     const auto displayed = m_DisplayedFrame;
-    const auto selected = m_TrackPicker->currentIndex();
-    const auto vector = selectedVector();
-    if (selected >= 0 && displayed &&
-        (vector ? viewHistory().removeVectorSample(liveProject(), *vector, displayed->number)
-                : viewHistory().removeMark(liveProject(), static_cast<std::size_t>(selected), displayed->number)))
+    if (!displayed)
     {
-        stopAutoTracking();
-        setPlaying(false);
-        refreshEditViews(selected);
+        return;
     }
+    const auto key = m_Tracks->current();
+    const auto* track = requireTrack(key, &TrackActions::mark);
+    if (track == nullptr || !key)
+    {
+        return;
+    }
+    const auto before = frameValue(*track, displayed->number);
+    if (std::holds_alternative<std::monostate>(before))
+    {
+        return;
+    }
+    stopAutoTracking();
+    setPlaying(false);
+    static_cast<void>(writeFrame(*key, displayed->number, before, {})); // It reports a refusal itself.
 }
 
 void MainWindow::updatePointMassActions()
 {
-    const auto displayed = m_DisplayedFrame;
-    const auto selected = m_TrackPicker->currentIndex();
-    const bool hasTrack = selected >= 0;
-    m_RenamePointMass->setEnabled(hasTrack);
-    const auto vector = selectedVector();
-    m_SetPointMass->setEnabled(hasTrack && !vector);
-    m_RemovePointMass->setEnabled(hasTrack);
-    const bool hasMark =
-        hasTrack && displayed &&
-        (vector ? std::ranges::binary_search(viewProject().vectors.at(*vector).samples, displayed->number, {}, &VectorSample::frame)
-                : std::ranges::binary_search(
-                      viewProject().pointMasses.at(static_cast<std::size_t>(selected)).marks, displayed->number, {}, &Mark::frame));
-    m_RemoveMark->setEnabled(hasMark);
+    const auto key = m_Tracks->current();
+    const auto* track = key ? trackOf(*key) : nullptr;
+    const auto actions = selectedActions();
+    m_RenamePointMass->setEnabled(actions.edit);
+    m_SetPointMass->setEnabled(actions.mass);
+    m_RemovePointMass->setEnabled(actions.edit);
+    m_RemoveMark->setEnabled(track != nullptr && actions.mark && m_DisplayedFrame &&
+                             !std::holds_alternative<std::monostate>(frameValue(*track, m_DisplayedFrame->number)));
 }
 
 void MainWindow::repeatPreviousMark()
 {
     const auto displayed = m_DisplayedFrame;
-    const auto track = m_TrackPicker->currentIndex();
-    if (track < 0 || !displayed)
+    if (!displayed)
     {
         return;
     }
-    if (const auto vector = selectedVector())
+    const auto key = m_Tracks->current();
+    const auto* track = requireTrack(key, &TrackActions::mark);
+    if (track == nullptr || !key)
     {
-        const auto& samples = viewProject().vectors.at(*vector).samples;
-        const auto previous = std::ranges::lower_bound(samples, displayed->number, {}, &VectorSample::frame);
-        if (previous != samples.begin() && !displayed->image.isNull())
+        return;
+    }
+    if (const auto* vector = std::get_if<model::VectorState>(track->value.get()))
+    {
+        const auto previous = previousElement(vector->samples, displayed->number);
+        if (previous && !displayed->image.isNull())
         {
-            auto sample = *std::prev(previous);
-            sample.frame = displayed->number;
+            const auto before = frameValue(*track, displayed->number);
             stopAutoTracking();
             setPlaying(false);
-            if (viewHistory().markVector(liveProject(), *vector, sample))
+            if (writeFrame(*key, displayed->number, before, model::FrameElement<model::VectorSample>{.value = *previous}))
             {
-                refreshEditViews(track);
                 m_StepSlider->triggerAction(QSlider::SliderSingleStepAdd);
             }
         }
         return;
     }
-    const auto& marks = viewProject().pointMasses.at(static_cast<std::size_t>(track)).marks;
-    const auto previous = std::ranges::lower_bound(marks, displayed->number, {}, &Mark::frame);
-    if (previous != marks.begin())
+    const auto* mass = std::get_if<model::PointMassState>(track->value.get());
+    if (const auto previous = mass != nullptr ? previousElement(mass->marks, displayed->number) : std::nullopt)
     {
-        const auto& mark = *std::prev(previous);
-        markAt({mark.x, mark.y});
+        markAt({previous->x, previous->y});
     }
 }
 
@@ -1654,13 +2023,19 @@ void MainWindow::pickAxesPoint(const QPointF& position)
     }
     if (!m_AxesOrigin)
     {
-        m_AxesOrigin = position;
+        m_AxesOrigin = PickedPoint{.position = position, .start = calibrationStart()};
         m_Video->setCalibrationPoint(position);
         statusBar()->showMessage(tr("Click a point along the positive x axis."));
         return;
     }
-    const auto origin = *m_AxesOrigin;
     const auto currentFrame = m_DisplayedFrame->number;
+    const auto origin = m_AxesOrigin->position;
+    if (m_AxesOrigin->start != calibrationStart())
+    {
+        m_EditAxes->setChecked(false); // Forgets the origin.
+        statusBar()->showMessage(staleText());
+        return;
+    }
     if (!viewHistory().setCoordinateAxes(
             liveProject(),
             {.frame = currentFrame, .originX = origin.x(), .originY = origin.y(), .positiveX = position.x(), .positiveY = position.y()}))
@@ -1669,8 +2044,16 @@ void MainWindow::pickAxesPoint(const QPointF& position)
         return;
     }
     m_EditAxes->setChecked(false);
-    refreshEditViews(m_TrackPicker->currentIndex());
+    refreshEditViews();
     statusBar()->showMessage(tr("Coordinate axes updated."));
+}
+
+MainWindow::CalibrationStart MainWindow::calibrationStart()
+{
+    return {.document = documentKey(),
+            .calibration = viewProject().calibration,
+            .lengthUnit = viewProject().lengthUnit,
+            .request = m_RequestGeneration.load()};
 }
 
 void MainWindow::beginMeasurement(bool angle)
@@ -1774,19 +2157,26 @@ void MainWindow::pickCalibrationPoint(const QPointF& position)
     }
     if (!m_CalibrationFirst)
     {
-        m_CalibrationFirst = position;
+        m_CalibrationFirst = PickedPoint{.position = position, .start = calibrationStart()};
         m_Video->setCalibrationPoint(position);
         statusBar()->showMessage(tr("Click the second calibration endpoint."));
         return;
     }
-    const auto delta = position - *m_CalibrationFirst;
+    const auto frame = m_DisplayedFrame->number;
+    const auto imageSize = m_DisplayedFrame->image.size();
+    const auto delta = position - m_CalibrationFirst->position;
+    const auto start = m_CalibrationFirst->start;
+    if (start != calibrationStart())
+    {
+        m_Calibrate->setChecked(false); // Forgets the first endpoint.
+        statusBar()->showMessage(staleText());
+        return;
+    }
     if (delta.isNull())
     {
         statusBar()->showMessage(tr("Choose a different calibration endpoint."));
         return;
     }
-    const auto frame = m_DisplayedFrame->number;
-    const auto imageSize = m_DisplayedFrame->image.size();
 
     QDialog dialog(this);
     dialog.setObjectName("calibrationDialog");
@@ -1814,6 +2204,12 @@ void MainWindow::pickCalibrationPoint(const QPointF& position)
     {
         return;
     }
+    if (start != calibrationStart())
+    {
+        refreshEditViews();
+        statusBar()->showMessage(staleText());
+        return;
+    }
 
     const auto knownLength = parseUserNumber(length->text(), length->locale());
     if (knownLength && viewHistory().calibrateDistance(liveProject(),
@@ -1825,7 +2221,7 @@ void MainWindow::pickCalibrationPoint(const QPointF& position)
                                                         .defaultOriginY = imageSize.height() / 2.0,
                                                         .unit = unit->text().trimmed().toStdString()}))
     {
-        refreshEditViews(m_TrackPicker->currentIndex());
+        refreshEditViews();
         statusBar()->showMessage(tr("Calibration updated."));
     }
     else
@@ -2411,23 +2807,24 @@ void MainWindow::setPlaying(bool playing)
 void MainWindow::updateAutoTrackerAction()
 {
     m_AutoTracker->setEnabled(m_AutoTrack.has_value() ||
-                              (m_TrackPicker->currentIndex() >= 0 && !selectedVector() && m_DisplayedFrame &&
-                               !m_DisplayedFrame->image.isNull() && m_StepSlider->value() < m_StepSlider->maximum()));
+                              (selectedActions().autoTrack && m_DisplayedFrame && !m_DisplayedFrame->image.isNull() &&
+                               m_StepSlider->value() < m_StepSlider->maximum()));
 }
 
 void MainWindow::startAutoTracking()
 {
-    const auto track = m_TrackPicker->currentIndex();
-    if (track < 0 || selectedVector() || !m_DisplayedFrame || m_StepSlider->value() >= m_StepSlider->maximum())
+    const auto key = m_Tracks->current();
+    const auto* track = requireTrack(key, &TrackActions::autoTrack);
+    const auto* mass = track != nullptr ? std::get_if<model::PointMassState>(track->value.get()) : nullptr;
+    if (mass == nullptr || !key || !m_DisplayedFrame || m_StepSlider->value() >= m_StepSlider->maximum())
     {
         stopAutoTracking();
         return;
     }
     const auto& frame = *m_DisplayedFrame;
-    const auto& marks = viewProject().pointMasses.at(static_cast<std::size_t>(track)).marks;
-    const auto mark = std::ranges::lower_bound(marks, frame.number, {}, &Mark::frame);
-    if (mark == marks.end() || mark->frame != frame.number || mark->x < 0.0 || mark->x >= frame.image.width() || mark->y < 0.0 ||
-        mark->y >= frame.image.height())
+    const auto* found = mass->marks.find(frame.number);
+    const auto mark = found != nullptr ? std::optional(found->value) : std::nullopt;
+    if (!mark || mark->x < 0.0 || mark->x >= frame.image.width() || mark->y < 0.0 || mark->y >= frame.image.height())
     {
         stopAutoTracking(tr("Mark a point mass on this frame to start AutoTracker."));
         return;
@@ -2439,8 +2836,7 @@ void MainWindow::startAutoTracking()
         stopAutoTracking(tr("Choose a textured point away from the edge of the image."));
         return;
     }
-    m_AutoTrack =
-        AutoTrackSession{.pattern = *pattern, .track = static_cast<std::size_t>(track), .lastFrame = frame.number, .predicted = center};
+    m_AutoTrack = AutoTrackSession{.pattern = *pattern, .track = *key, .lastFrame = frame.number, .predicted = center};
     if (m_Workspace)
         m_TrackingJob = m_Workspace->session().beginJob(m_WorkspaceDocument, WorkspaceJob::AutoTrack);
     cancelMeasurement();
@@ -2483,8 +2879,13 @@ void MainWindow::autoTrackFrame(const ImageFrame& frame)
         stopAutoTracking(tr("AutoTracker stopped because the next clip frame was unavailable."));
         return;
     }
-    const auto& marks = viewProject().pointMasses.at(session.track).marks;
-    if (std::ranges::binary_search(marks, frame.number, {}, &Mark::frame))
+    const auto* track = trackOf(session.track);
+    if (track == nullptr)
+    {
+        stopAutoTracking(tr("AutoTracker stopped because its track is no longer in this experiment."));
+        return;
+    }
+    if (!std::holds_alternative<std::monostate>(frameValue(*track, frame.number)))
     {
         stopAutoTracking(tr("AutoTracker stopped at an existing mark."));
         return;
@@ -2524,12 +2925,33 @@ void MainWindow::applyAutoTrackMatch(int frame, const std::optional<QPoint>& poi
         stopAutoTracking(tr("AutoTracker could not find a reliable match. Mark this frame to continue."));
         return;
     }
-    auto& session = *m_AutoTrack;
-    session.lastFrame = frame;
-    session.predicted = *point;
-    viewHistory().markPointMass(
-        liveProject(), session.track, {.frame = frame, .x = static_cast<double>(point->x()), .y = static_cast<double>(point->y())});
-    refreshEditViews(static_cast<int>(session.track));
+    // The match belongs to the run's own track and to a frame that had no mark, whatever happened while it was found.
+    const auto key = m_AutoTrack->track;
+    const bool live = trackOf(key) != nullptr;
+    const model::FrameElement<model::Mark> mark{.value = {.x = static_cast<double>(point->x()), .y = static_cast<double>(point->y())}};
+    const auto command = live ? frameEdit(liveProject(), key.track, frame, {}, mark)
+                              : std::unexpected(model::CommandError{.code = model::CommandErrorCode::UnknownObject});
+    const auto marked = command ? viewHistory().apply(liveProject(), *command) : std::unexpected(command.error());
+    if (!marked)
+    {
+        stopAutoTracking();
+        refreshEditViews();
+        statusBar()->showMessage(!live ? tr("AutoTracker stopped because its track is no longer in this experiment.")
+                                 : marked.error().code == model::CommandErrorCode::StaleValue
+                                     ? tr("AutoTracker stopped at an existing mark.")
+                                     : refusalText(marked.error()));
+        return;
+    }
+    if (m_AutoTrack)
+    {
+        m_AutoTrack->lastFrame = frame;
+        m_AutoTrack->predicted = *point;
+    }
+    refreshEditViews();
+    if (!m_AutoTrack)
+    {
+        return; // The refresh selected another track, which stops the run.
+    }
     if (m_StepSlider->value() == m_StepSlider->maximum())
     {
         stopAutoTracking(tr("AutoTracker reached the end of the clip."));
