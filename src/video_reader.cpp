@@ -158,10 +158,11 @@ std::int64_t seekBytes(void* opaque, std::int64_t offset, int whence)
     const auto mode = whence & ~AVSEEK_FORCE;
     if (mode == AVSEEK_SIZE)
     {
-        return source.file->size();
+        return source.size;
     }
 
-    // AVIO translates seeks into absolute positions. Local QFile inputs always report their size.
+    // AVIO translates seeks into absolute positions. A demuxer can ask for a position before the start, from damaged
+    // data for example. That is refused, but no read has failed.
     if (mode != SEEK_SET || offset < 0)
     {
         return AVERROR(EINVAL);
