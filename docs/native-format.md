@@ -300,7 +300,8 @@ Real Tracker archives contain names that must never be extracted: OSP `JarTool.c
 names such as `C:/Users/<author>/Desktop/.../videos/a.mp4` in Tracker 6.1.x exports, and macOS Finder
 adds `Icon\r` files. A name is unsafe when it is absolute or has a drive-letter/UNC prefix, contains `\`,
 `:` or another reserved character, has an empty, `.`, `..` or trailing-dot/space segment, contains a control
-character, a replacement character (U+FFFD) or a reserved device name, or exceeds 512 characters. A name
+character, a replacement character (U+FFFD) or a reserved device name, exceeds 512 characters, or has a segment
+that does not stay the same when it is stored as UTF-8 and read back. A name
 that is not UTF-8 at all is a different case: it refuses the archive, as it does in Tracker
 ([member-name encoding](#member-name-encoding)). As Windows archivers expect, libarchive first
 reads a name whose only separators are `\` with `/` separators; the writer uses the same spelling. The
