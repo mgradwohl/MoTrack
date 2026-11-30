@@ -234,6 +234,14 @@ Known limits:
   first point. **MoTrack does not shift x by itself,** because that would change what A means. In one of 12,900
   recorded lines, with x from 1,000,000 to 1,000,003, a curve 1e-6 of the rms worse than the line was still
   `Fitted`.
+- **User's starts with a large offset in y:** with an offset of 100,000 or more, and y that changed by 0.3 to 71,
+  the minimizers often stopped before the minimum in tests. The likely cause is that they compare their steps with
+  the size of all parameters together ([#406](https://github.com/mgradwohl/MoTrack/issues/406)). This has not been
+  confirmed. The result is then `NotConverged`. Fits from scratch have this problem much less, because their start
+  is already close to the best curve. **Subtract a constant from y, or fit from scratch.** Of 2,160 generated fits
+  from users' values, 720 had an offset of 100,000 or 1,000,000. Of those, 129 were `Fitted`. The error of B was
+  above its uncertainty in 1 of them (2.7 times), with noise of 1e-5. Before the search started with smaller steps,
+  it was above in 45 of 269, by up to 17 times.
 - **Very fast rates:** the guess does not try rates above about 120 divided by the range of x, unless the rate
   through the three points is faster.
 - **Exact data with y in the millions or above** can be `NotImproved`, although the guess is right to within

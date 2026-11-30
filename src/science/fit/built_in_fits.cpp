@@ -937,8 +937,12 @@ double exponentialRmsAtRate(std::span<const double> x, std::span<const double> y
 double lowestExponentialRmsNear(
     std::span<const double> x, std::span<const double> y, double rate, double own, const std::function<bool(std::size_t)>& poll)
 {
-    constexpr double FIRST_STEP = 1e-4;
-    constexpr int STEPS = 17; // Each one doubles, so the last one is 6.6, a factor of 700.
+    // Relative to the rate. At 7.8e-7, it is a little smaller than the tolerance of the minimizers, 1e-6. At large
+    // offsets in y they can stop further away, and for data with little noise, even 4e-5 of the rate can be many of its
+    // uncertainties. A step of 2e-7 would also refuse rates that are as close as the minimizers can get to them for
+    // ordinary data.
+    constexpr double FIRST_STEP = 1e-4 / 128;
+    constexpr int STEPS = 24; // Each one doubles, so the last one is 6.6, a factor of 700.
     constexpr double RISE = 1e-9;
     // Of |rate| * (range of x): no change is left by then between most points. It only ends the search, and no test
     // needs it. For points closer together than range / 700, faster rates are not compared.

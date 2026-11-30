@@ -2195,10 +2195,53 @@ TEST(CurveFit, CorrectedExponentialKeepsAMinimumBesideASmallRise)
     }
 }
 
+TEST(CurveFit, CorrectedExponentialFromAUserStartIsCloseForLargeOffsets)
+{
+    // With a large offset in y and little noise, the minimizers stop before they reach the minimum, close to it but many
+    // uncertainties of B away. Such a result must not be Fitted, whose uncertainties would hide that. The best B is the
+    // one of a fit from scratch to the same data without the offset, which is subtracted after rounding.
+    std::size_t refused = 0;
+    std::size_t fitted = 0;
+    for (const double offset : {0.0, 1e4, 1e5, 1e6})
+    {
+        for (const double rate : {-3.0, -1.5, -0.5, 0.5, 1.2})
+        {
+            for (const double amplitude : {2.0, -2.0, 0.3})
+            {
+                for (const std::size_t count : {12U, 31U, 60U})
+                {
+                    SCOPED_TRACE(testing::Message() << offset << ' ' << rate << ' ' << amplitude << ' ' << count);
+                    const auto x = grid(0, 3.0 / static_cast<double>(count - 1), count);
+                    auto y = wiggle(evaluate(builtInFit(BuiltInFit::Exponential), std::vector<double>{amplitude, rate, 0.5}, x), 1e-4);
+                    std::ranges::transform(y, y.begin(), [offset](double value) { return offset + value; });
+                    std::vector<double> without;
+                    std::ranges::transform(y, std::back_inserter(without), [offset](double value) { return value - offset; });
+                    const FitResult best = fitCurve(builtInFit(BuiltInFit::Exponential), x, without);
+                    ASSERT_EQ(best.status, FitStatus::Fitted);
+                    const FitResult result = fitCurve(exponentialWith({amplitude * 1.05, rate * 0.95, offset + 0.525}),
+                                                      x,
+                                                      y,
+                                                      options(FitDialect::Corrected, FitStart::FromCurrent));
+                    if (result.status != FitStatus::Fitted)
+                    {
+                        EXPECT_GE(offset, 1e5);
+                        ++refused;
+                        continue;
+                    }
+                    ++fitted;
+                    EXPECT_LT(std::abs(result.parameters[1] - best.parameters[1]), best.uncertainties.at(1));
+                }
+            }
+        }
+    }
+    EXPECT_GT(refused, 45u);
+    EXPECT_GT(fitted, 90u);
+}
+
 TEST(CurveFit, CorrectedExponentialSearchStartsCloseToTheRate)
 {
-    // Exact data, and a rate that is 0.3 % off. The best rate is much closer than 1 %, so a search that started with a
-    // step that large would pass it and find nothing lower.
+    // Exact data, and a rate that is 3e-6 to 0.3 % off. A search whose first step is much larger than that passes the
+    // best rate and finds nothing lower. With steps that double, one of them ends at most a third of the way off.
     const FitFunction f = builtInFit(BuiltInFit::Exponential);
     const auto never = [](std::size_t)
     {
@@ -2208,13 +2251,13 @@ TEST(CurveFit, CorrectedExponentialSearchStartsCloseToTheRate)
     for (const double rate : {-1.5, 0.8})
     {
         const auto y = evaluate(f, std::vector<double>{2, rate, 0.5}, x);
-        for (const double factor : {0.997, 1.003})
+        for (const double factor : {0.997, 1.003, 1 - 3e-5, 1 + 3e-5, 1 - 3e-6, 1 + 3e-6})
         {
             SCOPED_TRACE(testing::Message() << rate << " * " << factor);
             const double off = rate * factor;
             const double own = motrack::science::fit_detail::exponentialRmsAtRate(x, y, off, never);
-            EXPECT_GT(own, 1e-5);
-            EXPECT_LT(motrack::science::fit_detail::lowestExponentialRmsNear(x, y, off, own, never), own / 5);
+            EXPECT_GT(own, 1e-8);
+            EXPECT_LT(motrack::science::fit_detail::lowestExponentialRmsNear(x, y, off, own, never), own / 2);
         }
     }
 }
