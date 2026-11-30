@@ -78,6 +78,10 @@ struct Fault
     /// Refuse seeks behind the end and report a file error, as some file systems do for very large positions.
     bool refusePastEnd = false;
     int refusedPastEnd = 0;
+    /// Reads that start here or later fail: with -1, or with this many bytes (0 or more) and a file error.
+    std::optional<qint64> failReadsFrom;
+    std::optional<qint64> failedReadResult;
+    int failedReads = 0;
     /// Called before each read.
     std::function<void()> onRead;
     /// The size of the block, and the most bytes that one read returns.
@@ -111,7 +115,7 @@ class FaultyFile : public QFile
         if (pastEnd && m_Fault->refusePastEnd)
         {
             ++m_Fault->refusedPastEnd;
-            (void)resize(QFile::size()); // Sets error(), as below.
+            setFileError();
             return false;
         }
         if (!pastEnd && m_Fault->armed && m_Fault->kind == Fault::Kind::Seek && position >= m_Fault->block)
@@ -133,6 +137,15 @@ class FaultyFile : public QFile
             m_Fault->onRead();
         size = std::min(size, m_Fault->mostRead);
         const auto position = pos();
+        if (m_Fault->failReadsFrom && position >= *m_Fault->failReadsFrom)
+        {
+            ++m_Fault->failedReads;
+            if (!m_Fault->failedReadResult)
+                return -1;
+            std::fill_n(data, *m_Fault->failedReadResult, 'x');
+            setFileError();
+            return *m_Fault->failedReadResult;
+        }
         const auto end = m_Fault->block + m_Fault->size;
         if (!m_Fault->armed || m_Fault->kind == Fault::Kind::Seek || position + size <= m_Fault->block)
             return QFile::readData(data, size);
@@ -152,7 +165,7 @@ class FaultyFile : public QFile
         if (m_Fault->kind != Fault::Kind::Partial)
             return -1;
         const auto read = QFile::readData(data, std::min(size, end - position));
-        (void)resize(QFile::size()); // Fails because the file is only open for reading, and sets error().
+        setFileError();
         return read;
     }
 
@@ -160,6 +173,16 @@ class FaultyFile : public QFile
     void noteUse()
     {
         m_Fault->usesAfterFailure += m_Failed ? 1 : 0;
+    }
+
+    /// Makes QFile report an error. Mapping nothing fails everywhere and does not move the position. A failed resize()
+    /// also reports an error, but can move it.
+    void setFileError()
+    {
+        const auto position = pos();
+        EXPECT_EQ(map(0, 0), nullptr);
+        EXPECT_NE(error(), QFileDevice::NoError);
+        EXPECT_EQ(pos(), position);
     }
 
     void fail()
@@ -820,6 +843,49 @@ TEST(MovieSource, ARefusedSeekBehindTheEndIsNoReadFailure)
         EXPECT_EQ(motrack::detail::seekBytes(&source, 10, SEEK_SET), AVERROR(EIO));
         EXPECT_TRUE(source.failed);
     }
+}
+
+/// A seek behind the end can work where a read then fails, for example if the position plus the length is too large. No
+/// data of the movie can be missing there. At the end, inside the file, or with some bytes, such a read is a failure.
+TEST(MovieSource, OnlyAFailedReadBehindTheEndWithoutDataIsTheEnd)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("bytes");
+    QFile written(path);
+    ASSERT_TRUE(written.open(QIODevice::WriteOnly));
+    ASSERT_EQ(written.write("0123456789"), 10);
+    written.close();
+    for (const auto mode : {QIODevice::OpenMode(QIODevice::Unbuffered), QIODevice::OpenMode(QIODevice::NotOpen)})
+        for (const auto result : {std::optional<qint64>{}, std::optional<qint64>{0}, std::optional<qint64>{2}})
+            for (const std::int64_t position : {std::int64_t{5}, std::int64_t{10}, std::int64_t{11}, std::int64_t{1} << 40})
+            {
+                SCOPED_TRACE(testing::Message()
+                             << "mode " << mode.toInt() << ", result " << result.value_or(-1) << ", position " << position);
+                const auto fault = std::make_shared<Fault>();
+                motrack::detail::MovieSource source{.file = std::make_unique<FaultyFile>(path, fault, mode), .size = 10};
+                ASSERT_TRUE(source.file->open(QIODevice::ReadOnly));
+                std::array<std::uint8_t, 4> buffer{};
+                const auto read = [&]
+                {
+                    return motrack::detail::readBytes(&source, buffer.data(), static_cast<int>(buffer.size()));
+                };
+                ASSERT_EQ(motrack::detail::seekBytes(&source, position, SEEK_SET), position);
+                fault->failReadsFrom = position;
+                fault->failedReadResult = result;
+                const bool end = position > 10 && result.value_or(-1) <= 0;
+                EXPECT_EQ(read(), end ? AVERROR_EOF : AVERROR(EIO));
+                EXPECT_GT(fault->failedReads, 0);
+                EXPECT_EQ(source.failed, !end);
+                if (end)
+                {
+                    EXPECT_EQ(source.file->error(), QFileDevice::NoError);
+                    EXPECT_EQ(motrack::detail::seekBytes(&source, 4, SEEK_SET), 4);
+                    fault->failReadsFrom.reset();
+                    ASSERT_EQ(read(), 4);
+                    EXPECT_EQ(buffer[0], '4');
+                    EXPECT_FALSE(source.failed);
+                }
+            }
 }
 
 /// QFile can return the bytes that it got before a failed read without reporting the error. The next read then goes on at

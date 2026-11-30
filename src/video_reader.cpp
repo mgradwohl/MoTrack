@@ -322,7 +322,15 @@ int detail::readBytes(void* opaque, std::uint8_t* buffer, int size)
         return AVERROR(EIO);
     }
     auto& file = *source.file;
+    const auto position = file.pos();
     const auto read = file.read(reinterpret_cast<char*>(buffer), size);
+    // Some file systems accept a very large position, and refuse a read there. Behind the end, nothing of the movie can be
+    // missing. Bytes with an error are still a failure, because the next read would skip them.
+    if (position > source.size && read <= 0 && (read < 0 || file.error() != QFileDevice::NoError))
+    {
+        file.unsetError();
+        return AVERROR_EOF;
+    }
     // When a read fails after some bytes, QFile returns them, with or without the error. Without it, the next read goes on
     // at the right byte or fails, so nothing is skipped.
     if (read < 0 || file.error() != QFileDevice::NoError || (read == 0 && file.pos() < source.size))

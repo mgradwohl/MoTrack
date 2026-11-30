@@ -32,7 +32,8 @@ struct MovieSource
     bool failed = false;
 };
 
-/// FFmpeg's read callback for a MovieSource. AVERROR_EOF only at the end that the file had when it was opened.
+/// FFmpeg's read callback for a MovieSource. It never returns AVERROR_EOF before the end that the file had when it was
+/// opened. A read that starts behind that end, fails and gives no data is also the end, and no failure of the source.
 [[nodiscard]] int readBytes(void* source, std::uint8_t* buffer, int size);
 /// FFmpeg's seek callback for a MovieSource. It refuses a position before the start, and modes other than SEEK_SET and
 /// AVSEEK_SIZE, with EINVAL, and so does a position behind the end that the file system refuses. A demuxer can ask for

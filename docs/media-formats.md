@@ -148,7 +148,8 @@ reader does not rely on FFmpeg to report the failure:
   with `VideoReadError`, also after a seek and when the file could be read again. Frames that the decoder still holds
   are not returned. A file that ends before the size it had when it was opened counts as a failed read. A seek that a
   demuxer asks for and that cannot exist does not count. That is one to a negative position, or one behind the end that
-  the file system refuses. If a read fails after some bytes, Qt can return them without the error. The next read then
+  the file system refuses. A read that starts behind the end, fails and gives no data does not count either, because
+  nothing of the movie can be missing there. If a read fails after some bytes, Qt can return them without the error. The next read then
   goes on at the right byte or fails, so no data is skipped.
 - **An index after a failed read is empty.** A failed read is never the end of the movie.
 - **The movie worker shows no picture and does not try again for that request.** The next request opens the file again,
