@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <numbers>
 #include <numeric>
@@ -1964,36 +1965,47 @@ TEST(CurveFit, CorrectedExponentialThatCannotBeStoredIsNotFitted)
 {
     // At x near 1000, A is e^(1000 |B|) times the size of the curve, which a double holds only up to a |B| of about 0.71.
     // The best curves here have a larger |B|, so the fit can end at the largest A there is. That is better than the line,
-    // but no minimum: a faster rate, whose A cannot be stored, is better. Fitting again from that result, as after a
-    // change of the data, must not make it Fitted either.
+    // but no minimum: a faster rate, whose A cannot be stored, is better. Fitting again from that result must not make it
+    // Fitted either, with the same data or after one point has changed.
     const FitFunction f = builtInFit(BuiltInFit::Exponential);
-    for (const double rate : {-0.8, -1.0, -1.2, -1.6, -2.0})
+    for (const bool even : {true, false})
     {
-        for (const double amplitude : {0.5, -0.5, 2.0, 5.0})
+        for (const double rate : {-0.8, -1.0, -1.2, -1.6, -2.0})
         {
-            for (const std::size_t count : {11U, 16U})
+            for (const double amplitude : {0.5, -0.5, 2.0, 5.0})
             {
-                for (const double noise : {0.0, 0.02})
+                for (const std::size_t count : {11U, 16U})
                 {
-                    SCOPED_TRACE(testing::Message() << rate << ' ' << amplitude << ' ' << count << ' ' << noise);
-                    const auto time = grid(0, 3.0 / static_cast<double>(count - 1), count);
-                    const auto y = wiggle(evaluate(f, std::vector<double>{amplitude, rate, 0.5}, time), noise);
-                    std::vector<double> x;
-                    x.reserve(time.size());
-                    for (const double value : time)
+                    for (const double noise : {0.0, 0.02})
                     {
-                        x.push_back(1000 + value);
-                    }
-                    const FitResult scratch = fitCurve(f, x, y);
-                    EXPECT_NE(scratch.status, FitStatus::Fitted);
-                    const FitResult again =
-                        fitCurve(exponentialWith(scratch.parameters), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
-                    EXPECT_NE(again.status, FitStatus::Fitted);
+                        SCOPED_TRACE(testing::Message()
+                                     << (even ? "even " : "uneven ") << rate << ' ' << amplitude << ' ' << count << ' ' << noise);
+                        auto time = grid(0, 1 / static_cast<double>(count - 1), count);
+                        std::ranges::transform(time, time.begin(), [even](double part) { return 3 * (even ? part : part * part); });
+                        const auto y = wiggle(evaluate(f, std::vector<double>{amplitude, rate, 0.5}, time), noise);
+                        std::vector<double> x;
+                        x.reserve(time.size());
+                        std::ranges::transform(time, std::back_inserter(x), [](double value) { return 1000 + value; });
+                        const FitResult scratch = fitCurve(f, x, y);
+                        EXPECT_NE(scratch.status, FitStatus::Fitted);
+                        const auto current = options(FitDialect::Corrected, FitStart::FromCurrent);
+                        const FitFunction result = exponentialWith(scratch.parameters);
+                        EXPECT_NE(fitCurve(result, x, y, current).status, FitStatus::Fitted);
+                        for (const double change : {0.01, -0.01})
+                        {
+                            for (const std::size_t point : {std::size_t{0}, count / 2, count - 1})
+                            {
+                                auto changed = y;
+                                changed[point] += change * std::abs(amplitude);
+                                EXPECT_NE(fitCurve(result, x, changed, current).status, FitStatus::Fitted) << point << ' ' << change;
+                            }
+                        }
 
-                    // With time measured from the first point, A can be stored and the same curve is found.
-                    const FitResult found = fitCurve(f, time, y);
-                    EXPECT_EQ(found.status, FitStatus::Fitted);
-                    EXPECT_NEAR(found.parameters[1], rate, 0.15);
+                        // With time measured from the first point, A can be stored and the same curve is found.
+                        const FitResult found = fitCurve(f, time, y);
+                        EXPECT_EQ(found.status, FitStatus::Fitted);
+                        EXPECT_NEAR(found.parameters[1], rate, 0.15);
+                    }
                 }
             }
         }
