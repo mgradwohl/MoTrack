@@ -210,8 +210,8 @@ that level off from below, such as a speed that approaches terminal velocity, an
 - **The search:** for a given rate B, the best A and C are a linear least-squares problem, so only the rate has to
   be searched. The guess tries rates of both signs from 0.001 to about 90 divided by the range of x, each 1.35 times
   the one before, and the rate through Tracker's three points. It then refines the best one with 60 golden-section
-  steps, to about 2e-13 of its value. If the best rate is at the slow end, it refines between 0 and that end, on
-  both sides. The units of x and y do not matter, apart from rounding.
+  steps, to about 2e-13 of its value. If the best rate is at the slow end, it refines from 0 to just beyond that
+  end, on both sides. The units of x and y do not matter, apart from rounding.
 - **The choice:** the rates are compared by their deviations with A and C before these are rounded. Of the rates
   whose sums of squares are within 1e-6 of the smallest one, or within the rounding of y, it keeps the one whose
   stored parameters fit best. At slow rates, it also adjusts C for the rounding of A, unless C is fixed.
