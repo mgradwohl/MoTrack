@@ -5,6 +5,7 @@
 #include "science/fit/minimizers.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -959,6 +960,9 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
     // than a deviation of 0, so it always passes. No data is known that needs this, so no test does. Constant y gives a
     // limit of 0. Otherwise the limit would have to be below 0, with a line so close that the curve's A is huge. Its
     // rounding then makes y far from straight.
+    // The allowance has two parts: one for adding the squares, and one for the rounding of each difference. Without both,
+    // simple lines recorded to one decimal are Fitted, and a test fails. Each part alone is enough for the tests' data, so
+    // no test shows that both are needed. They are kept because they allow for different rounding.
     const double rangeX = std::ldexp(highX, -exponentX) - std::ldexp(lowX, -exponentX);
     const double rangeY = std::ldexp(highY, -exponentY) - std::ldexp(lowY, -exponentY);
     const double limit = (lineRms * (1 - ((count + 8) * EPSILON))) - (4 * EPSILON * (rangeY + (std::abs(slope) * rangeX)));
@@ -994,14 +998,18 @@ bool worseThanAnotherRate(const Points& points, double rate, double lowestRms, S
         return session.poll(evaluations);
     };
     const double own = fit_detail::exponentialRmsAtRate(points.x, points.y, rate, poll);
-    if (!std::isfinite(lowestRms))
-    {
-        lowestRms = fit_detail::lowestExponentialRmsNear(points.x, points.y, rate, own, poll);
-    }
+    // Also from scratch: the guess searches with steps, and the minimizers can go to a rate that it did not try. No data is
+    // known where this changes a result from scratch, so no test needs it there.
+    lowestRms = std::min(lowestRms, fit_detail::lowestExponentialRmsNear(points.x, points.y, rate, own, poll));
     if (session.stopped)
     {
         return false;
     }
+    // The limit of 1e-6 is strict. With 1e-4, 69 more of 2,160 fits from users' values with and without offsets in y are
+    // Fitted, and their B is at most 0.11 correct uncertainties from the best one. So no test requires that such good
+    // results are refused. A limit in units of the uncertainty would fit better: B is about sqrt(2 * r * (n - 3))
+    // uncertainties away where the rms is a fraction r above the lowest one.
+    //
     // The second allowance is for rounding in the rms itself. An rms is a length, so an error in the deviations changes
     // it by no more than that error, however small it is. It does not grow with the number of points: the rounding of
     // the means and the scale does, but it is taken out of both rms. A wider allowance would hide real differences in
@@ -1013,11 +1021,163 @@ bool worseThanAnotherRate(const Points& points, double rate, double lowestRms, S
     // last difference, and so the rms by at most about 5.5 * EPSILON. Two rms could only differ by more than 8 * EPSILON
     // from rounding if almost all of these errors were at their largest, and had opposite effects on the two. This is
     // an estimate and no proof. Against 60 digits, the largest error of 600 scores of exact curves was 0.29 * EPSILON,
-    // with rates of about 0.01 to 630 / (range of x). The last one is for y: rounding each y and the last addition
+    // with rates of about 0.01 to 630 / (range of x). No test needs exactly 8: with 2 or 64, the tests pass, and 13,450
+    // lines of output from studies are the same. The last one is for y: rounding each y and the last addition
     // of the curve's value change a point by up to EPSILON * |y|, so a curve within that agrees with the data as closely
     // as doubles can show.
     const double limit = std::max((lowestRms * (1 + 1e-6)) + (8 * EPSILON), EPSILON * std::max(std::abs(lowY), std::abs(highY)) / rangeY);
     return !(own <= limit);
+}
+
+/// What an exponential comes closer to the faster it grows or decays: only the points at the last or the first x leave
+/// the level. Its rms is in units of the range of y.
+struct FastLimit
+{
+    double rms = std::numeric_limits<double>::infinity();
+    bool exact = false; // It fits every point, apart from rounding.
+};
+
+/// The better one of the two limits, for growth and for decay, with the fixed values and the best free ones. Where A is
+/// free, the points at the end can have any level of their own. A fixed A is the value of the exponential at x = 0, so
+/// the curve only stays finite if no point is beyond x = 0. Then the points at x = 0 are at A + C and the others at C,
+/// and if there are none at x = 0, all are at C. Infinite for constant y, which every rate fits if A is free, where a
+/// range overflows, and where the rate is fixed or has no effect.
+FastLimit fastLimit(const Points& points, std::span<const double> values, const std::vector<bool>& fixed, Session& session)
+{
+    constexpr double EPSILON = std::numeric_limits<double>::epsilon();
+    const auto [lowX, highX] = std::ranges::minmax(points.x);
+    const auto [lowY, highY] = std::ranges::minmax(points.y);
+    const double rangeX = highX - lowX;
+    const double rangeY = highY - lowY;
+    FastLimit best;
+    if (fixed[1] || (fixed[0] && values[0] == 0) || !(rangeX > 0) || !std::isfinite(rangeX) || !(rangeY > 0) || !std::isfinite(rangeY))
+    {
+        return best;
+    }
+    const auto count = static_cast<double>(points.x.size());
+    const double rounding = 4 * EPSILON * std::max(std::abs(lowY), std::abs(highY)) / rangeY;
+    for (const bool growth : {true, false})
+    {
+        if (fixed[0] && (growth ? highX > 0 : lowX < 0))
+        {
+            continue;
+        }
+        const double end = fixed[0] ? 0.0 : (growth ? highX : lowX);
+        // A group of points with one level: a fixed one, or their mean. Its points are measured from its first one, and
+        // the sum of squares leaves out the rounding of the mean, as in the scores of the rates.
+        struct Group
+        {
+            std::optional<double> level;
+            double first = 0;
+            double count = 0;
+            double sum = 0;
+            double low = 0;
+            double high = 0;
+            double mean = 0;
+            double error = 0;
+            double squares = 0;
+        };
+        Group atEnd;
+        Group others;
+        // With a fixed A, the points at the end are A higher and then belong to the others.
+        const double shift = fixed[0] ? values[0] / rangeY : 0;
+        if (fixed[2])
+        {
+            others.level = (values[2] - lowY) / rangeY;
+        }
+        const auto forEachPoint = [&](const auto& visit)
+        {
+            for (std::size_t begin = 0; begin < points.x.size() && !session.stopped; begin += CANCEL_POLL_EVALUATIONS)
+            {
+                const std::size_t stop = std::min(points.x.size(), begin + CANCEL_POLL_EVALUATIONS);
+                for (std::size_t i = begin; i < stop; ++i)
+                {
+                    const bool last = points.x[i] == end;
+                    visit(last && !fixed[0] ? atEnd : others, ((points.y[i] - lowY) / rangeY) - (last ? shift : 0.0));
+                }
+                static_cast<void>(session.poll(stop - begin));
+            }
+        };
+        forEachPoint(
+            [](Group& group, double y)
+            {
+                if (group.count == 0)
+                {
+                    group.first = y;
+                }
+                const double value = y - group.level.value_or(group.first);
+                group.low = group.count == 0 ? value : std::min(group.low, value);
+                group.high = group.count == 0 ? value : std::max(group.high, value);
+                group.sum += value;
+                ++group.count;
+            });
+        for (Group* group : {&atEnd, &others})
+        {
+            group->mean = group->level || group->count == 0 ? 0 : group->sum / group->count;
+        }
+        forEachPoint(
+            [](Group& group, double y)
+            {
+                const double difference = y - group.level.value_or(group.first) - group.mean;
+                group.error += difference;
+                group.squares += difference * difference;
+            });
+        double squares = 0;
+        bool exact = true;
+        for (const Group& group : {atEnd, others})
+        {
+            if (group.count == 0)
+            {
+                continue;
+            }
+            squares += group.level ? group.squares : std::max(0.0, group.squares - (group.error * group.error / group.count));
+            exact = exact && (group.level ? std::max(std::abs(group.low), std::abs(group.high)) : group.high - group.low) <= rounding;
+        }
+        if (const double rms = std::sqrt(squares / count); rms < best.rms)
+        {
+            best.rms = rms;
+        }
+        best.exact = best.exact || exact;
+    }
+    return best;
+}
+
+/// Whether an exponential is not better than the limit of infinitely fast growth or decay. Then there is no best rate:
+/// the faster, the better, or as good. Where a search happens to end means nothing. `rms` is the deviation of the stored
+/// curve in units of the range of y, and is only used when something is fixed. Otherwise it is the exact one at its rate.
+bool worseThanFastLimit(const Points& points, double rate, double rms, bool anyFixed, const FastLimit& limit, Session& session)
+{
+    constexpr double EPSILON = std::numeric_limits<double>::epsilon();
+    if (!std::isfinite(limit.rms))
+    {
+        return false;
+    }
+    const auto [lowY, highY] = std::ranges::minmax(points.y);
+    if (!anyFixed)
+    {
+        rms = fit_detail::exponentialRmsAtRate(points.x, points.y, rate, [&session](std::size_t n) { return session.poll(n); });
+    }
+    // The allowances of `worseThanAnotherRate` for rounding.
+    const double rounding = EPSILON * std::max(8.0, std::max(std::abs(lowY), std::abs(highY)) / (highY - lowY));
+    return !session.stopped && !(rms < limit.rms - rounding);
+}
+
+/// The same question for a start from the user's values with nothing fixed. Choosing the start is how a user chooses
+/// between minima, so a minimum stays, also one that fits worse than the limit, as beside a single bad point at one end.
+/// But a result has no minimum if the rms never rises on the way to the fastest rate. That includes a flat part, where
+/// rates that are far apart can differ by less than `worseThanAnotherRate` allows.
+bool leadsToFastLimit(const Points& points, double rate, const FastLimit& limit, Session& session)
+{
+    if (!std::isfinite(limit.rms))
+    {
+        return false;
+    }
+    const auto poll = [&session](std::size_t evaluations)
+    {
+        return session.poll(evaluations);
+    };
+    const double own = fit_detail::exponentialRmsAtRate(points.x, points.y, rate, poll);
+    return !session.stopped && fit_detail::exponentialRmsOnlyFallsToTheFastestRate(points.x, points.y, rate, own, poll) && !session.stopped;
 }
 
 } // namespace
@@ -1144,14 +1304,24 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
         // Measured on the function itself: a polynomial with a fixed coefficient is evaluated by Horner's
         // rule here and through its expression while minimizing.
         const double previousDeviation = deviationSquared(Curve(function, values, {}, polynomial), session);
+        FastLimit limit;
+        if (options.autofit && dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential && points.size() >= count)
+        {
+            limit = fastLimit(points, values, fixed, session);
+            if (session.stopped)
+            {
+                return cancelledResult();
+            }
+        }
         if (!options.autofit)
         {
             result.status = FitStatus::Manual;
         }
-        else if (dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential && !anyFixed && points.size() >= count &&
-                 (fewerThanThreeDifferentX(points) || straightWithinRounding(points)))
+        else if (limit.exact || (dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential && !anyFixed &&
+                                 points.size() >= count && (fewerThanThreeDifferentX(points) || straightWithinRounding(points))))
         {
-            // As for a degenerate polynomial, the given values stay, without uncertainties.
+            // A jump at one end, for which no rate is the best one, too few different x, or a line. As for a degenerate
+            // polynomial, the given values stay, without uncertainties.
             result.status = FitStatus::DegenerateData;
             fitted.setValues(result.parameters);
         }
@@ -1207,6 +1377,8 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                                     original,
                                     previousDeviation == 0 &&
                                         largestDeviation(Curve(function, original, fixed, knownPolynomial), session) == 0);
+                const auto [lowestY, highestY] = std::ranges::minmax(points.y);
+                const double rmsInRange = std::sqrt(deviation / static_cast<double>(points.size())) / (highestY - lowestY);
                 if (exactConstant)
                 {
                     // Nothing is better than no deviation, so the checks below are not needed. The minimizers accept other
@@ -1218,9 +1390,12 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                     deviation = 0;
                 }
                 else if (result.status == FitStatus::Fitted && dialect == FitDialect::Corrected &&
-                         function.builtIn == BuiltInFit::Exponential && !anyFixed &&
-                         (worseThanLine(points, fitted.values(), session) ||
-                          worseThanAnotherRate(points, fitted.values()[1], lowestRms, session)))
+                         function.builtIn == BuiltInFit::Exponential &&
+                         ((!anyFixed && (worseThanLine(points, fitted.values(), session) ||
+                                         worseThanAnotherRate(points, fitted.values()[1], lowestRms, session))) ||
+                          (options.start == FitStart::FromCurrent && !anyFixed
+                               ? leadsToFastLimit(points, fitted.values()[1], limit, session)
+                               : worseThanFastLimit(points, fitted.values()[1], rmsInRange, anyFixed, limit, session))))
                 {
                     // NotConverged promises an improvement on the start, and NotImproved exactly the start. The
                     // minimizers can accept other values with the same deviation (keepBetter compares with <=), as

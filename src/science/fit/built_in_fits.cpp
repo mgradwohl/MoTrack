@@ -400,7 +400,6 @@ bool correctedExponentialGuess(const SortedData& data,
                                double* lowestRms)
 {
     constexpr double SLOWEST = 1e-3;
-    constexpr double FASTEST = 100.0;
     constexpr double RATIO = 1.35;
     constexpr int REFINEMENTS = 60; // Each one shrinks the range by 0.62, so to 3e-13: noise-free data needs that.
     constexpr std::size_t BLOCK = 4096;
@@ -439,7 +438,9 @@ bool correctedExponentialGuess(const SortedData& data,
         double offset = 0;
     };
     std::vector<Candidate> candidates;
-    // Every pass goes through the data in blocks, so that long data can be cancelled during a pass too.
+    // Every pass goes through the data in blocks, so that long data can be cancelled during a pass too. After a stop, no
+    // pass visits any more points, and `fitCurve` does not use the guess. So the other checks of `stopped` only save the
+    // rest of the search or leave out values that mean nothing, and no test needs them.
     const auto forEachPoint = [&](const auto& visit)
     {
         for (std::size_t begin = 0; begin < y.size() && !stopped; begin += BLOCK)
@@ -620,11 +621,19 @@ bool correctedExponentialGuess(const SortedData& data,
         static_cast<void>(deviationAt(*fixedRate * rangeX));
         return chooseStored();
     }
+    const auto [fastestGrowth, fastestDecay] = fit_detail::fastestExponentialRates(sx);
+    // Not finite: for points that are extremely close together, the fastest rate can overflow.
     double size = SLOWEST;
-    while (size <= FASTEST && !stopped)
+    while (size <= std::max(fastestGrowth, fastestDecay) * rangeX && std::isfinite(size) && !stopped)
     {
-        static_cast<void>(deviationAt(-size));
-        static_cast<void>(deviationAt(size));
+        if (size <= fastestDecay * rangeX)
+        {
+            static_cast<void>(deviationAt(-size));
+        }
+        if (size <= fastestGrowth * rangeX)
+        {
+            static_cast<void>(deviationAt(size));
+        }
         size *= RATIO;
     }
     const auto [mid, tail, offset] = threePoints(data);
@@ -882,6 +891,28 @@ std::vector<double> builtInDefaults(BuiltInFit kind)
     return values;
 }
 
+FastestRates fastestExponentialRates(std::span<const double> x)
+{
+    // e^-37 is less than EPSILON / 2, so at such a rate, the exponential is 0 compared with 1 at every point but those at
+    // the end where it is largest. Faster rates leave the same deviation in doubles.
+    constexpr double NOTHING_LEFT = 37;
+    const auto [low, high] = std::ranges::minmax(x);
+    double nextLow = high;
+    double nextHigh = low;
+    for (const double value : x)
+    {
+        if (value > low)
+        {
+            nextLow = std::min(nextLow, value);
+        }
+        if (value < high)
+        {
+            nextHigh = std::max(nextHigh, value);
+        }
+    }
+    return {.growth = NOTHING_LEFT / (high - nextHigh), .decay = NOTHING_LEFT / (nextLow - low)};
+}
+
 double exponentialRmsAtRate(std::span<const double> x, std::span<const double> y, double rate, const std::function<bool(std::size_t)>& poll)
 {
     const auto [lowX, highX] = std::ranges::minmax(x);
@@ -944,10 +975,7 @@ double lowestExponentialRmsNear(
     constexpr double FIRST_STEP = 1e-4 / 128;
     constexpr int STEPS = 24; // Each one doubles, so the last one is 6.6, a factor of 700.
     constexpr double RISE = 1e-9;
-    // Of |rate| * (range of x): no change is left by then between most points. It only ends the search, and no test
-    // needs it. For points closer together than range / 700, faster rates are not compared.
-    constexpr double FASTEST = 700;
-    const auto [lowX, highX] = std::ranges::minmax(x);
+    const auto [fastestGrowth, fastestDecay] = fastestExponentialRates(x);
     bool stopped = false;
     const auto remember = [&](std::size_t evaluations)
     {
@@ -962,11 +990,12 @@ double lowestExponentialRmsNear(
         double previous = own;
         for (int i = 0; i < STEPS && !stopped; ++i)
         {
-            const double next = rate * std::exp(direction * std::ldexp(FIRST_STEP, i));
-            if (std::abs(next) * (highX - lowX) > FASTEST)
-            {
-                break;
-            }
+            // The steps double, so one can pass the fastest rate. That rate is then the last one tried: it can have the
+            // lowest rms. A rate that is already faster can still be compared with slower ones.
+            const double fastest = rate > 0 ? fastestGrowth : fastestDecay;
+            const double further = rate * std::exp(direction * std::ldexp(FIRST_STEP, i));
+            const bool last = direction > 0 && !(std::abs(further) < fastest);
+            const double next = last ? std::copysign(fastest, rate) : further;
             const double rms = exponentialRmsAtRate(x, y, next, remember);
             if (!(rms <= previous * (1 + RISE)))
             {
@@ -974,9 +1003,51 @@ double lowestExponentialRmsNear(
             }
             previous = rms;
             lowest = std::min(lowest, rms);
+            if (last)
+            {
+                break;
+            }
         }
     }
     return lowest;
+}
+
+bool exponentialRmsOnlyFallsToTheFastestRate(
+    std::span<const double> x, std::span<const double> y, double rate, double own, const std::function<bool(std::size_t)>& poll)
+{
+    // The first steps grow from the smallest one of the search for nearby rates, so that a minimum at the rate itself
+    // shows its rise. The allowances are for a flat rms: RISE as in that search, and 8 * EPSILON for the rounding of two
+    // scores, which differs between rates also where nothing else does. No test is known to need either: without both, none
+    // of 800 starts on flat and steep parts was Fitted.
+    constexpr double FIRST_STEP = 1e-4 / 128;
+    constexpr double LARGEST_STEP = 0.1;
+    constexpr double RISE = 1e-9;
+    constexpr double ROUNDING = 8 * std::numeric_limits<double>::epsilon();
+    const auto [fastestGrowth, fastestDecay] = fastestExponentialRates(x);
+    const double fastest = rate > 0 ? fastestGrowth : fastestDecay;
+    bool stopped = false;
+    const auto remember = [&](std::size_t evaluations)
+    {
+        stopped = poll && poll(evaluations);
+        return stopped;
+    };
+    double lowest = own;
+    double step = FIRST_STEP;
+    double current = std::abs(rate);
+    while (current < fastest && std::isfinite(current) && !stopped)
+    {
+        current = std::min(current * std::exp(step), fastest);
+        step = std::min(2 * step, LARGEST_STEP);
+        const double rms = exponentialRmsAtRate(x, y, std::copysign(current, rate), remember);
+        // Compared with the lowest one so far, so that many small rises cannot add up to a large one. Not `>`: a NaN is
+        // no rise that shows a minimum.
+        if (rms > (lowest * (1 + RISE)) + ROUNDING)
+        {
+            return false;
+        }
+        lowest = std::min(lowest, rms);
+    }
+    return true;
 }
 
 std::optional<std::vector<double>> initialGuess(BuiltInFit kind,

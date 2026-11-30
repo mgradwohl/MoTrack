@@ -61,6 +61,17 @@ class LupDecomposition
                                                               const std::function<bool(std::size_t)>& poll = {},
                                                               double* lowestRms = nullptr);
 
+/// The sizes of the fastest rates that are worth trying, for growth and for decay. Growth depends on the last gap
+/// between different x, and decay on the first one. Beyond them, nothing is left of the exponential at any point but
+/// those at the last or the first x, so the deviation stays the same in doubles. Not finite for constant x, or where a
+/// gap is too small.
+struct FastestRates
+{
+    double growth = 0;
+    double decay = 0;
+};
+[[nodiscard]] FastestRates fastestExponentialRates(std::span<const double> x);
+
 /// The rms deviation of A*exp(rate*x)+C with the best A and C for this rate, in units of the range of y. A and C are not
 /// rounded and need not be storable, so this says how good a rate is and nothing about the stored curve. NaN where it is
 /// not defined, as for a rate of 0 or for constant x or y. It calls `poll` as the guess does, and what it returns after
@@ -74,6 +85,12 @@ exponentialRmsAtRate(std::span<const double> x, std::span<const double> y, doubl
 /// straight line. A minimum that is closer than the first step, or behind a small rise, is missed.
 /// `poll` works as for `exponentialRmsAtRate`.
 [[nodiscard]] double lowestExponentialRmsNear(
+    std::span<const double> x, std::span<const double> y, double rate, double own, const std::function<bool(std::size_t)>& poll);
+
+/// Whether the rms never rises on the way from a rate, where it is `own`, to the fastest rate of the same sign. Then
+/// there is no minimum on the way, and the limit of infinitely fast growth or decay is as good or better. The steps are
+/// at most 10 % of the rate, so a narrower rise can be missed. `poll` works as for `exponentialRmsAtRate`.
+[[nodiscard]] bool exponentialRmsOnlyFallsToTheFastestRate(
     std::span<const double> x, std::span<const double> y, double rate, double own, const std::function<bool(std::size_t)>& poll);
 
 /// Corrected only: the Sinusoid or DampedSine guess with zero crossings counted with hysteresis (MoTrack #310),

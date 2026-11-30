@@ -1320,10 +1320,17 @@ TEST(CurveFit, CorrectedExponentialGuessFitsTheFixedValues)
                 FitOptions settings;
                 settings.fixed = fixed;
                 const FitResult result = fitCurve(exponentialWith(start), x, y, settings);
-                // In these two the minimizers stop short of their tolerance at the best B, as they did before the guess
-                // used the fixed values. Why is not known. Every other fit must be Fitted.
-                const bool stopsShort = truth[0] == 2 && mask == 5 && (factor == 10.0 || factor == -1.0);
-                EXPECT_EQ(result.status, stopsShort ? FitStatus::NotConverged : FitStatus::Fitted);
+                // In these two, A and C are so wrong that there is no best rate: with 50 digits, the rms falls towards
+                // the limit of infinitely fast decay and is never below it. Every other fit must be Fitted.
+                const bool noBestRate = truth[0] == 2 && mask == 5 && (factor == 10.0 || factor == -1.0);
+                if (noBestRate)
+                {
+                    EXPECT_TRUE(result.status == FitStatus::NotConverged || result.status == FitStatus::NotImproved);
+                }
+                else
+                {
+                    EXPECT_EQ(result.status, FitStatus::Fitted);
+                }
                 EXPECT_LE(exponentialRms(x, y, result.parameters), (bestRmsWithFixed(x, y, start, fixed) * (1 + 1e-6)) + 1e-9);
                 for (std::size_t i = 0; i < 3; ++i)
                 {
@@ -1897,6 +1904,322 @@ TEST(CurveFit, CorrectedExponentialOffsetFitsTheStoredValues)
     EXPECT_GT(fitted, 100u);
 }
 
+/// That no uncertainty is shown for any parameter, and no band.
+void expectNoUncertainties(const FitResult& result)
+{
+    EXPECT_TRUE(std::ranges::none_of(result.uncertaintyStatus, [](UncertaintyStatus s) { return s == UncertaintyStatus::Estimated; }));
+    EXPECT_TRUE(result.uncertaintyBand.empty());
+}
+
+TEST(CurveFit, CorrectedExponentialWithoutABestRateIsNotFitted)
+{
+    // For each of these, the limit of infinitely fast growth or decay fits at least as well as every finite rate (searches
+    // with 50 and 60 digits that do not use this code). So the data do not determine B, and a rate where a search happens
+    // to end must not look like a precise result.
+    struct Case
+    {
+        std::vector<double> y;
+        double step = 1;
+        std::optional<double> fixedC;
+        bool exactLimit = false; // The limit leaves no deviation.
+    };
+    const std::vector<Case> cases = {
+        {.y = {1, 1.1, 1, 0.9, 5}},
+        {.y = {1, 1.1, 1, 0.9, 5}, .fixedC = 1},
+        {.y = {2, 2, 2, 2, 2, 10}, .exactLimit = true},
+        {.y = {2, 2, 2, 2, 2, 10}, .fixedC = 2, .exactLimit = true},
+        {.y = {10, 2, 2, 2, 2, 2}, .exactLimit = true},
+        {.y = {2, 1, 0, 1, 2}},
+        {.y = {1, 2, 2, 1}},
+        {.y = {1, 1, 1, 1, 1.1}, .step = 0.04, .exactLimit = true},
+    };
+    for (std::size_t i = 0; i < cases.size(); ++i)
+    {
+        const Case& data = cases[i];
+        for (const bool mirrored : {false, true})
+        {
+            for (const double unitX : {0.01, 1.0, 100.0})
+            {
+                for (const double unitY : {1e-3, 1.0, 1e3})
+                {
+                    SCOPED_TRACE(testing::Message()
+                                 << "case " << i << (mirrored ? " mirrored" : "") << ", units " << unitX << ' ' << unitY);
+                    const auto x = grid(0, data.step * unitX, data.y.size());
+                    std::vector<double> y = data.y;
+                    if (mirrored)
+                    {
+                        std::ranges::reverse(y);
+                    }
+                    for (double& value : y)
+                    {
+                        value *= unitY;
+                    }
+                    FitFunction f = builtInFit(BuiltInFit::Exponential);
+                    FitOptions settings;
+                    settings.start = FitStart::FromScratch;
+                    if (data.fixedC)
+                    {
+                        f.parameters[2].value = *data.fixedC * unitY;
+                        settings.fixed = {false, false, true};
+                    }
+                    const FitResult result = fitCurve(f, x, y, settings);
+                    EXPECT_NE(result.status, FitStatus::Fitted) << "B = " << result.parameters[1];
+                    if (data.exactLimit)
+                    {
+                        EXPECT_EQ(result.status, FitStatus::DegenerateData);
+                    }
+                    expectNoUncertainties(result);
+                }
+            }
+        }
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialComparesWithTheLimitForFixedValuesAndSharedEnds)
+{
+    struct Case
+    {
+        std::vector<double> x;
+        std::vector<double> y;
+        std::vector<double> values; ///< Of A, B and C. Those that are fixed keep theirs.
+        std::vector<bool> fixed;
+        FitStatus status = FitStatus::NotConverged; ///< Or NotImproved, which is as right.
+        double rate = 0;                            ///< Where it is Fitted.
+    };
+    const auto curve = [](std::span<const double> x, double a, double b)
+    {
+        std::vector<double> y;
+        for (const double value : x)
+        {
+            y.push_back((a * std::exp(b * value)) + 1);
+        }
+        return y;
+    };
+    const std::vector<double> below{-5, -4, -3, -2, -1, 0};
+    const std::vector<double> above{0, 1, 2, 3, 4, 5};
+    const std::vector<Case> cases = {
+        // A fixed at the jump: the limit fits exactly, with C free and fixed.
+        {.x = below, .y = {2, 2, 2, 2, 2, 10}, .values = {8, 1, 0}, .fixed = {true, false, false}, .status = FitStatus::DegenerateData},
+        {.x = below, .y = {2, 2, 2, 2, 2, 10}, .values = {8, 1, 2}, .fixed = {true, false, true}, .status = FitStatus::DegenerateData},
+        {.x = above, .y = {10, 2, 2, 2, 2, 2}, .values = {8, -1, 0}, .fixed = {true, false, false}, .status = FitStatus::DegenerateData},
+        {.x = above, .y = {10, 2, 2, 2, 2, 2}, .values = {8, -1, 2}, .fixed = {true, false, true}, .status = FitStatus::DegenerateData},
+        // Two points at the end, 1 away from their mean of 10, and all the others at 2. Every curve leaves at least the
+        // 1 + 1 of the two points. The limit leaves no more than that, but a finite rate also moves the others off 2.
+        {.x = {0, 1, 2, 3, 3}, .y = {2, 2, 2, 9, 11}, .values = {1, 1, 0}, .fixed = {false, false, false}},
+        {.x = {0, 1, 2, 3, 3}, .y = {2, 2, 2, 9, 11}, .values = {1, 1, 2}, .fixed = {false, false, true}},
+        {.x = {-3, -2, -1, 0, 0}, .y = {2, 2, 2, 9, 11}, .values = {8, 1, 0}, .fixed = {true, false, false}},
+        {.x = {-3, -2, -1, 0, 0}, .y = {2, 2, 2, 9, 11}, .values = {8, 1, 2}, .fixed = {true, false, true}},
+        {.x = {0, 0, 1, 2, 3}, .y = {9, 11, 2, 2, 2}, .values = {1, -1, 0}, .fixed = {false, false, false}},
+        {.x = {0, 0, 1, 2, 3}, .y = {9, 11, 2, 2, 2}, .values = {8, -1, 2}, .fixed = {true, false, true}},
+        // Exact curves. Their best rate is known, and no limit is as good, whichever side of 0 the points are on.
+        {.x = above,
+         .y = curve(above, 2, 0.5),
+         .values = {2, 1, 0},
+         .fixed = {true, false, false},
+         .status = FitStatus::Fitted,
+         .rate = 0.5},
+        {.x = above,
+         .y = curve(above, 2, -0.5),
+         .values = {2, 1, 0},
+         .fixed = {true, false, false},
+         .status = FitStatus::Fitted,
+         .rate = -0.5},
+        {.x = below,
+         .y = curve(below, 2, 0.5),
+         .values = {2, 1, 1},
+         .fixed = {true, false, true},
+         .status = FitStatus::Fitted,
+         .rate = 0.5},
+        {.x = below,
+         .y = curve(below, 2, -0.5),
+         .values = {1, 1, 1},
+         .fixed = {false, false, true},
+         .status = FitStatus::Fitted,
+         .rate = -0.5},
+    };
+    for (std::size_t i = 0; i < cases.size(); ++i)
+    {
+        SCOPED_TRACE(i);
+        const Case& data = cases[i];
+        FitOptions settings;
+        settings.start = FitStart::FromScratch;
+        settings.fixed = data.fixed;
+        const FitResult result = fitCurve(exponentialWith(data.values), data.x, data.y, settings);
+        if (data.status == FitStatus::NotConverged)
+        {
+            EXPECT_TRUE(result.status == FitStatus::NotConverged || result.status == FitStatus::NotImproved)
+                << static_cast<int>(result.status);
+            expectNoUncertainties(result);
+        }
+        else
+        {
+            EXPECT_EQ(result.status, data.status);
+        }
+        if (data.status == FitStatus::DegenerateData)
+        {
+            EXPECT_EQ(result.parameters, data.values);
+            expectNoUncertainties(result);
+        }
+        if (data.status == FitStatus::Fitted)
+        {
+            EXPECT_NEAR(result.parameters[1], data.rate, 1e-5);
+        }
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialSearchEndsForExtremelySmallGaps)
+{
+    // 37 / gap overflows for the smallest gap there is. The search must still end. The two points at (almost) 0 have the
+    // same y, so they do not change the best rate.
+    const std::vector<double> x{0, 5e-324, 0.5, 1, 1.5, 2, 2.5, 3};
+    std::vector<double> y;
+    y.reserve(x.size());
+    for (const double value : x)
+    {
+        y.push_back((2 * std::exp(-value)) + 0.5);
+    }
+    const FitResult decay = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
+    EXPECT_EQ(decay.status, FitStatus::Fitted);
+    EXPECT_NEAR(decay.parameters[1], -1, 1e-5);
+    // The same gap at the other end.
+    std::vector<double> mirrored = x;
+    for (double& value : mirrored)
+    {
+        value = -value;
+    }
+    const FitResult growth = fitCurve(builtInFit(BuiltInFit::Exponential), mirrored, y);
+    EXPECT_EQ(growth.status, FitStatus::Fitted);
+    EXPECT_NEAR(growth.parameters[1], 1, 1e-5);
+}
+
+TEST(CurveFit, CorrectedExponentialFastestRatesFollowTheGaps)
+{
+    using motrack::science::fit_detail::exponentialRmsAtRate;
+    using motrack::science::fit_detail::fastestExponentialRates;
+    using motrack::science::fit_detail::lowestExponentialRmsNear;
+    // Uneven and unsorted, with points that share the first and the last x: the last gap is 3 and the first one is 0.5.
+    const std::vector<double> x{5, 0.5, 0, 2, 5, 0, 1};
+    const auto [growth, decay] = fastestExponentialRates(x);
+    // At these rates, e^(-rate * gap) is less than EPSILON / 2, so it is lost next to 1. At a rate that is 2 % slower, it
+    // is not, so the search does not end much later than it has to.
+    constexpr double HALF = std::numeric_limits<double>::epsilon() / 2;
+    for (const double exponent : {growth * 3, decay * 0.5})
+    {
+        EXPECT_LT(std::exp(-exponent), HALF);
+        EXPECT_GT(std::exp(-0.98 * exponent), HALF);
+    }
+
+    // A fit at a rate of 300, where only one end has small gaps. With the other end's gap of 1, the search would end
+    // at about 37, or 50 with its refinement. The guess is checked too: the minimizers can still reach 300 from 44, so
+    // the fit alone does not show which gap was used. The exponential is 1 at x = 0, so A is 2.
+    const std::vector<double> close{0, 0.005, 0.01, 0.02, 0.05, 1, 2, 3, 4, 5};
+    for (const double sign : {1.0, -1.0})
+    {
+        SCOPED_TRACE(sign);
+        std::vector<double> time;
+        std::vector<double> y;
+        for (const double value : close)
+        {
+            time.push_back(-sign * value);
+            y.push_back((2 * std::exp(-300 * value)) + 1);
+        }
+        const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), time, y);
+        EXPECT_EQ(result.status, FitStatus::Fitted);
+        EXPECT_NEAR(result.parameters[1] / (sign * 300), 1, 1e-6);
+        const auto guess = motrack::science::fit_detail::initialGuess(
+            BuiltInFit::Exponential, time, y, std::vector<double>{1, -1, 0}, FitDialect::Corrected);
+        ASSERT_TRUE(guess.has_value());
+        EXPECT_NEAR((*guess)[1] / (sign * 300), 1, 1e-6);
+    }
+
+    // From a rate that is already faster than the fastest one, slower rates must still be compared. At 50, the curve is
+    // a jump. The data are exact at 1, but the steps double, so the search only tries about 1.89 before it goes past 1 and
+    // the rms rises. With 50 digits, the rms is 0.12003 at 50 and 0.07351 at that rate.
+    const auto even = grid(0, 1, 7);
+    std::vector<double> y;
+    y.reserve(even.size());
+    for (const double value : even)
+    {
+        y.push_back(std::exp(value - 6));
+    }
+    EXPECT_LT(fastestExponentialRates(even).growth, 50);
+    const double own = exponentialRmsAtRate(even, y, 50, {});
+    EXPECT_NEAR(own, 0.12003, 1e-5);
+    EXPECT_NEAR(lowestExponentialRmsNear(even, y, 50, own, {}), 0.07351, 1e-5);
+}
+
+TEST(CurveFit, CorrectedExponentialWithAFixedAHasNoLimitOnBothSidesOfZero)
+{
+    // With A = 8 and x on both sides of 0, infinitely fast growth or decay is infinite on one side. So the jump at
+    // x = 0 is no limit, and these data are not degenerate, although 8 + 2 is the value there and 2 is all others.
+    const std::vector<double> x{-2, -1, 0, 1, 2};
+    const std::vector<double> y{2, 2, 10, 2, 2};
+    for (const bool fixedC : {false, true})
+    {
+        SCOPED_TRACE(fixedC);
+        FitOptions settings;
+        settings.start = FitStart::FromScratch;
+        settings.fixed = {true, false, fixedC};
+        EXPECT_NE(fitCurve(exponentialWith({8, 1, 2}), x, y, settings).status, FitStatus::DegenerateData);
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialFindsVeryFastRates)
+{
+    // B from 60 digits, without this code. The search once ended at about 121 / (range of x) and gave 12.1 for both.
+    struct Case
+    {
+        double rate;
+        double best;
+    };
+    for (const auto& [rate, best] : {Case{.rate = 15, .best = 15.05256}, Case{.rate = 30, .best = 29.88582}})
+    {
+        for (const bool decay : {false, true})
+        {
+            for (const auto& [unitX, unitY] : {std::pair(0.1, 1e-3), std::pair(1.0, 1.0), std::pair(10.0, 1e3)})
+            {
+                {
+                    SCOPED_TRACE(testing::Message() << rate << (decay ? " decay" : " growth") << ", units " << unitX << ' ' << unitY);
+                    std::vector<double> x;
+                    std::vector<double> y;
+                    for (int i = 0; i <= 400; ++i)
+                    {
+                        const double time = i / 40.0;
+                        x.push_back((decay ? 10 - time : time) * unitX);
+                        y.push_back((std::exp(rate * (time - 10)) + (0.01 * std::sin(1.7 * i * i))) * unitY);
+                    }
+                    const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
+                    EXPECT_EQ(result.status, FitStatus::Fitted);
+                    EXPECT_NEAR(result.parameters[1] * unitX / (decay ? -best : best), 1, 1e-5);
+                }
+            }
+        }
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialFromAUserStartOnAPlateauIsNotFitted)
+{
+    // From a user's start, a minimum stays, but these have none between the start and the limit of a jump. With 50
+    // digits, the rms of the first one falls from 0.06324555581 at 20 to 0.06324555320 at 40, and then stays the same.
+    struct Case
+    {
+        std::vector<double> y;
+        std::vector<double> start;
+    };
+    for (const auto& [y, start] : {Case{.y = {1, 1.1, 1, 0.9, 5}, .start = {4e-35, 20, 1}},
+                                   Case{.y = {1, 1.1, 1, 0.9, 5}, .start = {4e-52, 30, 1}},
+                                   Case{.y = {5, 0.9, 1, 1.1, 1}, .start = {4, -20, 1}},
+                                   Case{.y = {5, 0.9, 1, 1.1, 1}, .start = {4, -30, 1}}})
+    {
+        SCOPED_TRACE(start[1]);
+        const auto x = grid(0, 1, y.size());
+        const FitResult result = fitCurve(exponentialWith(start), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
+        EXPECT_TRUE(result.status == FitStatus::NotConverged || result.status == FitStatus::NotImproved)
+            << static_cast<int>(result.status) << " B = " << result.parameters[1];
+        expectNoUncertainties(result);
+    }
+}
+
 TEST(CurveFit, CorrectedExponentialMustBeBetterThanTheLine)
 {
     // Simple lines recorded to 1 or 2 decimals, as a student might have them. Where their rounding has no bend, the
@@ -1930,6 +2253,14 @@ TEST(CurveFit, CorrectedExponentialMustBeBetterThanTheLine)
                     {
                         ++straight;
                         EXPECT_NE(result.status, FitStatus::Fitted);
+                    }
+                    else if (step == 0.04 && digits == 10 && line == 4 && count == 5)
+                    {
+                        // 1, 1, 1, 1, 1.1: a bend, but no best rate. The faster the exponential, the better it fits, and
+                        // only infinitely fast growth fits exactly. Of all these cases, a search with 80 digits finds
+                        // a best rate for every other one with a bend above the limit below.
+                        EXPECT_NE(result.status, FitStatus::Fitted);
+                        EXPECT_TRUE(result.uncertaintyBand.empty());
                     }
                     else if (std::abs(bend(x, y)) > 1e-2)
                     {
@@ -2151,6 +2482,15 @@ TEST(CurveFit, CorrectedExponentialSearchesBothSidesOfARate)
     const double own = motrack::science::fit_detail::exponentialRmsAtRate(x, y, RATE, never);
     EXPECT_NEAR(own, 0.34558, 1e-4);
     EXPECT_NEAR(motrack::science::fit_detail::lowestExponentialRmsNear(x, y, RATE, own, never), 0.24246, 1e-4);
+
+    // There, the first direction (faster rates) has the lowest rms. Here the second one has, so it must be searched, and
+    // from the rms at the rate: near the rate, its values are above what the first one found. With 50 digits, the rms is
+    // 0.34993 at the rate, 0.34118 the lowest of the faster rates that are tried, and 0.30780 of the slower ones.
+    const std::vector<double> slower{3, 7, 7, 3, 3, 5, 1};
+    constexpr double SLOWER_RATE = -1.1500496167400589;
+    const double ownSlower = motrack::science::fit_detail::exponentialRmsAtRate(x, slower, SLOWER_RATE, never);
+    EXPECT_NEAR(ownSlower, 0.34993, 1e-5);
+    EXPECT_NEAR(motrack::science::fit_detail::lowestExponentialRmsNear(x, slower, SLOWER_RATE, ownSlower, never), 0.30780, 1e-5);
 
     // Cancelling stops it, and it does not go on to the other direction.
     std::size_t polls = 0;
@@ -2825,6 +3165,28 @@ TEST(CurveFit, CancellationStopsTheExponentialGuess)
         EXPECT_EQ(result.status, FitStatus::Cancelled) << stopAt;
         EXPECT_EQ(calls, stopAt);
         EXPECT_EQ(evaluations, 0u) << stopAt;
+    }
+}
+
+TEST(CurveFit, CancellationStopsTheExponentialGuessWithinOneBlock)
+{
+    // `fitCurve` never asks again after a stop, so only the guess itself shows whether it goes on. Here `poll` returns true
+    // once. A guess that went on would call it again. A pass over the 30,000 points has eight blocks, and one evaluation
+    // of a rate has several passes, so these stops are in different blocks and passes, also in later rates.
+    const auto x = grid(0, 1e-4, 30'000);
+    const auto y = wiggle(evaluate(builtInFit(BuiltInFit::Exponential), std::vector<double>{2, -1.5, 0.5}, x), 0.02);
+    const std::vector<double> fallback{1, -1, 0};
+    for (const std::size_t stopAt : {1U, 3U, 8U, 9U, 20U, 30U, 100U, 1000U, 3000U})
+    {
+        std::size_t calls = 0;
+        static_cast<void>(motrack::science::fit_detail::initialGuess(BuiltInFit::Exponential,
+                                                                     x,
+                                                                     y,
+                                                                     fallback,
+                                                                     FitDialect::Corrected,
+                                                                     {},
+                                                                     [&calls, stopAt](std::size_t) { return ++calls == stopAt; }));
+        EXPECT_EQ(calls, stopAt);
     }
 }
 
