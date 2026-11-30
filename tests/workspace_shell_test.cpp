@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QLocale>
@@ -29,6 +30,7 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTextDocument>
 #include <gtest/gtest.h>
 
 #include <functional>
@@ -319,6 +321,123 @@ TEST(WorkspaceShell, ReportsSkippedArchiveMembersOnOpenAndTheirOmissionOnSave)
     ASSERT_TRUE(window.closeSource(window.context()->session().sources().front()));
     Q_EMIT menu->aboutToShow();
     EXPECT_TRUE(menu->actions().isEmpty());
+}
+
+/// A name that every file system allows.
+constexpr auto WRITTEN = "a &lt;b&gt;  c";
+
+/// What a tooltip with this text shows.
+QString shownToolTip(const QString& text)
+{
+    if (!Qt::mightBeRichText(text))
+        return text;
+    QTextDocument document;
+    document.setHtml(text);
+    // Qt writes each space that it must keep as one that does not break.
+    return document.toPlainText().replace(QChar::Nbsp, ' ');
+}
+
+/// Checks that every text of a message box is shown exactly as written, the list below the main text included.
+void expectShownAsWritten(const QMessageBox& box, int texts)
+{
+    int shown = 0;
+    for (const auto* label : box.findChildren<QLabel*>())
+    {
+        if (label->text().isEmpty())
+            continue;
+        EXPECT_EQ(label->textFormat(), Qt::PlainText) << label->text().toStdString();
+        ++shown;
+    }
+    EXPECT_EQ(shown, texts);
+}
+
+/// Cancels the message box that opens while `run` runs, after checking that it shows its text exactly as written.
+/// Returns the text.
+QString cancelledQuestion(const std::function<void()>& run)
+{
+    QString text;
+    QTimer timer;
+    QObject::connect(&timer,
+                     &QTimer::timeout,
+                     &timer,
+                     [&]
+                     {
+                         if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
+                         {
+                             if (const auto* box = qobject_cast<QMessageBox*>(dialog))
+                             {
+                                 text = box->text();
+                                 expectShownAsWritten(*box, 1);
+                             }
+                             dialog->reject();
+                         }
+                     });
+    timer.start(1);
+    run();
+    return text;
+}
+
+TEST(WorkspaceShell, ShowsTextFromFilesExactlyAsWritten)
+{
+    QTemporaryDir temporary;
+    motrack::WorkspaceWindow window;
+    window.show();
+    ASSERT_TRUE(openProject(window, nativeCopy(temporary, WRITTEN)));
+    const auto source = window.context()->session().sources().front();
+    const auto path = window.context()->session().sourcePath(source);
+    ASSERT_TRUE(path.contains(WRITTEN));
+    EXPECT_EQ(shownToolTip(tabs(window)->tabToolTip(0)), path);
+    const auto* notice = editor(window)->findChild<QLabel*>("sourceNotice");
+    ASSERT_NE(notice, nullptr);
+    EXPECT_EQ(notice->textFormat(), Qt::PlainText);
+
+    // The reason in the menu, as written by the reader of a project that could not be opened.
+    auto* menu = window.findChild<QMenu*>("workspaceExperimentsMenu");
+    ASSERT_NE(menu, nullptr);
+    for (const auto* written : {"Plain reason.", "<b>bold</b> & &amp;", "two  spaces\n<i>and</i> a line", "&lt;"})
+    {
+        SCOPED_TRACE(written);
+        const auto reason = QString::fromUtf8(written);
+        Q_EMIT window.context()->inputOpened(QUuid::createUuid(), source, {}, {{.member = "broken.trk", .reason = reason}});
+        Q_EMIT menu->aboutToShow();
+        ASSERT_FALSE(menu->actions().isEmpty());
+        EXPECT_EQ(shownToolTip(menu->actions().back()->toolTip()), reason);
+    }
+
+    // A tabset lists what it cannot include, here the only project.
+    EXPECT_FALSE(window.saveTabset(temporary.filePath("tabs.trk")));
+    auto* problems = window.findChild<QMessageBox*>("workspaceTabsetProblems");
+    ASSERT_NE(problems, nullptr);
+    EXPECT_TRUE(problems->informativeText().contains(WRITTEN)) << problems->informativeText().toStdString();
+    expectShownAsWritten(*problems, 2);
+    problems->accept();
+
+    // So do files that cannot be opened.
+    QSignalSpy opened(&window, &motrack::WorkspaceWindow::filesOpened);
+    window.openFiles({.files = {temporary.filePath(QString("missing ") + WRITTEN + ".trk")}});
+    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1; }));
+    problems = window.findChild<QMessageBox*>("workspaceRequestedFileProblems");
+    ASSERT_NE(problems, nullptr);
+    EXPECT_TRUE(problems->informativeText().contains(WRITTEN)) << problems->informativeText().toStdString();
+    expectShownAsWritten(*problems, 2);
+    problems->accept();
+
+    ASSERT_TRUE(editMass(window, 7));
+    const auto question = cancelledQuestion([&] { EXPECT_FALSE(window.closeSource(source)); });
+    EXPECT_TRUE(question.contains(WRITTEN)) << question.toStdString();
+}
+
+TEST(WorkspaceShell, AQuestionOfAnEditorShowsItsTextExactlyAsWritten)
+{
+    QTemporaryDir temporary;
+    motrack::MainWindow window;
+    window.show();
+    ASSERT_TRUE(window.loadProject(nativeCopy(temporary, WRITTEN)));
+    auto* create = window.findChild<QAction*>("newPointMass");
+    ASSERT_NE(create, nullptr);
+    create->trigger();
+    ASSERT_TRUE(window.isWindowModified());
+    EXPECT_FALSE(cancelledQuestion([&] { EXPECT_FALSE(window.close()); }).isEmpty());
 }
 
 TEST(WorkspaceShell, CloseProjectCancelSaveAndDiscardIncludeHiddenMembers)

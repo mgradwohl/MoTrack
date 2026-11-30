@@ -71,6 +71,7 @@ QMessageBox::StandardButton askQuestion(QWidget* parent,
     QObject lifetime;
     QObject::connect(parent, &QObject::destroyed, &lifetime, [&] { ownerAlive = false; });
     auto* dialog = new QMessageBox(QMessageBox::Question, title, message, buttons, parent);
+    dialog->setTextFormat(Qt::PlainText);
     dialog->setObjectName(name);
     dialog->setDefaultButton(defaultButton);
     QObject::connect(dialog, &QObject::destroyed, &lifetime, [&] { dialogAlive = false; });
@@ -97,6 +98,12 @@ Qt::DropAction safeDropAction(Qt::DropActions possible)
     return set.size() != before;
 }
 
+/// A tooltip that shows this text exactly as written.
+QString plainToolTip(const QString& text)
+{
+    return Qt::mightBeRichText(text) ? Qt::convertFromPlainText(text) : text;
+}
+
 /// Window-modal summary without a nested event loop; tests and users dismiss it independently.
 void showProblems(QWidget* parent, const QString& text, const QStringList& problems, const char* name)
 {
@@ -106,6 +113,7 @@ void showProblems(QWidget* parent, const QString& text, const QStringList& probl
         listed.push_back(QCoreApplication::translate("motrack::WorkspaceWindow", "…and %n more.", nullptr, more));
     auto* box = new QMessageBox(
         QMessageBox::Warning, QCoreApplication::translate("motrack::WorkspaceWindow", "Tabset"), text, QMessageBox::Ok, parent);
+    box->setTextFormat(Qt::PlainText);
     box->setObjectName(name);
     box->setInformativeText(listed.join('\n'));
     box->setAttribute(Qt::WA_DeleteOnClose);
@@ -1308,6 +1316,7 @@ void WorkspaceWindow::continueRequestedFiles()
                                                                 : tr("Some requested files could not be opened, or opened with limits."),
                                     QMessageBox::Ok,
                                     this);
+        box->setTextFormat(Qt::PlainText);
         box->setObjectName("workspaceRequestedFileProblems");
         box->setInformativeText(listed.join('\n'));
         box->setAttribute(Qt::WA_DeleteOnClose);
@@ -1751,7 +1760,7 @@ void WorkspaceWindow::refreshLabels()
         const auto index = m_Tabs->indexOf(view.value());
         const auto label = documentLabel(view.key());
         m_Tabs->setTabText(index, session.isModified(source) ? tr("%1 *").arg(label) : label);
-        m_Tabs->setTabToolTip(index, session.sourcePath(source));
+        m_Tabs->setTabToolTip(index, plainToolTip(session.sourcePath(source)));
     }
     m_Empty->setVisible(m_Tabs->count() == 0);
     m_Tabs->setVisible(m_Tabs->count() > 0);
@@ -1786,7 +1795,7 @@ void WorkspaceWindow::rebuildExperimentsMenu()
         {
             // Choosing the entry states the reason; the text alone tells keyboard and screen-reader users.
             auto* action = m_ExperimentsMenu->addAction(tr("%1 — %2 (could not be read)").arg(name, project.member));
-            action->setToolTip(project.reason);
+            action->setToolTip(plainToolTip(project.reason));
             connect(action,
                     &QAction::triggered,
                     this,
