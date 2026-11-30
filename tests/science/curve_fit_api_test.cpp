@@ -1114,6 +1114,8 @@ FitFunction exponentialWith(const std::vector<double>& values)
 
 /// The least rms that A*exp(B*x)+C reaches with some parameters fixed: every rate on a fine grid, refined, with the
 /// free ones of A and C from their normal equations.
+/// The slowest rate on the grid is 0.005. The refinement can go below it, but that was not needed for data like the
+/// tests': in 60 cases, starting from slower rates on both sides of 0 too found nothing better.
 double
 bestRmsWithFixed(std::span<const double> x, std::span<const double> y, const std::vector<double>& values, const std::vector<bool>& fixed)
 {
