@@ -98,12 +98,21 @@ LU decomposition never fails for doubles; a singular system yields infinities or
 **rms deviation and R².** "rms dev" is √(Σ deviation² / N), NaN without points or when Autofit is on with more
 parameters than points. The status bar's "Correlation coefficient (R-squared)" is the squared Pearson
 correlation of the data themselves, whatever the fit, and is undefined below three points or when x or y is
-found constant. As in Tracker, that test uses a rounded mean, so it can miss a constant such as 0.1. R² is then
-near zero instead of undefined, and the uncertainties are kept. The position plot shows no R² for a constant
-quantity. R² comes from K5's `linearCorrelation`, the `doLinearRegression` port that every R² in MoTrack uses
-([#268](https://github.com/mgradwohl/MoTrack/issues/268)). The fitter calls it rather than `squaredCorrelation`:
-it uses exactly the points the fit used, and it reports a constant x or y, which discards the uncertainties.
-`squaredCorrelation` drops NaN y itself and answers "undefined" for both fewer than three points and a constant.
+constant. A constant x or y also discards the uncertainties. Both come from K5, for exactly the points the fit used:
+- **Tracker** uses `linearCorrelation`, the port of `doLinearRegression`, bit for bit. Its test for a constant uses a
+  rounded mean, so it can miss one such as 0.1: R² is then near zero instead of undefined, and the uncertainties are
+  kept. Its squares underflow for very small data, so it can also call data constant that varies (near 1e-170, for
+  example), and overflow for very large data (near 1e170), which leaves R² undefined. Far from zero, its rounded mean
+  costs digits: with both x and y near 1e12, the six digits that are shown can be wrong.
+- **Corrected** uses `correctedLinearCorrelation` ([how it works](data-analysis-kernels.md#corrected-correlation),
+  [#426](https://github.com/mgradwohl/MoTrack/issues/426)), as does the position plot. It finds x or y constant only
+  when all its values are equal, with no tolerance. For ordinary data, it shows the same six digits as Tracker.
+  **A Corrected fit also discards its uncertainties where only Tracker's test finds the data constant**, although R² is
+  defined there, because they cannot be trusted for such data yet (#426, item 1). Data that differs only in its last
+  bit can therefore show an R² but no uncertainties.
+
+The fitter does not use `squaredCorrelation`, the Data Tool's status-bar value: that drops NaN y itself and answers
+"undefined" for both fewer than three points and a constant ([#268](https://github.com/mgradwohl/MoTrack/issues/268)).
 
 **Uncertainties.** χ² is calibrated so that its minimum equals N − free parameters (σ_y² = Σ deviation² /
 (N − free)). For each free parameter, Tracker fixes it at p ± δ, refits the others from the best fit, and

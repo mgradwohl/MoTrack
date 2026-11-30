@@ -533,11 +533,20 @@ struct Regression
     bool discardUncertainties = false;
 };
 
-/// doLinearRegression: the squared Pearson correlation of the data, from the shared kernel function (#268).
-Regression linearRegression(const Points& points)
+/// The squared Pearson correlation of the data from the shared kernel (#268): doLinearRegression's in the Tracker
+/// dialect and the corrected one, with its exact test for a constant, in the Corrected dialect (#426). A Corrected fit
+/// also discards its uncertainties where only doLinearRegression's test finds x or y constant, such as for values near
+/// 1e-170 that vary, because they cannot be trusted for such data yet. Item 1 of #426 is to correct them and then to
+/// remove that test.
+Regression linearRegression(const Points& points, FitDialect dialect)
 {
-    const LinearCorrelation correlation = linearCorrelation(points.x, points.y);
-    return {.correlation = correlation.rSquared, .discardUncertainties = correlation.constant};
+    const LinearCorrelation tracker = linearCorrelation(points.x, points.y);
+    if (dialect == FitDialect::Tracker)
+    {
+        return {.correlation = tracker.rSquared, .discardUncertainties = tracker.constant};
+    }
+    const LinearCorrelation corrected = correctedLinearCorrelation(points.x, points.y);
+    return {.correlation = corrected.rSquared, .discardUncertainties = corrected.constant || tracker.constant};
 }
 
 struct PolynomialFit
@@ -879,7 +888,7 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
         }
     }
 
-    const Regression regression = linearRegression(points);
+    const Regression regression = linearRegression(points, dialect);
     result.correlation = regression.correlation;
     const Curve final(function, values, {}, polynomial);
     if (deviation == 0)
