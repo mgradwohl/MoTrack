@@ -4,6 +4,7 @@
 
 #include "movie_worker.hpp"
 #include "video_reader.hpp"
+#include "video_reader_detail.hpp"
 
 #include <QFile>
 #include <QTemporaryDir>
@@ -659,6 +660,57 @@ TEST(MovieReadErrorWorker, ReadsFromTheStartIfAFrameHasNoTimeAfterASeek)
         EXPECT_EQ(worker.readFrame(request).image, good[last].image);
     }
     EXPECT_TRUE(found);
+}
+
+/// What a demuxer can ask for in a damaged movie. None of the media fixtures leads to such a seek, whole or cut short.
+TEST(MovieSource, SeeksThatCannotBeMadeAreNoReadFailures)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("bytes");
+    QFile written(path);
+    ASSERT_TRUE(written.open(QIODevice::WriteOnly));
+    ASSERT_EQ(written.write("0123456789"), 10);
+    written.close();
+    const auto fault = std::make_shared<Fault>();
+    motrack::detail::MovieSource source{.file = std::make_unique<FaultyFile>(path, fault), .size = 10};
+    ASSERT_TRUE(source.file->open(QIODevice::ReadOnly));
+    std::array<std::uint8_t, 4> buffer{};
+    const auto read = [&]
+    {
+        return motrack::detail::readBytes(&source, buffer.data(), static_cast<int>(buffer.size()));
+    };
+    const auto seek = [&](std::int64_t offset, int whence)
+    {
+        return motrack::detail::seekBytes(&source, offset, whence);
+    };
+    EXPECT_EQ(seek(-1, SEEK_SET), AVERROR(EINVAL));
+    EXPECT_EQ(seek(std::numeric_limits<std::int64_t>::min(), SEEK_SET), AVERROR(EINVAL));
+    EXPECT_EQ(seek(0, SEEK_CUR), AVERROR(EINVAL));
+    EXPECT_EQ(seek(0, SEEK_END), AVERROR(EINVAL));
+    EXPECT_EQ(seek(0, AVSEEK_SIZE), 10);
+    EXPECT_FALSE(source.failed);
+    // The position is still the same, and the data can be read.
+    ASSERT_EQ(read(), 4);
+    EXPECT_EQ(buffer[0], '0');
+    // Behind the end, there is only the end.
+    EXPECT_EQ(seek(1000, SEEK_SET | AVSEEK_FORCE), 1000);
+    EXPECT_EQ(read(), AVERROR_EOF);
+    EXPECT_FALSE(source.failed);
+    EXPECT_EQ(seek(8, SEEK_SET), 8);
+    EXPECT_EQ(read(), 2);
+    EXPECT_EQ(buffer[1], '9');
+    EXPECT_EQ(read(), AVERROR_EOF);
+    EXPECT_FALSE(source.failed);
+    // A seek that the file refuses is a failure, and so is everything after it.
+    fault->kind = Fault::Kind::Seek;
+    fault->armed = true;
+    EXPECT_EQ(seek(0, SEEK_SET), AVERROR(EIO));
+    EXPECT_TRUE(source.failed);
+    EXPECT_EQ(seek(0, SEEK_SET), AVERROR(EIO));
+    EXPECT_EQ(seek(0, AVSEEK_SIZE), AVERROR(EIO));
+    EXPECT_EQ(seek(-1, SEEK_SET), AVERROR(EIO));
+    EXPECT_EQ(read(), AVERROR(EIO));
+    EXPECT_EQ(fault->usesAfterFailure, 0);
 }
 
 /// At the end of this clip with B-frames, its decoder holds the last frame, which needs nothing more from the file. A seek

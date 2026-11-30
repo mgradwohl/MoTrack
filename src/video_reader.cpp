@@ -119,62 +119,6 @@ struct FreeFrame
     }
 };
 
-/// The movie's file and whether reading it has failed (#477). FFmpeg can go on after a failed read: it passes on
-/// the packet that the failure cut short, or continues at a later place. So the first failure is final here.
-/// Nothing more is read, and the reader reports it instead of using what FFmpeg makes of it.
-struct MovieSource
-{
-    std::unique_ptr<QFile> file;
-    /// The size when the file was opened. An end before it is a failure, not the end of the movie.
-    qint64 size = 0;
-    bool failed = false;
-};
-
-int readBytes(void* opaque, std::uint8_t* buffer, int size)
-{
-    auto& source = *static_cast<MovieSource*>(opaque);
-    if (source.failed)
-    {
-        return AVERROR(EIO);
-    }
-    auto& file = *source.file;
-    const auto read = file.read(reinterpret_cast<char*>(buffer), size);
-    // QFile returns the bytes it has when a read fails after some of them, and keeps the error.
-    if (read < 0 || file.error() != QFileDevice::NoError || (read == 0 && file.pos() < source.size))
-    {
-        source.failed = true;
-        return AVERROR(EIO);
-    }
-    return read == 0 ? AVERROR_EOF : static_cast<int>(read);
-}
-
-std::int64_t seekBytes(void* opaque, std::int64_t offset, int whence)
-{
-    auto& source = *static_cast<MovieSource*>(opaque);
-    if (source.failed)
-    {
-        return AVERROR(EIO);
-    }
-    const auto mode = whence & ~AVSEEK_FORCE;
-    if (mode == AVSEEK_SIZE)
-    {
-        return source.size;
-    }
-
-    // AVIO translates seeks into absolute positions. A demuxer can ask for a position before the start, from damaged
-    // data for example. That is refused, but no read has failed.
-    if (mode != SEEK_SET || offset < 0)
-    {
-        return AVERROR(EINVAL);
-    }
-    if (!source.file->seek(offset))
-    {
-        source.failed = true;
-        return AVERROR(EIO);
-    }
-    return offset;
-}
-
 struct FreeBuffer
 {
     void operator()(std::uint8_t* data) const
@@ -370,6 +314,51 @@ QImage RgbaFrameConverter::convert(const AVFrame& frame)
 
 } // namespace detail
 
+int detail::readBytes(void* opaque, std::uint8_t* buffer, int size)
+{
+    auto& source = *static_cast<MovieSource*>(opaque);
+    if (source.failed)
+    {
+        return AVERROR(EIO);
+    }
+    auto& file = *source.file;
+    const auto read = file.read(reinterpret_cast<char*>(buffer), size);
+    // QFile returns the bytes it has when a read fails after some of them, and keeps the error.
+    if (read < 0 || file.error() != QFileDevice::NoError || (read == 0 && file.pos() < source.size))
+    {
+        source.failed = true;
+        return AVERROR(EIO);
+    }
+    return read == 0 ? AVERROR_EOF : static_cast<int>(read);
+}
+
+std::int64_t detail::seekBytes(void* opaque, std::int64_t offset, int whence)
+{
+    auto& source = *static_cast<MovieSource*>(opaque);
+    if (source.failed)
+    {
+        return AVERROR(EIO);
+    }
+    const auto mode = whence & ~AVSEEK_FORCE;
+    if (mode == AVSEEK_SIZE)
+    {
+        return source.size;
+    }
+
+    // AVIO translates seeks into absolute positions. A demuxer can ask for a position before the start, from damaged
+    // data for example. That is refused, but no read has failed.
+    if (mode != SEEK_SET || offset < 0)
+    {
+        return AVERROR(EINVAL);
+    }
+    if (!source.file->seek(offset))
+    {
+        source.failed = true;
+        return AVERROR(EIO);
+    }
+    return offset;
+}
+
 struct VideoReader::Impl
 {
     Impl(std::unique_ptr<QFile> file, VideoOrientation mode) : source{.file = std::move(file)}
@@ -385,7 +374,7 @@ struct VideoReader::Impl
         {
             throw VideoError("Could not allocate the video I/O buffer.");
         }
-        io.reset(avio_alloc_context(buffer, IO_BUFFER_SIZE, 0, &source, readBytes, nullptr, seekBytes));
+        io.reset(avio_alloc_context(buffer, IO_BUFFER_SIZE, 0, &source, detail::readBytes, nullptr, detail::seekBytes));
         if (!io)
         {
             av_free(buffer);
@@ -515,7 +504,7 @@ struct VideoReader::Impl
                 .image = convertPixels ? convertFrame() : QImage{}};
     }
 
-    MovieSource source;
+    detail::MovieSource source;
     std::unique_ptr<AVIOContext, CloseIo> io;
     std::unique_ptr<AVFormatContext, CloseFormat> format;
     std::unique_ptr<AVCodecContext, FreeCodec> codec;

@@ -6,6 +6,7 @@
 #include "science/motion/timestamp_precision.hpp"
 #include "video_reader.hpp"
 
+#include <QFile>
 #include <QImage>
 
 #include <cstddef>
@@ -19,6 +20,23 @@ struct SwsContext;
 
 namespace motrack::detail
 {
+
+/// The movie's file and whether reading it has failed (#477). FFmpeg can go on after a failed read: it passes on
+/// the packet that the failure cut short, or continues at a later place. So the first failure is final here.
+/// Nothing more is read, and the reader reports it instead of using what FFmpeg makes of it.
+struct MovieSource
+{
+    std::unique_ptr<QFile> file;
+    /// The size when the file was opened. An end before it is a failure, not the end of the movie.
+    qint64 size = 0;
+    bool failed = false;
+};
+
+/// FFmpeg's read callback for a MovieSource. AVERROR_EOF only at the end that the file had when it was opened.
+[[nodiscard]] int readBytes(void* source, std::uint8_t* buffer, int size);
+/// FFmpeg's seek callback for a MovieSource. It refuses a position before the start, and modes other than SEEK_SET and
+/// AVSEEK_SIZE, with EINVAL. A demuxer can ask for them without a failed read, so they are no failure of the source.
+[[nodiscard]] std::int64_t seekBytes(void* source, std::int64_t offset, int whence);
 
 /// Row stride and allocation size, in bytes, of an RGBA destination for swscale.
 struct RgbaLayout
