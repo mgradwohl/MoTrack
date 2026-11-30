@@ -181,7 +181,7 @@ void require(bool valid, const char* what)
 }
 
 /// Writes a movie of noise, which needs so much space that the reader does not read it all while it opens it.
-void writeMovie(const QString& path, const Movie& movie, int frames = FRAMES)
+void writeMovie(const QString& path, const Movie& movie, int frames = FRAMES, int rate = RATE)
 {
     AVFormatContext* raw = nullptr;
     require(avformat_alloc_output_context2(&raw, nullptr, movie.muxer, nullptr) >= 0, "No muxer.");
@@ -193,8 +193,8 @@ void writeMovie(const QString& path, const Movie& movie, int frames = FRAMES)
     codec->width = 160;
     codec->height = 96;
     codec->pix_fmt = AV_PIX_FMT_YUV420P;
-    codec->time_base = {.num = 1, .den = RATE};
-    codec->framerate = {.num = RATE, .den = 1};
+    codec->time_base = {.num = 1, .den = rate};
+    codec->framerate = {.num = rate, .den = 1};
     codec->gop_size = 10;
     codec->max_b_frames = movie.bFrames;
     codec->flags |= AV_CODEC_FLAG_QSCALE | AV_CODEC_FLAG_BITEXACT;
@@ -1012,6 +1012,112 @@ TEST(MovieReadErrorWindow, ShowsNoOldOrWrongPictureAndMarksNothingUntilTheMovieC
     ASSERT_TRUE(shows("Frame 28"));
     shiftClick();
     EXPECT_EQ(marks->rowCount(), 4);
+}
+
+/// The worker reads a movie with other times than the index has. No frame of it is shown for a time that it does not have.
+TEST(MovieReadErrorWindow, ShowsNoFrameForATimeThatNeverMatchesAndRequestsItOnlyOnce)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("movie.avi");
+    const auto other = directory.filePath("other.avi");
+    ASSERT_NO_THROW(writeMovie(path, {"AviMpeg4", "avi", "mpeg4", 0}));
+    // At 30 frames per second, no frame has the time of frame 4, 8 or 12 at 25 frames per second.
+    ASSERT_NO_THROW(writeMovie(other, {"AviMpeg4", "avi", "mpeg4", 0}, FRAMES, 30));
+    std::atomic_bool useOther = false;
+    std::atomic_int opened = 0;
+    auto worker = std::make_shared<motrack::MovieWorker>(0,
+                                                         [&](const QString& name, VideoOrientation orientation)
+                                                         {
+                                                             ++opened;
+                                                             return std::make_unique<VideoReader>(useOther ? other : name, orientation);
+                                                         });
+    auto workspace = std::make_shared<motrack::WorkspaceContext>(std::make_shared<motrack::WorkspaceServices>(std::move(worker)));
+    auto movie = motrack::prepareWorkspaceMovie(path);
+    auto project = movie.document->document;
+    motrack::test::changeProject(project,
+                                 [](motrack::LegacyProject& changed)
+                                 {
+                                     changed.clip.stepSize = 4;
+                                     changed.clip.stepCount = FRAMES / 4;
+                                     changed.pointMasses.push_back({.name = "Ball",
+                                                                    .marks = {{.frame = 0, .x = 40, .y = 40}},
+                                                                    .id = motrack::allocateTrackId(changed)});
+                                 });
+    const auto saved = directory.filePath("movie.motrack");
+    motrack::rebaseWorkspaceMedia(project, movie.mediaProjectPath, saved);
+    motrack::writeWorkspaceDocument(saved, project);
+    auto input = motrack::prepareWorkspaceInput(saved);
+    const auto document = motrack::adoptWorkspaceInput(workspace->session(), input).documents.front();
+    motrack::MainWindow window(workspace, document);
+    window.show();
+    auto* canvas = window.findChild<QWidget*>("videoCanvas");
+    auto* slider = window.findChild<QSlider*>("stepSlider");
+    auto* marks = window.findChild<QTableWidget*>("marksTable");
+    auto* play = window.findChild<QToolButton*>("playClip");
+    auto* autoTracker = window.findChild<QAction*>("autoTracker");
+    ASSERT_TRUE(canvas && slider && marks && play && autoTracker);
+    const QString failed = "This video frame could not be decoded.";
+    const auto shows = [&](const QString& text)
+    {
+        return QTest::qWaitFor([&] { return canvas->accessibleName() == text; });
+    };
+    // The window has the times of the first movie.
+    ASSERT_TRUE(QTest::qWaitFor([&] { return static_cast<bool>(workspace->session().document(document).movieTimeline); }));
+    slider->setValue(9);
+    ASSERT_TRUE(shows("Frame 36"));
+    slider->setValue(0);
+    ASSERT_TRUE(shows("Frame 0"));
+    EXPECT_EQ(marks->rowCount(), 1);
+
+    // A new reader opens the other movie: one for the seek, and one that reads from the start.
+    const auto useMovie = [&](bool next)
+    {
+        useOther = next;
+        workspace->services()->clearFrames(document);
+    };
+    const auto expectOneRequest = [&](int before)
+    {
+        EXPECT_GT(opened.load(), before);
+        const auto after = opened.load();
+        EXPECT_LE(after - before, 2);
+        QTest::qWait(300);
+        EXPECT_EQ(opened.load(), after);
+    };
+    useMovie(true);
+    auto before = opened.load();
+    slider->setValue(2);
+    ASSERT_TRUE(shows(failed));
+    expectOneRequest(before);
+    QTest::mouseClick(canvas, Qt::LeftButton, Qt::ShiftModifier, canvas->rect().center());
+    EXPECT_EQ(marks->rowCount(), 1);
+
+    // AutoTracker and playback stop at the next frame and do not request it again.
+    for (const bool tracking : {true, false})
+    {
+        SCOPED_TRACE(tracking);
+        useMovie(false);
+        slider->setValue(0);
+        ASSERT_TRUE(shows("Frame 0"));
+        useMovie(true);
+        before = opened.load();
+        if (tracking)
+        {
+            ASSERT_TRUE(autoTracker->isEnabled());
+            autoTracker->trigger();
+        }
+        else
+            play->click();
+        ASSERT_TRUE(QTest::qWaitFor(
+            [&] { return canvas->accessibleName() == failed && !autoTracker->isChecked() && play->accessibleName() == "Play"; }));
+        EXPECT_EQ(slider->value(), 1);
+        expectOneRequest(before);
+        EXPECT_EQ(marks->rowCount(), 1);
+    }
+
+    // With the right movie, the frame is shown again.
+    useMovie(false);
+    slider->setValue(3);
+    ASSERT_TRUE(shows("Frame 12"));
 }
 
 INSTANTIATE_TEST_SUITE_P(Formats,
