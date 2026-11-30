@@ -957,7 +957,15 @@ bool worseThanAnotherRate(const Points& points, double rate, double lowestRms, S
     // The second allowance is for rounding in the rms itself. An rms is a length, so an error in the deviations changes
     // it by no more than that error, however small it is. It does not grow with the number of points: the rounding of
     // the means and the scale does, but it is taken out of both rms. A wider allowance would hide real differences in
-    // long data with little noise. The last one is for y: rounding each y and the last addition
+    // long data with little noise.
+    //
+    // In units of the range of y, no operation for a point works with more than about 1, also at fast rates, where
+    // the exponential is measured from the end at which it is 1. For almost exact data, if expm1 is off by at most
+    // EPSILON, a point is off by about 1.5 * EPSILON from y, 3.5 * EPSILON from the basis and 0.5 * EPSILON from the
+    // last difference, and so the rms by at most about 5.5 * EPSILON. Two rms could only differ by more than 8 * EPSILON
+    // from rounding if almost all of these errors were at their largest, and had opposite effects on the two. This is
+    // an estimate and no proof. Against 60 digits, the largest error of 600 scores of exact curves was 0.29 * EPSILON,
+    // with rates of about 0.01 to 630 / (range of x). The last one is for y: rounding each y and the last addition
     // of the curve's value change a point by up to EPSILON * |y|, so a curve within that agrees with the data as closely
     // as doubles can show.
     const double limit = std::max((lowestRms * (1 + 1e-6)) + (8 * EPSILON), EPSILON * std::max(std::abs(lowY), std::abs(highY)) / rangeY);

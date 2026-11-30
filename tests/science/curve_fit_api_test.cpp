@@ -2090,6 +2090,39 @@ TEST(CurveFit, CorrectedExponentialScoresLongDataInAnyOrder)
     }
 }
 
+TEST(CurveFit, CorrectedExponentialScoresExactCurvesAtAnyRate)
+{
+    // Exact curves at very slow and very fast rates, near 0 and far from it. The check after the fit allows a difference
+    // of 8 EPSILON for the rounding of the scores. With 30,000 points too, the largest score here was 0.24 EPSILON.
+    const auto never = [](std::size_t)
+    {
+        return false;
+    };
+    for (const std::size_t count : {31U, 30'000U})
+    {
+        for (const double size : {1e-3, 1e-2, 0.1, 1.0, 9.0, 30.0, 100.0, 300.0, 700.0})
+        {
+            for (const double sign : {1.0, -1.0})
+            {
+                for (const double start : {0.0, 1000.0, -1e6})
+                {
+                    SCOPED_TRACE(testing::Message() << count << " points, rate " << sign * size << ", x from " << start);
+                    const auto x = grid(start, 1 / static_cast<double>(count - 1), count);
+                    const double rate = sign * size / (x.back() - x.front());
+                    // From the end where the exponential is 1, so that it cannot overflow. expm1 keeps the digits of
+                    // slow rates.
+                    const double reference = sign > 0 ? x.back() : x.front();
+                    std::vector<double> y;
+                    y.reserve(count);
+                    std::ranges::transform(x, std::back_inserter(y), [&](double value) { return std::expm1(rate * (value - reference)); });
+                    EXPECT_LT(motrack::science::fit_detail::exponentialRmsAtRate(x, y, rate, never),
+                              std::numeric_limits<double>::epsilon());
+                }
+            }
+        }
+    }
+}
+
 TEST(CurveFit, CorrectedExponentialWithOneOrTwoDifferentX)
 {
     // The best curve goes through the mean of y at each x, and almost every rate gives one. So the data does not
