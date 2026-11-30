@@ -573,7 +573,6 @@ VideoReader::~VideoReader() = default;
 bool VideoReader::seekTo(std::chrono::nanoseconds time)
 {
     const auto timestamp = av_rescale_q(time.count(), AVRational{.num = 1, .den = 1'000'000'000}, m_Impl->timeBase);
-    m_Impl->requireReadable();
     const auto result = av_seek_frame(m_Impl->format.get(), m_Impl->streamIndex, timestamp, AVSEEK_FLAG_BACKWARD);
     m_Impl->requireReadable();
     if (result < 0)

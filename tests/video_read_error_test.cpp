@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -29,6 +30,8 @@ using motrack::VideoOrientation;
 using motrack::VideoReader;
 
 constexpr qint64 BLOCK = 4096;
+/// A packet of a transport stream.
+constexpr qint64 TS_PACKET = 188;
 
 /// How reading fails. Shared by all the files that a test opens, so that a failure that happens once is over for them all.
 struct Fault
@@ -39,12 +42,20 @@ struct Fault
         Once,      ///< The first one fails. After that, the block can be read.
         Shorter,   ///< The file ends at the block, although it was longer when it was opened.
         Seek,      ///< The first seek to the block or behind it fails.
+        Partial,   ///< The first read gets only the bytes before the block's end, and the file reports an error.
     };
 
     Kind kind = Kind::Permanent;
     qint64 block = 0;
     bool armed = false;
+    /// How often the fault took effect, also as a read that only got the bytes before it.
     int hits = 0;
+    /// Failed calls, and later reads and seeks of the same file.
+    int failures = 0;
+    int usesAfterFailure = 0;
+    /// The size of the block, and the most bytes that one read returns.
+    qint64 size = BLOCK;
+    qint64 mostRead = std::numeric_limits<qint64>::max();
 };
 
 class FaultyFile : public QFile
@@ -56,15 +67,18 @@ class FaultyFile : public QFile
     /// Without QIODevice's buffer, each read of the reader arrives in readData() at its own position.
     bool open(OpenMode mode) override
     {
+        m_Failed = false;
         return QFile::open(mode | Unbuffered);
     }
 
     bool seek(qint64 position) override
     {
+        noteUse();
         if (m_Fault->armed && m_Fault->kind == Fault::Kind::Seek && position >= m_Fault->block)
         {
             ++m_Fault->hits;
             m_Fault->armed = false;
+            fail();
             return false;
         }
         return QFile::seek(position);
@@ -73,26 +87,46 @@ class FaultyFile : public QFile
   protected:
     qint64 readData(char* data, qint64 size) override
     {
+        noteUse();
+        size = std::min(size, m_Fault->mostRead);
         const auto position = pos();
-        if (m_Fault->armed && m_Fault->kind != Fault::Kind::Seek && position + size > m_Fault->block)
+        const auto end = m_Fault->block + m_Fault->size;
+        if (!m_Fault->armed || m_Fault->kind == Fault::Kind::Seek || position + size <= m_Fault->block)
+            return QFile::readData(data, size);
+        if (m_Fault->kind == Fault::Kind::Shorter)
         {
-            if (m_Fault->kind == Fault::Kind::Shorter)
-            {
-                ++m_Fault->hits;
-                return position >= m_Fault->block ? 0 : QFile::readData(data, m_Fault->block - position);
-            }
-            if (position < m_Fault->block + BLOCK)
-            {
-                ++m_Fault->hits;
-                m_Fault->armed = m_Fault->kind == Fault::Kind::Permanent;
-                return -1;
-            }
+            ++m_Fault->hits;
+            if (position < m_Fault->block)
+                return QFile::readData(data, m_Fault->block - position);
+            fail();
+            return 0;
         }
-        return QFile::readData(data, size);
+        if (position >= end)
+            return QFile::readData(data, size);
+        ++m_Fault->hits;
+        m_Fault->armed = m_Fault->kind == Fault::Kind::Permanent;
+        fail();
+        if (m_Fault->kind != Fault::Kind::Partial)
+            return -1;
+        const auto read = QFile::readData(data, std::min(size, end - position));
+        (void)resize(QFile::size()); // Fails because the file is only open for reading, and sets error().
+        return read;
     }
 
   private:
+    void noteUse()
+    {
+        m_Fault->usesAfterFailure += m_Failed ? 1 : 0;
+    }
+
+    void fail()
+    {
+        m_Failed = true;
+        ++m_Fault->failures;
+    }
+
     std::shared_ptr<Fault> m_Fault;
+    bool m_Failed = false;
 };
 
 struct Movie
@@ -108,6 +142,7 @@ void PrintTo(const Movie& movie, std::ostream* stream)
     *stream << movie.name;
 }
 
+/// The key frames are 10 frames apart.
 constexpr int FRAMES = 40;
 constexpr int RATE = 25;
 
@@ -118,7 +153,7 @@ void require(bool valid, const char* what)
 }
 
 /// Writes a movie of noise, which needs so much space that the reader does not read it all while it opens it.
-void writeMovie(const QString& path, const Movie& movie)
+void writeMovie(const QString& path, const Movie& movie, int frames = FRAMES)
 {
     AVFormatContext* raw = nullptr;
     require(avformat_alloc_output_context2(&raw, nullptr, movie.muxer, nullptr) >= 0, "No muxer.");
@@ -162,7 +197,7 @@ void writeMovie(const QString& path, const Movie& movie)
         }
     };
     std::uint32_t noise = 1;
-    for (int number = 0; number < FRAMES; ++number)
+    for (int number = 0; number < frames; ++number)
     {
         require(av_frame_make_writable(frame.get()) >= 0, "The frame is not writable.");
         for (int plane = 0; plane < 3; ++plane)
@@ -220,7 +255,10 @@ class MovieReadErrors : public testing::TestWithParam<Movie>
 
     void arm(Fault::Kind kind, qint64 block) const
     {
-        *m_Fault = {.kind = kind, .block = block, .armed = true, .hits = 0};
+        *m_Fault = Fault{};
+        m_Fault->kind = kind;
+        m_Fault->block = block;
+        m_Fault->armed = true;
     }
 
     /// Places from the start to the end of the file.
@@ -237,6 +275,7 @@ class MovieReadErrors : public testing::TestWithParam<Movie>
     qint64 m_Size = 0;
     std::vector<motrack::MovieFrame> m_Good;
     std::shared_ptr<Fault> m_Fault = std::make_shared<Fault>();
+    bool m_Sought = false;
 };
 
 TEST_P(MovieReadErrors, NoFailureChangesNothing)
@@ -254,7 +293,7 @@ TEST_P(MovieReadErrors, NoFailureChangesNothing)
 
 TEST_P(MovieReadErrors, ReadingInOrderGivesTheRightFramesAndThenAnError)
 {
-    for (const auto kind : {Fault::Kind::Permanent, Fault::Kind::Once, Fault::Kind::Shorter})
+    for (const auto kind : {Fault::Kind::Permanent, Fault::Kind::Once, Fault::Kind::Shorter, Fault::Kind::Partial})
         for (const auto place : places())
         {
             SCOPED_TRACE(testing::Message() << "kind " << static_cast<int>(kind) << ", block at byte " << place);
@@ -265,6 +304,7 @@ TEST_P(MovieReadErrors, ReadingInOrderGivesTheRightFramesAndThenAnError)
             try
             {
                 reader = std::make_unique<VideoReader>(file());
+                EXPECT_EQ(m_Fault->failures, 0); // Otherwise, there is no reader.
                 while (const auto frame = reader->readNext())
                 {
                     ASSERT_LT(number, m_Good.size());
@@ -284,6 +324,7 @@ TEST_P(MovieReadErrors, ReadingInOrderGivesTheRightFramesAndThenAnError)
                 EXPECT_TRUE(failed);
             if (failed && reader)
                 expectStaysFailed(*reader);
+            EXPECT_EQ(m_Fault->usesAfterFailure, 0);
         }
 }
 
@@ -319,6 +360,7 @@ TEST_P(MovieReadErrors, SeekingGivesTheRightFramesOrAnError)
                 hits += m_Fault->hits;
                 if (failed)
                     expectStaysFailed(reader);
+                EXPECT_EQ(m_Fault->usesAfterFailure, 0);
             }
     EXPECT_GT(hits, 0);
 }
@@ -346,6 +388,55 @@ TEST_P(MovieReadErrors, AnIndexAfterAFailureIsEmpty)
             EXPECT_EQ(index.frameCount, m_Fault->hits > 0 ? 0 : FRAMES);
             EXPECT_EQ(index.frameTimes, m_Fault->hits > 0 ? std::vector<double>{} : good.frameTimes);
         }
+}
+
+TEST_P(MovieReadErrors, AFailureWhileFindingTheStreamsIsAReadError)
+{
+    // FFmpeg reads more or less of a movie while it opens it and finds its streams. Any failure there ends the opening.
+    int failures = 0;
+    for (const auto kind : {Fault::Kind::Permanent, Fault::Kind::Once, Fault::Kind::Partial})
+        for (qint64 block = 0; block < 512 * 1024; block += 16 * 1024)
+        {
+            SCOPED_TRACE(testing::Message() << "kind " << static_cast<int>(kind) << ", block at byte " << block);
+            arm(kind, block);
+            bool opened = false;
+            try
+            {
+                const VideoReader reader(file());
+                opened = true;
+            }
+            catch (const motrack::VideoReadError&)
+            {
+                ++failures;
+            }
+            EXPECT_EQ(opened, m_Fault->failures == 0);
+        }
+    EXPECT_GT(failures, 0);
+}
+
+TEST_P(MovieReadErrors, FramesThatTheDecoderHoldsAreNotReturnedAfterAFailure)
+{
+    // Near the end, the decoder of a movie with B-frames still has frames that need nothing more from the file.
+    for (std::size_t count = m_Good.size() - 3; count < m_Good.size(); ++count)
+    {
+        SCOPED_TRACE(testing::Message() << count << " frames were read");
+        *m_Fault = Fault{};
+        VideoReader reader(file());
+        for (std::size_t number = 0; number < count; ++number)
+            ASSERT_TRUE(reader.readNext());
+        arm(Fault::Kind::Seek, 0);
+        try
+        {
+            (void)reader.seekTo(0ns);
+            ASSERT_EQ(m_Fault->failures, 0);
+            GTEST_SKIP() << "Seeks in this format do not use the file, so none can fail here.";
+        }
+        catch (const motrack::VideoReadError&)
+        {
+            ASSERT_EQ(m_Fault->failures, 1);
+        }
+        EXPECT_THROW((void)reader.readNext(), motrack::VideoReadError);
+    }
 }
 
 TEST_P(MovieReadErrors, AFailureAtTheStartIsAReadError)
@@ -414,6 +505,36 @@ TEST_P(MovieReadErrors, TheWorkerShowsTheRightFrameOrNoneAndRecovers)
     EXPECT_GT(hits, 0);
 }
 
+TEST_P(MovieReadErrors, TheWorkerCountsFramesWithoutATimeOnlyFromTheStart)
+{
+    int opened = 0;
+    motrack::MovieWorker worker(0,
+                                [&](const QString& path, VideoOrientation orientation)
+                                {
+                                    ++opened;
+                                    return std::make_unique<VideoReader>(path, orientation);
+                                });
+    motrack::MovieFrameRequest request{.token = {.document = QUuid::createUuid(),
+                                                 .kind = motrack::WorkspaceJob::Frame,
+                                                 .cancelled = std::make_shared<std::atomic_bool>(false)},
+                                       .media = QUuid::createUuid(),
+                                       .path = m_Path,
+                                       .frame = 35,
+                                       .orientation = VideoOrientation::Display,
+                                       .timestamp = m_Good[35].presentationTime,
+                                       .archive = {}};
+    ASSERT_EQ(worker.readFrame(request).image, m_Good[35].image); // Found with a seek, or else from the start.
+    request.frame = 36;
+    request.timestamp.reset();
+    const auto before = opened;
+    EXPECT_EQ(worker.readFrame(request).image, m_Good[36].image);
+    m_Sought = before == 1;
+    EXPECT_EQ(opened, m_Sought ? 2 : before);
+    request.frame = 37;
+    EXPECT_EQ(worker.readFrame(request).image, m_Good[37].image);
+    EXPECT_EQ(opened, m_Sought ? 2 : before); // This reader has counted from the start, and reads on.
+}
+
 TEST_P(MovieReadErrors, TheWorkerShowsNoFrameWithAnotherTime)
 {
     motrack::MovieWorker worker(0);
@@ -444,6 +565,145 @@ TEST_P(MovieReadErrors, TheWorkerShowsNoFrameWithAnotherTime)
     request.timestamp = m_Good[39].presentationTime;
     EXPECT_EQ(worker.readFrame(request).image, m_Good[39].image);
 }
+
+/// The last frame of this movie has no time of its own (#414). It only has one behind frames with a steady rate. A reader
+/// that sought the key frame directly before it does not know that rate, and gives it no time.
+TEST(MovieReadErrorWorker, ReadsFromTheStartIfAFrameHasNoTimeAfterASeek)
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("movie");
+    constexpr int COUNT = 32;
+    ASSERT_NO_THROW(writeMovie(path, {"AviMpeg4BFrames", "avi", "mpeg4", 2}, COUNT));
+    const std::atomic_bool running{false};
+    const auto index = motrack::buildMovieIndex(path, VideoOrientation::Display, running);
+    ASSERT_EQ(index.presentationTimes.size(), static_cast<std::size_t>(COUNT));
+    ASSERT_GT(index.derivedTimes, 0);
+    VideoReader reader(path);
+    const auto good = readAll(reader);
+    int opened = 0;
+    motrack::MovieWorker worker(0,
+                                [&](const QString& name, VideoOrientation orientation)
+                                {
+                                    ++opened;
+                                    return std::make_unique<VideoReader>(name, orientation);
+                                });
+    motrack::MovieFrameRequest request{.token = {.document = QUuid::createUuid(),
+                                                 .kind = motrack::WorkspaceJob::Frame,
+                                                 .cancelled = std::make_shared<std::atomic_bool>(false)},
+                                       .media = QUuid::createUuid(),
+                                       .path = path,
+                                       .frame = 0,
+                                       .orientation = VideoOrientation::Display,
+                                       .timestamp = index.presentationTimes[0],
+                                       .archive = {}};
+    ASSERT_EQ(worker.readFrame(request).image, good[0].image);
+    for (int frame = COUNT - 1; frame > 0; --frame)
+    {
+        request.frame = frame - 1;
+        request.timestamp = index.presentationTimes[static_cast<std::size_t>(frame) - 1];
+        EXPECT_EQ(worker.readFrame(request).image, good[static_cast<std::size_t>(frame) - 1].image) << "frame " << frame - 1;
+        request.frame = frame;
+        request.timestamp = index.presentationTimes[static_cast<std::size_t>(frame)];
+        EXPECT_EQ(worker.readFrame(request).image, good[static_cast<std::size_t>(frame)].image) << "frame " << frame;
+    }
+    EXPECT_GT(opened, 1);
+}
+
+/// Inserts null packets, which have no content, before the last picture of a transport stream. While it opens a transport
+/// stream, FFmpeg also reads the last 250,000 bytes. Without the null packets, it would read all of a small clip then,
+/// and no read could fail later. Returns where the null packets start.
+qint64 writePaddedTransportStream(const QString& source, const QString& target)
+{
+    QFile input(source);
+    require(input.open(QIODevice::ReadOnly), "The clip did not open.");
+    const auto bytes = input.readAll();
+    require(bytes.size() % TS_PACKET == 0, "The clip is no transport stream.");
+    qint64 lastPicture = 0;
+    for (qint64 packet = 0; packet < bytes.size(); packet += TS_PACKET)
+    {
+        constexpr int FIRST_MEDIA_PID = 0x100;
+        const int flags = static_cast<std::uint8_t>(bytes[packet + 1]);
+        const int pid = ((flags & 0x1F) << 8) | static_cast<std::uint8_t>(bytes[packet + 2]);
+        if (pid >= FIRST_MEDIA_PID && (flags & 0x40) != 0)
+            lastPicture = packet;
+    }
+    constexpr int NULL_PACKETS = 1700;
+    const auto null = QByteArray::fromHex("471fff10") + QByteArray(TS_PACKET - 4, '\xff');
+    QFile output(target);
+    require(output.open(QIODevice::WriteOnly) && output.write(bytes.first(lastPicture)) == lastPicture &&
+                output.write(null.repeated(NULL_PACKETS)) == null.size() * NULL_PACKETS &&
+                output.write(bytes.sliced(lastPicture)) == bytes.size() - lastPicture,
+            "The padded clip was not written.");
+    return lastPicture;
+}
+
+/// Small clips whose last packet before a failure can be decoded although it is cut short, and then is a wrong picture.
+/// The pinned FFmpeg cannot encode them (tests/fixtures/media/README.md). Each read returns one packet of the stream, so
+/// that the failures can be in the middle of a picture.
+class MovieReadErrorClips : public testing::TestWithParam<const char*>
+{};
+
+TEST_P(MovieReadErrorClips, GiveTheRightFramesAndThenAnError)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("padded.ts");
+    qint64 size = 0;
+    ASSERT_NO_THROW(size = writePaddedTransportStream(QString::fromUtf8(MOTRACK_FIXTURES) + "/media/" + GetParam(), path));
+    VideoReader undamaged(path);
+    const auto good = readAll(undamaged);
+    ASSERT_EQ(good.size(), 50U);
+    const std::atomic_bool running{false};
+    const auto fault = std::make_shared<Fault>();
+    int framesBeforeFailures = 0;
+    for (const auto kind : {Fault::Kind::Permanent, Fault::Kind::Once, Fault::Kind::Shorter, Fault::Kind::Partial})
+        for (qint64 place = 0; place < 40; ++place)
+        {
+            const auto arm = [&]
+            {
+                *fault = Fault{};
+                fault->kind = kind;
+                fault->block = (size - 1) * place / 39 / TS_PACKET * TS_PACKET;
+                fault->armed = true;
+                fault->size = fault->mostRead = TS_PACKET;
+            };
+            arm();
+            SCOPED_TRACE(testing::Message() << "kind " << static_cast<int>(kind) << ", block at byte " << fault->block);
+            std::size_t number = 0;
+            bool failed = false;
+            try
+            {
+                VideoReader reader(std::make_unique<FaultyFile>(path, fault));
+                while (const auto frame = reader.readNext())
+                {
+                    ASSERT_LT(number, good.size());
+                    ASSERT_EQ(frame->presentationTicks, good[number].presentationTicks);
+                    ASSERT_EQ(frame->image, good[number].image);
+                    ++number;
+                }
+            }
+            catch (const motrack::VideoReadError&)
+            {
+                failed = true;
+            }
+            EXPECT_TRUE(failed);
+            EXPECT_GT(fault->failures, 0);
+            EXPECT_EQ(fault->usesAfterFailure, 0);
+            framesBeforeFailures += static_cast<int>(number);
+            arm();
+            try
+            {
+                VideoReader reader(std::make_unique<FaultyFile>(path, fault));
+                EXPECT_EQ(motrack::buildMovieIndex(reader, running).frameCount, 0);
+            }
+            catch (const motrack::VideoReadError&)
+            {
+                EXPECT_GT(fault->failures, 0);
+            }
+        }
+    EXPECT_GT(framesBeforeFailures, 0); // Some failures came after the opening.
+}
+
+INSTANTIATE_TEST_SUITE_P(Codecs, MovieReadErrorClips, testing::Values("read-error-h264.ts", "read-error-hevc.ts"));
 
 INSTANTIATE_TEST_SUITE_P(Formats,
                          MovieReadErrors,
