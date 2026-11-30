@@ -168,6 +168,7 @@ mean, with values that came only from the start.
 | The band keeps the other parameters at their original values; with fixed parameters these are the values from before the fit | Band sets hold the refitted parameters | [#241](https://github.com/mgradwohl/MoTrack/issues/241) |
 | Initial guesses sort through a TreeMap that keeps one y per x and leaves zero-padded arrays, and can be NaN (constant data, inverted Gaussian), which skips the fit | Every point sorted stably; a non-finite guess or failed inner line fit keeps the current values | [#242](https://github.com/mgradwohl/MoTrack/issues/242) |
 | Sine and Damped Sine guess ω from every sign change about the mid-range, so noise on dense data adds crossings: 500 points of (0.8, 3, 0.4, −0.2) at amplitude SNR 10 end at B = 5.75, A = 0.06, rms 0.58, reported as fitted | Also counts crossings with hysteresis and starts from whichever guess has the lower defined starting deviation ([below](#sine-and-damped-sine-guess)); the same fit recovers (0.805, 3.001, 0.389, −0.204), rms 0.076 | [#310](https://github.com/mgradwohl/MoTrack/issues/310) |
+| The Exponential guess keeps the offset below all the data and takes its margin from the range of x, so curves that rise and level off, and data with small y, are not fitted, even without noise; a wrong fit can show an uncertainty near zero | The guess searches the rate of both signs and solves for A and C ([below](#exponential-guess)); a fit that is worse than the straight line or than another rate is not `Fitted` | [#426](https://github.com/mgradwohl/MoTrack/issues/426), [osp#70](https://github.com/OpenSourcePhysics/osp/issues/70), [osp#71](https://github.com/OpenSourcePhysics/osp/issues/71) |
 | Polynomial normal equations in powers of x: digits lost for offset or narrow x; arbitrary or NaN results for repeated x | Normal equations in x scaled to [−1, 1]; covariance in closed form; `DegenerateData` for fewer distinct x than coefficients | [#244](https://github.com/mgradwohl/MoTrack/issues/244) |
 | The last vector each minimizer evaluated, often a rejected one, is kept and decides whether the fit improved, so a worse vector is reported or an improvement is reverted | Each minimizer's best vector is kept, with the Levenberg-Marquardt fallback described above | [#306](https://github.com/mgradwohl/MoTrack/issues/306) |
 | An undefined model value counts as zero deviation and a NaN deviation as no worse, so a fit can end where the function is undefined on the data | A vector undefined at any valid point is rejected; a fit is never reported for an undefined function | [#307](https://github.com/mgradwohl/MoTrack/issues/307) |
@@ -198,6 +199,44 @@ amplitude, not a noise estimate, so the guess still fails on dense data at low s
 simulation at amplitude SNR 5 found 93 % of guesses in the basin of the true frequency at 2 000 points and 54 % at
 10 000; at SNR 3, 9 % at 2 000), a trend of four amplitudes across the range defeats both guesses, and near one period
 in the range the frequency can come out halved.
+
+### Exponential guess
+
+From scratch, Corrected does not use Tracker's guess for A·e^(Bx) + C, which misses two kinds of common data: curves
+that level off from below, such as a speed that approaches terminal velocity, and curves with small y
+([osp#71](https://github.com/OpenSourcePhysics/osp/issues/71) and
+[osp#70](https://github.com/OpenSourcePhysics/osp/issues/70)):
+
+- **The search:** for a given rate B, the best A and C are a linear least-squares problem, so only the rate has to
+  be searched. The guess tries rates of both signs from 0.001 to about 90 divided by the range of x, each 1.35 times
+  the one before, and the rate through Tracker's three points. It then refines the best one with 60 golden-section
+  steps, to about 2e-13 of its value. If the best rate is at the slow end, it refines between 0 and that end, on
+  both sides. The units of x and y do not matter, apart from rounding.
+- **The choice:** the rates are compared by their deviations with A and C before these are rounded. Of the rates
+  whose sums of squares are within 1e-6 of the smallest one, or within the rounding of y, it keeps the one whose
+  stored parameters fit best. At slow rates, it also adjusts C for the rounding of A, unless C is fixed.
+- **Fixed parameters** keep their values, and only the others are searched or solved for.
+- **The deviation of a rate** leaves out the part that comes from the rounding of the means and of the scale, where
+  A and C are both free. That rounding grows with the number of points and depends on their order.
+- **After the fit,** if nothing is fixed, the result must be better than the straight line (see above). From
+  scratch, no rate that the guess tried may be clearly better. From the user's values, only rates near the result
+  are compared, so a local minimum can still be a result.
+
+Known limits:
+
+- **x far from 0:** A is the value of the exponential part at x = 0. Far from there it can be huge and nearly cancel
+  with C, and then A and C cannot be stored closely enough, or not at all: with x near 1000, for |B| above about
+  0.71. The fit can then be `NotConverged` or `NotImproved`, although the data has a good curve. **Measure x from
+  its first value instead,** for example by starting the time at 0. B and C stay the same, and A is the value at the
+  first point. **MoTrack does not shift x by itself,** because that would change what A means. In one of 12,900
+  recorded lines, with x from 1,000,000 to 1,000,003, a curve 1e-6 of the rms worse than the line was still
+  `Fitted`.
+- **Very fast rates:** the guess does not try rates above about 120 divided by the range of x, unless the rate
+  through the three points is faster.
+- **Exact data with y in the millions or above** can be `NotImproved`, although the guess is right to within
+  rounding. This was seen with fast-growing curves, and not in 2,000 sets with noise
+  ([#406](https://github.com/mgradwohl/MoTrack/issues/406)).
+- **A fit can be a local minimum.** Neither check proves that a fit is the best one.
 
 ## Kernel oracle
 
