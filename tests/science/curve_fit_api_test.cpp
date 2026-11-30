@@ -2171,6 +2171,37 @@ TEST(CurveFit, CorrectedExponentialWithOneOrTwoDifferentX)
               FitStatus::DegenerateData);
 }
 
+/// How far the best rate of A * exp(B * x) + C can move when each y moves by up to EPSILON * the largest |y|, as rounding
+/// can move it. This is to first order, and uses nothing of the fit: a change of B moves the curve along
+/// A * x * exp(B * x), and only the part of that which A and C cannot make counts.
+double rateUncertaintyFromRounding(std::span<const double> truth, std::span<const double> x, std::span<const double> y)
+{
+    const auto count = static_cast<double>(x.size());
+    std::vector<double> basis;
+    std::vector<double> derivative;
+    for (const double value : x)
+    {
+        basis.push_back(std::expm1(truth[1] * value));
+        derivative.push_back(truth[0] * value * std::exp(truth[1] * value));
+    }
+    const auto center = [count](std::vector<double>& values)
+    {
+        const double mean = std::accumulate(values.begin(), values.end(), 0.0) / count;
+        std::ranges::transform(values, values.begin(), [mean](double value) { return value - mean; });
+    };
+    center(basis);
+    center(derivative);
+    const double along = std::inner_product(basis.begin(), basis.end(), derivative.begin(), 0.0) /
+                         std::inner_product(basis.begin(), basis.end(), basis.begin(), 0.0);
+    double rest = 0;
+    for (std::size_t i = 0; i < basis.size(); ++i)
+    {
+        rest += std::pow(derivative[i] - (along * basis[i]), 2);
+    }
+    const double largest = std::max(std::abs(std::ranges::min(y)), std::abs(std::ranges::max(y)));
+    return std::numeric_limits<double>::epsilon() * largest * std::sqrt(count / rest);
+}
+
 TEST(CurveFit, CorrectedExponentialKeepsExactCurves)
 {
     // Where the smallest deviation is within the rounding of y, every rate within that rounding is compared as it is
@@ -2194,6 +2225,9 @@ TEST(CurveFit, CorrectedExponentialKeepsExactCurves)
                     ASSERT_LT(std::ranges::min(y), std::ranges::max(y));
                     const FitResult result = fitCurve(f, x, y);
                     EXPECT_EQ(result.status, FitStatus::Fitted);
+                    // 1e-12 is for the resolution of the search for the rate, about 2e-13 of it. It matters for two fast
+                    // curves. The other errors here are at most 0.7 of what rounding can do.
+                    EXPECT_NEAR(result.parameters[1], rate, (2 * rateUncertaintyFromRounding(truth, x, y)) + (1e-12 * std::abs(rate)));
                     ++total;
                     exact += result.rmsDeviation == 0 ? 1U : 0U;
 
@@ -2226,6 +2260,7 @@ TEST(CurveFit, CorrectedExponentialFitsWithinTheRoundingOfY)
             const FitResult result = fitCurve(f, x, y);
             EXPECT_EQ(result.status, FitStatus::Fitted);
             EXPECT_LE(result.rmsDeviation, std::numeric_limits<double>::epsilon() * (std::abs(truth[0]) + std::abs(truth[2])) * 1.1);
+            EXPECT_NEAR(result.parameters[1], truth[1], (2 * rateUncertaintyFromRounding(truth, x, y)) + (1e-12 * std::abs(truth[1])));
         }
     }
 }
