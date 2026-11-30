@@ -2101,6 +2101,58 @@ TEST(CurveFit, CorrectedExponentialSearchesBothSidesOfARate)
     EXPECT_EQ(polls, 1u);
 }
 
+TEST(CurveFit, CorrectedExponentialKeepsAMinimumBesideASmallRise)
+{
+    // Minima that are better than the line. Towards faster rates, the rms rises by only 0.02 % to 0.12 % and then falls
+    // below the minimum, down to a curve that goes through the first point and is level after it. The user's minimum
+    // must stay, so the search for nearby rates must not cross the rise. A, B and C were calculated with 50 digits.
+    struct Case
+    {
+        std::vector<double> y;
+        std::vector<double> minimum;
+    };
+    for (const auto& [y, minimum] :
+         {Case{.y = {8, 1, 6, 5, 2, 1, 2, 2}, .minimum = {4.9933249121389309, -0.51304683629810777, 1.845423931361394}},
+          Case{.y = {9, 1, 6, 4, 2, 0, 1}, .minimum = {7.0062325212786414, -0.46506195383186605, 0.69823895384831414}},
+          Case{.y = {0, 9, 2, 4, 8, 7, 9, 7}, .minimum = {-6.2148323949877406, -0.45879266064409707, 7.8075122943580535}}})
+    {
+        SCOPED_TRACE(minimum[1]);
+        const auto x = grid(0, 1, y.size());
+        const FitResult result = fitCurve(exponentialWith(minimum), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
+        EXPECT_EQ(result.status, FitStatus::Fitted);
+        for (std::size_t i = 0; i < minimum.size(); ++i)
+        {
+            EXPECT_NEAR(result.parameters[i] / minimum[i], 1, 1e-4) << i;
+        }
+        // From scratch, the best curve is the one at the fast rates.
+        EXPECT_LT(fitCurve(builtInFit(BuiltInFit::Exponential), x, y).rmsDeviation, result.rmsDeviation * 0.95);
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialSearchStartsCloseToTheRate)
+{
+    // Exact data, and a rate that is 0.3 % off. The best rate is much closer than 1 %, so a search that started with a
+    // step that large would pass it and find nothing lower.
+    const FitFunction f = builtInFit(BuiltInFit::Exponential);
+    const auto never = [](std::size_t)
+    {
+        return false;
+    };
+    const auto x = grid(0, 0.1, 31);
+    for (const double rate : {-1.5, 0.8})
+    {
+        const auto y = evaluate(f, std::vector<double>{2, rate, 0.5}, x);
+        for (const double factor : {0.997, 1.003})
+        {
+            SCOPED_TRACE(testing::Message() << rate << " * " << factor);
+            const double off = rate * factor;
+            const double own = motrack::science::fit_detail::exponentialRmsAtRate(x, y, off, never);
+            EXPECT_GT(own, 1e-5);
+            EXPECT_LT(motrack::science::fit_detail::lowestExponentialRmsNear(x, y, off, own, never), own / 5);
+        }
+    }
+}
+
 TEST(CurveFit, CorrectedExponentialScoresLongDataInAnyOrder)
 {
     // Exact curves, whose scores must be no more than the rounding of y. The rounding of the two means and of the scale

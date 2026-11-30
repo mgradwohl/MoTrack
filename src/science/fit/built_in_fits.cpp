@@ -938,7 +938,9 @@ double lowestExponentialRmsNear(
     constexpr double FIRST_STEP = 1e-4;
     constexpr int STEPS = 17; // Each one doubles, so the last one is 6.6, a factor of 700.
     constexpr double RISE = 1e-9;
-    constexpr double FASTEST = 700; // Of |rate| * (range of x): no change is left by then between most points.
+    // Of |rate| * (range of x): no change is left by then between most points. It only ends the search, and no test
+    // needs it. For points closer together than range / 700, faster rates are not compared.
+    constexpr double FASTEST = 700;
     const auto [lowX, highX] = std::ranges::minmax(x);
     bool stopped = false;
     const auto remember = [&](std::size_t evaluations)
