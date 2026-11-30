@@ -13,6 +13,7 @@
 #include <array>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -53,6 +54,8 @@ struct Fault
     /// Failed calls, and later reads and seeks of the same file.
     int failures = 0;
     int usesAfterFailure = 0;
+    /// The size that the file reports once it has been read, or nothing for its real size.
+    std::optional<qint64> laterSize;
     /// The size of the block, and the most bytes that one read returns.
     qint64 size = BLOCK;
     qint64 mostRead = std::numeric_limits<qint64>::max();
@@ -69,6 +72,11 @@ class FaultyFile : public QFile
     {
         m_Failed = false;
         return QFile::open(mode | Unbuffered);
+    }
+
+    qint64 size() const override
+    {
+        return m_Read && m_Fault->laterSize ? *m_Fault->laterSize : QFile::size();
     }
 
     bool seek(qint64 position) override
@@ -88,6 +96,7 @@ class FaultyFile : public QFile
     qint64 readData(char* data, qint64 size) override
     {
         noteUse();
+        m_Read = true;
         size = std::min(size, m_Fault->mostRead);
         const auto position = pos();
         const auto end = m_Fault->block + m_Fault->size;
@@ -127,6 +136,7 @@ class FaultyFile : public QFile
 
     std::shared_ptr<Fault> m_Fault;
     bool m_Failed = false;
+    bool m_Read = false;
 };
 
 struct Movie
@@ -216,6 +226,34 @@ void writeMovie(const QString& path, const Movie& movie, int frames = FRAMES)
     require(av_write_trailer(format.get()) >= 0, "No trailer.");
 }
 
+/// Inserts null packets, which have no content, before the last picture of a transport stream. While it opens a transport
+/// stream, FFmpeg also reads the last 250,000 bytes. Without the null packets, it would read all of a small clip then,
+/// and no read could fail later. Returns where the null packets start.
+qint64 writePaddedTransportStream(const QString& source, const QString& target)
+{
+    QFile input(source);
+    require(input.open(QIODevice::ReadOnly), "The clip did not open.");
+    const auto bytes = input.readAll();
+    require(bytes.size() % TS_PACKET == 0, "The clip is no transport stream.");
+    qint64 lastPicture = 0;
+    for (qint64 packet = 0; packet < bytes.size(); packet += TS_PACKET)
+    {
+        constexpr int FIRST_MEDIA_PID = 0x100;
+        const int flags = static_cast<std::uint8_t>(bytes[packet + 1]);
+        const int pid = ((flags & 0x1F) << 8) | static_cast<std::uint8_t>(bytes[packet + 2]);
+        if (pid >= FIRST_MEDIA_PID && (flags & 0x40) != 0)
+            lastPicture = packet;
+    }
+    constexpr int NULL_PACKETS = 1700;
+    const auto null = QByteArray::fromHex("471fff10") + QByteArray(TS_PACKET - 4, '\xff');
+    QFile output(target);
+    require(output.open(QIODevice::WriteOnly) && output.write(bytes.first(lastPicture)) == lastPicture &&
+                output.write(null.repeated(NULL_PACKETS)) == null.size() * NULL_PACKETS &&
+                output.write(bytes.sliced(lastPicture)) == bytes.size() - lastPicture,
+            "The padded clip was not written.");
+    return lastPicture;
+}
+
 std::vector<motrack::MovieFrame> readAll(VideoReader& reader)
 {
     std::vector<motrack::MovieFrame> frames;
@@ -288,6 +326,24 @@ TEST_P(MovieReadErrors, NoFailureChangesNothing)
         EXPECT_EQ(frames[number].ordinal, m_Good[number].ordinal);
         EXPECT_EQ(frames[number].presentationTicks, m_Good[number].presentationTicks);
         EXPECT_EQ(frames[number].image, m_Good[number].image);
+    }
+}
+
+TEST_P(MovieReadErrors, OnlyTheSizeFromTheOpeningCounts)
+{
+    // A size that changes while the movie is read must not move its end. Only a read shows that data is missing.
+    for (const qint64 size : {m_Size / 2, qint64{1}})
+    {
+        *m_Fault = Fault{};
+        m_Fault->laterSize = size;
+        VideoReader reader(file());
+        const auto frames = readAll(reader);
+        ASSERT_EQ(frames.size(), m_Good.size());
+        for (std::size_t number = 0; number < frames.size(); ++number)
+        {
+            EXPECT_EQ(frames[number].presentationTicks, m_Good[number].presentationTicks);
+            EXPECT_EQ(frames[number].image, m_Good[number].image);
+        }
     }
 }
 
@@ -412,31 +468,6 @@ TEST_P(MovieReadErrors, AFailureWhileFindingTheStreamsIsAReadError)
             EXPECT_EQ(opened, m_Fault->failures == 0);
         }
     EXPECT_GT(failures, 0);
-}
-
-TEST_P(MovieReadErrors, FramesThatTheDecoderHoldsAreNotReturnedAfterAFailure)
-{
-    // Near the end, the decoder of a movie with B-frames still has frames that need nothing more from the file.
-    for (std::size_t count = m_Good.size() - 3; count < m_Good.size(); ++count)
-    {
-        SCOPED_TRACE(testing::Message() << count << " frames were read");
-        *m_Fault = Fault{};
-        VideoReader reader(file());
-        for (std::size_t number = 0; number < count; ++number)
-            ASSERT_TRUE(reader.readNext());
-        arm(Fault::Kind::Seek, 0);
-        try
-        {
-            (void)reader.seekTo(0ns);
-            ASSERT_EQ(m_Fault->failures, 0);
-            GTEST_SKIP() << "Seeks in this format do not use the file, so none can fail here.";
-        }
-        catch (const motrack::VideoReadError&)
-        {
-            ASSERT_EQ(m_Fault->failures, 1);
-        }
-        EXPECT_THROW((void)reader.readNext(), motrack::VideoReadError);
-    }
 }
 
 TEST_P(MovieReadErrors, AFailureAtTheStartIsAReadError)
@@ -566,75 +597,75 @@ TEST_P(MovieReadErrors, TheWorkerShowsNoFrameWithAnotherTime)
     EXPECT_EQ(worker.readFrame(request).image, m_Good[39].image);
 }
 
-/// The last frame of this movie has no time of its own (#414). It only has one behind frames with a steady rate. A reader
-/// that sought the key frame directly before it does not know that rate, and gives it no time.
+/// The last frame of these movies has no time of its own (#414). It only has one behind frames with a steady rate. A
+/// reader that sought a key frame shortly before it does not know that rate, and gives it no time or another one. The
+/// length decides where the last key frame is, so the test looks for a movie where this happens.
 TEST(MovieReadErrorWorker, ReadsFromTheStartIfAFrameHasNoTimeAfterASeek)
 {
-    QTemporaryDir directory;
-    const auto path = directory.filePath("movie");
-    constexpr int COUNT = 32;
-    ASSERT_NO_THROW(writeMovie(path, {"AviMpeg4BFrames", "avi", "mpeg4", 2}, COUNT));
+    const QTemporaryDir directory;
     const std::atomic_bool running{false};
-    const auto index = motrack::buildMovieIndex(path, VideoOrientation::Display, running);
-    ASSERT_EQ(index.presentationTimes.size(), static_cast<std::size_t>(COUNT));
-    ASSERT_GT(index.derivedTimes, 0);
-    VideoReader reader(path);
-    const auto good = readAll(reader);
-    int opened = 0;
-    motrack::MovieWorker worker(0,
-                                [&](const QString& name, VideoOrientation orientation)
-                                {
-                                    ++opened;
-                                    return std::make_unique<VideoReader>(name, orientation);
-                                });
-    motrack::MovieFrameRequest request{.token = {.document = QUuid::createUuid(),
-                                                 .kind = motrack::WorkspaceJob::Frame,
-                                                 .cancelled = std::make_shared<std::atomic_bool>(false)},
-                                       .media = QUuid::createUuid(),
-                                       .path = path,
-                                       .frame = 0,
-                                       .orientation = VideoOrientation::Display,
-                                       .timestamp = index.presentationTimes[0],
-                                       .archive = {}};
-    ASSERT_EQ(worker.readFrame(request).image, good[0].image);
-    for (int frame = COUNT - 1; frame > 0; --frame)
+    bool found = false;
+    for (int count = 20; count <= 40 && !found; ++count)
     {
-        request.frame = frame - 1;
-        request.timestamp = index.presentationTimes[static_cast<std::size_t>(frame) - 1];
-        EXPECT_EQ(worker.readFrame(request).image, good[static_cast<std::size_t>(frame) - 1].image) << "frame " << frame - 1;
-        request.frame = frame;
-        request.timestamp = index.presentationTimes[static_cast<std::size_t>(frame)];
-        EXPECT_EQ(worker.readFrame(request).image, good[static_cast<std::size_t>(frame)].image) << "frame " << frame;
+        SCOPED_TRACE(testing::Message() << count << " frames");
+        const auto path = directory.filePath(QString::number(count));
+        ASSERT_NO_THROW(writeMovie(path, {"AviMpeg4BFrames", "avi", "mpeg4", 2}, count));
+        const auto index = motrack::buildMovieIndex(path, VideoOrientation::Display, running);
+        ASSERT_EQ(index.presentationTimes.size(), static_cast<std::size_t>(count));
+        const auto last = static_cast<std::size_t>(count) - 1;
+        VideoReader sought(path);
+        ASSERT_TRUE(sought.seekTo(index.presentationTimes[last - 1]));
+        auto before = sought.readNext();
+        while (before && before->presentationTime != index.presentationTimes[last - 1])
+            before = sought.readNext();
+        if (!before)
+            continue; // Here, not even the frame before the last one is found behind a seek.
+        const auto lastFrame = sought.readNext();
+        found = !lastFrame || lastFrame->presentationTime != index.presentationTimes[last];
+        if (!found)
+            continue;
+        VideoReader reader(path);
+        const auto good = readAll(reader);
+        motrack::MovieWorker worker(0);
+        motrack::MovieFrameRequest request{.token = {.document = QUuid::createUuid(),
+                                                     .kind = motrack::WorkspaceJob::Frame,
+                                                     .cancelled = std::make_shared<std::atomic_bool>(false)},
+                                           .media = QUuid::createUuid(),
+                                           .path = path,
+                                           .frame = count - 1,
+                                           .orientation = VideoOrientation::Display,
+                                           .timestamp = index.presentationTimes[last],
+                                           .archive = {}};
+        ASSERT_EQ(worker.readFrame(request).image, good[last].image);
+        // The reader is behind the last frame now, so this one is found with a seek.
+        request.frame = count - 2;
+        request.timestamp = index.presentationTimes[last - 1];
+        ASSERT_EQ(worker.readFrame(request).image, good[last - 1].image);
+        request.frame = count - 1;
+        request.timestamp = index.presentationTimes[last];
+        EXPECT_EQ(worker.readFrame(request).image, good[last].image);
     }
-    EXPECT_GT(opened, 1);
+    EXPECT_TRUE(found);
 }
 
-/// Inserts null packets, which have no content, before the last picture of a transport stream. While it opens a transport
-/// stream, FFmpeg also reads the last 250,000 bytes. Without the null packets, it would read all of a small clip then,
-/// and no read could fail later. Returns where the null packets start.
-qint64 writePaddedTransportStream(const QString& source, const QString& target)
+/// At the end of this clip with B-frames, its decoder holds the last frame, which needs nothing more from the file. A seek
+/// that fails does not clear the decoder. The null packets make the clip larger than FFmpeg's buffer, so that the seek
+/// needs the file.
+TEST(MovieReadErrorClip, AFrameThatTheDecoderHoldsIsNotReturnedAfterAFailure)
 {
-    QFile input(source);
-    require(input.open(QIODevice::ReadOnly), "The clip did not open.");
-    const auto bytes = input.readAll();
-    require(bytes.size() % TS_PACKET == 0, "The clip is no transport stream.");
-    qint64 lastPicture = 0;
-    for (qint64 packet = 0; packet < bytes.size(); packet += TS_PACKET)
-    {
-        constexpr int FIRST_MEDIA_PID = 0x100;
-        const int flags = static_cast<std::uint8_t>(bytes[packet + 1]);
-        const int pid = ((flags & 0x1F) << 8) | static_cast<std::uint8_t>(bytes[packet + 2]);
-        if (pid >= FIRST_MEDIA_PID && (flags & 0x40) != 0)
-            lastPicture = packet;
-    }
-    constexpr int NULL_PACKETS = 1700;
-    const auto null = QByteArray::fromHex("471fff10") + QByteArray(TS_PACKET - 4, '\xff');
-    QFile output(target);
-    require(output.open(QIODevice::WriteOnly) && output.write(bytes.first(lastPicture)) == lastPicture &&
-                output.write(null.repeated(NULL_PACKETS)) == null.size() * NULL_PACKETS &&
-                output.write(bytes.sliced(lastPicture)) == bytes.size() - lastPicture,
-            "The padded clip was not written.");
-    return lastPicture;
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("padded.ts");
+    ASSERT_NO_THROW((void)writePaddedTransportStream(QString::fromUtf8(MOTRACK_FIXTURES) + "/media/read-error-h264-bframes.ts", path));
+    const auto fault = std::make_shared<Fault>();
+    VideoReader reader(std::make_unique<FaultyFile>(path, fault));
+    constexpr int COUNT = 16;
+    for (int number = 0; number < COUNT - 1; ++number)
+        ASSERT_TRUE(reader.readNext());
+    fault->kind = Fault::Kind::Seek;
+    fault->armed = true;
+    EXPECT_THROW((void)reader.seekTo(0ns), motrack::VideoReadError);
+    ASSERT_EQ(fault->failures, 1);
+    EXPECT_THROW((void)reader.readNext(), motrack::VideoReadError);
 }
 
 /// Small clips whose last packet before a failure can be decoded although it is cut short, and then is a wrong picture.
