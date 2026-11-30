@@ -2234,6 +2234,8 @@ TEST(CurveFit, CorrectedExponentialFromAUserStartIsCloseForLargeOffsets)
             }
         }
     }
+    // This only shows that the data reach the case above, where the minimizers stop too early. Better minimizers can make
+    // it fail although the results are better. Then change this number, and not the minimizers.
     EXPECT_GT(refused, 45u);
     EXPECT_GT(fitted, 90u);
 }

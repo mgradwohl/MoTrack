@@ -940,7 +940,7 @@ double lowestExponentialRmsNear(
     // Relative to the rate. At 7.8e-7, it is a little smaller than the tolerance of the minimizers, 1e-6. At large
     // offsets in y they can stop further away, and for data with little noise, even 4e-5 of the rate can be many of its
     // uncertainties. A step of 2e-7 would also refuse rates that are as close as the minimizers can get to them for
-    // ordinary data.
+    // ordinary data. The search can stop before its larger steps, at the first rise.
     constexpr double FIRST_STEP = 1e-4 / 128;
     constexpr int STEPS = 24; // Each one doubles, so the last one is 6.6, a factor of 700.
     constexpr double RISE = 1e-9;

@@ -789,11 +789,12 @@ bool fewerThanThreeDifferentX(const Points& points)
 ///
 /// (A + C) + A * expm1(B * x) shows that, as in `worseThanLine`: where A and C nearly cancel, A + C is exact. It loses
 /// digits where |B * x| is above 0.5 and A is larger than C, as where e^(Bx) is almost 0 at every x, so it is not asked
-/// there. exp(B * x) then differs between points unless they are almost equal, so a level plain curve has an
-/// A * exp(B * x) below about the rounding of C. Of 60,000 random level plain curves, the real curve of each accepted one
-/// was within 1.1 * EPSILON * |y| of y, with 60 digits. This is no proof. No test needs the limit of 0.5: if this
-/// wrongly says no, the checks after the fit decide. In 20,000 random starts above it, the results were the same without
-/// the limit.
+/// there. exp(B * x) then differs between points unless they are almost equal, so a level plain curve has an A * exp(B
+/// * x) below about the rounding of C. If all x are equal, rounding can still be luck, but one x cannot determine a
+/// curve anyway. Where this form decides and y is not 0, accepted curves can be up to about the limit of 4 * EPSILON *
+/// |y| from y. With 60 digits, the furthest one was 1.1 * EPSILON * |y| away in one set of random starts, and 4.0 in
+/// another. This is no proof. No test needs the limit of 0.5: if this wrongly says no, the checks after the fit decide.
+/// In 20,000 random starts above it, the results were the same without the limit.
 ///
 /// No test needs the check that y is constant. An exact curve only rises or only falls, so data that it fits, and that
 /// vary by as little as the limit, are on a straight line apart from rounding. They are refused before.
