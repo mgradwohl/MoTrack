@@ -185,6 +185,54 @@ TEST_F(ProtectedOriginals, ProtectsThePlaceWhenAnotherProgramReplacesTheFile)
     EXPECT_EQ(read("lab.motrack"), "synced");
 }
 
+TEST_F(ProtectedOriginals, AHardLinkToAReplacedOriginalStaysProtected)
+{
+    // Once another program has replaced the original, the link can be the last copy of the damaged file. Its identity
+    // and its contents both find it, whether it was made before or after the file was protected.
+    for (const bool linkedFirst : {true, false})
+    {
+        SCOPED_TRACE(linkedFirst ? "linked, then protected" : "protected, then linked");
+        write("lab.motrack", "damaged");
+        std::error_code error;
+        const auto link = [&]
+        {
+            std::filesystem::create_hard_link(
+                motrack::toFilesystemPath(path("lab.motrack")), motrack::toFilesystemPath(path("hard.motrack")), error);
+        };
+        if (linkedFirst)
+        {
+            link();
+        }
+        const auto original = protectOriginal(path("lab.motrack"));
+        if (!linkedFirst)
+        {
+            link();
+        }
+        if (error)
+        {
+            GTEST_SKIP() << "This file system has no hard links: " << error.message();
+        }
+        EXPECT_EQ(checkDestination(path("hard.motrack")), DestinationCheck::Protected);
+
+        QSaveFile replacement(path("lab.motrack"));
+        ASSERT_TRUE(replacement.open(QIODevice::WriteOnly));
+        ASSERT_EQ(replacement.write("synced"), 6);
+        ASSERT_TRUE(replacement.commit());
+        ASSERT_EQ(read("lab.motrack"), "synced");
+        ASSERT_EQ(read("hard.motrack"), "damaged");
+        EXPECT_GE(checkDestination(path("hard.motrack")), DestinationCheck::SameContents);
+        EXPECT_THROW(const motrack::ReplacementPermit permit(path("hard.motrack")), motrack::ProtectedDestinationError);
+        EXPECT_EQ(checkDestination(path("lab.motrack")), DestinationCheck::Protected);
+
+        // Also once nothing is left in the original's place.
+        ASSERT_TRUE(QFile::remove(path("lab.motrack")));
+        EXPECT_GE(checkDestination(path("hard.motrack")), DestinationCheck::SameContents);
+        EXPECT_EQ(checkDestination(path("lab.motrack")), DestinationCheck::Protected);
+        EXPECT_EQ(checkDestination(path("other.motrack")), DestinationCheck::Different);
+        ASSERT_TRUE(QFile::remove(path("hard.motrack")));
+    }
+}
+
 TEST_F(ProtectedOriginals, ProtectsBothPlacesWhenTheFileIsRenamed)
 {
     const auto original = protectOriginal(path("lab.motrack"));

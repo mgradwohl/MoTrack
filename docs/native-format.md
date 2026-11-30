@@ -1621,9 +1621,10 @@ A group keeps these limits after its damaged member is replaced with a whole one
   junctions, `\\?\`, backslashes and upper case. These are refused while a file is in the original's place, also
   after another program replaced it. Once the file is gone, the tests expect only junctions and the `\\?\`,
   backslash and upper-case paths to be recognized as its place. Then there is no original left to replace. A hard
-  link to the original is also refused, but no test covers it after the original's path is replaced. `subst` drives
-  and network shares were not tested. If MoTrack cannot tell that an existing file is different, it refuses to
-  replace it, which can also refuse a file that is not the original.
+  link to the original is also refused on every platform with hard links, whether it was made before or after the
+  file was protected, and also after another program replaced or deleted the original. `subst` drives and network
+  shares were not tested. If MoTrack cannot tell that an existing file is different, it refuses to replace it, which
+  can also refuse a file that is not the original.
 
 **A related limit of paired saves, also for undamaged projects:** before MoTrack replaces a `.motrack` companion
 that nobody chose, it asks. It looks for the companion when the user chooses the Tracker file, and the save records
