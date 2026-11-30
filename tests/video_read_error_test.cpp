@@ -92,7 +92,7 @@ class FaultyFile : public QFile
         return QFile::open(mode | Unbuffered);
     }
 
-    qint64 size() const override
+    [[nodiscard]] qint64 size() const override
     {
         return m_Read && m_Fault->laterSize ? *m_Fault->laterSize : QFile::size();
     }
@@ -165,9 +165,9 @@ struct Movie
     int bFrames;
 };
 
-void PrintTo(const Movie& movie, std::ostream* stream)
+std::ostream& operator<<(std::ostream& stream, const Movie& movie)
 {
-    *stream << movie.name;
+    return stream << movie.name;
 }
 
 /// The key frames are 10 frames apart.
@@ -322,6 +322,7 @@ class MovieReadErrors : public testing::TestWithParam<Movie>
     [[nodiscard]] std::vector<qint64> places(int count = 16) const
     {
         std::vector<qint64> result;
+        result.reserve(static_cast<std::size_t>(count));
         for (int place = 0; place < count; ++place)
             result.push_back((m_Size - 1) * place / (count - 1) / BLOCK * BLOCK);
         return result;
@@ -508,7 +509,7 @@ TEST_P(MovieReadErrors, AFailureWhileFindingTheStreamsIsAReadError)
     // FFmpeg reads more or less of a movie while it opens it and finds its streams. Any failure there ends the opening.
     int failures = 0;
     for (const auto kind : {Fault::Kind::Permanent, Fault::Kind::Once, Fault::Kind::Partial})
-        for (qint64 block = 0; block < 512 * 1024; block += 16 * 1024)
+        for (qint64 block = 0; block < qint64{512} * 1024; block += qint64{16} * 1024)
         {
             SCOPED_TRACE(testing::Message() << "kind " << static_cast<int>(kind) << ", block at byte " << block);
             arm(kind, block);
@@ -645,7 +646,8 @@ TEST_P(MovieReadErrors, TheWorkerShowsNoFrameWithAnotherTime)
     ASSERT_EQ(worker.readFrame(request).image, m_Good[0].image);
     // Read in order from frame 0: frame 1 is reached, but it has another time than the requested one.
     request.frame = 1;
-    request.timestamp = *m_Good[1].presentationTime + 1ms;
+    ASSERT_TRUE(m_Good[1].presentationTime);
+    request.timestamp = m_Good[1].presentationTime.transform([](auto time) { return time + 1ms; });
     EXPECT_TRUE(worker.readFrame(request).image.isNull());
     EXPECT_EQ(worker.decoderCount(), 0U);
     request.timestamp = m_Good[1].presentationTime;
@@ -655,7 +657,8 @@ TEST_P(MovieReadErrors, TheWorkerShowsNoFrameWithAnotherTime)
     request.timestamp = m_Good[38].presentationTime;
     ASSERT_EQ(worker.readFrame(request).image, m_Good[38].image);
     request.frame = 39;
-    request.timestamp = *m_Good[39].presentationTime + 1ms;
+    ASSERT_TRUE(m_Good[39].presentationTime);
+    request.timestamp = m_Good[39].presentationTime.transform([](auto time) { return time + 1ms; });
     EXPECT_TRUE(worker.readFrame(request).image.isNull());
     request.timestamp = m_Good[39].presentationTime;
     EXPECT_EQ(worker.readFrame(request).image, m_Good[39].image);
