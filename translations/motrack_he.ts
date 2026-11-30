@@ -330,6 +330,22 @@
     <message><source>Tracker export unavailable: an earlier MoTrack read the Tracker file's frame shift, calibration keys, frame data or mass unit differently, and the measurements it saved could not be updated safely. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
     <message><source>Measurements an earlier MoTrack saved were updated to Tracker's frame shift, calibration keys, frame data and mass unit. Save the project to keep them.</source><translation type="unfinished"></translation></message>
     <message><source>Save this ZIP experiment as a .trz Tracker archive; %1 itself is never changed.</source><translation type="unfinished"></translation></message>
+    <message><source>No track selected</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">לא נבחרה עקבה</translation></message>
+    <message><source>Tracks</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">עקבות</translation></message>
+    <message><source>New</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">חדש</translation></message>
+    <message><source>Redo changed %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">הביצוע מחדש שינה: %1.</translation></message>
+    <message><source>Undo changed %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">הביטול שינה: %1.</translation></message>
+    <message><source>Redo removed %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">הביצוע מחדש הסיר: %1.</translation></message>
+    <message><source>Undo removed %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">הביטול הסיר: %1.</translation></message>
+    <message><source>This edit could not be made.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">לא ניתן לבצע עריכה זו.</translation></message>
+    <message><source>Select a track first.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">בחר תחילה עקבה.</translation></message>
+    <message><source>The experiment changed in the meantime, so nothing was done.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">הניסוי השתנה בינתיים, ולכן לא בוצע דבר.</translation></message>
+    <message><source>Another track already has this name. Choose a different name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">לעקבה אחרת כבר יש שם זה. בחר שם אחר.</translation></message>
+    <message><source>Enter a track name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">הזן שם עקבה.</translation></message>
+    <message><source>Tracker files cannot store this name. It must not be “null”, have more than 4096 characters, or contain commas, semicolons, “]]&gt;” or invisible characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">קובצי Tracker אינם יכולים לשמור שם זה. אסור שהוא יהיה “null”, יכיל יותר מ-4096 תווים, או יכיל פסיקים, נקודה-פסיק, “]]&gt;” או תווים בלתי נראים.</translation></message>
+    <message><source>Enter a mass of at least %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">הזן מסה של %1 לפחות.</translation></message>
+    <message><source>This experiment cannot hold any more tracks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ניסוי זה אינו יכול להכיל עקבות נוספות.</translation></message>
+    <message><source>AutoTracker stopped because its track is no longer in this experiment.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">העוקב האוטומטי נעצר כי העקבה שלו כבר אינה בניסוי זה.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
@@ -435,5 +451,15 @@
     <message><source>This number can be read two ways. Type it without digit grouping, with “%1” as the decimal mark.</source><translation type="unfinished"></translation></message>
     <message><source>This is not a number. Type digits with “%1” as the decimal mark, such as %2.</source><translation type="unfinished"></translation></message>
     <message><source>Enter a number from %1 to %2.</source><translation type="unfinished"></translation></message>
+  </context>
+  <context>
+    <name>TrackListModel</name>
+    <message><source>MoTrack does not edit this kind of track yet.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack עדיין אינו עורך עקבות מסוג זה.</translation></message>
+    <message><source>%1 (no name)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (ללא שם)</translation></message>
+    <message><source>Point mass</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">נקודת מסה</translation></message>
+    <message><source>Vector</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">וקטור</translation></message>
+    <message><source>%1: %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: %2</translation></message>
+    <message><source>Tracker class: %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">מחלקת Tracker: %1</translation></message>
+    <message><source>It refers to a deleted track. Tracker files cannot be saved until that track is restored.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">היא מפנה לעקבה שנמחקה. לא ניתן לשמור קובצי Tracker עד שעקבה זו תשוחזר.</translation></message>
   </context>
 </TS>
