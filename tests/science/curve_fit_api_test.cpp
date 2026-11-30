@@ -1739,7 +1739,9 @@ TEST(CurveFit, CorrectedExponentialOffsetFitsTheStoredValues)
 {
     // Rounding A moves the whole curve up or down, and C must take that back as far as it can be stored. So the mean
     // of the deviations is at most half of the distance to the next C, apart from rounding. The best C of the A before
-    // rounding leaves up to twice that, which makes the curve worse where it hardly beats the line.
+    // rounding leaves up to twice that, which makes the curve worse where it hardly beats the line. It is the same for
+    // the guess with B fixed, here at the rate that the fit found. The fit that follows can leave a little more: it
+    // looks for the smallest deviation of the plain form, whose rounding differs from point to point.
     std::size_t fitted = 0;
     for (const std::size_t count : {12U, 40U})
     {
@@ -1752,22 +1754,34 @@ TEST(CurveFit, CorrectedExponentialOffsetFitsTheStoredValues)
             {
                 y.push_back(std::round((1 + (line * 0.0041421356237) + (line * 0.0061803398875 * value)) * 1e6) / 1e6);
             }
+            const auto check = [&](const std::vector<double>& parameters, const char* what)
+            {
+                SCOPED_TRACE(testing::Message() << what << ", line " << line << ", " << count << " points");
+                const double atZero = parameters[0] + parameters[2];
+                double mean = 0;
+                for (std::size_t i = 0; i < x.size(); ++i)
+                {
+                    mean += ((y[i] - atZero) - (parameters[0] * std::expm1(parameters[1] * x[i]))) / static_cast<double>(x.size());
+                }
+                const double offset = std::abs(parameters[2]);
+                const double spacing = std::nextafter(offset, INFINITE) - offset;
+                EXPECT_LE(std::abs(mean), (0.5 * spacing) + 1e-13);
+            };
             const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
             if (result.status != FitStatus::Fitted)
             {
                 continue;
             }
             ++fitted;
-            const double atZero = result.parameters[0] + result.parameters[2];
-            double mean = 0;
-            for (std::size_t i = 0; i < x.size(); ++i)
-            {
-                mean +=
-                    ((y[i] - atZero) - (result.parameters[0] * std::expm1(result.parameters[1] * x[i]))) / static_cast<double>(x.size());
-            }
-            const double offset = std::abs(result.parameters[2]);
-            const double spacing = std::nextafter(offset, INFINITE) - offset;
-            EXPECT_LE(std::abs(mean), (0.5 * spacing) + 1e-13) << line << ' ' << count;
+            check(result.parameters, "the fit with nothing fixed");
+
+            const double rate = result.parameters[1];
+            const std::vector<std::optional<double>> fixedRate{std::nullopt, rate, std::nullopt};
+            const auto guess = motrack::science::fit_detail::initialGuess(
+                BuiltInFit::Exponential, x, y, std::vector<double>{1, rate, 0}, FitDialect::Corrected, fixedRate);
+            ASSERT_TRUE(guess);
+            EXPECT_EQ(guess->at(1), rate);
+            check(*guess, "the guess with B fixed");
         }
     }
     EXPECT_GT(fitted, 100u);
