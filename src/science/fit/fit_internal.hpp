@@ -75,26 +75,52 @@ struct FastestRates
 /// The probability that Student's t with `freedom` degrees of freedom is at least `t`, for t >= 0 and freedom >= 1.
 [[nodiscard]] double studentTail(double t, std::size_t freedom);
 
+/// The sum of squares of `count` differences about their mean, from their sum and the sum of their squares: never below 0,
+/// and NaN stays NaN. (`std::max(0.0, NaN)` is 0, so an overflow would look like an exact fit.)
+[[nodiscard]] inline double squaresAboutMean(double squares, double sum, double count)
+{
+    const double result = squares - (sum * sum / count);
+    return result < 0 ? 0 : result;
+}
+
+/// The values of A and C that are fixed in a fit. The others are at their best for each rate.
+struct FixedLevels
+{
+    std::optional<double> magnitude;
+    std::optional<double> offset;
+};
+
 /// The rms deviation of A*exp(rate*x)+C with the best A and C for this rate, in units of the range of y. A and C are not
 /// rounded and need not be storable, so this says how good a rate is and nothing about the stored curve. NaN where it is
 /// not defined, as for a rate of 0 or for constant x or y. It calls `poll` as the guess does, and what it returns after
 /// `poll` returned true means nothing.
-[[nodiscard]] double
-exponentialRmsAtRate(std::span<const double> x, std::span<const double> y, double rate, const std::function<bool(std::size_t)>& poll);
+[[nodiscard]] double exponentialRmsAtRate(std::span<const double> x,
+                                          std::span<const double> y,
+                                          double rate,
+                                          const std::function<bool(std::size_t)>& poll,
+                                          const FixedLevels& fixed = {});
 
 /// The lowest `exponentialRmsAtRate` near a rate, where the rms there is `own`. It goes away from the rate in both
 /// directions, each time from `own` and as long as the rms does not rise. So a result at a minimum gives `own`, also when
 /// there is a better minimum elsewhere, which is why a second minimum can be a result. It says nothing about the
 /// straight line. A minimum that is closer than the first step, or behind a small rise, is missed.
 /// `poll` works as for `exponentialRmsAtRate`.
-[[nodiscard]] double lowestExponentialRmsNear(
-    std::span<const double> x, std::span<const double> y, double rate, double own, const std::function<bool(std::size_t)>& poll);
+[[nodiscard]] double lowestExponentialRmsNear(std::span<const double> x,
+                                              std::span<const double> y,
+                                              double rate,
+                                              double own,
+                                              const std::function<bool(std::size_t)>& poll,
+                                              const FixedLevels& fixed = {});
 
 /// Whether the rms never rises on the way from a rate, where it is `own`, to the fastest rate of the same sign. Then
 /// there is no minimum on the way, and the limit of infinitely fast growth or decay is as good or better. The steps are
 /// at most 10 % of the rate, so a narrower rise can be missed. `poll` works as for `exponentialRmsAtRate`.
-[[nodiscard]] bool exponentialRmsOnlyFallsToTheFastestRate(
-    std::span<const double> x, std::span<const double> y, double rate, double own, const std::function<bool(std::size_t)>& poll);
+[[nodiscard]] bool exponentialRmsOnlyFallsToTheFastestRate(std::span<const double> x,
+                                                           std::span<const double> y,
+                                                           double rate,
+                                                           double own,
+                                                           const std::function<bool(std::size_t)>& poll,
+                                                           const FixedLevels& fixed = {});
 
 /// Corrected only: the Sinusoid or DampedSine guess with zero crossings counted with hysteresis (MoTrack #310),
 /// or nothing when it finds fewer than two crossings, a value is not finite, or `kind` is not a sine fit.

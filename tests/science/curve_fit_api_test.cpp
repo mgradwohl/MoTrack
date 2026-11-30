@@ -2771,6 +2771,123 @@ TEST(CurveFit, CorrectedExponentialFromAUserStartOnAPlateauIsNotFitted)
     }
 }
 
+TEST(CurveFit, CorrectedExponentialWithAFixedValueIsFittedOnlyAtItsMinimum)
+{
+    // The returned values must be at a minimum, and not only their rate. The best values come from 50 digits, without
+    // this code. Each fit was once Fitted elsewhere: with B fixed, A and C were wrong, and the uncertainties were those of
+    // the right curve, so they were up to 74 times too small. With A fixed, the search from scratch jumped over a
+    // narrow valley. A user's start may end elsewhere, but is then not Fitted.
+    struct Case
+    {
+        const char* name;
+        double start;
+        double step;
+        std::vector<double> y;
+        std::vector<double> values;
+        std::vector<bool> fixed;
+        FitStart from;
+        std::array<double, 3> best; ///< NaN if it cannot be stored, so the fit cannot be Fitted.
+        bool mustBeFitted = false;
+    };
+    constexpr double NONE = std::numeric_limits<double>::quiet_NaN();
+    const std::vector<double> decay{6.02, 4.18, 2.85, 2.11, 1.69, 1.40, 1.27, 1.14, 1.11, 1.04, 1.03};
+    const std::vector<bool> b{false, true, false};
+    const std::vector<bool> a{true, false, false};
+    const std::vector<Case> cases = {
+        {.name = "B, x from 15, user",
+         .start = 15,
+         .step = 0.5,
+         .y = decay,
+         .values = {1, -1, 0},
+         .fixed = b,
+         .from = FitStart::FromCurrent,
+         .best = {1.65785e7, -1, 1.00034}},
+        {.name = "B, x from 15",
+         .start = 15,
+         .step = 0.5,
+         .y = decay,
+         .values = {1, -1, 0},
+         .fixed = b,
+         .from = FitStart::FromScratch,
+         .best = {1.65785e7, -1, 1.00034},
+         .mustBeFitted = true},
+        {.name = "B, x from 20, user",
+         .start = 20,
+         .step = 0.5,
+         .y = decay,
+         .values = {1, -1, 0},
+         .fixed = b,
+         .from = FitStart::FromCurrent,
+         .best = {2.46047e9, -1, 1.00034}},
+        {.name = "B, x from 1000: A is 1e435",
+         .start = 1000,
+         .step = 0.5,
+         .y = decay,
+         .values = {1, -1, 0},
+         .fixed = b,
+         .from = FitStart::FromScratch,
+         .best = {NONE, -1, 1.00034}},
+        {.name = "a wrong B, user",
+         .start = 0,
+         .step = 0.5,
+         .y = {5.976, 4.010, 2.853, 2.070, 1.674, 1.365, 1.271, 1.155, 1.119, 1.045, 1.042},
+         .values = {1, 5, 0},
+         .fixed = b,
+         .from = FitStart::FromCurrent,
+         .best = {-1.8529518e-11, 5, 2.2757754}},
+        {.name = "A, a narrow valley",
+         .start = 5,
+         .step = 0.1,
+         .y = {11.673, 11.527, 11.387, 11.268, 11.158, 11.053, 10.966, 10.868, 10.795, 10.721, 10.656},
+         .values = {175, -1, 0},
+         .fixed = a,
+         .from = FitStart::FromScratch,
+         .best = {175, -0.929185, 9.99552},
+         .mustBeFitted = true},
+        {.name = "A, almost straight",
+         .start = -1.5,
+         .step = 0.1,
+         .y = {1.01, 1.09, 1.21, 1.30, 1.39, 1.51, 1.60, 1.69, 1.82, 1.90, 1.99},
+         .values = {2000, -1, 0},
+         .fixed = a,
+         .from = FitStart::FromScratch,
+         .best = {2000, 0.00049843, -1997.5},
+         .mustBeFitted = true},
+        {.name = "C, user",
+         .start = 20,
+         .step = 0.1,
+         .y = {5.9002, 5.7768, 5.6605, 5.5502, 5.4459, 5.3469, 5.2535, 5.1650, 5.0812, 5.0019, 4.9269,
+               4.8559, 4.7887, 4.7252, 4.6649, 4.6076, 4.5541, 4.5029, 4.4546, 4.4089, 4.3656},
+         .values = {68855.26297247749, -0.605, 3.6},
+         .fixed = {false, false, true},
+         .from = FitStart::FromCurrent,
+         .best = {137866, -0.550055, 3.6}},
+    };
+    for (const Case& data : cases)
+    {
+        SCOPED_TRACE(data.name);
+        const auto x = grid(data.start, data.step, data.y.size());
+        FitOptions settings;
+        settings.start = data.from;
+        settings.fixed = data.fixed;
+        const FitResult result = fitCurve(exponentialWith(data.values), x, data.y, settings);
+        EXPECT_TRUE(!data.mustBeFitted || result.status == FitStatus::Fitted) << static_cast<int>(result.status);
+        if (result.status == FitStatus::Fitted)
+        {
+            for (std::size_t i = 0; i < 3; ++i)
+            {
+                // Not `>`: a NaN means that this fit cannot be Fitted.
+                EXPECT_TRUE(std::abs((result.parameters[i] / data.best[i]) - 1) <= 1e-4)
+                    << i << ": " << result.parameters[i] << " instead of " << data.best[i];
+            }
+        }
+        else
+        {
+            expectNoUncertainties(result);
+        }
+    }
+}
+
 TEST(CurveFit, CorrectedExponentialMustBeBetterThanTheLine)
 {
     // Simple lines recorded to 1 or 2 decimals, as a student might have them. Where their rounding has no bend, the

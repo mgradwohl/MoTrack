@@ -506,15 +506,23 @@ bool correctedExponentialGuess(const SortedData& data,
             basisSquares = squares;
         }
         const bool bothFree = !fixedMagnitude && !fixedOffset;
+        // About the means when both are free, which keeps the digits of a slow rate. With a fixed one, the curve is
+        // (level + scale) + scale * basis. A huge scale and level nearly cancel there, and only their sum is rounded, as
+        // in `exponentialRmsAtRate`. The checks after the fit compare the two, so both have to be calculated alike.
+        const double start = fixedMagnitude && !fixedOffset ? meanY - (scale * meanBasis) : level + scale;
         Differences differences;
+        double sum = 0;
         forEachPoint(
             [&](std::size_t i)
             {
-                // About the means when both are free, which keeps the digits of a slow rate.
                 const double fromMean = basis[i] - meanBasis;
-                differences.add(bothFree ? (y[i] - meanY) - (scale * fromMean) : y[i] - ((scale * (basis[i] + 1)) + level), fromMean);
+                const double difference = bothFree ? (y[i] - meanY) - (scale * fromMean) : (y[i] - start) - (scale * basis[i]);
+                sum += difference;
+                differences.add(difference, fromMean);
             });
-        const double deviation = bothFree ? differences.corrected(count, basisSquares) : differences.squares;
+        const double deviation = bothFree                         ? differences.corrected(count, basisSquares)
+                                 : fixedMagnitude && !fixedOffset ? fit_detail::squaresAboutMean(differences.squares, sum, count)
+                                                                  : differences.squares;
         if (stopped)
         {
             return std::numeric_limits<double>::infinity();
@@ -623,7 +631,9 @@ bool correctedExponentialGuess(const SortedData& data,
     }
     const auto [fastestGrowth, fastestDecay] = fit_detail::fastestExponentialRates(sx);
     // Not finite: for points that are extremely close together, the fastest rate can overflow.
-    double size = SLOWEST;
+    // With A fixed, the curve on almost straight data only changes by |A| * size, so a large A needs slower rates.
+    const double slowest = fixedMagnitude ? std::min(SLOWEST, 0.01 * rangeY / std::abs(*fixedMagnitude)) : SLOWEST;
+    double size = slowest;
     while (size <= std::max(fastestGrowth, fastestDecay) * rangeX && std::isfinite(size) && !stopped)
     {
         if (size <= fastestDecay * rangeX)
@@ -635,6 +645,23 @@ bool correctedExponentialGuess(const SortedData& data,
             static_cast<void>(deviationAt(size));
         }
         size *= RATIO;
+    }
+    if (fixedMagnitude)
+    {
+        // Away from x = 0, a fixed A leaves a valley in the rate that is only about 1 / |x| wide, which the steps above can
+        // jump over. So the rates at which the exponential has about the size of the data at one end are tried as well:
+        // from e^-14 to e^14 times the range of y, in steps of 0.35 / |x|.
+        for (const double end : {sx.front(), sx.back()})
+        {
+            for (int step = -40; step <= 40 && end != 0 && !stopped; ++step)
+            {
+                const double rate = (std::log(rangeY / std::abs(*fixedMagnitude)) + (0.35 * step)) / end;
+                if (std::isfinite(rate) && rate != 0)
+                {
+                    static_cast<void>(deviationAt(rate * rangeX));
+                }
+            }
+        }
     }
     const auto [mid, tail, offset] = threePoints(data);
     const double threePointRate = std::log((data.y[tail] - offset) / (data.y[0] - offset)) / (sx[tail] - sx[0]);
@@ -687,7 +714,37 @@ bool correctedExponentialGuess(const SortedData& data,
     // way there and the slowest rate decides nothing. It goes there from both sides: on almost straight data the side
     // of the best rate so far can come from the noise in three points, and the curves on the wrong side are no better
     // than the line.
-    if (std::abs(best) <= SLOWEST)
+    if (fixedMagnitude)
+    {
+        // There can be several minima, and the one that the steps see best need not be the lowest. So each of the lowest
+        // ones is refined between the rates next to it.
+        std::vector<std::pair<double, double>> tried; // Size and deviation.
+        tried.reserve(candidates.size());
+        for (const Candidate& candidate : candidates)
+        {
+            tried.emplace_back(candidate.rate * rangeX, candidate.deviation);
+        }
+        std::ranges::sort(tried);
+        std::vector<std::size_t> minima;
+        for (std::size_t i = 0; i < tried.size(); ++i)
+        {
+            const bool left = i == 0 || tried[i].second <= tried[i - 1].second;
+            const bool right = i + 1 == tried.size() || tried[i].second <= tried[i + 1].second;
+            if (left && right)
+            {
+                minima.push_back(i);
+            }
+        }
+        std::ranges::sort(minima, {}, [&tried](std::size_t i) { return tried[i].second; });
+        constexpr std::size_t MINIMA = 5;
+        for (std::size_t k = 0; k < std::min(MINIMA, minima.size()) && !stopped; ++k)
+        {
+            const std::size_t i = minima[k];
+            refine(i == 0 ? tried[i].first * (tried[i].first < 0 ? RATIO : 1 / RATIO) : tried[i - 1].first,
+                   i + 1 == tried.size() ? tried[i].first * (tried[i].first > 0 ? RATIO : 1 / RATIO) : tried[i + 1].first);
+        }
+    }
+    else if (std::abs(best) <= SLOWEST)
     {
         refine(0, SLOWEST * RATIO);
         refine(0, -SLOWEST * RATIO);
@@ -931,7 +988,11 @@ FastestRates fastestExponentialRates(std::span<const double> x)
     return {.growth = NOTHING_LEFT / (high - nextHigh), .decay = NOTHING_LEFT / (nextLow - low)};
 }
 
-double exponentialRmsAtRate(std::span<const double> x, std::span<const double> y, double rate, const std::function<bool(std::size_t)>& poll)
+double exponentialRmsAtRate(std::span<const double> x,
+                            std::span<const double> y,
+                            double rate,
+                            const std::function<bool(std::size_t)>& poll,
+                            const FixedLevels& fixed)
 {
     const auto [lowX, highX] = std::ranges::minmax(x);
     const auto [lowY, highY] = std::ranges::minmax(y);
@@ -954,6 +1015,36 @@ double exponentialRmsAtRate(std::span<const double> x, std::span<const double> y
             stopped = poll && poll(end - begin);
         }
     };
+    if (fixed.magnitude || fixed.offset)
+    {
+        // The basis is e^z - 1, so with scale and level, the curve is (level + scale) + scale * basis.
+        double sumBasis = 0;
+        double sumY = 0;
+        double squares = 0;
+        double products = 0;
+        const double level = fixed.offset ? (*fixed.offset - lowY) / rangeY : 0;
+        forEachPoint(
+            [&](double basis, double value)
+            {
+                sumBasis += basis;
+                sumY += value;
+                squares += (basis + 1) * (basis + 1);
+                products += (basis + 1) * (value - level);
+            });
+        const double scale = fixed.magnitude ? *fixed.magnitude * std::exp(rate * reference) / rangeY : products / squares;
+        const double start = fixed.offset ? level + scale : (sumY - (scale * sumBasis)) / count;
+        double sum = 0;
+        double sumSquares = 0;
+        forEachPoint(
+            [&](double basis, double value)
+            {
+                const double difference = (value - start) - (scale * basis);
+                sum += difference;
+                sumSquares += difference * difference;
+            });
+        // With C free, the rounding of its mean is taken out, as below.
+        return std::sqrt((fixed.offset ? sumSquares : squaresAboutMean(sumSquares, sum, count)) / count);
+    }
     double meanBasis = 0;
     double meanY = 0;
     forEachPoint(
@@ -983,8 +1074,12 @@ double exponentialRmsAtRate(std::span<const double> x, std::span<const double> y
     return std::sqrt(differences.corrected(count, squares) / count);
 }
 
-double lowestExponentialRmsNear(
-    std::span<const double> x, std::span<const double> y, double rate, double own, const std::function<bool(std::size_t)>& poll)
+double lowestExponentialRmsNear(std::span<const double> x,
+                                std::span<const double> y,
+                                double rate,
+                                double own,
+                                const std::function<bool(std::size_t)>& poll,
+                                const FixedLevels& fixed)
 {
     // Relative to the rate. At 7.8e-7, it is a little smaller than the tolerance of the minimizers, 1e-6. At large
     // offsets in y they can stop further away, and for data with little noise, even 4e-5 of the rate can be many of its
@@ -1014,7 +1109,7 @@ double lowestExponentialRmsNear(
             const double further = rate * std::exp(direction * std::ldexp(FIRST_STEP, i));
             const bool last = direction > 0 && !(std::abs(further) < fastest);
             const double next = last ? std::copysign(fastest, rate) : further;
-            const double rms = exponentialRmsAtRate(x, y, next, remember);
+            const double rms = exponentialRmsAtRate(x, y, next, remember, fixed);
             if (!(rms <= previous * (1 + RISE)))
             {
                 break;
@@ -1030,8 +1125,12 @@ double lowestExponentialRmsNear(
     return lowest;
 }
 
-bool exponentialRmsOnlyFallsToTheFastestRate(
-    std::span<const double> x, std::span<const double> y, double rate, double own, const std::function<bool(std::size_t)>& poll)
+bool exponentialRmsOnlyFallsToTheFastestRate(std::span<const double> x,
+                                             std::span<const double> y,
+                                             double rate,
+                                             double own,
+                                             const std::function<bool(std::size_t)>& poll,
+                                             const FixedLevels& fixed)
 {
     // The first steps grow from the smallest one of the search for nearby rates, so that a minimum at the rate itself
     // shows its rise. The allowances are for a flat rms: RISE as in that search, and 8 * EPSILON for the rounding of two
@@ -1056,7 +1155,7 @@ bool exponentialRmsOnlyFallsToTheFastestRate(
     {
         current = std::min(current * std::exp(step), fastest);
         step = std::min(2 * step, LARGEST_STEP);
-        const double rms = exponentialRmsAtRate(x, y, std::copysign(current, rate), remember);
+        const double rms = exponentialRmsAtRate(x, y, std::copysign(current, rate), remember, fixed);
         // Compared with the lowest one so far, so that many small rises cannot add up to a large one. Not `>`: a NaN is
         // no rise that shows a minimum.
         if (rms > (lowest * (1 + RISE)) + ROUNDING)
