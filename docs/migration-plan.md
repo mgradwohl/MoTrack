@@ -322,7 +322,7 @@ the standard writers patch the original XML through QDom with many layout guards
 | Media, workspace and views | The existing media pipeline, workspace sessions, paired save and recovery remain. Views (plot/table/world/page, track controls, inspectors, Data Tool, builders, Library Browser) consume the typed model and science results; only the GUI thread updates widgets. |
 | Native format | Decided (2026-11-28), not implemented (B2.5): version 7 stores the import baseline with the full typed state, the object identities and bindings, the ID counter and MoTrack-only extension data, as the [B2 design](tracker-document.md) specifies; it does not store re-rendered Tracker XML. Versions 2–6 still open: their original XML imports into `TrackerDocument` and the reduced JSON edits apply on top; unknown associations from versions 2–3 remain explicit. Version 1 retained no source XML, so its documents keep native-only editing and standard export stays refused, as today. Group envelopes keep their UUIDs. |
 | Dependencies | Explicit references and a checked dependency graph drive sums, centers of mass, reference frames, attachments, custom functions, filtered clones and models. Recompute only affected results, reject cycles and dangling references, and invalidate by document revision. Names are labels, not identity; see the [source name/reference design](tracker-name-references.md). The Qt-free [dependency graph](dependency-graph.md) core (C0) is a library that no family evaluates through yet. |
-| Saves and services | Stage and validate both outputs of a paired save, retain recoverable valid files and report partial failures; standard exports never depend on a `.motrack` reader. Filesystem dialogs, clipboard, network/library access and printing stay at adapters. User documents never execute imported code; external-model exchange uses a documented data boundary. |
+| Saves and services | Today, until #470 and #471 ([rule](#older-text-about-tracker-export)): stage and validate both outputs of a paired save, retain recoverable valid files and report partial failures; standard exports never depend on a `.motrack` reader. Filesystem dialogs, clipboard, network/library access and printing stay at adapters. User documents never execute imported code; external-model exchange uses a documented data boundary. |
 
 During the switch-over `LegacyProject` becomes a read-only view derived from `TrackerDocument`, so there is
 only ever one editable model; it is deleted once commands and UI are ported.
@@ -366,11 +366,8 @@ applicable, native serialization, translations and documentation. Exit gates are
 results, not statements that their harnesses already exist; each gate below carries the former phase gate it
 replaces word for word where one existed.
 
-**Since 2026-11-30, read every slice and gate below with this rule:** a class no longer has to be written to Tracker
-files or reopened in Tracker. Where a gate asks for a round trip with Tracker, an export or O3–O8, it now means that
-Tracker files are read correctly, compared with Java Tracker, and that the class survives saving as `.motrack` and
-opening again, with its relationships and unknown content. **Until [#470](https://github.com/mgradwohl/MoTrack/issues/470)
-and [#473](https://github.com/mgradwohl/MoTrack/issues/473), the present writers and their CI checks stay as they are.**
+**Since 2026-11-30, work no longer has to be saved for or reopened in Tracker.** Read every slice and gate below with
+[the rule for older text](#older-text-about-tracker-export).
 
 | Wave | Slices (parallel within a group unless noted) | Exit gate |
 | --- | --- | --- |
@@ -508,8 +505,22 @@ tabsets (see R02 and R03). Each part is removed only after its replacement works
   (B2.5) stays.
 - **Old work stays usable.** Every native version still opens, existing pairs still open, and **a paired save that was
   interrupted before an update can still be recovered.**
+- **An old Tracker file must not hide newer work.** When a Tracker file is opened and a `.motrack` with the same name is
+  next to it, MoTrack says so if they might differ and lets the student choose which one to open. It changes and
+  replaces neither. **This comes with the first change to Save,** because from then on only the `.motrack` gets new work.
 - An edit may be refused because MoTrack itself cannot keep it correctly, and not just because Tracker cannot store
   it. Until the export is gone, an edit that it would lose is still refused.
+
+### Older text about Tracker export
+
+This rule covers the whole plan: every requirement, architecture row, slice, gate and status entry. A class no longer
+has to be written to Tracker files or reopened in Tracker. Where older text asks for a round trip with Tracker, a
+standard or paired save, an export or O3–O8, it now means that Tracker files are read correctly, compared with Java
+Tracker, and that the class survives saving as `.motrack` and opening again, with its relationships and unknown
+content. Text about what is already built still describes today's code. **Until
+[#470](https://github.com/mgradwohl/MoTrack/issues/470), [#471](https://github.com/mgradwohl/MoTrack/issues/471) and
+[#473](https://github.com/mgradwohl/MoTrack/issues/473) change them, the present writers, paired saves and their
+checks stay required.**
 
 ### Steps
 
@@ -520,8 +531,8 @@ Labels on the issues show the agent. Order matters, because **students must not 
 | 1 | B2.5, native version 7 | both | — |
 | 2 | [#467](https://github.com/mgradwohl/MoTrack/issues/467): one portable `.motrack` with its media | motrackLinux | 1 (the design can start now) |
 | 3 | [#468](https://github.com/mgradwohl/MoTrack/issues/468): several experiments in one `.motrack` | motrackLinux | 1, with 2 |
-| 4 | [#469](https://github.com/mgradwohl/MoTrack/issues/469): save commands write only `.motrack` | motrackWindows | 1 for Save and Save As, 2 and 3 for the portable export and tabsets |
-| 5 | [#471](https://github.com/mgradwohl/MoTrack/issues/471): simple, safe saves, and recovery of old paired saves | motrackLinux | 1 and 4 |
+| 4 | [#469](https://github.com/mgradwohl/MoTrack/issues/469): save commands write only `.motrack`. **Its first part includes the check for a newer `.motrack` next to a Tracker file** | motrackWindows | 1 for Save and Save As, 2 and 3 for the portable export and tabsets |
+| 5 | [#471](https://github.com/mgradwohl/MoTrack/issues/471): simple, safe saves, recovery of old paired saves, and the rest of the rules for old pairs | motrackLinux | 1 and 4 |
 | 6 | [#470](https://github.com/mgradwohl/MoTrack/issues/470): remove the Tracker writers, planned with B3.5, and [#473](https://github.com/mgradwohl/MoTrack/issues/473): remove only the checks of Tracker output | motrackLinux | 2–4, and native save tests for what those checks proved |
 | 7 | [#472](https://github.com/mgradwohl/MoTrack/issues/472): allow edits that were refused only because of Tracker | motrackLinux | 6 |
 
@@ -555,14 +566,20 @@ the versioned corpus with source URL, redistribution permission, checksum, produ
 features exercised, and expected values. Keep tiny synthetic edge cases in ordinary CI and provide a
 reproducible fetch/check process for larger real experiments where redistribution is not appropriate.
 
-For each supported workflow, load the original in the pinned Java Tracker, open and edit it in
-MoTrack, save both formats, close MoTrack, reopen the native companion, and export again. Reopen each
-standard output in Tracker and verify edited and untouched values: original frame numbers, clip time,
-calibration, units, track samples, dependencies, media, and other archive tabs. Save again from Tracker
-and check that MoTrack can reopen the result. Merely parsing XML or reading a ZIP is insufficient.
+For each supported workflow, load the original in the pinned Java Tracker and compare what MoTrack reads.
+Edit it in MoTrack, save it as `.motrack`, close MoTrack and open the file again, also when the original
+Tracker file is gone (linked media must still be available). Verify edited and untouched values: original
+frame numbers, clip time, calibration, units, track samples, dependencies, unknown content, media and other
+archive tabs. Check that no byte of the original file or its media has changed. Merely parsing XML or
+reading a ZIP is insufficient.
+
+Until #470 and #473, a change that affects the Tracker writers still needs today's checks, including the Java
+round trip. Older paired saves that were interrupted must still be tested for recovery (#471), also after the
+Tracker writers are gone.
 
 Cover point masses and independent vectors first, alongside unsupported objects that must survive.
 Include multiple Tracker versions, variable frame rates, calibration keyframes, Unicode and relocated
-paths, missing media, multiple archive tabs, unknown properties, and failed paired writes. Run the
+paths, missing media, multiple archive tabs, unknown properties, failed `.motrack` saves, and older paired
+saves that were interrupted. Run the
 corpus through the public import/save paths on all three platforms; record the tested Tracker versions
 and known gaps instead of making an unqualified claim of compatibility with every Tracker file.
