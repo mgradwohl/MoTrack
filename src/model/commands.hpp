@@ -159,6 +159,7 @@ enum class CommandErrorCode : std::uint8_t
     InvalidPosition, ///< An insertion position past the end, or a track position given or missing wrongly.
     NotRemovable,    ///< The panel, or a singleton bound to the baseline.
     TimingInvariant, ///< The clip's constant timing or its timing-provider guard would not hold.
+    NameInUse,       ///< Another live track already has the name a new command gives a track (`trackLabelInUse`).
     GraphRefused,    ///< The dependency graph refused a change, for example a new edge that closes a cycle.
     ForeignDocument, ///< A history was given a document other than the live one it belongs to.
     NothingToUndo,   ///< The history has no entry in that direction.
@@ -220,6 +221,14 @@ prepare(const TrackerDocument& document, const Command& command, const ApplyOpti
 /// The identity a new object of `range` takes: the counter (when it stays below the countdown low-water mark), or
 /// the highest unused value below the low-water mark and at or above the counter. Nothing when the range is exhausted.
 [[nodiscard]] std::optional<ObjectId> freshIdentity(const TrackerDocument& document, AllocationRange range);
+
+/// Whether a live track other than `except` has exactly this label (`graphLabel`): any element of `tracks`, so a point
+/// mass, a vector, a preserved track or a tool. Labels are compared byte for byte. A new command that names a track, a
+/// `SetField` of its label or the `Insert` of a new one, is refused with `NameInUse` when this holds, so that names stay
+/// unique in the document, and whatever proposes a name asks the same question. Undo and redo do not ask it, so a
+/// document that already holds duplicates opens and can be edited, undone and redone. Each member of a `Batch` is
+/// checked against the labels that the members before it produce: exchanging two names takes a third, temporary one.
+[[nodiscard]] bool trackLabelInUse(const TrackerDocument& document, std::string_view label, ObjectId except = {});
 
 /// The current value of a field, or of one element of a frame-keyed field (`std::monostate` when absent); nothing when
 /// the family has no such field or the element key does not fit its kind.

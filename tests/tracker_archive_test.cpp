@@ -190,6 +190,61 @@ TEST(TrackerArchive, SkipsUnsafeNonProjectMembersWithoutWritingOutsideTheExtract
     EXPECT_EQ(QDir(temporary.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden), QStringList{"unsafe.trz"});
 }
 
+TEST(TrackerArchive, ExtractsOnlyNamesThatStayTheSameWhenTheyAreReadBack)
+{
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const QString mark(QChar::ByteOrderMark);
+    const auto bytes = [](const QString& name)
+    {
+        return name.toUtf8();
+    };
+    // Reading a name leaves out one mark at its start.
+    const std::vector<std::pair<QByteArray, QString>> changed{
+        {bytes(mark + mark + "a.mp4"), mark + "a.mp4"},
+        {bytes(mark + mark + "/folder/a.mp4"), mark + "/folder/a.mp4"},
+        {bytes("videos/" + mark + "a.mp4"), "videos/" + mark + "a.mp4"},
+        {bytes(mark + mark + "folder/b.mp4"), mark + "folder/b.mp4"},
+    };
+    const auto inside = QString("videos/a%1b.mp4").arg(mark);
+    const auto insideBytes = bytes(inside);
+    const auto atStart = bytes(mark + "videos/c.mp4");
+    std::vector<motrack::test::ArchiveEntry> members{{.name = "experiment.trk", .bytes = "<object/>"},
+                                                     {.name = insideBytes.constData(), .bytes = "inside"},
+                                                     {.name = atStart.constData(), .bytes = "start"}};
+    QStringList skipped;
+    for (const auto& [stored, name] : changed)
+    {
+        members.push_back({.name = stored.constData(), .bytes = "changed"});
+        skipped.push_back(name);
+    }
+    const auto path = temporary.filePath("marks.trz");
+    ASSERT_TRUE(motrack::test::writeArchive(path, members));
+    const auto archive = motrack::TrackerArchive::open(path);
+    EXPECT_EQ(archive.skippedMembers(), skipped);
+    auto extracted = QStringList{"experiment.trk", inside, "videos/c.mp4"};
+    extracted.sort();
+    EXPECT_EQ(extractedFiles(archive.root()), extracted);
+    for (const auto& name : archive.memberDigests().keys())
+        EXPECT_EQ(QString::fromStdString(name.toStdString()), name);
+
+    motrack::LegacyProject project;
+    project.clip.mediaReferences = {insideBytes.toStdString(), atStart.toStdString()};
+    archive.resolveMedia(project, "experiment.trk");
+    EXPECT_EQ(project.clip.mediaReferences, (std::vector<std::string>{inside.toStdString(), "videos/c.mp4"}));
+    for (const auto& [stored, name] : changed)
+    {
+        SCOPED_TRACE(stored.toHex().toStdString());
+        project.clip.mediaReferences = {stored.toStdString()};
+        EXPECT_THROW(archive.resolveMedia(project, "experiment.trk"), motrack::ProjectError);
+        // Nor can it be a project.
+        const auto experiment = stored.chopped(3) + "trk";
+        ASSERT_TRUE(motrack::test::writeArchive(
+            path, {{.name = "experiment.trk", .bytes = "<object/>"}, {.name = experiment.constData(), .bytes = "<object/>"}}));
+        EXPECT_THROW(std::ignore = motrack::TrackerArchive::open(path), motrack::ProjectError);
+    }
+}
+
 TEST(TrackerArchive, RefusesUnsafeProjectNamesAndUnsafeSpellingsOfExtractedMembers)
 {
     QTemporaryDir temporary;

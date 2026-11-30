@@ -359,6 +359,20 @@ std::optional<ObjectId> fresh(const DocumentParts& parts, AllocationRange range)
     return lowWater > 1 && lowWater - 1 >= next ? std::optional(ObjectId{lowWater - 1}) : std::nullopt;
 }
 
+/// `trackLabelInUse` among a document's objects, or among those that a batch has produced so far.
+bool labelInUse(std::span<const ObjectSlot> objects, std::string_view label, ObjectId except)
+{
+    return std::ranges::any_of(
+        objects,
+        [&](const ObjectSlot& object)
+        { return object.role == Role::Track && object.state == ObjectState::Live && object.id != except && graphLabel(object) == label; });
+}
+
+std::unexpected<CommandError> refuseName()
+{
+    return refuse(CommandErrorCode::NameInUse, "Another track of the document already has this name.");
+}
+
 std::vector<std::string> unknownTrackClasses(std::span<const ObjectSlot> objects)
 {
     std::vector<std::string> classes;
@@ -529,6 +543,12 @@ std::expected<Command, CommandError> applySet(Working& working, const SetField& 
         {
             return refuse(CommandErrorCode::NoChange, "The command does not change the field '" + set.field + "'.");
         }
+        // After the check above: a track keeps its own name even when another one has it too.
+        const auto* name = field->label ? std::get_if<std::string>(&written) : nullptr;
+        if (name != nullptr && labelInUse(working.parts.objects, *name, set.object))
+        {
+            return refuseName();
+        }
         // A replaced element keeps its frame object, so unknown properties on it survive the edit.
         std::visit(
             [&](auto& element)
@@ -671,6 +691,10 @@ std::expected<void, CommandError> addNewObject(Working& working, const Insert& i
                               "A new object saves no value for the field '" + std::string(field.id) + "'.",
                               domainRefusal(family, field.id, value));
             }
+        }
+        if (const auto label = graphLabel(object); label && labelInUse(working.parts.objects, *label, object.id))
+        {
+            return refuseName();
         }
     }
     auto& graph = working.editGraph();
@@ -954,6 +978,8 @@ std::string_view commandErrorName(CommandErrorCode code) noexcept
         return "not-removable";
     case CommandErrorCode::TimingInvariant:
         return "timing-invariant";
+    case CommandErrorCode::NameInUse:
+        return "name-in-use";
     case CommandErrorCode::GraphRefused:
         return "graph-refused";
     case CommandErrorCode::ForeignDocument:
@@ -1020,6 +1046,11 @@ TrackerDocument resolveArchiveMedia(TrackerDocument document, std::vector<std::s
 std::optional<ObjectId> freshIdentity(const TrackerDocument& document, AllocationRange range)
 {
     return fresh(document.parts(), range);
+}
+
+bool trackLabelInUse(const TrackerDocument& document, std::string_view label, ObjectId except)
+{
+    return labelInUse(document.objects(), label, except);
 }
 
 std::optional<CommandValue> fieldValue(const TypedValue& value, std::string_view field, std::optional<std::int32_t> frame)
