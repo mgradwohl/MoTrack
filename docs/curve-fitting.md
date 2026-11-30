@@ -222,8 +222,10 @@ that level off from below, such as a speed that approaches terminal velocity, an
   scratch, no rate that the guess tried may be clearly better. From the user's values, only rates near the result
   are compared, so a local minimum can still be a result.
 - **Constant y** has an exact answer, A = 0 and C = y, which is the start from scratch. If nothing is fixed and the
-  start has no deviation at any point, also the user's, the result is exactly that start, and it is `Fitted`. For
-  other data, no deviation can be the luck of rounding, so the checks above still decide.
+  start has no deviation at any point, also the user's, the result is exactly that start, and it is `Fitted`. **No
+  deviation can also be the luck of rounding,** for constant y when a huge A and C nearly cancel and B is tiny. So
+  where |B·x| is at most 0.5, the curve must also be y apart from rounding when it is calculated with `expm1`. For
+  other data, the checks above decide.
 
 Known limits:
 

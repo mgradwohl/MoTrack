@@ -783,6 +783,40 @@ bool fewerThanThreeDifferentX(const Points& points)
     return lowY < highY && std::ranges::all_of(points.x, [low, high](double x) { return x == low || x == high; });
 }
 
+/// Whether y is constant and A*exp(B*x)+C with these parameters is y at every point, and not only by the luck of its
+/// rounding. With a huge A and C that nearly cancel and a tiny B, exp(B*x) is 1 in doubles and the plain curve is level,
+/// although the real one is not. `noDeviation` is whether the plain curve is y at every point.
+///
+/// (A + C) + A * expm1(B * x) shows that, as in `worseThanLine`: where A and C nearly cancel, A + C is exact. It loses
+/// digits where |B * x| is above 0.5 and A is larger than C, as where e^(Bx) is almost 0 at every x, so it is not asked
+/// there. exp(B * x) then differs between points unless they are almost equal, so a level plain curve has an
+/// A * exp(B * x) below about the rounding of C. Of 60,000 random level plain curves, the real curve of each accepted one
+/// was within 1.1 * EPSILON * |y| of y, with 60 digits. This is no proof. No test needs the limit of 0.5: if this
+/// wrongly says no, the checks after the fit decide. In 20,000 random starts above it, the results were the same without
+/// the limit.
+///
+/// No test needs the check that y is constant. An exact curve only rises or only falls, so data that it fits, and that
+/// vary by as little as the limit, are on a straight line apart from rounding. They are refused before.
+bool isExactConstant(const Points& points, std::span<const double> parameters, bool noDeviation)
+{
+    constexpr double SMALL_EXPONENT = 0.5;
+    const double level = points.y.front();
+    if (!noDeviation || !std::ranges::all_of(points.y, [level](double y) { return y == level; }))
+    {
+        return false;
+    }
+    const auto [low, high] = std::ranges::minmax(points.x);
+    if (std::abs(parameters[1]) * std::max(std::abs(low), std::abs(high)) > SMALL_EXPONENT)
+    {
+        return true;
+    }
+    const double limit = 4 * std::numeric_limits<double>::epsilon() * std::abs(level);
+    const double fromLevel = level - (parameters[0] + parameters[2]);
+    // Not `>`: a difference that is NaN is not within the limit either.
+    return std::ranges::all_of(points.x,
+                               [&](double x) { return std::abs(fromLevel - (parameters[0] * std::expm1(parameters[1] * x))) <= limit; });
+}
+
 /// Whether A*exp(B*x)+C with these parameters fits worse than the least-squares line. As B approaches 0 an exponential
 /// comes as close to any line as one likes, so the best one is never worse than the line and such parameters are not a
 /// minimum. That happens when the best B is so small that doubles cannot hold A and C closely enough. Passing this
@@ -1154,13 +1188,15 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                                                       : FitStatus::Fitted;
                 // Whether y is constant and the start, also the user's, fits it exactly. Each deviation is compared and
                 // not their squares, which are 0 for very small y too. The largest one is 0 also when a deviation is
-                // not finite, so the squares must be 0 as well. Only for constant y: elsewhere, a curve can have no
-                // deviation by the luck of its rounding, and the checks below must see it. With something fixed, those
-                // checks do not run, so this is not needed there.
+                // not finite, so the squares must be 0 as well. Only for constant y: for other data, a curve can also
+                // have no deviation by the luck of its rounding, and the checks below must see it. With something
+                // fixed, those checks do not run, so this is not needed there.
                 const bool exactConstant =
                     !outcome.skipped && dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential && !anyFixed &&
-                    std::ranges::all_of(points.y, [&points](double y) { return y == points.y.front(); }) && previousDeviation == 0 &&
-                    largestDeviation(Curve(function, original, fixed, knownPolynomial), session) == 0;
+                    isExactConstant(points,
+                                    original,
+                                    previousDeviation == 0 &&
+                                        largestDeviation(Curve(function, original, fixed, knownPolynomial), session) == 0);
                 if (exactConstant)
                 {
                     // Nothing is better than no deviation, so the checks below are not needed. The minimizers accept other

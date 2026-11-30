@@ -2528,7 +2528,48 @@ TEST(CurveFit, CorrectedExponentialKeepsAnExactStartForConstantData)
         exponentialWith(small), grid(0, 0.1, 4), std::vector<double>(4, 2.0), options(FitDialect::Corrected, FitStart::FromCurrent));
     EXPECT_EQ(smallA.status, FitStatus::Fitted);
     EXPECT_EQ(smallA.parameters, small);
-    // Other data can have no deviation by the luck of its rounding. Here, A and C nearly cancel, and the data are the
+    // A level plain curve can also be the luck of rounding. For each of these, exp(B * x) is exactly 1 in doubles, but
+    // the real curve differs from y by 0.3, 3e-5, 0.3 and 5e-10. The last one changes by only 1.5e-15 over the data,
+    // but x starts at 1e6, and it is already that far from y there.
+    struct Lucky
+    {
+        std::vector<double> start;
+        double level;
+        double firstX;
+    };
+    for (const auto& [start, level, firstX] : {Lucky{.start = {1e16, 1e-17, 2 - 1e16}, .level = 2, .firstX = 0},
+                                               Lucky{.start = {1e12, 1e-17, 2 - 1e12}, .level = 2, .firstX = 0},
+                                               Lucky{.start = {1e16, 1e-17, -1e16}, .level = 0, .firstX = 0},
+                                               Lucky{.start = {1e16, 5e-32, 2 - 1e16}, .level = 2, .firstX = 1e6}})
+    {
+        SCOPED_TRACE(testing::Message() << start[0] << ' ' << start[1] << ", y " << level << ", x from " << firstX);
+        const auto x = grid(firstX, 0.1, 31);
+        const std::vector<double> y(x.size(), level);
+        ASSERT_EQ(exponentialRms(x, y, start), 0);
+        const FitResult result = fitCurve(exponentialWith(start), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
+        EXPECT_FALSE(result.status == FitStatus::Fitted && result.parameters == start);
+    }
+    // These are really level: with B = 0, also for a huge A, where A * exp(B * x) is below the rounding of C, and where
+    // it is almost 0 at every x. In the last one, A is 14 times C, and the other form loses too many digits of C.
+    for (const auto& [start, level, firstX] : {Lucky{.start = {1e16, 0, 2 - 1e16}, .level = 2, .firstX = 0},
+                                               Lucky{.start = {1, 0, 1}, .level = 2, .firstX = 0},
+                                               Lucky{.start = {1e-17, -0.1, 2}, .level = 2, .firstX = 0},
+                                               Lucky{.start = {1e-30, -5, 2}, .level = 2, .firstX = 0},
+                                               Lucky{.start = {0, 1e-17, 2}, .level = 2, .firstX = 0},
+                                               Lucky{.start = {1e20, -1, 2}, .level = 2, .firstX = 1000},
+                                               Lucky{.start = {-0.007676993252288635, -0.8623963729117878, -0.0005528449774887724},
+                                                     .level = -0.0005528449774887724,
+                                                     .firstX = 1000}})
+    {
+        SCOPED_TRACE(testing::Message() << start[0] << ' ' << start[1]);
+        const FitResult result = fitCurve(exponentialWith(start),
+                                          grid(firstX, 0.1, 31),
+                                          std::vector<double>(31, level),
+                                          options(FitDialect::Corrected, FitStart::FromCurrent));
+        EXPECT_EQ(result.status, FitStatus::Fitted);
+        EXPECT_EQ(result.parameters, start);
+    }
+    // Other data can have no deviation by the luck of its rounding too. Here, A and C nearly cancel, and the data are the
     // rounded values of that curve. Without rounding, the curve is no better than the line, so it is not Fitted.
     const std::vector<double> lucky{1e11, 1e-9, -1e11};
     const auto x = grid(0, 0.1, 31);
