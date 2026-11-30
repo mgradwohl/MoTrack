@@ -448,6 +448,254 @@ std::optional<Uncertainties> undeterminedUncertainties(const Curve& fitted, cons
     return result;
 }
 
+/// The uncertainties of A, B and C of Corrected's exponential without refits: from the second derivatives of half the sum
+/// of squares at its best A and C for this rate, with the terms of the deviations. Leaving those out (J^T J) can change
+/// sigma by a factor of 1.8 for five points with much noise, but the refits use the real curvature. At a minimum, the
+/// gradient is 0, so the second derivatives convert exactly to other parameters.
+///
+/// With x in units of its range and measured from the end where the exponential is 1, and y in units of its range:
+/// y = p * expm1(b*u) / b + c, with p = a*b. For a slow rate, A and C are huge and nearly cancel. But the derivatives by p,
+/// b and c are then close to u, p*u^2/2 and 1, so they stay different. Subtracting the means of the first two takes c out.
+/// With B fixed, only p and c are left. With C fixed, A and B are, and the level has no mean to subtract. The derivatives
+/// by a and b are then e^z and a*u*e^z, which stay different for a slow rate. The value of a fixed parameter is NaN.
+/// Nothing if this is no minimum, or if a result is not finite. At most one of B and C may be fixed, and A may not.
+struct ExponentialSigmas
+{
+    std::array<double, 3> sigmas{};
+    double variance = 0; ///< Of y, in units of its range squared.
+};
+
+std::optional<ExponentialSigmas>
+exponentialSigmas(const Points& points, std::span<const double> parameters, bool fixedRate, bool fixedOffset, Session& session)
+{
+    const auto count = static_cast<double>(points.x.size());
+    const auto finite = [](const ExponentialSigmas& found) -> std::optional<ExponentialSigmas>
+    {
+        if (!std::ranges::all_of(found.sigmas, [](double value) { return std::isnan(value) || (std::isfinite(value) && value > 0); }))
+        {
+            return std::nullopt;
+        }
+        return found;
+    };
+    const auto [lowX, highX] = std::ranges::minmax(points.x);
+    const auto [lowY, highY] = std::ranges::minmax(points.y);
+    const double rangeX = highX - lowX;
+    const double rangeY = highY - lowY;
+    const double rate = parameters[1] * rangeX;
+    if (!(rangeX > 0) || !std::isfinite(rangeX) || !(rangeY > 0) || !std::isfinite(rangeY) || rate == 0 || !std::isfinite(rate))
+    {
+        return std::nullopt;
+    }
+    const double reference = rate > 0 ? highX : lowX;
+    // expm1(z) / z, and the first two derivatives of z * (expm1(z) / z) by the rate, over powers of u. For small z their
+    // digits cancel, and so the series are used. z is never above 0. The closed form of `third` is off by 0.1 % at a z of
+    // 1e-6 and by a factor of 16 at 1e-8. But it is multiplied by the deviations, which must be very small where such a
+    // bend can be seen. So no test is known to need the series.
+    struct Terms
+    {
+        double first = 0;  // expm1(z) / z
+        double second = 0; // (z * e^z - expm1(z)) / z^2
+        double third = 0;  // The derivative of `second`
+    };
+    const auto termsAt = [](double z)
+    {
+        Terms terms;
+        if (std::abs(z) < 1)
+        {
+            double power = 1; // z^n / (n + 2)!
+            for (int n = 0; n < 20; ++n)
+            {
+                power = n == 0 ? 0.5 : power * z / (n + 2);
+                terms.first += power * (n + 2);
+                terms.second += power * (n + 1);
+                terms.third += power * (n + 1) * (n + 2) / (n + 3);
+            }
+            return terms;
+        }
+        const double exponential = std::exp(z);
+        terms.first = std::expm1(z) / z;
+        terms.second = ((z * exponential) - std::expm1(z)) / (z * z);
+        terms.third = (exponential - (2 * terms.second)) / z;
+        return terms;
+    };
+    const auto forEachPoint = [&](const auto& visit)
+    {
+        for (std::size_t begin = 0; begin < points.x.size() && !session.stopped; begin += CANCEL_POLL_EVALUATIONS)
+        {
+            const std::size_t end = std::min(points.x.size(), begin + CANCEL_POLL_EVALUATIONS);
+            for (std::size_t i = begin; i < end; ++i)
+            {
+                const double u = (points.x[i] - reference) / rangeX;
+                visit(u, termsAt(rate * u), (points.y[i] - lowY) / rangeY);
+            }
+            static_cast<void>(session.poll(end - begin));
+        }
+    };
+    if (fixedOffset)
+    {
+        const double level = (parameters[2] - lowY) / rangeY;
+        double squares = 0;
+        double products = 0;
+        forEachPoint(
+            [&](double u, const Terms&, double y)
+            {
+                const double basis = std::exp(rate * u);
+                squares += basis * basis;
+                products += basis * (y - level);
+            });
+        const double a = products / squares;
+        double deviation = 0;
+        double ab = 0;
+        double bb = 0;
+        forEachPoint(
+            [&](double u, const Terms&, double y)
+            {
+                const double basis = std::exp(rate * u);
+                const double difference = y - level - (a * basis);
+                deviation += difference * difference;
+                ab += a * u * basis * basis; // Less the sum of difference * u * basis, which is 0 at the best rate.
+                bb += (a * a * u * u * basis * basis) - (difference * a * u * u * basis);
+            });
+        const double determinant = (squares * bb) - (ab * ab);
+        if (session.stopped || !(determinant > 0) || !(squares > 0))
+        {
+            return std::nullopt;
+        }
+        // A = a * e^(-B * reference).
+        const double variance = deviation / (count - 2);
+        const double byA = 1 / a;
+        const double byB = -reference / rangeX;
+        const double relative = ((byA * byA * bb) - (2 * byA * byB * ab) + (byB * byB * squares)) / determinant;
+        return finite({.sigmas = {std::abs(parameters[0]) * std::sqrt(variance * relative),
+                                  std::sqrt(variance * squares / determinant) / rangeX,
+                                  NOT_A_NUMBER},
+                       .variance = variance});
+    }
+    double meanSlope = 0;
+    double meanBend = 0; // Without its factor p.
+    double meanY = 0;
+    forEachPoint(
+        [&](double u, const Terms& terms, double y)
+        {
+            meanSlope += u * terms.first;
+            meanBend += u * u * terms.second;
+            meanY += y;
+        });
+    meanSlope /= count;
+    meanBend /= count;
+    meanY /= count;
+    double squares = 0;
+    double products = 0;
+    forEachPoint(
+        [&](double u, const Terms& terms, double y)
+        {
+            const double slope = (u * terms.first) - meanSlope;
+            squares += slope * slope;
+            products += slope * (y - meanY);
+        });
+    const double p = products / squares;
+    double deviation = 0;
+    double pp = 0;
+    double pb = 0;
+    double bb = 0;
+    forEachPoint(
+        [&](double u, const Terms& terms, double y)
+        {
+            const double slope = (u * terms.first) - meanSlope;
+            const double bend = p * ((u * u * terms.second) - meanBend);
+            const double difference = (y - meanY) - (p * slope);
+            deviation += difference * difference;
+            pp += slope * slope;
+            pb += slope * bend; // Less the sum of difference * u^2 * terms.second, which is 0 at the best rate.
+            bb += (bend * bend) - (difference * p * u * u * u * terms.third);
+        });
+    if (fixedRate)
+    {
+        if (session.stopped || !(pp > 0))
+        {
+            return std::nullopt;
+        }
+        const double variance = deviation / (count - 2);
+        const double byP = meanSlope + (1 / rate);
+        return finite({.sigmas = {std::abs(parameters[0] / p) * std::sqrt(variance / pp),
+                                  NOT_A_NUMBER,
+                                  rangeY * std::sqrt(variance * ((byP * byP / pp) + (1 / count)))},
+                       .variance = variance});
+    }
+    const double determinant = (pp * bb) - (pb * pb);
+    if (session.stopped || !(determinant > 0) || !(pp > 0))
+    {
+        return std::nullopt;
+    }
+    const double variance = deviation / (count - 3);
+    const auto sigma = [&](double byP, double byB, double more)
+    {
+        return std::sqrt(variance * ((((byP * byP * bb) - (2 * byP * byB * pb) + (byB * byB * pp)) / determinant) + more));
+    };
+    // A = (p / b) * e^(-B * reference), and C = c - p / b.
+    return finite({.sigmas = {std::abs(parameters[0]) * sigma(1 / p, -((1 / rate) + (reference / rangeX)), 0),
+                              sigma(0, 1, 0) / rangeX,
+                              rangeY * sigma(-meanSlope - (1 / rate), (p / (rate * rate)) - (p * meanBend), 1 / count)},
+                   .variance = variance});
+}
+
+/// About how much lower the sum of squares of an exponential can still get when only the parameters in `free` change, in
+/// units of the range of y squared. One Newton step lowers it by g^T H^-1 g, where g and H are the first and second
+/// derivatives of half the sum of squares. It is 0 at a minimum, and NaN where the second derivatives show no minimum. A
+/// is used as a relative change, so that a tiny or a huge one has about the same scale as the others. No minimizer is
+/// used, so this can check one.
+double
+remainingExponentialSquares(const Points& points, std::span<const double> parameters, std::span<const std::size_t> free, Session& session)
+{
+    if (free.empty() || free.size() > 2)
+    {
+        return free.empty() ? 0 : NOT_A_NUMBER;
+    }
+    const auto [lowX, highX] = std::ranges::minmax(points.x);
+    const auto [lowY, highY] = std::ranges::minmax(points.y);
+    const double rangeX = highX - lowX;
+    const double rangeY = highY - lowY;
+    const double reference = parameters[1] > 0 ? highX : lowX;
+    const double scale = parameters[0] * std::exp(parameters[1] * reference) / rangeY;
+    std::array<double, 3> gradient{};
+    std::array<std::array<double, 3>, 3> second{};
+    for (std::size_t begin = 0; begin < points.x.size() && !session.stopped; begin += CANCEL_POLL_EVALUATIONS)
+    {
+        const std::size_t end = std::min(points.x.size(), begin + CANCEL_POLL_EVALUATIONS);
+        for (std::size_t i = begin; i < end; ++i)
+        {
+            const double curve = scale * std::exp(parameters[1] * (points.x[i] - reference));
+            const double difference = ((points.y[i] - parameters[2]) / rangeY) - curve;
+            const double x = points.x[i] / rangeX;
+            const std::array<double, 3> by = {curve, curve * x, 1};
+            for (std::size_t j = 0; j < 3; ++j)
+            {
+                gradient[j] -= difference * by[j];
+                for (std::size_t k = 0; k < 3; ++k)
+                {
+                    second[j][k] += by[j] * by[k];
+                }
+            }
+            second[0][1] -= difference * curve * x;
+            second[1][0] -= difference * curve * x;
+            second[1][1] -= difference * curve * x * x;
+        }
+        static_cast<void>(session.poll(end - begin));
+    }
+    const double first = gradient[free[0]];
+    const double h = second[free[0]][free[0]];
+    if (free.size() == 1)
+    {
+        return h > 0 ? first * first / h : NOT_A_NUMBER;
+    }
+    const double other = gradient[free[1]];
+    const double mixed = second[free[0]][free[1]];
+    const double k = second[free[1]][free[1]];
+    const double determinant = (h * k) - (mixed * mixed);
+    return h > 0 && determinant > 0 ? ((first * first * k) - (2 * first * other * mixed) + (other * other * h)) / determinant
+                                    : NOT_A_NUMBER;
+}
+
 /// getUncertainties: sigma_i = delta * sqrt(2 / (chi2(p_i - delta) + chi2(p_i + delta) - 2 chi2_min)), with
 /// chi squared calibrated to N - free parameters at the best fit and the other parameters refitted at each
 /// shifted value (Bevington, Data Reduction and Error Analysis, eq. 8.13). Tracker accepts any positive
@@ -523,6 +771,65 @@ std::optional<Uncertainties> curvatureUncertainties(const Curve& fitted, std::sp
                 result.band.push_back(std::move(set));
             }
         }
+    }
+    return result;
+}
+
+/// The uncertainties of Corrected's exponential with nothing fixed, or only B or only C: from `exponentialSigmas`, and not
+/// from refits. The minimizers cannot move a tiny A, as in a clip that starts at 20 s, so a refit can stop far from its
+/// minimum. Chi squared then rises much too fast, and sigma was too small, by a factor of 157 in one case. With noise,
+/// refits also fail for x near 0, and sigma was then up to 3,000 times wrong.
+///
+/// The band still needs refits, one for each parameter plus and minus its sigma. Chi squared rises by about 1 in each. If
+/// one of them could still lower it by more than `REFIT`, there is no band.
+std::optional<Uncertainties> exponentialUncertainties(const Curve& fitted, Session& session)
+{
+    constexpr double REFIT = 0.02;
+    const auto isFree = [&fitted](std::size_t parameter)
+    {
+        return std::ranges::find(fitted.free(), parameter) != fitted.free().end();
+    };
+    if (session.points.size() <= fitted.free().size())
+    {
+        return std::nullopt;
+    }
+    const auto found = exponentialSigmas(session.points, fitted.values(), !isFree(1), !isFree(2), session);
+    if (session.stopped)
+    {
+        return std::nullopt;
+    }
+    if (!found)
+    {
+        return undeterminedUncertainties(fitted, session);
+    }
+    Uncertainties result{.sigmas = std::vector<double>(found->sigmas.begin(), found->sigmas.end()), .band = {}};
+    bool right = true;
+    for (const std::size_t i : fitted.free())
+    {
+        for (const double sign : {-1.0, 1.0})
+        {
+            if (session.cancel())
+            {
+                return std::nullopt;
+            }
+            Curve test = fitted.fixing(i, fitted.values()[i] + (sign * result.sigmas[i]));
+            fitTestFunction(test, session);
+            // Not `>`: what cannot be checked is not known to be right either.
+            right = right && remainingExponentialSquares(session.points, test.values(), test.free(), session) <= REFIT * found->variance;
+            if (!right)
+            {
+                break;
+            }
+            result.band.push_back(test.values());
+        }
+    }
+    if (session.stopped)
+    {
+        return std::nullopt;
+    }
+    if (!right)
+    {
+        result.band.clear();
     }
     return result;
 }
@@ -1448,10 +1755,19 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
             // where they stopped short of their tolerance.
             const bool atMinimum = result.status != FitStatus::NotImproved && result.status != FitStatus::NotConverged;
             const bool exponential = dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential;
-            uncertainties = dialect == FitDialect::Corrected &&
-                                    (!atMinimum || (exponential && fitsWithinRounding(points, fitted, deviation, anyFixed, session)))
-                                ? undeterminedUncertainties(fitted, session)
-                                : curvatureUncertainties(fitted, anyFixed ? std::span<const double>(original) : fitted.values(), session);
+            if (dialect == FitDialect::Corrected &&
+                (!atMinimum || (exponential && fitsWithinRounding(points, fitted, deviation, anyFixed, session))))
+            {
+                uncertainties = undeterminedUncertainties(fitted, session);
+            }
+            else if (exponential && !fixed[0] && !(fixed[1] && fixed[2]))
+            {
+                uncertainties = exponentialUncertainties(fitted, session);
+            }
+            else
+            {
+                uncertainties = curvatureUncertainties(fitted, anyFixed ? std::span<const double>(original) : fitted.values(), session);
+            }
             if (session.stopped)
             {
                 return cancelledResult();

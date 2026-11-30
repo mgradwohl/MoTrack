@@ -21,6 +21,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -2166,13 +2167,18 @@ TEST(CurveFit, CorrectedExponentialWithAFixedAHasNoLimitOnBothSidesOfZero)
 
 TEST(CurveFit, CorrectedExponentialFindsVeryFastRates)
 {
-    // B from 60 digits, without this code. The search once ended at about 121 / (range of x) and gave 12.1 for both.
+    // B and its uncertainty from 60 digits (the uncertainty from the linearized covariance), without this code. The search
+    // once ended at about 121 / (range of x) and gave 12.1 with a tiny uncertainty for both. Measured from the
+    // end where the exponential is 1, A is 1 and its uncertainty must be shown. From the other end A is about
+    // e^(-150) or e^(-300), where no uncertainty is right too, but not a wrong one.
     struct Case
     {
         double rate;
         double best;
+        double sigma;
     };
-    for (const auto& [rate, best] : {Case{.rate = 15, .best = 15.05256}, Case{.rate = 30, .best = 29.88582}})
+    for (const auto& [rate, best, sigma] :
+         {Case{.rate = 15, .best = 15.05256, .sigma = 0.1614}, Case{.rate = 30, .best = 29.88582, .sigma = 0.4144}})
     {
         for (const bool decay : {false, true})
         {
@@ -2191,8 +2197,341 @@ TEST(CurveFit, CorrectedExponentialFindsVeryFastRates)
                     const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
                     EXPECT_EQ(result.status, FitStatus::Fitted);
                     EXPECT_NEAR(result.parameters[1] * unitX / (decay ? -best : best), 1, 1e-5);
+                    ASSERT_EQ(result.uncertaintyStatus.size(), 3u);
+                    if (decay || result.uncertaintyStatus[1] == UncertaintyStatus::Estimated)
+                    {
+                        EXPECT_NEAR(result.uncertainties[1] * unitX / sigma, 1, 0.02);
+                    }
                 }
             }
+        }
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialShowsNoWrongUncertaintyWhereAIsTiny)
+{
+    // A clip that starts at 20 s. B and its uncertainty do not depend on where x = 0 is, and 60 digits give 2.0160553
+    // and 0.012260. With A near 1.6e-19, the refits for the uncertainty once failed and gave 7.8e-5.
+    for (const double start : {0.0, 20.0})
+    {
+        SCOPED_TRACE(start);
+        std::vector<double> x;
+        std::vector<double> y;
+        for (int i = 0; i <= 60; ++i)
+        {
+            x.push_back(start + (i / 30.0));
+            y.push_back((3 * std::exp(2 * (x.back() - start - 2))) + 1 + (0.02 * std::sin(1.7 * i * i)));
+        }
+        const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
+        EXPECT_EQ(result.status, FitStatus::Fitted);
+        EXPECT_NEAR(result.parameters[1], 2.0160553, 1e-6);
+        ASSERT_EQ(result.uncertaintyStatus.size(), 3u);
+        if (start == 0 || result.uncertaintyStatus[1] == UncertaintyStatus::Estimated)
+        {
+            EXPECT_NEAR(result.uncertainties[1] / 0.012260, 1, 0.02);
+        }
+        else
+        {
+            expectNoUncertainties(result);
+        }
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialUncertaintiesMatchTheProfile)
+{
+    // The values and uncertainties come from another method, with 50 digits and without this code: the second difference
+    // of the profile of the sum of squares. One parameter is moved by 1e-4 of its uncertainty in both directions, and the
+    // least sum of squares over the others is calculated each time. The uncertainty is 0 where the parameter is fixed.
+    struct Case
+    {
+        const char* name;
+        int count;
+        double start;
+        double step;
+        double a; ///< At the end where the exponential is largest.
+        double b;
+        double c;
+        double noise;
+        double unit;
+        std::vector<bool> fixed;
+        std::array<double, 3> values;
+        std::array<double, 3> sigmas;
+    };
+    const std::vector<Case> cases = {
+        {.name = "decay",
+         .count = 31,
+         .start = 0,
+         .step = 0.1,
+         .a = 2,
+         .b = -1.5,
+         .c = 0.5,
+         .noise = 0.02,
+         .unit = 1,
+         .fixed = {false, false, false},
+         .values = {2.00884992, -1.517469438, 0.5045028150},
+         .sigmas = {0.0106445804, 0.0190703098, 0.00577236952}},
+        {.name = "growth, x from 20",
+         .count = 61,
+         .start = 20,
+         .step = 1.0 / 30,
+         .a = 3,
+         .b = 2,
+         .c = 1,
+         .noise = 0.02,
+         .unit = 1,
+         .fixed = {false, false, false},
+         .values = {1.63910800e-19, 2.016055315, 1.005040667},
+         .sigmas = {4.41306548e-20, 0.0122596272, 0.00448510030}},
+        {.name = "decay, x from 20",
+         .count = 61,
+         .start = 20,
+         .step = 1.0 / 30,
+         .a = 3,
+         .b = -2,
+         .c = 1,
+         .noise = 0.02,
+         .unit = 1,
+         .fixed = {false, false, false},
+         .values = {7.58885918e+17, -2.003455966, 0.9984056464},
+         .sigmas = {1.85970373e+17, 0.0122286978, 0.00453812399}},
+        {.name = "growth, x from -20",
+         .count = 41,
+         .start = -20,
+         .step = 0.05,
+         .a = 1,
+         .b = 1,
+         .c = 1,
+         .noise = 0.01,
+         .unit = 1,
+         .fixed = {false, false, false},
+         .values = {56625481.8, 0.9919833236, 0.9992632702},
+         .sigmas = {19340153.9, 0.0192637409, 0.00829243570}},
+        {.name = "decay, x from -20",
+         .count = 41,
+         .start = -20,
+         .step = 0.05,
+         .a = 1,
+         .b = -1,
+         .c = 1,
+         .noise = 0.01,
+         .unit = 1,
+         .fixed = {false, false, false},
+         .values = {2.13981152e-9, -0.9984067313, 0.9970802405},
+         .sigmas = {8.39665599e-10, 0.0193604860, 0.00831529414}},
+        {.name = "x on both sides of 0",
+         .count = 41,
+         .start = -1,
+         .step = 0.05,
+         .a = 1,
+         .b = 1.5,
+         .c = -1,
+         .noise = 0.02,
+         .unit = 1,
+         .fixed = {false, false, false},
+         .values = {0.224306054, 1.484010105, -0.9993662952},
+         .sigmas = {0.00958424126, 0.0399578618, 0.00843791042}},
+        {.name = "almost straight",
+         .count = 31,
+         .start = 0,
+         .step = 0.1,
+         .a = 300,
+         .b = 0.01,
+         .c = -300,
+         .noise = 0.002,
+         .unit = 1,
+         .fixed = {false, false, false},
+         .values = {283.751482, 0.01025612841, -292.6170564},
+         .sigmas = {7.40488753, 0.000263573113, 7.40545282}},
+        {.name = "very slow",
+         .count = 31,
+         .start = 0,
+         .step = 0.1,
+         .a = 30000,
+         .b = -0.0001,
+         .c = -30000,
+         .noise = 1e-05,
+         .unit = 1,
+         .fixed = {false, false, false},
+         .values = {29624.5459, -0.0001012675714, -29624.54593},
+         .sigmas = {379.745588, 0.00000129830701, 379.745591}},
+        {.name = "five points",
+         .count = 5,
+         .start = 0,
+         .step = 0.5,
+         .a = 2,
+         .b = -1,
+         .c = 0.5,
+         .noise = 0.05,
+         .unit = 1,
+         .fixed = {false, false, false},
+         .values = {1.99575905, -0.9623915468, 0.5099849587},
+         .sigmas = {0.0556786525, 0.0619527431, 0.0577213755}},
+        {.name = "much noise",
+         .count = 31,
+         .start = 0,
+         .step = 0.1,
+         .a = 1,
+         .b = -1,
+         .c = 1,
+         .noise = 0.2,
+         .unit = 1,
+         .fixed = {false, false, false},
+         .values = {1.05290775, -1.332023374, 1.074227551},
+         .sigmas = {0.103018706, 0.325898574, 0.0655068392}},
+        {.name = "small units of y",
+         .count = 31,
+         .start = 0,
+         .step = 0.1,
+         .a = 2,
+         .b = -1.5,
+         .c = 0.5,
+         .noise = 0.02,
+         .unit = 1e-09,
+         .fixed = {false, false, false},
+         .values = {2.00884992e-9, -1.517469438, 5.045028150e-10},
+         .sigmas = {1.06445804e-11, 0.0190703098, 5.77236952e-12}},
+        {.name = "large units of y",
+         .count = 31,
+         .start = 0,
+         .step = 0.1,
+         .a = 2,
+         .b = 1.5,
+         .c = 0.5,
+         .noise = 0.02,
+         .unit = 1000000000.0,
+         .fixed = {false, false, false},
+         .values = {22190931.6, 1.500799232, 501522785.6},
+         .sigmas = {1265561.91, 0.0193424515, 5954340.62}},
+        {.name = "small units of x",
+         .count = 31,
+         .start = 0,
+         .step = 0.0001,
+         .a = 2,
+         .b = -1500,
+         .c = 0.5,
+         .noise = 0.02,
+         .unit = 1,
+         .fixed = {false, false, false},
+         .values = {2.00884992, -1517.469438, 0.5045028150},
+         .sigmas = {0.0106445804, 19.0703098, 0.00577236952}},
+        {.name = "B fixed, x from 20",
+         .count = 41,
+         .start = 20,
+         .step = 0.05,
+         .a = 2,
+         .b = 1.5,
+         .c = 0.5,
+         .noise = 0.02,
+         .unit = 1,
+         .fixed = {false, true, false},
+         .values = {9.26471078e-15, 1.5, 0.5036488580},
+         .sigmas = {3.98542953e-17, 0, 0.00357580816}},
+        {.name = "B fixed, slow",
+         .count = 31,
+         .start = 0,
+         .step = 0.1,
+         .a = 30,
+         .b = 0.1,
+         .c = -30,
+         .noise = 0.02,
+         .unit = 1,
+         .fixed = {false, true, false},
+         .values = {22.2235542, 0.1000000000, -29.99699417},
+         .sigmas = {0.0266682646, 0, 0.0312321736}},
+        {.name = "C fixed, x from 20",
+         .count = 41,
+         .start = 20,
+         .step = 0.05,
+         .a = 2,
+         .b = 1.5,
+         .c = 0.5,
+         .noise = 0.02,
+         .unit = 1,
+         .fixed = {false, false, true},
+         .values = {1.13874913e-14, 1.490646322, 0.5},
+         .sigmas = {2.10069520e-15, 0.00850271583, 0}},
+        {.name = "C fixed at 0",
+         .count = 31,
+         .start = 0,
+         .step = 0.1,
+         .a = 2,
+         .b = -1,
+         .c = 0,
+         .noise = 0.05,
+         .unit = 1,
+         .fixed = {false, false, true},
+         .values = {2.02007699, -1.007349403, 0},
+         .sigmas = {0.0224793767, 0.0171822878, 0}},
+        {.name = "C fixed, slow",
+         .count = 31,
+         .start = 0,
+         .step = 0.1,
+         .a = 2,
+         .b = 0.02,
+         .c = 0.5,
+         .noise = 0.01,
+         .unit = 1,
+         .fixed = {false, false, true},
+         .values = {1.88458955, 0.01994258869, 0.5},
+         .sigmas = {0.00267610593, 0.000800633718, 0}},
+        {.name = "B fixed, x from 40",
+         .count = 41,
+         .start = 40,
+         .step = 0.05,
+         .a = 2,
+         .b = 1,
+         .c = 0.5,
+         .noise = 0.05,
+         .unit = 1,
+         .fixed = {false, true, false},
+         .values = {1.13303495e-18, 1, 0.5127392689},
+         .sigmas = {1.31646132e-20, 0, 0.0114953564}},
+        {.name = "2,000 points",
+         .count = 2000,
+         .start = 0,
+         .step = 0.0015,
+         .a = 2,
+         .b = -1.5,
+         .c = 0.5,
+         .noise = 0.02,
+         .unit = 1,
+         .fixed = {false, false, false},
+         .values = {1.99902721, -1.501607815, 0.5010523500},
+         .sigmas = {0.00134005649, 0.00233436425, 0.000685605758}},
+    };
+    for (const Case& data : cases)
+    {
+        SCOPED_TRACE(data.name);
+        std::vector<double> x;
+        std::vector<double> y;
+        x.reserve(static_cast<std::size_t>(data.count));
+        y.reserve(static_cast<std::size_t>(data.count));
+        for (int i = 0; i < data.count; ++i)
+        {
+            x.push_back(data.start + (i * data.step));
+        }
+        const double reference = data.b > 0 ? x.back() : x.front();
+        for (int i = 0; i < data.count; ++i)
+        {
+            const double value = (data.a * std::exp(data.b * (x[static_cast<std::size_t>(i)] - reference))) + data.c;
+            y.push_back(data.unit * (value + (data.noise * std::sin(1.7 * i * i))));
+        }
+        FitOptions settings;
+        settings.fixed = data.fixed;
+        const FitResult result = fitCurve(exponentialWith({1, data.b, data.c * data.unit}), x, y, settings);
+        EXPECT_EQ(result.status, FitStatus::Fitted);
+        ASSERT_EQ(result.uncertaintyStatus.size(), 3u);
+        for (std::size_t i = 0; i < 3; ++i)
+        {
+            SCOPED_TRACE(i);
+            if (data.fixed[i])
+            {
+                EXPECT_EQ(result.uncertaintyStatus[i], UncertaintyStatus::Fixed);
+                continue;
+            }
+            EXPECT_NEAR(result.parameters[i], data.values[i], 1e-3 * data.sigmas[i]);
+            EXPECT_EQ(result.uncertaintyStatus[i], UncertaintyStatus::Estimated);
+            EXPECT_NEAR(result.uncertainties[i] / data.sigmas[i], 1, 1e-4);
         }
     }
 }
@@ -2236,6 +2575,78 @@ TEST(CurveFit, CorrectedExponentialShowsNoUncertaintiesOfRounding)
                 }
             }
         }
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialBandsAreRefittedWell)
+{
+    // With x from 20, the minimizers cannot move A well, and several of the refits for the band end far from their minimum.
+    // Then there must be no band. The curves with B moved can be checked exactly: their sum of squares may be at most 2 %
+    // of the variance above the least one at that B. The last digits are for the rounding of the stored curve.
+    std::size_t shown = 0;
+    std::size_t hidden = 0;
+    for (const double start : {0.0, 20.0, -20.0})
+    {
+        for (const double rate : {-2.0, -1.0, 1.0, 2.0})
+        {
+            for (const double noise : {0.005, 0.02, 0.05})
+            {
+                SCOPED_TRACE(testing::Message() << start << ' ' << rate << ' ' << noise);
+                const auto x = grid(start, 0.05, 41);
+                const double reference = rate > 0 ? x.back() : x.front();
+                std::vector<double> y;
+                y.reserve(x.size());
+                for (const double value : x)
+                {
+                    y.push_back((2 * std::exp(rate * (value - reference))) + 1);
+                }
+                y = wiggle(y, noise);
+                const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
+                ASSERT_EQ(result.status, FitStatus::Fitted);
+                EXPECT_EQ(result.uncertaintyStatus.at(1), UncertaintyStatus::Estimated);
+                if (result.uncertaintyBand.empty())
+                {
+                    ++hidden;
+                    EXPECT_NE(start, 0);
+                    continue;
+                }
+                ++shown;
+                ASSERT_EQ(result.uncertaintyBand.size(), 6u);
+                const auto [low, high] = std::ranges::minmax(y);
+                const auto least = [&, range = high - low](double value)
+                {
+                    const double rms = range * motrack::science::fit_detail::exponentialRmsAtRate(x, y, value, {});
+                    return rms * rms * static_cast<double>(x.size());
+                };
+                const double variance = least(result.parameters[1]) / static_cast<double>(x.size() - 3);
+                for (const std::size_t curve : {std::size_t{2}, std::size_t{3}})
+                {
+                    const auto& values = result.uncertaintyBand[curve];
+                    const double rms = exponentialRms(x, y, values);
+                    EXPECT_LE((rms * rms * static_cast<double>(x.size())) - least(values[1]), 0.0201 * variance) << curve;
+                }
+            }
+        }
+    }
+    EXPECT_GE(shown, 12u);
+    EXPECT_GE(hidden, 1u);
+
+    // In these, only a curve with C moved is wrong. A separate search puts the worst one 2.7 %, 2.4 % and 4.5 % of the
+    // variance above the least sum of squares at its C, so there is no band, but the uncertainties are still right.
+    for (const auto& [start, rate, noise] : {std::tuple(20.0, -1.0, 0.005), std::tuple(15.0, -1.5, 0.01), std::tuple(10.0, -2.0, 0.02)})
+    {
+        SCOPED_TRACE(start);
+        const auto x = grid(start, 0.05, 41);
+        std::vector<double> y;
+        y.reserve(x.size());
+        for (const double value : x)
+        {
+            y.push_back((2 * std::exp(rate * (value - start))) + 1);
+        }
+        const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, wiggle(y, noise));
+        EXPECT_EQ(result.status, FitStatus::Fitted);
+        EXPECT_TRUE(std::ranges::all_of(result.uncertaintyStatus, [](UncertaintyStatus s) { return s == UncertaintyStatus::Estimated; }));
+        EXPECT_TRUE(result.uncertaintyBand.empty());
     }
 }
 
