@@ -941,7 +941,9 @@ bool worseThanAnotherRate(const Points& points, double rate, double lowestRms, S
     const double rangeY = highY - lowY;
     if (!(rangeX > 0) || !std::isfinite(rangeX) || !(rangeY > 0) || !std::isfinite(rangeY))
     {
-        return false; // Every rate fits a single x or constant y equally well, and there is no guess if a range overflows.
+        // Every rate fits constant y equally well, and there is no guess if a range overflows. Fewer than three different
+        // x only get here with constant y, so no test needs the guard for x, except that its range could overflow.
+        return false;
     }
     const auto poll = [&session](std::size_t evaluations)
     {
@@ -1007,7 +1009,6 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
         return cancelledResult();
     }
 
-    bool exactConstant = false;                                 // The start is the exact answer for constant y.
     double lowestRms = std::numeric_limits<double>::infinity(); // Of every rate that the Exponential guess tried.
     if (options.start == FitStart::FromScratch && function.builtIn)
     {
@@ -1047,7 +1048,6 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                 }
                 values[0] = 0;
                 values[2] = points.y.front();
-                exactConstant = true;
             }
             else if (const auto guess = fit_detail::initialGuess(
                          *function.builtIn,
@@ -1152,22 +1152,33 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                                 : outcome.restored    ? FitStatus::NotImproved
                                 : outcome.unconverged ? FitStatus::NotConverged
                                                       : FitStatus::Fitted;
-                if (exactConstant && previousDeviation == 0)
+                // Whether y is constant and the start, also the user's, fits it exactly. Each deviation is compared and
+                // not their squares, which are 0 for very small y too. The largest one is 0 also when a deviation is
+                // not finite, so the squares must be 0 as well. Only for constant y: elsewhere, a curve can have no
+                // deviation by the luck of its rounding, and the checks below must see it. With something fixed, those
+                // checks do not run, so this is not needed there.
+                const bool exactConstant =
+                    !outcome.skipped && dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential && !anyFixed &&
+                    std::ranges::all_of(points.y, [&points](double y) { return y == points.y.front(); }) && previousDeviation == 0 &&
+                    largestDeviation(Curve(function, original, fixed, knownPolynomial), session) == 0;
+                if (exactConstant)
                 {
-                    // Nothing is better than no deviation. The minimizers accept other values that have none either
-                    // (keepBetter compares with <=), and for huge y they report that they did not improve on it.
+                    // Nothing is better than no deviation, so the checks below are not needed. The minimizers accept other
+                    // values that have none either (keepBetter compares with <=). Their A can be too small to change the
+                    // plain curve, but not the other form that is compared with the line. For huge y, the minimizers
+                    // report that they did not improve on the start.
                     result.status = FitStatus::Fitted;
                     fitted.setValues(original);
                     deviation = 0;
                 }
-                if (result.status == FitStatus::Fitted && dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential &&
-                    !anyFixed &&
-                    (worseThanLine(points, fitted.values(), session) ||
-                     worseThanAnotherRate(points, fitted.values()[1], lowestRms, session)))
+                else if (result.status == FitStatus::Fitted && dialect == FitDialect::Corrected &&
+                         function.builtIn == BuiltInFit::Exponential && !anyFixed &&
+                         (worseThanLine(points, fitted.values(), session) ||
+                          worseThanAnotherRate(points, fitted.values()[1], lowestRms, session)))
                 {
                     // NotConverged promises an improvement on the start, and NotImproved exactly the start. The
                     // minimizers can accept other values with the same deviation (keepBetter compares with <=), as
-                    // they do for constant y, so the start is put back. No other data is known where they do.
+                    // they can from a level start, so the start is put back.
                     const bool improved = std::isinf(previousDeviation)
                                               ? scaledRmsDeviation(fitted, session) <
                                                     scaledRmsDeviation(Curve(function, original, fixed, knownPolynomial), session)

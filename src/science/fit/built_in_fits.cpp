@@ -585,6 +585,8 @@ bool correctedExponentialGuess(const SortedData& data,
                 double mean = 0; // Of the data less the changing part of the curve, above the smallest y.
                 forEachPoint([&](std::size_t i) { mean += ((data.y[i] - data.minimum) - (magnitude * std::expm1(rate * sx[i]))) / count; });
                 const double refitted = (mean + data.minimum) - magnitude;
+                // Only values near the largest double can make it infinite. No data is known that needs this, so no test
+                // does. Without it, this rate would be left out.
                 offset = std::isfinite(refitted) ? refitted : offset;
             }
             // The larger of the two forms that the check after the fit uses.

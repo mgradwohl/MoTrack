@@ -221,6 +221,9 @@ that level off from below, such as a speed that approaches terminal velocity, an
 - **After the fit,** if nothing is fixed, the result must be better than the straight line (see above). From
   scratch, no rate that the guess tried may be clearly better. From the user's values, only rates near the result
   are compared, so a local minimum can still be a result.
+- **Constant y** has an exact answer, A = 0 and C = y, which is the start from scratch. If nothing is fixed and the
+  start has no deviation at any point, also the user's, the result is exactly that start, and it is `Fitted`. For
+  other data, no deviation can be the luck of rounding, so the checks above still decide.
 
 Known limits:
 

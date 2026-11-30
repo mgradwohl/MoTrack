@@ -2101,6 +2101,72 @@ TEST(CurveFit, CorrectedExponentialSearchesBothSidesOfARate)
     EXPECT_EQ(polls, 1u);
 }
 
+TEST(CurveFit, CorrectedExponentialChoosesStoredValuesByBothForms)
+{
+    // Almost straight lines, where rates that are equally good before rounding differ in how well A and C can be stored.
+    // Chosen by the plain form alone, the rate is one whose curve only looks better because of its rounding. The check
+    // after the fit refuses that curve, although a storable one is better than the line. The rates come from a search
+    // of both sides with 50 digits.
+    struct Case
+    {
+        double decimals; ///< 10 to the number of decimals of y.
+        int line;
+        double rate;
+    };
+    for (const auto& [decimals, line, rate] : {Case{.decimals = 1e3, .line = 14, .rate = 4.074443666e-6},
+                                               Case{.decimals = 1e4, .line = 90, .rate = 6.340250725e-8},
+                                               Case{.decimals = 1e5, .line = 9, .rate = 6.340250711e-8}})
+    {
+        SCOPED_TRACE(testing::Message() << decimals << ", line " << line);
+        const auto x = grid(0, 0.1, 40);
+        std::vector<double> y;
+        y.reserve(x.size());
+        for (const double value : x)
+        {
+            y.push_back(std::round((1 + (line * 0.0041421356237) + (line * 0.0061803398875 * value)) * decimals) / decimals);
+        }
+        const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
+        EXPECT_EQ(result.status, FitStatus::Fitted);
+        EXPECT_NEAR(result.parameters[1] / rate, 1, 0.01);
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialGuessIsDefinedFarBelowZero)
+{
+    // Far below x = 0, e^(Bx) overflows for the best rate. A is then too small for a double, or 0, and the stored curve
+    // is not defined or far from the data. The guess must then be the best one whose stored curve is defined.
+    const FitFunction f = builtInFit(BuiltInFit::Exponential);
+    const auto defaults = motrack::science::fit_detail::builtInDefaults(BuiltInFit::Exponential);
+    const auto time = grid(0, 0.2, 16);
+    const auto guessed = [&](double start, double* lowest)
+    {
+        std::vector<double> x;
+        std::ranges::transform(time, std::back_inserter(x), [start](double value) { return start + value; });
+        const auto y = wiggle(evaluate(f, std::vector<double>{2, -3, 0.5}, time), 0.02);
+        const auto guess =
+            motrack::science::fit_detail::initialGuess(BuiltInFit::Exponential, x, y, defaults, FitDialect::Corrected, {}, {}, lowest);
+        if (guess)
+        {
+            EXPECT_TRUE(std::isfinite(exponentialRms(x, y, *guess)));
+            EXPECT_NE(fitCurve(f, x, y).status, FitStatus::UndefinedAtStart);
+        }
+        return guess.has_value();
+    };
+    for (const double start : {-700.0, -1000.0, -2000.0, -1e6})
+    {
+        SCOPED_TRACE(start);
+        double lowest = std::numeric_limits<double>::infinity();
+        EXPECT_TRUE(guessed(start, &lowest));
+        EXPECT_LT(lowest, 0.02);
+    }
+    // Even further away, no rate that is tried has a stored curve that is defined, so there is no guess. The lowest rms
+    // of them all is still reported. It is the best curve's, which is close to the noise.
+    double lowest = std::numeric_limits<double>::infinity();
+    EXPECT_FALSE(guessed(-1e9, &lowest));
+    EXPECT_GT(lowest, 0);
+    EXPECT_LT(lowest, 0.02);
+}
+
 TEST(CurveFit, CorrectedExponentialKeepsAMinimumBesideASmallRise)
 {
     // Minima that are better than the line. Towards faster rates, the rms rises by only 0.02 % to 0.12 % and then falls
@@ -2394,6 +2460,68 @@ TEST(CurveFit, CorrectedExponentialWithoutADeviationIsFitted)
         EXPECT_EQ(current.status, FitStatus::Fitted);
         EXPECT_EQ(current.parameters, (std::vector<double>{0, -1, level}));
     }
+}
+
+TEST(CurveFit, CorrectedExponentialKeepsAnExactStartForConstantData)
+{
+    // From these starts, the minimizers move to another A that changes nothing in the plain curve. It must not decide
+    // anything: the start has no deviation, so it is the result.
+    for (const auto& [count, level] :
+         std::vector<std::pair<std::size_t, double>>{{6, 0.00011550447121135391}, {5, -0.00011692029297932766}, {4, 0.0019519031517349808}})
+    {
+        const std::vector<double> start{0, -1, level};
+        const FitResult result = fitCurve(exponentialWith(start),
+                                          grid(0, 0.1, count),
+                                          std::vector<double>(count, level),
+                                          options(FitDialect::Corrected, FitStart::FromCurrent));
+        EXPECT_EQ(result.status, FitStatus::Fitted) << level;
+        EXPECT_EQ(result.parameters, start);
+        EXPECT_EQ(result.rmsDeviation, 0);
+    }
+    // An A this small changes nothing in the plain curve either, so this start is exact too. The other form, which is
+    // compared with the line while |B| * x is at most 0.5, still has a deviation, and must not be asked.
+    const std::vector<double> small{1e-40, -1, 2};
+    const FitResult smallA = fitCurve(
+        exponentialWith(small), grid(0, 0.1, 4), std::vector<double>(4, 2.0), options(FitDialect::Corrected, FitStart::FromCurrent));
+    EXPECT_EQ(smallA.status, FitStatus::Fitted);
+    EXPECT_EQ(smallA.parameters, small);
+    // Other data can have no deviation by the luck of its rounding. Here, A and C nearly cancel, and the data are the
+    // rounded values of that curve. Without rounding, the curve is no better than the line, so it is not Fitted.
+    const std::vector<double> lucky{1e11, 1e-9, -1e11};
+    const auto x = grid(0, 0.1, 31);
+    const auto rounded = evaluate(builtInFit(BuiltInFit::Exponential), lucky, x);
+    ASSERT_EQ(exponentialRms(x, rounded, lucky), 0);
+    EXPECT_NE(fitCurve(exponentialWith(lucky), x, rounded, options(FitDialect::Corrected, FitStart::FromCurrent)).status,
+              FitStatus::Fitted);
+    // Too few points stay too few.
+    EXPECT_EQ(fitCurve(exponentialWith({0, -1, 2}),
+                       grid(0, 0.1, 2),
+                       std::vector<double>(2, 2.0),
+                       options(FitDialect::Corrected, FitStart::FromCurrent))
+                  .status,
+              FitStatus::TooFewPoints);
+    // Squares of deviations this small are 0, but the start does not fit exactly.
+    const std::vector<double> tiny{0, -1, 2e-170};
+    const FitResult notExact = fitCurve(
+        exponentialWith(tiny), grid(0, 0.1, 8), std::vector<double>(8, 1e-170), options(FitDialect::Corrected, FitStart::FromCurrent));
+    EXPECT_FALSE(notExact.status == FitStatus::Fitted && notExact.parameters == tiny);
+    // Nor does a start whose deviations are too large for a double.
+    const std::vector<double> far{0, -1, -1.5e308};
+    const FitResult notFinite = fitCurve(
+        exponentialWith(far), grid(0, 0.1, 8), std::vector<double>(8, 1.5e308), options(FitDialect::Corrected, FitStart::FromCurrent));
+    EXPECT_FALSE(notFinite.status == FitStatus::Fitted && notFinite.parameters == far);
+}
+
+TEST(CurveFit, CorrectedExponentialNotImprovedFromALevelStartIsThatStart)
+{
+    // The minimizers move to another A with the same deviation as the level start. It is worse than the line, so the
+    // result is NotImproved, and that promises exactly the start.
+    const std::vector<double> start{0, -1, 4};
+    const std::vector<double> y{4, 8, 2, 1, 2, 8, 1, 7, 5, 1, 1, 8};
+    const FitResult result =
+        fitCurve(exponentialWith(start), grid(0, 0.1, y.size()), y, options(FitDialect::Corrected, FitStart::FromCurrent));
+    EXPECT_EQ(result.status, FitStatus::NotImproved);
+    EXPECT_EQ(result.parameters, start);
 }
 
 TEST(CurveFit, CorrectedExponentialFitsCurvesFarFromZero)
