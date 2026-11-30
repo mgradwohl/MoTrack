@@ -136,6 +136,46 @@ flushed ([Tracker #77](https://github.com/OpenSourcePhysics/tracker/issues/77)),
 constant-rate clips here both give the same intervals. This is read from Tracker's source; Tracker was not run
 on the clips.
 
+## When a movie's file cannot be read
+
+A read can fail while a movie is played, for example on a failing drive, a USB stick that loses its connection or a
+network drive. FFmpeg can go on after that. It can decode a packet that the failure cut short into a wrong picture, or
+continue at a later place, so that frames get wrong numbers
+([#477](https://github.com/mgradwohl/MoTrack/issues/477)). It does not always mark such a packet as corrupt. So the
+reader does not rely on FFmpeg to report the failure:
+
+- **The first failed read or seek of the file is final for its reader.** It reads nothing more. Every later call fails
+  with `VideoReadError`, also after a seek and when the file could be read again. Frames that the decoder still holds
+  are not returned. A file that ends before the size it had when it was opened counts as a failed read. A seek that a
+  demuxer asks for and that cannot exist, such as one to a negative position, does not.
+- **An index after a failed read is empty.** A failed read is never the end of the movie.
+- **The movie worker shows no picture and does not try again for that request.** The next request opens the file again,
+  so the right picture comes back once the file can be read. The window then says "This video frame could not be
+  decoded.", nothing can be marked on it, and playback and AutoTracker stop there.
+- **The worker also compares times.** It only shows a frame that was requested with a time if the reader gives it
+  exactly that time, also when it reads in order. After a seek, a frame's own time can be missing or different, if it
+  follows from the frames before it ([above](#frames-without-a-timestamp)). Then the worker reads from the start once.
+  That can take long in a large movie. It can be cancelled. A time that never matches can cause it again for each
+  request.
+
+**What this does not cover:**
+
+- **Damaged data without a failed read.** If the drive returns wrong bytes as if they were right, or a file was
+  damaged before, FFmpeg can still decode a wrong picture. MoTrack has no checksum for linked movies.
+- **A file that is changed while it is open.** New bytes of the same or a larger size are not a failed read.
+- **Movies without frame times, and neighboring frames with the same time**
+  ([#463](https://github.com/mgradwohl/MoTrack/issues/463)). There, a time cannot show which frame it is. The worker
+  depends on counting. Without a time, it only counts from the start of the file, with a reader that had no failed
+  read.
+- **Good frames can be missing.** FFmpeg reads ahead, and after a failure, frames from before it are not returned
+  either.
+
+`tests/video_read_error_test.cpp` makes reads fail at many places, permanently and once. It also makes a short read
+report an error, ends the file early and makes seeks fail, in the reader, the index, the worker and the window. It
+generates MPEG-4 Part 2 in AVI, Matroska, QuickTime and MP4, and MPEG-2 in a transport stream. It also has small
+[H.264 and HEVC transport streams](../tests/fixtures/read-errors/README.md). These failures are simulated. Real drives
+and networks, field-coded video and other formats are not part of these tests.
+
 ## Not verified
 
 These are in the build or in the reader's code, but no clip checks them. Treat them as likely to open, not as

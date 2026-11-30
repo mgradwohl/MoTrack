@@ -332,7 +332,6 @@ class MovieReadErrors : public testing::TestWithParam<Movie>
     qint64 m_Size = 0;
     std::vector<motrack::MovieFrame> m_Good;
     std::shared_ptr<Fault> m_Fault = std::make_shared<Fault>();
-    bool m_Sought = false;
 };
 
 TEST_P(MovieReadErrors, NoFailureChangesNothing)
@@ -417,39 +416,54 @@ TEST_P(MovieReadErrors, ReadingInOrderGivesTheRightFramesAndThenAnError)
 
 TEST_P(MovieReadErrors, SeekingGivesTheRightFramesOrAnError)
 {
-    int hits = 0;
-    for (const auto kind : {Fault::Kind::Permanent, Fault::Kind::Once, Fault::Kind::Shorter, Fault::Kind::Seek})
-        for (const auto place : places())
-            for (const std::size_t target : {std::size_t{14}, std::size_t{33}})
-            {
-                SCOPED_TRACE(testing::Message()
-                             << "kind " << static_cast<int>(kind) << ", block at byte " << place << ", frame " << target);
-                ASSERT_TRUE(m_Good[target].presentationTime);
-                *m_Fault = {};
-                VideoReader reader(file());
-                arm(kind, place);
-                bool failed = false;
-                try
+    for (const auto kind : {Fault::Kind::Permanent, Fault::Kind::Once, Fault::Kind::Shorter, Fault::Kind::Seek, Fault::Kind::Partial})
+        for (const bool afterSeek : {false, true})
+        {
+            if (kind == Fault::Kind::Seek && afterSeek)
+                continue;
+            int failures = 0;
+            int failuresAfterFrames = 0;
+            for (const auto place : places())
+                for (const std::size_t target : {std::size_t{14}, std::size_t{33}})
                 {
-                    if (reader.seekTo(*m_Good[target].presentationTime))
-                        while (const auto frame = reader.readNext())
+                    SCOPED_TRACE(testing::Message() << "kind " << static_cast<int>(kind) << ", block at byte " << place << ", frame "
+                                                    << target << ", after the seek " << afterSeek);
+                    ASSERT_TRUE(m_Good[target].presentationTime);
+                    *m_Fault = Fault{};
+                    VideoReader reader(file());
+                    if (!afterSeek)
+                        arm(kind, place);
+                    bool failed = false;
+                    int frames = 0;
+                    try
+                    {
+                        const bool found = reader.seekTo(*m_Good[target].presentationTime);
+                        if (afterSeek)
+                            arm(kind, place);
+                        while (const auto frame = found ? reader.readNext() : std::nullopt)
                         {
                             const auto good = std::ranges::find(m_Good, frame->presentationTicks, &motrack::MovieFrame::presentationTicks);
                             ASSERT_NE(good, m_Good.end());
                             ASSERT_EQ(frame->image, good->image);
+                            ++frames;
                         }
+                    }
+                    catch (const motrack::VideoReadError&)
+                    {
+                        failed = true;
+                    }
+                    EXPECT_EQ(failed, m_Fault->failures > 0);
+                    failures += failed ? 1 : 0;
+                    failuresAfterFrames += failed && frames > 0 ? 1 : 0;
+                    if (failed)
+                        expectStaysFailed(reader);
+                    EXPECT_EQ(m_Fault->usesAfterFailure, 0);
                 }
-                catch (const motrack::VideoReadError&)
-                {
-                    failed = true;
-                }
-                EXPECT_EQ(failed, m_Fault->hits > 0);
-                hits += m_Fault->hits;
-                if (failed)
-                    expectStaysFailed(reader);
-                EXPECT_EQ(m_Fault->usesAfterFailure, 0);
-            }
-    EXPECT_GT(hits, 0);
+            EXPECT_GT(failures, 0) << "kind " << static_cast<int>(kind) << ", after the seek " << afterSeek;
+            // Some formats read the end of the file for a seek. There, an early end is already found during the seek.
+            if (afterSeek)
+                EXPECT_GT(failuresAfterFrames, 0) << "kind " << static_cast<int>(kind);
+        }
 }
 
 TEST_P(MovieReadErrors, AnIndexAfterAFailureIsEmpty)
@@ -457,23 +471,35 @@ TEST_P(MovieReadErrors, AnIndexAfterAFailureIsEmpty)
     const std::atomic_bool cancelled{false};
     const auto good = motrack::buildMovieIndex(m_Path, VideoOrientation::Display, cancelled);
     ASSERT_EQ(good.frameCount, FRAMES);
-    for (const auto kind : {Fault::Kind::Permanent, Fault::Kind::Once, Fault::Kind::Shorter})
-        for (const auto place : places())
+    for (const auto kind : {Fault::Kind::Permanent, Fault::Kind::Once, Fault::Kind::Shorter, Fault::Kind::Partial})
+        for (const bool afterOpening : {false, true})
         {
-            SCOPED_TRACE(testing::Message() << "kind " << static_cast<int>(kind) << ", block at byte " << place);
-            arm(kind, place);
-            motrack::MovieIndex index;
-            try
+            int failuresWhileIndexing = 0;
+            for (const auto place : places())
             {
-                VideoReader reader(file());
-                index = motrack::buildMovieIndex(reader, cancelled);
+                SCOPED_TRACE(testing::Message()
+                             << "kind " << static_cast<int>(kind) << ", block at byte " << place << ", after opening " << afterOpening);
+                *m_Fault = Fault{};
+                if (!afterOpening)
+                    arm(kind, place);
+                motrack::MovieIndex index;
+                try
+                {
+                    VideoReader reader(file());
+                    if (afterOpening)
+                        arm(kind, place);
+                    index = motrack::buildMovieIndex(reader, cancelled);
+                    failuresWhileIndexing += m_Fault->failures > 0 ? 1 : 0;
+                }
+                catch (const motrack::VideoReadError&)
+                {
+                    EXPECT_GT(m_Fault->failures, 0); // While it was opened; the index itself throws nothing.
+                }
+                EXPECT_EQ(index.frameCount, m_Fault->failures > 0 ? 0 : FRAMES);
+                EXPECT_EQ(index.frameTimes, m_Fault->failures > 0 ? std::vector<double>{} : good.frameTimes);
             }
-            catch (const motrack::VideoReadError&)
-            {
-                EXPECT_GT(m_Fault->hits, 0);
-            }
-            EXPECT_EQ(index.frameCount, m_Fault->hits > 0 ? 0 : FRAMES);
-            EXPECT_EQ(index.frameTimes, m_Fault->hits > 0 ? std::vector<double>{} : good.frameTimes);
+            if (afterOpening)
+                EXPECT_GT(failuresWhileIndexing, 0) << "kind " << static_cast<int>(kind);
         }
 }
 
@@ -525,9 +551,11 @@ TEST_P(MovieReadErrors, TheWorkerShowsTheRightFrameOrNoneAndRecovers)
             .timestamp = timed ? m_Good[number].presentationTime : std::nullopt,
             .archive = {}};
     };
-    int hits = 0;
     for (const bool timed : {true, false})
         for (const auto kind : {Fault::Kind::Permanent, Fault::Kind::Once, Fault::Kind::Shorter, Fault::Kind::Seek})
+        {
+            int failedRequests = 0;
+            int shownRequests = 0;
             for (const auto place : places(6))
             {
                 SCOPED_TRACE(testing::Message() << "kind " << static_cast<int>(kind) << ", block at byte " << place << ", timed " << timed);
@@ -548,6 +576,7 @@ TEST_P(MovieReadErrors, TheWorkerShowsTheRightFrameOrNoneAndRecovers)
                 {
                     hitsBefore = m_Fault->hits;
                     const auto image = worker.readFrame(request(number, timed)).image;
+                    (image.isNull() ? failedRequests : shownRequests) += 1;
                     if (m_Fault->hits == hitsBefore)
                         EXPECT_EQ(image, m_Good[number].image) << "frame " << number;
                     else
@@ -558,13 +587,16 @@ TEST_P(MovieReadErrors, TheWorkerShowsTheRightFrameOrNoneAndRecovers)
                         EXPECT_EQ(worker.decoderCount(), 0U);
                     }
                 }
-                hits += m_Fault->hits;
                 m_Fault->armed = false;
                 hitsBefore = m_Fault->hits;
                 for (const std::size_t number : {std::size_t{12}, std::size_t{39}, std::size_t{3}})
                     EXPECT_EQ(worker.readFrame(request(number, timed)).image, m_Good[number].image) << "frame " << number;
             }
-    EXPECT_GT(hits, 0);
+            // Without times, the worker only counts from the start. Matroska then needs no seek in the file.
+            if (timed || kind != Fault::Kind::Seek)
+                EXPECT_GT(failedRequests, 0) << "kind " << static_cast<int>(kind) << ", timed " << timed;
+            EXPECT_GT(shownRequests, 0) << "kind " << static_cast<int>(kind) << ", timed " << timed;
+        }
 }
 
 TEST_P(MovieReadErrors, TheWorkerCountsFramesWithoutATimeOnlyFromTheStart)
@@ -590,11 +622,12 @@ TEST_P(MovieReadErrors, TheWorkerCountsFramesWithoutATimeOnlyFromTheStart)
     request.timestamp.reset();
     const auto before = opened;
     EXPECT_EQ(worker.readFrame(request).image, m_Good[36].image);
-    m_Sought = before == 1;
-    EXPECT_EQ(opened, m_Sought ? 2 : before);
+    if (before != 1)
+        GTEST_SKIP() << "The seek does not find its frame in this format, so the reader already counts from the start.";
+    EXPECT_EQ(opened, 2);
     request.frame = 37;
     EXPECT_EQ(worker.readFrame(request).image, m_Good[37].image);
-    EXPECT_EQ(opened, m_Sought ? 2 : before); // This reader has counted from the start, and reads on.
+    EXPECT_EQ(opened, 2); // This reader has counted from the start, and reads on.
 }
 
 TEST_P(MovieReadErrors, TheWorkerShowsNoFrameWithAnotherTime)
