@@ -2771,6 +2771,64 @@ TEST(CurveFit, CorrectedExponentialFromAUserStartOnAPlateauIsNotFitted)
     }
 }
 
+TEST(CurveFit, CorrectedExponentialUncertaintiesAreRightAtVeryFastRates)
+{
+    // Decays of e^(-gap) from one point to the next, with noise of 1 % of the second point. With 60 digits, without
+    // this code, the uncertainty of B is about 0.0082 at each of them. The second derivatives nearly cancelled for
+    // rates from about 19 on, and B's uncertainty was up to 10,000 times too small. At the fastest rates, the noise is as
+    // small as the rounding, so the fit can show none. From 1 to 22, it must be Fitted and show them all. Each value that is
+    // shown must be right. The growth is the mirrored data.
+    struct Case
+    {
+        double gap;
+        double rate;
+        std::array<double, 3> sigmas;
+    };
+    const std::vector<Case> cases = {
+        {.gap = 1, .rate = -0.9992157636, .sigmas = {0.0033088213, 0.0081290173, 0.0014297167}},
+        {.gap = 5, .rate = -4.990670889, .sigmas = {0.000055824846, 0.0082142237, 0.000019770964}},
+        {.gap = 10, .rate = -9.990588242, .sigmas = {3.7538494e-7, 0.0081909920, 1.3272014e-7}},
+        {.gap = 15, .rate = -14.99058770, .sigmas = {2.5292899e-9, 0.0081908345, 8.9423910e-10}},
+        {.gap = 18, .rate = -17.99058770, .sigmas = {1.2592592e-10, 0.0081908335, 4.4521536e-11}},
+        {.gap = 20, .rate = -19.99058770, .sigmas = {1.7042220e-11, 0.0081908334, 6.0253346e-12}},
+        {.gap = 22, .rate = -21.99058770, .sigmas = {2.3064137e-12, 0.0081908334, 8.1544037e-13}},
+        {.gap = 24, .rate = -23.99058770, .sigmas = {3.1213915e-13, 0.0081908334, 1.1035785e-13}},
+        {.gap = 27, .rate = -26.99058770, .sigmas = {1.5540493e-14, 0.0081908334, 5.4943940e-15}},
+        {.gap = 30, .rate = -29.99058770, .sigmas = {7.7371559e-16, 0.0081908334, 2.7354977e-16}},
+    };
+    for (const auto& [gap, rate, sigmas] : cases)
+    {
+        for (const bool growth : {false, true})
+        {
+            SCOPED_TRACE(testing::Message() << gap << (growth ? " growth" : " decay"));
+            std::vector<double> x;
+            std::vector<double> y;
+            x.reserve(9);
+            y.reserve(9);
+            for (int i = 0; i < 9; ++i)
+            {
+                x.push_back(growth ? -i : i);
+                y.push_back(std::exp(-gap * i) + (0.01 * std::exp(-gap) * std::sin((1.7 * i) + 0.3)));
+            }
+            const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
+            EXPECT_TRUE(gap > 22 || result.status == FitStatus::Fitted) << static_cast<int>(result.status);
+            for (std::size_t i = 0; i < result.uncertaintyStatus.size(); ++i)
+            {
+                const bool shown = result.uncertaintyStatus[i] == UncertaintyStatus::Estimated;
+                EXPECT_TRUE(gap > 22 || shown) << i;
+                if (shown)
+                {
+                    EXPECT_NEAR(result.uncertainties[i] / sigmas[i], 1, 1e-3) << i;
+                }
+            }
+            if (gap <= 22)
+            {
+                EXPECT_NEAR(result.parameters[1] / (growth ? -rate : rate), 1, 1e-5);
+            }
+        }
+    }
+}
+
 TEST(CurveFit, CorrectedExponentialWithAFixedValueIsFittedOnlyAtItsMinimum)
 {
     // The returned values must be at a minimum, and not only their rate. The best values come from 50 digits, without

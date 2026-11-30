@@ -571,6 +571,66 @@ exponentialSigmas(const Points& points, std::span<const double> parameters, bool
                                   NOT_A_NUMBER},
                        .variance = variance});
     }
+    if (!fixedRate && std::abs(rate) >= 1)
+    {
+        // For fast rates, the derivatives by p and b become proportional, and the determinant below is lost to rounding:
+        // sigma(B) was 10,000 times too small. The derivatives by a and b, e^z and a * u * e^z, stay different. For slow
+        // rates, it is the other way round. At 1, both forms are right to less than 1e-12. The sum of
+        // difference * u * e^z is 0 at the best rate, as below.
+        double meanBasis = 0;
+        double meanWeighted = 0; // Of u * e^z.
+        double meanValue = 0;
+        forEachPoint(
+            [&](double u, const Terms&, double y)
+            {
+                const double basis = std::exp(rate * u);
+                meanBasis += basis;
+                meanWeighted += u * basis;
+                meanValue += y;
+            });
+        meanBasis /= count;
+        meanWeighted /= count;
+        meanValue /= count;
+        double aa = 0;
+        double products = 0;
+        forEachPoint(
+            [&](double u, const Terms&, double y)
+            {
+                const double basis = std::exp(rate * u) - meanBasis;
+                aa += basis * basis;
+                products += basis * (y - meanValue);
+            });
+        const double a = products / aa;
+        double deviation = 0;
+        double ab = 0;
+        double bb = 0;
+        forEachPoint(
+            [&](double u, const Terms&, double y)
+            {
+                const double exponential = std::exp(rate * u);
+                const double basis = exponential - meanBasis;
+                const double weighted = a * ((u * exponential) - meanWeighted);
+                const double difference = (y - meanValue) - (a * basis);
+                deviation += difference * difference;
+                ab += basis * weighted;
+                bb += (weighted * weighted) - (difference * a * u * u * exponential);
+            });
+        const double determinant = (aa * bb) - (ab * ab);
+        if (session.stopped || !(determinant > 0) || !(aa > 0))
+        {
+            return std::nullopt;
+        }
+        const double variance = deviation / (count - 3);
+        const auto sigma = [&](double byA, double byB, double more)
+        {
+            return std::sqrt(variance * ((((byA * byA * bb) - (2 * byA * byB * ab) + (byB * byB * aa)) / determinant) + more));
+        };
+        // A = a * e^(-B * reference), and C is the mean of y less a times that of e^z.
+        return finite({.sigmas = {std::abs(parameters[0]) * sigma(1 / a, -reference / rangeX, 0),
+                                  sigma(0, 1, 0) / rangeX,
+                                  rangeY * sigma(-meanBasis, -a * meanWeighted, 1 / count)},
+                       .variance = variance});
+    }
     double meanSlope = 0;
     double meanBend = 0; // Without its factor p.
     double meanY = 0;
