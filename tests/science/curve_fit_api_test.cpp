@@ -2197,6 +2197,48 @@ TEST(CurveFit, CorrectedExponentialFindsVeryFastRates)
     }
 }
 
+TEST(CurveFit, CorrectedExponentialShowsNoUncertaintiesOfRounding)
+{
+    // The limit for the rms is 8 * EPSILON of the range of y plus EPSILON * the largest |y|. Noise well below it cannot be
+    // told from rounding, and noise well above it is real and must keep its uncertainties, also if it is very small.
+    const auto x = grid(0, 0.1, 31);
+    for (const double offset : {0.5, 1000.5})
+    {
+        const auto exact = evaluate(builtInFit(BuiltInFit::Exponential), std::vector<double>{2, -1.5, offset}, x);
+        const auto [low, high] = std::ranges::minmax(exact);
+        const double limit = std::numeric_limits<double>::epsilon() * ((8 * (high - low)) + high);
+        for (const auto& [fixed, name] : {std::pair(std::vector<bool>{false, false, false}, "nothing"),
+                                          std::pair(std::vector<bool>{false, true, false}, "B"),
+                                          std::pair(std::vector<bool>{false, false, true}, "C"),
+                                          std::pair(std::vector<bool>{true, false, false}, "A")})
+        {
+            for (const double noise : {0.0, 0.1, 30.0, 1e4})
+            {
+                SCOPED_TRACE(testing::Message() << "offset " << offset << ", fixed " << name << ", noise " << noise << " * limit");
+                FitOptions settings;
+                settings.fixed = fixed;
+                const FitResult result = fitCurve(exponentialWith({2, -1.5, offset}), x, wiggle(exact, noise * limit), settings);
+                if (noise < 1)
+                {
+                    EXPECT_EQ(result.status, FitStatus::Fitted);
+                    expectNoUncertainties(result);
+                }
+                else if (result.status == FitStatus::Fitted)
+                {
+                    for (std::size_t i = 0; i < 3; ++i)
+                    {
+                        EXPECT_EQ(result.uncertaintyStatus.at(i), fixed[i] ? UncertaintyStatus::Fixed : UncertaintyStatus::Estimated) << i;
+                    }
+                }
+                else
+                {
+                    ADD_FAILURE() << "status " << static_cast<int>(result.status);
+                }
+            }
+        }
+    }
+}
+
 TEST(CurveFit, CorrectedExponentialFromAUserStartOnAPlateauIsNotFitted)
 {
     // From a user's start, a minimum stays, but these have none between the start and the limit of a jump. With 50

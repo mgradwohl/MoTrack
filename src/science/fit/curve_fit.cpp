@@ -1180,6 +1180,25 @@ bool leadsToFastLimit(const Points& points, double rate, const FastLimit& limit,
     return !session.stopped && fit_detail::exponentialRmsOnlyFallsToTheFastestRate(points.x, points.y, rate, own, poll) && !session.stopped;
 }
 
+/// Whether an exponential fits as closely as doubles can show. Then its rms only measures rounding and not noise, so it
+/// gives no uncertainties. Two things add up in it. Each y is rounded where it is stored, and data that were calculated
+/// have the rounding of at least one more operation: together about EPSILON * |y|. And the rms is calculated, for which
+/// `worseThanAnotherRate` derives an allowance of 8 * EPSILON of the range of y. A bound is enough for both, because the
+/// rms of real noise is usually much larger.
+///
+/// The rounding of a huge A and C is left out on purpose. For almost straight data it can be larger than real noise,
+/// which would then be ignored. With nothing fixed, the rms is the exact one at the rate, which does not have it. With
+/// something fixed, it is that of the stored curve, `deviation` being its sum of squares.
+bool fitsWithinRounding(const Points& points, const Curve& fitted, double deviation, bool anyFixed, Session& session)
+{
+    const auto [lowY, highY] = std::ranges::minmax(points.y);
+    const double rangeY = highY - lowY;
+    const double rms = anyFixed ? std::sqrt(deviation / static_cast<double>(points.size())) / rangeY
+                                : fit_detail::exponentialRmsAtRate(
+                                      points.x, points.y, fitted.values()[1], [&session](std::size_t n) { return session.poll(n); });
+    return rms <= std::numeric_limits<double>::epsilon() * (8 + (std::max(std::abs(lowY), std::abs(highY)) / rangeY));
+}
+
 } // namespace
 
 FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::span<const double> y, const FitOptions& options)
@@ -1428,7 +1447,9 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
             // uncertainty away from a minimum: around starting values the minimizers could not improve, or
             // where they stopped short of their tolerance.
             const bool atMinimum = result.status != FitStatus::NotImproved && result.status != FitStatus::NotConverged;
-            uncertainties = dialect == FitDialect::Corrected && !atMinimum
+            const bool exponential = dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential;
+            uncertainties = dialect == FitDialect::Corrected &&
+                                    (!atMinimum || (exponential && fitsWithinRounding(points, fitted, deviation, anyFixed, session)))
                                 ? undeterminedUncertainties(fitted, session)
                                 : curvatureUncertainties(fitted, anyFixed ? std::span<const double>(original) : fitted.values(), session);
             if (session.stopped)
