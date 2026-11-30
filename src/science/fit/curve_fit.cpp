@@ -910,7 +910,9 @@ bool worseThanLine(const Points& points, std::span<const double> parameters, Ses
     //
     // The curve must be better than the line by more than that. Data without a bend has no best exponential: the closer
     // B is to 0, the closer the curve is to the line, so A and B would come from rounding alone. Nothing is better
-    // than a deviation of 0.
+    // than a deviation of 0, so it always passes. No data is known that needs this, so no test does. Constant y gives a
+    // limit of 0. Otherwise the limit would have to be below 0, with a line so close that the curve's A is huge. Its
+    // rounding then makes y far from straight.
     const double rangeX = std::ldexp(highX, -exponentX) - std::ldexp(lowX, -exponentX);
     const double rangeY = std::ldexp(highY, -exponentY) - std::ldexp(lowY, -exponentY);
     const double limit = (lineRms * (1 - ((count + 8) * EPSILON))) - (4 * EPSILON * (rangeY + (std::abs(slope) * rangeX)));

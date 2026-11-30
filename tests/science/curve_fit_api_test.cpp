@@ -2154,11 +2154,21 @@ TEST(CurveFit, CorrectedExponentialKeepsExactCurves)
             {
                 for (const std::size_t count : {4U, 8U, 31U})
                 {
+                    SCOPED_TRACE(testing::Message() << amplitude << ' ' << rate << ' ' << offset << ' ' << count);
                     const auto x = grid(0, 0.1, count);
-                    const FitResult result = fitCurve(f, x, evaluate(f, std::vector<double>{amplitude, rate, offset}, x));
-                    EXPECT_EQ(result.status, FitStatus::Fitted) << amplitude << ' ' << rate << ' ' << offset << ' ' << count;
+                    const std::vector<double> truth{amplitude, rate, offset};
+                    const auto y = evaluate(f, truth, x);
+                    ASSERT_LT(std::ranges::min(y), std::ranges::max(y));
+                    const FitResult result = fitCurve(f, x, y);
+                    EXPECT_EQ(result.status, FitStatus::Fitted);
                     ++total;
                     exact += result.rmsDeviation == 0 ? 1U : 0U;
+
+                    // From the values that made the data, nothing is better than a deviation of 0.
+                    const FitResult kept = fitCurve(exponentialWith(truth), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
+                    EXPECT_EQ(kept.status, FitStatus::Fitted);
+                    EXPECT_EQ(kept.rmsDeviation, 0);
+                    EXPECT_EQ(kept.parameters, truth);
                 }
             }
         }
