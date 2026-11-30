@@ -121,6 +121,7 @@ and is multiplied or divided by 10 (at most ten tries) until Δ lies in [0.001, 
 parameters this is the exact least-squares standard error. A non-positive curvature gives 0 (shown without
 an uncertainty), a fixed parameter NaN. Tracker shows none with Autofit off, with no more points than free
 parameters, or (three or more points) for constant x or y. `FitResult::uncertaintyStatus` names these cases.
+Corrected calculates those of most Exponential fits [in another way](#exponential-uncertainties).
 
 **Band and display.** The shaded band is the envelope of the fit and, for each parameter with an uncertainty,
 the curves at p − σ and p + σ. `formatUncertainParameter` reproduces the table text: σ rounded to one
@@ -217,26 +218,39 @@ that level off from below, such as a speed that approaches terminal velocity, an
 [osp#70](https://github.com/OpenSourcePhysics/osp/issues/70)):
 
 - **The search:** for a given rate B, the best A and C are a linear least-squares problem, so only the rate has to
-  be searched. The guess tries rates of both signs from 0.001 to about 90 divided by the range of x, each 1.35 times
-  the one before, and the rate through Tracker's three points. It then refines the best one with 60 golden-section
-  steps, to about 2e-13 of its value. If the best rate is at the slow end, it refines from 0 to just beyond that
-  end, on both sides. The units of x and y do not matter, apart from rounding.
+  be searched. The guess tries rates of both signs from 0.001 divided by the range of x, each 1.35 times the one
+  before, and the rate through Tracker's three points. **It goes up to 37 divided by a gap between different x:** the
+  last one for growth, and the first one for decay. At faster rates, nothing is left of the exponential at any point
+  but those at that end, so the deviation stays the same in doubles. It then refines the best rate with 60
+  golden-section steps, to about 2e-13 of its value. If the best rate is at the slow end, it refines from 0 to just
+  beyond that end, on both sides. The units of x and y do not matter to the guess, apart from rounding. They can
+  matter to the minimizers (see below).
 - **The choice:** the rates are compared by their deviations with A and C before these are rounded. Of the rates
   whose sums of squares are within 1e-6 of the smallest one, or within the rounding of y, it keeps the one whose
   stored parameters fit best. At slow rates, it also adjusts C for the rounding of A, unless C is fixed.
 - **Fixed parameters** keep their values, and only the others are searched or solved for.
 - **The deviation of a rate** leaves out the part that comes from the rounding of the means and of the scale, where
   A and C are both free. That rounding grows with the number of points and depends on their order.
-- **After the fit,** if nothing is fixed, the result must be better than the straight line (see above). From
-  scratch, no rate that the guess tried may be clearly better. From the user's values, only rates near the result
-  are compared, so a local minimum can still be a result.
+- **After the fit,** if nothing is fixed, the result must be better than the straight line (see above). No rate near
+  the result may be clearly better, and from scratch, no rate that the guess tried either. From the user's values,
+  only the nearby rates are compared, so a local minimum can still pass this check.
+- **Very fast growth or decay has a limit:** a jump, where only the points at the last or the first x leave a level.
+  Where that is the best fit, as for y = 2, 2, 2, 2, 2, 10, **the data have no best rate:** the faster it is, the
+  better. If the limit fits every point apart from rounding, the result is `DegenerateData`, and the given values
+  stay, without uncertainties. From scratch, or with A or C fixed, a result that is not better than both limits by
+  more than rounding is not `Fitted`. **From the user's values with nothing fixed, a real minimum stays,** also if a
+  jump fits better, for example because of one bad point at an end. It must still be better than the straight line.
+  The result is only refused if the rms never rises on the way to the fastest rate. That search takes steps of at
+  most 10 % and ignores rises below 1e-9 of the rms, so it can miss a minimum that is narrower or shallower. A fixed
+  A is the value of the exponential at x = 0, so growth then has a limit only if no x is above 0, and decay only if
+  none is below 0. If B is fixed, or A is fixed at 0, there is no limit to compare with.
 - **Constant y** has an exact answer, A = 0 and C = y, which is the start from scratch. If nothing is fixed and the
   start has no deviation at any point, also the user's, the result is exactly that start, and it is `Fitted`. **No
   deviation can also be the luck of rounding,** for constant y when a huge A and C nearly cancel and B is tiny. So
   where |B·x| is at most 0.5, the curve must also be y apart from rounding when it is calculated with `expm1`. For
   other data, the checks above decide.
 
-Known limits:
+Known limits of the fit:
 
 - **x far from 0:** A is the value of the exponential part at x = 0. Far from there it can be huge and nearly cancel
   with C, and then A and C cannot be stored closely enough, or not at all: with x near 1000, for |B| above about
@@ -253,12 +267,82 @@ Known limits:
   from users' values, 720 had an offset of 100,000 or 1,000,000. Of those, 129 were `Fitted`. The error of B was
   above its uncertainty in 1 of them (2.7 times), with noise of 1e-5. Before the search started with smaller steps,
   it was above in 45 of 269, by up to 17 times.
-- **Very fast rates:** the guess does not try rates above about 120 divided by the range of x, unless the rate
-  through the three points is faster.
+- **A large range of x, from scratch:** the steps for the derivatives are at least 1e-5, and B is small where x
+  covers a large range. In a test of noisy curves with 31 points on an earlier version of this code (152d9bc), all
+  fits were `NotImproved` at a range of 300,000 for y around 1, and at 3,000,000 for the other units of y that were
+  tried (1e-9 to 1e9). The guess was right in those that were looked at. The steps are the likely cause
+  ([#406](https://github.com/mgradwohl/MoTrack/issues/406)), but this has not been confirmed. **Use a larger unit for
+  x, such as seconds instead of milliseconds.**
+- **A flat valley, from the user's values:** the rms may be up to 1e-6 above its lowest value nearby, and the search
+  can miss a lower value. Of 9,899 `Fitted` results from starts towards a jump, 12 were found away from their
+  minimum, and B was 1.3 to 2.1 times as large as there in 5 of them. (The check cannot see a result that is less
+  than about 1 % away.) All 12 show no uncertainties for A and B, but their status does not show the problem. For
+  C, 7 show none, and in the other 5 it is 0.96 to 0.99 of the uncertainty at the minimum.
+- **With A or C fixed,** a user's real minimum is refused if a jump fits better, because there is no search for nearby
+  rates.
 - **Exact data with y in the millions or above** can be `NotImproved`, although the guess is right to within
   rounding. This was seen with fast-growing curves, and not in 2,000 sets with noise
   ([#406](https://github.com/mgradwohl/MoTrack/issues/406)).
 - **A fit can be a local minimum.** Neither check proves that a fit is the best one.
+
+### Exponential uncertainties
+
+**With nothing fixed, or only B or only C fixed, Corrected calculates the uncertainties of an Exponential without
+refits.** They come from the second derivatives of the sum of squares, with the terms of the deviations, and are
+converted to A at x = 0, B and C. The other combinations still use refits, as for other fits. Refits failed often:
+the minimizers cannot move a tiny or huge A well, as in a clip that starts at 20 s, where σ(B) was 157 times too
+small. In 6,000 generated fits with x from −30 to 60 and much or little noise, σ(A) was more than 10 times wrong
+in 1,228 fits, σ(B) in 645 and σ(C) in 211 before this change. After it, none was more than 5 % from a separate
+calculation, and neither was any in 6,000 new fits. In 20 test cases, all are within 1e-4 of the second difference
+of the profile of the sum of squares, calculated with 50 digits.
+
+- **Exact data show no uncertainties and no band.** If the rms is at most ε times the largest |y| plus 8 ε times the
+  range of y, it only measures rounding. The rounding of a huge A and C is not included, because it could hide real
+  noise.
+- **The data must give the rate an upper limit.** Otherwise A and B show no uncertainties, and there is no band. C
+  keeps its own, and the status does not change. F compares the fit with the better of the limits of infinitely fast
+  growth and decay: F = (n − p) · (rms²(limit) / rms²(fit) − 1) for n points and p free parameters. If the true curve
+  is a jump, about half of the data have no better finite rate. In the others, F is about F(1, n − p), so the chance
+  of F or more is the one-sided tail of Student's t at √F. Above 2.275 % (one-sided 2 σ), the data do not determine
+  B. Noise that is not normal changes this: in simulations of a jump, B had an uncertainty in 2.8 to 3.6 % of the
+  data with Laplace noise, and in 0 to 2.4 % with uniform noise.
+- **The band still needs a refit for each of its curves,** one for each free parameter plus and minus its
+  uncertainty. If a refit could still lower the sum of squares by more than 2 % of the variance, there is no band.
+  All 9,990 curves that were shown in a test were within 2 % of a separate search. **But the band is often missing
+  far from x = 0:** of the fits that show σ(B), 390 of 400 had one with x from 0, 259 of 400 from 10, and 150 of
+  399 from 20.
+
+Known limits of the uncertainties
+([#465](https://github.com/mgradwohl/MoTrack/issues/465), required before I4 shows them):
+
+- **A symmetric range describes B well, but not always A and C.** Do not read their uncertainty as a 68 % range.
+- **Almost straight data:** where noise hides the bend, the data determine the slope A·B, but hardly B. A is about
+  that slope divided by B, so it can be far off. In the worst case that was simulated (B · range 0.05, noise of 2 %
+  of the change in y, 10 points), A was more than 3 uncertainties off in 32 % of the data, and C about as often.
+  With 31 and 100 points, it was 23 % and 11 %. B was within 3 uncertainties in 97.3 % or more, also for true
+  lines. If the range of B includes 0 or almost does, the size of A and C is not known. **A cutoff does not help:**
+  it hides many wrong values, but most of those that it still shows are wrong.
+- **x far from 0:** in the 6,000 new fits with x from −30 to 60, the true value was within 1, 2 and 3 uncertainties
+  in 66.7, 94.5 and 99.3 % of the fits that show them for B, 66.7, 90.9 and 96.3 % for C, and only 67.3, 83.1 and
+  87.1 % for A. With |B| times the length at least 1, it was 67.2, 84.6 and 88.7 % for A, but 66.7, 94.5 and
+  98.9 % for ln |A| with σ(A) / |A|. So σ(A) has the right size there, and the range of A should be lopsided.
+  **Measuring x from its first value avoids most of this.**
+- **Data without any change, and weak jumps:** the test above is made for a clear jump, and it does not allow for the
+  search of the rate. So A and B can have an uncertainty although the data do not determine them. For normal noise
+  alone, that was so in 1.1 ± 0.2, 1.5 ± 0.3 and 4.0 ± 0.4 % of the data with 6, 10 and 31 points, 6.8 ± 0.2 % with
+  100, 9.3 ± 0.6 % with 300, 11.9 ± 0.7 % with 1,000 and 12.6 ± 0.7 % with 3,000 (± one standard error). **The share
+  grows with the number of points.** With a jump at the first point, which has no rate either, these are the shares
+  for jumps of 1, 2, 3 and 4 times the noise (standard errors 0.3 to 0.7 %):
+
+  | Points | 1 | 2 | 3 | 4 |
+  | --- | --- | --- | --- | --- |
+  | 31 | 4.2 % | 3.9 % | 3.1 % | 2.9 % |
+  | 100 | 6.1 % | 5.2 % | 3.4 % | 3.0 % |
+  | 300 | 8.0 % | 6.6 % | 3.8 % | 3.1 % |
+  | 1,000 | 10.5 % | 6.3 % | 3.9 % | 2.9 % |
+- **A fixed value is taken as exact.** The uncertainties of the others do not include an error in it.
+- **Only A fixed:** with x from −30 to 60, σ(B) and σ(C) agree with a separate calculation, but the true values are
+  within 3 uncertainties in only 95 % of the fits. The reason is not known.
 
 ## Kernel oracle
 
@@ -347,10 +431,15 @@ fixed-offset fits, which do not converge from Tracker's own initial guess.
   for an opened experiment, and that rows outside the fit selection or with missing values are not fitted.
   Explain `FitStatus::NotImproved` (the start was kept because no defined parameters lowered the
   deviation) and `FitStatus::NotConverged` (lower values, but not a minimum, so no uncertainties). For an
-  Exponential that fits worse than the best straight line, say that **a straight line fits better** instead, because
-  the values can be a minimum. For `FitStatus::DegenerateData`, say whether there are **too few different x**, or an
-  Exponential's **data is on a straight line**. The fit result has to report these reasons, because the status alone
-  does not show them.
+  Exponential, there are three other reasons to show instead, because the values can be a minimum: **a straight line
+  fits better**, **a jump at one end fits as well** or better, and **another rate fits better**. For
+  `FitStatus::DegenerateData`, say whether there are **too few different x**, or an Exponential's **data is on a
+  straight line** or is **a jump at one end**. Where an Exponential is `Fitted` without uncertainties, say why: the
+  data are **exact apart from rounding**, or **give no upper limit for the size of B**. The fit result has to report
+  these reasons, because the status alone does not show them. It does not do that yet.
+- **Uncertainties of an Exponential:** [#465](https://github.com/mgradwohl/MoTrack/issues/465) must be solved first.
+  Until then, do not show σ(A) or σ(B), and do not present σ(C) as a 68 % range. Say that a fixed value is taken as
+  exact.
 - **Threads.** Run fits on a worker and cancel through an atomic flag or `std::stop_token` read by
   `FitOptions::cancelled`; discard a result whose inputs changed meanwhile.
 - **Display.** Use `formatUncertainParameter` with the locale's decimal separator, "rms dev" with pattern
