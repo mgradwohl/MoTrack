@@ -6,6 +6,8 @@ MoTrack is a planned desktop application for measuring motion in video, plotting
 
 MoTrack is in early development. The desktop prototype opens local movies directly, records new clips from a camera, or imports Tracker `.trk` files with attached local movies and image sequences. It displays point-mass marks on the frame and in a table, draws imported Tracker vectors as arrows, imports saved image calibration, supports distance calibration and manual marking with undo, plots position and velocity, and exports the selected clip's measurements to CSV. See the [migration plan](docs/migration-plan.md) for scope and acceptance criteria.
 
+**Planned change:** MoTrack will keep opening Tracker files, but will save only its own `.motrack` files. This version can still save Tracker files. Saving them will be removed only after `.motrack` can replace it, also for moving an experiment with its video and for saving several experiments ([steps](docs/migration-plan.md#saving-and-tracker-files)).
+
 ## Development
 
 The [full-port plan](docs/migration-plan.md) records requirements, current completion status, proposed

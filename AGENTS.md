@@ -100,18 +100,20 @@ add to the merge requirements above and waive none of them.
 - Use C++23, Clang, CMake, and Qt 6 on Windows, macOS, and Linux. Preserve the dependency pins in the
   setup tools unless changing them is part of the task.
 - Ship a native application without Java or Swift runtime requirements. Java belongs only to the
-  development/reference tests; it must not be needed for Tracker import, export, or normal application use.
+  development/reference tests; it must not be needed for Tracker import or normal application use.
   Native Qt, FFmpeg, libarchive, C/C++ runtimes, and operating-system libraries remain valid dependencies.
 - Keep scientific analysis and the project data model independent of Qt Widgets, FFmpeg, and OS APIs.
   Translate at adapter boundaries; keep drawing and selection in the workspace.
-- Preserve the required [Tracker round-trip workflow](docs/migration-plan.md#tracker-round-trip-compatibility).
-  A `.motrack` companion is allowed alongside standard files; native-only saving is not the compatibility
-  target. Retain unknown source content and validate exported edits by reopening them in Java Tracker.
+- MoTrack opens Tracker files and saves only `.motrack` (maintainer decision of 2026-11-30;
+  [rules and order](docs/migration-plan.md#saving-and-tracker-files)). Work saved in MoTrack does not have to open
+  in Tracker. Read Tracker files correctly, compare that with Java Tracker, never change the original file, and
+  keep its data, also what MoTrack does not understand, in the `.motrack` file. Do not extend Tracker export. Until
+  the planned steps remove it, it must not lose data, and its checks stay required. Keep each feature that students
+  use until its replacement works.
 - Follow the [full-port implementation order](docs/migration-plan.md#implementation-order-and-exit-gates)
   and its [architecture](docs/migration-plan.md#architecture). The OSP XMLControl layer (`motrack_osp`) and
-  the typed `TrackerDocument` (`motrack_model`) are merged, but the application still edits and exports
-  through `LegacyProject` until B2.4. New model work targets the typed model rather than growing
-  `LegacyProject` or the legacy writer; until slice B3 retires those, fixes for data loss, crashes
+  the typed `TrackerDocument` (`motrack_model`) are merged. New model work targets the typed model rather than
+  growing `LegacyProject` or the Tracker writers; until slice B3 and #470 retire those, fixes for data loss, crashes
   or incorrect science in the current code remain required, and workspace features may keep using them
   where the plan schedules their move (for example tabsets in B1).
   Update its requirement/status matrix with each completed slice. Keep status docs concise: the matrix
