@@ -477,6 +477,49 @@ TEST(CurveFit, FixedParametersKeepTheirValues)
     }
 }
 
+TEST(CurveFit, EveryFitWithoutAValidPointHasTooFewPoints)
+{
+    // No points, and two rows that are both dropped. One of these fits once read the first of no points, which crashed in
+    // both dialects. These results are the same as before the exponential fit was changed (#426).
+    constexpr double NONE = std::numeric_limits<double>::quiet_NaN();
+    for (const BuiltInFit kind : {BuiltInFit::Line,
+                                  BuiltInFit::Parabola,
+                                  BuiltInFit::Cubic,
+                                  BuiltInFit::Gaussian,
+                                  BuiltInFit::Exponential,
+                                  BuiltInFit::Sinusoid,
+                                  BuiltInFit::DampedSine,
+                                  BuiltInFit::Power,
+                                  BuiltInFit::Log})
+    {
+        for (const FitDialect dialect : DIALECTS)
+        {
+            for (const FitStart start : {FitStart::FromScratch, FitStart::FromCurrent})
+            {
+                for (const bool dropped : {false, true})
+                {
+                    for (const bool fixedFirst : {false, true})
+                    {
+                        SCOPED_TRACE(testing::Message() << static_cast<int>(kind) << ' ' << static_cast<int>(dialect) << ' '
+                                                        << static_cast<int>(start) << ' ' << dropped << ' ' << fixedFirst);
+                        const FitFunction f = builtInFit(kind);
+                        FitOptions settings = options(dialect, start);
+                        settings.fixed.assign(f.parameters.size(), false);
+                        settings.fixed.front() = fixedFirst;
+                        const std::vector<double> x = dropped ? std::vector<double>{NONE, 1} : std::vector<double>{};
+                        const std::vector<double> y = dropped ? std::vector<double>{1, NONE} : std::vector<double>{};
+                        const FitResult result = fitCurve(f, x, y, settings);
+                        EXPECT_EQ(result.status, FitStatus::TooFewPoints);
+                        EXPECT_TRUE(std::isnan(result.rmsDeviation));
+                        EXPECT_TRUE(result.uncertainties.empty());
+                        EXPECT_TRUE(result.uncertaintyBand.empty());
+                    }
+                }
+            }
+        }
+    }
+}
+
 TEST(CurveFit, CancellationStopsBeforeOrDuringTheFit)
 {
     const auto x = grid(0, 0.1, 30);

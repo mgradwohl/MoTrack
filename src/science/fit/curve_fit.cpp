@@ -1450,9 +1450,10 @@ FastLimit fastLimit(const Points& points, std::span<const double> values, const 
 }
 
 /// Whether an exponential is not better than the limit of infinitely fast growth or decay. Then there is no best rate:
-/// the faster, the better, or as good. Where a search happens to end means nothing. `rms` is the deviation of the stored
-/// curve in units of the range of y, and is only used when something is fixed. Otherwise it is the exact one at its rate.
-bool worseThanFastLimit(const Points& points, double rate, double rms, bool anyFixed, const FastLimit& limit, Session& session)
+/// the faster, the better, or as good. Where a search happens to end means nothing. `deviation` is the sum of squares of
+/// the stored curve and is only used when something is fixed. Otherwise the rms is the exact one at its rate. A finite
+/// limit means that there are points and that y has a range.
+bool worseThanFastLimit(const Points& points, double rate, double deviation, bool anyFixed, const FastLimit& limit, Session& session)
 {
     constexpr double EPSILON = std::numeric_limits<double>::epsilon();
     if (!std::isfinite(limit.rms))
@@ -1460,10 +1461,9 @@ bool worseThanFastLimit(const Points& points, double rate, double rms, bool anyF
         return false;
     }
     const auto [lowY, highY] = std::ranges::minmax(points.y);
-    if (!anyFixed)
-    {
-        rms = fit_detail::exponentialRmsAtRate(points.x, points.y, rate, [&session](std::size_t n) { return session.poll(n); });
-    }
+    const double rms =
+        anyFixed ? std::sqrt(deviation / static_cast<double>(points.size())) / (highY - lowY)
+                 : fit_detail::exponentialRmsAtRate(points.x, points.y, rate, [&session](std::size_t n) { return session.poll(n); });
     // The allowances of `worseThanAnotherRate` for rounding.
     const double rounding = EPSILON * std::max(8.0, std::max(std::abs(lowY), std::abs(highY)) / (highY - lowY));
     return !session.stopped && !(rms < limit.rms - rounding);
@@ -1491,7 +1491,7 @@ bool leadsToFastLimit(const Points& points, double rate, const FastLimit& limit,
 /// gives no uncertainties. Two things add up in it. Each y is rounded where it is stored, and data that were calculated
 /// have the rounding of at least one more operation: together about EPSILON * |y|. And the rms is calculated, for which
 /// `worseThanAnotherRate` derives an allowance of 8 * EPSILON of the range of y. A bound is enough for both, because the
-/// rms of real noise is usually much larger.
+/// rms of real noise is usually much larger. Only for a fit that is Fitted, so there are points.
 ///
 /// The rounding of a huge A and C is left out on purpose. For almost straight data it can be larger than real noise,
 /// which would then be ignored. With nothing fixed, the rms is the exact one at the rate, which does not have it. With
@@ -1722,8 +1722,6 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                                     original,
                                     previousDeviation == 0 &&
                                         largestDeviation(Curve(function, original, fixed, knownPolynomial), session) == 0);
-                const auto [lowestY, highestY] = std::ranges::minmax(points.y);
-                const double rmsInRange = std::sqrt(deviation / static_cast<double>(points.size())) / (highestY - lowestY);
                 if (exactConstant)
                 {
                     // Nothing is better than no deviation, so the checks below are not needed. The minimizers accept other
@@ -1740,7 +1738,7 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                                          worseThanAnotherRate(points, fitted.values()[1], lowestRms, session))) ||
                           (options.start == FitStart::FromCurrent && !anyFixed
                                ? leadsToFastLimit(points, fitted.values()[1], limit, session)
-                               : worseThanFastLimit(points, fitted.values()[1], rmsInRange, anyFixed, limit, session))))
+                               : worseThanFastLimit(points, fitted.values()[1], deviation, anyFixed, limit, session))))
                 {
                     // NotConverged promises an improvement on the start, and NotImproved exactly the start. The
                     // minimizers can accept other values with the same deviation (keepBetter compares with <=), as
@@ -1774,8 +1772,8 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
             // where they stopped short of their tolerance.
             const bool atMinimum = result.status != FitStatus::NotImproved && result.status != FitStatus::NotConverged;
             const bool exponential = dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential;
-            if (dialect == FitDialect::Corrected &&
-                (!atMinimum || (exponential && fitsWithinRounding(points, fitted, deviation, anyFixed, session))))
+            if (dialect == FitDialect::Corrected && (!atMinimum || (exponential && result.status == FitStatus::Fitted &&
+                                                                    fitsWithinRounding(points, fitted, deviation, anyFixed, session))))
             {
                 uncertainties = undeterminedUncertainties(fitted, session);
             }
