@@ -398,11 +398,8 @@ std::optional<LinearFit> fitStraightLine(std::span<const PlotSample> samples)
     {
         return std::nullopt;
     }
-    // R-squared is Tracker's (the Data Tool's correlation coefficient), from the shared kernel function, so this
-    // view and the fit views show the same value for the same samples: none with fewer than three samples, and no
-    // clamping (#268). A constant quantity has none here. The kernel, like Tracker, can miss that a quantity is
-    // constant, because its mean is a rounded sum divided by the count: for 0.1 it then gives a value near zero.
-    // The running mean above is exact for a constant, so its variance is exactly zero.
+    // R-squared is the Corrected one of the shared kernel, the value that a Corrected linear fit shows for the same
+    // samples (#268, #426): none with fewer than three samples or for a constant quantity, and otherwise from 0 to 1.
     std::vector<double> horizontal;
     std::vector<double> vertical;
     horizontal.reserve(count);
@@ -415,9 +412,9 @@ std::optional<LinearFit> fitStraightLine(std::span<const PlotSample> samples)
             vertical.push_back(sample.vertical);
         }
     }
-    const double correlation = science::linearCorrelation(horizontal, vertical).rSquared;
-    const bool defined = varianceY > 0.0 && std::isfinite(correlation);
-    return LinearFit{.slope = slope, .intercept = intercept, .rSquared = defined ? std::optional(correlation) : std::nullopt};
+    const double correlation = science::correctedLinearCorrelation(horizontal, vertical).rSquared;
+    return LinearFit{
+        .slope = slope, .intercept = intercept, .rSquared = std::isfinite(correlation) ? std::optional(correlation) : std::nullopt};
 }
 
 } // namespace motrack

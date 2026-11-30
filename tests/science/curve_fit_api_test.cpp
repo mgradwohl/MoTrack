@@ -1,3 +1,4 @@
+#include "science/analysis/data_analysis.hpp"
 #include "science/expression.hpp"
 #include "science/fit/curve_fit.hpp"
 #include "science/fit/fit_internal.hpp"
@@ -374,6 +375,65 @@ TEST(CurveFit, ConstantDataDiscardsUncertainties)
     EXPECT_TRUE(std::isnan(tracker.correlation));
     EXPECT_FALSE(tracker.uncertaintyBand.empty());
     EXPECT_TRUE(corrected.uncertaintyBand.empty());
+}
+
+TEST(CurveFit, CorrelationAndDiscardedUncertaintiesAreDecidedSeparately)
+{
+    // A Corrected fit takes R-squared and its test for constant data from the corrected correlation. It also discards
+    // uncertainties where only Tracker's test finds the data constant (#426). A Tracker fit keeps Tracker's decisions.
+    struct Case
+    {
+        const char* name;
+        std::vector<double> y;
+        bool correctedHasCorrelation;
+        bool correctedHasUncertainties;
+    };
+    const auto x = grid(0, 1.0 / 30.0, 12);
+    const std::vector<double> shape{2, 1, 4, 3, 7, 5, 8, 6, 9, 12, 10, 11};
+    const auto sized = [&shape](double size)
+    {
+        std::vector<double> y;
+        y.reserve(shape.size());
+        std::ranges::transform(shape, std::back_inserter(y), [size](double value) { return value * size; });
+        return y;
+    };
+    std::vector<double> lastBit(12, 1.5);
+    lastBit[5] = std::nextafter(1.5, 2.0);
+    const std::array cases{
+        Case{.name = "ordinary", .y = sized(1.0), .correctedHasCorrelation = true, .correctedHasUncertainties = true},
+        // Tracker's rounded mean misses that this is constant.
+        Case{.name = "constant 0.1",
+             .y = std::vector<double>(12, 0.1),
+             .correctedHasCorrelation = false,
+             .correctedHasUncertainties = false},
+        // Squares underflow, so Tracker calls this constant although it varies.
+        Case{.name = "1e-170", .y = sized(1e-170), .correctedHasCorrelation = true, .correctedHasUncertainties = false},
+        // One value differs in its last bit, so this varies.
+        Case{.name = "last bit", .y = lastBit, .correctedHasCorrelation = true, .correctedHasUncertainties = true},
+    };
+    bool trackerMissedConstant = false;
+    bool trackerCalledVaryingDataConstant = false;
+    for (const auto& item : cases)
+    {
+        SCOPED_TRACE(item.name);
+        const auto exact = motrack::science::correctedLinearCorrelation(x, item.y);
+        const auto kernel = motrack::science::linearCorrelation(x, item.y);
+        const FitResult tracker = fitCurve(builtInFit(BuiltInFit::Line), x, item.y, options(FitDialect::Tracker, FitStart::FromScratch));
+        const FitResult corrected =
+            fitCurve(builtInFit(BuiltInFit::Line), x, item.y, options(FitDialect::Corrected, FitStart::FromScratch));
+
+        // Bit for bit, NaN included.
+        EXPECT_EQ(std::bit_cast<std::uint64_t>(tracker.correlation), std::bit_cast<std::uint64_t>(kernel.rSquared));
+        EXPECT_EQ(tracker.uncertainties.empty(), kernel.constant);
+        EXPECT_EQ(std::bit_cast<std::uint64_t>(corrected.correlation), std::bit_cast<std::uint64_t>(exact.rSquared));
+        EXPECT_EQ(std::isfinite(corrected.correlation), item.correctedHasCorrelation);
+        EXPECT_EQ(!corrected.uncertainties.empty(), item.correctedHasUncertainties);
+        EXPECT_EQ(corrected.uncertainties.empty(), exact.constant || kernel.constant);
+        trackerMissedConstant |= exact.constant && !kernel.constant;
+        trackerCalledVaryingDataConstant |= kernel.constant && !exact.constant;
+    }
+    EXPECT_TRUE(trackerMissedConstant) << "No case shows constant data that Tracker's test misses";
+    EXPECT_TRUE(trackerCalledVaryingDataConstant) << "No case shows varying data that Tracker's test calls constant";
 }
 
 TEST(CurveFit, ScratchFallbackSuppliesTheDampedSineRate)

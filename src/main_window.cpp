@@ -159,6 +159,7 @@ QMessageBox::StandardButton askSaveQuestion(QWidget* parent,
     QObject lifetime;
     QObject::connect(parent, &QObject::destroyed, &lifetime, [&ownerAlive] { ownerAlive = false; });
     auto* dialog = new QMessageBox(QMessageBox::Question, title, text, buttons, parent);
+    dialog->setTextFormat(Qt::PlainText);
     QObject::connect(dialog, &QObject::destroyed, &lifetime, [&dialogAlive] { dialogAlive = false; });
     dialog->setDefaultButton(defaultButton);
     static_cast<void>(dialog->exec());
@@ -557,6 +558,7 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
     setCentralWidget(workspace);
     m_SourceNotice = new QLabel;
     m_SourceNotice->setObjectName("sourceNotice");
+    m_SourceNotice->setTextFormat(Qt::PlainText);
     m_SourceNotice->hide();
     statusBar()->addPermanentWidget(m_SourceNotice);
     statusBar()->showMessage(tr("Ready"));
