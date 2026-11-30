@@ -119,12 +119,30 @@ struct FreeFrame
     }
 };
 
+/// The movie's file and whether reading it has failed (#477). FFmpeg can go on after a failed read: it passes on
+/// the packet that the failure cut short, or continues at a later place. So the first failure is final here.
+/// Nothing more is read, and the reader reports it instead of using what FFmpeg makes of it.
+struct MovieSource
+{
+    std::unique_ptr<QFile> file;
+    /// The size when the file was opened. An end before it is a failure, not the end of the movie.
+    qint64 size = 0;
+    bool failed = false;
+};
+
 int readBytes(void* opaque, std::uint8_t* buffer, int size)
 {
-    auto& file = *static_cast<QFile*>(opaque);
-    const auto read = file.read(reinterpret_cast<char*>(buffer), size);
-    if (read < 0)
+    auto& source = *static_cast<MovieSource*>(opaque);
+    if (source.failed)
     {
+        return AVERROR(EIO);
+    }
+    auto& file = *source.file;
+    const auto read = file.read(reinterpret_cast<char*>(buffer), size);
+    // QFile returns the bytes it has when a read fails after some of them, and keeps the error.
+    if (read < 0 || file.error() != QFileDevice::NoError || (read == 0 && file.pos() < source.size))
+    {
+        source.failed = true;
         return AVERROR(EIO);
     }
     return read == 0 ? AVERROR_EOF : static_cast<int>(read);
@@ -132,11 +150,15 @@ int readBytes(void* opaque, std::uint8_t* buffer, int size)
 
 std::int64_t seekBytes(void* opaque, std::int64_t offset, int whence)
 {
-    auto& file = *static_cast<QFile*>(opaque);
+    auto& source = *static_cast<MovieSource*>(opaque);
+    if (source.failed)
+    {
+        return AVERROR(EIO);
+    }
     const auto mode = whence & ~AVSEEK_FORCE;
     if (mode == AVSEEK_SIZE)
     {
-        return file.size();
+        return source.file->size();
     }
 
     // AVIO translates seeks into absolute positions. Local QFile inputs always report their size.
@@ -144,7 +166,12 @@ std::int64_t seekBytes(void* opaque, std::int64_t offset, int whence)
     {
         return AVERROR(EINVAL);
     }
-    return file.seek(offset) ? offset : AVERROR(EIO);
+    if (!source.file->seek(offset))
+    {
+        source.failed = true;
+        return AVERROR(EIO);
+    }
+    return offset;
 }
 
 struct FreeBuffer
@@ -344,19 +371,20 @@ QImage RgbaFrameConverter::convert(const AVFrame& frame)
 
 struct VideoReader::Impl
 {
-    explicit Impl(const QString& path, VideoOrientation mode) : file(path)
+    Impl(std::unique_ptr<QFile> file, VideoOrientation mode) : source{.file = std::move(file)}
     {
-        if (!file.open(QIODevice::ReadOnly))
+        if (!source.file || !source.file->open(QIODevice::ReadOnly))
         {
             throw VideoError("Could not open the video file.");
         }
+        source.size = source.file->size();
 
         auto* buffer = static_cast<std::uint8_t*>(av_malloc(IO_BUFFER_SIZE));
         if (buffer == nullptr)
         {
             throw VideoError("Could not allocate the video I/O buffer.");
         }
-        io.reset(avio_alloc_context(buffer, IO_BUFFER_SIZE, 0, &file, readBytes, nullptr, seekBytes));
+        io.reset(avio_alloc_context(buffer, IO_BUFFER_SIZE, 0, &source, readBytes, nullptr, seekBytes));
         if (!io)
         {
             av_free(buffer);
@@ -375,11 +403,14 @@ struct VideoReader::Impl
         requireSuccess(av_opt_set(format.get(), "format_whitelist", "mov,matroska,avi,asf,flv,mpeg,mpegts,ogg,rm,mxf,yuv4mpegpipe,wav", 0),
                        "Could not restrict movie formats");
         auto* input = format.release();
-        const auto name = file.fileName().toUtf8();
+        const auto name = source.file->fileName().toUtf8();
         const auto result = avformat_open_input(&input, name.constData(), nullptr, nullptr);
         format.reset(input);
+        requireReadable();
         requireSuccess(result, "Could not recognize the movie format");
-        requireSuccess(avformat_find_stream_info(format.get(), nullptr), "Could not read the movie streams");
+        const auto streams = avformat_find_stream_info(format.get(), nullptr);
+        requireReadable();
+        requireSuccess(streams, "Could not read the movie streams");
 
         const AVCodec* decoder = nullptr;
         streamIndex = av_find_best_stream(format.get(), AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
@@ -406,11 +437,22 @@ struct VideoReader::Impl
         requireSuccess(avcodec_open2(codec.get(), decoder, nullptr), "Could not open the video decoder");
     }
 
+    /// Throws if reading the file has ever failed. Called after each FFmpeg call that can read, before its result
+    /// is used: FFmpeg can report success, or the end of the file, after a failed read.
+    void requireReadable() const
+    {
+        if (source.failed || io->error < 0)
+        {
+            throw VideoReadError("Could not read the video file.");
+        }
+    }
+
     void sendNextPacket()
     {
         for (;;)
         {
             const auto result = av_read_frame(format.get(), packet.get());
+            requireReadable();
             if (result == AVERROR_EOF)
             {
                 requireSuccess(avcodec_send_packet(codec.get(), nullptr), "Could not drain the video decoder");
@@ -472,7 +514,7 @@ struct VideoReader::Impl
                 .image = convertPixels ? convertFrame() : QImage{}};
     }
 
-    QFile file;
+    MovieSource source;
     std::unique_ptr<AVIOContext, CloseIo> io;
     std::unique_ptr<AVFormatContext, CloseFormat> format;
     std::unique_ptr<AVCodecContext, FreeCodec> codec;
@@ -518,7 +560,11 @@ void PresentationClock::reset() noexcept
     m_PreviousDerived = false;
 }
 
-VideoReader::VideoReader(const QString& path, VideoOrientation orientation) : m_Impl(std::make_unique<Impl>(path, orientation))
+VideoReader::VideoReader(const QString& path, VideoOrientation orientation) : VideoReader(std::make_unique<QFile>(path), orientation)
+{}
+
+VideoReader::VideoReader(std::unique_ptr<QFile> file, VideoOrientation orientation)
+    : m_Impl(std::make_unique<Impl>(std::move(file), orientation))
 {}
 
 VideoReader::~VideoReader() = default;
@@ -526,7 +572,10 @@ VideoReader::~VideoReader() = default;
 bool VideoReader::seekTo(std::chrono::nanoseconds time)
 {
     const auto timestamp = av_rescale_q(time.count(), AVRational{.num = 1, .den = 1'000'000'000}, m_Impl->timeBase);
-    if (av_seek_frame(m_Impl->format.get(), m_Impl->streamIndex, timestamp, AVSEEK_FLAG_BACKWARD) < 0)
+    m_Impl->requireReadable();
+    const auto result = av_seek_frame(m_Impl->format.get(), m_Impl->streamIndex, timestamp, AVSEEK_FLAG_BACKWARD);
+    m_Impl->requireReadable();
+    if (result < 0)
     {
         return false;
     }
@@ -555,6 +604,8 @@ std::optional<MovieFrame> VideoReader::skipNext()
 
 std::optional<MovieFrame> VideoReader::decodeNext(bool convertPixels)
 {
+    // Not even the frames that the decoder already holds are returned after a failed read.
+    m_Impl->requireReadable();
     for (;;)
     {
         const auto result = avcodec_receive_frame(m_Impl->codec.get(), m_Impl->decoded.get());
@@ -704,7 +755,6 @@ MovieIndex detail::MovieIndexBuilder::finish()
 
 MovieIndex buildMovieIndex(const QString& path, VideoOrientation orientation, const std::atomic_bool& cancelled)
 {
-    constexpr int MAX_INDEXED_FRAMES = 2'000'000;
     if (cancelled)
     {
         return {};
@@ -712,6 +762,19 @@ MovieIndex buildMovieIndex(const QString& path, VideoOrientation orientation, co
     try
     {
         VideoReader reader(path, orientation);
+        return buildMovieIndex(reader, cancelled);
+    }
+    catch (const VideoError&)
+    {
+        return {};
+    }
+}
+
+MovieIndex buildMovieIndex(VideoReader& reader, const std::atomic_bool& cancelled)
+{
+    constexpr int MAX_INDEXED_FRAMES = 2'000'000;
+    try
+    {
         detail::MovieIndexBuilder builder(reader.timeBase());
         while (!cancelled)
         {
