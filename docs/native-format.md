@@ -1541,7 +1541,7 @@ A refused file gives a `MissingDataError` that lists everything that stops it fr
 document opens native-only, so no value can come from the baseline. Known associations become stale, and the sidecar
 entries that had paths stay in `staleBindings`. As for any document that becomes stale, removed objects leave it, so
 a saved copy does not have them. Other associations do not change. **No Tracker file can be exported while anything
-is listed** (`MissingDataExportError`), also from a project that has no baseline. One such project in an archive is
+is listed** (`DamagedProjectExportError`), also from a project that has no baseline. One such project in an archive is
 enough to refuse the whole archive.
 
 **Edits.** No command can change, remove, replace or add a withheld track, also not inside a batch, undo or redo. Its
