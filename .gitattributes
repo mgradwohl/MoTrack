@@ -38,3 +38,5 @@ tests/fixtures/README.md text eol=lf
 tests/fixtures/media/** binary
 tests/fixtures/media/README.md -binary text eol=lf diff merge
 tests/fixtures/media/SHA256SUMS -binary text eol=lf diff merge
+tests/fixtures/read-errors/*.ts binary
+tests/fixtures/read-errors/README.md text eol=lf
