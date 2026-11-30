@@ -1506,6 +1506,25 @@ bool fitsWithinRounding(const Points& points, const Curve& fitted, double deviat
     return rms <= std::numeric_limits<double>::epsilon() * (8 + (std::max(std::abs(lowY), std::abs(highY)) / rangeY));
 }
 
+/// Whether the data determine the rate of an exponential that is Fitted: whether infinitely fast growth or decay fits
+/// clearly worse. Otherwise the data give no upper limit for the size of B, and an uncertainty would suggest one.
+///
+/// If the true curve is the limit, B is at the end of its range. About half of the data sets then have no better finite
+/// rate. In the others, the improvement over the limit, as F below, is about F(1, n - p), for p free parameters. So the
+/// chance of F or more is the one-sided tail of Student's t at sqrt(F). `TAIL` is that of 2 sigma. It was chosen before
+/// it was tested.
+bool rateIsDetermined(double rms, const FastLimit& limit, std::size_t freedom)
+{
+    constexpr double TAIL = 0.02275;
+    if (!std::isfinite(limit.rms) || rms == 0)
+    {
+        return true;
+    }
+    const double ratio = limit.rms / rms;
+    const double improvement = (ratio - 1) * (ratio + 1) * static_cast<double>(freedom);
+    return improvement > 0 && fit_detail::studentTail(std::sqrt(improvement), freedom) <= TAIL;
+}
+
 } // namespace
 
 FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::span<const double> y, const FitOptions& options)
@@ -1767,6 +1786,23 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
             else
             {
                 uncertainties = curvatureUncertainties(fitted, anyFixed ? std::span<const double>(original) : fitted.values(), session);
+            }
+            if (uncertainties && result.status == FitStatus::Fitted && std::isfinite(limit.rms))
+            {
+                const auto [low, high] = std::ranges::minmax(points.y);
+                const double rms = anyFixed
+                                       ? std::sqrt(deviation / static_cast<double>(points.size())) / (high - low)
+                                       : fit_detail::exponentialRmsAtRate(
+                                             points.x, points.y, fitted.values()[1], [&session](std::size_t n) { return session.poll(n); });
+                if (!session.stopped && !rateIsDetermined(rms, limit, points.size() - fitted.free().size()))
+                {
+                    // A changes with B, but C does not have to. The band is drawn for all of them, so there is none.
+                    for (const std::size_t i : {std::size_t{0}, std::size_t{1}})
+                    {
+                        uncertainties->sigmas[i] = fixed[i] ? NOT_A_NUMBER : 0.0;
+                    }
+                    uncertainties->band.clear();
+                }
             }
             if (session.stopped)
             {

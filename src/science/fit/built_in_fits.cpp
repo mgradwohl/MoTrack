@@ -891,6 +891,24 @@ std::vector<double> builtInDefaults(BuiltInFit kind)
     return values;
 }
 
+double studentTail(double t, std::size_t freedom)
+{
+    // The sums for whole degrees of freedom (Abramowitz and Stegun, 26.7.3 and 26.7.4). The terms shrink by cos^2 of
+    // the angle, so for many degrees of freedom, only the first ones matter.
+    const double angle = std::atan(t / std::sqrt(static_cast<double>(freedom)));
+    const double cosine = std::cos(angle);
+    const bool odd = freedom % 2 == 1;
+    double term = odd ? cosine : 1;
+    double sum = freedom == 1 ? 0 : term;
+    for (std::size_t k = odd ? 3 : 2; k + 1 < freedom && term > std::numeric_limits<double>::epsilon() * sum; k += 2)
+    {
+        term *= cosine * cosine * static_cast<double>(k - 1) / static_cast<double>(k);
+        sum += term;
+    }
+    const double inside = odd ? 2 / std::numbers::pi * (angle + (std::sin(angle) * sum)) : std::sin(angle) * sum;
+    return (1 - inside) / 2;
+}
+
 FastestRates fastestExponentialRates(std::span<const double> x)
 {
     // e^-37 is less than EPSILON / 2, so at such a rate, the exponential is 0 compared with 1 at every point but those at

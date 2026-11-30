@@ -72,6 +72,9 @@ struct FastestRates
 };
 [[nodiscard]] FastestRates fastestExponentialRates(std::span<const double> x);
 
+/// The probability that Student's t with `freedom` degrees of freedom is at least `t`, for t >= 0 and freedom >= 1.
+[[nodiscard]] double studentTail(double t, std::size_t freedom);
+
 /// The rms deviation of A*exp(rate*x)+C with the best A and C for this rate, in units of the range of y. A and C are not
 /// rounded and need not be storable, so this says how good a rate is and nothing about the stored curve. NaN where it is
 /// not defined, as for a rate of 0 or for constant x or y. It calls `poll` as the guess does, and what it returns after

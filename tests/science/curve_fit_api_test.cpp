@@ -2165,6 +2165,61 @@ TEST(CurveFit, CorrectedExponentialWithAFixedAHasNoLimitOnBothSidesOfZero)
     }
 }
 
+TEST(CurveFit, StudentTailMatchesExactValues)
+{
+    using motrack::science::fit_detail::studentTail;
+    for (const double t : {0.0, 0.3, 1.0, 1.7, 5.0, 30.0})
+    {
+        SCOPED_TRACE(t);
+        EXPECT_NEAR(studentTail(t, 1), 0.5 - (std::atan(t) / std::numbers::pi), 1e-14);
+        EXPECT_NEAR(studentTail(t, 2), 0.5 - (t / (2 * std::sqrt(2 + (t * t)))), 1e-14);
+    }
+    // From an integral of the density with 30 digits, and the normal distribution, which is the limit.
+    EXPECT_NEAR(studentTail(1.5, 5), 0.096951840121, 1e-11);
+    EXPECT_NEAR(studentTail(std::sqrt(7.015369), 5), 0.02275, 1e-8);
+    EXPECT_NEAR(studentTail(2, 10'000'000), 0.0227501319, 1e-7);
+    // The limits of F for one-sided chances of 2.275 % and 1 %, calculated without this code and rounded.
+    for (const auto& [limit, freedom, chance] : {std::tuple(20.5, 2U, 0.02275),
+                                                 std::tuple(5.9, 7U, 0.02275),
+                                                 std::tuple(4.38, 28U, 0.02275),
+                                                 std::tuple(4.09, 118U, 0.02275),
+                                                 std::tuple(8.99, 7U, 0.01),
+                                                 std::tuple(5.56, 118U, 0.01)})
+    {
+        EXPECT_NEAR(studentTail(std::sqrt(limit), freedom) / chance, 1, 0.005) << limit;
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialShowsNoUncertaintyOfBWithoutAnUpperLimitForIt)
+{
+    // Both have a best finite rate and are Fitted. But infinitely fast decay fits the first one almost as well: with 50
+    // digits, F is 6.776, and 12.054 for the second one. With 5 degrees of freedom, a jump gives 7.015 or more in 2.275 %
+    // of the data sets. Below it, B has no upper limit. The level does not depend on B much, so C keeps its uncertainty.
+    for (const auto& [second, rate, determined] : {std::tuple(2.3, -3.1944632, false), std::tuple(2.4, -2.9206160, true)})
+    {
+        for (const bool growth : {false, true})
+        {
+            SCOPED_TRACE(testing::Message() << second << (growth ? " growth" : " decay"));
+            std::vector<double> x;
+            x.reserve(8);
+            for (int i = 0; i < 8; ++i)
+            {
+                x.push_back(growth ? -i : i);
+            }
+            const std::vector<double> y{10, second, 2.1, 1.9, 2, 1.8, 2.1, 2};
+            const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
+            EXPECT_EQ(result.status, FitStatus::Fitted);
+            EXPECT_NEAR(result.parameters[1], growth ? -rate : rate, 1e-5);
+            ASSERT_EQ(result.uncertaintyStatus.size(), 3u);
+            const auto expected = determined ? UncertaintyStatus::Estimated : UncertaintyStatus::Undetermined;
+            EXPECT_EQ(result.uncertaintyStatus[0], expected);
+            EXPECT_EQ(result.uncertaintyStatus[1], expected);
+            EXPECT_EQ(result.uncertaintyStatus[2], UncertaintyStatus::Estimated);
+            EXPECT_EQ(result.uncertaintyBand.empty(), !determined);
+        }
+    }
+}
+
 TEST(CurveFit, CorrectedExponentialFindsVeryFastRates)
 {
     // B and its uncertainty from 60 digits (the uncertainty from the linearized covariance), without this code. The search
