@@ -74,8 +74,9 @@ Tracker.** The projects have not been checked in MoTrack's window.
 
 ## Adding a sample
 
-The [library corpus](../tests/corpus/README.md) is separate, although these files are also in it. It downloads its files only for tests and does not
-redistribute them. Being free to download is not enough to add a file here. Before adding one:
+The [library corpus](../tests/corpus/README.md) is separate, although these files are also in it. It downloads its files
+only for tests and does not redistribute them. Being free to download is not enough to add a file here. Before adding
+one:
 
 - **Rights:** the license must allow it to be shared here. Check the source page, and look for parts by other people,
   such as pictures, music or game videos. If it is not clear, leave the file out. Only the maintainer can decide on an
