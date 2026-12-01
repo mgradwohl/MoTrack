@@ -4,11 +4,10 @@ These are real Tracker experiments by other people. To try one, choose **Open pr
 file. Save your own work in another folder, so that the samples stay as they are.
 
 **ComPADRE names the authors, rights holders and license of each experiment. These licenses are separate from
-MoTrack's.** If one has the same kind of license as MoTrack, that is still a separate license for that experiment.
-Parts by others are noted below where they are known. The authors have not reviewed or endorsed MoTrack. MoTrack only
-changed the names of the `.trz` files. Their content is exactly as downloaded from
-[ComPADRE](https://www.compadre.org/osp/), including the authors' documents and videos. Whether something was changed
-before that is not known.
+MoTrack's.** If one has the same kind of license as MoTrack, that is still a separate license for that experiment. Parts
+by others are noted below where they are known. The authors have not reviewed or endorsed MoTrack. MoTrack only changed
+the names of the `.trz` files. Their content is exactly as downloaded from [ComPADRE](https://www.compadre.org/osp/),
+including the documents and videos. Whether something was changed before that is not known.
 
 **The results that MoTrack shows for these experiments are not right yet.** Read
 [what MoTrack shows](#what-motrack-shows) before you use a number.
@@ -47,14 +46,14 @@ analysis as a PDF.
 **Not included:** the PDF was made with Word, and its Word file is not in the archive or on the ComPADRE page. The video
 may also have been cut from a longer recording. MoTrack does not have these sources. **Whether the license requires them
 for sharing this file is an open question.** The PDF also contains embedded font data from Cambria, Cambria Math and
-Calibri. These fonts are the work of others, and the authors' license does not cover them. **The MoTrack maintainer
-knows about both points and included this file as an exception. That does not settle the open question, and it is no
-example for other files.**
+Calibri. These fonts are the work of others, and the authors' license does not cover them. **The maintainer knows about
+the missing Word file, the open license question and the fonts, and included only this file as an exception. That does
+not settle the open question, and it is no example for other files.**
 
 ## What MoTrack shows
 
-MoTrack's importer opens both projects, with their video and two point masses each. **Both use a moving reference
-frame, which MoTrack does not support yet.** These are the known limits:
+MoTrack's importer opens both projects, with their video and two point masses each. **Both use a moving reference frame,
+which MoTrack does not support yet.** Known limits include the following. Other parts may also be missing or different:
 
 - **Moving reference frame ([#148](https://github.com/mgradwohl/MoTrack/issues/148)):** both projects measure motion
   relative to one of their point masses. MoTrack does not apply this. It does not use the saved calibration in these
@@ -67,10 +66,10 @@ frame, which MoTrack does not support yet.** These are the known limits:
 - **Axes and tape measure:** the importer reports the saved axes (`CoordAxes`) and tape measure (`TapeMeasure`) as track
   types that it does not support yet.
 
-**Compared with Tracker:** the [library census](../tests/corpus/library-census.json) compares positions with the saved
-coordinate system, **without the moving reference frame.** In both projects, it stopped at the first mark, because
-MoTrack has no position in real units. **Results in the moving frame, times and speeds have not been compared with
-Tracker.** The projects have not been checked in MoTrack's window.
+**Compared with Tracker:** the [library census](../tests/corpus/library-census.json) compares positions calculated with
+the saved coordinate system, **without the moving reference frame.** In both projects, it stopped at the first mark,
+because MoTrack has no position in real units. **Results in the moving frame, times and speeds have not been compared
+with Tracker.** The projects have not been checked in MoTrack's window.
 
 ## Adding a sample
 
@@ -79,8 +78,8 @@ only for tests and does not redistribute them. Being free to download is not eno
 one:
 
 - **Rights:** the license must allow it to be shared here. Check the source page, and look for parts by other people,
-  such as pictures, music or game videos. If it is not clear, leave the file out. Only the maintainer can decide on an
-  exception, for one named file. The file's section must say so, as for the double pendulum.
+  such as pictures, music or game videos. If it is not clear, leave the file out. The double pendulum is an exception
+  that the maintainer made for that file only. Never add a file without a rights statement.
 - **Privacy:** look at every frame, picture and document, and listen to any sound. Leave the file out if it has
   recognizable people, contact details, locations or local paths.
 - **Content:** keep the exact bytes. If something would have to be removed, leave the file out.
