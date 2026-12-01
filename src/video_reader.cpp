@@ -355,7 +355,9 @@ std::int64_t detail::seekBytes(void* opaque, std::int64_t offset, int whence)
     const auto mode = whence & ~AVSEEK_FORCE;
     if (mode == AVSEEK_SIZE)
     {
-        return source.size;
+        // The file can grow after it was opened. With an old size, the Matroska demuxer does not skip an element that ends
+        // behind it, and can find old data inside. A smaller size may be wrong. This decides nothing about failures.
+        return (std::max)(source.size, source.file->size());
     }
 
     // AVIO translates seeks into absolute positions. A demuxer can ask for a position before the start, from damaged
@@ -368,11 +370,12 @@ std::int64_t detail::seekBytes(void* opaque, std::int64_t offset, int whence)
     {
         // Some file systems refuse large positions, and others accept them. One that refuses FIRST_REFUSABLE_SEEK has no
         // larger files, so there, the movie was smaller than that when it was opened. A size of 0 is not known.
-        const bool smallFile = source.size > 0 && source.size < FIRST_REFUSABLE_SEEK;
+        // If it is larger now, a failure is real. The present size can only lead to a failure, and never prevent one.
+        const bool smallFile = source.size > 0 && source.size < FIRST_REFUSABLE_SEEK && source.file->size() < FIRST_REFUSABLE_SEEK;
         if (offset >= POSITION_LIMIT || (smallFile && offset >= FIRST_REFUSABLE_SEEK))
         {
             source.file->unsetError(); // A read from QFile's buffer would keep it, and look like a failure.
-            return AVERROR(EINVAL);
+            return AVERROR(EIO);
         }
         source.failed = true;
         return AVERROR(EIO);

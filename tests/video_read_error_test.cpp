@@ -25,10 +25,12 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QToolButton>
+#include <QtEndian>
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -226,6 +228,8 @@ struct Movie
     int bFrames;
     /// Moves the index of an MP4 or MOV movie from its end to its start.
     bool fastStart = false;
+    /// Writes a Matroska movie without an index.
+    bool live = false;
 };
 
 std::ostream& operator<<(std::ostream& stream, const Movie& movie)
@@ -274,6 +278,8 @@ void writeMovie(const QString& path, const Movie& movie, int frames = FRAMES, in
     AVDictionary* options = nullptr;
     if (movie.fastStart)
         av_dict_set(&options, "movflags", "+faststart", 0);
+    if (movie.live)
+        av_dict_set(&options, "live", "1", 0);
     const auto header = avformat_write_header(format.get(), &options);
     const auto unused = av_dict_count(options);
     av_dict_free(&options);
@@ -639,7 +645,7 @@ TEST_P(MovieReadErrorsInNewData, AFailureBehindTheSizeFromTheOpeningIsAReadError
             arm(kind, place);
             m_Fault->laterSize = laterSize;
         };
-        if (firstSize == 0 && GetParam().fastStart)
+        if (firstSize == 0 && laterSize && GetParam().fastStart)
         {
             EXPECT_THROW((void)open(), motrack::VideoError); // FFmpeg opens no MP4 or MOV movie of size 0.
             continue;
@@ -732,6 +738,82 @@ TEST_P(MovieReadErrorsInNewData, AFailureBehindTheSizeFromTheOpeningIsAReadError
             EXPECT_GT(workerFailures, 0) << "kind " << static_cast<int>(kind);
         }
     }
+}
+
+/// Before FFmpeg skips a Matroska element, it compares the element's length with the size of the file. If it got an old
+/// size, it would look for the next element inside this one. Here, that is a copy of old frames, and no read fails.
+TEST(MovieReadErrorGrowth, AnElementBehindTheOldEndIsSkipped)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("movie.mkv");
+    ASSERT_NO_THROW(writeMovie(path, Movie{.name = "live", .muxer = "matroska", .encoder = "mpeg4", .bFrames = 0, .live = true}));
+    std::vector<motrack::MovieFrame> good;
+    {
+        VideoReader reader(path);
+        good = readAll(reader);
+    }
+    ASSERT_EQ(good.size(), static_cast<std::size_t>(FRAMES));
+    QFile input(path);
+    ASSERT_TRUE(input.open(QIODevice::ReadOnly));
+    const auto bytes = input.readAll();
+    input.close();
+    // Each cluster starts with its ID and its length. The first bit that is set in the length shows how many bytes it has.
+    const auto id = QByteArray::fromHex("1f43b675");
+    const auto first = bytes.indexOf(id);
+    ASSERT_GT(first, 0);
+    const auto lengthAt = first + id.size();
+    const int lengthBytes = std::countl_zero(static_cast<std::uint8_t>(bytes[lengthAt])) + 1;
+    ASSERT_LE(lengthBytes, 8);
+    qsizetype length = static_cast<std::uint8_t>(bytes[lengthAt]) & (0xFF >> lengthBytes);
+    for (int byte = 1; byte < lengthBytes; ++byte)
+        length = (length << 8) | static_cast<std::uint8_t>(bytes[lengthAt + byte]);
+    const auto second = lengthAt + lengthBytes + length;
+    ASSERT_LT(second, bytes.size() - id.size());
+    ASSERT_EQ(bytes.sliced(second, id.size()), id);
+    // A Void element with a copy of the first cluster, and zeros.
+    const auto copy = bytes.sliced(first, second - first);
+    const qsizetype size = copy.size() + (qsizetype{400} * 1024);
+    QByteArray header(9, '\0');
+    header[0] = '\xec';
+    qToBigEndian((quint64{1} << 56) | static_cast<quint64>(size), header.data() + 1);
+    const auto movie = bytes.first(second) + header + copy + QByteArray(size - copy.size(), '\0') + bytes.sliced(second);
+    const auto check = [&](VideoReader& reader)
+    {
+        std::size_t number = 0;
+        while (const auto frame = reader.readNext())
+        {
+            ASSERT_LT(number, good.size());
+            ASSERT_EQ(frame->ordinal, number);
+            ASSERT_EQ(frame->presentationTicks, good[number].presentationTicks);
+            ASSERT_EQ(frame->image, good[number].image);
+            ++number;
+        }
+        EXPECT_EQ(number, good.size());
+    };
+    const std::atomic_bool cancelled{false};
+    const auto expected = motrack::buildMovieIndex(path, VideoOrientation::Display, cancelled);
+    ASSERT_EQ(expected.frameCount, FRAMES);
+    const auto begin = second + header.size();
+    for (const auto opened : {movie.size(), begin + copy.size() + 1024, begin + size - 1024})
+        for (const bool index : {false, true})
+        {
+            SCOPED_TRACE(testing::Message() << "size when opened " << opened << " of " << movie.size() << ", index " << index);
+            QFile output(path);
+            ASSERT_TRUE(output.open(QIODevice::WriteOnly));
+            ASSERT_EQ(output.write(movie.first(opened)), opened);
+            ASSERT_TRUE(output.flush());
+            VideoReader reader(path);
+            ASSERT_EQ(output.write(movie.sliced(opened)), movie.size() - opened);
+            output.close();
+            if (!index)
+            {
+                check(reader);
+                continue;
+            }
+            const auto built = motrack::buildMovieIndex(reader, cancelled);
+            EXPECT_EQ(built.frameCount, FRAMES);
+            EXPECT_EQ(built.frameTimes, expected.frameTimes);
+        }
 }
 
 TEST_P(MovieReadErrors, AFailureWhileFindingTheStreamsIsAReadError)
@@ -998,7 +1080,7 @@ TEST(MovieSource, SeeksThatCannotBeMadeAreNoReadFailures)
 
 /// A demuxer can ask for a very large position, from damaged data for example, and some file systems refuse the seek. That
 /// is no failure from 2^44 on, where no supported movie has data. From 2^32 - 1 on, it is none if the size from the opening
-/// is known and smaller than that. The present size never counts.
+/// is known and smaller than that. The present size can only show that it is one.
 TEST(MovieSource, OnlyARefusedSeekWhereNoDataCanBeIsNoReadFailure)
 {
     struct Case
@@ -1041,7 +1123,12 @@ TEST(MovieSource, OnlyARefusedSeekWhereNoDataCanBeIsNoReadFailure)
     written.close();
     for (const auto mode : {QIODevice::OpenMode(QIODevice::Unbuffered), QIODevice::OpenMode(QIODevice::NotOpen)})
         for (const auto& test : cases)
-            for (const auto present : {std::optional<qint64>{}, std::optional<qint64>{0}, std::optional<qint64>{1}})
+            for (const auto present : {std::optional<qint64>{},
+                                       std::optional<qint64>{0},
+                                       std::optional<qint64>{1},
+                                       std::optional<qint64>{LARGE - 1},
+                                       std::optional<qint64>{LARGE},
+                                       std::optional<qint64>{LIMIT}})
             {
                 SCOPED_TRACE(testing::Message() << "mode " << mode.toInt() << ", size " << test.size << ", position " << test.position
                                                 << ", present size " << present.value_or(-1));
@@ -1053,10 +1140,12 @@ TEST(MovieSource, OnlyARefusedSeekWhereNoDataCanBeIsNoReadFailure)
                 std::array<std::uint8_t, 4> buffer{};
                 ASSERT_EQ(motrack::detail::readBytes(&source, buffer.data(), 4), 4);
                 fault->refuseSeeksFrom = test.position;
-                EXPECT_EQ(motrack::detail::seekBytes(&source, test.position, SEEK_SET), test.refusable ? AVERROR(EINVAL) : AVERROR(EIO));
+                // A file that has grown to a larger size shows that its file system does not refuse the position.
+                const bool refusable = test.refusable && (test.position >= LIMIT || present.value_or(10) < LARGE);
+                EXPECT_EQ(motrack::detail::seekBytes(&source, test.position, SEEK_SET), AVERROR(EIO));
                 EXPECT_EQ(fault->refusedSeeks, 1);
-                EXPECT_EQ(source.failed, !test.refusable);
-                if (test.refusable)
+                EXPECT_EQ(source.failed, !refusable);
+                if (refusable)
                 {
                     // The position is still the same, and the data can be read.
                     EXPECT_EQ(source.file->error(), QFileDevice::NoError);
@@ -1065,6 +1154,35 @@ TEST(MovieSource, OnlyARefusedSeekWhereNoDataCanBeIsNoReadFailure)
                     EXPECT_FALSE(source.failed);
                 }
             }
+}
+
+/// FFmpeg uses the size to check if it can skip data. The file can grow after it was opened, so it gets the present size,
+/// but never less than at the opening, also if the size is not known any more.
+TEST(MovieSource, TheSizeForFFmpegGrowsWithTheFileAndNeverShrinks)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("bytes");
+    QFile written(path);
+    ASSERT_TRUE(written.open(QIODevice::WriteOnly));
+    ASSERT_EQ(written.write("0123456789"), 10);
+    ASSERT_TRUE(written.flush());
+    const auto fault = std::make_shared<Fault>();
+    motrack::detail::MovieSource source{.file = std::make_unique<FaultyFile>(path, fault), .size = 10};
+    ASSERT_TRUE(source.file->open(QIODevice::ReadOnly));
+    const auto size = [&]
+    {
+        return motrack::detail::seekBytes(&source, 0, AVSEEK_SIZE);
+    };
+    EXPECT_EQ(size(), 10);
+    ASSERT_EQ(written.write("abcde"), 5);
+    ASSERT_TRUE(written.flush());
+    EXPECT_EQ(size(), 15);
+    for (const qint64 wrong : {10, 5, 0})
+    {
+        fault->firstSize = wrong;
+        EXPECT_EQ(size(), 10);
+    }
+    EXPECT_FALSE(source.failed);
 }
 
 /// Every failed read below 2^44 is a failure, also behind the end, whatever size the file reports.

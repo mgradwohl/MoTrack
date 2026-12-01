@@ -36,17 +36,18 @@ struct MovieSource
 /// a demuxer can ask for, from damaged data for example.
 inline constexpr qint64 POSITION_LIMIT = qint64{1} << 44;
 /// Some file systems have no files that are larger than this, and refuse to seek to here. In a file that was smaller when it
-/// was opened, such a refused seek is no failure.
+/// was opened and is not known to be larger now, such a refused seek is no failure.
 inline constexpr qint64 FIRST_REFUSABLE_SEEK = (qint64{1} << 32) - 1;
 
 /// FFmpeg's read callback for a MovieSource. From POSITION_LIMIT on, it returns AVERROR_EOF and does not touch the file.
 /// Before it, every failed read is a failure of the source, whatever size the file has or reports. So is an end before the
 /// size from the opening, and a read that reaches the limit.
 [[nodiscard]] int readBytes(void* source, std::uint8_t* buffer, int size);
-/// FFmpeg's seek callback for a MovieSource. It refuses a position before the start, and modes other than SEEK_SET and
-/// AVSEEK_SIZE, with EINVAL. It also returns EINVAL if the file system refuses a position from POSITION_LIMIT on, or from
-/// FIRST_REFUSABLE_SEEK on if the known size from the opening is smaller than that. A demuxer can ask for all of them without a failed
-/// read, so they are no failure of the source. Any other refused seek is one.
+/// FFmpeg's seek callback for a MovieSource. For AVSEEK_SIZE, it returns the present size, but at least the one from the
+/// opening. A position before the start, and modes other than SEEK_SET and AVSEEK_SIZE, give EINVAL. They are no failure of
+/// the source, because a demuxer can ask for them. A seek that the file system refuses gives EIO. It is no failure from
+/// POSITION_LIMIT on, or from FIRST_REFUSABLE_SEEK on if the size from the opening is known and smaller than that, and the
+/// present size is smaller as well. Any other refused seek is a failure.
 [[nodiscard]] std::int64_t seekBytes(void* source, std::int64_t offset, int whence);
 
 /// Row stride and allocation size, in bytes, of an RGBA destination for swscale.

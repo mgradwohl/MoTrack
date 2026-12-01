@@ -153,15 +153,23 @@ reader does not rely on FFmpeg to report the failure:
   - a seek to a negative position
   - a seek to 2^44 bytes (16 TiB) or more that the file system refuses
   - a seek to 2^32 - 1 bytes (about 4 GiB) or more that the file system refuses, but only if the file was smaller than
-    that when it was opened. That size must be above 0. **If the file grows past it later, a real failure can be hidden.**
+    that when it was opened, and is not known to be larger now. The size from the opening must be above 0. The present
+    size can only make such a seek a failure. **If the file has grown past this size and the system still reports the old
+    one, a real failure is hidden. FFmpeg can then read on from the old place, which can give wrong frame numbers or
+    times and a wrong index.**
   - a read from 2^44 bytes (16 TiB) on. It is the end, and the file is not touched.
-- **Below 2^44 bytes, every failed read counts, whatever size the file has or reports.** The file can grow after it was
-  opened, and the reader goes on into the new data. Qt can return an old size when the system cannot give the new one, so
-  no size decides if a read has failed.
-- **A file of 16 TiB or more is not opened,** and a read that reaches this position is a failure.
-- **These limits come from a few file systems.** In the tests, ext4 refused seeks from 2^44 bytes on. The limit of
-  2^32 - 1 is for FAT32 and was not tested there. If a file system refuses smaller seeks or reads, a movie with damaged
-  data can have missing pictures.
+- **Below 2^44 bytes, every read that Qt reports as failed counts, whatever size the file has or reports.** The file can
+  grow after it was opened, and the reader goes on into the new data. Qt can return an old size when the system cannot
+  give the new one, so no size decides which of these errors counts. Only an early end is found with a size, the one
+  from the opening.
+- **FFmpeg gets the present size of the file, but at least the one from the opening.** It uses it to check if it can skip
+  data. This decides nothing about failures.
+- **A file of 16 TiB or more is not opened,** and a read whose end reaches this position is a failure.
+- **These limits come from a few file systems.** On the ext4 drive in the tests, the first refused seek was to
+  2^44 - 4,095 bytes. Other settings can have other limits. The limit of 2^32 - 1 is for FAT32 and was not tested there.
+  If a file system refuses other seeks or reads, a movie with damaged data can have missing pictures. On that ext4
+  drive, this includes the last 4,095 positions before 2^44, if the movie had at least 2^32 - 1 bytes when it was
+  opened.
 - **If a read fails after some bytes,** Qt can return them without the error. In the tests on Linux, the next read then
   went on at the right byte or failed, so no data was skipped. Other systems and drivers were not tested for this.
 - **An index after a failed read is empty.** A failed read is never the end of the movie.
