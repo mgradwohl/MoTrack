@@ -314,6 +314,19 @@ QImage RgbaFrameConverter::convert(const AVFrame& frame)
 
 } // namespace detail
 
+namespace
+{
+
+/// Whether no data of the movie can be at this position. The file can grow after it was opened, and the reader goes on into
+/// the new data, so the present size counts. If a size is 0 or got smaller, it may be wrong, and nothing is known.
+bool isBehindEnd(const detail::MovieSource& source, qint64 position)
+{
+    const auto present = source.file->size();
+    return source.size > 0 && present >= source.size && position > present;
+}
+
+} // namespace
+
 int detail::readBytes(void* opaque, std::uint8_t* buffer, int size)
 {
     auto& source = *static_cast<MovieSource*>(opaque);
@@ -324,9 +337,9 @@ int detail::readBytes(void* opaque, std::uint8_t* buffer, int size)
     auto& file = *source.file;
     const auto position = file.pos();
     const auto read = file.read(reinterpret_cast<char*>(buffer), size);
-    // Some file systems accept a very large position, and refuse a read there. Behind the end, nothing of the movie can be
-    // missing. Bytes with an error are still a failure, because the next read would skip them.
-    if (position > source.size && read <= 0 && (read < 0 || file.error() != QFileDevice::NoError))
+    // Some file systems accept a very large position, and refuse a read there. That is no failure behind the present end.
+    // Bytes with an error are still one, because the next read would skip them.
+    if (read <= 0 && (read < 0 || file.error() != QFileDevice::NoError) && isBehindEnd(source, position))
     {
         file.unsetError();
         return AVERROR_EOF;
@@ -362,8 +375,8 @@ std::int64_t detail::seekBytes(void* opaque, std::int64_t offset, int whence)
     }
     if (!source.file->seek(offset))
     {
-        // Some file systems refuse very large positions, and others accept them. Behind the end, there is nothing to read.
-        if (offset > source.size)
+        // Some file systems refuse very large positions, and others accept them. Behind the present end, there is nothing.
+        if (isBehindEnd(source, offset))
         {
             source.file->unsetError(); // A read from QFile's buffer would keep it, and look like a failure.
             return AVERROR(EINVAL);
