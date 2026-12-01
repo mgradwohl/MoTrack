@@ -162,7 +162,7 @@ staging name. If that download fails, the previous verified pin is kept.
 - Files hosted on `opensourcephysics.github.io` carry the heading of the license file of the
   `OpenSourcePhysics/resources` repository.
 - `iwant2study.org` entries have none, because its listing publishes no statement.
-- The corpus fetches files only for local testing and never redistributes them. A few experiments are also in
+- The corpus fetches files only for local testing and never redistributes them. Some experiments are also in
   [`samples/`](../../samples/README.md), after their own checks, with their licenses.
 
 The census ([library-census.json](library-census.json)) records the following:
