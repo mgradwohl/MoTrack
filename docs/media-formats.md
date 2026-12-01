@@ -148,12 +148,19 @@ reader does not rely on FFmpeg to report the failure:
   nothing more. Every later call fails with `VideoReadError`, also after a seek and when the file could be read again.
   Frames that the decoder still holds are not returned. A file that ends before the size it had when it was opened
   counts as a failed read.
-- **These cases do not count,** because a demuxer can ask for them without a failure: a seek to a negative position, and,
-  behind the file's present end, a seek that the file system refuses, or a read that fails and gives no data. **The
-  present end is the size that the system reports at that moment,** because the file can grow after it was opened, and
-  the reader goes on into the new data. A failure there, or exactly at the end, still counts. If the size was 0 when
-  the file was opened, or is smaller now, it may be wrong, and every such failure counts. A wrong size that is neither
-  can still hide a failure.
+- **Some seeks and positions do not count,** because a demuxer can ask for them without a failure, from damaged data for
+  example:
+  - a seek to a negative position
+  - a seek that the file system refuses, but only from 2^32 - 1 bytes (about 4 GiB) on, and only behind the size that the
+    file had when it was opened. That size must be above 0. **A real failure of such a seek can be hidden.**
+  - a read from 2^44 bytes (16 TiB) on. It is the end, and the file is not touched.
+- **Below 2^44 bytes, every failed read counts, whatever size the file has or reports.** The file can grow after it was
+  opened, and the reader goes on into the new data. Qt can return an old size when the system cannot give the new one, so
+  no size decides if a read has failed.
+- **A file of 16 TiB or more is not opened,** and a read that reaches this position is a failure.
+- **These limits come from a few file systems.** In the tests, ext4 refused seeks from 2^44 bytes on. The limit of
+  2^32 - 1 is for FAT32 and was not tested there. If a file system refuses smaller seeks or reads, a movie with damaged
+  data can have missing pictures.
 - **If a read fails after some bytes,** Qt can return them without the error. In the tests on Linux, the next read then
   went on at the right byte or failed, so no data was skipped. Other systems and drivers were not tested for this.
 - **An index after a failed read is empty.** A failed read is never the end of the movie.
@@ -170,9 +177,12 @@ reader does not rely on FFmpeg to report the failure:
 
 - **Damaged data without a failed read.** If the drive returns wrong bytes as if they were right, or a file was
   damaged before, FFmpeg can still decode a wrong picture. MoTrack has no checksum for linked movies.
-- **A file that is changed while it is open.** New bytes of the same or a larger size are not a failed read. If the file
-  grows, a read or seek that fails in the new data still counts. But an end there can be the end of what was written
-  so far, and MoTrack cannot see that.
+- **A file that is changed while it is open, or is still being written or copied.** New bytes of the same or a larger size
+  are not a failed read. If the file grows, a read that fails in the new data still counts. **But the end can be the end
+  of what was written so far. Then the last picture can be damaged, some formats can give wrong frame numbers or times,
+  and the index can be too short, all without a failed read.** A copy that already has its final size, but not all of its
+  data, can also give wrong pictures. A picture that was already shown can stay in the cache. Open a movie only when it
+  is complete.
 - **Movies without frame times, and neighboring frames with the same time**
   ([#463](https://github.com/mgradwohl/MoTrack/issues/463)). There, a time cannot show which frame it is. The worker
   depends on counting. Without a time, it only counts from the start of the file, with a reader that had no failed
@@ -182,7 +192,8 @@ reader does not rely on FFmpeg to report the failure:
 
 `tests/video_read_error_test.cpp` makes reads fail at many places, permanently and once. It also makes a short read
 report an error, ends the file early and makes seeks fail, in the reader, the index, the worker and the window. In the
-reader, the index and the worker, it also makes reads fail behind the size that the file had when it was opened. It
+reader, the index and the worker, it also makes reads fail behind the size that the file had when it was opened, also
+when the file keeps reporting that old size. It
 generates MPEG-4 Part 2 in AVI, Matroska, QuickTime and MP4, and MPEG-2 in a transport stream. It also has small
 [H.264 and HEVC transport streams](../tests/fixtures/read-errors/README.md). These failures are simulated. Real drives
 and networks, field-coded video and other formats are not part of these tests.

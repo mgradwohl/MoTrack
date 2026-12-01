@@ -87,6 +87,9 @@ struct Fault
     std::optional<qint64> failReadsFrom;
     std::optional<qint64> failedReadResult;
     int failedReads = 0;
+    /// Added to the position that the file reports, for positions that a file system can refuse.
+    qint64 positionOffset = 0;
+    int reads = 0;
     /// Called before each read.
     std::function<void()> onRead;
     /// The size of the block, and the most bytes that one read returns.
@@ -112,6 +115,11 @@ class FaultyFile : public QFile
     {
         const auto& reported = m_Read ? m_Fault->laterSize : m_Fault->firstSize;
         return reported ? *reported : QFile::size();
+    }
+
+    [[nodiscard]] qint64 pos() const override
+    {
+        return QFile::pos() + m_Fault->positionOffset;
     }
 
     bool seek(qint64 position) override
@@ -145,6 +153,7 @@ class FaultyFile : public QFile
     {
         noteUse();
         m_Read = true;
+        ++m_Fault->reads;
         if (m_Fault->onRead)
             m_Fault->onRead();
         size = std::min(size, m_Fault->mostRead);
@@ -408,6 +417,37 @@ TEST_P(MovieReadErrors, NoFailureChangesNothing)
     }
 }
 
+TEST_P(MovieReadErrors, AFileThatIsTooLargeIsNotRead)
+{
+    m_Fault->firstSize = motrack::detail::POSITION_LIMIT;
+    try
+    {
+        const VideoReader reader(file());
+        FAIL() << "The file was opened.";
+    }
+    catch (const motrack::VideoReadError&)
+    {
+        FAIL() << "No read has failed.";
+    }
+    catch (const motrack::VideoError& error)
+    {
+        EXPECT_STREQ(error.what(), "The video file is too large.");
+    }
+    EXPECT_EQ(m_Fault->reads, 0);
+    // One byte less is read.
+    m_Fault->firstSize = motrack::detail::POSITION_LIMIT - 1;
+    try
+    {
+        const VideoReader reader(file());
+    }
+    catch (const motrack::VideoError& error)
+    {
+        // The size is wrong, so the reader can find an early end.
+        EXPECT_STRNE(error.what(), "The video file is too large.");
+    }
+    EXPECT_GT(m_Fault->reads, 0);
+}
+
 TEST_P(MovieReadErrors, OnlyTheSizeFromTheOpeningCounts)
 {
     // A size that changes while the movie is read must not move its end. Only a read shows that data is missing.
@@ -575,14 +615,29 @@ TEST_P(MovieReadErrorsInNewData, AFailureBehindTheSizeFromTheOpeningIsAReadError
     const std::atomic_bool cancelled{false};
     const auto document = QUuid::createUuid();
     const auto media = QUuid::createUuid();
-    for (const qint64 firstSize : {m_Size / 2, qint64{0}})
+    struct Sizes
     {
-        SCOPED_TRACE(testing::Message() << "size when opened " << firstSize);
+        qint64 first;
+        std::optional<qint64> later;
+    };
+    // An old size can stay when the system cannot give the new one.
+    for (const auto& [firstSize, laterSize] : {Sizes{.first = m_Size / 2, .later = {}},
+                                               Sizes{.first = m_Size / 2, .later = m_Size / 2},
+                                               Sizes{.first = 0, .later = {}},
+                                               Sizes{.first = 0, .later = 0}})
+    {
+        SCOPED_TRACE(testing::Message() << "size when opened " << firstSize << ", later " << laterSize.value_or(-1));
         const auto open = [&]
         {
             *m_Fault = Fault{};
             m_Fault->firstSize = firstSize;
+            m_Fault->laterSize = laterSize;
             return std::make_unique<VideoReader>(file());
+        };
+        const auto armPlace = [&](Fault::Kind kind, qint64 place)
+        {
+            arm(kind, place);
+            m_Fault->laterSize = laterSize;
         };
         if (firstSize == 0 && GetParam().fastStart)
         {
@@ -608,7 +663,7 @@ TEST_P(MovieReadErrorsInNewData, AFailureBehindTheSizeFromTheOpeningIsAReadError
                     continue;
                 SCOPED_TRACE(testing::Message() << "kind " << static_cast<int>(kind) << ", block at byte " << place);
                 const auto reader = open();
-                arm(kind, place);
+                armPlace(kind, place);
                 std::size_t number = 0;
                 bool failed = false;
                 try
@@ -632,7 +687,7 @@ TEST_P(MovieReadErrorsInNewData, AFailureBehindTheSizeFromTheOpeningIsAReadError
                 readerFailures += failed ? 1 : 0;
 
                 const auto indexed = open();
-                arm(kind, place);
+                armPlace(kind, place);
                 EXPECT_EQ(motrack::buildMovieIndex(*indexed, cancelled).frameCount, m_Fault->failures > 0 ? 0 : FRAMES);
                 indexFailures += m_Fault->failures > 0 ? 1 : 0;
 
@@ -642,6 +697,7 @@ TEST_P(MovieReadErrorsInNewData, AFailureBehindTheSizeFromTheOpeningIsAReadError
                     { return std::make_unique<VideoReader>(std::make_unique<FaultyFile>(path, m_Fault), orientation); });
                 *m_Fault = Fault{};
                 m_Fault->firstSize = firstSize;
+                m_Fault->laterSize = laterSize;
                 for (std::size_t frame = 0; frame < m_Good.size(); ++frame)
                 {
                     const auto failures = m_Fault->failures;
@@ -659,7 +715,7 @@ TEST_P(MovieReadErrorsInNewData, AFailureBehindTheSizeFromTheOpeningIsAReadError
                     if (frame == 0)
                     {
                         ASSERT_EQ(image, m_Good[0].image);
-                        arm(kind, place);
+                        armPlace(kind, place);
                     }
                     else if (m_Fault->failures > failures)
                     {
@@ -940,10 +996,99 @@ TEST(MovieSource, SeeksThatCannotBeMadeAreNoReadFailures)
     EXPECT_EQ(fault->usesAfterFailure, 0);
 }
 
-/// Some file systems refuse very large positions, and others accept them (ext4 and tmpfs, for example). The test file
-/// refuses them itself, with and without Qt's buffer. A buffered read does not clear the error of the refused seek.
-TEST(MovieSource, ARefusedSeekBehindTheEndIsNoReadFailure)
+/// A demuxer can ask for a very large position, from damaged data for example, and some file systems refuse the seek. That
+/// is only no failure from 2^32 - 1 on, and behind a known size from the opening. The present size never counts.
+TEST(MovieSource, OnlyARefusedSeekToALargePositionBehindTheEndIsNoReadFailure)
 {
+    struct Case
+    {
+        qint64 size;
+        std::int64_t position;
+        bool refusable;
+    };
+    constexpr auto LARGE = motrack::detail::FIRST_REFUSABLE_SEEK;
+    constexpr auto MOST = std::numeric_limits<std::int64_t>::max();
+    const std::array cases{Case{.size = 10, .position = 5, .refusable = false},
+                           Case{.size = 10, .position = 10, .refusable = false},
+                           Case{.size = 10, .position = 11, .refusable = false},
+                           Case{.size = 10, .position = LARGE - 1, .refusable = false},
+                           Case{.size = 10, .position = LARGE, .refusable = true},
+                           Case{.size = 10, .position = std::int64_t{1} << 50, .refusable = true},
+                           Case{.size = 10, .position = MOST, .refusable = true},
+                           Case{.size = 2 * LARGE, .position = LARGE, .refusable = false},
+                           Case{.size = 2 * LARGE, .position = 2 * LARGE, .refusable = false},
+                           Case{.size = 2 * LARGE, .position = (2 * LARGE) + 1, .refusable = true},
+                           Case{.size = 0, .position = LARGE, .refusable = false},
+                           Case{.size = 0, .position = MOST, .refusable = false}};
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("bytes");
+    QFile written(path);
+    ASSERT_TRUE(written.open(QIODevice::WriteOnly));
+    ASSERT_EQ(written.write("0123456789"), 10);
+    written.close();
+    for (const auto mode : {QIODevice::OpenMode(QIODevice::Unbuffered), QIODevice::OpenMode(QIODevice::NotOpen)})
+        for (const auto& test : cases)
+            for (const auto present : {std::optional<qint64>{}, std::optional<qint64>{0}, std::optional<qint64>{1}})
+            {
+                SCOPED_TRACE(testing::Message() << "mode " << mode.toInt() << ", size " << test.size << ", position " << test.position
+                                                << ", present size " << present.value_or(-1));
+                const auto fault = std::make_shared<Fault>();
+                fault->firstSize = present;
+                fault->laterSize = present;
+                motrack::detail::MovieSource source{.file = std::make_unique<FaultyFile>(path, fault, mode), .size = test.size};
+                ASSERT_TRUE(source.file->open(QIODevice::ReadOnly));
+                std::array<std::uint8_t, 4> buffer{};
+                ASSERT_EQ(motrack::detail::readBytes(&source, buffer.data(), 4), 4);
+                fault->refuseSeeksFrom = test.position;
+                EXPECT_EQ(motrack::detail::seekBytes(&source, test.position, SEEK_SET), test.refusable ? AVERROR(EINVAL) : AVERROR(EIO));
+                EXPECT_EQ(fault->refusedSeeks, 1);
+                EXPECT_EQ(source.failed, !test.refusable);
+                if (test.refusable)
+                {
+                    // The position is still the same, and the data can be read.
+                    EXPECT_EQ(source.file->error(), QFileDevice::NoError);
+                    ASSERT_EQ(motrack::detail::readBytes(&source, buffer.data(), 4), 4);
+                    EXPECT_EQ(buffer[0], '4');
+                    EXPECT_FALSE(source.failed);
+                }
+            }
+}
+
+/// Every failed read below 2^44 is a failure, also behind the end, whatever size the file reports.
+TEST(MovieSource, EveryFailedReadBelowTheLimitIsAFailure)
+{
+    constexpr auto LIMIT = motrack::detail::POSITION_LIMIT;
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("bytes");
+    QFile written(path);
+    ASSERT_TRUE(written.open(QIODevice::WriteOnly));
+    ASSERT_EQ(written.write("0123456789"), 10);
+    written.close();
+    for (const auto mode : {QIODevice::OpenMode(QIODevice::Unbuffered), QIODevice::OpenMode(QIODevice::NotOpen)})
+        for (const auto result : {std::optional<qint64>{}, std::optional<qint64>{0}, std::optional<qint64>{2}})
+            for (const qint64 size : {10, 0, 5})
+                for (const qint64 position : {qint64{5}, qint64{10}, qint64{11}, qint64{1} << 40, LIMIT - 1})
+                {
+                    SCOPED_TRACE(testing::Message() << "mode " << mode.toInt() << ", result " << result.value_or(-1) << ", size " << size
+                                                    << ", position " << position);
+                    const auto fault = std::make_shared<Fault>();
+                    motrack::detail::MovieSource source{.file = std::make_unique<FaultyFile>(path, fault, mode), .size = size};
+                    ASSERT_TRUE(source.file->open(QIODevice::ReadOnly));
+                    fault->positionOffset = position;
+                    fault->failReadsFrom = position;
+                    fault->failedReadResult = result;
+                    std::array<std::uint8_t, 4> buffer{};
+                    EXPECT_EQ(motrack::detail::readBytes(&source, buffer.data(), 4), AVERROR(EIO));
+                    EXPECT_GT(fault->failedReads, 0);
+                    EXPECT_TRUE(source.failed);
+                }
+}
+
+/// No supported movie has data from 2^44 on, and some file systems refuse reads there. After a seek to there, the end is
+/// returned without a read. If the data before it goes on up to there, the file is too large, and that is a failure.
+TEST(MovieSource, TheLimitIsTheEndWithoutAReadButNoMovieReachesIt)
+{
+    constexpr auto LIMIT = motrack::detail::POSITION_LIMIT;
     const QTemporaryDir directory;
     const auto path = directory.filePath("bytes");
     QFile written(path);
@@ -954,7 +1099,6 @@ TEST(MovieSource, ARefusedSeekBehindTheEndIsNoReadFailure)
     {
         SCOPED_TRACE(mode.toInt());
         const auto fault = std::make_shared<Fault>();
-        fault->refusePastEnd = true;
         motrack::detail::MovieSource source{.file = std::make_unique<FaultyFile>(path, fault, mode), .size = 10};
         ASSERT_TRUE(source.file->open(QIODevice::ReadOnly));
         std::array<std::uint8_t, 4> buffer{};
@@ -962,126 +1106,29 @@ TEST(MovieSource, ARefusedSeekBehindTheEndIsNoReadFailure)
         {
             return motrack::detail::readBytes(&source, buffer.data(), static_cast<int>(buffer.size()));
         };
-        ASSERT_EQ(read(), 4);
-        for (const std::int64_t offset : {std::int64_t{11}, std::int64_t{1} << 50, std::numeric_limits<std::int64_t>::max()})
-            EXPECT_EQ(motrack::detail::seekBytes(&source, offset, SEEK_SET), AVERROR(EINVAL));
-        EXPECT_EQ(fault->refusedPastEnd, 3);
-        EXPECT_FALSE(source.failed);
-        // The position is still the same, and the data can be read.
+        fault->failReadsFrom = 0;
+        for (const auto position : {LIMIT, LIMIT + 1, std::numeric_limits<qint64>::max()})
+        {
+            fault->positionOffset = position;
+            EXPECT_EQ(read(), AVERROR_EOF);
+            EXPECT_EQ(fault->reads, 0);
+            EXPECT_FALSE(source.failed);
+        }
+        fault->failReadsFrom.reset();
+        fault->positionOffset = 0;
+        ASSERT_EQ(motrack::detail::seekBytes(&source, 4, SEEK_SET), 4);
         ASSERT_EQ(read(), 4);
         EXPECT_EQ(buffer[0], '4');
+
+        // The data ends one byte before the limit, and then at it.
+        ASSERT_EQ(motrack::detail::seekBytes(&source, 0, SEEK_SET), 0);
+        fault->positionOffset = LIMIT - 5;
+        EXPECT_EQ(read(), 4);
         EXPECT_FALSE(source.failed);
-        // A refused seek inside the file is still a failure.
-        fault->kind = Fault::Kind::Seek;
-        fault->armed = true;
-        EXPECT_EQ(motrack::detail::seekBytes(&source, 10, SEEK_SET), AVERROR(EIO));
+        fault->positionOffset = LIMIT - 8;
+        EXPECT_EQ(read(), AVERROR(EIO));
         EXPECT_TRUE(source.failed);
     }
-}
-
-/// A seek behind the end can work where a read then fails, for example if the position plus the length is too large. No
-/// data of the movie can be missing there. At the end, inside the file, or with some bytes, such a read is a failure.
-TEST(MovieSource, OnlyAFailedReadBehindTheEndWithoutDataIsTheEnd)
-{
-    const QTemporaryDir directory;
-    const auto path = directory.filePath("bytes");
-    QFile written(path);
-    ASSERT_TRUE(written.open(QIODevice::WriteOnly));
-    ASSERT_EQ(written.write("0123456789"), 10);
-    written.close();
-    for (const auto mode : {QIODevice::OpenMode(QIODevice::Unbuffered), QIODevice::OpenMode(QIODevice::NotOpen)})
-        for (const auto result : {std::optional<qint64>{}, std::optional<qint64>{0}, std::optional<qint64>{2}})
-            for (const std::int64_t position : {std::int64_t{5}, std::int64_t{10}, std::int64_t{11}, std::int64_t{1} << 40})
-            {
-                SCOPED_TRACE(testing::Message()
-                             << "mode " << mode.toInt() << ", result " << result.value_or(-1) << ", position " << position);
-                const auto fault = std::make_shared<Fault>();
-                motrack::detail::MovieSource source{.file = std::make_unique<FaultyFile>(path, fault, mode), .size = 10};
-                ASSERT_TRUE(source.file->open(QIODevice::ReadOnly));
-                std::array<std::uint8_t, 4> buffer{};
-                const auto read = [&]
-                {
-                    return motrack::detail::readBytes(&source, buffer.data(), static_cast<int>(buffer.size()));
-                };
-                ASSERT_EQ(motrack::detail::seekBytes(&source, position, SEEK_SET), position);
-                fault->failReadsFrom = position;
-                fault->failedReadResult = result;
-                const bool end = position > 10 && result.value_or(-1) <= 0;
-                EXPECT_EQ(read(), end ? AVERROR_EOF : AVERROR(EIO));
-                EXPECT_GT(fault->failedReads, 0);
-                EXPECT_EQ(source.failed, !end);
-                if (end)
-                {
-                    EXPECT_EQ(source.file->error(), QFileDevice::NoError);
-                    EXPECT_EQ(motrack::detail::seekBytes(&source, 4, SEEK_SET), 4);
-                    fault->failReadsFrom.reset();
-                    ASSERT_EQ(read(), 4);
-                    EXPECT_EQ(buffer[0], '4');
-                    EXPECT_FALSE(source.failed);
-                }
-            }
-}
-
-/// The file can grow after it was opened, and the reader goes on into the new data. A failure there is no end. If the
-/// size at the opening was 0, or the present size is smaller than it, no position is known to be behind the end.
-TEST(MovieSource, OnlyTheFailuresBehindAKnownPresentEndAreNone)
-{
-    struct Case
-    {
-        const char* name;
-        qint64 opened;
-        bool grows;
-        std::optional<qint64> later;
-        std::int64_t position;
-        bool end;
-    };
-    const std::array cases{
-        Case{.name = "in the new data", .opened = 10, .grows = true, .later = {}, .position = 15, .end = false},
-        Case{.name = "at the new end", .opened = 10, .grows = true, .later = {}, .position = 20, .end = false},
-        Case{.name = "behind the new end", .opened = 10, .grows = true, .later = {}, .position = 21, .end = true},
-        Case{.name = "size 0 when opened, inside", .opened = 0, .grows = false, .later = {}, .position = 5, .end = false},
-        Case{.name = "size 0 when opened, behind", .opened = 0, .grows = false, .later = {}, .position = 11, .end = false},
-        Case{.name = "grown, then no size", .opened = 10, .grows = true, .later = 0, .position = 15, .end = false},
-        Case{.name = "grown, then no size, behind", .opened = 10, .grows = true, .later = 0, .position = 21, .end = false},
-        Case{.name = "smaller", .opened = 10, .grows = false, .later = 8, .position = 11, .end = false}};
-    for (const auto mode : {QIODevice::OpenMode(QIODevice::Unbuffered), QIODevice::OpenMode(QIODevice::NotOpen)})
-        for (const auto& test : cases)
-            for (const bool seek : {false, true})
-            {
-                SCOPED_TRACE(testing::Message() << test.name << ", mode " << mode.toInt() << ", a refused seek " << seek);
-                const QTemporaryDir directory;
-                const auto path = directory.filePath("bytes");
-                QFile written(path);
-                ASSERT_TRUE(written.open(QIODevice::WriteOnly));
-                ASSERT_EQ(written.write("0123456789"), 10);
-                written.close();
-                const auto fault = std::make_shared<Fault>();
-                motrack::detail::MovieSource source{.file = std::make_unique<FaultyFile>(path, fault, mode), .size = test.opened};
-                ASSERT_TRUE(source.file->open(QIODevice::ReadOnly));
-                std::array<std::uint8_t, 4> buffer{};
-                if (test.grows)
-                {
-                    ASSERT_TRUE(written.open(QIODevice::WriteOnly | QIODevice::Append));
-                    ASSERT_EQ(written.write("abcdefghij"), 10);
-                    written.close();
-                }
-                fault->firstSize = test.later;
-                fault->laterSize = test.later;
-                if (seek)
-                {
-                    fault->refuseSeeksFrom = test.position;
-                    EXPECT_EQ(motrack::detail::seekBytes(&source, test.position, SEEK_SET), test.end ? AVERROR(EINVAL) : AVERROR(EIO));
-                    EXPECT_EQ(fault->refusedSeeks, 1);
-                }
-                else
-                {
-                    ASSERT_EQ(motrack::detail::seekBytes(&source, test.position, SEEK_SET), test.position);
-                    fault->failReadsFrom = test.position;
-                    EXPECT_EQ(motrack::detail::readBytes(&source, buffer.data(), 4), test.end ? AVERROR_EOF : AVERROR(EIO));
-                    EXPECT_GT(fault->failedReads, 0);
-                }
-                EXPECT_EQ(source.failed, !test.end);
-            }
 }
 
 /// After a short read without an error, the next read goes on at the right byte, or fails. Neither one skips data. Here,

@@ -32,14 +32,20 @@ struct MovieSource
     bool failed = false;
 };
 
-/// FFmpeg's read callback for a MovieSource. It never returns AVERROR_EOF before the end that the file had when it was
-/// opened. A read that starts behind the present end of the file, fails and gives no data is also the end, and no failure
-/// of the source. If the size was 0 when the file was opened, or is smaller now, the present end is not known, and any
-/// failed read is a failure.
+/// No supported movie has data from here on (16 TiB). Some file systems refuse to seek to or read at such positions, which
+/// a demuxer can ask for, from damaged data for example.
+inline constexpr qint64 POSITION_LIMIT = qint64{1} << 44;
+/// From here on, a refused seek behind the size from the opening is no failure. Some file systems have no larger files.
+inline constexpr qint64 FIRST_REFUSABLE_SEEK = (qint64{1} << 32) - 1;
+
+/// FFmpeg's read callback for a MovieSource. From POSITION_LIMIT on, it returns AVERROR_EOF and does not touch the file.
+/// Before it, every failed read is a failure of the source, whatever size the file has or reports. So is an end before the
+/// size from the opening, and a read that reaches the limit.
 [[nodiscard]] int readBytes(void* source, std::uint8_t* buffer, int size);
 /// FFmpeg's seek callback for a MovieSource. It refuses a position before the start, and modes other than SEEK_SET and
-/// AVSEEK_SIZE, with EINVAL, and so does a position behind the known present end that the file system refuses. A demuxer can ask for
-/// them without a failed read, so they are no failure of the source. Any other refused seek is one.
+/// AVSEEK_SIZE, with EINVAL. It also returns EINVAL if the file system refuses a position from FIRST_REFUSABLE_SEEK on that
+/// is behind a known size from the opening. A demuxer can ask for all of them without a failed read, so they are no
+/// failure of the source. Any other refused seek is one.
 [[nodiscard]] std::int64_t seekBytes(void* source, std::int64_t offset, int whence);
 
 /// Row stride and allocation size, in bytes, of an RGBA destination for swscale.

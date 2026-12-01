@@ -314,19 +314,6 @@ QImage RgbaFrameConverter::convert(const AVFrame& frame)
 
 } // namespace detail
 
-namespace
-{
-
-/// Whether no data of the movie can be at this position. The file can grow after it was opened, and the reader goes on into
-/// the new data, so the present size counts. If a size is 0 or got smaller, it may be wrong, and nothing is known.
-bool isBehindEnd(const detail::MovieSource& source, qint64 position)
-{
-    const auto present = source.file->size();
-    return source.size > 0 && present >= source.size && position > present;
-}
-
-} // namespace
-
 int detail::readBytes(void* opaque, std::uint8_t* buffer, int size)
 {
     auto& source = *static_cast<MovieSource*>(opaque);
@@ -335,18 +322,22 @@ int detail::readBytes(void* opaque, std::uint8_t* buffer, int size)
         return AVERROR(EIO);
     }
     auto& file = *source.file;
-    const auto position = file.pos();
-    const auto read = file.read(reinterpret_cast<char*>(buffer), size);
-    // Some file systems accept a very large position, and refuse a read there. That is no failure behind the present end.
-    // Bytes with an error are still one, because the next read would skip them.
-    if (read <= 0 && (read < 0 || file.error() != QFileDevice::NoError) && isBehindEnd(source, position))
+    // Some file systems accept such a position, and refuse a read there. A size cannot decide this. The file can grow, and
+    // QFile can return an old size when the system cannot give the new one.
+    if (file.pos() >= POSITION_LIMIT)
     {
-        file.unsetError();
         return AVERROR_EOF;
     }
+    const auto read = file.read(reinterpret_cast<char*>(buffer), size);
     // When a read fails after some bytes, QFile returns them, with or without the error. Without it, the next read goes on
     // at the right byte or fails, so nothing is skipped.
     if (read < 0 || file.error() != QFileDevice::NoError || (read == 0 && file.pos() < source.size))
+    {
+        source.failed = true;
+        return AVERROR(EIO);
+    }
+    // This read has reached the limit. The file has grown up to there, so the end would not be the end of the movie.
+    if (file.pos() >= POSITION_LIMIT)
     {
         source.failed = true;
         return AVERROR(EIO);
@@ -375,8 +366,8 @@ std::int64_t detail::seekBytes(void* opaque, std::int64_t offset, int whence)
     }
     if (!source.file->seek(offset))
     {
-        // Some file systems refuse very large positions, and others accept them. Behind the present end, there is nothing.
-        if (isBehindEnd(source, offset))
+        // Some file systems refuse large positions, and others accept them. Without a known size, nothing is behind the end.
+        if (source.size > 0 && offset > source.size && offset >= FIRST_REFUSABLE_SEEK)
         {
             source.file->unsetError(); // A read from QFile's buffer would keep it, and look like a failure.
             return AVERROR(EINVAL);
@@ -396,6 +387,10 @@ struct VideoReader::Impl
             throw VideoError("Could not open the video file.");
         }
         source.size = source.file->size();
+        if (source.size >= detail::POSITION_LIMIT)
+        {
+            throw VideoError("The video file is too large.");
+        }
 
         auto* buffer = static_cast<std::uint8_t*>(av_malloc(IO_BUFFER_SIZE));
         if (buffer == nullptr)
