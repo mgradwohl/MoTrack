@@ -94,7 +94,7 @@ reload externally changed files.
 ### Try a sample experiment
 
 [`samples/`](samples/README.md) has real Tracker experiments to open with **Open project**. Each one has its own author
-and license, which that page lists. It also says what MoTrack cannot show yet.
+and license, which that page lists. **It also says which of their results are not right in MoTrack yet.**
 
 ### Open files from the desktop
 
