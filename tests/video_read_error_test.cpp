@@ -1035,14 +1035,15 @@ TEST(MovieSource, OnlyTheFailuresBehindAKnownPresentEndAreNone)
         std::int64_t position;
         bool end;
     };
-    const std::array cases{Case{"in the new data", 10, true, {}, 15, false},
-                           Case{"at the new end", 10, true, {}, 20, false},
-                           Case{"behind the new end", 10, true, {}, 21, true},
-                           Case{"size 0 when opened, inside", 0, false, {}, 5, false},
-                           Case{"size 0 when opened, behind", 0, false, {}, 11, false},
-                           Case{"grown, then no size", 10, true, 0, 15, false},
-                           Case{"grown, then no size, behind", 10, true, 0, 21, false},
-                           Case{"smaller", 10, false, 8, 11, false}};
+    const std::array cases{
+        Case{.name = "in the new data", .opened = 10, .grows = true, .later = {}, .position = 15, .end = false},
+        Case{.name = "at the new end", .opened = 10, .grows = true, .later = {}, .position = 20, .end = false},
+        Case{.name = "behind the new end", .opened = 10, .grows = true, .later = {}, .position = 21, .end = true},
+        Case{.name = "size 0 when opened, inside", .opened = 0, .grows = false, .later = {}, .position = 5, .end = false},
+        Case{.name = "size 0 when opened, behind", .opened = 0, .grows = false, .later = {}, .position = 11, .end = false},
+        Case{.name = "grown, then no size", .opened = 10, .grows = true, .later = 0, .position = 15, .end = false},
+        Case{.name = "grown, then no size, behind", .opened = 10, .grows = true, .later = 0, .position = 21, .end = false},
+        Case{.name = "smaller", .opened = 10, .grows = false, .later = 8, .position = 11, .end = false}};
     for (const auto mode : {QIODevice::OpenMode(QIODevice::Unbuffered), QIODevice::OpenMode(QIODevice::NotOpen)})
         for (const auto& test : cases)
             for (const bool seek : {false, true})
