@@ -153,7 +153,7 @@ reader does not rely on FFmpeg to report the failure:
   - a seek to a negative position
   - a seek to 2^44 bytes (16 TiB) or more that the file system refuses
   - a seek to 2^32 - 1 bytes (about 4 GiB) or more that the file system refuses, but only if the file was smaller than
-    that when it was opened, and is not known to be larger now. The size from the opening must be above 0. The present
+    that when it was opened, and is not known to have reached that size. The size from the opening must be above 0. The present
     size can only make such a seek a failure. **If the file has grown past this size and the system still reports the old
     one, a real failure is hidden. FFmpeg can then read on from the old place, which can give wrong frame numbers or
     times and a wrong index.**
@@ -163,7 +163,8 @@ reader does not rely on FFmpeg to report the failure:
   give the new one, so no size decides which of these errors counts. Only an early end is found with a size, the one
   from the opening.
 - **FFmpeg gets the present size of the file, but at least the one from the opening.** It uses it to check if it can skip
-  data. This decides nothing about failures.
+  data. This decides nothing about failures, **but an old size can change what FFmpeg reads. In a file that has grown,
+  that can give wrong frame numbers or times and a wrong index, without a failed read.**
 - **A file of 16 TiB or more is not opened,** and a read whose end reaches this position is a failure.
 - **These limits come from a few file systems.** On the ext4 drive in the tests, the first refused seek was to
   2^44 - 4,095 bytes. Other settings can have other limits. The limit of 2^32 - 1 is for FAT32 and was not tested there.

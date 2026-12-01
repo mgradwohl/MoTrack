@@ -370,7 +370,7 @@ std::int64_t detail::seekBytes(void* opaque, std::int64_t offset, int whence)
     {
         // Some file systems refuse large positions, and others accept them. One that refuses FIRST_REFUSABLE_SEEK has no
         // larger files, so there, the movie was smaller than that when it was opened. A size of 0 is not known.
-        // If it is larger now, a failure is real. The present size can only lead to a failure, and never prevent one.
+        // If it is at least that large now, a failure is real. The present size can only lead to a failure, and never prevent one.
         const bool smallFile = source.size > 0 && source.size < FIRST_REFUSABLE_SEEK && source.file->size() < FIRST_REFUSABLE_SEEK;
         if (offset >= POSITION_LIMIT || (smallFile && offset >= FIRST_REFUSABLE_SEEK))
         {

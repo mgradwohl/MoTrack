@@ -36,7 +36,7 @@ struct MovieSource
 /// a demuxer can ask for, from damaged data for example.
 inline constexpr qint64 POSITION_LIMIT = qint64{1} << 44;
 /// Some file systems have no files that are larger than this, and refuse to seek to here. In a file that was smaller when it
-/// was opened and is not known to be larger now, such a refused seek is no failure.
+/// was opened, and is not known to have reached this size, such a refused seek is no failure.
 inline constexpr qint64 FIRST_REFUSABLE_SEEK = (qint64{1} << 32) - 1;
 
 /// FFmpeg's read callback for a MovieSource. From POSITION_LIMIT on, it returns AVERROR_EOF and does not touch the file.
