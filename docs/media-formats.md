@@ -151,8 +151,9 @@ reader does not rely on FFmpeg to report the failure:
 - **Some seeks and positions do not count,** because a demuxer can ask for them without a failure, from damaged data for
   example:
   - a seek to a negative position
-  - a seek that the file system refuses, but only from 2^32 - 1 bytes (about 4 GiB) on, and only behind the size that the
-    file had when it was opened. That size must be above 0. **A real failure of such a seek can be hidden.**
+  - a seek to 2^44 bytes (16 TiB) or more that the file system refuses
+  - a seek to 2^32 - 1 bytes (about 4 GiB) or more that the file system refuses, but only if the file was smaller than
+    that when it was opened. That size must be above 0. **If the file grows past it later, a real failure can be hidden.**
   - a read from 2^44 bytes (16 TiB) on. It is the end, and the file is not touched.
 - **Below 2^44 bytes, every failed read counts, whatever size the file has or reports.** The file can grow after it was
   opened, and the reader goes on into the new data. Qt can return an old size when the system cannot give the new one, so

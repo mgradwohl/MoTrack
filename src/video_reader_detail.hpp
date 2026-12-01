@@ -35,7 +35,8 @@ struct MovieSource
 /// No supported movie has data from here on (16 TiB). Some file systems refuse to seek to or read at such positions, which
 /// a demuxer can ask for, from damaged data for example.
 inline constexpr qint64 POSITION_LIMIT = qint64{1} << 44;
-/// From here on, a refused seek behind the size from the opening is no failure. Some file systems have no larger files.
+/// Some file systems have no files that are larger than this, and refuse to seek to here. In a file that was smaller when it
+/// was opened, such a refused seek is no failure.
 inline constexpr qint64 FIRST_REFUSABLE_SEEK = (qint64{1} << 32) - 1;
 
 /// FFmpeg's read callback for a MovieSource. From POSITION_LIMIT on, it returns AVERROR_EOF and does not touch the file.
@@ -43,9 +44,9 @@ inline constexpr qint64 FIRST_REFUSABLE_SEEK = (qint64{1} << 32) - 1;
 /// size from the opening, and a read that reaches the limit.
 [[nodiscard]] int readBytes(void* source, std::uint8_t* buffer, int size);
 /// FFmpeg's seek callback for a MovieSource. It refuses a position before the start, and modes other than SEEK_SET and
-/// AVSEEK_SIZE, with EINVAL. It also returns EINVAL if the file system refuses a position from FIRST_REFUSABLE_SEEK on that
-/// is behind a known size from the opening. A demuxer can ask for all of them without a failed read, so they are no
-/// failure of the source. Any other refused seek is one.
+/// AVSEEK_SIZE, with EINVAL. It also returns EINVAL if the file system refuses a position from POSITION_LIMIT on, or from
+/// FIRST_REFUSABLE_SEEK on if the known size from the opening is smaller than that. A demuxer can ask for all of them without a failed
+/// read, so they are no failure of the source. Any other refused seek is one.
 [[nodiscard]] std::int64_t seekBytes(void* source, std::int64_t offset, int whence);
 
 /// Row stride and allocation size, in bytes, of an RGBA destination for swscale.

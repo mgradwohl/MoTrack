@@ -366,8 +366,10 @@ std::int64_t detail::seekBytes(void* opaque, std::int64_t offset, int whence)
     }
     if (!source.file->seek(offset))
     {
-        // Some file systems refuse large positions, and others accept them. Without a known size, nothing is behind the end.
-        if (source.size > 0 && offset > source.size && offset >= FIRST_REFUSABLE_SEEK)
+        // Some file systems refuse large positions, and others accept them. One that refuses FIRST_REFUSABLE_SEEK has no
+        // larger files, so there, the movie was smaller than that when it was opened. A size of 0 is not known.
+        const bool smallFile = source.size > 0 && source.size < FIRST_REFUSABLE_SEEK;
+        if (offset >= POSITION_LIMIT || (smallFile && offset >= FIRST_REFUSABLE_SEEK))
         {
             source.file->unsetError(); // A read from QFile's buffer would keep it, and look like a failure.
             return AVERROR(EINVAL);

@@ -997,8 +997,9 @@ TEST(MovieSource, SeeksThatCannotBeMadeAreNoReadFailures)
 }
 
 /// A demuxer can ask for a very large position, from damaged data for example, and some file systems refuse the seek. That
-/// is only no failure from 2^32 - 1 on, and behind a known size from the opening. The present size never counts.
-TEST(MovieSource, OnlyARefusedSeekToALargePositionBehindTheEndIsNoReadFailure)
+/// is no failure from 2^44 on, where no supported movie has data. From 2^32 - 1 on, it is none if the size from the opening
+/// is known and smaller than that. The present size never counts.
+TEST(MovieSource, OnlyARefusedSeekWhereNoDataCanBeIsNoReadFailure)
 {
     struct Case
     {
@@ -1007,19 +1008,31 @@ TEST(MovieSource, OnlyARefusedSeekToALargePositionBehindTheEndIsNoReadFailure)
         bool refusable;
     };
     constexpr auto LARGE = motrack::detail::FIRST_REFUSABLE_SEEK;
+    constexpr auto LIMIT = motrack::detail::POSITION_LIMIT;
     constexpr auto MOST = std::numeric_limits<std::int64_t>::max();
     const std::array cases{Case{.size = 10, .position = 5, .refusable = false},
                            Case{.size = 10, .position = 10, .refusable = false},
                            Case{.size = 10, .position = 11, .refusable = false},
                            Case{.size = 10, .position = LARGE - 1, .refusable = false},
                            Case{.size = 10, .position = LARGE, .refusable = true},
+                           Case{.size = 10, .position = LIMIT - 1, .refusable = true},
+                           Case{.size = 10, .position = LIMIT, .refusable = true},
                            Case{.size = 10, .position = std::int64_t{1} << 50, .refusable = true},
                            Case{.size = 10, .position = MOST, .refusable = true},
+                           Case{.size = LARGE - 1, .position = LARGE - 1, .refusable = false},
+                           Case{.size = LARGE - 1, .position = LARGE, .refusable = true},
+                           Case{.size = LARGE, .position = LARGE + 1, .refusable = false},
+                           Case{.size = LARGE, .position = LIMIT - 1, .refusable = false},
+                           Case{.size = LARGE, .position = LIMIT, .refusable = true},
                            Case{.size = 2 * LARGE, .position = LARGE, .refusable = false},
-                           Case{.size = 2 * LARGE, .position = 2 * LARGE, .refusable = false},
-                           Case{.size = 2 * LARGE, .position = (2 * LARGE) + 1, .refusable = true},
+                           Case{.size = 2 * LARGE, .position = (2 * LARGE) + 1, .refusable = false},
+                           Case{.size = 2 * LARGE, .position = LIMIT, .refusable = true},
+                           Case{.size = LIMIT - 1, .position = LIMIT - 1, .refusable = false},
+                           Case{.size = LIMIT - 1, .position = LIMIT, .refusable = true},
                            Case{.size = 0, .position = LARGE, .refusable = false},
-                           Case{.size = 0, .position = MOST, .refusable = false}};
+                           Case{.size = 0, .position = LIMIT - 1, .refusable = false},
+                           Case{.size = 0, .position = LIMIT, .refusable = true},
+                           Case{.size = 0, .position = MOST, .refusable = true}};
     const QTemporaryDir directory;
     const auto path = directory.filePath("bytes");
     QFile written(path);
