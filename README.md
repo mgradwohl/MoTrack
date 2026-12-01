@@ -91,6 +91,11 @@ A pending save, unresolved recovery or divergent Tracker/native pair prevents re
 paired save establishes a common state. Cancel keeps the current editor and edits. Revert does not
 reload externally changed files.
 
+### Try a sample experiment
+
+[`samples/`](samples/README.md) has real Tracker experiments to open with **Open project**. Each one has its own author
+and license, which that page lists. It also says what MoTrack cannot show yet.
+
 ### Open files from the desktop
 
 Pass files on the command line (`motrack "My experiment.trk" clip.mov`), drop them anywhere on the
