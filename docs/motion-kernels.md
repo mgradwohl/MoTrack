@@ -182,6 +182,18 @@ Time scaling depends on where the times come from:
   start is 0. Otherwise they agree within the rounding of those absolute times, which MoTrack avoids so that
   a large time origin cannot distort them. Image sequences are timed through the video in Tracker, which
   agrees within rounding. Plotted times still include the start time.
+- **A movie's saved frame duration** (`movieTimeScale` and `model::savedMovieFrameDuration`, #483). Tracker saves a
+  frame duration in the clip control (`delta_t`), for example 5 ms for a movie that a high-speed camera recorded and that
+  plays with 40 ms for each frame. Its clip control then multiplies the movie's own times by `delta_t` divided by the
+  movie's average frame duration from the clip's first frame to its end frame (`StepperClipControl` and
+  `VideoClipControl.setFrameDuration`, `Video.getAverageFrameDuration`). The plotted time of a frame is the clip start
+  time plus that factor times the frame's time after the clip's first frame. MoTrack does the same, and multiplies the
+  timestamp precision below by the factor too. Tracker 6.3.5's own times for two library experiments are the expected
+  values of the tests. **Deliberate differences:** Tracker ignores a value of 0 and the sign, as MoTrack does, but gives
+  no usable times for a missing, NaN or infinite value. MoTrack keeps the movie's own times then. Tracker takes the
+  factor once, when it loads the project, and loses the last frames of a movie whose frames are reordered (#209).
+  MoTrack takes it from the present clip and all decoded frames, which can differ slightly for variable frame times.
+  Playback keeps the movie's own speed. MoTrack shows no note about the factor yet.
 - **Decoded movie frame times** (`measuredTimeDerivatives`, #331). These are seconds from the movie's first
   frame, per original frame number. The decoder takes them from the stream's time base (the tick of its
   timestamps, for example 1/1000 s in Matroska/WebM or 1/600 s in many phone recordings) and rescales them to

@@ -2,10 +2,12 @@
 
 #include "filesystem_path.hpp"
 #include "legacy_track_edits.hpp"
+#include "legacy_view.hpp"
 #include "measurements.hpp"
 #include "model/tracker_document.hpp"
 #include "osp_layout.hpp"
 #include "track_edits.hpp"
+#include "tracker_archive.hpp"
 #include "tracker_import.hpp"
 #include "tracker_writer.hpp"
 
@@ -854,4 +856,62 @@ TEST(LegacyProject, UnloadableMessagesMatchTheTypedImport)
                                                           .track = "%2 & \"%1\""});
     EXPECT_EQ(named, trackArrayRefusal("%2 & \"%1\"", "framedata", MASS_FRAMES));
 }
+// The two samples (#483): Tracker 6.3.5 stretches the first one's 40 ms movie to 5 ms steps.
+TEST(SavedMovieFrameDuration, ReadsTheClipControlOfTheSamples)
+{
+    const auto read = [](const char* name)
+    {
+        const auto archive = motrack::TrackerArchive::open(QString::fromUtf8(MOTRACK_FIXTURES) + "/../../samples/" + name);
+        EXPECT_EQ(archive.projects().size(), 1);
+        return motrack::model::savedMovieFrameDuration(motrack::importTypedTracker(
+            motrack::readTrackerXml(motrack::toFilesystemPath(archive.projectPath(archive.projects().front())))));
+    };
+    EXPECT_EQ(read("ball-released-from-cart.trz"), 5.0);
+    EXPECT_EQ(read("double-pendulum.trz"), 8.341666666666667);
+}
+
+TEST(SavedMovieFrameDuration, IsPositiveAndOnlyForMovies)
+{
+    const auto project = [](std::string_view video, std::string_view duration)
+    {
+        std::string xml = R"(<?xml version="1.0" encoding="UTF-8"?>
+<object class="org.opensourcephysics.cabrillo.tracker.TrackerPanel">
+    <property name="videoclip" type="object">
+        <object class="org.opensourcephysics.media.core.VideoClip">
+)";
+        if (!video.empty())
+            xml += std::string(R"(            <property name="video" type="object">
+                <object class=")") +
+                   std::string(video) + R"(">
+                    <property name="path" type="string">a.mp4</property>
+                </object>
+            </property>
+)";
+        xml += R"(            <property name="startframe" type="int">0</property>
+            <property name="stepsize" type="int">1</property>
+            <property name="stepcount" type="int">10</property>
+        </object>
+    </property>
+    <property name="clipcontrol" type="object">
+        <object class="org.opensourcephysics.media.core.StepperClipControl">
+)";
+        if (!duration.empty())
+            xml += std::string(R"(            <property name="delta_t" type="double">)") + std::string(duration) + "</property>\n";
+        xml += R"(        </object>
+    </property>
+</object>
+)";
+        return motrack::model::savedMovieFrameDuration(motrack::importTypedTracker(xml));
+    };
+    constexpr std::string_view MOVIE = "org.opensourcephysics.media.xuggle.XuggleVideo";
+    EXPECT_EQ(project(MOVIE, "5.0"), 5.0);
+    EXPECT_EQ(project(MOVIE, "-5.0"), 5.0);
+    EXPECT_EQ(project(MOVIE, "0.0"), std::nullopt);
+    EXPECT_EQ(project(MOVIE, ""), std::nullopt);
+    EXPECT_EQ(project(MOVIE, "NaN"), std::nullopt);
+    EXPECT_EQ(project(MOVIE, "Infinity"), std::nullopt);
+    EXPECT_EQ(project("org.opensourcephysics.media.core.ImageVideo", "5.0"), std::nullopt);
+    EXPECT_EQ(project("", "5.0"), std::nullopt);
+}
+
 } // namespace

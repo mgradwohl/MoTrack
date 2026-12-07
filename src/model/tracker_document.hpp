@@ -239,6 +239,12 @@ struct PathStep
 /// a non-zero value (#214). Movies have none here; their decoder times them.
 [[nodiscard]] std::optional<double> loadedFrameDuration(const ObjectSlot* video, const ObjectSlot* control);
 
+/// The frame duration in milliseconds that a movie's clip control saves (`delta_t`), as a positive number, or none.
+/// Tracker stretches a movie's own times with it (#483; StepperClipControl and VideoClipControl.setFrameDuration): it
+/// ignores the sign and a duration of 0. None for an image sequence, a project without a video, and a missing or
+/// non-finite value (Tracker gives NaN or infinite times then; MoTrack keeps the movie's own times).
+[[nodiscard]] std::optional<double> savedMovieFrameDuration(const TrackerDocument& document);
+
 /// The clip of these objects and media extension as B1's import policy presents it (the legacy view's clip).
 [[nodiscard]] ClipTimeline clipTimeline(std::span<const ObjectSlot> objects, const MediaExtension& media);
 [[nodiscard]] ClipTimeline clipTimeline(const TrackerDocument& document);

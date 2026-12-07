@@ -1023,6 +1023,23 @@ std::optional<double> loadedFrameDuration(const ObjectSlot* video, const ObjectS
     return duration;
 }
 
+std::optional<double> savedMovieFrameDuration(const TrackerDocument& document)
+{
+    const auto* video = findSingleton(document.objects(), Role::Video);
+    if (!video || video->className == tracker::IMAGE_VIDEO_CLASS)
+    {
+        return std::nullopt;
+    }
+    const auto* control = findSingleton(document.objects(), Role::ClipControl);
+    const auto* state = control ? std::get_if<ClipControlState>(control->value.get()) : nullptr;
+    const auto duration = state ? finiteValue(state->deltaT) : std::nullopt;
+    if (!duration || *duration == 0.0)
+    {
+        return std::nullopt;
+    }
+    return std::abs(*duration);
+}
+
 ClipTimeline clipTimeline(std::span<const ObjectSlot> objects, const MediaExtension& media)
 {
     ClipTimeline timeline{.media = !media.references.empty(), .sourceFrameCount = media.sourceFrameCount};

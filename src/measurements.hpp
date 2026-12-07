@@ -93,7 +93,8 @@ struct LinearFit
 ///
 /// `frameTimes` are decoded movie times in seconds from the movie's first frame, indexed by original frame
 /// number, and `frameTimeBase` is the stream time base they were quantized to, with the precision inferred from
-/// the timestamps; its resolutionSeconds() is what the evenly spaced test allows. Without frame times the saved
+/// the timestamps; its resolutionSeconds() is what the evenly spaced test allows. `timeScale` (movieTimeScale) multiplies
+/// both the decoded times and that precision before anything else uses them. Without frame times the saved
 /// constant timing applies. Positions are world coordinates in the project's length unit (image pixels when
 /// uncalibrated), velocity is per second, acceleration per second squared, momentum and kinetic energy use
 /// the point mass's mass. Sample frames are original frame numbers; horizontal values include
@@ -110,7 +111,15 @@ struct LinearFit
                                          PlotQuantity quantity,
                                          std::span<const double> frameTimes = {},
                                          double presentationOffsetSeconds = 0.0,
-                                         FrameTimeBase frameTimeBase = {});
+                                         FrameTimeBase frameTimeBase = {},
+                                         double timeScale = 1.0);
+
+/// Tracker's factor for a movie's times (#483): the saved frame duration divided by the movie's average frame duration
+/// from the clip's first frame to its end frame (Video.getAverageFrameDuration), which Tracker takes when it loads the
+/// project. `frameTimes` are the decoded times in seconds by original frame. It is 1 without a saved duration or decoded
+/// times, for a clip of one frame, and when the average is not positive. Unlike Tracker, which loses a movie's last
+/// frames when they are reordered (#209), the end frame can be any decoded frame, and the present clip is used.
+[[nodiscard]] double movieTimeScale(std::optional<double> savedFrameDurationMs, const Clip& clip, std::span<const double> frameTimes);
 
 /// Exports the exact samples displayed in a plot, including the source frame.
 [[nodiscard]] std::string plotCsv(const PlotSeries& series, std::string_view quantity);
