@@ -69,6 +69,8 @@ jobs:
       - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         with:
           version: ${{ env.MOTRACK_QT_VERSION }}
+          # Camera capture needs it to build at all; the same add-on as ci.yml and tools/dev_sdk.py (QT_MODULES).
+          modules: qtmultimedia
           # Its own setup-python (">=3.14.0") would replace the pinned Python on PATH for every later step.
           setup-python: false
       - name: Install Linux LLVM, libstdc++ and Qt system libraries
