@@ -694,7 +694,9 @@ TEST_P(MovieReadErrorsInNewData, AFailureBehindTheSizeFromTheOpeningIsAReadError
 
                 const auto indexed = open();
                 armPlace(kind, place);
-                EXPECT_EQ(motrack::buildMovieIndex(*indexed, cancelled).frameCount, m_Fault->failures > 0 ? 0 : FRAMES);
+                // The index first: the order in which a compiler evaluates the arguments of EXPECT_EQ is not fixed.
+                const auto indexedFrames = motrack::buildMovieIndex(*indexed, cancelled).frameCount;
+                EXPECT_EQ(indexedFrames, m_Fault->failures > 0 ? 0 : FRAMES);
                 indexFailures += m_Fault->failures > 0 ? 1 : 0;
 
                 motrack::MovieWorker worker(
