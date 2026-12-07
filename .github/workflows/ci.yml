@@ -412,7 +412,8 @@ jobs:
   setup:
     name: Contributor setup (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # Setup plus the full build and clang-tidy have taken up to 44 minutes on GitHub's runners (#487).
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

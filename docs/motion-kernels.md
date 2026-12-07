@@ -182,6 +182,29 @@ Time scaling depends on where the times come from:
   start is 0. Otherwise they agree within the rounding of those absolute times, which MoTrack avoids so that
   a large time origin cannot distort them. Image sequences are timed through the video in Tracker, which
   agrees within rounding. Plotted times still include the start time.
+- **A movie's saved frame duration** (`movieTimeScale`, `moviePlotTiming` and `model::savedMovieFrameDuration`, #483).
+  Tracker saves a frame duration in the clip control (`delta_t`), for example 5 ms for a movie that a high-speed
+  camera recorded and that plays with 40 ms for each frame. Its clip control then multiplies the movie's own times by
+  `delta_t` divided by the movie's average frame duration from the clip's first frame to its end frame
+  (`StepperClipControl` and `VideoClipControl.setFrameDuration`, `Video.getAverageFrameDuration`). The plotted time of
+  a frame is the clip start time plus that factor times the frame's time after the clip's first frame. MoTrack does
+  the same, and multiplies the timestamp precision below by the factor too. Tracker 6.3.5's own times for two library
+  experiments are expected values of the tests. A native project that is read without its associations takes the value
+  from its Tracker baseline while it still has the baseline's movie.
+  - *Results that change:* Tracker projects and `.motrack` files with such a value now show the times that Tracker
+    shows. In 5 of 74 library projects that were compared, the times are 8 to 16 times shorter than before, and speeds
+    and accelerations 8 to 256 times larger. Most other movie projects get a factor that differs from 1 only by
+    rounding, so their times change in the last digits as in Tracker (Double Pendulum: 1.0000007, or 0.008 ms after
+    11.7 s). In three projects, the saved value differed from the movie's average by 1.3 to 2.7 %. For the two that
+    could be checked, the difference comes from frames outside the clip, and the factor over the clip is 1 within
+    rounding. A `.motrack` file without a Tracker baseline keeps the movie's own times.
+  - *Deliberate differences:* Tracker ignores a value of 0 and the sign, as MoTrack does, but gives no usable times
+    for a missing, NaN or infinite value. MoTrack keeps the movie's own times then. Tracker takes the factor once,
+    when it loads the project, from the frames it decodes: it loses the last frames of a movie whose frames are
+    reordered (#209), and ends a clip that reaches past the movie at a step frame. MoTrack takes the factor from the
+    present clip and all decoded frames, so for variable frame times it can differ slightly, also after the clip is
+    changed. A clip with a negative step count or a step size below 1 gets factor 1. Playback keeps the movie's own
+    speed, as Tracker's does. MoTrack shows no note about the factor yet.
 - **Decoded movie frame times** (`measuredTimeDerivatives`, #331). These are seconds from the movie's first
   frame, per original frame number. The decoder takes them from the stream's time base (the tick of its
   timestamps, for example 1/1000 s in Matroska/WebM or 1/600 s in many phone recordings) and rescales them to
