@@ -228,6 +228,16 @@ double movieTimeScale(std::optional<double> savedFrameDurationMs, const Clip& cl
     return *savedFrameDurationMs / averageMs;
 }
 
+MoviePlotTiming
+moviePlotTiming(std::optional<double> savedFrameDurationMs, const Clip& clip, std::span<const double> frameTimes, bool alignMovieToClip)
+{
+    const auto scale = movieTimeScale(savedFrameDurationMs, clip, frameTimes);
+    const auto first = clip.firstFrame;
+    const bool aligned = alignMovieToClip && first >= 0 && std::cmp_less(first, frameTimes.size());
+    return {.scale = scale,
+            .offsetSeconds = aligned ? clip.startTimeMs / 1000.0 - scale * frameTimes[static_cast<std::size_t>(first)] : 0.0};
+}
+
 PlotSeries measurementPlot(const LegacyProject& project,
                            std::size_t track,
                            PlotQuantity quantity,

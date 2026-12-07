@@ -870,6 +870,25 @@ TEST(SavedMovieFrameDuration, ReadsTheClipControlOfTheSamples)
     EXPECT_EQ(read("double-pendulum.trz"), 8.341666666666667);
 }
 
+// A native project that is read without its associations has no typed video objects. Its Tracker baseline still has the
+// clip control, which counts while the project still has the baseline's movie.
+TEST(SavedMovieFrameDuration, ComesFromTheBaselineWithoutTypedVideoObjects)
+{
+    const auto archive = motrack::TrackerArchive::open(QString::fromUtf8(MOTRACK_FIXTURES) + "/../../samples/ball-released-from-cart.trz");
+    const auto imported =
+        motrack::importTypedTracker(motrack::readTrackerXml(motrack::toFilesystemPath(archive.projectPath(archive.projects().front()))));
+    const auto project = motrack::legacyProject(imported);
+    const auto source = motrack::trackerSourceView(imported);
+    ASSERT_TRUE(source.has_value());
+    EXPECT_EQ(motrack::model::savedMovieFrameDuration(motrack::typedDocumentFromReduced(project, source)), 5.0);
+    EXPECT_EQ(motrack::model::savedMovieFrameDuration(motrack::typedDocumentFromReduced(project, source, true)), 5.0);
+    EXPECT_EQ(motrack::model::savedMovieFrameDuration(motrack::typedDocumentFromReduced(project, std::nullopt)), std::nullopt);
+    // Another movie: the saved duration belongs to the baseline's movie only.
+    auto other = project;
+    other.clip.mediaReferences = {"other.mp4"};
+    EXPECT_EQ(motrack::model::savedMovieFrameDuration(motrack::typedDocumentFromReduced(other, source, true)), std::nullopt);
+}
+
 TEST(SavedMovieFrameDuration, IsPositiveAndOnlyForMovies)
 {
     const auto project = [](std::string_view video, std::string_view duration)

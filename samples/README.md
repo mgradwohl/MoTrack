@@ -60,15 +60,16 @@ which MoTrack does not support yet.** Known limits include the following. Other 
   projects either, so it has no positions in real units. Its plots use pixels.
 - **Saved frame duration ([#483](https://github.com/mgradwohl/MoTrack/issues/483)):** the ball experiment saves 5 ms
   between frames, but its video plays with 40 ms for each frame. As in Tracker, MoTrack's plots now use the saved value,
-  so its times are 1/8 of the movie's. This was checked with tests that use Tracker's own times, and not in the window.
-  In the pendulum experiment, the saved value is close to the video's.
+  so its times are 1/8 of the movie's. The tests compare the factor with Tracker's times for a changed clip of this
+  experiment. They do not use its own clip, and it was not checked in the window. In the pendulum experiment, the saved
+  value is close to the video's.
 - **Axes and tape measure:** the importer reports the saved axes (`CoordAxes`) and tape measure (`TapeMeasure`) as track
   types that it does not support yet.
 
 **Compared with Tracker:** the [library census](../tests/corpus/library-census.json) compares positions calculated with
 the saved coordinate system, **without the moving reference frame.** In both projects, it stopped at the first mark,
-because MoTrack has no position in real units. **Results in the moving frame and speeds have not been compared with
-Tracker.** The projects have not been checked in MoTrack's window.
+because MoTrack has no position in real units. **Results in the moving frame, the samples' own times and speeds have
+not been compared with Tracker.** The projects have not been checked in MoTrack's window.
 
 ## Adding a sample
 

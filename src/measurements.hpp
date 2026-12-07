@@ -121,6 +121,17 @@ struct LinearFit
 /// frames when they are reordered (#209), the end frame can be any decoded frame, and the present clip is used.
 [[nodiscard]] double movieTimeScale(std::optional<double> savedFrameDurationMs, const Clip& clip, std::span<const double> frameTimes);
 
+/// How MainWindow plots a movie's times: the factor, and the offset that measurementPlot adds to the stretched decoded
+/// times, so that a frame's time is the clip start time + scale * (t - t[first frame]). Without alignment to the clip, or
+/// without the clip's first frame among the times, the offset is 0.
+struct MoviePlotTiming
+{
+    double scale = 1.0;
+    double offsetSeconds = 0.0;
+};
+[[nodiscard]] MoviePlotTiming
+moviePlotTiming(std::optional<double> savedFrameDurationMs, const Clip& clip, std::span<const double> frameTimes, bool alignMovieToClip);
+
 /// Exports the exact samples displayed in a plot, including the source frame.
 [[nodiscard]] std::string plotCsv(const PlotSeries& series, std::string_view quantity);
 

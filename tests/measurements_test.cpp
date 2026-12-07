@@ -1165,4 +1165,60 @@ TEST(MeasurementPlot, StretchesMovieTimesAndTheirPrecision)
     }
 }
 
+// The end frame steps by the step size. Here the movie's frame time changes after frame 100, so the end frame decides.
+TEST(MovieTimeScale, EndsAtTheClipsLastStepFrame)
+{
+    std::vector<double> times(1190);
+    for (std::size_t frame = 1; frame < times.size(); ++frame)
+        times[frame] = times[frame - 1] + (frame <= 100 ? 0.04 : 0.03);
+    motrack::Clip clip{.firstFrame = 0, .stepSize = 5, .stepCount = 90};
+    // Tracker Experiment's clip: frames 0 to 445. Its average is (100 * 40 + 345 * 30) / 445 ms.
+    EXPECT_NEAR(motrack::movieTimeScale(4.0, clip, times), 4.0 / ((100.0 * 40.0 + 345.0 * 30.0) / 445.0), 1e-12);
+    clip.stepSize = 1;
+    EXPECT_NEAR(motrack::movieTimeScale(4.0, clip, times), 4.0 / 40.0, 1e-12); // Frames 0 to 89.
+}
+
+// The precision must be stretched with the times: otherwise uneven but exactly timed frames count as even, and constant
+// motion shows an acceleration.
+TEST(MeasurementPlot, StretchesThePrecisionOfUnevenMovieTimes)
+{
+    motrack::LegacyProject project;
+    project.pointMasses.push_back({.name = "Ball", .marks = {}});
+    std::vector<double> times(40);
+    for (std::size_t frame = 1; frame < times.size(); ++frame)
+        times[frame] = times[frame - 1] + (frame % 2 == 1 ? 0.036 : 0.044);
+    for (std::size_t frame = 0; frame < times.size(); ++frame)
+        project.pointMasses.front().marks.push_back({.frame = static_cast<int>(frame), .x = 100.0 * times[frame], .y = 0});
+    project.clip.stepCount = 40;
+    const motrack::FrameTimeBase millisecond{.numerator = 1, .denominator = 1000};
+    const auto acceleration = motrack::measurementPlot(project, 0, motrack::PlotQuantity::AccelerationX, times, 0.0, millisecond, 0.125);
+    ASSERT_FALSE(acceleration.samples.empty());
+    for (const auto& sample : acceleration.samples)
+        EXPECT_NEAR(sample.vertical, 0.0, 1e-6);
+    const auto velocity = motrack::measurementPlot(project, 0, motrack::PlotQuantity::VelocityX, times, 0.0, millisecond, 0.125);
+    ASSERT_FALSE(velocity.samples.empty());
+    for (const auto& sample : velocity.samples)
+        EXPECT_NEAR(sample.vertical, 800.0, 1e-6);
+}
+
+TEST(MoviePlotTiming, StartsAtTheClipStartTime)
+{
+    std::vector<double> times(141);
+    for (std::size_t frame = 0; frame < times.size(); ++frame)
+        times[frame] = 0.04 * static_cast<double>(frame);
+    const motrack::Clip clip{.firstFrame = 20, .stepSize = 1, .stepCount = 30, .startTimeMs = 1000.0};
+    const auto timing = motrack::moviePlotTiming(5.0, clip, times, true);
+    EXPECT_NEAR(timing.scale, 0.125, 1e-15);
+    // Tracker 6.3.5: the first step at the start time, step 29 at 145 ms after it.
+    EXPECT_NEAR(timing.offsetSeconds + timing.scale * times[20], 1.0, 1e-12);
+    EXPECT_NEAR(timing.offsetSeconds + timing.scale * times[49], 1.145, 1e-12);
+    // Without a saved duration: the movie's own times from the start time.
+    const auto plain = motrack::moviePlotTiming(std::nullopt, clip, times, true);
+    EXPECT_EQ(plain.scale, 1.0);
+    EXPECT_EQ(plain.offsetSeconds, 1.0 - times[20]);
+    // Not aligned to the clip, or the first frame is not decoded: no offset.
+    EXPECT_EQ(motrack::moviePlotTiming(5.0, clip, times, false).offsetSeconds, 0.0);
+    EXPECT_EQ(motrack::moviePlotTiming(5.0, clip, std::span(times).first(10), true).offsetSeconds, 0.0);
+}
+
 } // namespace
