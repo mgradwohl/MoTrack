@@ -1023,6 +1023,61 @@ std::optional<double> loadedFrameDuration(const ObjectSlot* video, const ObjectS
     return duration;
 }
 
+namespace
+{
+
+std::optional<double> positiveDuration(std::optional<double> duration)
+{
+    if (!duration || *duration == 0.0)
+    {
+        return std::nullopt;
+    }
+    return std::abs(*duration);
+}
+
+/// A document without typed video objects (a native project read without its associations) keeps the Tracker baseline.
+/// Its clip control applies only while the document still has the baseline's movie as its one media reference.
+std::optional<double> baselineMovieFrameDuration(const TrackerDocument& document)
+{
+    const auto& source = document.baseline();
+    if (!source || document.media().references.size() != 1)
+    {
+        return std::nullopt;
+    }
+    try
+    {
+        const auto panel = tracker::loadPanel(*source);
+        if (!panel.videoClip || !panel.videoClip->video || panel.videoClip->video->className == tracker::IMAGE_VIDEO_CLASS ||
+            !panel.clipControl || !panel.videoClip->video->path || *panel.videoClip->video->path != document.media().references.front())
+        {
+            return std::nullopt;
+        }
+        return positiveDuration(finiteValue(panel.clipControl->deltaT));
+    }
+    catch (const std::exception&)
+    {
+        return std::nullopt;
+    }
+}
+
+} // namespace
+
+std::optional<double> savedMovieFrameDuration(const TrackerDocument& document)
+{
+    const auto* video = findSingleton(document.objects(), Role::Video);
+    if (!video)
+    {
+        return baselineMovieFrameDuration(document);
+    }
+    if (video->className == tracker::IMAGE_VIDEO_CLASS)
+    {
+        return std::nullopt;
+    }
+    const auto* control = findSingleton(document.objects(), Role::ClipControl);
+    const auto* state = control ? std::get_if<ClipControlState>(control->value.get()) : nullptr;
+    return positiveDuration(state ? finiteValue(state->deltaT) : std::nullopt);
+}
+
 ClipTimeline clipTimeline(std::span<const ObjectSlot> objects, const MediaExtension& media)
 {
     ClipTimeline timeline{.media = !media.references.empty(), .sourceFrameCount = media.sourceFrameCount};
