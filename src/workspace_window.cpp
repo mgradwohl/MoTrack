@@ -632,10 +632,11 @@ void WorkspaceWindow::beginTabset(const QString& tabset, const std::vector<Tabse
                             "workspaceTabsetMissing");
             if (!alive)
                 return;
-            const auto located =
-                answer == QMessageBox::Yes
-                    ? QFileDialog::getOpenFileName(this, tr("Locate %1").arg(QFileInfo(listed).fileName()), QFileInfo(item.tabset).path())
-                    : QString{};
+            const auto located = answer == QMessageBox::Yes
+                                     ? QFileDialog::getOpenFileName(this,
+                                                                    tr("Locate %1").arg(literalTitleText(QFileInfo(listed).fileName())),
+                                                                    QFileInfo(item.tabset).path())
+                                     : QString{};
             if (!alive)
                 return;
             const auto canonical = located.isEmpty() ? QString{} : QFileInfo(located).canonicalFilePath();
