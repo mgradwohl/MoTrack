@@ -1074,12 +1074,65 @@ double exponentialRmsAtRate(std::span<const double> x,
     return std::sqrt(differences.corrected(count, squares) / count);
 }
 
+namespace
+{
+
+/// The lowest `exponentialRmsAtRate` that a golden-section search finds between rate * exp(from) and rate * exp(to).
+double lowestBetween(std::span<const double> x,
+                     std::span<const double> y,
+                     double rate,
+                     double from,
+                     double to,
+                     const std::function<bool(std::size_t)>& poll,
+                     const FixedLevels& fixed)
+{
+    constexpr int ROUNDS = 60; // Shrinks the interval by 0.618^60, about 3e-13 of it.
+    const double golden = (std::sqrt(5.0) - 1) / 2;
+    double low = std::min(from, to);
+    double high = std::max(from, to);
+    const auto rms = [&](double offset)
+    {
+        return exponentialRmsAtRate(x, y, rate * std::exp(offset), poll, fixed);
+    };
+    double left = high - (golden * (high - low));
+    double right = low + (golden * (high - low));
+    double atLeft = rms(left);
+    double atRight = rms(right);
+    double lowest = std::min(atLeft, atRight);
+    for (int round = 0; round < ROUNDS; ++round)
+    {
+        // Not `<`: with a NaN on the left, the interval moves to the right.
+        if (atLeft < atRight)
+        {
+            high = right;
+            right = left;
+            atRight = atLeft;
+            left = high - (golden * (high - low));
+            atLeft = rms(left);
+            lowest = std::min(lowest, atLeft);
+        }
+        else
+        {
+            low = left;
+            left = right;
+            atLeft = atRight;
+            right = low + (golden * (high - low));
+            atRight = rms(right);
+            lowest = std::min(lowest, atRight);
+        }
+    }
+    return lowest;
+}
+
+} // namespace
+
 double lowestExponentialRmsNear(std::span<const double> x,
                                 std::span<const double> y,
                                 double rate,
                                 double own,
                                 const std::function<bool(std::size_t)>& poll,
-                                const FixedLevels& fixed)
+                                const FixedLevels& fixed,
+                                bool searchValleys)
 {
     // Relative to the rate. At 7.8e-7, it is a little smaller than the tolerance of the minimizers, 1e-6. At large
     // offsets in y they can stop further away, and for data with little noise, even 4e-5 of the rate can be many of its
@@ -1101,21 +1154,34 @@ double lowestExponentialRmsNear(std::span<const double> x,
         // From `own` again. Compared with the lowest one so far, the second direction would stop at once wherever the
         // first one found anything lower, and miss a much better rate on its side.
         double previous = own;
+        // The logarithms of the factors of the last two rates that did not rise; the first one is the rate itself.
+        double before = 0;
+        double accepted = 0;
         for (int i = 0; i < STEPS && !stopped; ++i)
         {
             // The steps double, so one can pass the fastest rate. That rate is then the last one tried: it can have the
             // lowest rms. A rate that is already faster can still be compared with slower ones.
             const double fastest = rate > 0 ? fastestGrowth : fastestDecay;
-            const double further = rate * std::exp(direction * std::ldexp(FIRST_STEP, i));
+            const double offset = direction * std::ldexp(FIRST_STEP, i);
+            const double further = rate * std::exp(offset);
             const bool last = direction > 0 && !(std::abs(further) < fastest);
             const double next = last ? std::copysign(fastest, rate) : further;
             const double rms = exponentialRmsAtRate(x, y, next, remember, fixed);
             if (!(rms <= previous * (1 + RISE)))
             {
+                // A doubled step can pass a narrow valley that the rms falls into before it rises, as with A fixed and
+                // x far from 0, where it only changes once A * exp(rate * x) reaches the data (#426 item 2). Search the
+                // last interval before the rise, which does not go over a rise where the rms has one minimum there.
+                if (searchValleys && i > 0)
+                {
+                    lowest = std::min(lowest, lowestBetween(x, y, rate, before, offset, remember, fixed));
+                }
                 break;
             }
             previous = rms;
             lowest = std::min(lowest, rms);
+            before = accepted;
+            accepted = offset;
             if (last)
             {
                 break;

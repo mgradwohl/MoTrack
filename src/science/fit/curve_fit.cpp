@@ -1396,20 +1396,29 @@ bool worseThanAnotherRate(const Points& points, double rate, double lowestRms, c
     return !(own <= limit);
 }
 
-/// How an exponential with something fixed compares with the best values of its free parameters at its rate. Only the
+/// How an exponential compares with the nearest minimum in all its free values (#426 item 2, B2 and S1). Only the
 /// returned values count, and not only their rate: the minimizers can stop far away in A or C, which are a linear
-/// problem. Where the best A cannot be stored, no result is at the minimum.
+/// problem. With the rate free, the nearest minimum follows the best rms down from the returned rate, never over a rise
+/// (`lowestExponentialRmsNear`), so a second minimum that the user chose stays a minimum. Where the best A cannot be
+/// stored, the stored curve is far from it, so no result is at the minimum.
 struct Distance
 {
-    bool uncertaintiesWrong = false; ///< The sum of squares is more than 1 % of the variance above the least one.
-    bool notAtMinimum = false;       ///< Also, the rms is more than 1e-6 of the range of y above the least one.
+    /// The stored sum of squares is more than 1 % of the variance at the nearest minimum above that minimum's.
+    bool uncertaintiesWrong = false;
+    /// Also, √((SS − SS_min) / n) is more than 1e-6 of the range of y.
+    bool notAtMinimum = false;
 };
 
-Distance distanceFromBest(
-    const Points& points, double rate, double deviation, std::size_t freeCount, const fit_detail::FixedLevels& levels, Session& session)
+Distance distanceFromBest(const Points& points,
+                          double rate,
+                          bool rateFree,
+                          double deviation,
+                          std::size_t freeCount,
+                          const fit_detail::FixedLevels& levels,
+                          Session& session)
 {
     // 1 % of the variance moves a parameter by about 0.1 of its uncertainty. Almost exact data have almost no variance,
-    // where the minimizers stop a little before the minimum. The second limit keeps these results.
+    // where the minimizers stop a little before the minimum. The second limit keeps these results Fitted.
     constexpr double VARIANCE = 0.01;
     constexpr double RANGE = 1e-6;
     const auto [lowY, highY] = std::ranges::minmax(points.y);
@@ -1418,20 +1427,48 @@ Distance distanceFromBest(
     {
         return {};
     }
+    const auto poll = [&session](std::size_t n)
+    {
+        return session.poll(n);
+    };
     const auto count = static_cast<double>(points.y.size());
-    const double best =
-        fit_detail::exponentialRmsAtRate(points.x, points.y, rate, [&session](std::size_t n) { return session.poll(n); }, levels);
-    const double stored = std::sqrt(deviation / count) / rangeY;
+    const double own = fit_detail::exponentialRmsAtRate(points.x, points.y, rate, poll, levels);
+    double best = own;
+    if (rateFree && std::isfinite(own))
+    {
+        best = std::min(best, fit_detail::lowestExponentialRmsNear(points.x, points.y, rate, own, poll, levels, true));
+        // That search misses a minimum closer than its first step, and for precise data, a tenth of an uncertainty of
+        // the rate can be much closer. A parabola through the rate and its neighbours at that step finds where it can
+        // be, where the squares bend upward by more than their rounding and its vertex is between the neighbours. The rms
+        // there is then measured: the squares need not be a parabola, as with A fixed and x far from 0.
+        constexpr double STEP = 1e-4 / 128; // The first step of lowestExponentialRmsNear.
+        const double below = fit_detail::exponentialRmsAtRate(points.x, points.y, rate * std::exp(-STEP), poll, levels);
+        const double above = fit_detail::exponentialRmsAtRate(points.x, points.y, rate * std::exp(STEP), poll, levels);
+        const double low = below * below;
+        const double middle = own * own;
+        const double high = above * above;
+        const double bend = high - (2 * middle) + low;
+        if (std::isfinite(bend) && bend > 64 * std::numeric_limits<double>::epsilon() * middle && std::abs(high - low) <= 2 * bend)
+        {
+            const double offset = STEP * (low - high) / (2 * bend); // In units of the logarithm of the rate.
+            best = std::min(best, fit_detail::exponentialRmsAtRate(points.x, points.y, rate * std::exp(offset), poll, levels));
+        }
+    }
     if (session.stopped || !std::isfinite(best))
     {
         return {};
     }
+    // Sums of squares in units of the range of y, as `best` is.
+    const double stored = deviation / (rangeY * rangeY);
+    const double least = count * best * best;
     const double freedom = std::max(1.0, count - static_cast<double>(freeCount));
     const double rounding = std::numeric_limits<double>::epsilon() * (8 + (std::max(std::abs(lowY), std::abs(highY)) / rangeY));
+    const double allowance = count * rounding * ((2 * best) + rounding);
+    const double excess = stored - least;
     Distance result;
     // Not `>`: a NaN is not near the minimum.
-    result.uncertaintiesWrong = !(stored <= (best * std::sqrt(1 + (VARIANCE / freedom))) + rounding);
-    result.notAtMinimum = result.uncertaintiesWrong && !(stored - best <= RANGE);
+    result.uncertaintiesWrong = !(excess <= (VARIANCE * least / freedom) + allowance);
+    result.notAtMinimum = result.uncertaintiesWrong && !(std::sqrt(std::max(0.0, excess) / count) <= RANGE);
     return result;
 }
 
@@ -1824,10 +1861,9 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                                         largestDeviation(Curve(function, original, fixed, knownPolynomial), session) == 0);
                 const fit_detail::FixedLevels levels{.magnitude = fixed[0] ? std::optional(original[0]) : std::nullopt,
                                                      .offset = fixed.size() > 2 && fixed[2] ? std::optional(original[2]) : std::nullopt};
-                if (anyFixed && result.status == FitStatus::Fitted && dialect == FitDialect::Corrected &&
-                    function.builtIn == BuiltInFit::Exponential)
+                if (result.status == FitStatus::Fitted && dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential)
                 {
-                    distance = distanceFromBest(points, fitted.values()[1], deviation, fitted.free().size(), levels, session);
+                    distance = distanceFromBest(points, fitted.values()[1], !fixed[1], deviation, fitted.free().size(), levels, session);
                 }
                 if (exactConstant)
                 {

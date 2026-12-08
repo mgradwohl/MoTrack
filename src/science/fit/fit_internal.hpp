@@ -104,13 +104,15 @@ struct FixedLevels
 /// directions, each time from `own` and as long as the rms does not rise. So a result at a minimum gives `own`, also when
 /// there is a better minimum elsewhere, which is why a second minimum can be a result. It says nothing about the
 /// straight line. A minimum that is closer than the first step, or behind a small rise, is missed.
-/// `poll` works as for `exponentialRmsAtRate`.
+/// With `searchValleys`, it also searches the last interval before a rise, where a doubled step can pass a narrow
+/// valley (#426 item 2). `poll` works as for `exponentialRmsAtRate`.
 [[nodiscard]] double lowestExponentialRmsNear(std::span<const double> x,
                                               std::span<const double> y,
                                               double rate,
                                               double own,
                                               const std::function<bool(std::size_t)>& poll,
-                                              const FixedLevels& fixed = {});
+                                              const FixedLevels& fixed = {},
+                                              bool searchValleys = false);
 
 /// Whether the rms never rises on the way from a rate, where it is `own`, to the fastest rate of the same sign. Then
 /// there is no minimum on the way, and the limit of infinitely fast growth or decay is as good or better. The steps are
