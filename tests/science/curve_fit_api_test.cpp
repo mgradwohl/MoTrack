@@ -3827,6 +3827,33 @@ TEST(CurveFit, CorrectedExponentialWithAHugeFixedAIsNotFittedWhereCCannotBeStore
     EXPECT_EQ(result.parameters[0], -1e12);
 }
 
+TEST(CurveFit, CorrectedExponentialCallsOnlyAJumpWithinRoundingExact)
+{
+    // A jump at one end above a level of 1000. Where the level is exact apart from rounding (2 units in the last place),
+    // no rate is the best one, so the data are degenerate. Where it varies by 1e-10, 450 times the limit of 4 EPSILON of
+    // the largest y but far below 40,000 EPSILON, it is not a jump within rounding, and a fit is tried (#426, a limit
+    // that no test caught).
+    const double ulp = std::nextafter(1000.0, 2000.0) - 1000.0;
+    for (const double jitter : {2 * ulp, 1e-10})
+    {
+        for (const bool growth : {true, false})
+        {
+            for (const FitStart start : {FitStart::FromScratch, FitStart::FromCurrent})
+            {
+                SCOPED_TRACE(testing::Message() << jitter << (growth ? " growth " : " decay ") << static_cast<int>(start));
+                std::vector<double> y;
+                for (int i = 0; i < 9; ++i)
+                {
+                    y.push_back((growth ? i == 8 : i == 0) ? 1001.0 : 1000.0 + (jitter * std::sin((1.7 * i) + 0.3)));
+                }
+                const FitResult result = fitCurve(
+                    exponentialWith({1, growth ? 1.0 : -1.0, 1000}), grid(0, 1, y.size()), y, options(FitDialect::Corrected, start));
+                EXPECT_EQ(result.status == FitStatus::DegenerateData, jitter < 1e-12) << static_cast<int>(result.status);
+            }
+        }
+    }
+}
+
 TEST(CurveFit, CorrectedExponentialNotImprovedFromALevelStartIsThatStart)
 {
     // The minimizers move to another A with the same deviation as the level start. It is worse than the line, so the
