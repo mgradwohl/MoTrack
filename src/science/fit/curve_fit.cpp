@@ -1396,6 +1396,92 @@ bool worseThanAnotherRate(const Points& points, double rate, double lowestRms, c
     return !(own <= limit);
 }
 
+/// Moves a Corrected exponential to the nearest minimum in its free values (#426 item 2): the rate to the one that
+/// `nearestExponentialMinimum` finds, never over a rise, and the free A and C to their best values for it. The fixed
+/// values stay. Only if the stored values then fit better, so a curve that cannot be stored there is kept as it is.
+void moveToNearestMinimum(
+    const Points& points, Curve& fitted, bool rateFree, double& deviation, const fit_detail::FixedLevels& levels, Session& session)
+{
+    const auto poll = [&session](std::size_t n)
+    {
+        return session.poll(n);
+    };
+    const double rate = fitted.values()[1];
+    double target = rate;
+    if (rateFree)
+    {
+        const double own = fit_detail::exponentialRmsAtRate(points.x, points.y, rate, poll, levels);
+        if (!std::isfinite(own))
+        {
+            return;
+        }
+        target = fit_detail::nearestExponentialMinimum(points.x, points.y, rate, own, poll, levels).rate;
+    }
+    if (session.stopped)
+    {
+        return;
+    }
+    const auto found = fit_detail::exponentialLevelsAtRate(points.x, points.y, target, levels);
+    if (!found)
+    {
+        return;
+    }
+    std::vector<double> values = fitted.values();
+    values[0] = found->first;
+    values[1] = target;
+    values[2] = found->second;
+    if (!levels.offset)
+    {
+        // Rounding A moves the whole curve up or down. The best C for the stored A and B takes that back, as far as C can
+        // be stored, as in the guess. For slow rates, A can be much larger than the changes of the curve, so their part is
+        // taken with expm1, as the check after the fit does, and A is subtracted last.
+        constexpr double SMALL_EXPONENT = 0.5; // As in the guess.
+        const auto [lowX, highX] = std::ranges::minmax(points.x);
+        const double lowY = std::ranges::min(points.y);
+        const bool slow = std::abs(values[1]) * std::max(std::abs(lowX), std::abs(highX)) <= SMALL_EXPONENT;
+        // Above the smallest y, as in the guess: for a large offset in y, a mean of the plain values would be off by
+        // several units in the last place of C.
+        double mean = 0;
+        for (std::size_t i = 0; i < points.size(); ++i)
+        {
+            const double change = slow ? values[0] * std::expm1(values[1] * points.x[i]) : values[0] * std::exp(values[1] * points.x[i]);
+            mean += ((points.y[i] - lowY) - change) / static_cast<double>(points.size());
+        }
+        const double refitted = slow ? (mean + lowY) - values[0] : mean + lowY;
+        if (std::isfinite(refitted))
+        {
+            values[2] = refitted;
+        }
+    }
+    if (values == fitted.values())
+    {
+        return;
+    }
+    Curve moved = fitted;
+    moved.setValues(values);
+    // Compared as rms from scaled deviations, which stay finite where the plain sums of squares overflow (#372). Only
+    // a decrease by more than the rounding of the rms counts: smaller ones can be no improvement at all in exact
+    // arithmetic. A point of either curve is off by a few EPSILON of its terms, and of e^(B * x) also by those of B * x,
+    // which matters for x far from 0.
+    double largest = 0;
+    for (const std::vector<double>* curve : {&fitted.values(), static_cast<const std::vector<double>*>(&values)})
+    {
+        const auto& v = *curve;
+        for (std::size_t i = 0; i < points.size(); ++i)
+        {
+            const double exponent = v[1] * points.x[i];
+            largest = std::max(largest,
+                               (std::abs(v[0] * std::exp(exponent)) * (2 + std::abs(exponent))) + std::abs(v[2]) + std::abs(points.y[i]));
+        }
+    }
+    const double rounding = 4 * std::numeric_limits<double>::epsilon() * largest;
+    if (scaledRmsDeviation(moved, session) < scaledRmsDeviation(fitted, session) - rounding)
+    {
+        fitted.setValues(std::move(values));
+        deviation = deviationSquared(fitted, session);
+    }
+}
+
 /// How an exponential compares with the nearest minimum in all its free values (#426 item 2, B2 and S1). Only the
 /// returned values count, and not only their rate: the minimizers can stop far away in A or C, which are a linear
 /// problem. With the rate free, the nearest minimum follows the best rms down from the returned rate, never over a rise
@@ -1436,23 +1522,7 @@ Distance distanceFromBest(const Points& points,
     double best = own;
     if (rateFree && std::isfinite(own))
     {
-        best = std::min(best, fit_detail::lowestExponentialRmsNear(points.x, points.y, rate, own, poll, levels, true));
-        // That search misses a minimum closer than its first step, and for precise data, a tenth of an uncertainty of
-        // the rate can be much closer. A parabola through the rate and its neighbours at that step finds where it can
-        // be, where the squares bend upward by more than their rounding and its vertex is between the neighbours. The rms
-        // there is then measured: the squares need not be a parabola, as with A fixed and x far from 0.
-        constexpr double STEP = 1e-4 / 128; // The first step of lowestExponentialRmsNear.
-        const double below = fit_detail::exponentialRmsAtRate(points.x, points.y, rate * std::exp(-STEP), poll, levels);
-        const double above = fit_detail::exponentialRmsAtRate(points.x, points.y, rate * std::exp(STEP), poll, levels);
-        const double low = below * below;
-        const double middle = own * own;
-        const double high = above * above;
-        const double bend = high - (2 * middle) + low;
-        if (std::isfinite(bend) && bend > 64 * std::numeric_limits<double>::epsilon() * middle && std::abs(high - low) <= 2 * bend)
-        {
-            const double offset = STEP * (low - high) / (2 * bend); // In units of the logarithm of the rate.
-            best = std::min(best, fit_detail::exponentialRmsAtRate(points.x, points.y, rate * std::exp(offset), poll, levels));
-        }
+        best = std::min(best, fit_detail::nearestExponentialMinimum(points.x, points.y, rate, own, poll, levels).rms);
     }
     if (session.stopped || !std::isfinite(best))
     {
@@ -1863,6 +1933,7 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                                                      .offset = fixed.size() > 2 && fixed[2] ? std::optional(original[2]) : std::nullopt};
                 if (result.status == FitStatus::Fitted && dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential)
                 {
+                    moveToNearestMinimum(points, fitted, !fixed[1], deviation, levels, session);
                     distance = distanceFromBest(points, fitted.values()[1], !fixed[1], deviation, fitted.free().size(), levels, session);
                 }
                 if (exactConstant)

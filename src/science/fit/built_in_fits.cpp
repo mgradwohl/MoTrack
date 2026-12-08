@@ -1074,17 +1074,95 @@ double exponentialRmsAtRate(std::span<const double> x,
     return std::sqrt(differences.corrected(count, squares) / count);
 }
 
+std::optional<std::pair<double, double>>
+exponentialLevelsAtRate(std::span<const double> x, std::span<const double> y, double rate, const FixedLevels& fixed)
+{
+    if (fixed.magnitude && fixed.offset)
+    {
+        return std::pair{*fixed.magnitude, *fixed.offset};
+    }
+    const auto [lowX, highX] = std::ranges::minmax(x);
+    const auto [lowY, highY] = std::ranges::minmax(y);
+    const double rangeX = highX - lowX;
+    const double rangeY = highY - lowY;
+    const double size = rate * rangeX;
+    // The same basis, measured from the same end, as in `exponentialRmsAtRate`.
+    const double reference = size > 0 ? highX : lowX;
+    const auto count = static_cast<double>(x.size());
+    const auto basis = [&](std::size_t i)
+    {
+        return std::expm1(size * ((x[i] - reference) / rangeX));
+    };
+    const auto value = [&](std::size_t i)
+    {
+        return (y[i] - lowY) / rangeY;
+    };
+    double scale = 0;
+    double start = 0;
+    if (fixed.magnitude || fixed.offset)
+    {
+        double sumBasis = 0;
+        double sumY = 0;
+        double squares = 0;
+        double products = 0;
+        const double level = fixed.offset ? (*fixed.offset - lowY) / rangeY : 0;
+        for (std::size_t i = 0; i < x.size(); ++i)
+        {
+            const double b = basis(i);
+            sumBasis += b;
+            sumY += value(i);
+            squares += (b + 1) * (b + 1);
+            products += (b + 1) * (value(i) - level);
+        }
+        scale = fixed.magnitude ? *fixed.magnitude * std::exp(rate * reference) / rangeY : products / squares;
+        start = fixed.offset ? level + scale : (sumY - (scale * sumBasis)) / count;
+    }
+    else
+    {
+        double meanBasis = 0;
+        double meanY = 0;
+        for (std::size_t i = 0; i < x.size(); ++i)
+        {
+            meanBasis += basis(i);
+            meanY += value(i);
+        }
+        meanBasis /= count;
+        meanY /= count;
+        double squares = 0;
+        double products = 0;
+        for (std::size_t i = 0; i < x.size(); ++i)
+        {
+            squares += (basis(i) - meanBasis) * (basis(i) - meanBasis);
+            products += (basis(i) - meanBasis) * (value(i) - meanY);
+        }
+        scale = products / squares;
+        start = meanY - (scale * meanBasis);
+    }
+    // The curve is (start - scale) + scale * e^(rate * (x - reference)) in units of the range of y. A at x = 0 is computed
+    // with logarithms: e^(-rate * reference) alone can overflow where A cannot.
+    const double magnitude = fixed.magnitude ? *fixed.magnitude
+                             : scale == 0    ? 0.0
+                                             : std::copysign(std::exp(std::log(std::abs(scale) * rangeY) - (rate * reference)), scale);
+    const double offset = fixed.offset ? *fixed.offset : lowY + (rangeY * (start - scale));
+    if (!std::isfinite(magnitude) || !std::isfinite(offset) || (magnitude == 0 && scale != 0))
+    {
+        return std::nullopt;
+    }
+    return std::pair{magnitude, offset};
+}
+
 namespace
 {
 
-/// The lowest `exponentialRmsAtRate` that a golden-section search finds between rate * exp(from) and rate * exp(to).
-double lowestBetween(std::span<const double> x,
-                     std::span<const double> y,
-                     double rate,
-                     double from,
-                     double to,
-                     const std::function<bool(std::size_t)>& poll,
-                     const FixedLevels& fixed)
+/// The lowest `exponentialRmsAtRate` that a golden-section search finds between rate * exp(from) and rate * exp(to), and
+/// where.
+RateAndRms lowestBetween(std::span<const double> x,
+                         std::span<const double> y,
+                         double rate,
+                         double from,
+                         double to,
+                         const std::function<bool(std::size_t)>& poll,
+                         const FixedLevels& fixed)
 {
     constexpr int ROUNDS = 60; // Shrinks the interval by 0.618^60, about 3e-13 of it.
     const double golden = (std::sqrt(5.0) - 1) / 2;
@@ -1098,7 +1176,14 @@ double lowestBetween(std::span<const double> x,
     double right = low + (golden * (high - low));
     double atLeft = rms(left);
     double atRight = rms(right);
-    double lowest = std::min(atLeft, atRight);
+    RateAndRms lowest{.rate = rate * std::exp(atLeft < atRight ? left : right), .rms = std::min(atLeft, atRight)};
+    const auto keep = [&](double offset, double rms)
+    {
+        if (rms < lowest.rms)
+        {
+            lowest = {.rate = rate * std::exp(offset), .rms = rms};
+        }
+    };
     for (int round = 0; round < ROUNDS; ++round)
     {
         // Not `<`: with a NaN on the left, the interval moves to the right.
@@ -1109,7 +1194,7 @@ double lowestBetween(std::span<const double> x,
             atRight = atLeft;
             left = high - (golden * (high - low));
             atLeft = rms(left);
-            lowest = std::min(lowest, atLeft);
+            keep(left, atLeft);
         }
         else
         {
@@ -1118,7 +1203,7 @@ double lowestBetween(std::span<const double> x,
             atLeft = atRight;
             right = low + (golden * (high - low));
             atRight = rms(right);
-            lowest = std::min(lowest, atRight);
+            keep(right, atRight);
         }
     }
     return lowest;
@@ -1126,13 +1211,16 @@ double lowestBetween(std::span<const double> x,
 
 } // namespace
 
-double lowestExponentialRmsNear(std::span<const double> x,
-                                std::span<const double> y,
-                                double rate,
-                                double own,
-                                const std::function<bool(std::size_t)>& poll,
-                                const FixedLevels& fixed,
-                                bool searchValleys)
+namespace
+{
+
+RateAndRms searchNear(std::span<const double> x,
+                      std::span<const double> y,
+                      double rate,
+                      double own,
+                      const std::function<bool(std::size_t)>& poll,
+                      const FixedLevels& fixed,
+                      bool searchValleys)
 {
     // Relative to the rate. At 7.8e-7, it is a little smaller than the tolerance of the minimizers, 1e-6. At large
     // offsets in y they can stop further away, and for data with little noise, even 4e-5 of the rate can be many of its
@@ -1148,7 +1236,7 @@ double lowestExponentialRmsNear(std::span<const double> x,
         stopped = poll && poll(evaluations);
         return stopped;
     };
-    double lowest = own;
+    RateAndRms lowest{.rate = rate, .rms = own};
     for (const double direction : {1.0, -1.0})
     {
         // From `own` again. Compared with the lowest one so far, the second direction would stop at once wherever the
@@ -1171,15 +1259,23 @@ double lowestExponentialRmsNear(std::span<const double> x,
             {
                 // A doubled step can pass a narrow valley that the rms falls into before it rises, as with A fixed and
                 // x far from 0, where it only changes once A * exp(rate * x) reaches the data (#426 item 2). Search the
-                // last interval before the rise, which does not go over a rise where the rms has one minimum there.
-                if (searchValleys && i > 0)
+                // last interval before the rise, which does not go over a rise where the rms has one minimum there. At
+                // the first step, that is the interval from the rate itself: for precise data with A fixed and x far
+                // from 0, a minimum can be 1e-9 of the rate away, and a tenth of an uncertainty much closer.
+                if (searchValleys)
                 {
-                    lowest = std::min(lowest, lowestBetween(x, y, rate, before, offset, remember, fixed));
+                    if (const RateAndRms between = lowestBetween(x, y, rate, before, offset, remember, fixed); between.rms < lowest.rms)
+                    {
+                        lowest = between;
+                    }
                 }
                 break;
             }
             previous = rms;
-            lowest = std::min(lowest, rms);
+            if (rms < lowest.rms)
+            {
+                lowest = {.rate = next, .rms = rms};
+            }
             before = accepted;
             accepted = offset;
             if (last)
@@ -1189,6 +1285,28 @@ double lowestExponentialRmsNear(std::span<const double> x,
         }
     }
     return lowest;
+}
+
+} // namespace
+
+double lowestExponentialRmsNear(std::span<const double> x,
+                                std::span<const double> y,
+                                double rate,
+                                double own,
+                                const std::function<bool(std::size_t)>& poll,
+                                const FixedLevels& fixed)
+{
+    return searchNear(x, y, rate, own, poll, fixed, false).rms;
+}
+
+RateAndRms nearestExponentialMinimum(std::span<const double> x,
+                                     std::span<const double> y,
+                                     double rate,
+                                     double own,
+                                     const std::function<bool(std::size_t)>& poll,
+                                     const FixedLevels& fixed)
+{
+    return searchNear(x, y, rate, own, poll, fixed, true);
 }
 
 bool exponentialRmsOnlyFallsToTheFastestRate(std::span<const double> x,

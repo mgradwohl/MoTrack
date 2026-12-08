@@ -3326,8 +3326,10 @@ TEST(CurveFit, CorrectedExponentialKeepsAMinimumBesideASmallRise)
 TEST(CurveFit, CorrectedExponentialFromAUserStartIsCloseForLargeOffsets)
 {
     // With a large offset in y and little noise, the minimizers stop before they reach the minimum, close to it but many
-    // uncertainties of B away. Such a result must not be Fitted, whose uncertainties would hide that. The best B is the
-    // one of a fit from scratch to the same data without the offset, which is subtracted after rounding.
+    // uncertainties of B away. The fit then moves to the nearest minimum (#426 item 2), so every result is Fitted and
+    // within an uncertainty of the best B. Without the move, more than 45 of them were refused, which is also right: a
+    // result away from the minimum must not be Fitted, whose uncertainties would hide that. The best B is the one of a fit
+    // from scratch to the same data without the offset, which is subtracted after rounding.
     std::size_t refused = 0;
     std::size_t fitted = 0;
     for (const double offset : {0.0, 1e4, 1e5, 1e6})
@@ -3362,10 +3364,8 @@ TEST(CurveFit, CorrectedExponentialFromAUserStartIsCloseForLargeOffsets)
             }
         }
     }
-    // This only shows that the data reach the case above, where the minimizers stop too early. Better minimizers can make
-    // it fail although the results are better. Then change this number, and not the minimizers.
-    EXPECT_GT(refused, 45u);
-    EXPECT_GT(fitted, 90u);
+    EXPECT_EQ(refused, 0u);
+    EXPECT_EQ(fitted, 180u);
 }
 
 TEST(CurveFit, CorrectedExponentialSearchStartsCloseToTheRate)
@@ -3731,11 +3731,19 @@ TEST(CurveFit, CorrectedExponentialNotImprovedFromALevelStartIsThatStart)
     // The minimizers move to another A with the same deviation as the level start. It is worse than the line, so the
     // result is NotImproved, and that promises exactly the start.
     const std::vector<double> start{0, -1, 4};
-    const std::vector<double> y{4, 8, 2, 1, 2, 8, 1, 7, 5, 1, 1, 8};
+    const std::vector<double> y{6, 6, 2, 2, 5, 1, 3, 7, 2, 4, 5, 5};
     const FitResult result =
         fitCurve(exponentialWith(start), grid(0, 0.1, y.size()), y, options(FitDialect::Corrected, FitStart::FromCurrent));
     EXPECT_EQ(result.status, FitStatus::NotImproved);
     EXPECT_EQ(result.parameters, start);
+    // For these data, the rms falls without a rise from the rate of the start to a minimum that is better than the line
+    // (2.8978 against 2.9154), so the fit moves there (#426 item 2).
+    const std::vector<double> better{4, 8, 2, 1, 2, 8, 1, 7, 5, 1, 1, 8};
+    const FitResult moved =
+        fitCurve(exponentialWith(start), grid(0, 0.1, better.size()), better, options(FitDialect::Corrected, FitStart::FromCurrent));
+    EXPECT_EQ(moved.status, FitStatus::Fitted);
+    EXPECT_NEAR(moved.parameters[1], -7.8836, 1e-3);
+    EXPECT_LT(moved.rmsDeviation, 2.898);
 }
 
 TEST(CurveFit, CorrectedExponentialFitsCurvesFarFromZero)
