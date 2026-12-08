@@ -42,15 +42,47 @@ bool isTrackerUnitLabel(std::string_view unit)
                                 [](char32_t codePoint) { return isControlOrFormat(codePoint) || QChar::isDigit(codePoint); });
 }
 
-bool isTrackerTrackName(std::string_view name)
+std::optional<TrackNameProblem> trackerTrackNameProblem(std::string_view name)
 {
     const auto text = utf16(name);
-    if (!text || text->isEmpty() || text->size() > 4096 || *text != text->trimmed() || *text == QStringLiteral("null") ||
-        text->contains(u',') || text->contains(u';') || text->contains(QStringLiteral("]]>")))
+    if (!text)
     {
-        return false;
+        return TrackNameProblem::NotUtf8;
     }
-    return std::ranges::none_of(text->toUcs4(), isControlOrFormat);
+    if (text->isEmpty())
+    {
+        return TrackNameProblem::Empty;
+    }
+    if (text->size() > 4096)
+    {
+        return TrackNameProblem::TooLong;
+    }
+    if (*text != text->trimmed())
+    {
+        return TrackNameProblem::SurroundingSpace;
+    }
+    if (*text == QStringLiteral("null"))
+    {
+        return TrackNameProblem::Null;
+    }
+    if (text->contains(u',') || text->contains(u';'))
+    {
+        return TrackNameProblem::Separator;
+    }
+    if (text->contains(QStringLiteral("]]>")))
+    {
+        return TrackNameProblem::CdataEnd;
+    }
+    if (!std::ranges::none_of(text->toUcs4(), isControlOrFormat))
+    {
+        return TrackNameProblem::InvisibleCharacter;
+    }
+    return std::nullopt;
+}
+
+bool isTrackerTrackName(std::string_view name)
+{
+    return !trackerTrackNameProblem(name).has_value();
 }
 
 } // namespace motrack::model

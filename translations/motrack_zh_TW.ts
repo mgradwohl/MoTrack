@@ -346,6 +346,11 @@
     <message><source>Enter a mass of at least %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">請輸入不小於 %1 的質量。</translation></message>
     <message><source>This experiment cannot hold any more tracks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此實驗無法容納更多軌跡。</translation></message>
     <message><source>AutoTracker stopped because its track is no longer in this experiment.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">自動追蹤軌跡已停止，因為其軌跡已不在此實驗中。</translation></message>
+    <message><source>A track name cannot contain a comma or semicolon, because Tracker files separate track names with them.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">軌跡名稱不能包含逗號或分號，因為 Tracker 檔案用它們分隔軌跡名稱。</translation></message>
+    <message><source>A track name cannot contain “]]&gt;”, because Tracker files would end the name there.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">軌跡名稱不能包含「]]&gt;」，因為 Tracker 檔案會在那裡結束名稱。</translation></message>
+    <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">軌跡名稱不能是「null」，因為 Tracker 檔案會將其讀作沒有名稱。</translation></message>
+    <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">軌跡名稱最多可有 4096 個字元。</translation></message>
+    <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">軌跡名稱不能包含不可見字元，例如定位字元或換行字元。</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

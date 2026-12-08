@@ -346,6 +346,11 @@
     <message><source>Enter a mass of at least %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 以上の質量を入力してください。</translation></message>
     <message><source>This experiment cannot hold any more tracks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">この実験にはこれ以上トラックを追加できません。</translation></message>
     <message><source>AutoTracker stopped because its track is no longer in this experiment.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">対象のトラックがこの実験に存在しなくなったため、自動追跡を停止しました。</translation></message>
+    <message><source>A track name cannot contain a comma or semicolon, because Tracker files separate track names with them.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tracker ファイルはコンマとセミコロンでトラック名を区切るため、トラック名にこれらを含めることはできません。</translation></message>
+    <message><source>A track name cannot contain “]]&gt;”, because Tracker files would end the name there.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tracker ファイルではそこで名前が終わってしまうため、トラック名に「]]&gt;」を含めることはできません。</translation></message>
+    <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tracker ファイルは「null」を名前なしとして読み込むため、トラック名を「null」にすることはできません。</translation></message>
+    <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">トラック名は 4096 文字以内にしてください。</translation></message>
+    <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">トラック名には、タブや改行などの見えない文字を含めることはできません。</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

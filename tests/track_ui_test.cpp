@@ -1801,8 +1801,6 @@ TEST(TrackUi, ARefusedRenameKeepsTheTypedNameAndSaysWhy)
                                       "A"));
     auto& window = *bench.window;
     const auto before = bench.snapshot();
-    const auto invalid = QString::fromUtf8("Tracker files cannot store this name. It must not be “null”, have more than 4096 "
-                                           "characters, or contain commas, semicolons, “]]>” or invisible characters.");
     const std::vector<std::pair<QString, QString>> refused{
         {"B", NAME_IN_USE},
         {"v", NAME_IN_USE},
@@ -1810,8 +1808,12 @@ TEST(TrackUi, ARefusedRenameKeepsTheTypedNameAndSaysWhy)
         {"tape", NAME_IN_USE},
         {"perspective", NAME_IN_USE},
         {"  ", "Enter a track name."},
-        {"a,b", invalid},
-        {"null", invalid},
+        {"Ball, red", "A track name cannot contain a comma or semicolon, because Tracker files separate track names with them."},
+        {"a;b", "A track name cannot contain a comma or semicolon, because Tracker files separate track names with them."},
+        {"a]]>b", QString::fromUtf8("A track name cannot contain “]]>”, because Tracker files would end the name there.")},
+        {"null", QString::fromUtf8("A track name cannot be “null”, because Tracker files read it as no name.")},
+        {QString(4097, 'n'), "A track name can have at most 4096 characters."},
+        {"a\tb", "A track name cannot contain invisible characters, such as tabs or line breaks."},
     };
     for (const auto& [name, reason] : refused)
     {

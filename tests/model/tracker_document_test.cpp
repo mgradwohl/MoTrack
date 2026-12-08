@@ -737,6 +737,37 @@ TEST(TrackerDocument, CodecsKeepTheirRules)
     EXPECT_FALSE(isTrackerTrackName(std::string(4097, 'n')));
 }
 
+TEST(TrackerDocument, ARefusedTrackNameSaysWhichRuleItBreaks)
+{
+    using motrack::model::trackerTrackNameProblem;
+    using motrack::model::TrackNameProblem;
+    const std::vector<std::pair<std::string, std::optional<TrackNameProblem>>> cases{
+        {"mass A", std::nullopt},
+        {"\xC3", TrackNameProblem::NotUtf8},
+        {"", TrackNameProblem::Empty},
+        {std::string(4097, 'n'), TrackNameProblem::TooLong},
+        {" A", TrackNameProblem::SurroundingSpace},
+        {"A\t", TrackNameProblem::SurroundingSpace},
+        {"null", TrackNameProblem::Null},
+        {"Ball, red", TrackNameProblem::Separator},
+        {"a;b", TrackNameProblem::Separator},
+        {"a]]>b", TrackNameProblem::CdataEnd},
+        {"a\x7F"
+         "b",
+         TrackNameProblem::InvisibleCharacter},
+        {"a\tb", TrackNameProblem::InvisibleCharacter},
+        {"a\xE2\x80\x8B"
+         "b" /* zero-width space */,
+         TrackNameProblem::InvisibleCharacter},
+    };
+    for (const auto& [name, problem] : cases)
+    {
+        SCOPED_TRACE(name);
+        EXPECT_EQ(trackerTrackNameProblem(name), problem);
+        EXPECT_EQ(motrack::model::isTrackerTrackName(name), !problem.has_value());
+    }
+}
+
 TEST(TrackerDocument, TimingGuardAllowsOnlyMediaFreeExperimentsWithoutTimeProviders)
 {
     using motrack::model::supportsConstantClipTimingEdits;
