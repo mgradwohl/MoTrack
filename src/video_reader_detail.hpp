@@ -30,6 +30,11 @@ struct MovieSource
     /// The size when the file was opened. An end before it is a failure, not the end of the movie.
     qint64 size = 0;
     bool failed = false;
+    /// The first place where a read found the end of the file, or -1. A demuxer that reads up to the end can keep a packet
+    /// that the end cuts short, without marking it, and return it later as a whole one (#482).
+    qint64 endFound = -1;
+    /// Whether a read returned bytes behind endFound: the file has grown, even if its size is not known to be larger yet.
+    bool grewPastEnd = false;
 };
 
 /// No supported movie has data from here on (16 TiB). Some file systems refuse to seek to or read at such positions, which
@@ -41,7 +46,8 @@ inline constexpr qint64 FIRST_REFUSABLE_SEEK = (qint64{1} << 32) - 1;
 
 /// FFmpeg's read callback for a MovieSource. From POSITION_LIMIT on, it returns AVERROR_EOF and does not touch the file.
 /// Before it, every failed read is a failure of the source, whatever size the file has or reports. So is an end before the
-/// size from the opening, and a read that reaches the limit.
+/// size from the opening, and a read that reaches the limit. A read that returns nothing records where in MovieSource::endFound, and one
+/// that returns bytes behind it sets MovieSource::grewPastEnd.
 [[nodiscard]] int readBytes(void* source, std::uint8_t* buffer, int size);
 /// FFmpeg's seek callback for a MovieSource. For AVSEEK_SIZE, it returns the present size, but at least the one from the
 /// opening. A position before the start, and modes other than SEEK_SET and AVSEEK_SIZE, give EINVAL. They are no failure of

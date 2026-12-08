@@ -182,17 +182,29 @@ reader does not rely on FFmpeg to report the failure:
   follows from the frames before it ([above](#frames-without-a-timestamp)). Then the worker reads from the start once.
   That can take long in a large movie. It can be cancelled. A time that never matches can cause it again for each
   request.
+- **A file that grows past an end that a read found** ([#482](https://github.com/mgradwohl/MoTrack/issues/482)). A
+  demuxer that read up to the end can hold a packet that the end cut short, without marking it. FFmpeg's ASF demuxer
+  (`.wmv`) decoded wrong pictures from it once the file had grown, with the right numbers and times. Opening reads up to
+  the end of a short file (in the tests, below about 1 MB), so this happened in a file that grew between opening and the
+  first frame. The reader records the first place where a read found the end. **Before and after each packet it reads,
+  it checks if the file is larger, or if a read has returned bytes behind that place.** Then, before the first frame or
+  seek and at a seek, it opens the movie again, at most 8 times for a file that keeps growing. **After a frame or a
+  seek, it gives `VideoReadError`,** because it cannot go on at the same place. The worker then shows no picture, and
+  the next request opens the movie again. If the file system still reports the old size, only the bytes show the growth:
+  the picture at the old end can still be wrong, and reading then ends with `VideoReadError`. The tests cover ASF, with
+  an old size too, with growth between reads and during a read. The other formats were tested only before this rule, and
+  no wrong picture was found in them then.
 
 **What this does not cover:**
 
 - **Damaged data without a failed read.** If the drive returns wrong bytes as if they were right, or a file was
   damaged before, FFmpeg can still decode a wrong picture. MoTrack has no checksum for linked movies.
-- **A file that is changed while it is open, or is still being written or copied.** New bytes of the same or a larger size
-  are not a failed read. If the file grows, a read that fails in the new data still counts. **But the end can be the end
-  of what was written so far. Then the last picture can be damaged, some formats can give wrong frame numbers or times,
-  and the index can be too short, all without a failed read.** A copy that already has its final size, but not all of its
-  data, can also give wrong pictures. A picture that was already shown can stay in the cache. Open a movie only when it
-  is complete.
+- **A file that is changed while it is open, or is still being written or copied.** New bytes of the same or a larger
+  size are not a failed read, except after an end that a read found (above). If the file grows, a read that fails in the
+  new data still counts. **But the end can be the end of what was written so far. Then the last picture can be damaged,
+  some formats can give wrong frame numbers or times, and the index can be too short, all without a failed read.** A
+  copy that already has its final size, but not all of its data, can also give wrong pictures. A picture that was
+  already shown can stay in the cache. Open a movie only when it is complete.
 - **Movies without frame times, and neighboring frames with the same time**
   ([#463](https://github.com/mgradwohl/MoTrack/issues/463)). There, a time cannot show which frame it is. The worker
   depends on counting. Without a time, it only counts from the start of the file, with a reader that had no failed
