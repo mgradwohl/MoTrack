@@ -131,6 +131,20 @@ struct RateAndRms
                                                    const std::function<bool(std::size_t)>& poll,
                                                    const FixedLevels& fixed = {});
 
+/// How much more the stored curve A*exp(B*x)+C deviates than the best one at `rate` with the fixed values kept, as
+/// `exponentialRmsAtRate` finds it. All in units of the range of y: `excess` is the difference of the sums of squares,
+/// taken from the differences of the two curves at each point, so that no large sums are subtracted (#426 item 2);
+/// `least` is the sum of squares of the best curve; `rounding` is the largest rounding of a point of either curve. Not
+/// finite where the stored curve is not.
+struct ExponentialExcess
+{
+    double excess = 0;
+    double least = 0;
+    double rounding = 0;
+};
+[[nodiscard]] ExponentialExcess exponentialExcess(
+    std::span<const double> x, std::span<const double> y, double rate, const FixedLevels& fixed, std::span<const double> stored);
+
 /// A and C of A*exp(rate*x)+C, with the fixed ones kept and the others at their best for this rate, as
 /// `exponentialRmsAtRate` finds them. Nothing where one cannot be stored, or where they are not defined.
 [[nodiscard]] std::optional<std::pair<double, double>>

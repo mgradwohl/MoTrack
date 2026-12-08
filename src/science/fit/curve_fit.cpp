@@ -1496,9 +1496,8 @@ struct Distance
 };
 
 Distance distanceFromBest(const Points& points,
-                          double rate,
+                          std::span<const double> values,
                           bool rateFree,
-                          double deviation,
                           std::size_t freeCount,
                           const fit_detail::FixedLevels& levels,
                           Session& session)
@@ -1507,6 +1506,7 @@ Distance distanceFromBest(const Points& points,
     // where the minimizers stop a little before the minimum. The second limit keeps these results Fitted.
     constexpr double VARIANCE = 0.01;
     constexpr double RANGE = 1e-6;
+    const double rate = values[1];
     const auto [lowY, highY] = std::ranges::minmax(points.y);
     const double rangeY = highY - lowY;
     if (!(rangeY > 0) || !std::isfinite(rangeY) || rate == 0)
@@ -1518,27 +1518,28 @@ Distance distanceFromBest(const Points& points,
         return session.poll(n);
     };
     const auto count = static_cast<double>(points.y.size());
-    const double own = fit_detail::exponentialRmsAtRate(points.x, points.y, rate, poll, levels);
-    double best = own;
-    if (rateFree && std::isfinite(own))
+    double minimum = rate;
+    if (rateFree)
     {
-        best = std::min(best, fit_detail::nearestExponentialMinimum(points.x, points.y, rate, own, poll, levels).rms);
+        const double own = fit_detail::exponentialRmsAtRate(points.x, points.y, rate, poll, levels);
+        if (std::isfinite(own))
+        {
+            minimum = fit_detail::nearestExponentialMinimum(points.x, points.y, rate, own, poll, levels).rate;
+        }
     }
-    if (session.stopped || !std::isfinite(best))
+    if (session.stopped)
     {
         return {};
     }
-    // Sums of squares in units of the range of y, as `best` is.
-    const double stored = deviation / (rangeY * rangeY);
-    const double least = count * best * best;
+    const fit_detail::ExponentialExcess measured = fit_detail::exponentialExcess(points.x, points.y, minimum, levels, values);
     const double freedom = std::max(1.0, count - static_cast<double>(freeCount));
-    const double rounding = std::numeric_limits<double>::epsilon() * (8 + (std::max(std::abs(lowY), std::abs(highY)) / rangeY));
-    const double allowance = count * rounding * ((2 * best) + rounding);
-    const double excess = stored - least;
+    const double best = std::sqrt(measured.least / count);
+    const double allowance = count * measured.rounding * ((2 * best) + measured.rounding);
     Distance result;
-    // Not `>`: a NaN is not near the minimum.
-    result.uncertaintiesWrong = !(excess <= (VARIANCE * least / freedom) + allowance);
-    result.notAtMinimum = result.uncertaintiesWrong && !(std::sqrt(std::max(0.0, excess) / count) <= RANGE);
+    // Not `>`: a NaN is not near the minimum. The second comparison is √(excess / n) <= RANGE without the root, so that a
+    // NaN does not become 0 in std::max.
+    result.uncertaintiesWrong = !(measured.excess <= (VARIANCE * measured.least / freedom) + allowance);
+    result.notAtMinimum = result.uncertaintiesWrong && !(measured.excess <= count * RANGE * RANGE);
     return result;
 }
 
@@ -1934,7 +1935,7 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                 if (result.status == FitStatus::Fitted && dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential)
                 {
                     moveToNearestMinimum(points, fitted, !fixed[1], deviation, levels, session);
-                    distance = distanceFromBest(points, fitted.values()[1], !fixed[1], deviation, fitted.free().size(), levels, session);
+                    distance = distanceFromBest(points, fitted.values(), !fixed[1], fitted.free().size(), levels, session);
                 }
                 if (exactConstant)
                 {

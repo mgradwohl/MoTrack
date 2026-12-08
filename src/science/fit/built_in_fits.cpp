@@ -1151,6 +1151,89 @@ exponentialLevelsAtRate(std::span<const double> x, std::span<const double> y, do
     return std::pair{magnitude, offset};
 }
 
+ExponentialExcess exponentialExcess(
+    std::span<const double> x, std::span<const double> y, double rate, const FixedLevels& fixed, std::span<const double> stored)
+{
+    constexpr double EPSILON = std::numeric_limits<double>::epsilon();
+    const auto [lowX, highX] = std::ranges::minmax(x);
+    const auto [lowY, highY] = std::ranges::minmax(y);
+    const double rangeX = highX - lowX;
+    const double rangeY = highY - lowY;
+    const double size = rate * rangeX;
+    // The best curve as in `exponentialRmsAtRate`: start + scale * basis in units of the range of y above the smallest y.
+    const double reference = size > 0 ? highX : lowX;
+    const auto count = static_cast<double>(x.size());
+    std::vector<double> basis(x.size());
+    std::vector<double> value(x.size());
+    for (std::size_t i = 0; i < x.size(); ++i)
+    {
+        basis[i] = std::expm1(size * ((x[i] - reference) / rangeX));
+        value[i] = (y[i] - lowY) / rangeY;
+    }
+    double scale = 0;
+    double start = 0;
+    if (fixed.magnitude || fixed.offset)
+    {
+        double sumBasis = 0;
+        double sumY = 0;
+        double squares = 0;
+        double products = 0;
+        const double level = fixed.offset ? (*fixed.offset - lowY) / rangeY : 0;
+        for (std::size_t i = 0; i < x.size(); ++i)
+        {
+            sumBasis += basis[i];
+            sumY += value[i];
+            squares += (basis[i] + 1) * (basis[i] + 1);
+            products += (basis[i] + 1) * (value[i] - level);
+        }
+        scale = fixed.magnitude ? *fixed.magnitude * std::exp(rate * reference) / rangeY : products / squares;
+        start = fixed.offset ? level + scale : (sumY - (scale * sumBasis)) / count;
+    }
+    else
+    {
+        double meanBasis = 0;
+        double meanY = 0;
+        for (std::size_t i = 0; i < x.size(); ++i)
+        {
+            meanBasis += basis[i] / count;
+            meanY += value[i] / count;
+        }
+        double squares = 0;
+        double products = 0;
+        for (std::size_t i = 0; i < x.size(); ++i)
+        {
+            squares += (basis[i] - meanBasis) * (basis[i] - meanBasis);
+            products += (basis[i] - meanBasis) * (value[i] - meanY);
+        }
+        scale = products / squares;
+        start = meanY - (scale * meanBasis);
+    }
+    // The stored curve in the same units. C and the smallest y are subtracted first: for a large offset in y, both are
+    // large, and their difference is exact where they are within a factor of 2.
+    const double magnitude = stored[0];
+    const double storedRate = stored[1];
+    const double level = stored[2] - lowY;
+    ExponentialExcess result{.excess = 0, .least = 0, .rounding = 0};
+    for (std::size_t i = 0; i < x.size(); ++i)
+    {
+        const double exponent = storedRate * x[i];
+        const double change = magnitude * std::exp(exponent);
+        const double atPoint = (change + level) / rangeY;
+        const double best = start + (scale * basis[i]);
+        const double fromBest = value[i] - best;
+        const double difference = atPoint - best;
+        // (d - e)^2 - e^2 with d the difference of the two curves and e the deviation of the best one: no large sums
+        // are subtracted.
+        result.excess += difference * (difference - (2 * fromBest));
+        result.least += fromBest * fromBest;
+        // A few EPSILON of each term of both curves, and of e^(B * x) also of B * x.
+        result.rounding = std::max(result.rounding,
+                                   EPSILON * (((std::abs(change) * (2 + std::abs(exponent))) + std::abs(level)) / rangeY + std::abs(best) +
+                                              std::abs(scale * basis[i]) + std::abs(value[i])));
+    }
+    return result;
+}
+
 namespace
 {
 
