@@ -342,7 +342,13 @@ int detail::readBytes(void* opaque, std::uint8_t* buffer, int size)
         source.failed = true;
         return AVERROR(EIO);
     }
-    return read == 0 ? AVERROR_EOF : static_cast<int>(read);
+    if (read == 0)
+    {
+        // A read can also return fewer bytes before the end, so only one that returns none finds it.
+        source.endFound = file.pos();
+        return AVERROR_EOF;
+    }
+    return static_cast<int>(read);
 }
 
 std::int64_t detail::seekBytes(void* opaque, std::int64_t offset, int whence)
@@ -385,13 +391,31 @@ std::int64_t detail::seekBytes(void* opaque, std::int64_t offset, int whence)
 
 struct VideoReader::Impl
 {
-    Impl(std::unique_ptr<QFile> file, VideoOrientation mode) : source{.file = std::move(file)}
+    Impl(std::unique_ptr<QFile> file, VideoOrientation orientationMode) : source{.file = std::move(file)}, mode(orientationMode)
     {
         if (!source.file || !source.file->open(QIODevice::ReadOnly))
         {
             throw VideoError("Could not open the video file.");
         }
+        openMovie();
+    }
+
+    /// Opens the movie from the start of its file, with new FFmpeg state.
+    void openMovie()
+    {
+        codec.reset();
+        format.reset();
+        io.reset();
+        clock.reset();
+        nextOrdinal = 0;
+        draining = false;
+        started = false;
+        if (!source.file->seek(0))
+        {
+            throw VideoReadError("Could not read the video file.");
+        }
         source.size = source.file->size();
+        source.endFound = -1;
         if (source.size >= detail::POSITION_LIMIT)
         {
             throw VideoError("The video file is too large.");
@@ -436,6 +460,7 @@ struct VideoReader::Impl
         const auto* stream = format->streams[streamIndex];
         timeBase = stream->time_base;
         const auto* parameters = stream->codecpar;
+        orientation.reset();
         if (mode == VideoOrientation::Display)
         {
             orientation.emplace();
@@ -455,6 +480,30 @@ struct VideoReader::Impl
         requireSuccess(avcodec_open2(codec.get(), decoder, nullptr), "Could not open the video decoder");
     }
 
+    /// Whether the file has grown past an end that a read found. A demuxer that read up to there can hold a packet that the
+    /// end cut short, and decode a wrong picture from it, with the right number and time (#482).
+    [[nodiscard]] bool grownPastEnd() const
+    {
+        return source.endFound >= 0 && source.file->size() > source.endFound;
+    }
+
+    /// Called before each packet is read. Before the first frame, the movie is opened again. After it, the reader cannot go
+    /// on at the same frame, so it is a read error, and the caller can open the movie again (#477).
+    void requireUnchangedEnd()
+    {
+        if (!grownPastEnd())
+        {
+            return;
+        }
+        if (!started)
+        {
+            openMovie();
+            return;
+        }
+        source.failed = true;
+        throw VideoReadError("The video file changed while it was read.");
+    }
+
     /// Throws if reading the file has ever failed. Called after each FFmpeg call that can read, before its result
     /// is used: FFmpeg can report success, or the end of the file, after a failed read.
     void requireReadable() const
@@ -469,6 +518,7 @@ struct VideoReader::Impl
     {
         for (;;)
         {
+            requireUnchangedEnd();
             const auto result = av_read_frame(format.get(), packet.get());
             requireReadable();
             if (result == AVERROR_EOF)
@@ -545,6 +595,9 @@ struct VideoReader::Impl
     int streamIndex = -1;
     std::uint64_t nextOrdinal = 0;
     bool draining = false;
+    VideoOrientation mode;
+    /// Whether a frame was returned since the movie was opened.
+    bool started = false;
 };
 
 PresentationClock::Stamp PresentationClock::next(std::optional<std::int64_t> decoderTicks, std::int64_t durationTicks) noexcept
@@ -589,6 +642,12 @@ VideoReader::~VideoReader() = default;
 
 bool VideoReader::seekTo(std::chrono::nanoseconds time)
 {
+    m_Impl->requireReadable();
+    // A seek starts anew, so the movie can be opened again without losing a frame.
+    if (m_Impl->grownPastEnd())
+    {
+        m_Impl->openMovie();
+    }
     const auto timestamp = av_rescale_q(time.count(), AVRational{.num = 1, .den = 1'000'000'000}, m_Impl->timeBase);
     const auto result = av_seek_frame(m_Impl->format.get(), m_Impl->streamIndex, timestamp, AVSEEK_FLAG_BACKWARD);
     m_Impl->requireReadable();
@@ -633,6 +692,7 @@ std::optional<MovieFrame> VideoReader::decodeNext(bool convertPixels)
         if (result != AVERROR(EAGAIN) || m_Impl->draining)
         {
             requireSuccess(result, "Could not decode the video frame");
+            m_Impl->started = true;
             return m_Impl->takeFrame(convertPixels);
         }
         m_Impl->sendNextPacket();

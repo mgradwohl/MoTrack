@@ -818,6 +818,207 @@ TEST(MovieReadErrorGrowth, AnElementBehindTheOldEndIsSkipped)
         }
 }
 
+/// An ASF movie of noise with key frames 10 frames apart, and its whole content.
+struct GrowingAsf
+{
+    static constexpr int FRAME_COUNT = 75;
+    QTemporaryDir directory;
+    QString path = directory.filePath("movie.wmv");
+    QByteArray bytes;
+    std::vector<motrack::MovieFrame> good;
+
+    GrowingAsf()
+    {
+        writeMovie(path, Movie{.name = "asf", .muxer = "asf", .encoder = "wmv2", .bFrames = 0}, FRAME_COUNT);
+        {
+            VideoReader reader(path);
+            good = readAll(reader);
+        }
+        QFile input(path);
+        if (!input.open(QIODevice::ReadOnly))
+        {
+            throw std::runtime_error("Could not read the ASF movie");
+        }
+        bytes = input.readAll();
+    }
+
+    /// Sizes of the first part of the movie, which opening reads up to its end. Below about 1 MB, FFmpeg reads that far to find
+    /// the streams. From `from` on: 8192 bytes do not hold the whole first frame, and its picture is wrong already then (#415).
+    [[nodiscard]] static std::vector<qsizetype> openingSizes(qsizetype size, qsizetype from = 8192)
+    {
+        std::vector<qsizetype> sizes;
+        for (qsizetype opened = from; opened < size / 2; opened += size / 29)
+        {
+            sizes.push_back(opened);
+        }
+        return sizes;
+    }
+
+    void writeFirst(QFile& output, qsizetype size) const
+    {
+        if (!output.open(QIODevice::WriteOnly) || output.write(bytes.first(size)) != size || !output.flush())
+        {
+            throw std::runtime_error("Could not write the first part");
+        }
+    }
+
+    void writeRest(QFile& output, qsizetype from) const
+    {
+        if (output.write(bytes.sliced(from)) != bytes.size() - from)
+        {
+            throw std::runtime_error("Could not write the rest");
+        }
+        output.close();
+    }
+};
+
+/// #482: FFmpeg's ASF demuxer keeps a packet that the end of the file cut short while the movie was opened, and decodes a
+/// wrong picture from it once the file has grown, with the right number and time. The reader opens the movie again.
+TEST(MovieReadErrorGrowth, AnAsfMovieThatGrowsBeforeTheFirstFrameGivesTheRightPictures)
+{
+    const GrowingAsf movie;
+    ASSERT_EQ(movie.good.size(), static_cast<std::size_t>(GrowingAsf::FRAME_COUNT));
+    const auto sizes = GrowingAsf::openingSizes(movie.bytes.size());
+    ASSERT_GE(sizes.size(), 10U);
+    for (const auto opened : sizes)
+        for (const bool index : {false, true})
+        {
+            SCOPED_TRACE(testing::Message() << "size when opened " << opened << " of " << movie.bytes.size() << ", index " << index);
+            QFile output(movie.path);
+            ASSERT_NO_THROW(movie.writeFirst(output, opened));
+            VideoReader reader(movie.path);
+            ASSERT_NO_THROW(movie.writeRest(output, opened));
+            if (index)
+            {
+                const std::atomic_bool cancelled{false};
+                EXPECT_EQ(motrack::buildMovieIndex(reader, cancelled).frameCount, GrowingAsf::FRAME_COUNT);
+                continue;
+            }
+            std::size_t number = 0;
+            while (const auto frame = reader.readNext())
+            {
+                ASSERT_LT(number, movie.good.size());
+                ASSERT_EQ(frame->ordinal, number);
+                ASSERT_EQ(frame->presentationTicks, movie.good[number].presentationTicks);
+                ASSERT_EQ(frame->image, movie.good[number].image) << "frame " << number;
+                ++number;
+            }
+            EXPECT_EQ(number, movie.good.size());
+        }
+}
+
+/// After a frame was returned, the reader cannot go on at the same place in a movie opened again. It gives the right pictures,
+/// and then a read error. A seek opens the movie again and gives the right pictures.
+TEST(MovieReadErrorGrowth, AnAsfMovieThatGrowsWhileItIsReadGivesTheRightPicturesOrAnError)
+{
+    const GrowingAsf movie;
+    ASSERT_EQ(movie.good.size(), static_cast<std::size_t>(GrowingAsf::FRAME_COUNT));
+    int errors = 0;
+    for (const auto opened : GrowingAsf::openingSizes(movie.bytes.size(), movie.bytes.size() / 29))
+    {
+        SCOPED_TRACE(testing::Message() << "size when opened " << opened << " of " << movie.bytes.size());
+        QFile output(movie.path);
+        ASSERT_NO_THROW(movie.writeFirst(output, opened));
+        VideoReader reader(movie.path);
+        const auto first = reader.readNext();
+        ASSERT_TRUE(first);
+        ASSERT_EQ(first->image, movie.good[0].image);
+        ASSERT_NO_THROW(movie.writeRest(output, opened));
+        std::size_t number = 1;
+        try
+        {
+            while (const auto frame = reader.readNext())
+            {
+                ASSERT_LT(number, movie.good.size());
+                ASSERT_EQ(frame->ordinal, number);
+                ASSERT_EQ(frame->presentationTicks, movie.good[number].presentationTicks);
+                ASSERT_EQ(frame->image, movie.good[number].image) << "frame " << number;
+                ++number;
+            }
+            EXPECT_EQ(number, movie.good.size());
+        }
+        catch (const motrack::VideoReadError&)
+        {
+            ++errors;
+            EXPECT_THROW(std::ignore = reader.readNext(), motrack::VideoReadError);
+        }
+        // A new reader reads the whole movie.
+        VideoReader again(movie.path);
+        EXPECT_EQ(readAll(again).size(), movie.good.size());
+    }
+    EXPECT_GT(errors, 0);
+}
+
+/// A seek after the file has grown opens the movie again, so it gives the right pictures.
+TEST(MovieReadErrorGrowth, ASeekInAnAsfMovieThatHasGrownGivesTheRightPictures)
+{
+    const GrowingAsf movie;
+    ASSERT_EQ(movie.good.size(), static_cast<std::size_t>(GrowingAsf::FRAME_COUNT));
+    ASSERT_TRUE(movie.good[0].presentationTime);
+    for (const auto opened : GrowingAsf::openingSizes(movie.bytes.size(), movie.bytes.size() / 29))
+    {
+        SCOPED_TRACE(testing::Message() << "size when opened " << opened << " of " << movie.bytes.size());
+        QFile output(movie.path);
+        ASSERT_NO_THROW(movie.writeFirst(output, opened));
+        VideoReader reader(movie.path);
+        const auto first = reader.readNext();
+        ASSERT_TRUE(first);
+        ASSERT_EQ(first->image, movie.good[0].image);
+        ASSERT_NO_THROW(movie.writeRest(output, opened));
+        ASSERT_TRUE(reader.seekTo(movie.good[0].presentationTime.value_or(0ns)));
+        std::size_t number = 0;
+        while (const auto frame = reader.readNext())
+        {
+            ASSERT_LT(number, movie.good.size());
+            ASSERT_EQ(frame->presentationTicks, movie.good[number].presentationTicks);
+            ASSERT_EQ(frame->image, movie.good[number].image) << "frame " << number;
+            ++number;
+        }
+        EXPECT_EQ(number, movie.good.size());
+    }
+}
+
+/// The window's worker keeps its reader. It shows the right picture or none, and the right one again after that.
+TEST(MovieReadErrorGrowth, TheWorkerShowsTheRightPictureOrNoneInAnAsfMovieThatGrows)
+{
+    const GrowingAsf movie;
+    ASSERT_EQ(movie.good.size(), static_cast<std::size_t>(GrowingAsf::FRAME_COUNT));
+    int missing = 0;
+    for (const auto opened : GrowingAsf::openingSizes(movie.bytes.size(), movie.bytes.size() / 29))
+    {
+        SCOPED_TRACE(testing::Message() << "size when opened " << opened << " of " << movie.bytes.size());
+        QFile output(movie.path);
+        ASSERT_NO_THROW(movie.writeFirst(output, opened));
+        motrack::MovieWorker worker(0);
+        motrack::MovieFrameRequest request{.token = {.document = QUuid::createUuid(),
+                                                     .kind = motrack::WorkspaceJob::Frame,
+                                                     .cancelled = std::make_shared<std::atomic_bool>(false)},
+                                           .media = QUuid::createUuid(),
+                                           .path = movie.path,
+                                           .frame = 0,
+                                           .orientation = VideoOrientation::Display,
+                                           .timestamp = movie.good[0].presentationTime,
+                                           .archive = {}};
+        ASSERT_EQ(worker.readFrame(request).image, movie.good[0].image);
+        ASSERT_NO_THROW(movie.writeRest(output, opened));
+        for (int frame = 1; frame < GrowingAsf::FRAME_COUNT; ++frame)
+        {
+            request.frame = frame;
+            request.timestamp = movie.good[static_cast<std::size_t>(frame)].presentationTime;
+            const auto image = worker.readFrame(request).image;
+            if (image.isNull())
+            {
+                ++missing;
+                // The next request opens the movie again.
+                EXPECT_EQ(worker.readFrame(request).image, movie.good[static_cast<std::size_t>(frame)].image) << "frame " << frame;
+                continue;
+            }
+            EXPECT_EQ(image, movie.good[static_cast<std::size_t>(frame)].image) << "frame " << frame;
+        }
+    }
+    RecordProperty("missing", missing);
+}
+
 TEST_P(MovieReadErrors, AFailureWhileFindingTheStreamsIsAReadError)
 {
     // FFmpeg reads more or less of a movie while it opens it and finds its streams. Any failure there ends the opening.
