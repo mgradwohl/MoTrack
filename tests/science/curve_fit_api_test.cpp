@@ -2777,7 +2777,9 @@ TEST(CurveFit, CorrectedExponentialUncertaintiesAreRightAtVeryFastRates)
     // this code, the uncertainty of B is about 0.0082 at each of them. The second derivatives nearly cancelled for
     // rates from about 19 on, and B's uncertainty was up to 10,000 times too small. At the fastest rates, the noise is as
     // small as the rounding, so the fit can show none. From 1 to 22, it must be Fitted and show them all. Each value that is
-    // shown must be right. The growth is the mirrored data.
+    // shown must be right. From 30 on, none are shown; at 33 the fit is not Fitted, and at 35 and 37, where e^(-gap) is
+    // below EPSILON / 2, the data are a jump at one end. These only check that no wrong value is shown (#426, S3). The
+    // growth is the mirrored data.
     struct Case
     {
         double gap;
@@ -2795,6 +2797,9 @@ TEST(CurveFit, CorrectedExponentialUncertaintiesAreRightAtVeryFastRates)
         {.gap = 24, .rate = -23.99058770, .sigmas = {3.1213915e-13, 0.0081908334, 1.1035785e-13}},
         {.gap = 27, .rate = -26.99058770, .sigmas = {1.5540493e-14, 0.0081908334, 5.4943940e-15}},
         {.gap = 30, .rate = -29.99058770, .sigmas = {7.7371559e-16, 0.0081908334, 2.7354977e-16}},
+        {.gap = 33, .rate = -32.99058770, .sigmas = {3.8521031e-17, 0.0081908334, 1.3619241e-17}},
+        {.gap = 35, .rate = -34.99058770, .sigmas = {5.2132546e-18, 0.0081908334, 1.8431638e-18}},
+        {.gap = 37, .rate = -36.99058770, .sigmas = {7.0553729e-19, 0.0081908334, 2.4944510e-19}},
     };
     for (const auto& [gap, rate, sigmas] : cases)
     {
