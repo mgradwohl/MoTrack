@@ -1214,11 +1214,19 @@ ExponentialExcess exponentialExcess(
     const double storedRate = stored[1];
     const double level = stored[2] - lowY;
     ExponentialExcess result{.excess = 0, .least = 0, .rounding = 0};
+    // For slow rates, A and C can be much larger than y and cancel, as for a huge fixed A with B near 0. The stored curve
+    // is then (A + C) + A * expm1(B * x), with A + C taken without rounding (two-sum), so that it keeps its digits.
+    constexpr double SMALL_EXPONENT = 0.5; // As in the guess.
+    const double together = magnitude + stored[2];
+    const double part = together - magnitude;
+    const double lost = (magnitude - (together - part)) + (stored[2] - part);
     for (std::size_t i = 0; i < x.size(); ++i)
     {
         const double exponent = storedRate * x[i];
-        const double change = magnitude * std::exp(exponent);
-        const double atPoint = (change + level) / rangeY;
+        const bool slow = std::abs(exponent) <= SMALL_EXPONENT;
+        const double change = slow ? magnitude * std::expm1(exponent) : magnitude * std::exp(exponent);
+        const double base = slow ? (together - lowY) + lost : level;
+        const double atPoint = (change + base) / rangeY;
         const double best = start + (scale * basis[i]);
         const double fromBest = value[i] - best;
         const double difference = atPoint - best;
@@ -1228,7 +1236,7 @@ ExponentialExcess exponentialExcess(
         result.least += fromBest * fromBest;
         // A few EPSILON of each term of both curves, and of e^(B * x) also of B * x.
         result.rounding = std::max(result.rounding,
-                                   EPSILON * (((std::abs(change) * (2 + std::abs(exponent))) + std::abs(level)) / rangeY + std::abs(best) +
+                                   EPSILON * (((std::abs(change) * (2 + std::abs(exponent))) + std::abs(base)) / rangeY + std::abs(best) +
                                               std::abs(scale * basis[i]) + std::abs(value[i])));
     }
     return result;

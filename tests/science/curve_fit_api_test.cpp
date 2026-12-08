@@ -3761,6 +3761,36 @@ TEST(CurveFit, CorrectedExponentialWithAAndCFixedFindsANarrowValley)
     }
 }
 
+TEST(CurveFit, CorrectedExponentialWithAHugeFixedAIsNotFittedWhereCCannotBeStoredCloseEnough)
+{
+    // A = -1e12 fixed and B near 0 (#426 item 3): the data rise by 3.5, so C is about 1e12, where doubles are 1.2e-4
+    // apart. No stored C is then within 1e-6 of the range of y of the best curve, so no result is at the minimum, as
+    // where A cannot be stored. The data are A e^(B x) + C with B = -9.73e-13, rounded, and 1e-3 of noise. The check
+    // evaluates the stored curve as (A + C) + A expm1(B x): with A e^(B x) + C, rounding at 1e12 would hide the miss.
+    // `main` returned B = -5.75 and C = -1.7e8 as Fitted.
+    const std::vector<double> x{0.0,
+                                0.5081398219323836,
+                                1.0162796438647672,
+                                1.5244194657971506,
+                                2.0325592877295344,
+                                2.540699109661918,
+                                3.048838931594301,
+                                3.556978753526685};
+    const std::vector<double> y{-0.6491151166356743,
+                                -0.15473750511767567,
+                                0.3396459539678541,
+                                0.8337339641439991,
+                                1.327966713369982,
+                                1.8222921043852855,
+                                2.316885817273303,
+                                2.8114094185145837};
+    FitOptions settings = options(FitDialect::Corrected);
+    settings.fixed = {true, false, false};
+    const FitResult result = fitCurve(exponentialWith({-1e12, 0, 0}), x, y, settings);
+    EXPECT_NE(result.status, FitStatus::Fitted);
+    EXPECT_EQ(result.parameters[0], -1e12);
+}
+
 TEST(CurveFit, CorrectedExponentialNotImprovedFromALevelStartIsThatStart)
 {
     // The minimizers move to another A with the same deviation as the level start. It is worse than the line, so the
