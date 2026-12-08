@@ -190,8 +190,10 @@ reader does not rely on FFmpeg to report the failure:
   it checks if the file is larger, or if a read has returned bytes behind that place.** Then, before the first frame or
   seek and at a seek, it opens the movie again, at most 8 times for a file that keeps growing. **After a frame or a
   seek, it gives `VideoReadError`,** because it cannot go on at the same place. The worker then shows no picture, and
-  the next request opens the movie again. The tests cover ASF, with growth between reads and during a read. The other
-  formats were tested only before this rule, and no wrong picture was found in them then.
+  the next request opens the movie again. If the file system still reports the old size, only the bytes show the growth:
+  the picture at the old end can still be wrong, and reading then ends with `VideoReadError`. The tests cover ASF, with
+  an old size too, with growth between reads and during a read. The other formats were tested only before this rule, and
+  no wrong picture was found in them then.
 
 **What this does not cover:**
 

@@ -1135,6 +1135,49 @@ TEST(MovieReadErrorGrowth, AnAsfMovieThatGrowsDuringAReadAfterTheFirstFrameGives
     EXPECT_GT(errors, 0);
 }
 
+/// A file whose size stays the one from the opening, as on a file system that reports an old size.
+class WithTheOpeningSize : public QFile
+{
+  public:
+    using QFile::QFile;
+    qint64 openingSize = -1;
+
+    [[nodiscard]] qint64 size() const override
+    {
+        const auto size = QFile::size();
+        return openingSize < 0 ? size : (std::min)(size, openingSize);
+    }
+};
+
+/// If the size stays old, only the bytes show the growth. The picture at the old end can still be wrong, because FFmpeg read
+/// its packet before any read went past that end. Then the reader gives a read error, and does not go on to the end.
+TEST(MovieReadErrorGrowth, AGrowthThatTheSizeDoesNotShowEndsInAReadError)
+{
+    const GrowingAsf movie;
+    ASSERT_EQ(movie.good.size(), static_cast<std::size_t>(GrowingAsf::FRAME_COUNT));
+    for (const auto opened : GrowingAsf::openingSizes(movie.bytes.size(), movie.bytes.size() / 29))
+    {
+        SCOPED_TRACE(testing::Message() << "size when opened " << opened << " of " << movie.bytes.size());
+        QFile output(movie.path);
+        ASSERT_NO_THROW(movie.writeFirst(output, opened));
+        auto file = std::make_unique<WithTheOpeningSize>(movie.path);
+        auto* old = file.get();
+        old->openingSize = opened;
+        VideoReader reader(std::move(file));
+        ASSERT_NO_THROW(movie.writeRest(output, opened));
+        std::size_t number = 0;
+        EXPECT_THROW(
+            {
+                while (reader.readNext())
+                {
+                    ++number;
+                }
+            },
+            motrack::VideoReadError);
+        EXPECT_LT(number, movie.good.size());
+    }
+}
+
 /// A small growth that FFmpeg reads up to its new end in one call, so that a read finds a later end. The first end counts.
 /// The file then keeps that size, and a new reader of it gives the expected pictures.
 TEST(MovieReadErrorGrowth, ASmallGrowthDuringAReadIsNotForgotten)
