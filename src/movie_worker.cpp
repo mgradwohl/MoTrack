@@ -15,8 +15,18 @@ bool cancelled(const MovieFrameRequest& request)
 
 } // namespace
 
-MovieWorker::MovieWorker(qsizetype cacheBytes) : m_Cache(std::clamp(cacheBytes, qsizetype{0}, qsizetype{32} * 1024 * 1024))
+MovieWorker::MovieWorker(qsizetype cacheBytes, OpenReader openReader)
+    : m_OpenReader(std::move(openReader)), m_Cache(std::clamp(cacheBytes, qsizetype{0}, qsizetype{32} * 1024 * 1024))
 {}
+
+void MovieWorker::openReader(Decoder& decoder, const MovieFrameRequest& request) const
+{
+    decoder.reader.reset();
+    decoder.nextFrame = 0;
+    decoder.sought = false;
+    decoder.reader =
+        m_OpenReader ? m_OpenReader(request.path, request.orientation) : std::make_unique<VideoReader>(request.path, request.orientation);
+}
 
 void MovieWorker::clearCache(QUuid document)
 {
@@ -108,7 +118,8 @@ QImage MovieWorker::decodeFrame(Decoder& decoder, const MovieFrameRequest& reque
             (std::cmp_greater(decoder.nextFrame, request.frame) || std::cmp_less(decoder.nextFrame + SEQUENTIAL_WINDOW, request.frame)))
         {
             if (!decoder.reader)
-                decoder.reader = std::make_unique<VideoReader>(request.path, request.orientation);
+                openReader(decoder, request);
+            decoder.sought = true;
             auto image = seekFrame(decoder, request, *request.timestamp);
             if (!image.isNull())
             {
@@ -119,27 +130,44 @@ QImage MovieWorker::decodeFrame(Decoder& decoder, const MovieFrameRequest& reque
             if (cancelled(request))
                 return {};
         }
-        if (!decoder.reader || std::cmp_greater(decoder.nextFrame, request.frame))
+        // Without a timestamp to compare, only a reader that started at the beginning of the file can count frames.
+        if (!decoder.reader || std::cmp_greater(decoder.nextFrame, request.frame) || (decoder.sought && !request.timestamp))
+            openReader(decoder, request);
+        auto image = readForward(decoder, request);
+        // After a seek, a reader can have no time, or another one, for a frame whose time follows from earlier frames
+        // (PresentationClock). Only reading from the start, as the index did, shows whether the frame is there.
+        if (image.isNull() && decoder.sought && !cancelled(request))
+        {
+            openReader(decoder, request);
+            image = readForward(decoder, request);
+        }
+        // The frame was reached and is not the requested one. A reader that was cancelled, or is at the end, stays.
+        if (image.isNull() && std::cmp_greater(decoder.nextFrame, request.frame))
         {
             decoder.reader.reset();
-            decoder.reader = std::make_unique<VideoReader>(request.path, request.orientation);
             decoder.nextFrame = 0;
         }
-        while (!cancelled(request))
-        {
-            const bool atTarget = std::cmp_equal(decoder.nextFrame, request.frame);
-            const auto decoded = atTarget ? decoder.reader->readNext() : decoder.reader->skipNext();
-            if (!decoded)
-                return {};
-            ++decoder.nextFrame;
-            if (atTarget)
-                return decoded->image;
-        }
+        return image;
     }
     catch (const VideoError&)
     {
         decoder.reader.reset();
         decoder.nextFrame = 0;
+    }
+    return {};
+}
+
+QImage MovieWorker::readForward(Decoder& decoder, const MovieFrameRequest& request)
+{
+    while (!cancelled(request))
+    {
+        const bool atTarget = std::cmp_equal(decoder.nextFrame, request.frame);
+        const auto decoded = atTarget ? decoder.reader->readNext() : decoder.reader->skipNext();
+        if (!decoded)
+            return {};
+        ++decoder.nextFrame;
+        if (atTarget)
+            return !request.timestamp || decoded->presentationTime == request.timestamp ? decoded->image : QImage{};
     }
     return {};
 }
@@ -157,6 +185,10 @@ QImage MovieWorker::seekFrame(Decoder& decoder, const MovieFrameRequest& request
                 if (*decoded->presentationTime == timestamp)
                     return decoded->image;
             }
+    }
+    catch (const VideoReadError&)
+    {
+        throw; // Reading the file from its start would only read on from a failing drive.
     }
     catch (const VideoError&)
     {

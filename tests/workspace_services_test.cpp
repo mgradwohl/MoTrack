@@ -147,7 +147,11 @@ TEST(WorkspaceServices, RefusesCancelledAndMalformedRequestsAndRecoversAfterDeco
     current.timestamp.reset();
     EXPECT_TRUE(worker.readFrame(current).image.isNull());
     current.frame = 2;
-    current.timestamp = 999ms; // Failed timestamp seek falls back to presentation-order decoding.
+    // No frame has this time. Reading from the start reaches frame 2, but its time is 250 ms, so it is not shown (#477).
+    current.timestamp = 999ms;
+    EXPECT_TRUE(worker.readFrame(current).image.isNull());
+    EXPECT_EQ(worker.decoderCount(), 0u);
+    current.timestamp = 250ms;
     EXPECT_EQ(worker.readFrame(current).image, expectedFrame(current.path, 2));
     current.frame = -1;
     EXPECT_TRUE(worker.readFrame(current).image.isNull());

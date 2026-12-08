@@ -392,7 +392,7 @@ below provide per-output checkpoints, paired saving, media relocation and audite
 broader edit/dependency schemas remain phase-3 work.
 
 See the [full-port implementation order](migration-plan.md#implementation-order-and-exit-gates) and
-[round-trip acceptance requirements](migration-plan.md#tracker-round-trip-compatibility). Tests exercise
+[saving rules](migration-plan.md#saving-and-tracker-files). Tests exercise
 [native validation and migration](../tests/workspace_document_test.cpp) and
 [normal desktop import/edit/save/reopen](../tests/workspace_test.cpp).
 

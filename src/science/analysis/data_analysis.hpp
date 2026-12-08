@@ -102,23 +102,40 @@ struct ColumnStatistics
 /// Statistics of the selected rows. A row past the end of the column is a missing value.
 [[nodiscard]] ColumnStatistics columnStatistics(std::span<const double> values, std::span<const std::size_t> rows);
 
-/// The arithmetic of `DatasetCurveFitter.doLinearRegression` on paired values, operation for operation: the
-/// squared Pearson correlation cov(x, y)^2 / (var x var y) from population variances about the means. Every view
-/// that shows R-squared uses this one function, so no two views show different values for the same data (#268). The
-/// position plot shows none for a constant quantity, even where this function gives a value near zero.
+/// The squared Pearson correlation of paired values, cov(x, y)^2 / (var x var y), and whether x or y is constant. Every
+/// view that shows R-squared gets it from one of the two functions below, so that no two views show different values
+/// for the same data and mode (#268).
 struct LinearCorrelation
 {
-    /// NaN with fewer than three pairs or when x or y is found constant; otherwise Tracker's value, which rounding
-    /// can leave slightly above 1 and overflow can leave non-finite.
+    /// NaN when undefined; see each function for when that is.
     double rSquared = std::numeric_limits<double>::quiet_NaN();
-    /// Three or more pairs whose x or y has a sum of squared deviations of exactly zero: Tracker then also discards
-    /// a fit's uncertainties. The mean is rounded, so this can be false for a constant such as 0.1, and rSquared is
-    /// then near zero, as in Tracker. Underflow can also make it true for values that vary (#426).
+    /// Three or more pairs whose x or y the function finds constant.
     bool constant = false;
 };
 
-/// `x` and `y` must have the same length; no pair is skipped.
+/// Tracker's: the arithmetic of `DatasetCurveFitter.doLinearRegression`, operation for operation, from population
+/// variances about the means. Undefined with fewer than three pairs or when x or y is found constant; otherwise
+/// rounding can leave the value slightly above 1 and overflow can leave it non-finite. `constant` is a sum of squared
+/// deviations of exactly zero, after which Tracker also discards a fit's uncertainties. The mean is rounded, so it can
+/// be false for a constant such as 0.1, and rSquared is then near zero, as in Tracker. Underflow can also make it true
+/// for values that vary. `x` and `y` must have the same length; no pair is skipped.
 [[nodiscard]] LinearCorrelation linearCorrelation(std::span<const double> x, std::span<const double> y);
+
+/// MoTrack's Corrected value (#426), accurate also for data that is very large, very small or far from zero. Undefined
+/// with fewer than three pairs, when any value is NaN or infinite (`constant` is then false), or when x or y is
+/// constant; otherwise from 0 to 1. `constant` compares the values themselves: every x is equal or every y is, with no
+/// tolerance, so a column in which one value differs in its last bit varies. `x` and `y` must have the same length; no
+/// pair is skipped.
+[[nodiscard]] LinearCorrelation correctedLinearCorrelation(std::span<const double> x, std::span<const double> y);
+
+namespace detail
+{
+
+/// `correctedLinearCorrelation`'s value before rounding above 1 is limited, for the tests that show how far above it
+/// goes. Each column must have the same length, at least one value, and only finite values that are not all equal.
+[[nodiscard]] double unlimitedCorrelation(std::span<const double> x, std::span<const double> y);
+
+} // namespace detail
 
 /// Data Tool's status-bar "correlation coefficient (R-squared)" from
 /// `DatasetCurveFitter.doLinearRegression`: cov(x, y)^2 / (var x var y) over the points with a y

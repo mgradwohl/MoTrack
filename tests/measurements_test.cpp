@@ -1,6 +1,7 @@
 #include "measurements.hpp"
 
 #include "science/analysis/data_analysis.hpp"
+#include "science/fit/curve_fit.hpp"
 #include "science/motion/motion_derivatives.hpp"
 #include "science/motion/motion_types.hpp"
 #include "science/motion/timestamp_precision.hpp"
@@ -917,28 +918,57 @@ TEST(LinearFit, RejectsIndistinguishableXAndReportsConstantY)
     EXPECT_FALSE(fit->rSquared.has_value());
 }
 
-TEST(LinearFit, RSquaredIsTheDataToolsCorrelationCoefficient)
+TEST(LinearFit, RSquaredIsWhatACorrectedLineFitShows)
 {
-    // The plot's straight-line fit shows the value the Data Tool kernel computes for the same samples, bit for bit, so
-    // no two views disagree (#268). Samples without a finite coordinate are skipped by both.
+    // The plot's straight line and a Corrected linear fit show the same R-squared for the same samples, bit for bit
+    // (#268, #426). Both skip a sample without a finite coordinate, and what it holds changes nothing: a huge value
+    // would change the scale, and any value could hide that a quantity is constant.
+    constexpr double MISSING = std::numeric_limits<double>::quiet_NaN();
+    constexpr double INFINITE = std::numeric_limits<double>::infinity();
     const std::array samples{motrack::PlotSample{.frame = 0, .horizontal = 0.0, .vertical = 1.0},
                              motrack::PlotSample{.frame = 1, .horizontal = 0.1, .vertical = 2.2},
-                             motrack::PlotSample{.frame = 2, .horizontal = 0.2, .vertical = std::numeric_limits<double>::quiet_NaN()},
+                             motrack::PlotSample{.frame = 2, .horizontal = 0.2, .vertical = MISSING},
                              motrack::PlotSample{.frame = 3, .horizontal = 0.3, .vertical = 2.9},
-                             motrack::PlotSample{.frame = 4, .horizontal = 0.4, .vertical = 4.3},
-                             motrack::PlotSample{.frame = 5, .horizontal = 0.5, .vertical = 4.8}};
-    std::vector<motrack::science::PlotPoint> points;
-    points.reserve(samples.size());
-    for (const auto& sample : samples)
+                             motrack::PlotSample{.frame = 4, .horizontal = INFINITE, .vertical = 1e300},
+                             motrack::PlotSample{.frame = 5, .horizontal = 0.4, .vertical = 4.3},
+                             motrack::PlotSample{.frame = 6, .horizontal = -1e300, .vertical = -INFINITE},
+                             motrack::PlotSample{.frame = 7, .horizontal = 0.5, .vertical = 4.8}};
+    const auto fitted = [](std::span<const motrack::PlotSample> all)
     {
-        points.push_back({.x = sample.horizontal, .y = sample.vertical});
-    }
+        std::vector<double> x;
+        std::vector<double> y;
+        x.reserve(all.size());
+        y.reserve(all.size());
+        for (const auto& sample : all)
+        {
+            x.push_back(sample.horizontal);
+            y.push_back(sample.vertical);
+        }
+        return motrack::science::fitCurve(motrack::science::builtInFit(motrack::science::BuiltInFit::Line), x, y, {}).correlation;
+    };
     const auto fit = motrack::fitStraightLine(samples);
-    const auto expected = motrack::science::squaredCorrelation(points);
-    ASSERT_TRUE(fit && fit->rSquared && expected);
-    EXPECT_EQ(*fit->rSquared, *expected);
+    ASSERT_TRUE(fit && fit->rSquared);
+    const std::vector<double> usedX{0.0, 0.1, 0.3, 0.4, 0.5};
+    const std::vector<double> usedY{1.0, 2.2, 2.9, 4.3, 4.8};
+    EXPECT_EQ(*fit->rSquared, motrack::science::correctedLinearCorrelation(usedX, usedY).rSquared);
+    EXPECT_EQ(*fit->rSquared, fitted(samples));
     EXPECT_GT(*fit->rSquared, 0.95);
     EXPECT_LT(*fit->rSquared, 1.0);
+
+    // The used samples are constant, whatever the skipped ones hold.
+    auto constant = samples;
+    for (auto& sample : constant)
+    {
+        if (std::isfinite(sample.vertical))
+        {
+            sample.vertical = std::isfinite(sample.horizontal) ? 0.1 : sample.vertical;
+        }
+    }
+    const auto flat = motrack::fitStraightLine(constant);
+    ASSERT_TRUE(flat);
+    EXPECT_FALSE(flat->rSquared.has_value());
+    EXPECT_TRUE(std::isnan(fitted(constant)));
+
     // Two samples give a line but, as in Tracker, no correlation coefficient (three are needed).
     const std::array two{samples[0], samples[1]};
     const auto line = motrack::fitStraightLine(two);
@@ -949,8 +979,8 @@ TEST(LinearFit, RSquaredIsTheDataToolsCorrelationCoefficient)
 
 TEST(LinearFit, AConstantQuantityHasNoRSquared)
 {
-    // The sums of 2 are exact, but the mean of a constant such as 0.1 is rounded. The shared arithmetic, like
-    // Tracker's, can then miss that the quantity is constant and give an R-squared near zero.
+    // The sums of 2 are exact, but the mean of a constant such as 0.1 is rounded. Tracker's arithmetic can then miss
+    // that the quantity is constant and give an R-squared near zero.
     constexpr int LONGEST = 60;
     int missed = 0;
     for (const double value : {0.1, 0.2, 0.3, 0.7, 1.1, 2.3, 9.81, -0.1, 2.0})
@@ -979,7 +1009,216 @@ TEST(LinearFit, AConstantQuantityHasNoRSquared)
             missed += std::isfinite(motrack::science::linearCorrelation(x, y).rSquared) ? 1 : 0;
         }
     }
-    EXPECT_GT(missed, 0) << "The shared function found every series constant, so this test does not show the difference";
+    EXPECT_GT(missed, 0) << "Tracker's function found every series constant, so this test does not show the difference";
+}
+
+TEST(LinearFit, ValuesOfAnySizeHaveTheirRSquared)
+{
+    // y = {2, 1, 4, 3, 7} over x = 0 to 4: Sxy = 12, Sxx = 10 and Syy = 21.2, so R-squared is 144/212. Squares of the
+    // small sizes underflow (#426). A plot of values far beyond the largest size here has no line at all.
+    constexpr std::array HEIGHTS{2.0, 1.0, 4.0, 3.0, 7.0};
+    for (const double size : {1e-300, 1e-170, 1e-20, 1.0, 1e9, 1e150})
+    {
+        SCOPED_TRACE(size);
+        std::vector<motrack::PlotSample> samples;
+        samples.reserve(HEIGHTS.size());
+        for (const double height : HEIGHTS)
+        {
+            const int frame = static_cast<int>(samples.size());
+            samples.push_back({.frame = frame, .horizontal = static_cast<double>(frame), .vertical = height * size});
+        }
+        const auto fit = motrack::fitStraightLine(samples);
+        ASSERT_TRUE(fit && fit->rSquared);
+        EXPECT_NEAR(*fit->rSquared, 144.0 / 212.0, 1e-14);
+    }
+}
+
+// Tracker stretches a movie's times by its saved frame duration (#483). The expected values come from Tracker 6.3.5,
+// which was run with copies of two library experiments (issue #483: 7299591054 and 7299811681).
+TEST(MovieTimeScale, IsTheSavedDurationOverTheAverageOfTheClip)
+{
+    motrack::Clip clip;
+    std::vector<double> constant(141);
+    for (std::size_t frame = 0; frame < constant.size(); ++frame)
+        constant[frame] = 0.04 * static_cast<double>(frame);
+    clip.stepCount = 109;
+    EXPECT_NEAR(motrack::movieTimeScale(5.0, clip, constant), 0.125, 1e-15);
+    clip.firstFrame = 20;
+    clip.stepCount = 30;
+    EXPECT_NEAR(motrack::movieTimeScale(5.0, clip, constant), 0.125, 1e-15);
+    // Without a step count, the clip reaches the last frame. A step count behind it ends there too.
+    clip.stepCount.reset();
+    EXPECT_NEAR(motrack::movieTimeScale(5.0, clip, constant), 0.125, 1e-15);
+    clip.stepCount = 1000;
+    EXPECT_NEAR(motrack::movieTimeScale(5.0, clip, constant), 0.125, 1e-15);
+    // Nothing to stretch: one frame, no duration, no times, a first frame behind the movie, or an average of 0.
+    clip.stepCount = 1;
+    EXPECT_EQ(motrack::movieTimeScale(5.0, clip, constant), 1.0);
+    clip.stepCount = 30;
+    for (const auto duration : {std::optional<double>{},
+                                std::optional<double>{0.0},
+                                std::optional<double>{-5.0},
+                                std::optional<double>{std::numeric_limits<double>::quiet_NaN()},
+                                std::optional<double>{std::numeric_limits<double>::infinity()}})
+        EXPECT_EQ(motrack::movieTimeScale(duration, clip, constant), 1.0);
+    EXPECT_EQ(motrack::movieTimeScale(5.0, clip, {}), 1.0);
+    clip.firstFrame = 141;
+    EXPECT_EQ(motrack::movieTimeScale(5.0, clip, constant), 1.0);
+    clip.firstFrame = 0;
+    const std::vector<double> still(141, 0.0);
+    EXPECT_EQ(motrack::movieTimeScale(5.0, clip, still), 1.0);
+    // The saved duration of a movie that it already has: factor 1 within rounding.
+    EXPECT_NEAR(motrack::movieTimeScale(40.0, clip, constant), 1.0, 1e-15);
+
+    // Double Pendulum: variable times, a clip of 10 steps from frame 5, and Tracker's stretched step times.
+    std::vector<double> pendulum(20, 0.0);
+    for (std::size_t frame = 0; frame < pendulum.size(); ++frame)
+        pendulum[frame] = 0.008341666666666667 * static_cast<double>(frame); // Neighbors only; the clip has its own.
+    pendulum[5] = 0.1;
+    pendulum[6] = 0.1 + 0.008344444444444441;
+    pendulum[7] = 0.1 + 0.01668888888888889;
+    for (std::size_t frame = 8; frame < 14; ++frame)
+        pendulum[frame] = pendulum[7] + (0.07507777777777778 - 0.01668888888888889) * static_cast<double>(frame - 7) / 7.0;
+    pendulum[14] = 0.1 + 0.07507777777777778;
+    for (std::size_t frame = 15; frame < pendulum.size(); ++frame)
+        pendulum[frame] = pendulum[14] + 0.008341666666666667 * static_cast<double>(frame - 14);
+    clip.firstFrame = 5;
+    clip.stepCount = 10;
+    const auto scale = motrack::movieTimeScale(8.341666666666667, clip, pendulum);
+    EXPECT_NEAR(scale, 8.341666666666667 / 8.341975308641976, 1e-13);
+    EXPECT_NEAR(1000.0 * scale * (pendulum[6] - pendulum[5]), 8.344135711114397, 1e-9);
+    EXPECT_NEAR(1000.0 * scale * (pendulum[7] - pendulum[5]), 16.6882714222288, 1e-9);
+    EXPECT_NEAR(1000.0 * scale * (pendulum[14] - pendulum[5]), 75.075, 1e-9);
+}
+
+TEST(MeasurementPlot, StretchesMovieTimesAndTheirPrecision)
+{
+    motrack::LegacyProject project;
+    project.pointMasses.push_back({.name = "Ball", .marks = {}});
+    std::vector<double> frameTimes(141);
+    for (std::size_t frame = 0; frame < frameTimes.size(); ++frame)
+    {
+        frameTimes[frame] = 0.04 * static_cast<double>(frame);
+        // 1 px per frame, then a constant acceleration of 0.5 px per frame squared from frame 30.
+        const auto step = static_cast<double>(frame);
+        const auto x = frame < 30 ? step : step + 0.25 * (step - 30) * (step - 30);
+        project.pointMasses.front().marks.push_back({.frame = static_cast<int>(frame), .x = x, .y = 0});
+    }
+    project.clip.firstFrame = 20;
+    project.clip.stepCount = 30;
+    project.clip.startTimeMs = 1000.0;
+    const motrack::FrameTimeBase base{.numerator = 1, .denominator = 25};
+    // As main_window does: start time + scale * (t - t[first]).
+    const auto plot = [&](motrack::PlotQuantity quantity, double scale)
+    {
+        const auto offset = project.clip.startTimeMs / 1000.0 - scale * frameTimes[20];
+        return motrack::measurementPlot(project, 0, quantity, frameTimes, offset, base, scale);
+    };
+    const auto raw = plot(motrack::PlotQuantity::PositionX, 1.0);
+    const auto stretched = plot(motrack::PlotQuantity::PositionX, 0.125);
+    ASSERT_EQ(stretched.samples.size(), 30U);
+    ASSERT_EQ(raw.samples.size(), 30U);
+    // Tracker 6.3.5 with this clip: step 29 is 145 ms after the start time (the movie: 1,160 ms).
+    EXPECT_DOUBLE_EQ(stretched.samples.front().horizontal, 1.0);
+    EXPECT_NEAR(stretched.samples.back().horizontal, 1.145, 1e-12);
+    EXPECT_NEAR(raw.samples.back().horizontal, 2.16, 1e-12);
+    const auto rawVelocity = plot(motrack::PlotQuantity::VelocityX, 1.0);
+    const auto velocity = plot(motrack::PlotQuantity::VelocityX, 0.125);
+    const auto rawAcceleration = plot(motrack::PlotQuantity::AccelerationX, 1.0);
+    const auto acceleration = plot(motrack::PlotQuantity::AccelerationX, 0.125);
+    ASSERT_EQ(velocity.samples.size(), rawVelocity.samples.size());
+    ASSERT_FALSE(velocity.samples.empty());
+    ASSERT_FALSE(acceleration.samples.empty());
+    EXPECT_NEAR(rawVelocity.samples.front().vertical, 25.0, 1e-9);
+    EXPECT_NEAR(velocity.samples.front().vertical, 200.0, 1e-9);
+    for (std::size_t sample = 0; sample < velocity.samples.size(); ++sample)
+        EXPECT_NEAR(velocity.samples[sample].vertical,
+                    8.0 * rawVelocity.samples[sample].vertical,
+                    1e-6 * std::abs(rawVelocity.samples[sample].vertical));
+    ASSERT_EQ(acceleration.samples.size(), rawAcceleration.samples.size());
+    for (std::size_t sample = 0; sample < acceleration.samples.size(); ++sample)
+        EXPECT_NEAR(acceleration.samples[sample].vertical,
+                    64.0 * rawAcceleration.samples[sample].vertical,
+                    1e-6 * std::abs(rawAcceleration.samples[sample].vertical) + 1e-9);
+    // The same movie with its times already stretched, and no factor: the same results within rounding.
+    auto stretchedTimes = frameTimes;
+    for (auto& time : stretchedTimes)
+        time *= 0.125;
+    const motrack::FrameTimeBase fine{.numerator = 1, .denominator = 200};
+    const auto reference =
+        motrack::measurementPlot(project, 0, motrack::PlotQuantity::AccelerationX, stretchedTimes, 1.0 - stretchedTimes[20], fine);
+    ASSERT_EQ(reference.samples.size(), acceleration.samples.size());
+    for (std::size_t sample = 0; sample < reference.samples.size(); ++sample)
+    {
+        EXPECT_NEAR(reference.samples[sample].horizontal, acceleration.samples[sample].horizontal, 1e-12);
+        EXPECT_NEAR(reference.samples[sample].vertical,
+                    acceleration.samples[sample].vertical,
+                    1e-6 * std::abs(reference.samples[sample].vertical) + 1e-9);
+    }
+    // A factor of 1 changes nothing, bit for bit.
+    const auto same = motrack::measurementPlot(project, 0, motrack::PlotQuantity::VelocityX, frameTimes, 1.0 - frameTimes[20], base);
+    ASSERT_EQ(same.samples.size(), rawVelocity.samples.size());
+    for (std::size_t sample = 0; sample < same.samples.size(); ++sample)
+    {
+        EXPECT_EQ(same.samples[sample].horizontal, rawVelocity.samples[sample].horizontal);
+        EXPECT_EQ(same.samples[sample].vertical, rawVelocity.samples[sample].vertical);
+    }
+}
+
+// The end frame steps by the step size. Here the movie's frame time changes after frame 100, so the end frame decides.
+TEST(MovieTimeScale, EndsAtTheClipsLastStepFrame)
+{
+    std::vector<double> times(1190);
+    for (std::size_t frame = 1; frame < times.size(); ++frame)
+        times[frame] = times[frame - 1] + (frame <= 100 ? 0.04 : 0.03);
+    motrack::Clip clip{.firstFrame = 0, .stepSize = 5, .stepCount = 90};
+    // Tracker Experiment's clip: frames 0 to 445. Its average is (100 * 40 + 345 * 30) / 445 ms.
+    EXPECT_NEAR(motrack::movieTimeScale(4.0, clip, times), 4.0 / ((100.0 * 40.0 + 345.0 * 30.0) / 445.0), 1e-12);
+    clip.stepSize = 1;
+    EXPECT_NEAR(motrack::movieTimeScale(4.0, clip, times), 4.0 / 40.0, 1e-12); // Frames 0 to 89.
+}
+
+// The precision must be stretched with the times: otherwise uneven but exactly timed frames count as even, and constant
+// motion shows an acceleration.
+TEST(MeasurementPlot, StretchesThePrecisionOfUnevenMovieTimes)
+{
+    motrack::LegacyProject project;
+    project.pointMasses.push_back({.name = "Ball", .marks = {}});
+    std::vector<double> times(40);
+    for (std::size_t frame = 1; frame < times.size(); ++frame)
+        times[frame] = times[frame - 1] + (frame % 2 == 1 ? 0.036 : 0.044);
+    for (std::size_t frame = 0; frame < times.size(); ++frame)
+        project.pointMasses.front().marks.push_back({.frame = static_cast<int>(frame), .x = 100.0 * times[frame], .y = 0});
+    project.clip.stepCount = 40;
+    const motrack::FrameTimeBase millisecond{.numerator = 1, .denominator = 1000};
+    const auto acceleration = motrack::measurementPlot(project, 0, motrack::PlotQuantity::AccelerationX, times, 0.0, millisecond, 0.125);
+    ASSERT_FALSE(acceleration.samples.empty());
+    for (const auto& sample : acceleration.samples)
+        EXPECT_NEAR(sample.vertical, 0.0, 1e-6);
+    const auto velocity = motrack::measurementPlot(project, 0, motrack::PlotQuantity::VelocityX, times, 0.0, millisecond, 0.125);
+    ASSERT_FALSE(velocity.samples.empty());
+    for (const auto& sample : velocity.samples)
+        EXPECT_NEAR(sample.vertical, 800.0, 1e-6);
+}
+
+TEST(MoviePlotTiming, StartsAtTheClipStartTime)
+{
+    std::vector<double> times(141);
+    for (std::size_t frame = 0; frame < times.size(); ++frame)
+        times[frame] = 0.04 * static_cast<double>(frame);
+    const motrack::Clip clip{.firstFrame = 20, .stepSize = 1, .stepCount = 30, .startTimeMs = 1000.0};
+    const auto timing = motrack::moviePlotTiming(5.0, clip, times, true);
+    EXPECT_NEAR(timing.scale, 0.125, 1e-15);
+    // Tracker 6.3.5: the first step at the start time, step 29 at 145 ms after it.
+    EXPECT_NEAR(timing.offsetSeconds + timing.scale * times[20], 1.0, 1e-12);
+    EXPECT_NEAR(timing.offsetSeconds + timing.scale * times[49], 1.145, 1e-12);
+    // Without a saved duration: the movie's own times from the start time.
+    const auto plain = motrack::moviePlotTiming(std::nullopt, clip, times, true);
+    EXPECT_EQ(plain.scale, 1.0);
+    EXPECT_EQ(plain.offsetSeconds, 1.0 - times[20]);
+    // Not aligned to the clip, or the first frame is not decoded: no offset.
+    EXPECT_EQ(motrack::moviePlotTiming(5.0, clip, times, false).offsetSeconds, 0.0);
+    EXPECT_EQ(motrack::moviePlotTiming(5.0, clip, std::span(times).first(10), true).offsetSeconds, 0.0);
 }
 
 } // namespace
