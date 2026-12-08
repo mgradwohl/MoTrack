@@ -1810,6 +1810,8 @@ TEST(TrackUi, ARefusedRenameKeepsTheTypedNameAndSaysWhy)
         {"  ", "Enter a track name."},
         {"Ball, red", "A track name cannot contain a comma or semicolon, because Tracker files separate track names with them."},
         {"a;b", "A track name cannot contain a comma or semicolon, because Tracker files separate track names with them."},
+        // The dialog trims what is typed, and the reason describes the trimmed name.
+        {" a,b ", "A track name cannot contain a comma or semicolon, because Tracker files separate track names with them."},
         {"a]]>b", QString::fromUtf8("A track name cannot contain “]]>”, because Tracker files would end the name there.")},
         {"null", QString::fromUtf8("A track name cannot be “null”, because Tracker files read it as no name.")},
         {QString(4097, 'n'), "A track name can have at most 4096 characters."},
