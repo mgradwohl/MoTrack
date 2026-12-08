@@ -459,6 +459,84 @@ TEST(TrackerArchive, RefusesNamesJavaCannotDecodeWhateverTheFlagSays)
     }
 }
 
+TEST(TrackerArchive, ReadsTheStoredNamesThatTrackerReads)
+{
+    // Tracker reads every name from the local record with java.util.zip's strict UTF-8 decoder. libarchive combined a
+    // CESU-8 surrogate pair, cut a name at a NUL, and took a name from an Info-ZIP Unicode Path field (0x7075) whose
+    // CRC-32 matched the stored name. MoTrack lists the members that Tracker lists, or refuses the archive (#378).
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto path = temporary.filePath("names.trz");
+    const auto crc32 = [](const QByteArray& bytes)
+    {
+        quint32 crc = 0xffffffffU;
+        for (const auto byte : bytes)
+        {
+            crc ^= static_cast<unsigned char>(byte);
+            for (int bit = 0; bit < 8; ++bit)
+                crc = (crc >> 1U) ^ ((crc & 1U) != 0 ? 0xedb88320U : 0U);
+        }
+        return crc ^ 0xffffffffU;
+    };
+    for (const bool flagged : {false, true})
+    {
+        SCOPED_TRACE(flagged ? "flagged" : "unflagged");
+        // U+1F600 as a CESU-8 surrogate pair: Java's decoder throws, so Tracker opens nothing.
+        ASSERT_TRUE(
+            motrack::test::writeStoredArchive(path,
+                                              {{.name = "experiment.trk", .bytes = "<object/>"},
+                                               {.name = "", .bytes = "a", .storedName = QByteArray("vid\xED\xA0\xBD\xED\xB8\x80.png")}},
+                                              flagged));
+        try
+        {
+            std::ignore = motrack::TrackerArchive::open(path);
+            ADD_FAILURE() << "The archive opened.";
+        }
+        catch (const motrack::ProjectError& error)
+        {
+            EXPECT_NE(std::string(error.what()).find("not valid UTF-8"), std::string::npos) << error.what();
+        }
+        EXPECT_EQ(motrack::trackerArchiveProjectNames(path), std::nullopt);
+
+        // A NUL stays in the name, so it is not a project, and it is unsafe, so it is skipped.
+        const QByteArray withNul("evil.trk\0.png", 13);
+        ASSERT_TRUE(motrack::test::writeStoredArchive(
+            path, {{.name = "experiment.trk", .bytes = "<object/>"}, {.name = "", .bytes = "a", .storedName = withNul}}, flagged));
+        {
+            const auto archive = motrack::TrackerArchive::open(path);
+            EXPECT_EQ(archive.projects(), QStringList{"experiment.trk"});
+            EXPECT_EQ(archive.skippedMembers(), QStringList{QString::fromUtf8(withNul)});
+            EXPECT_EQ(extractedFiles(archive.root()), QStringList{"experiment.trk"});
+        }
+        EXPECT_EQ(motrack::trackerArchiveProjectNames(path), QSet<QString>{"experiment.trk"});
+
+        // The Unicode Path field is ignored, with a matching CRC-32 and without one, also where it names a project.
+        for (const bool matching : {true, false})
+        {
+            for (const QByteArray& other : {QByteArray("other name.png"), QByteArray("other.trk")})
+            {
+                SCOPED_TRACE(other.toStdString() + (matching ? ", matching CRC" : ", other CRC"));
+                const auto crc = crc32(matching ? QByteArray("video.png") : QByteArray("x"));
+                QByteArray field("up"); // 0x7075, little-endian
+                const auto size = 5 + other.size();
+                field.append(static_cast<char>(size & 0xff)).append(static_cast<char>(size >> 8)).append('\x01');
+                for (int shift = 0; shift < 32; shift += 8)
+                    field.append(static_cast<char>((crc >> shift) & 0xffU));
+                field += other;
+                ASSERT_TRUE(motrack::test::writeStoredArchive(
+                    path,
+                    {{.name = "experiment.trk", .bytes = "<object/>"}, {.name = "video.png", .bytes = "picture", .extra = field}},
+                    flagged));
+                const auto archive = motrack::TrackerArchive::open(path);
+                EXPECT_EQ(archive.projects(), QStringList{"experiment.trk"});
+                EXPECT_TRUE(archive.skippedMembers().isEmpty());
+                EXPECT_EQ(extractedFiles(archive.root()), (QStringList{"experiment.trk", "video.png"}));
+                EXPECT_EQ(motrack::trackerArchiveProjectNames(path), QSet<QString>{"experiment.trk"});
+            }
+        }
+    }
+}
+
 TEST(TrackerArchive, TreatsAReplacementCharacterInAValidNameAsUnsafeNotAsMalformed)
 {
     // U+FFFD encoded as EF BF BD is valid UTF-8: java.util.zip reads the name and Tracker opens the archive. Such

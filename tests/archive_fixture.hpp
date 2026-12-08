@@ -22,6 +22,8 @@ struct ArchiveEntry
     const char* name;
     QByteArray bytes;
     bool symlink = false;
+    QByteArray storedName{}; ///< For storedArchiveBytes: the name's bytes, NULs included, instead of `name`.
+    QByteArray extra{};      ///< For storedArchiveBytes: extra fields of both records.
 };
 
 /// Small bounded archives, including deliberately invalid native storage, for persistence tests.
@@ -71,7 +73,7 @@ inline bool writeArchive(const QString& path, const std::vector<ArchiveEntry>& m
 
 /// A ZIP of stored members whose names are exactly the bytes given, which libarchive's writers cannot produce: they
 /// normalize every name (NFC on Windows and Linux, NFD on macOS) and decide the UTF-8 flag themselves. Records are
-/// laid out as java.util.zip writes stored entries: no extra fields, no data descriptors, and general-purpose bit 11
+/// laid out as java.util.zip writes stored entries: no extra fields unless given, no data descriptors, and general-purpose bit 11
 /// (UTF-8 names) on every entry when @p utf8Flag is set.
 inline QByteArray storedArchiveBytes(const std::vector<ArchiveEntry>& members, bool utf8Flag = true)
 {
@@ -100,7 +102,7 @@ inline QByteArray storedArchiveBytes(const std::vector<ArchiveEntry>& members, b
     QByteArray directory;
     for (const auto& member : members)
     {
-        const QByteArray name(member.name);
+        const QByteArray name = member.storedName.isEmpty() ? QByteArray(member.name) : member.storedName;
         const auto offset = static_cast<quint32>(records.size());
         // Shared by the local and central records: version needed, flags, method (stored), DOS time and date
         // (2000-01-01), CRC-32, compressed and uncompressed sizes, name length and extra length.
@@ -114,9 +116,9 @@ inline QByteArray storedArchiveBytes(const std::vector<ArchiveEntry>& members, b
         u32(common, static_cast<quint32>(member.bytes.size()));
         u32(common, static_cast<quint32>(member.bytes.size()));
         u16(common, static_cast<quint32>(name.size()));
-        u16(common, 0);
+        u16(common, static_cast<quint32>(member.extra.size()));
         u32(records, 0x04034b50U);
-        records += common + name + member.bytes;
+        records += common + name + member.extra + member.bytes;
         u32(directory, 0x02014b50U);
         u16(directory, 20); // version made by: MS-DOS attributes, as java.util.zip writes
         directory += common;
@@ -125,7 +127,7 @@ inline QByteArray storedArchiveBytes(const std::vector<ArchiveEntry>& members, b
         u16(directory, 0); // internal attributes
         u32(directory, 0); // external attributes
         u32(directory, offset);
-        directory += name;
+        directory += name + member.extra;
     }
     QByteArray end;
     u32(end, 0x06054b50U);
