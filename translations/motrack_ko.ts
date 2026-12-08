@@ -346,6 +346,11 @@
     <message><source>Enter a mass of at least %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 이상의 질량을 입력하십시오.</translation></message>
     <message><source>This experiment cannot hold any more tracks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">이 실험에는 트랙을 더 추가할 수 없습니다.</translation></message>
     <message><source>AutoTracker stopped because its track is no longer in this experiment.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">해당 트랙이 더 이상 이 실험에 없어 자동 찾기가 중지되었습니다.</translation></message>
+    <message><source>A track name cannot contain a comma or semicolon, because Tracker files separate track names with them.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tracker 파일은 쉼표와 세미콜론으로 트랙 이름을 구분하므로 트랙 이름에 이 문자를 넣을 수 없습니다.</translation></message>
+    <message><source>A track name cannot contain “]]&gt;”, because Tracker files would end the name there.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tracker 파일에서는 그 위치에서 이름이 끝나므로 트랙 이름에 “]]&gt;”를 넣을 수 없습니다.</translation></message>
+    <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tracker 파일은 “null”을 이름 없음으로 읽으므로 트랙 이름을 “null”로 할 수 없습니다.</translation></message>
+    <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">트랙 이름은 최대 4096자까지 쓸 수 있습니다.</translation></message>
+    <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">트랙 이름에는 탭이나 줄 바꿈 같은 보이지 않는 문자를 넣을 수 없습니다.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
