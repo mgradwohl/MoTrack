@@ -162,7 +162,8 @@ staging name. If that download fails, the previous verified pin is kept.
 - Files hosted on `opensourcephysics.github.io` carry the heading of the license file of the
   `OpenSourcePhysics/resources` repository.
 - `iwant2study.org` entries have none, because its listing publishes no statement.
-- The corpus fetches files only for local testing and never redistributes them.
+- The corpus fetches files only for local testing and never redistributes them. Some experiments are also in
+  [`samples/`](../../samples/README.md), after their own checks, with their licenses.
 
 The census ([library-census.json](library-census.json)) records the following:
 
@@ -249,6 +250,9 @@ validation run ([44978631660](https://github.com/mgradwohl/MoTrack/actions/runs/
 undefined behaviour needs `known_issues`: Windows' debug CRT stopped all 12 affected experiments, while
 Linux glibc aborted on four (`double free or corruption`) and opened the rest.
 
+The `linux` rows were regenerated on 2026-12-07, after the fixes for #212 and #224 (#321). The `windows` rows
+are still from 2026-11-21 and show the older results until they are regenerated on Windows.
+
 <!-- library-census:start -->
 
 Generated from manifest refresh 2026-11-21 by `python tools/corpus.py library-census`; see `library-census.json` for every experiment.
@@ -265,10 +269,9 @@ Generated from manifest refresh 2026-11-21 by `python tools/corpus.py library-ce
 | Data functions | 1057 in 133 projects |
 | Archive member types (experiments) | trk (492), html (295), png (295), mp4 (245), pdf (77), jpg (63), mov (13), docx (8), … 13 more |
 | Tabs per experiment (experiments) | 1 (480), 2 (6), 3 (3), 4 (2), 0 (1) |
-| MoTrack desktop open, linux (experiments) | opened (445), rejected (47) |
-| MoTrack open failures, linux (excluding known issues) | Choose a Tracker or MoTrack project file. (33), Invalid or unsupported Tracker archive. (6), Invalid Tracker XML. (4), Expected a TrackerPanel project. (2), Invalid Tracker numeric property. (2) |
-| Unsupported tracks reported, linux (experiments) | CoordAxes (444), TapeMeasure (408), DynamicParticle (191), AnalyticParticle (74), Protractor (28), Calibration (23), DynamicParticlePolar (23), LineProfile (18), CenterOfMass (9), PerspectiveTrack (5), … 5 more |
-| ZIP experiments renamed .trz, linux | opened (33) |
+| MoTrack desktop open, linux (experiments) | opened (487), rejected (5) |
+| MoTrack open failures, linux (excluding known issues) | Invalid Tracker XML at line 10: No OSP root object in the first 10 lines. (1), Invalid Tracker numeric property. (1), No Tracker project in this archive could be read. CM_Breaklookang_analysis_CM_Breaklookang.trk: Invalid Tracker XML at line 753: The document is not valid UTF-8. It reads as Windows-1252 text, which Tracker's File &gt; Export &gt; Tracker file writes on some systems. Convert the file to UTF-8, for example (1), No Tracker project in this archive could be read. RVhimnokkinematics01/RVhimnokkinematics01.trk: Invalid Tracker numeric property. (1), No file listed in this Tracker tabset could be opened (Bungeemodelenergy.trz!/Bungeemodelenergy.trk: not found). (1) |
+| Unsupported tracks reported, linux (experiments) | CoordAxes (486), TapeMeasure (450), DynamicParticle (202), AnalyticParticle (75), Calibration (39), LineProfile (34), Protractor (28), DynamicParticlePolar (24), CenterOfMass (11), PerspectiveTrack (5), … 6 more |
 | MoTrack desktop open, windows (experiments) | opened (445), rejected (47) |
 | MoTrack open failures, windows (excluding known issues) | Choose a Tracker or MoTrack project file. (33), Invalid or unsupported Tracker archive. (6), Invalid Tracker XML. (4), Expected a TrackerPanel project. (2), Invalid Tracker numeric property. (2) |
 | Unsupported tracks reported, windows (experiments) | CoordAxes (444), TapeMeasure (408), DynamicParticle (191), AnalyticParticle (74), Protractor (28), Calibration (23), DynamicParticlePolar (23), LineProfile (18), CenterOfMass (9), PerspectiveTrack (5), … 5 more |

@@ -29,10 +29,11 @@ to MoTrack. It is the only review checklist; agent entry points link here.
 - Require finite values, safe bounds/conversions, and defined behavior for empty or degenerate inputs.
   Use explicit tolerances for scientific comparisons; preserve uncertainty/missing values.
 - Compare changed scientific algorithms or legacy interpretations with a pinned reference and record
-  intentional differences. Newly supported `.trk`/`.trz` writes require validation in the Java app,
-  including edited values, untouched content, media, and dependent objects. Apply the
-  [round-trip acceptance criteria](migration-plan.md#tracker-round-trip-compatibility), including a
-  native save/reopen and partial failures when writing the companion and standard files together.
+  intentional differences. Compare newly supported reading of `.trk`/`.trz` with the Java app. Each edit must
+  survive saving as `.motrack` and opening again, with untouched and unknown content, media and dependent
+  objects. Apply the [saving rules](migration-plan.md#saving-and-tracker-files), including failed saves and the
+  recovery of older paired saves. Tracker writes are not extended; until they are removed, a change that
+  affects them still needs its present checks.
 - Cache keys must cover every input that affects the result, including document/decoder generation,
   frame identity, orientation, calibration, and requested units. Bound cache and archive resource use.
 

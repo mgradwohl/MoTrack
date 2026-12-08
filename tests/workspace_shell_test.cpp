@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -31,6 +32,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextDocument>
+#include <QWindow>
 #include <gtest/gtest.h>
 
 #include <functional>
@@ -425,6 +427,44 @@ TEST(WorkspaceShell, ShowsTextFromFilesExactlyAsWritten)
     ASSERT_TRUE(editMass(window, 7));
     const auto question = cancelledQuestion([&] { EXPECT_FALSE(window.closeSource(source)); });
     EXPECT_TRUE(question.contains(WRITTEN)) << question.toStdString();
+}
+
+TEST(WorkspaceShell, NamesWithAmpersandsAndUnsavedMarksAreShownAsWrittenWithoutShortcuts)
+{
+    // Qt reads '&' in tab and menu text as a shortcut mark, and "[*]" in a window title as the unsaved-changes mark
+    // (#458). Windows file names cannot contain '*', so there the title is checked with '&' only.
+#ifdef _WIN32
+    const QString name = "Lab A & C&D";
+#else
+    const QString name = "Lab A & C&D [*]";
+#endif
+    const auto file = name + ".motrack";
+    QTemporaryDir temporary;
+    motrack::WorkspaceWindow window;
+    window.show();
+    ASSERT_TRUE(openProject(window, nativeCopy(temporary, name)));
+    const auto escaped = QString(file).replace('&', "&&");
+
+    EXPECT_EQ(tabs(window)->tabText(0), escaped);
+    EXPECT_TRUE(QKeySequence::mnemonic(tabs(window)->tabText(0)).isEmpty());
+    ASSERT_NE(window.windowHandle(), nullptr);
+    EXPECT_EQ(window.windowHandle()->title(), file + QString::fromUtf8(" — MoTrack"));
+
+    auto* menu = window.findChild<QMenu*>("workspaceExperimentsMenu");
+    ASSERT_NE(menu, nullptr);
+    const auto source = window.context()->session().sources().front();
+    Q_EMIT window.context()->inputOpened(QUuid::createUuid(), source, {}, {{.member = "x&&y&z.trk", .reason = "Broken."}});
+    Q_EMIT menu->aboutToShow();
+    ASSERT_EQ(menu->actions().size(), 2);
+    EXPECT_EQ(menu->actions().front()->text(), escaped);
+    EXPECT_EQ(menu->actions().back()->text(), escaped + QString::fromUtf8(" — x&&&&y&&z.trk (could not be read)"));
+    for (const auto* action : menu->actions())
+        EXPECT_TRUE(QKeySequence::mnemonic(action->text()).isEmpty()) << action->text().toStdString();
+
+    // An edit adds the unsaved mark after the name; the name itself stays as written.
+    ASSERT_TRUE(editMass(window, 7));
+    EXPECT_TRUE(QTest::qWaitFor([&] { return tabs(window)->tabText(0) == escaped + " *"; })) << tabs(window)->tabText(0).toStdString();
+    EXPECT_TRUE(window.windowHandle()->title().startsWith(file)) << window.windowHandle()->title().toStdString();
 }
 
 TEST(WorkspaceShell, AQuestionOfAnEditorShowsItsTextExactlyAsWritten)

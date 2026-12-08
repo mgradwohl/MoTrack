@@ -19,7 +19,8 @@ class WorkspaceServices final : public QObject
     Q_OBJECT
 
   public:
-    WorkspaceServices();
+    /// Without a worker, the services make their own. Its reader can be replaced, for example in a test.
+    explicit WorkspaceServices(std::shared_ptr<MovieWorker> worker = {});
     ~WorkspaceServices() override;
     /// One active decode plus one replaceable pending request per document, in fair document order.
     /// Replacing one document's request never cancels another's request.

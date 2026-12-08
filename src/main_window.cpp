@@ -1606,16 +1606,18 @@ void MainWindow::refreshPlot()
     // The plot still reads the legacy view (B3.4a), where the track is found by its identity.
     const auto& masses = viewProject().pointMasses;
     const auto plotted = m_PlottedTrack ? std::ranges::find(masses, m_PlottedTrack->track.value, &PointMass::id) : masses.end();
-    const auto first = static_cast<std::size_t>(viewProject().clip.firstFrame);
-    const auto offset = viewDocument().alignMovieToClip && first < viewDocument().movieFrameTimes.size()
-                            ? viewProject().clip.startTimeMs / 1000.0 - viewDocument().movieFrameTimes.at(first)
-                            : 0.0;
+    // Tracker stretches a movie's times by its saved frame duration (#483): start time + scale * (t - t[first]).
+    const auto timing = moviePlotTiming(model::savedMovieFrameDuration(viewDocument().project),
+                                        viewProject().clip,
+                                        viewDocument().movieFrameTimes,
+                                        viewDocument().alignMovieToClip);
     auto series = plotted != masses.end() ? measurementPlot(viewProject(),
                                                             static_cast<std::size_t>(plotted - masses.begin()),
                                                             quantity,
                                                             viewDocument().movieFrameTimes,
-                                                            offset,
-                                                            viewDocument().movieTimeBase)
+                                                            timing.offsetSeconds,
+                                                            viewDocument().movieTimeBase,
+                                                            timing.scale)
                                           : PlotSeries{};
     const auto timeUnit = QString::fromStdString(series.timeUnit);
     const auto horizontal = series.timed ? tr("Time (%1)").arg(timeUnit) : tr("Frame");
