@@ -3842,6 +3842,7 @@ TEST(CurveFit, CorrectedExponentialCallsOnlyAJumpWithinRoundingExact)
             {
                 SCOPED_TRACE(testing::Message() << jitter << (growth ? " growth " : " decay ") << static_cast<int>(start));
                 std::vector<double> y;
+                y.reserve(9);
                 for (int i = 0; i < 9; ++i)
                 {
                     y.push_back((growth ? i == 8 : i == 0) ? 1001.0 : 1000.0 + (jitter * std::sin((1.7 * i) + 0.3)));
