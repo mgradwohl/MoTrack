@@ -6,6 +6,7 @@
 #include "science/motion/timestamp_precision.hpp"
 #include "video_reader.hpp"
 
+#include <QFile>
 #include <QImage>
 
 #include <cstddef>
@@ -19,6 +20,35 @@ struct SwsContext;
 
 namespace motrack::detail
 {
+
+/// The movie's file and whether reading it has failed (#477). FFmpeg can go on after a failed read: it passes on
+/// the packet that the failure cut short, or continues at a later place. So the first failure is final here.
+/// Nothing more is read, and the reader reports it instead of using what FFmpeg makes of it.
+struct MovieSource
+{
+    std::unique_ptr<QFile> file;
+    /// The size when the file was opened. An end before it is a failure, not the end of the movie.
+    qint64 size = 0;
+    bool failed = false;
+};
+
+/// No supported movie has data from here on (16 TiB). Some file systems refuse to seek to or read at such positions, which
+/// a demuxer can ask for, from damaged data for example.
+inline constexpr qint64 POSITION_LIMIT = qint64{1} << 44;
+/// Some file systems have no files that are larger than this, and refuse to seek to here. In a file that was smaller when it
+/// was opened, and is not known to have reached this size, such a refused seek is no failure.
+inline constexpr qint64 FIRST_REFUSABLE_SEEK = (qint64{1} << 32) - 1;
+
+/// FFmpeg's read callback for a MovieSource. From POSITION_LIMIT on, it returns AVERROR_EOF and does not touch the file.
+/// Before it, every failed read is a failure of the source, whatever size the file has or reports. So is an end before the
+/// size from the opening, and a read that reaches the limit.
+[[nodiscard]] int readBytes(void* source, std::uint8_t* buffer, int size);
+/// FFmpeg's seek callback for a MovieSource. For AVSEEK_SIZE, it returns the present size, but at least the one from the
+/// opening. A position before the start, and modes other than SEEK_SET and AVSEEK_SIZE, give EINVAL. They are no failure of
+/// the source, because a demuxer can ask for them. A seek that the file system refuses gives EIO. It is no failure from
+/// POSITION_LIMIT on, or from FIRST_REFUSABLE_SEEK on if the size from the opening is known and smaller than that, and the
+/// present size is smaller as well. Any other refused seek is a failure.
+[[nodiscard]] std::int64_t seekBytes(void* source, std::int64_t offset, int whence);
 
 /// Row stride and allocation size, in bytes, of an RGBA destination for swscale.
 struct RgbaLayout
