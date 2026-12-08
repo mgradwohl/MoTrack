@@ -2865,6 +2865,40 @@ TEST(CurveFit, CorrectedExponentialUncertaintiesAreRightAtVeryFastRates)
     }
 }
 
+TEST(CurveFit, CorrectedExponentialUncertaintiesAtSlowRatesKeepTheirSmallTerms)
+{
+    // Slow decays with much noise, where B times the range of x is below 1. The expected values come from 60 digits, with
+    // the full second derivatives at the exact minimum. Without the deviations in the second derivative by B, the
+    // uncertainties were up to 10 % off; without the uncertainty of the mean in C's, it was 8e-4 off (#426, two terms
+    // that no test caught).
+    struct Case
+    {
+        std::vector<double> y;
+        double rate;
+        std::array<double, 3> sigmas;
+    };
+    const std::vector<Case> cases = {
+        {.y = {0.966334, 0.883762, 0.725949, 0.607803, 0.594723},
+         .rate = -0.207643749242,
+         .sigmas = {0.481840083, 0.2082851946, 0.4961922637}},
+        {.y = {1.18188, 0.728936, 0.547433, 0.136337, 0.0271924},
+         .rate = -0.224599176875,
+         .sigmas = {0.928175121, 0.1661765874, 0.9611914017}},
+    };
+    for (const auto& [y, rate, sigmas] : cases)
+    {
+        SCOPED_TRACE(rate);
+        const FitResult result = fitCurve(builtInFit(BuiltInFit::Exponential), grid(0, 1, y.size()), y);
+        ASSERT_EQ(result.status, FitStatus::Fitted);
+        EXPECT_NEAR(result.parameters[1] / rate, 1, 1e-6);
+        for (std::size_t i = 0; i < 3; ++i)
+        {
+            ASSERT_EQ(result.uncertaintyStatus[i], UncertaintyStatus::Estimated) << i;
+            EXPECT_NEAR(result.uncertainties[i] / sigmas[i], 1, 1e-6) << i;
+        }
+    }
+}
+
 TEST(CurveFit, CorrectedExponentialWithAFixedValueIsFittedOnlyAtItsMinimum)
 {
     // The returned values must be at a minimum, and not only their rate. The best values come from 50 digits, without
