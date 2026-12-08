@@ -104,6 +104,20 @@ QString plainToolTip(const QString& text)
     return Qt::mightBeRichText(text) ? Qt::convertFromPlainText(text) : text;
 }
 
+/// Tab or menu text that shows @p text exactly as written. Qt reads '&' there as the mark of a keyboard shortcut and
+/// shows "&&" as '&' (#458).
+QString literalMnemonicText(QString text)
+{
+    return text.replace('&', QStringLiteral("&&"));
+}
+
+/// Window-title text that shows @p text exactly as written. Qt reads "[*]" there as the place of the unsaved-changes
+/// mark and shows "[*][*]" as "[*]" (#458).
+QString literalTitleText(QString text)
+{
+    return text.replace(QStringLiteral("[*]"), QStringLiteral("[*][*]"));
+}
+
 /// Window-modal summary without a nested event loop; tests and users dismiss it independently.
 void showProblems(QWidget* parent, const QString& text, const QStringList& problems, const char* name)
 {
@@ -618,10 +632,11 @@ void WorkspaceWindow::beginTabset(const QString& tabset, const std::vector<Tabse
                             "workspaceTabsetMissing");
             if (!alive)
                 return;
-            const auto located =
-                answer == QMessageBox::Yes
-                    ? QFileDialog::getOpenFileName(this, tr("Locate %1").arg(QFileInfo(listed).fileName()), QFileInfo(item.tabset).path())
-                    : QString{};
+            const auto located = answer == QMessageBox::Yes
+                                     ? QFileDialog::getOpenFileName(this,
+                                                                    tr("Locate %1").arg(literalTitleText(QFileInfo(listed).fileName())),
+                                                                    QFileInfo(item.tabset).path())
+                                     : QString{};
             if (!alive)
                 return;
             const auto canonical = located.isEmpty() ? QString{} : QFileInfo(located).canonicalFilePath();
@@ -1593,7 +1608,7 @@ void WorkspaceWindow::addDocuments(const QList<QUuid>& documents)
                 continue;
             auto* page = new QWidget(m_Tabs);
             m_Pages.insert(document, page);
-            const auto index = m_Tabs->addTab(page, documentLabel(document));
+            const auto index = m_Tabs->addTab(page, literalMnemonicText(documentLabel(document)));
             for (const auto side : {QTabBar::LeftSide, QTabBar::RightSide})
                 if (auto* button = m_Tabs->tabBar()->tabButton(index, side))
                     button->setToolTip(tr("Hide view; keep this experiment in the workspace"));
@@ -1627,7 +1642,7 @@ void WorkspaceWindow::createView(QUuid document)
     delete placeholder;
     m_Pages.insert(document, editor);
     m_Views.insert(document, editor);
-    m_Tabs->insertTab(index, editor, documentLabel(document));
+    m_Tabs->insertTab(index, editor, literalMnemonicText(documentLabel(document)));
     for (const auto side : {QTabBar::LeftSide, QTabBar::RightSide})
         if (auto* button = m_Tabs->tabBar()->tabButton(index, side))
             button->setToolTip(tr("Hide view; keep this experiment in the workspace"));
@@ -1759,7 +1774,7 @@ void WorkspaceWindow::refreshLabels()
         const auto source = session.sourceId(view.key());
         const auto index = m_Tabs->indexOf(view.value());
         const auto label = documentLabel(view.key());
-        m_Tabs->setTabText(index, session.isModified(source) ? tr("%1 *").arg(label) : label);
+        m_Tabs->setTabText(index, literalMnemonicText(session.isModified(source) ? tr("%1 *").arg(label) : label));
         m_Tabs->setTabToolTip(index, plainToolTip(session.sourcePath(source)));
     }
     m_Empty->setVisible(m_Tabs->count() == 0);
@@ -1771,7 +1786,7 @@ void WorkspaceWindow::refreshLabels()
     m_SaveAll->setEnabled(!m_Busy && !sources.empty());
     m_SaveTabset->setEnabled(!m_Busy && !sources.empty() && !tabsetOpening());
     const auto current = currentDocument();
-    setWindowTitle(current ? tr("%1[*] — MoTrack").arg(documentLabel(*current)) : tr("MoTrack[*]"));
+    setWindowTitle(current ? tr("%1[*] — MoTrack").arg(literalTitleText(documentLabel(*current))) : tr("MoTrack[*]"));
     setWindowModified(std::ranges::any_of(sources, [&session](QUuid source) { return session.isModified(source); }));
 }
 
@@ -1782,7 +1797,8 @@ void WorkspaceWindow::rebuildExperimentsMenu()
         for (const auto document : m_Context->session().sourceDocuments(source))
         {
             const auto label = documentLabel(document);
-            auto* action = m_ExperimentsMenu->addAction(m_Pages.contains(document) ? label : tr("%1 (hidden)").arg(label));
+            auto* action =
+                m_ExperimentsMenu->addAction(literalMnemonicText(m_Pages.contains(document) ? label : tr("%1 (hidden)").arg(label)));
             action->setData(document);
             action->setCheckable(true);
             action->setChecked(currentDocument() == document);
@@ -1794,7 +1810,7 @@ void WorkspaceWindow::rebuildExperimentsMenu()
         for (const auto& project : m_Unreadable.value(source))
         {
             // Choosing the entry states the reason; the text alone tells keyboard and screen-reader users.
-            auto* action = m_ExperimentsMenu->addAction(tr("%1 — %2 (could not be read)").arg(name, project.member));
+            auto* action = m_ExperimentsMenu->addAction(literalMnemonicText(tr("%1 — %2 (could not be read)").arg(name, project.member)));
             action->setToolTip(plainToolTip(project.reason));
             connect(action,
                     &QAction::triggered,
