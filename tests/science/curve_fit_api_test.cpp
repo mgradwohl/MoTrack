@@ -3726,6 +3726,41 @@ TEST(CurveFit, CorrectedExponentialKeepsAnExactStartForConstantData)
     EXPECT_FALSE(notFinite.status == FitStatus::Fitted && notFinite.parameters == far);
 }
 
+TEST(CurveFit, CorrectedExponentialWithAAndCFixedFindsANarrowValley)
+{
+    // set271 from motrackWindows' random check (#426 item 2): A and C fixed, both wrong on purpose, x far from 0, from
+    // scratch. The rms only changes where A * exp(B * x) reaches the data, so the valley is narrow: 220.55 at B = -0.501,
+    // 566 at -0.5 and 395.585 below about -0.55. The minimizers stop before their tolerance in it, and the move to the
+    // nearest minimum reaches it. B and the rms of the minimum were calculated with 60 digits. The same shape at x from 15
+    // has a wider valley.
+    struct Case
+    {
+        double from;
+        double magnitude;
+        double rate;
+        double rms;
+    };
+    const std::vector<double> y{
+        -1815.3854585912081, -2281.495187112732, -2564.2048475698452, -2735.6782944277875, -2839.679938194236, -2902.7602344115103};
+    for (const auto& [from, magnitude, rate, rms] :
+         {Case{.from = 1000, .magnitude = 2.3278019210086264e+220, .rate = -0.50095048505290252, .rms = 219.97689366160314},
+          Case{.from = 15, .magnitude = 1175619.9296522841, .rate = -0.50315192668559965, .rms = 219.68577545996347}})
+    {
+        SCOPED_TRACE(from);
+        FitFunction function = exponentialWith({magnitude, 0, -2644.6156575860336});
+        FitOptions settings = options(FitDialect::Corrected);
+        settings.fixed = {true, false, true};
+        const FitResult result = fitCurve(function, grid(from, 1, y.size()), y, settings);
+        EXPECT_EQ(result.status, FitStatus::Fitted);
+        EXPECT_NEAR(result.parameters[1], rate, 1e-9);
+        EXPECT_LE(result.rmsDeviation, rms * (1 + 1e-12));
+        EXPECT_EQ(result.parameters[0], magnitude);
+        EXPECT_EQ(result.parameters[2], -2644.6156575860336);
+        ASSERT_GT(result.uncertainties.size(), 1u);
+        EXPECT_GT(result.uncertainties[1], 0);
+    }
+}
+
 TEST(CurveFit, CorrectedExponentialNotImprovedFromALevelStartIsThatStart)
 {
     // The minimizers move to another A with the same deviation as the level start. It is worse than the line, so the

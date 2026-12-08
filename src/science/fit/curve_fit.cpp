@@ -1932,10 +1932,18 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                                         largestDeviation(Curve(function, original, fixed, knownPolynomial), session) == 0);
                 const fit_detail::FixedLevels levels{.magnitude = fixed[0] ? std::optional(original[0]) : std::nullopt,
                                                      .offset = fixed.size() > 2 && fixed[2] ? std::optional(original[2]) : std::nullopt};
-                if (result.status == FitStatus::Fitted && dialect == FitDialect::Corrected && function.builtIn == BuiltInFit::Exponential)
+                if ((result.status == FitStatus::Fitted || result.status == FitStatus::NotConverged) && dialect == FitDialect::Corrected &&
+                    function.builtIn == BuiltInFit::Exponential)
                 {
                     moveToNearestMinimum(points, fitted, !fixed[1], deviation, levels, session);
                     distance = distanceFromBest(points, fitted.values(), !fixed[1], fitted.free().size(), levels, session);
+                    // The minimizers can stop before their tolerance in a narrow valley, as with A fixed and x far from 0
+                    // (set271, #426 item 2). Where the move then reaches the nearest minimum, the result is at a minimum
+                    // like any other, and the checks below decide.
+                    if (result.status == FitStatus::NotConverged && !distance.uncertaintiesWrong && !session.stopped)
+                    {
+                        result.status = FitStatus::Fitted;
+                    }
                 }
                 if (exactConstant)
                 {
