@@ -480,8 +480,39 @@ TEST(CurveFit, FixedParametersKeepTheirValues)
 TEST(CurveFit, EveryFitWithoutAValidPointHasTooFewPoints)
 {
     // No points, and two rows that are both dropped. One of these fits once read the first of no points, which crashed in
-    // both dialects. These results are the same as before the exponential fit was changed (#426).
+    // both dialects. These results are the same as before the exponential fit was changed (#426). A user's function goes
+    // through the same steps after its fit.
     constexpr double NONE = std::numeric_limits<double>::quiet_NaN();
+    FitFunction user;
+    user.expression = "A*exp(B*x)+C";
+    user.parameters = {parameter("A", 1), parameter("B", -1), parameter("C", 0)};
+    user.model = [](double x, std::span<const double> p)
+    {
+        return (p[0] * std::exp(p[1] * x)) + p[2];
+    };
+    for (const FitDialect dialect : DIALECTS)
+    {
+        for (const FitStart start : {FitStart::FromScratch, FitStart::FromCurrent})
+        {
+            for (const bool dropped : {false, true})
+            {
+                for (const bool fixedFirst : {false, true})
+                {
+                    SCOPED_TRACE(testing::Message() << "user " << static_cast<int>(dialect) << ' ' << static_cast<int>(start) << ' '
+                                                    << dropped << ' ' << fixedFirst);
+                    FitOptions settings = options(dialect, start);
+                    settings.fixed = {fixedFirst, false, false};
+                    const std::vector<double> x = dropped ? std::vector<double>{NONE, 1} : std::vector<double>{};
+                    const std::vector<double> y = dropped ? std::vector<double>{1, NONE} : std::vector<double>{};
+                    const FitResult result = fitCurve(user, x, y, settings);
+                    EXPECT_EQ(result.status, FitStatus::TooFewPoints);
+                    EXPECT_TRUE(std::isnan(result.rmsDeviation));
+                    EXPECT_TRUE(result.uncertainties.empty());
+                    EXPECT_TRUE(result.uncertaintyBand.empty());
+                }
+            }
+        }
+    }
     for (const BuiltInFit kind : {BuiltInFit::Line,
                                   BuiltInFit::Parabola,
                                   BuiltInFit::Cubic,
