@@ -748,14 +748,22 @@ TEST(TrackerArchive, NeverNamesAMemberAfterARecordThatLibarchiveRefuses)
 {
     // ZIP64 records that libarchive does not accept: the locator counts no disks, or the end record gives no size. It
     // reads the classic directory instead, before them: experiment.trk and video.png. The ZIP64 one names a decoy,
-    // other.trk, whose Unicode Path field names video.png. Found by the second review of #378.
+    // other.trk, whose Unicode Path field names video.png. Found by the second review of #378. And the reverse: libarchive
+    // does not check the ZIP64 end record's signature, so without it, it reads the ZIP64 directory (third review).
     QTemporaryDir temporary;
     ASSERT_TRUE(temporary.isValid());
     const auto path = temporary.filePath("refused-zip64.trz");
-    for (const auto& [disks, recordSize] :
-         {std::pair<quint32, std::optional<quint64>>(0, 44), std::pair<quint32, std::optional<quint64>>(1, 0)})
+    struct Layout
     {
-        SCOPED_TRACE(testing::Message() << disks << " disks, record size " << recordSize.value_or(44));
+        quint32 disks;
+        std::optional<quint64> recordSize;
+        bool signature;
+    };
+    for (const auto& [disks, recordSize, signature] : {Layout{.disks = 0, .recordSize = 44, .signature = true},
+                                                       Layout{.disks = 1, .recordSize = 0, .signature = true},
+                                                       Layout{.disks = 1, .recordSize = std::nullopt, .signature = false}})
+    {
+        SCOPED_TRACE(testing::Message() << disks << " disks, record size " << recordSize.value_or(44) << ", signature " << signature);
         ZipRecords decoy;
         decoy.add("experiment.trk", "<object/>");
         decoy.add("video.png", "<rogue/>");
@@ -775,13 +783,20 @@ TEST(TrackerArchive, NeverNamesAMemberAfterARecordThatLibarchiveRefuses)
             decoyAt = static_cast<quint32>(at); // the last local record is the decoy
         for (int i = 0; i < 4; ++i)
             zip64Directory[otherRecord + 42 + i] = static_cast<char>((decoyAt >> (8 * i)) & 0xffU);
+        // libarchive reads the real directory: through the classic end record where it refuses the ZIP64 one, else
+        // through the ZIP64 one. The other end record gives the decoy.
+        const QByteArray& zip64Read = signature ? zip64Directory : classic.directory;
+        const QByteArray& classicRead = signature ? classic.directory : zip64Directory;
         QByteArray bytes = decoy.body;
         const auto zip64At = bytes.size();
-        bytes += zip64Directory + "PK\x06\x06";
+        bytes += zip64Read + "PK\x06\x06";
         const auto classicAt = bytes.size();
-        bytes += classic.directory;
+        bytes += classicRead + "PK\x06\x06";
         const auto recordsAt = bytes.size();
-        bytes += ZipRecords::zip64Records(recordsAt, 2, zip64Directory.size(), zip64At, 0, recordSize, disks);
+        auto records = ZipRecords::zip64Records(recordsAt, 2, zip64Read.size(), zip64At, 0, recordSize, disks);
+        if (!signature)
+            records.replace(0, 4, "XXXX");
+        bytes += records;
         bytes += classic.end(2, bytes.size() - classicAt, classicAt);
         ASSERT_TRUE(writeBytes(path, bytes));
         const auto archive = motrack::TrackerArchive::open(path);

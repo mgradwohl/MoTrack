@@ -158,9 +158,10 @@ std::optional<std::vector<StoredMember>> storedMembers(const QString& path)
     }
     if (end < 0)
         return std::nullopt;
-    // libarchive's checks of the classic end record (read_eocd) and of the ZIP64 records (read_zip64_eocd). An accepted
-    // ZIP64 end record wins, and its directory offset is used as it is. Otherwise bytes before the archive move every
-    // recorded offset by the same amount. Without either, libarchive opens nothing.
+    // libarchive's checks of the classic end record (read_eocd) and of the ZIP64 records (read_zip64_eocd), and no more:
+    // it does not check the ZIP64 signature. An accepted ZIP64 end record wins, and its directory offset is used as it
+    // is. Otherwise bytes before the archive move every recorded offset by the same amount. Without either, libarchive
+    // opens nothing.
     const quint64 position = tailOffset + static_cast<quint64>(end);
     const quint64 size = littleEndian<quint32>(*tail, end + 12);
     const quint64 recorded = littleEndian<quint32>(*tail, end + 16);
@@ -174,9 +175,8 @@ std::optional<std::vector<StoredMember>> storedMembers(const QString& path)
         const auto at = littleEndian<quint64>(*tail, locator + 8);
         const auto head = readBytes(file, at, 56);
         const quint64 length = head ? littleEndian<quint64>(*head, 4) : 0;
-        if (head && littleEndian<quint32>(*head, 0) == 0x06064b50U && length >= 44 && length <= 16384 - 12 &&
-            readBytes(file, at, length + 12) && littleEndian<quint32>(*head, 16) == 0 && littleEndian<quint32>(*head, 20) == 0 &&
-            littleEndian<quint64>(*head, 24) == littleEndian<quint64>(*head, 32))
+        if (head && length >= 44 && length <= 16384 - 12 && readBytes(file, at, length + 12) && littleEndian<quint32>(*head, 16) == 0 &&
+            littleEndian<quint32>(*head, 20) == 0 && littleEndian<quint64>(*head, 24) == littleEndian<quint64>(*head, 32))
         {
             zip64Start = littleEndian<quint64>(*head, 48);
         }
