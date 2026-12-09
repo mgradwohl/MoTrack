@@ -1188,10 +1188,13 @@ std::size_t ignoredPointMassSteps(const TrackerDocument& document)
             {
                 continue;
             }
+            // A frame marked since then, in MoTrack, no longer lacks its mark.
+            const auto* current = std::get_if<PointMassState>(object.value.get());
             const auto dropped = droppedSlots(*loaded.frames, shift);
             for (const auto* frame : trackFrames(source, *loaded.frames))
             {
-                count += loadedFrame(frame->element, dropped) && !pointMassMark(frame->data) ? 1 : 0;
+                const auto number = loadedFrame(frame->element, dropped);
+                count += number && !pointMassMark(frame->data) && (current == nullptr || current->marks.find(*number) == nullptr) ? 1 : 0;
             }
         }
         catch (const Refusal&)

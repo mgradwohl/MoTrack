@@ -489,9 +489,13 @@ migrated body already holds the current reading, and an outdated one keeps its e
 - **Steps without a position (#229):** `XMLControlElement.getDouble` reads a missing, unreadable or NaN point-mass
   coordinate as NaN, and `PointMass.refreshData` removes such a step, so the frame has no mark; Tracker 6.3.5 keeps
   that after saving. Import reads these steps, and infinite ones, which Tracker keeps but MoTrack cannot show, as no
-  mark, and `ignoredPointMassSteps` counts them for the open message. No new `trackerReading`: every earlier reader
-  refused a source with such a step, so no stored document follows another reading of one. Vector steps with
-  non-finite values are still refused.
+  mark, and `ignoredPointMassSteps` counts those whose frame still has no mark for the open message. Tracker also
+  removes such a frame from `keyFrames`; MoTrack keeps the saved keys, which Tracker drops again when it loads them.
+  No new `trackerReading`: every earlier reader refused a source with such a step in a loaded slot (one that a frame
+  shift drops, or that a later duplicate replaces, read the same before), so no stored document follows another
+  reading of one. An older MoTrack that opens a document saved with such a source refuses its baseline and opens it
+  native-only, with export refused, as for any baseline it cannot read; no mark is lost. A new revision would have made
+  it refuse the file instead. Vector steps with non-finite values are still refused.
 Loader defaults (#214) and the time-unit recovery apply as they do now. Documents without known associations
 keep native-only editing and refuse standard export with the re-import note.
 

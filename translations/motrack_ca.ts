@@ -119,6 +119,7 @@
     <message><source>%1 is already open.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 ja és obert.</translation></message>
     <message><source>Checking %1…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">S'està comprovant %1…</translation></message>
     <message><source>MoTrack and Tracker projects (*.motrack *.trk *.trz *.zip)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Projectes de MoTrack i Tracker (*.motrack *.trk *.trz *.zip)</translation></message>
+    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform></translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -351,7 +352,6 @@
     <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">El nom d’una trajectòria no pot ser “null”, perquè els fitxers de Tracker ho llegeixen com a absència de nom.</translation></message>
     <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">El nom d’una trajectòria pot tenir com a màxim 4096 caràcters.</translation></message>
     <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">El nom d’una trajectòria no pot contenir caràcters invisibles, com ara tabulacions o salts de línia.</translation></message>
-    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform></translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

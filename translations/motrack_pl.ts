@@ -119,6 +119,7 @@
     <message><source>%1 is already open.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Plik %1 jest już otwarty.</translation></message>
     <message><source>Checking %1…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Sprawdzanie %1…</translation></message>
     <message><source>MoTrack and Tracker projects (*.motrack *.trk *.trz *.zip)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Projekty MoTrack i Tracker (*.motrack *.trk *.trz *.zip)</translation></message>
+    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform><numerusform></numerusform></translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -351,7 +352,6 @@
     <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Nazwa ścieżki nie może brzmieć „null”, ponieważ pliki Trackera odczytują to jako brak nazwy.</translation></message>
     <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Nazwa ścieżki może mieć najwyżej 4096 znaków.</translation></message>
     <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Nazwa ścieżki nie może zawierać niewidocznych znaków, takich jak tabulatory lub podziały wierszy.</translation></message>
-    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform><numerusform></numerusform></translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

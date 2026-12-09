@@ -218,7 +218,6 @@
     <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">El nombre de una trayectoria no puede ser «null», porque los archivos de Tracker lo leen como ausencia de nombre.</translation></message>
     <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">El nombre de una trayectoria puede tener como máximo 4096 caracteres.</translation></message>
     <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">El nombre de una trayectoria no puede contener caracteres invisibles, como tabulaciones o saltos de línea.</translation></message>
-    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform></translation></message>
   </context>
   <context>
     <name>PositionPlot</name>
@@ -795,6 +794,13 @@
         <source>MoTrack and Tracker projects (*.motrack *.trk *.trz *.zip)</source>
         <translatorcomment>Machine translation; review before marking finished.</translatorcomment>
         <translation type="unfinished">Proyectos de MoTrack y Tracker (*.motrack *.trk *.trz *.zip)</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n saved step(s) without a position were ignored.</source>
+        <translation type="unfinished">
+            <numerusform></numerusform>
+            <numerusform></numerusform>
+        </translation>
     </message>
 </context>
 

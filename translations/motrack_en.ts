@@ -16,12 +16,12 @@
     <message numerus="yes"><source>Closing the window stopped %n requested file(s) from opening.</source><translation><numerusform>Closing the window stopped %n requested file from opening.</numerusform><numerusform>Closing the window stopped %n requested files from opening.</numerusform></translation></message>
     <message numerus="yes"><source>Drop to open %n file(s)</source><translation><numerusform>Drop to open %n file</numerusform><numerusform>Drop to open %n files</numerusform></translation></message>
     <message numerus="yes"><source>%n link(s) to files that are not local will be skipped.</source><translation><numerusform>%n link to a file that is not local will be skipped.</numerusform><numerusform>%n links to files that are not local will be skipped.</numerusform></translation></message>
+    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation><numerusform>%n saved step without a position was ignored.</numerusform><numerusform>%n saved steps without a position were ignored.</numerusform></translation></message>
   </context>
   <context>
     <name>MainWindow</name>
     <message numerus="yes"><source>The Tracker archive omits %n duplicate member(s) with unsafe names.</source><translation><numerusform>The Tracker archive omits %n duplicate member with an unsafe name.</numerusform><numerusform>The Tracker archive omits %n duplicate members with unsafe names.</numerusform></translation></message>
     <message numerus="yes"><source>The Tracker archive keeps %n unextracted member(s) whose names may show the author's folder or user names.</source><translation><numerusform>The Tracker archive keeps %n unextracted member whose name may show the author's folder or user name.</numerusform><numerusform>The Tracker archive keeps %n unextracted members whose names may show the author's folder or user names.</numerusform></translation></message>
-    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation><numerusform>%n saved step without a position was ignored.</numerusform><numerusform>%n saved steps without a position were ignored.</numerusform></translation></message>
   </context>
   <context>
     <name>motrack::CaptureDialog</name>

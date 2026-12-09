@@ -1062,12 +1062,8 @@ bool MainWindow::applyProject(const QString& path, PreparedProject prepared, con
     }
     m_Session.document.movie = !m_MoviePath.isEmpty();
     activateProject(path);
-    const auto ignored = model::ignoredPointMassSteps(m_Session.document.project);
-    const auto opened =
-        tr("Opened %1 marks. Unsupported tracks: %2.").arg(m_Marks->rowCount()).arg(viewProject().unsupportedTrackTypes.size());
-    // Tracker shows no mark for a step saved without a finite position either (#229).
     statusBar()->showMessage(
-        ignored == 0 ? opened : opened + ' ' + tr("%n saved step(s) without a position were ignored.", nullptr, static_cast<int>(ignored)));
+        tr("Opened %1 marks. Unsupported tracks: %2.").arg(m_Marks->rowCount()).arg(viewProject().unsupportedTrackTypes.size()));
     if (!m_MoviePath.isEmpty())
     {
         scheduleMovieIndex(m_MoviePath, false);

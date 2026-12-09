@@ -4,7 +4,9 @@
 #include "legacy_project.hpp"
 #include "legacy_view.hpp"
 #include "model/codecs.hpp"
+#include "model/commands.hpp"
 #include "model/descriptors.hpp"
+#include "model/document_history.hpp"
 
 #include <gtest/gtest.h>
 
@@ -448,6 +450,14 @@ TEST(TrackerDocument, ImportsStepsWithoutAFinitePositionAsNoMark)
     state->marks.forEach([&](std::int32_t frame, const motrack::model::FrameElement<motrack::model::Mark>& /*mark*/)
                          { frames.push_back(frame); });
     EXPECT_EQ(frames, (std::vector<std::int32_t>{0, 5}));
+    EXPECT_EQ(ignoredPointMassSteps(document), 4U);
+    // A frame marked since then no longer counts.
+    auto marked = document;
+    motrack::model::DocumentHistory history;
+    const auto command = motrack::model::setMark(marked, object.id, 1, Mark{.x = 2.0, .y = 2.0});
+    ASSERT_TRUE(command);
+    ASSERT_TRUE(history.apply(marked, *command));
+    EXPECT_EQ(ignoredPointMassSteps(marked), 3U);
     EXPECT_EQ(ignoredPointMassSteps(document), 4U);
     const auto legacy = motrack::parseLegacyProject(xml);
     ASSERT_EQ(legacy.pointMasses.size(), 1U);
