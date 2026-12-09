@@ -2294,6 +2294,37 @@ TEST(CurveFit, CorrectedExponentialShowsNoUncertaintyOfBWithoutAnUpperLimitForIt
     }
 }
 
+TEST(CurveFit, CorrectedExponentialWithAFixedAAlsoShowsNoUncertaintyOfBWithoutAnUpperLimit)
+{
+    // The data of the test above, with A fixed at 8, so 6 degrees of freedom. The limit is a jump at x = 0, with the
+    // other points at the best C. F is 3.700 for the first and 8.121 for the second (separate golden search); a jump gives
+    // 6.333 or more in 2.275 % of the data sets. The rule also applies where something is fixed (#426, a rule that no test
+    // caught).
+    for (const auto& [second, rate, determined] : {std::tuple(2.2, -3.584805, false), std::tuple(2.3, -3.201910, true)})
+    {
+        for (const bool growth : {false, true})
+        {
+            SCOPED_TRACE(testing::Message() << second << (growth ? " growth" : " decay"));
+            std::vector<double> x;
+            x.reserve(8);
+            for (int i = 0; i < 8; ++i)
+            {
+                x.push_back(growth ? -i : i);
+            }
+            const std::vector<double> y{10, second, 2.1, 1.9, 2, 1.8, 2.1, 2};
+            FitOptions settings = options(FitDialect::Corrected, FitStart::FromCurrent);
+            settings.fixed = {true, false, false};
+            const FitResult result = fitCurve(exponentialWith({8, growth ? 2.0 : -2.0, 2}), x, y, settings);
+            EXPECT_EQ(result.status, FitStatus::Fitted);
+            EXPECT_NEAR(result.parameters[1], growth ? -rate : rate, 1e-5);
+            ASSERT_EQ(result.uncertaintyStatus.size(), 3u);
+            EXPECT_EQ(result.uncertaintyStatus[1], determined ? UncertaintyStatus::Estimated : UncertaintyStatus::Undetermined);
+            EXPECT_EQ(result.uncertaintyStatus[2], UncertaintyStatus::Estimated);
+            EXPECT_EQ(result.uncertaintyBand.empty(), !determined);
+        }
+    }
+}
+
 TEST(CurveFit, CorrectedExponentialFindsVeryFastRates)
 {
     // B and its uncertainty from 60 digits (the uncertainty from the linearized covariance), without this code. The search
