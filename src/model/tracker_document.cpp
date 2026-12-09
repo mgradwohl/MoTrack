@@ -67,6 +67,18 @@ double coordinate(const Read<double>& value)
 
 template <typename T> using Indexed = std::vector<std::pair<std::int32_t, FrameElement<T>>>;
 
+/// A point-mass step as Tracker shows it: XMLControlElement.getDouble reads a missing, unreadable or NaN coordinate as
+/// NaN, and PointMass.refreshData removes a step with a NaN position, so the frame has no mark (#229). Tracker keeps an
+/// infinite one; MoTrack cannot show it and leaves the frame without a mark too (see `ignoredPointMassSteps`).
+std::optional<Mark> pointMassMark(const tracker::PointMassFrameData& data)
+{
+    if (!data.x || !data.y || !std::isfinite(*data.x) || !std::isfinite(*data.y))
+    {
+        return std::nullopt;
+    }
+    return Mark{.x = *data.x, .y = *data.y};
+}
+
 /// Frames in file order, sorted by frame; a repeated frame is refused with `duplicate`.
 template <typename T> FrameSeries<T> series(Indexed<T> frames, std::string_view duplicate)
 {
@@ -143,7 +155,8 @@ std::optional<std::int32_t> loadedFrame(const tracker::ArrayElement& element, st
     return dropped && index >= *dropped ? std::optional(index - *dropped) : std::nullopt;
 }
 
-/// A track's frames by Tracker's loaded frame number; `decode` reads one kept frame's value.
+/// A track's frames by Tracker's loaded frame number; `decode` reads one kept frame's value, or none for a frame that
+/// Tracker loads without a value.
 template <typename T, typename Data, typename Decode>
 FrameSeries<T> trackSeries(
     const osp::Source& source, const tracker::FrameArray<Data>& array, std::int32_t shift, Decode decode, std::string_view duplicate)
@@ -154,7 +167,17 @@ FrameSeries<T> trackSeries(
     {
         if (const auto number = loadedFrame(frame->element, dropped))
         {
-            elements.emplace_back(*number, FrameElement<T>{.value = decode(frame->data), .node = frame->element.property});
+            if constexpr (std::is_same_v<std::invoke_result_t<Decode, const Data&>, std::optional<T>>)
+            {
+                if (auto value = decode(frame->data))
+                {
+                    elements.emplace_back(*number, FrameElement<T>{.value = std::move(*value), .node = frame->element.property});
+                }
+            }
+            else
+            {
+                elements.emplace_back(*number, FrameElement<T>{.value = decode(frame->data), .node = frame->element.property});
+            }
         }
     }
     return series(std::move(elements), duplicate);
@@ -169,11 +192,7 @@ PointMassState pointMass(const osp::Source& source, const tracker::PointMassLoad
             source,
             *loaded.frames,
             shift,
-            [](const tracker::PointMassFrameData& data)
-            {
-                const auto x = coordinate(data.x);
-                return Mark{.x = x, .y = coordinate(data.y)};
-            },
+            [](const tracker::PointMassFrameData& data) { return pointMassMark(data); },
             "Duplicate Tracker point mass frame.");
     }
     return state;
@@ -1143,6 +1162,47 @@ std::shared_ptr<const BaselinePointMass> baselineReading(const TrackerDocument& 
         readings.entries.insert_or_assign(id, BaselineReadings::Entry{.shift = shift, .reading = reading});
     }
     return reading;
+}
+
+std::size_t ignoredPointMassSteps(const TrackerDocument& document)
+{
+    if (document.associations() != Associations::Known || !document.baseline())
+    {
+        return 0;
+    }
+    const auto* clip = findSingleton(document.objects(), Role::Clip);
+    const auto* clipState = clip ? std::get_if<ClipState>(clip->value.get()) : nullptr;
+    const auto shift = clipState ? trackFrameShift(*clipState) : 0;
+    const auto& source = *document.baseline();
+    std::size_t count = 0;
+    for (const auto& object : document.objects())
+    {
+        if (object.role != Role::Track || object.state != ObjectState::Live || object.family() != Family::PointMass || !object.binding)
+        {
+            continue;
+        }
+        try
+        {
+            const auto loaded = tracker::loadPointMass(source, *object.binding);
+            if (!loaded.frames)
+            {
+                continue;
+            }
+            // A frame marked since then, in MoTrack, no longer lacks its mark.
+            const auto* current = std::get_if<PointMassState>(object.value.get());
+            const auto dropped = droppedSlots(*loaded.frames, shift);
+            for (const auto* frame : trackFrames(source, *loaded.frames))
+            {
+                const auto number = loadedFrame(frame->element, dropped);
+                count += number && !pointMassMark(frame->data) && (current == nullptr || current->marks.find(*number) == nullptr) ? 1 : 0;
+            }
+        }
+        catch (const Refusal&)
+        {
+            continue; // Unreachable: importing the same baseline typed this object.
+        }
+    }
+    return count;
 }
 
 std::optional<PointMassState> baselinePointMass(const TrackerDocument& document, ObjectId id)

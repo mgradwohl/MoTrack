@@ -16,6 +16,7 @@
     <message numerus="yes"><source>Closing the window stopped %n requested file(s) from opening.</source><translation><numerusform>Closing the window stopped %n requested file from opening.</numerusform><numerusform>Closing the window stopped %n requested files from opening.</numerusform></translation></message>
     <message numerus="yes"><source>Drop to open %n file(s)</source><translation><numerusform>Drop to open %n file</numerusform><numerusform>Drop to open %n files</numerusform></translation></message>
     <message numerus="yes"><source>%n link(s) to files that are not local will be skipped.</source><translation><numerusform>%n link to a file that is not local will be skipped.</numerusform><numerusform>%n links to files that are not local will be skipped.</numerusform></translation></message>
+    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation><numerusform>%n saved step without a position was ignored.</numerusform><numerusform>%n saved steps without a position were ignored.</numerusform></translation></message>
   </context>
   <context>
     <name>MainWindow</name>

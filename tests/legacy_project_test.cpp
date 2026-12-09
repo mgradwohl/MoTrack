@@ -251,7 +251,10 @@ TEST(LegacyProject, RejectsInvalidMarks)
                  motrack::ProjectError);
     EXPECT_THROW(motrack::parseLegacyProject(projectWithMarks("<property name='invalid'>" + position + "</property>")),
                  motrack::ProjectError);
-    EXPECT_THROW(motrack::parseLegacyProject(projectWithMarks("<property name='[1]'><object/></property>")), motrack::ProjectError);
+    // A step without x and y: Tracker reads both as NaN and removes the step (#229).
+    const auto empty = motrack::parseLegacyProject(projectWithMarks("<property name='[1]'><object/></property>"));
+    ASSERT_EQ(empty.pointMasses.size(), 1U);
+    EXPECT_TRUE(empty.pointMasses.front().marks.empty());
 }
 
 /// One `[n]` point-mass frame at image (x, y).
