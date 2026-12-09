@@ -265,9 +265,9 @@ TEST(WorkspaceShell, ReportsStepsSavedWithoutAPosition)
     QFile original(fixture());
     ASSERT_TRUE(original.open(QIODevice::ReadOnly));
     auto bytes = original.readAll();
-    const QByteArray y("<property name=\"y\" type=\"double\">16.0</property>");
+    const QByteArray y(R"(<property name="y" type="double">16.0</property>)");
     ASSERT_TRUE(bytes.contains(y));
-    bytes.replace(y, "<property name=\"y\" type=\"double\">NaN</property>");
+    bytes.replace(y, R"(<property name="y" type="double">NaN</property>)");
     ASSERT_TRUE(QDir(temporary.path()).mkdir("images"));
     for (int frame = 0; frame < 4; ++frame)
     {
