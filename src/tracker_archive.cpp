@@ -109,6 +109,7 @@ struct StoredMember
     quint64 size = 0;
     QString name;
     std::optional<QString> unicodePath; ///< The name in an Info-ZIP Unicode Path field (0x7075) of the local record.
+    bool msDos = false;                 ///< libarchive reads a name with '\\' and no '/' with '/'.
 };
 
 /// The number at @p offset, or 0 where @p bytes end before it. Every caller has checked that they hold it.
@@ -157,26 +158,43 @@ std::optional<std::vector<StoredMember>> storedMembers(const QString& path)
     }
     if (end < 0)
         return std::nullopt;
+    // libarchive's checks of the classic end record (read_eocd) and of the ZIP64 records (read_zip64_eocd). An accepted
+    // ZIP64 end record wins, and its directory offset is used as it is. Otherwise bytes before the archive move every
+    // recorded offset by the same amount. Without either, libarchive opens nothing.
+    const quint64 position = tailOffset + static_cast<quint64>(end);
+    const quint64 size = littleEndian<quint32>(*tail, end + 12);
+    const quint64 recorded = littleEndian<quint32>(*tail, end + 16);
+    const bool classic = littleEndian<quint16>(*tail, end + 4) == 0 && littleEndian<quint16>(*tail, end + 6) == 0 &&
+                         littleEndian<quint16>(*tail, end + 8) == littleEndian<quint16>(*tail, end + 10) && recorded + size <= position;
+    std::optional<quint64> zip64Start;
+    const qsizetype locator = end - 20;
+    if (locator >= 0 && littleEndian<quint32>(*tail, locator) == 0x07064b50U && littleEndian<quint32>(*tail, locator + 4) == 0 &&
+        littleEndian<quint32>(*tail, locator + 16) == 1)
+    {
+        const auto at = littleEndian<quint64>(*tail, locator + 8);
+        const auto head = readBytes(file, at, 56);
+        const quint64 length = head ? littleEndian<quint64>(*head, 4) : 0;
+        if (head && littleEndian<quint32>(*head, 0) == 0x06064b50U && length >= 44 && length <= 16384 - 12 &&
+            readBytes(file, at, length + 12) && littleEndian<quint32>(*head, 16) == 0 && littleEndian<quint32>(*head, 20) == 0 &&
+            littleEndian<quint64>(*head, 24) == littleEndian<quint64>(*head, 32))
+        {
+            zip64Start = littleEndian<quint64>(*head, 48);
+        }
+    }
     quint64 start = 0;
     quint64 correction = 0;
-    if (end >= 20 && littleEndian<quint32>(*tail, end - 20) == 0x07064b50U)
+    if (zip64Start)
     {
-        // ZIP64: the locator gives the end record, whose directory offset is used as it is.
-        const auto record = readBytes(file, littleEndian<quint64>(*tail, end - 20 + 8), 56);
-        if (!record || littleEndian<quint32>(*record, 0) != 0x06064b50U)
-            return std::nullopt;
-        start = littleEndian<quint64>(*record, 48);
+        start = *zip64Start;
+    }
+    else if (classic)
+    {
+        start = position - size;
+        correction = start - recorded;
     }
     else
     {
-        // Bytes before the archive move every recorded offset by the same amount.
-        const quint64 size = littleEndian<quint32>(*tail, end + 12);
-        const quint64 recorded = littleEndian<quint32>(*tail, end + 16);
-        const quint64 position = tailOffset + static_cast<quint64>(end);
-        if (size > position || recorded > position - size)
-            return std::nullopt;
-        start = position - size;
-        correction = start - recorded;
+        return std::nullopt;
     }
     struct Record
     {
@@ -250,7 +268,10 @@ std::optional<std::vector<StoredMember>> storedMembers(const QString& path)
         static_cast<void>(QString(strict(*bytes)));
         if (strict.hasError())
             refuseNonUtf8Name();
-        StoredMember member{.size = record.size, .name = archiveMemberKey(QString::fromUtf8(*bytes)), .unicodePath = std::nullopt};
+        StoredMember member{.size = record.size,
+                            .name = archiveMemberKey(QString::fromUtf8(*bytes)),
+                            .unicodePath = std::nullopt,
+                            .msDos = static_cast<unsigned char>((*local)[5]) == 0};
         for (qsizetype field = 0; field + 4 <= extra->size();)
         {
             const auto tag = littleEndian<quint16>(*extra, field);
@@ -271,9 +292,17 @@ QString trackerName(const QString& libarchiveName, unsigned type, const StoredMe
 {
     if (!stored || type != AE_IFREG || libarchiveName == stored->name || stored->name.endsWith('/'))
         return libarchiveName;
+    // libarchive turns '\\' into '/' after it cut the name or took it from the field.
+    const auto spelled = [stored](QString name)
+    {
+        if (stored->msDos && !name.contains('/'))
+            name.replace('\\', '/');
+        return name;
+    };
     const auto nul = stored->name.indexOf(QChar(0));
-    if ((nul >= 0 && libarchiveName == stored->name.left(nul)) || (stored->unicodePath && libarchiveName == *stored->unicodePath))
-        return stored->name;
+    if ((nul >= 0 && libarchiveName == spelled(stored->name.left(nul))) ||
+        (stored->unicodePath && libarchiveName == spelled(*stored->unicodePath)))
+        return spelled(stored->name);
     return libarchiveName;
 }
 

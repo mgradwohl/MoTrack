@@ -721,7 +721,8 @@ page and locale:
   order, and uses a stored name only where it explains libarchive's name
   ([#378](https://github.com/mgradwohl/MoTrack/issues/378)): a name that libarchive cut at a NUL keeps the
   NUL, which makes the member [unsafe](#unsafe-and-non-project-archive-members), and a name that libarchive
-  took from an Info-ZIP Unicode Path extra field (`0x7075`) is the stored one. Other differences keep
+  took from an Info-ZIP Unicode Path extra field (`0x7075`) is the stored one, with `/` for `\` as libarchive
+  reads it. MoTrack finds the records with libarchive's checks of the end records. Other differences keep
   libarchive's name, such as a final `/` for a folder and `/` for `\` in an MS-DOS name without `/` (Java
   keeps the `\`). Where MoTrack cannot read the records as libarchive does, it keeps libarchive's names. A
   name that starts with U+FEFF loses it, as before ([#442](https://github.com/mgradwohl/MoTrack/issues/442)).
