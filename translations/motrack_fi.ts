@@ -351,6 +351,7 @@
     <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Mittasarjan nimi ei voi olla ”null”, koska Tracker-tiedostot lukevat sen puuttuvaksi nimeksi.</translation></message>
     <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Mittasarjan nimessä voi olla enintään 4096 merkkiä.</translation></message>
     <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Mittasarjan nimessä ei voi olla näkymättömiä merkkejä, kuten sarkaimia tai rivinvaihtoja.</translation></message>
+    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform></translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

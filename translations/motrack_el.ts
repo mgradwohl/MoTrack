@@ -351,6 +351,7 @@
     <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Το όνομα μιας τροχιάς δεν μπορεί να είναι «null», επειδή τα αρχεία του Tracker το διαβάζουν ως απουσία ονόματος.</translation></message>
     <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Το όνομα μιας τροχιάς μπορεί να έχει το πολύ 4096 χαρακτήρες.</translation></message>
     <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Το όνομα μιας τροχιάς δεν μπορεί να περιέχει αόρατους χαρακτήρες, όπως στηλοθέτες ή αλλαγές γραμμής.</translation></message>
+    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform></translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

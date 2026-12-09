@@ -351,6 +351,7 @@
     <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">轨迹名称不能是“null”，因为 Tracker 文件会将其读作没有名称。</translation></message>
     <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">轨迹名称最多可有 4096 个字符。</translation></message>
     <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">轨迹名称不能包含不可见字符，例如制表符或换行符。</translation></message>
+    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform></translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

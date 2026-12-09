@@ -351,6 +351,7 @@
     <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">A nyomvonal neve nem lehet „null”, mert a Tracker-fájlok ezt hiányzó névként olvassák.</translation></message>
     <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">A nyomvonal neve legfeljebb 4096 karakterből állhat.</translation></message>
     <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">A nyomvonal neve nem tartalmazhat láthatatlan karaktereket, például tabulátort vagy sortörést.</translation></message>
+    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform></translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

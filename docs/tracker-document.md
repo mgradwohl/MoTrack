@@ -486,6 +486,12 @@ migrated body already holds the current reading, and an outdated one keeps its e
   source the current reader parses but refuses opens native-only from its stored values, unchanged, with the
   associations dropped, its earlier `trackerReading`, export refused and the note on every open; B2.1's conversion
   then gives stale associations, as for a v7 baseline the reader refuses.
+- **Steps without a position (#229):** `XMLControlElement.getDouble` reads a missing, unreadable or NaN point-mass
+  coordinate as NaN, and `PointMass.refreshData` removes such a step, so the frame has no mark; Tracker 6.3.5 keeps
+  that after saving. Import reads these steps, and infinite ones, which Tracker keeps but MoTrack cannot show, as no
+  mark, and `ignoredPointMassSteps` counts them for the open message. No new `trackerReading`: every earlier reader
+  refused a source with such a step, so no stored document follows another reading of one. Vector steps with
+  non-finite values are still refused.
 Loader defaults (#214) and the time-unit recovery apply as they do now. Documents without known associations
 keep native-only editing and refuse standard export with the re-import note.
 

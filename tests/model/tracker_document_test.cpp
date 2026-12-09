@@ -1,6 +1,7 @@
 #include "model/tracker_document.hpp"
 
 #include "../osp_layout.hpp"
+#include "legacy_project.hpp"
 #include "legacy_view.hpp"
 #include "model/codecs.hpp"
 #include "model/descriptors.hpp"
@@ -413,7 +414,7 @@ TEST(TrackerDocument, RefusesWithB1sMessagesWhereB1RefusesTheFile)
                                        "whose index is unreadable or beyond the last element's. Tracker opens the file without any of its "
                                        "tracks.";
     EXPECT_EQ(refusal(mass(mark(-2, "1.0", "1.0"))), unplacedFrames);
-    EXPECT_EQ(refusal(mass(mark(0, "Infinity", "1.0"))), "Invalid Tracker numeric property.");
+    EXPECT_EQ(refusal(mass(mark(0, "Infinity", "1.0"))), "accepted"); // A frame without a mark (#229).
     // Java's slots: the last of duplicate indices wins, and any index below the last one's is placed. An index beyond
     // the last one's makes Tracker load none of the tracks (#315).
     EXPECT_EQ(refusal(mass(mark(0, "1.0", "1.0") + mark(0, "2.0", "2.0"))), "accepted");
@@ -424,6 +425,42 @@ TEST(TrackerDocument, RefusesWithB1sMessagesWhereB1RefusesTheFile)
               "Tracker cannot open this file: the calibration's \"framedata\" array has an element whose index is unreadable or beyond "
               "the last element's.");
     EXPECT_FALSE(TrackerDocument::importBaseline(nullptr));
+}
+
+TEST(TrackerDocument, ImportsStepsWithoutAFinitePositionAsNoMark)
+{
+    // Tracker 4.88 saved a step with y = NaN in two library experiments (#229). XMLControlElement.getDouble reads a
+    // missing, unreadable or NaN coordinate as NaN, and PointMass.refreshData removes such a step. Tracker keeps an
+    // infinite one, which MoTrack cannot show. B1's import and the typed model both read these frames as no mark.
+    const std::string onlyX = "<property name='[2]' type='object'><object class='" + cls("PointMass$FrameData") + "'>" +
+                              number("x", "2.0") + "</object></property>";
+    const auto xml = panel("<property name='tracks' type='collection' class='java.util.ArrayList'>" +
+                           track("PointMass",
+                                 "m",
+                                 marks(mark(0, "1.0", "1.5") + mark(1, "NaN", "2.0") + onlyX + mark(3, "3.0", "-Infinity") +
+                                       mark(4, "abc", "4.0") + mark(5, "5.0", "5.5"))) +
+                           "</property>");
+    const auto document = import(xml);
+    const auto& object = named(document, cls("PointMass"));
+    const auto state = baselinePointMass(document, object.id);
+    ASSERT_TRUE(state);
+    std::vector<std::int32_t> frames;
+    state->marks.forEach([&](std::int32_t frame, const motrack::model::FrameElement<motrack::model::Mark>& /*mark*/)
+                         { frames.push_back(frame); });
+    EXPECT_EQ(frames, (std::vector<std::int32_t>{0, 5}));
+    EXPECT_EQ(ignoredPointMassSteps(document), 4U);
+    const auto legacy = motrack::parseLegacyProject(xml);
+    ASSERT_EQ(legacy.pointMasses.size(), 1U);
+    EXPECT_EQ(legacy.pointMasses.front().marks,
+              (std::vector<motrack::Mark>{{.frame = 0, .x = 1.0, .y = 1.5}, {.frame = 5, .x = 5.0, .y = 5.5}}));
+
+    // A frame shift drops leading slots first: only the ignored steps that load count.
+    const auto shifted =
+        panel("<property name='videoclip' type='object'><object class='" + std::string("org.opensourcephysics.media.core.VideoClip") +
+              "'>" + number("frameshift", "2", "int") + "</object></property>" +
+              "<property name='tracks' type='collection' class='java.util.ArrayList'>" +
+              track("PointMass", "m", marks(mark(0, "NaN", "1.0") + mark(1, "1.0", "1.0") + mark(3, "NaN", "2.0"))) + "</property>");
+    EXPECT_EQ(ignoredPointMassSteps(import(shifted)), 1U);
 }
 
 /// The parts of a small imported document, for assembly tests.

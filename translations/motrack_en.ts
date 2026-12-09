@@ -21,6 +21,7 @@
     <name>MainWindow</name>
     <message numerus="yes"><source>The Tracker archive omits %n duplicate member(s) with unsafe names.</source><translation><numerusform>The Tracker archive omits %n duplicate member with an unsafe name.</numerusform><numerusform>The Tracker archive omits %n duplicate members with unsafe names.</numerusform></translation></message>
     <message numerus="yes"><source>The Tracker archive keeps %n unextracted member(s) whose names may show the author's folder or user names.</source><translation><numerusform>The Tracker archive keeps %n unextracted member whose name may show the author's folder or user name.</numerusform><numerusform>The Tracker archive keeps %n unextracted members whose names may show the author's folder or user names.</numerusform></translation></message>
+    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation><numerusform>%n saved step without a position was ignored.</numerusform><numerusform>%n saved steps without a position were ignored.</numerusform></translation></message>
   </context>
   <context>
     <name>motrack::CaptureDialog</name>
