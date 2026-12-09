@@ -1,5 +1,7 @@
 #include "model/tracker_loaders.hpp"
 
+#include <cmath>
+#include <limits>
 #include <ranges>
 
 namespace motrack::tracker
@@ -318,6 +320,26 @@ VectorLoad loadVector(const osp::Source& source, osp::NodeId object)
                                                                              .xcomponent = frame.getDouble("xcomponent"),
                                                                              .ycomponent = frame.getDouble("ycomponent")};
                                                   })};
+}
+
+std::optional<VectorValues> vectorValues(const VectorFrameData& data)
+{
+    const auto number = [](const Read<double>& value)
+    {
+        return value ? *value : std::numeric_limits<double>::quiet_NaN();
+    };
+    VectorValues values{.xTail = number(data.xtail), .yTail = number(data.ytail), .xComponent = 0.0, .yComponent = 0.0};
+    if (const auto xComponent = number(data.xcomponent); !std::isnan(xComponent))
+    {
+        values.xComponent = xComponent;
+        values.yComponent = number(data.ycomponent);
+    }
+    if (!std::isfinite(values.xTail) || !std::isfinite(values.yTail) || !std::isfinite(values.xComponent) ||
+        !std::isfinite(values.yComponent))
+    {
+        return std::nullopt;
+    }
+    return values;
 }
 
 PanelLoad loadPanel(const osp::Source& source)

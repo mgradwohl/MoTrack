@@ -486,16 +486,19 @@ migrated body already holds the current reading, and an outdated one keeps its e
   source the current reader parses but refuses opens native-only from its stored values, unchanged, with the
   associations dropped, its earlier `trackerReading`, export refused and the note on every open; B2.1's conversion
   then gives stale associations, as for a v7 baseline the reader refuses.
-- **Steps without a position (#229):** `XMLControlElement.getDouble` reads a missing, unreadable or NaN point-mass
-  coordinate as NaN, and `PointMass.refreshData` removes such a step, so the frame has no mark; Tracker 6.3.5 keeps
-  that after saving. Import reads these steps, and infinite ones, which Tracker keeps but MoTrack cannot show, as no
-  mark, and `ignoredPointMassSteps` counts those whose frame still has no mark for the open message. Tracker also
-  removes such a frame from `keyFrames`; MoTrack keeps the saved keys, which Tracker drops again when it loads them.
+- **Steps with missing values (#229):** `XMLControlElement.getDouble` reads a missing or unreadable number as NaN.
+  `PointMass.refreshData` removes a point-mass step with a NaN position, so the frame has no mark; Tracker 6.3.5 keeps
+  that after saving. `Vector.FrameDataLoader` reads the components only when `xcomponent` is not NaN, so a vector step
+  without one is a zero vector at its tail, and Tracker saves it back as one. Tracker keeps a point-mass step with an
+  infinite coordinate, and a vector step whose tail or `ycomponent` is not finite or whose `xcomponent` is infinite,
+  with those values. MoTrack cannot show those, so import reads them as no mark or vector (`tracker::vectorValues`),
+  and `ignoredSteps` counts the ones whose frame still has none for the open message. Tracker also removes a NaN
+  point-mass frame from `keyFrames`; MoTrack keeps the saved keys, which Tracker drops again when it loads them.
   No new `trackerReading`: every earlier reader refused a source with such a step in a loaded slot (one that a frame
   shift drops, or that a later duplicate replaces, read the same before), so no stored document follows another
   reading of one. An older MoTrack that opens a document saved with such a source refuses its baseline and opens it
   native-only, with export refused, as for any baseline it cannot read; no mark is lost. A new revision would have made
-  it refuse the file instead. Vector steps with non-finite values are still refused.
+  it refuse the file instead.
 Loader defaults (#214) and the time-unit recovery apply as they do now. Documents without known associations
 keep native-only editing and refuse standard export with the re-import note.
 

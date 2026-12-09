@@ -255,10 +255,11 @@ struct PathStep
 /// loaded frame and its saved key frames, which B1's key rule compares edits with. Nothing for an unbound object, one
 /// that is not a point mass, or a document without known associations. Reads the object's frames again: O(marks).
 [[nodiscard]] std::optional<PointMassState> baselinePointMass(const TrackerDocument& document, ObjectId id);
-/// How many saved steps of the live, bound point masses Tracker loads without a position, a missing, unreadable or
-/// non-finite x or y, whose frame still has no mark (#229). Tracker drops the NaN ones too; it keeps an infinite one,
-/// which MoTrack cannot show. 0 without known associations.
-[[nodiscard]] std::size_t ignoredPointMassSteps(const TrackerDocument& document);
+/// How many saved steps of the live, bound point masses and vectors import leaves out because a value is missing,
+/// unreadable or not finite, on frames that still have no mark or vector (#229). Tracker drops a point-mass step
+/// with a NaN position too; it keeps the others with those values, which MoTrack cannot show (`pointMassMark`,
+/// `tracker::vectorValues`). 0 without known associations.
+[[nodiscard]] std::size_t ignoredSteps(const TrackerDocument& document);
 /// `baselinePointMass` with the reading's key frames, read once per document and baseline object and then shared: null
 /// where `baselinePointMass` gives nothing. Safe to call from any thread that holds a copy of the document.
 [[nodiscard]] std::shared_ptr<const BaselinePointMass> baselineReading(const TrackerDocument& document, ObjectId id);

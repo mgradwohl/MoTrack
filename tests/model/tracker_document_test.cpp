@@ -311,10 +311,6 @@ TEST(TrackerDocument, RecordsCyclesFromFilesAndReportsMalformedSlots)
 
 TEST(TrackerDocument, PresentsWhatB1CannotReadAsUnknownObjects)
 {
-    const auto unreadableVector = track("Vector",
-                                        "broken",
-                                        "<property name='framedata' type='array' class='[L" + cls("Vector$FrameData") + ";'>" +
-                                            vectorFrame(0, "NaN") + "</property>");
     for (const auto& [label, xml] : std::vector<std::pair<std::string, std::string>>{
              {"no keys", panel(coords(""))},
              {"unreadable key", panel(coords(coordKey(0, "NaN")))},
@@ -330,14 +326,6 @@ TEST(TrackerDocument, PresentsWhatB1CannotReadAsUnknownObjects)
         EXPECT_EQ(document.singleton(Role::Coordinates)->family(), Family::Unknown);
         EXPECT_EQ(document.singleton(Role::Coordinates)->range, AllocationRange::Countdown);
     }
-    const auto document =
-        import(panel("<property name='tracks' type='collection' class='java.util.ArrayList'>" + unreadableVector + "</property>"));
-    const auto& vector = named(document, cls("Vector"));
-    EXPECT_EQ(vector.family(), Family::Unknown);
-    EXPECT_EQ(vector.range, AllocationRange::Countdown);
-    EXPECT_EQ(document.unknownTrackClasses(), std::vector<std::string>{cls("Vector")});
-    EXPECT_EQ(document.nextObjectId(), 1u);
-    EXPECT_TRUE(motrack::legacyProject(document).vectors.empty());
 }
 
 TEST(TrackerDocument, ReadsTrackersFrameShiftAndJavasArraySlots)
@@ -450,15 +438,15 @@ TEST(TrackerDocument, ImportsStepsWithoutAFinitePositionAsNoMark)
     state->marks.forEach([&](std::int32_t frame, const motrack::model::FrameElement<motrack::model::Mark>& /*mark*/)
                          { frames.push_back(frame); });
     EXPECT_EQ(frames, (std::vector<std::int32_t>{0, 5}));
-    EXPECT_EQ(ignoredPointMassSteps(document), 4U);
+    EXPECT_EQ(ignoredSteps(document), 4U);
     // A frame marked since then no longer counts.
     auto marked = document;
     motrack::model::DocumentHistory history;
     const auto command = motrack::model::setMark(marked, object.id, 1, Mark{.x = 2.0, .y = 2.0});
     ASSERT_TRUE(command);
     ASSERT_TRUE(history.apply(marked, *command));
-    EXPECT_EQ(ignoredPointMassSteps(marked), 3U);
-    EXPECT_EQ(ignoredPointMassSteps(document), 4U);
+    EXPECT_EQ(ignoredSteps(marked), 3U);
+    EXPECT_EQ(ignoredSteps(document), 4U);
     const auto legacy = motrack::parseLegacyProject(xml);
     ASSERT_EQ(legacy.pointMasses.size(), 1U);
     EXPECT_EQ(legacy.pointMasses.front().marks,
@@ -470,7 +458,64 @@ TEST(TrackerDocument, ImportsStepsWithoutAFinitePositionAsNoMark)
               "'>" + number("frameshift", "2", "int") + "</object></property>" +
               "<property name='tracks' type='collection' class='java.util.ArrayList'>" +
               track("PointMass", "m", marks(mark(0, "NaN", "1.0") + mark(1, "1.0", "1.0") + mark(3, "NaN", "2.0"))) + "</property>");
-    EXPECT_EQ(ignoredPointMassSteps(import(shifted)), 1U);
+    EXPECT_EQ(ignoredSteps(import(shifted)), 1U);
+}
+
+TEST(TrackerDocument, ImportsVectorStepsAsTrackerShowsThem)
+{
+    // Tracker 6.3.5 (#229): XMLControlElement.getDouble reads a missing or unreadable value as NaN, and
+    // Vector.FrameDataLoader reads the components only when `xcomponent` is not NaN, so the step is a zero vector at its
+    // tail. Tracker keeps a step with a non-finite tail or `ycomponent`, or an infinite `xcomponent`, with those values;
+    // MoTrack cannot show it and imports no vector there. Values checked against the pinned JAR's session loader.
+    const auto step = [](int frame,
+                         std::optional<std::string_view> xTail,
+                         std::optional<std::string_view> yTail,
+                         std::optional<std::string_view> xComponent,
+                         std::optional<std::string_view> yComponent)
+    {
+        const auto value = [](std::string_view name, std::optional<std::string_view> text)
+        {
+            return text ? number(name, *text) : std::string();
+        };
+        return "<property name='[" + std::to_string(frame) + "]' type='object'><object class='" + cls("Vector$FrameData") + "'>" +
+               value("xtail", xTail) + value("ytail", yTail) + value("xcomponent", xComponent) + value("ycomponent", yComponent) +
+               "</object></property>";
+    };
+    const auto steps =
+        step(0, "1.0", "2.0", "3.0", "-4.0") + step(1, "1.0", "2.0", "NaN", "-4.0") + step(2, "1.0", "2.0", std::nullopt, "NaN") +
+        step(3, "1.0", "2.0", "abc", std::nullopt) + step(4, "NaN", "2.0", "3.0", "4.0") + step(5, "1.0", std::nullopt, "3.0", "4.0") +
+        step(6, "Infinity", "2.0", "3.0", "4.0") + step(7, "1.0", "2.0", "3.0", "NaN") + step(8, "1.0", "2.0", "3.0", std::nullopt) +
+        step(9, "1.0", "2.0", "-Infinity", "4.0") + step(10, "5.0", "6.0", "7.0", "8.0");
+    const auto xml = panel(
+        "<property name='tracks' type='collection' class='java.util.ArrayList'>" +
+        track(
+            "Vector", "v", "<property name='framedata' type='array' class='[L" + cls("Vector$FrameData") + ";'>" + steps + "</property>") +
+        "</property>");
+    const auto document = import(xml);
+    const auto& object = named(document, cls("Vector"));
+    ASSERT_EQ(object.family(), Family::Vector);
+    const auto& state = std::get<motrack::model::VectorState>(*object.value);
+    std::vector<std::pair<std::int32_t, motrack::model::VectorSample>> samples;
+    state.samples.forEach([&](std::int32_t frame, const motrack::model::FrameElement<motrack::model::VectorSample>& sample)
+                          { samples.emplace_back(frame, sample.value); });
+    const motrack::model::VectorSample zero{.xTail = 1.0, .yTail = 2.0, .xComponent = 0.0, .yComponent = 0.0};
+    EXPECT_EQ(samples,
+              (std::vector<std::pair<std::int32_t, motrack::model::VectorSample>>{
+                  {0, {.xTail = 1.0, .yTail = 2.0, .xComponent = 3.0, .yComponent = -4.0}},
+                  {1, zero},
+                  {2, zero},
+                  {3, zero},
+                  {10, {.xTail = 5.0, .yTail = 6.0, .xComponent = 7.0, .yComponent = 8.0}}}));
+    EXPECT_EQ(ignoredSteps(document), 6U);
+    EXPECT_TRUE(document.unknownTrackClasses().empty());
+    const auto legacy = motrack::parseLegacyProject(xml);
+    ASSERT_EQ(legacy.vectors.size(), 1U);
+    EXPECT_EQ(legacy.vectors.front().samples,
+              (std::vector<motrack::VectorSample>{{.frame = 0, .tailX = 1.0, .tailY = 2.0, .componentX = 3.0, .componentY = -4.0},
+                                                  {.frame = 1, .tailX = 1.0, .tailY = 2.0, .componentX = 0.0, .componentY = 0.0},
+                                                  {.frame = 2, .tailX = 1.0, .tailY = 2.0, .componentX = 0.0, .componentY = 0.0},
+                                                  {.frame = 3, .tailX = 1.0, .tailY = 2.0, .componentX = 0.0, .componentY = 0.0},
+                                                  {.frame = 10, .tailX = 5.0, .tailY = 6.0, .componentX = 7.0, .componentY = 8.0}}));
 }
 
 /// The parts of a small imported document, for assembly tests.

@@ -77,6 +77,15 @@ struct VectorFrameData
     Read<double> ycomponent = 0.0;
 };
 
+/// A vector step's values as Tracker shows them, in image pixels.
+struct VectorValues
+{
+    double xTail;
+    double yTail;
+    double xComponent;
+    double yComponent;
+};
+
 /// ImageCoordSystem$FrameData: image origin, angle in degrees and pixels per world unit.
 struct CoordFrameData
 {
@@ -289,6 +298,11 @@ struct Unloadable
 [[nodiscard]] TabsetLoad loadTabset(const osp::Source& source);
 [[nodiscard]] PointMassLoad loadPointMass(const osp::Source& source, osp::NodeId object);
 [[nodiscard]] VectorLoad loadVector(const osp::Source& source, osp::NodeId object);
+/// A saved vector step as Tracker 6.3.5 shows it (#229). XMLControlElement.getDouble reads a missing or unreadable value
+/// as NaN, and Vector.FrameDataLoader reads the components only when `xcomponent` is not NaN, leaving 0, 0 otherwise.
+/// Tracker keeps a step whose tail or `ycomponent` is not finite, or whose `xcomponent` is infinite, with those values;
+/// MoTrack cannot show it, so nothing is returned and the frame has no vector.
+[[nodiscard]] std::optional<VectorValues> vectorValues(const VectorFrameData& data);
 [[nodiscard]] CoordSystemLoad loadCoordSystem(const osp::Source& source, osp::NodeId object);
 
 /// The object of the last object-typed property with this name (XMLControlElement.getChildControl).

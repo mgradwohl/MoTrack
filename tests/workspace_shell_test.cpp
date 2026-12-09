@@ -282,7 +282,7 @@ TEST(WorkspaceShell, ReportsStepsSavedWithoutAPosition)
     window.show();
     ASSERT_TRUE(openProject(window, path));
     const auto opened = window.statusBar()->currentMessage();
-    EXPECT_TRUE(opened.contains("1 saved step(s) without a position were ignored.")) << opened.toStdString();
+    EXPECT_TRUE(opened.contains("1 saved step(s) with missing or invalid values were ignored.")) << opened.toStdString();
 }
 
 TEST(WorkspaceShell, ReportsSkippedArchiveMembersOnOpenAndTheirOmissionOnSave)

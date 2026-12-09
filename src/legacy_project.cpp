@@ -263,13 +263,16 @@ VectorTrack readVector(const osp::Source& source, const tracker::VectorLoad& loa
         const auto dropped = droppedSlots(*loaded.frames, frameShift);
         for (const auto* frame : trackFrames(source, *loaded.frames, reading))
         {
-            if (const auto number = loadedFrame(frame->element, dropped))
+            // A missing or unreadable `xcomponent` is a zero vector, and other missing or non-finite values no vector,
+            // as `tracker::vectorValues` says (#229).
+            const auto values = tracker::vectorValues(frame->data);
+            if (const auto number = loadedFrame(frame->element, dropped); number && values)
             {
                 track.samples.push_back({.frame = *number,
-                                         .tailX = coordinate(frame->data.xtail),
-                                         .tailY = coordinate(frame->data.ytail),
-                                         .componentX = coordinate(frame->data.xcomponent),
-                                         .componentY = coordinate(frame->data.ycomponent)});
+                                         .tailX = values->xTail,
+                                         .tailY = values->yTail,
+                                         .componentX = values->xComponent,
+                                         .componentY = values->yComponent});
             }
         }
     }

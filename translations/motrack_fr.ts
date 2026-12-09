@@ -796,7 +796,7 @@
         <translation type="unfinished">Projets MoTrack et Tracker (*.motrack *.trk *.trz *.zip)</translation>
     </message>
     <message numerus="yes">
-        <source>%n saved step(s) without a position were ignored.</source>
+        <source>%n saved step(s) with missing or invalid values were ignored.</source>
         <translation type="unfinished">
             <numerusform></numerusform>
             <numerusform></numerusform>

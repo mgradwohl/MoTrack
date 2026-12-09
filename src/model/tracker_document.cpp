@@ -69,7 +69,7 @@ template <typename T> using Indexed = std::vector<std::pair<std::int32_t, FrameE
 
 /// A point-mass step as Tracker shows it: XMLControlElement.getDouble reads a missing, unreadable or NaN coordinate as
 /// NaN, and PointMass.refreshData removes a step with a NaN position, so the frame has no mark (#229). Tracker keeps an
-/// infinite one; MoTrack cannot show it and leaves the frame without a mark too (see `ignoredPointMassSteps`).
+/// infinite one; MoTrack cannot show it and leaves the frame without a mark too (see `ignoredSteps`).
 std::optional<Mark> pointMassMark(const tracker::PointMassFrameData& data)
 {
     if (!data.x || !data.y || !std::isfinite(*data.x) || !std::isfinite(*data.y))
@@ -207,12 +207,15 @@ VectorState vector(const osp::Source& source, const tracker::VectorLoad& loaded,
             source,
             *loaded.frames,
             shift,
-            [](const tracker::VectorFrameData& data)
+            [](const tracker::VectorFrameData& data) -> std::optional<VectorSample>
             {
-                return VectorSample{.xTail = coordinate(data.xtail),
-                                    .yTail = coordinate(data.ytail),
-                                    .xComponent = coordinate(data.xcomponent),
-                                    .yComponent = coordinate(data.ycomponent)};
+                const auto values = tracker::vectorValues(data);
+                if (!values)
+                {
+                    return std::nullopt;
+                }
+                return VectorSample{
+                    .xTail = values->xTail, .yTail = values->yTail, .xComponent = values->xComponent, .yComponent = values->yComponent};
             },
             "Duplicate Tracker vector frame.");
     }
@@ -1164,7 +1167,32 @@ std::shared_ptr<const BaselinePointMass> baselineReading(const TrackerDocument& 
     return reading;
 }
 
-std::size_t ignoredPointMassSteps(const TrackerDocument& document)
+namespace
+{
+/// Loaded steps of one track that Tracker loads without values MoTrack can show, on frames that still have none.
+template <typename Data, typename Readable, typename Present>
+std::size_t ignoredFrames(const osp::Source& source,
+                          const std::optional<tracker::FrameArray<Data>>& frames,
+                          std::int32_t shift,
+                          Readable readable,
+                          Present present)
+{
+    if (!frames)
+    {
+        return 0;
+    }
+    std::size_t count = 0;
+    const auto dropped = droppedSlots(*frames, shift);
+    for (const auto* frame : trackFrames(source, *frames))
+    {
+        const auto number = loadedFrame(frame->element, dropped);
+        count += number && !readable(frame->data) && !present(*number) ? 1 : 0;
+    }
+    return count;
+}
+} // namespace
+
+std::size_t ignoredSteps(const TrackerDocument& document)
 {
     if (document.associations() != Associations::Known || !document.baseline())
     {
@@ -1177,24 +1205,32 @@ std::size_t ignoredPointMassSteps(const TrackerDocument& document)
     std::size_t count = 0;
     for (const auto& object : document.objects())
     {
-        if (object.role != Role::Track || object.state != ObjectState::Live || object.family() != Family::PointMass || !object.binding)
+        if (object.role != Role::Track || object.state != ObjectState::Live || !object.binding)
         {
             continue;
         }
         try
         {
-            const auto loaded = tracker::loadPointMass(source, *object.binding);
-            if (!loaded.frames)
+            // A frame given a value since then, in MoTrack, no longer lacks it.
+            if (object.family() == Family::PointMass)
             {
-                continue;
+                const auto* current = std::get_if<PointMassState>(object.value.get());
+                count += ignoredFrames(
+                    source,
+                    tracker::loadPointMass(source, *object.binding).frames,
+                    shift,
+                    [](const auto& data) { return pointMassMark(data).has_value(); },
+                    [&](std::int32_t frame) { return current != nullptr && current->marks.find(frame) != nullptr; });
             }
-            // A frame marked since then, in MoTrack, no longer lacks its mark.
-            const auto* current = std::get_if<PointMassState>(object.value.get());
-            const auto dropped = droppedSlots(*loaded.frames, shift);
-            for (const auto* frame : trackFrames(source, *loaded.frames))
+            else if (object.family() == Family::Vector)
             {
-                const auto number = loadedFrame(frame->element, dropped);
-                count += number && !pointMassMark(frame->data) && (current == nullptr || current->marks.find(*number) == nullptr) ? 1 : 0;
+                const auto* current = std::get_if<VectorState>(object.value.get());
+                count += ignoredFrames(
+                    source,
+                    tracker::loadVector(source, *object.binding).frames,
+                    shift,
+                    [](const auto& data) { return tracker::vectorValues(data).has_value(); },
+                    [&](std::int32_t frame) { return current != nullptr && current->samples.find(frame) != nullptr; });
             }
         }
         catch (const Refusal&)

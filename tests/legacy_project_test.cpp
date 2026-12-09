@@ -122,8 +122,9 @@ TEST(LegacyProject, ImportsSparseVectorComponentsInImageCoordinates)
     EXPECT_DOUBLE_EQ(track.samples.front().componentY, -1.0);
 }
 
-TEST(LegacyProject, KeepsOtherTracksWhenAVectorOmitsComponents)
+TEST(LegacyProject, ReadsAVectorWithoutComponentsAsAZeroVector)
 {
+    // Vector.FrameDataLoader leaves the components 0, 0 when `xcomponent` is missing (#229).
     const auto project = motrack::parseLegacyProject(projectXml(R"(
       <property name="tracks">
         <property name="item"><object class="org.opensourcephysics.cabrillo.tracker.PointMass"/></property>
@@ -134,8 +135,10 @@ TEST(LegacyProject, KeepsOtherTracksWhenAVectorOmitsComponents)
         </object></property>
       </property>)"));
     EXPECT_EQ(project.pointMasses.size(), 1u);
-    EXPECT_TRUE(project.vectors.empty());
-    EXPECT_EQ(project.unsupportedTrackTypes, std::vector<std::string>{"org.opensourcephysics.cabrillo.tracker.Vector"});
+    ASSERT_EQ(project.vectors.size(), 1u);
+    EXPECT_EQ(project.vectors.front().samples,
+              (std::vector<motrack::VectorSample>{{.frame = 0, .tailX = 1.0, .tailY = 2.0, .componentX = 0.0, .componentY = 0.0}}));
+    EXPECT_TRUE(project.unsupportedTrackTypes.empty());
 }
 
 TEST(LegacyProject, OpensBlankSession)
