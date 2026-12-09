@@ -508,6 +508,19 @@ TEST(TrackerDocument, ImportsVectorStepsAsTrackerShowsThem)
                   {10, {.xTail = 5.0, .yTail = 6.0, .xComponent = 7.0, .yComponent = 8.0}}}));
     EXPECT_EQ(ignoredSteps(document), 6U);
     EXPECT_TRUE(document.unknownTrackClasses().empty());
+    // A frame given a vector since then no longer counts.
+    auto edited = document;
+    motrack::model::DocumentHistory history;
+    ASSERT_TRUE(history.apply(
+        edited,
+        motrack::model::SetField{.object = object.id,
+                                 .field = "framedata",
+                                 .frame = 4,
+                                 .before = std::monostate{},
+                                 .after = motrack::model::FrameElement<motrack::model::VectorSample>{
+                                     .value = {.xTail = 1.0, .yTail = 2.0, .xComponent = 3.0, .yComponent = 4.0}, .node = {}}}));
+    EXPECT_EQ(ignoredSteps(edited), 5U);
+    EXPECT_EQ(ignoredSteps(document), 6U);
     const auto legacy = motrack::parseLegacyProject(xml);
     ASSERT_EQ(legacy.vectors.size(), 1U);
     EXPECT_EQ(legacy.vectors.front().samples,
