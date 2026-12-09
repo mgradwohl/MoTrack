@@ -736,6 +736,8 @@ remainingExponentialSquares(const Points& points, std::span<const double> parame
                     second[j][k] += by[j] * by[k];
                 }
             }
+            // The residual terms of the exact second derivatives. Near a minimum the gradient is about 0, so they change
+            // the result very little, and no test catches removing them. They make H exact where the start is far off.
             second[0][1] -= difference * curve * x;
             second[1][0] -= difference * curve * x;
             second[1][1] -= difference * curve * x * x;

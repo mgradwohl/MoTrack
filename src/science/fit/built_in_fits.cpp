@@ -1410,7 +1410,8 @@ bool exponentialRmsOnlyFallsToTheFastestRate(std::span<const double> x,
     // The first steps grow from the smallest one of the search for nearby rates, so that a minimum at the rate itself
     // shows its rise. The allowances are for a flat rms: RISE as in that search, and 8 * EPSILON for the rounding of two
     // scores, which differs between rates also where nothing else does. No test is known to need either: without both, none
-    // of 800 starts on flat and steep parts was Fitted.
+    // of 800 starts on flat and steep parts was Fitted. No test catches the two step sizes either. In 15,000 random
+    // restarts (#426), a first step of 1e-2 changed nothing, and a largest step of 2 one result.
     constexpr double FIRST_STEP = 1e-4 / 128;
     constexpr double LARGEST_STEP = 0.1;
     constexpr double RISE = 1e-9;
