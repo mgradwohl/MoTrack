@@ -4,6 +4,7 @@
 #include "main_window.hpp"
 #include "number_input.hpp"
 #include "tracker_archive.hpp"
+#include "workspace_document.hpp"
 #include "workspace_input.hpp"
 
 #include <QAction>
@@ -878,6 +879,15 @@ std::optional<QString> WorkspaceWindow::tabsetReference(QUuid source, QStringLis
         const auto& saved = session.standardSavePath(source);
         return localProjectPath(saved.isEmpty() && isTrackerZipPath(session.sourcePath(source)) ? session.sourcePath(source) : saved);
     };
+    // A project that has lost data has no Tracker file and can never get one (DamagedProjectExportError). Its protected
+    // original is not a save path either, so it must not reach the raw-media rule below: its .motrack is no video.
+    if (std::ranges::any_of(session.sourceDocuments(source), [&](QUuid document) { return hasDamage(session.document(document)); }))
+    {
+        problems.push_back(tr("%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker "
+                              "project and cannot be included.")
+                               .arg(name));
+        return std::nullopt;
+    }
     if (!session.nativeSavePath(source).isEmpty() || !standard().isEmpty())
     {
         if (standard().isEmpty())
@@ -921,6 +931,12 @@ std::optional<QString> WorkspaceWindow::tabsetReference(QUuid source, QStringLis
             }
         }
         return standard();
+    }
+    // A MoTrack project without a save path is never media, whatever left its paths empty.
+    if (session.sourcePath(source).endsWith(".motrack", Qt::CaseInsensitive))
+    {
+        problems.push_back(tr("%1: saved only as a MoTrack project. Use Save Tracker project… to include it.").arg(name));
+        return std::nullopt;
     }
     // Raw media: Tracker records an unchanged video's own path. A sequence needs a saved project instead.
     if (session.isModified(source))
@@ -1193,7 +1209,7 @@ void WorkspaceWindow::openFiles(RequestedFiles requested)
         }
         if (batch.accepted > MAX_REQUESTED_FILES)
             continue;
-        batch.files.push_back({.path = std::move(file), .chosen = std::nullopt});
+        batch.files.push_back({.path = std::move(file), .chosen = std::nullopt, .id = {}});
         ++batch.accepted;
     }
     refreshLabels(); // Save tabset waits until requested files, which may include a tabset, have opened.

@@ -454,6 +454,46 @@ TEST(TrackUi, ARowSaysThatADeletedTargetBlocksExport)
     EXPECT_EQ(shownText(rows.index(center).data(Qt::ToolTipRole).toString()), before);
 }
 
+TEST(TrackUi, AWithheldTrackSaysThatItLostDataAndOffersNoEdit)
+{
+    auto parts = mixed().parts();
+    parts.associations = model::Associations::Stale; // A withheld track lives only in a document without associations.
+    for (auto& object : parts.objects)
+        object.binding.reset();
+    const auto withheld = [&](std::optional<std::string> label)
+    {
+        parts.objects.push_back(
+            {.role = model::Role::Track,
+             .className = "org.opensourcephysics.cabrillo.tracker.PointMass",
+             .value = std::make_shared<const model::TypedValue>(model::UnknownState{.label = std::move(label), .withheld = true})});
+    };
+    withheld("lost");
+    withheld(std::nullopt);
+    auto document = TrackerDocument::assemble(std::move(parts));
+    ASSERT_TRUE(document.has_value()) << document.error().message;
+    Owner owner(*document);
+    TrackListModel rows;
+    owner.refresh(rows);
+    // Withheld tracks are user tracks, listed after the others and before the tools.
+    const auto listed = shown(rows);
+    const auto named = listed.indexOf("lost (data lost)");
+    ASSERT_GE(named, 0) << listed.join(", ").toStdString();
+    ASSERT_EQ(listed.value(named + 1), "Track with lost data");
+    const auto reason = TrackListModel::readOnlyReason(true);
+    EXPECT_NE(reason, TrackListModel::readOnlyReason());
+    for (const auto row : {named, named + 1})
+    {
+        const auto index = rows.index(static_cast<int>(row));
+        EXPECT_EQ(index.data(Qt::AccessibleTextRole).toString(), index.data(Qt::DisplayRole).toString());
+        EXPECT_EQ(shownText(index.data(Qt::ToolTipRole).toString()), "Tracker class: PointMass\n" + reason);
+        const auto* track = owner.document.object(ObjectId{index.data(TrackListModel::ObjectIdRole).value<quint64>()});
+        ASSERT_NE(track, nullptr);
+        EXPECT_TRUE(motrack::isWithheld(*track));
+        EXPECT_FALSE(motrack::trackActions(track->family()).edit);
+    }
+    EXPECT_FALSE(motrack::isWithheld(*owner.document.object(idOf(owner.document, "cm"))));
+}
+
 /// Text that plain text, formatted text and `QString::arg` would each show differently.
 constexpr auto WRITTEN = "<b>&lt;%1";
 

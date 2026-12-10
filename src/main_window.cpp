@@ -1534,7 +1534,9 @@ const model::ObjectSlot* MainWindow::requireTrack(const std::optional<TrackKey>&
     {
         refreshEditViews(); // The list still shows a track that is gone.
     }
-    statusBar()->showMessage(!key ? tr("Select a track first.") : track == nullptr ? staleText() : TrackListModel::readOnlyReason());
+    statusBar()->showMessage(!key            ? tr("Select a track first.")
+                             : track == nullptr ? staleText()
+                                                : TrackListModel::readOnlyReason(isWithheld(*track)));
     return nullptr;
 }
 
@@ -1552,6 +1554,10 @@ QString MainWindow::refusalText(const model::CommandError& error)
     if (error.code == model::CommandErrorCode::NameInUse)
     {
         return tr("Another track already has this name. Choose a different name.");
+    }
+    if (error.code == model::CommandErrorCode::Withheld)
+    {
+        return tr("Some of this track's data was lost, so it cannot be changed, renamed or deleted.");
     }
     if (error.code == model::CommandErrorCode::InvalidValue && error.refusal)
     {
@@ -1902,7 +1908,7 @@ void MainWindow::showTrackMenu(const QPoint& position)
     menu->setAttribute(Qt::WA_DeleteOnClose);
     if (!actions.edit)
     {
-        menu->addAction(TrackListModel::readOnlyReason())->setEnabled(false);
+        menu->addAction(TrackListModel::readOnlyReason(isWithheld(*track)))->setEnabled(false);
     }
     const auto add = [&](const char* name, const QString& text, bool enabled, void (MainWindow::*run)(std::optional<TrackKey>))
     {
