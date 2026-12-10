@@ -4,6 +4,7 @@
 #include "local_media_path.hpp"
 #include "lost_data_text.hpp"
 #include "measurements.hpp"
+#include "model/codecs.hpp"
 #include "model/commands.hpp"
 #include "model/descriptors.hpp"
 #include "model/families.hpp"
@@ -1624,6 +1625,30 @@ QString MainWindow::staleText()
     return tr("The experiment changed in the meantime, so nothing was done.");
 }
 
+QString MainWindow::trackNameRefusalText(std::string_view name)
+{
+    switch (model::trackerTrackNameProblem(name).value_or(model::TrackNameProblem::NotUtf8))
+    {
+    case model::TrackNameProblem::Separator:
+        return tr("A track name cannot contain a comma or semicolon, because Tracker files separate track names with them.");
+    case model::TrackNameProblem::CdataEnd:
+        return tr("A track name cannot contain “]]>”, because Tracker files would end the name there.");
+    case model::TrackNameProblem::Null:
+        return tr("A track name cannot be “null”, because Tracker files read it as no name.");
+    case model::TrackNameProblem::TooLong:
+        return tr("A track name can have at most 4096 characters.");
+    case model::TrackNameProblem::InvisibleCharacter:
+        return tr("A track name cannot contain invisible characters, such as tabs or line breaks.");
+    case model::TrackNameProblem::Empty:
+        return tr("Enter a track name.");
+    case model::TrackNameProblem::SurroundingSpace: // The dialog trims what is typed.
+    case model::TrackNameProblem::NotUtf8:
+        break;
+    }
+    return tr("Tracker files cannot store this name. It must not be “null”, have more than 4096 characters, or contain "
+              "commas, semicolons, “]]>” or invisible characters.");
+}
+
 QString MainWindow::refusalText(const model::CommandError& error)
 {
     if (isStale(error.code))
@@ -1894,7 +1919,9 @@ void MainWindow::renameTrack(std::optional<TrackKey> key)
             }
             return;
         }
-        problem = refusalText(renamed.error()); // The dialog opens again with the typed name and why it was refused.
+        // The dialog opens again with the typed name and why it was refused.
+        problem = renamed.error().refusal == model::FieldRefusal::InvalidName ? trackNameRefusalText(name.toStdString())
+                                                                              : refusalText(renamed.error());
     }
 }
 

@@ -709,8 +709,9 @@ page and locale:
 - The reader sets libarchive's `zip:hdrcharset=UTF-8`, so a flagged and an unflagged name decode alike.
   Info-ZIP and older archivers write UTF-8 names without the flag.
 - A name that is not UTF-8 (a legacy code page, a truncated or overlong sequence, a lone surrogate, a
-  value beyond U+10FFFF) refuses the archive with a message saying so and that Tracker cannot open it
-  either. libarchive reports such a name as a header warning on every platform; no other signal is used.
+  value beyond U+10FFFF, a CESU-8 surrogate pair) refuses the archive with a message saying so and that
+  Tracker cannot open it either. MoTrack decodes each stored name strictly where it can read the records
+  (see below), and also refuses a name for which libarchive reports a header warning.
   An opt-in legacy code-page import is a deferred proposal
   ([#305](https://github.com/mgradwohl/MoTrack/issues/305)).
 - A name holding U+FFFD stored as valid UTF-8 (`EF BF BD`) is not malformed, and Tracker opens the
@@ -719,9 +720,15 @@ page and locale:
   kept when saving, and a project with such a name refuses the archive.
 - Saving into an archive keeps every name's bytes and its flag, set or clear. The writer accepts any
   name that is valid UTF-8.
-- Known differences from Tracker, where libarchive's conversion hides the stored bytes: a CESU-8
-  surrogate pair, a NUL inside a name and an Info-ZIP Unicode Path extra field
-  ([#378](https://github.com/mgradwohl/MoTrack/issues/378)).
+- Tracker reads each name from the member's local record. MoTrack reads those records too, in libarchive's
+  order, and uses a stored name only where it explains libarchive's name
+  ([#378](https://github.com/mgradwohl/MoTrack/issues/378)): a name that libarchive cut at a NUL keeps the
+  NUL, which makes the member [unsafe](#unsafe-and-non-project-archive-members), and a name that libarchive
+  took from an Info-ZIP Unicode Path extra field (`0x7075`) is the stored one, with `/` for `\` as libarchive
+  reads it. MoTrack finds the records with libarchive's checks of the end records. Other differences keep
+  libarchive's name, such as a final `/` for a folder and `/` for `\` in an MS-DOS name without `/` (Java
+  keeps the `\`). Where MoTrack cannot read the records as libarchive does, it keeps libarchive's names. A
+  name that starts with U+FEFF loses it, as before ([#442](https://github.com/mgradwohl/MoTrack/issues/442)).
 
 The writer supports bounded, single-disk classic ZIP archives with stored or deflated members. It
 uses the [ZIP format specification](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT)

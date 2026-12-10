@@ -120,6 +120,7 @@
     <message><source>MoTrack and Tracker projects (*.motrack *.trk *.trz *.zip)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack 및 Tracker 프로젝트 (*.motrack *.trk *.trz *.zip)</translation></message>
     <message><source>%1 could not be opened.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1을(를) 열 수 없습니다.</translation></message>
     <message><source>%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker project and cannot be included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: 저장된 데이터 일부가 손실되었거나 변경되었을 수 있으므로 Tracker 프로젝트로 저장할 수 없고 포함할 수도 없습니다.</translation></message>
+    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform></translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -351,6 +352,11 @@
     <message><source>Lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">손실된 데이터</translation></message>
     <message><source>Some of this track's data was lost, so it cannot be changed, renamed or deleted.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">이 트랙의 데이터 일부가 손실되었으므로 변경하거나 이름을 바꾸거나 삭제할 수 없습니다.</translation></message>
     <message numerus="yes"><source>Measurements exported. %n track(s) with lost data were not included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>측정값을 내보냈습니다. 데이터가 손실된 트랙 %n개는 포함되지 않았습니다.</numerusform></translation></message>
+    <message><source>A track name cannot contain a comma or semicolon, because Tracker files separate track names with them.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tracker 파일은 쉼표와 세미콜론으로 트랙 이름을 구분하므로 트랙 이름에 이 문자를 넣을 수 없습니다.</translation></message>
+    <message><source>A track name cannot contain “]]&gt;”, because Tracker files would end the name there.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tracker 파일에서는 그 위치에서 이름이 끝나므로 트랙 이름에 “]]&gt;”를 넣을 수 없습니다.</translation></message>
+    <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tracker 파일은 “null”을 이름 없음으로 읽으므로 트랙 이름을 “null”로 할 수 없습니다.</translation></message>
+    <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">트랙 이름은 최대 4096자까지 쓸 수 있습니다.</translation></message>
+    <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">트랙 이름에는 탭이나 줄 바꿈 같은 보이지 않는 문자를 넣을 수 없습니다.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

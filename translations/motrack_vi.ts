@@ -120,6 +120,7 @@
     <message><source>MoTrack and Tracker projects (*.motrack *.trk *.trz *.zip)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Dự án MoTrack và Tracker (*.motrack *.trk *.trz *.zip)</translation></message>
     <message><source>%1 could not be opened.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Không thể mở %1.</translation></message>
     <message><source>%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker project and cannot be included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: một phần dữ liệu đã lưu bị mất hoặc có thể đã bị thay đổi, nên không thể lưu thành dự án Tracker và không thể đưa vào.</translation></message>
+    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform></translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -351,6 +352,11 @@
     <message><source>Lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Dữ liệu bị mất</translation></message>
     <message><source>Some of this track's data was lost, so it cannot be changed, renamed or deleted.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Một phần dữ liệu của bản theo dõi này bị mất, nên không thể thay đổi, đổi tên hoặc xóa nó.</translation></message>
     <message numerus="yes"><source>Measurements exported. %n track(s) with lost data were not included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>Đã xuất số liệu đo. Không đưa vào %n bản theo dõi bị mất dữ liệu.</numerusform></translation></message>
+    <message><source>A track name cannot contain a comma or semicolon, because Tracker files separate track names with them.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tên bản theo dõi không được chứa dấu phẩy hoặc dấu chấm phẩy, vì tệp Tracker dùng chúng để phân tách tên các bản theo dõi.</translation></message>
+    <message><source>A track name cannot contain “]]&gt;”, because Tracker files would end the name there.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tên bản theo dõi không được chứa “]]&gt;”, vì tệp Tracker sẽ kết thúc tên tại đó.</translation></message>
+    <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tên bản theo dõi không được là “null”, vì tệp Tracker đọc nó là không có tên.</translation></message>
+    <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tên bản theo dõi có tối đa 4096 ký tự.</translation></message>
+    <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tên bản theo dõi không được chứa ký tự vô hình, chẳng hạn như tab hoặc ngắt dòng.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

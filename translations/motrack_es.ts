@@ -217,6 +217,11 @@
     <message><source>Lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Datos perdidos</translation></message>
     <message><source>Some of this track's data was lost, so it cannot be changed, renamed or deleted.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Se perdió parte de los datos de esta trayectoria, así que no se puede cambiar, renombrar ni eliminar.</translation></message>
     <message numerus="yes"><source>Measurements exported. %n track(s) with lost data were not included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>Mediciones exportadas. No se incluyó %n trayectoria con datos perdidos.</numerusform><numerusform>Mediciones exportadas. No se incluyeron %n trayectorias con datos perdidos.</numerusform></translation></message>
+    <message><source>A track name cannot contain a comma or semicolon, because Tracker files separate track names with them.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">El nombre de una trayectoria no puede contener comas ni puntos y coma, porque los archivos de Tracker separan con ellos los nombres de las trayectorias.</translation></message>
+    <message><source>A track name cannot contain “]]&gt;”, because Tracker files would end the name there.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">El nombre de una trayectoria no puede contener «]]&gt;», porque los archivos de Tracker terminarían el nombre ahí.</translation></message>
+    <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">El nombre de una trayectoria no puede ser «null», porque los archivos de Tracker lo leen como ausencia de nombre.</translation></message>
+    <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">El nombre de una trayectoria puede tener como máximo 4096 caracteres.</translation></message>
+    <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">El nombre de una trayectoria no puede contener caracteres invisibles, como tabulaciones o saltos de línea.</translation></message>
   </context>
   <context>
     <name>PositionPlot</name>
@@ -799,6 +804,13 @@
         <source>%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker project and cannot be included.</source>
         <translatorcomment>Machine translation; review before marking finished.</translatorcomment>
         <translation type="unfinished">%1: parte de sus datos guardados se perdió o puede haber cambiado, así que no se puede guardar como proyecto de Tracker ni incluirse.</translation>
+    </message>
+    <message numerus="yes">
+        <source>%n saved step(s) without a position were ignored.</source>
+        <translation type="unfinished">
+            <numerusform></numerusform>
+            <numerusform></numerusform>
+        </translation>
     </message>
 </context>
 

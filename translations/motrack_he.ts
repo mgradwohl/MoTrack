@@ -120,6 +120,7 @@
     <message><source>MoTrack and Tracker projects (*.motrack *.trk *.trz *.zip)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">פרויקטים של MoTrack ו-Tracker (*.motrack *.trk *.trz *.zip)</translation></message>
     <message><source>%1 could not be opened.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">לא ניתן לפתוח את %1.</translation></message>
     <message><source>%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker project and cannot be included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: חלק מהנתונים השמורים אבדו או ייתכן ששונו, ולכן לא ניתן לשמור זאת כפרויקט Tracker ולא ניתן לכלול זאת.</translation></message>
+    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform></translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -351,6 +352,11 @@
     <message><source>Lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">נתונים שאבדו</translation></message>
     <message><source>Some of this track's data was lost, so it cannot be changed, renamed or deleted.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">חלק מהנתונים של עקבה זו אבדו, ולכן לא ניתן לשנות אותה, לשנות את שמה או למחוק אותה.</translation></message>
     <message numerus="yes"><source>Measurements exported. %n track(s) with lost data were not included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>המדידות יוצאו. %n עקבה עם נתונים שאבדו לא נכללה.</numerusform><numerusform>המדידות יוצאו. %n עקבות עם נתונים שאבדו לא נכללו.</numerusform></translation></message>
+    <message><source>A track name cannot contain a comma or semicolon, because Tracker files separate track names with them.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">שם עקבה אינו יכול להכיל פסיק או נקודה-פסיק, כי קובצי Tracker מפרידים בהם בין שמות עקבות.</translation></message>
+    <message><source>A track name cannot contain “]]&gt;”, because Tracker files would end the name there.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">שם עקבה אינו יכול להכיל “]]&gt;”, כי קובצי Tracker יסיימו את השם שם.</translation></message>
+    <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">שם עקבה אינו יכול להיות “null”, כי קובצי Tracker קוראים אותו כהיעדר שם.</translation></message>
+    <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">שם עקבה יכול להכיל לכל היותר 4096 תווים.</translation></message>
+    <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">שם עקבה אינו יכול להכיל תווים בלתי נראים, כמו טאבים או מעברי שורה.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

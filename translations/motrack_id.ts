@@ -120,6 +120,7 @@
     <message><source>MoTrack and Tracker projects (*.motrack *.trk *.trz *.zip)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Proyek MoTrack dan Tracker (*.motrack *.trk *.trz *.zip)</translation></message>
     <message><source>%1 could not be opened.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 tidak dapat dibuka.</translation></message>
     <message><source>%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker project and cannot be included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: sebagian data tersimpannya hilang atau mungkin telah berubah, sehingga tidak dapat disimpan sebagai proyek Tracker dan tidak dapat disertakan.</translation></message>
+    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform></translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -351,6 +352,11 @@
     <message><source>Lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Data hilang</translation></message>
     <message><source>Some of this track's data was lost, so it cannot be changed, renamed or deleted.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Sebagian data trek ini hilang, sehingga trek ini tidak dapat diubah, diganti namanya, atau dihapus.</translation></message>
     <message numerus="yes"><source>Measurements exported. %n track(s) with lost data were not included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>Pengukuran diekspor. %n trek dengan data hilang tidak disertakan.</numerusform></translation></message>
+    <message><source>A track name cannot contain a comma or semicolon, because Tracker files separate track names with them.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Nama trek tidak boleh berisi koma atau titik koma, karena berkas Tracker memisahkan nama trek dengan keduanya.</translation></message>
+    <message><source>A track name cannot contain “]]&gt;”, because Tracker files would end the name there.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Nama trek tidak boleh berisi “]]&gt;”, karena berkas Tracker akan mengakhiri nama di situ.</translation></message>
+    <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Nama trek tidak boleh “null”, karena berkas Tracker membacanya sebagai tanpa nama.</translation></message>
+    <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Nama trek paling banyak 4096 karakter.</translation></message>
+    <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Nama trek tidak boleh berisi karakter tak terlihat, seperti tab atau baris baru.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

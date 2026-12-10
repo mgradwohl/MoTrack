@@ -120,6 +120,7 @@
     <message><source>MoTrack and Tracker projects (*.motrack *.trk *.trz *.zip)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack- og Tracker-projekter (*.motrack *.trk *.trz *.zip)</translation></message>
     <message><source>%1 could not be opened.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 kunne ikke åbnes.</translation></message>
     <message><source>%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker project and cannot be included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: nogle af de gemte data er gået tabt eller kan være ændret, så det kan ikke gemmes som et Tracker-projekt og kan ikke medtages.</translation></message>
+    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform></translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -351,6 +352,11 @@
     <message><source>Lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Mistede data</translation></message>
     <message><source>Some of this track's data was lost, so it cannot be changed, renamed or deleted.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Nogle af sporets data er gået tabt, så det kan ikke ændres, omdøbes eller slettes.</translation></message>
     <message numerus="yes"><source>Measurements exported. %n track(s) with lost data were not included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>Måledata eksporteret. %n spor med mistede data blev ikke medtaget.</numerusform><numerusform>Måledata eksporteret. %n spor med mistede data blev ikke medtaget.</numerusform></translation></message>
+    <message><source>A track name cannot contain a comma or semicolon, because Tracker files separate track names with them.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Et spornavn må ikke indeholde komma eller semikolon, fordi Tracker-filer adskiller spornavne med dem.</translation></message>
+    <message><source>A track name cannot contain “]]&gt;”, because Tracker files would end the name there.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Et spornavn må ikke indeholde “]]&gt;”, fordi Tracker-filer ville afslutte navnet der.</translation></message>
+    <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Et spornavn må ikke være “null”, fordi Tracker-filer læser det som intet navn.</translation></message>
+    <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Et spornavn må højst have 4096 tegn.</translation></message>
+    <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Et spornavn må ikke indeholde usynlige tegn, f.eks. tabulatorer eller linjeskift.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

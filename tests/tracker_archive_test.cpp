@@ -17,6 +17,7 @@
 #include <clocale>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -132,6 +133,126 @@ QStringList extractedFiles(const QString& root)
         files.push_back(QDir(root).relativeFilePath(iterator.next()));
     files.sort();
     return files;
+}
+
+/// Stored ZIP records written byte by byte, for layouts that the other writers do not produce (#378).
+struct ZipRecords
+{
+    QByteArray body;      ///< Local records and their data.
+    QByteArray directory; ///< Central records.
+    quint64 count = 0;
+    quint64 base = 0; ///< Added to every offset in the central records.
+
+    static void put(QByteArray& out, quint64 value, int bytes)
+    {
+        for (int i = 0; i < bytes; ++i)
+            out.append(static_cast<char>((value >> (8 * i)) & 0xffU));
+    }
+    static quint32 crc32(const QByteArray& bytes)
+    {
+        quint32 crc = 0xffffffffU;
+        for (const auto byte : bytes)
+        {
+            crc ^= static_cast<unsigned char>(byte);
+            for (int bit = 0; bit < 8; ++bit)
+                crc = (crc >> 1U) ^ ((crc & 1U) != 0 ? 0xedb88320U : 0U);
+        }
+        return crc ^ 0xffffffffU;
+    }
+    /// @p system is the high byte of "version made by" (0 MS-DOS, 3 Unix), and @p attributes the external ones. @p extra
+    /// goes into the local record only.
+    void add(const QByteArray& name, const QByteArray& data, quint8 system = 0, quint32 attributes = 0, const QByteArray& extra = {})
+    {
+        const auto offset = static_cast<quint64>(body.size()) + base;
+        QByteArray common;
+        for (const auto [value, bytes] : std::initializer_list<std::pair<quint64, int>>{
+                 {20, 2}, {0x800, 2}, {0, 2}, {0, 2}, {0x2821, 2}, {crc32(data), 4}, {data.size(), 4}, {data.size(), 4}, {name.size(), 2}})
+            put(common, value, bytes);
+        put(body, 0x04034b50U, 4);
+        body += common;
+        put(body, extra.size(), 2);
+        body += name + extra + data;
+        put(directory, 0x02014b50U, 4);
+        put(directory, 20U | (quint64{system} << 8U), 2);
+        directory += common;
+        put(directory, 0, 8); // extra and comment lengths, disk number and internal attributes
+        put(directory, attributes, 4);
+        put(directory, offset, 4);
+        directory += name;
+        ++count;
+    }
+    /// An Info-ZIP Unicode Path field naming @p name, valid for the stored name @p stored.
+    static QByteArray unicodePath(const QByteArray& name, const QByteArray& stored)
+    {
+        QByteArray field;
+        put(field, 0x7075, 2);
+        put(field, 5 + name.size(), 2);
+        put(field, 1, 1);
+        put(field, crc32(stored), 4);
+        return field + name;
+    }
+    /// The classic end record, with @p recordedCount members.
+    [[nodiscard]] QByteArray end(quint64 recordedCount, quint64 size, quint64 offset) const
+    {
+        QByteArray record;
+        put(record, 0x06054b50U, 4);
+        put(record, 0, 4);
+        put(record, recordedCount, 2);
+        put(record, recordedCount, 2);
+        put(record, size, 4);
+        put(record, offset, 4);
+        put(record, 0, 2);
+        return record;
+    }
+    [[nodiscard]] QByteArray zip() const
+    {
+        return body + directory + end(count, directory.size(), body.size());
+    }
+    /// The ZIP64 end record at @p at, with @p extensible more bytes, its locator, and a classic end record that defers
+    /// to them.
+    [[nodiscard]] static QByteArray zip64Records(quint64 at,
+                                                 quint64 count,
+                                                 quint64 size,
+                                                 quint64 offset,
+                                                 int extensible = 0,
+                                                 std::optional<quint64> recordSize = std::nullopt,
+                                                 quint32 disks = 1)
+    {
+        QByteArray record;
+        put(record, 0x06064b50U, 4);
+        put(record, recordSize.value_or(44 + extensible), 8);
+        put(record, 45, 2);
+        put(record, 45, 2);
+        put(record, 0, 8);
+        put(record, count, 8);
+        put(record, count, 8);
+        put(record, size, 8);
+        put(record, offset, 8);
+        record.append(QByteArray(extensible, '\0'));
+        put(record, 0x07064b50U, 4);
+        put(record, 0, 4);
+        put(record, at, 8);
+        put(record, disks, 4);
+        return record;
+    }
+    [[nodiscard]] static QByteArray zip64End(quint64 at, quint64 count, quint64 size, quint64 offset, int extensible = 0)
+    {
+        QByteArray record = zip64Records(at, count, size, offset, extensible);
+        put(record, 0x06054b50U, 4);
+        put(record, 0, 4);
+        put(record, 0xffff, 2);
+        put(record, 0xffff, 2);
+        put(record, 0xffffffffU, 4);
+        put(record, 0xffffffffU, 4);
+        put(record, 0, 2);
+        return record;
+    }
+};
+
+bool writeBytes(const QString& path, const QByteArray& bytes)
+{
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly | QIODevice::Truncate) && file.write(bytes) == bytes.size();
 }
 
 TEST(TrackerArchive, SkipsUnsafeNonProjectMembersWithoutWritingOutsideTheExtraction)
@@ -457,6 +578,250 @@ TEST(TrackerArchive, RefusesNamesJavaCannotDecodeWhateverTheFlagSays)
             EXPECT_EQ(motrack::trackerArchiveProjectNames(path), std::nullopt);
         }
     }
+}
+
+TEST(TrackerArchive, ReadsTheStoredNamesThatTrackerReads)
+{
+    // Tracker reads every name from the local record with java.util.zip's strict UTF-8 decoder. libarchive combined a
+    // CESU-8 surrogate pair, cut a name at a NUL, and took a name from an Info-ZIP Unicode Path field (0x7075) whose
+    // CRC-32 matched the stored name. MoTrack lists the members that Tracker lists, or refuses the archive (#378).
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto path = temporary.filePath("names.trz");
+    const auto crc32 = [](const QByteArray& bytes)
+    {
+        quint32 crc = 0xffffffffU;
+        for (const auto byte : bytes)
+        {
+            crc ^= static_cast<unsigned char>(byte);
+            for (int bit = 0; bit < 8; ++bit)
+                crc = (crc >> 1U) ^ ((crc & 1U) != 0 ? 0xedb88320U : 0U);
+        }
+        return crc ^ 0xffffffffU;
+    };
+    for (const bool flagged : {false, true})
+    {
+        SCOPED_TRACE(flagged ? "flagged" : "unflagged");
+        // U+1F600 as a CESU-8 surrogate pair: Java's decoder throws, so Tracker opens nothing.
+        ASSERT_TRUE(
+            motrack::test::writeStoredArchive(path,
+                                              {{.name = "experiment.trk", .bytes = "<object/>"},
+                                               {.name = "", .bytes = "a", .storedName = QByteArray("vid\xED\xA0\xBD\xED\xB8\x80.png")}},
+                                              flagged));
+        try
+        {
+            std::ignore = motrack::TrackerArchive::open(path);
+            ADD_FAILURE() << "The archive opened.";
+        }
+        catch (const motrack::ProjectError& error)
+        {
+            EXPECT_NE(std::string(error.what()).find("not valid UTF-8"), std::string::npos) << error.what();
+        }
+        EXPECT_EQ(motrack::trackerArchiveProjectNames(path), std::nullopt);
+
+        // A NUL stays in the name, so it is not a project, and it is unsafe, so it is skipped.
+        const QByteArray withNul("evil.trk\0.png", 13);
+        ASSERT_TRUE(motrack::test::writeStoredArchive(
+            path, {{.name = "experiment.trk", .bytes = "<object/>"}, {.name = "", .bytes = "a", .storedName = withNul}}, flagged));
+        {
+            const auto archive = motrack::TrackerArchive::open(path);
+            EXPECT_EQ(archive.projects(), QStringList{"experiment.trk"});
+            EXPECT_EQ(archive.skippedMembers(), QStringList{QString::fromUtf8(withNul)});
+            EXPECT_EQ(extractedFiles(archive.root()), QStringList{"experiment.trk"});
+        }
+        EXPECT_EQ(motrack::trackerArchiveProjectNames(path), QSet<QString>{"experiment.trk"});
+
+        // The Unicode Path field is ignored, with a matching CRC-32 and without one, also where it names a project.
+        for (const bool matching : {true, false})
+        {
+            for (const QByteArray& other : {QByteArray("other name.png"), QByteArray("other.trk")})
+            {
+                SCOPED_TRACE(other.toStdString() + (matching ? ", matching CRC" : ", other CRC"));
+                const auto crc = crc32(matching ? QByteArray("video.png") : QByteArray("x"));
+                QByteArray field("up"); // 0x7075, little-endian
+                const auto size = 5 + other.size();
+                field.append(static_cast<char>(size & 0xff)).append(static_cast<char>(size >> 8)).append('\x01');
+                for (int shift = 0; shift < 32; shift += 8)
+                    field.append(static_cast<char>((crc >> shift) & 0xffU));
+                field += other;
+                ASSERT_TRUE(motrack::test::writeStoredArchive(
+                    path,
+                    {{.name = "experiment.trk", .bytes = "<object/>"}, {.name = "video.png", .bytes = "picture", .extra = field}},
+                    flagged));
+                const auto archive = motrack::TrackerArchive::open(path);
+                EXPECT_EQ(archive.projects(), QStringList{"experiment.trk"});
+                EXPECT_TRUE(archive.skippedMembers().isEmpty());
+                EXPECT_EQ(extractedFiles(archive.root()), (QStringList{"experiment.trk", "video.png"}));
+                EXPECT_EQ(motrack::trackerArchiveProjectNames(path), QSet<QString>{"experiment.trk"});
+            }
+        }
+    }
+}
+
+TEST(TrackerArchive, ReadsStoredNamesInEveryLayoutThatLibarchiveOpens)
+{
+    // Archives that libarchive opens, and so MoTrack before #378: bytes after the end record or before the archive, a
+    // wrong count in the end record, and ZIP64 end records, also with an extensible data sector. A member with a NUL in
+    // its name shows that the stored names are read in each of them. Members are found as libarchive finds them.
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto path = temporary.filePath("layout.trz");
+    const QByteArray withNul("evil.trk\0.png", 13);
+    ZipRecords records;
+    records.add("experiment.trk", "<object/>");
+    records.add("video.png", "picture");
+    records.add(withNul, "a");
+    const auto end = records.body.size() + records.directory.size();
+    auto wrongCount = records.zip();
+    wrongCount[wrongCount.size() - 12] = 1;
+    wrongCount[wrongCount.size() - 14] = 1;
+    const std::vector<std::pair<const char*, QByteArray>> layouts = {
+        {"plain", records.zip()},
+        {"trailing bytes", records.zip() + QByteArray(16, '\0')},
+        {"leading bytes", "MZ" + QByteArray(100, 'x') + records.zip()},
+        {"wrong count", wrongCount},
+        {"ZIP64", records.body + records.directory + ZipRecords::zip64End(end, 3, records.directory.size(), records.body.size())},
+        {"ZIP64 with more data",
+         records.body + records.directory + ZipRecords::zip64End(end, 3, records.directory.size(), records.body.size(), 8)},
+    };
+    for (const auto& [layout, bytes] : layouts)
+    {
+        SCOPED_TRACE(layout);
+        ASSERT_TRUE(writeBytes(path, bytes));
+        const auto archive = motrack::TrackerArchive::open(path);
+        EXPECT_EQ(archive.projects(), QStringList{"experiment.trk"});
+        EXPECT_EQ(archive.skippedMembers(), QStringList{QString::fromUtf8(withNul)});
+        EXPECT_EQ(extractedFiles(archive.root()), (QStringList{"experiment.trk", "video.png"}));
+        EXPECT_EQ(motrack::trackerArchiveProjectNames(path), QSet<QString>{"experiment.trk"});
+    }
+
+    // Folders without a final '/', marked by MS-DOS or Unix attributes, and an MS-DOS name with only '\': libarchive's
+    // names are kept.
+    for (const bool unix : {false, true})
+    {
+        SCOPED_TRACE(unix ? "Unix folder" : "MS-DOS folder");
+        ZipRecords folders;
+        folders.add("videos", {}, unix ? 3 : 0, unix ? (0040755U << 16U) : 0x10U);
+        folders.add("experiment.trk", "<object/>");
+        ASSERT_TRUE(writeBytes(path, folders.zip()));
+        const auto archive = motrack::TrackerArchive::open(path);
+        EXPECT_EQ(archive.projects(), QStringList{"experiment.trk"});
+        EXPECT_TRUE(QFileInfo(QDir(archive.root()).filePath("videos")).isDir());
+        EXPECT_EQ(motrack::trackerArchiveProjectNames(path), QSet<QString>{"experiment.trk"});
+    }
+    ZipRecords backslash;
+    backslash.add("experiment.trk", "<object/>");
+    backslash.add("videos\\a.png", "picture");
+    ASSERT_TRUE(writeBytes(path, backslash.zip()));
+    EXPECT_EQ(extractedFiles(motrack::TrackerArchive::open(path).root()), (QStringList{"experiment.trk", "videos/a.png"}));
+}
+
+TEST(TrackerArchive, NeverNamesAMemberAfterAnotherRecord)
+{
+    // A ZIP64 end record that gives the size of a second directory after the end of the first one (found by the
+    // review of #378). libarchive reads the first directory, at the recorded offset: experiment.trk and video.png. A
+    // reader that took the directory before the end record would pair video.png's data with "other.trk". Its data
+    // must keep its own name, and other.trk must not become a project.
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto path = temporary.filePath("two-directories.trz");
+    ZipRecords first;
+    first.add("experiment.trk", "<object/>");
+    first.add("video.png", "<rogue/>");
+    QByteArray bytes = first.body + first.directory + "PK\x06\x06" + QByteArray(8, '\0');
+    ZipRecords decoy;
+    decoy.add("experiment.trk", "<object/>");
+    decoy.add("other.trk", "<rogue/>");
+    bytes += decoy.body + decoy.directory;
+    bytes += ZipRecords::zip64End(bytes.size(), 2, decoy.directory.size(), first.body.size());
+    ASSERT_TRUE(writeBytes(path, bytes));
+    const auto archive = motrack::TrackerArchive::open(path);
+    EXPECT_EQ(archive.projects(), QStringList{"experiment.trk"});
+    EXPECT_EQ(extractedFiles(archive.root()), (QStringList{"experiment.trk", "video.png"}));
+    QFile video(QDir(archive.root()).filePath("video.png"));
+    ASSERT_TRUE(video.open(QIODevice::ReadOnly));
+    EXPECT_EQ(video.readAll(), QByteArray("<rogue/>"));
+    EXPECT_EQ(motrack::trackerArchiveProjectNames(path), QSet<QString>{"experiment.trk"});
+}
+
+TEST(TrackerArchive, NeverNamesAMemberAfterARecordThatLibarchiveRefuses)
+{
+    // ZIP64 records that libarchive does not accept: the locator counts no disks, or the end record gives no size. It
+    // reads the classic directory instead, before them: experiment.trk and video.png. The ZIP64 one names a decoy,
+    // other.trk, whose Unicode Path field names video.png. Found by the second review of #378. And the reverse: libarchive
+    // does not check the ZIP64 end record's signature, so without it, it reads the ZIP64 directory (third review).
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto path = temporary.filePath("refused-zip64.trz");
+    struct Layout
+    {
+        quint32 disks;
+        std::optional<quint64> recordSize;
+        bool signature;
+    };
+    for (const auto& [disks, recordSize, signature] : {Layout{.disks = 0, .recordSize = 44, .signature = true},
+                                                       Layout{.disks = 1, .recordSize = 0, .signature = true},
+                                                       Layout{.disks = 1, .recordSize = std::nullopt, .signature = false}})
+    {
+        SCOPED_TRACE(testing::Message() << disks << " disks, record size " << recordSize.value_or(44) << ", signature " << signature);
+        ZipRecords decoy;
+        decoy.add("experiment.trk", "<object/>");
+        decoy.add("video.png", "<rogue/>");
+        decoy.add("other.trk", "<rogue/>", 0, 0, ZipRecords::unicodePath("video.png", "other.trk"));
+        ZipRecords zip64; // experiment.trk and the decoy
+        zip64.add("experiment.trk", "<object/>");
+        zip64.add("other.trk", "<rogue/>");
+        ZipRecords classic;
+        classic.add("experiment.trk", "<object/>");
+        classic.add("video.png", "<rogue/>");
+        // The ZIP64 directory: experiment.trk at 0, other.trk at the decoy's offset.
+        QByteArray zip64Directory = zip64.directory;
+        const auto otherRecord = zip64Directory.indexOf("PK\x01\x02", 1);
+        ASSERT_GT(otherRecord, 0);
+        quint32 decoyAt = 0;
+        for (qsizetype at = 0; (at = decoy.body.indexOf("PK\x03\x04", at)) >= 0; ++at)
+            decoyAt = static_cast<quint32>(at); // the last local record is the decoy
+        for (int i = 0; i < 4; ++i)
+            zip64Directory[otherRecord + 42 + i] = static_cast<char>((decoyAt >> (8 * i)) & 0xffU);
+        // libarchive reads the real directory: through the classic end record where it refuses the ZIP64 one, else
+        // through the ZIP64 one. The other end record gives the decoy.
+        const QByteArray& zip64Read = signature ? zip64Directory : classic.directory;
+        const QByteArray& classicRead = signature ? classic.directory : zip64Directory;
+        QByteArray bytes = decoy.body;
+        const auto zip64At = bytes.size();
+        bytes += zip64Read + "PK\x06\x06";
+        const auto classicAt = bytes.size();
+        bytes += classicRead + "PK\x06\x06";
+        const auto recordsAt = bytes.size();
+        auto records = ZipRecords::zip64Records(recordsAt, 2, zip64Read.size(), zip64At, 0, recordSize, disks);
+        if (!signature)
+            records.replace(0, 4, "XXXX");
+        bytes += records;
+        bytes += classic.end(2, bytes.size() - classicAt, classicAt);
+        ASSERT_TRUE(writeBytes(path, bytes));
+        const auto archive = motrack::TrackerArchive::open(path);
+        EXPECT_EQ(archive.projects(), QStringList{"experiment.trk"});
+        EXPECT_EQ(extractedFiles(archive.root()), (QStringList{"experiment.trk", "video.png"}));
+        EXPECT_EQ(motrack::trackerArchiveProjectNames(path), QSet<QString>{"experiment.trk"});
+    }
+}
+
+TEST(TrackerArchive, ReadsANulAfterAnMsDosBackslashAsTrackerDoes)
+{
+    // libarchive cuts the name at the NUL and then reads '\\' as '/': sub/evil.trk. Tracker reads
+    // "sub\evil.trk<NUL>.png", no project. Found by the second review of #378.
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto path = temporary.filePath("backslash-nul.trz");
+    ZipRecords records;
+    records.add("experiment.trk", "<object/>");
+    records.add(QByteArray("sub\\evil.trk\0.png", 17), "<object/>");
+    ASSERT_TRUE(writeBytes(path, records.zip()));
+    const auto archive = motrack::TrackerArchive::open(path);
+    EXPECT_EQ(archive.projects(), QStringList{"experiment.trk"});
+    ASSERT_EQ(archive.skippedMembers().size(), 1);
+    EXPECT_TRUE(archive.skippedMembers().front().contains(QChar(0)));
+    EXPECT_EQ(motrack::trackerArchiveProjectNames(path), QSet<QString>{"experiment.trk"});
 }
 
 TEST(TrackerArchive, TreatsAReplacementCharacterInAValidNameAsUnsafeNotAsMalformed)

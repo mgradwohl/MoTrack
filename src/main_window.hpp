@@ -27,6 +27,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 class QLabel;
@@ -92,6 +93,8 @@ class MainWindow final : public QMainWindow
     [[nodiscard]] const model::ObjectSlot* requireTrack(const std::optional<TrackKey>& key, bool TrackActions::* action);
     /// Why a command was refused, for the user. Never the command's own text, which is not translated.
     [[nodiscard]] static QString refusalText(const model::CommandError& error);
+    /// Why a track may not be renamed to @p name, naming the rule it breaks (#401).
+    [[nodiscard]] static QString trackNameRefusalText(std::string_view name);
     /// What the status bar says when an action's document, track or value has changed since the action started.
     [[nodiscard]] static QString staleText();
     [[nodiscard]] bool viewModified() const;

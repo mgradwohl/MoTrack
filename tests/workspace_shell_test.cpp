@@ -258,6 +258,33 @@ TEST(WorkspaceShell, ArchiveTabsAreLazyAndHiddenEditsSaveOnceWithTheWholeSource)
     EXPECT_FALSE(window.hideDocument(documents[1]));
 }
 
+TEST(WorkspaceShell, ReportsStepsSavedWithoutAPosition)
+{
+    // Tracker shows no mark for these steps; MoTrack says how many it ignored (#229).
+    QTemporaryDir temporary;
+    QFile original(fixture());
+    ASSERT_TRUE(original.open(QIODevice::ReadOnly));
+    auto bytes = original.readAll();
+    const QByteArray y(R"(<property name="y" type="double">16.0</property>)");
+    ASSERT_TRUE(bytes.contains(y));
+    bytes.replace(y, R"(<property name="y" type="double">NaN</property>)");
+    ASSERT_TRUE(QDir(temporary.path()).mkdir("images"));
+    for (int frame = 0; frame < 4; ++frame)
+    {
+        const auto image = QString("images/frame%1.png").arg(frame);
+        ASSERT_TRUE(QFile::copy(fixture("linked-images/") + image, temporary.filePath(image)));
+    }
+    const auto path = temporary.filePath("nan-step.trk");
+    QFile copy(path);
+    ASSERT_TRUE(copy.open(QIODevice::WriteOnly) && copy.write(bytes) == bytes.size());
+    copy.close();
+    motrack::WorkspaceWindow window;
+    window.show();
+    ASSERT_TRUE(openProject(window, path));
+    const auto opened = window.statusBar()->currentMessage();
+    EXPECT_TRUE(opened.contains("1 saved step(s) without a position were ignored.")) << opened.toStdString();
+}
+
 TEST(WorkspaceShell, ReportsSkippedArchiveMembersOnOpenAndTheirOmissionOnSave)
 {
     QTemporaryDir temporary;

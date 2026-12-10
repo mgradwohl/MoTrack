@@ -1616,6 +1616,12 @@ WorkspaceWindow::ArchiveNotices WorkspaceWindow::reportArchiveLimits(const QList
                                  nullptr,
                                  skipped - omitted));
     }
+    // Tracker shows no mark for a step saved without a finite position either (#229).
+    std::size_t ignored = 0;
+    for (const auto document : documents)
+        ignored += model::ignoredPointMassSteps(m_Context->session().document(document).project);
+    if (ignored > 0)
+        notices.push_back(tr("%n saved step(s) without a position were ignored.", nullptr, static_cast<int>(ignored)));
     // Name one project so a large archive cannot flood the status bar; the Experiments menu lists them all.
     if (unreadable.size() == 1)
         shown.unreadable = tr("Could not read the Tracker project %1; see the Experiments menu.").arg(unreadable.front().member);

@@ -120,6 +120,7 @@
     <message><source>MoTrack and Tracker projects (*.motrack *.trk *.trz *.zip)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">โครงงาน MoTrack และ Tracker (*.motrack *.trk *.trz *.zip)</translation></message>
     <message><source>%1 could not be opened.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ไม่สามารถเปิด %1 ได้</translation></message>
     <message><source>%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker project and cannot be included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: ข้อมูลที่บันทึกไว้บางส่วนสูญหายหรืออาจถูกเปลี่ยนแปลง จึงบันทึกเป็นโครงงาน Tracker ไม่ได้และรวมไว้ไม่ได้</translation></message>
+    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform></translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -351,6 +352,11 @@
     <message><source>Lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ข้อมูลที่สูญหาย</translation></message>
     <message><source>Some of this track's data was lost, so it cannot be changed, renamed or deleted.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ข้อมูลบางส่วนของแทรคนี้สูญหาย จึงเปลี่ยนแปลง เปลี่ยนชื่อ หรือลบแทรคนี้ไม่ได้</translation></message>
     <message numerus="yes"><source>Measurements exported. %n track(s) with lost data were not included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>ส่งออกค่าการวัดแล้ว ไม่ได้รวมแทรคที่ข้อมูลสูญหาย %n แทรค</numerusform></translation></message>
+    <message><source>A track name cannot contain a comma or semicolon, because Tracker files separate track names with them.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ชื่อแทรคต้องไม่มีจุลภาคหรืออัฒภาค เพราะไฟล์ Tracker ใช้อักขระเหล่านี้คั่นชื่อแทรค</translation></message>
+    <message><source>A track name cannot contain “]]&gt;”, because Tracker files would end the name there.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ชื่อแทรคต้องไม่มี “]]&gt;” เพราะไฟล์ Tracker จะจบชื่อตรงนั้น</translation></message>
+    <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ชื่อแทรคต้องไม่เป็น “null” เพราะไฟล์ Tracker อ่านค่านี้ว่าไม่มีชื่อ</translation></message>
+    <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ชื่อแทรคมีได้ไม่เกิน 4096 อักขระ</translation></message>
+    <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ชื่อแทรคต้องไม่มีอักขระที่มองไม่เห็น เช่น แท็บหรือการขึ้นบรรทัดใหม่</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
