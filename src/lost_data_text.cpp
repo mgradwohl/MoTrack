@@ -108,15 +108,15 @@ QString LostDataText::notice(const WorkspaceDocument& document)
 {
     if (!hasDamage(document))
         // An undamaged member of an archive in which another experiment lost data shares its protected file.
-        return document.protectedOriginal ? tr("Another experiment in this file lost data, so MoTrack keeps the file unchanged. "
-                                               "Tracker export is unavailable.")
+        return document.protectedOriginal ? tr("Another experiment in this project's original file lost data, so MoTrack keeps "
+                                               "that file unchanged. Tracker export is unavailable.")
                                           : QString{};
     return document.missingData.empty()
                ? tr("This project's file was changed outside MoTrack, so its values may be wrong. Tracker export is unavailable.")
                : tr("Some of this project's saved data was lost. Tracker export is unavailable.");
 }
 
-QStringList LostDataText::summary(const WorkspaceDocument& document)
+QStringList LostDataText::summary(const WorkspaceDocument& document, bool newNameRequired)
 {
     QStringList paragraphs;
     if (!document.missingData.empty())
@@ -139,8 +139,15 @@ QStringList LostDataText::summary(const WorkspaceDocument& document)
                                 "tell what changed. Results can be wrong."));
         break;
     }
+    // Every copy of the document keeps the protection until the project closes, also after Save As (workspace_document.hpp).
     if (document.protectedOriginal)
-        paragraphs.push_back(tr("MoTrack will not save over this file, so that nothing more of it is lost. Save asks for a new name."));
+    {
+        auto kept = tr("MoTrack keeps the original file, %1, unchanged, so that nothing more of it is lost.")
+                        .arg(QFileInfo(document.protectedOriginal->physicalPath).fileName());
+        if (newNameRequired)
+            kept += ' ' + tr("Save asks for a new name.");
+        paragraphs.push_back(kept);
+    }
     paragraphs.push_back(tr("Tracker export is unavailable, because a Tracker file of this project could be incomplete or wrong. "
                             "MoTrack cannot restore lost data."));
     return paragraphs;

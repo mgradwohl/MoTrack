@@ -32,8 +32,9 @@ class LostDataText
     /// The short notice of an open project with damage (`hasDamage`) or a protected original; empty without either.
     [[nodiscard]] static QString notice(const WorkspaceDocument& document);
     /// The paragraphs that explain an open project's damage: what was lost, the hidden tracks, the checksum, the
-    /// protected original and Tracker export. Built from the document as it is now.
-    [[nodiscard]] static QStringList summary(const WorkspaceDocument& document);
+    /// protected original and Tracker export. Built from the document as it is now. `newNameRequired`: the project has no
+    /// save path yet, so Save asks for one; after Save As it saves there, and only the original stays protected.
+    [[nodiscard]] static QStringList summary(const WorkspaceDocument& document, bool newNameRequired);
 
     /// Why a write to `path` was refused (ProtectedDestinationError): it is, or could be, the original of a damaged
     /// project that is open. Says how to save instead; never `Different`.

@@ -704,11 +704,6 @@
         <source>Some projects were not included in %1.</source>
         <translation type="unfinished" />
     </message>
-    <message numerus="yes">
-        <source>…and %n more.</source>
-        <translation type="unfinished">
-            <numerusform /><numerusform /></translation>
-    </message>
     <message>
         <source>Tabset</source>
         <translation type="unfinished" />
@@ -1164,13 +1159,14 @@
     <message numerus="yes"><source>%n track(s) with lost data are hidden, because results from the rest of their data could be wrong. What remains of them is kept in the file.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform></translation></message>
     <message><source>The file's checksum does not match its contents, so MoTrack cannot tell what changed. Results can be wrong.</source><translation type="unfinished"></translation></message>
     <message><source>An earlier open found that the file's checksum did not match its contents, so MoTrack cannot tell what changed. Results can be wrong.</source><translation type="unfinished"></translation></message>
-    <message><source>MoTrack will not save over this file, so that nothing more of it is lost. Save asks for a new name.</source><translation type="unfinished"></translation></message>
     <message><source>Tracker export is unavailable, because a Tracker file of this project could be incomplete or wrong. MoTrack cannot restore lost data.</source><translation type="unfinished"></translation></message>
     <message><source>%1 was not saved: MoTrack is still reading a project that lost data, and cannot yet tell whether this is its file. Try again in a moment, or choose another name.</source><translation type="unfinished"></translation></message>
     <message><source>%1 was not saved: it could be the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translation type="unfinished"></translation></message>
     <message><source>%1 was not saved: it holds the same data as the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translation type="unfinished"></translation></message>
     <message><source>%1 was not saved: it is the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translation type="unfinished"></translation></message>
     <message><source>Tracker export is unavailable: this project lost data, so a Tracker file of it could be incomplete or wrong. Save it as a MoTrack project instead.</source><translation type="unfinished"></translation></message>
-    <message><source>Another experiment in this file lost data, so MoTrack keeps the file unchanged. Tracker export is unavailable.</source><translation type="unfinished"></translation></message>
+    <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged. Tracker export is unavailable.</source><translation type="unfinished"></translation></message>
+    <message><source>MoTrack keeps the original file, %1, unchanged, so that nothing more of it is lost.</source><translation type="unfinished"></translation></message>
+    <message><source>Save asks for a new name.</source><translation type="unfinished"></translation></message>
   </context>
 </TS>

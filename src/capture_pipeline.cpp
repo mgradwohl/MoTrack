@@ -644,6 +644,22 @@ CaptureMove moveCaptureFile(const QString& source, const QString& target, const 
     // final name never shows half a file.
     const auto staged = output.absoluteDir().filePath(
         QStringLiteral(".%1.%2.part").arg(output.fileName(), QUuid::createUuid().toString(QUuid::WithoutBraces)));
+    if (replace)
+    {
+        // Before copying the whole clip; the permit when placing it still decides.
+        try
+        {
+            requireUnprotectedDestination(target);
+        }
+        catch (const ProtectedDestinationError& error)
+        {
+            return refused(error.reason());
+        }
+        catch (const ProjectError&)
+        {
+            return refused(DestinationCheck::Unknown);
+        }
+    }
     if (auto message = copyFile(source, staged, cancelled); !message.isEmpty())
         return failed(message);
     const auto placed = place(staged);

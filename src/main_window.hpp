@@ -113,6 +113,8 @@ class MainWindow final : public QMainWindow
     void refuseLostData(const std::vector<MissingData>& missing);
     /// Explains the open project's damage (LostDataText::summary), built when it is asked for.
     void showLostData();
+    /// Whether every Tracker export of the open project is refused because of lost data (LostDataText::notice).
+    [[nodiscard]] bool trackerExportRefused() const;
     /// Defer owned open results during a save. Each completion must recheck its cancellation flag.
     void completeAfterSave(std::function<void()> completion);
     void displayStep(int step);
@@ -139,7 +141,8 @@ class MainWindow final : public QMainWindow
     bool chooseArchivePath();
     bool saveTrackerWithRecoveryPrompt(const QString& path);
     void finishSaving();
-    bool saveCsv(const QString& path, const std::string& csv);
+    /// `withheld`: tracks with lost data that the file leaves out, which only the window can report.
+    bool saveCsv(const QString& path, const std::string& csv, int withheld = 0);
     /// Brings every view to the live document. After an undo or redo, `replayed` is what the step affected, so that a
     /// track it restored becomes the selected one.
     void refreshEditViews(std::span<const model::AffectedObject> replayed = {});
