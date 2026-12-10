@@ -7,10 +7,12 @@
 #include "model/commands.hpp"
 #include "model/descriptors.hpp"
 #include "model/families.hpp"
+#include "model/track_rows.hpp"
 #include "movie_worker.hpp"
 #include "number_input.hpp"
 #include "paired_save.hpp"
 #include "position_plot.hpp"
+#include "protected_originals.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
 #include "video_canvas.hpp"
@@ -2772,14 +2774,57 @@ bool MainWindow::saveMeasurements(const QString& path)
 
 bool MainWindow::saveCsv(const QString& path, const std::string& csv)
 {
-    QSaveFile file(path);
-    const auto size = static_cast<qint64>(csv.size());
-    if (!file.open(QIODevice::WriteOnly) || file.write(csv.data(), size) != size || !file.commit())
+    struct Result
     {
-        statusBar()->showMessage(tr("Could not save the measurements."));
+        bool saved = false;
+        std::optional<DestinationCheck> refusal = std::nullopt;
+    };
+    // On the save worker: checking a destination can read a whole file (checkDestination).
+    bool alive = true;
+    QEventLoop loop;
+    connect(this, &QObject::destroyed, &loop, [&alive] { alive = false; });
+    QFutureWatcher<Result> watcher;
+    connect(&watcher, &QFutureWatcher<Result>::finished, &loop, &QEventLoop::quit);
+    watcher.setFuture(QtConcurrent::run(m_SavePool,
+                                        [path, csv]() -> Result
+                                        {
+                                            try
+                                            {
+                                                // Refuse before writing anything, then hold the permit while replacing.
+                                                requireUnprotectedDestination(path);
+                                                QSaveFile file(path);
+                                                const auto size = static_cast<qint64>(csv.size());
+                                                if (!file.open(QIODevice::WriteOnly) || file.write(csv.data(), size) != size)
+                                                    return {};
+                                                const ReplacementPermit permit(path);
+                                                return {.saved = file.commit()};
+                                            }
+                                            catch (const ProtectedDestinationError& error)
+                                            {
+                                                return {.refusal = error.reason()};
+                                            }
+                                            catch (const std::exception&)
+                                            {
+                                                return {};
+                                            }
+                                        }));
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
+    if (!alive)
+        return false;
+    const auto result = watcher.result();
+    if (!result.saved)
+    {
+        statusBar()->showMessage(result.refusal ? LostDataText::refusedDestination(*result.refusal, path)
+                                                : tr("Could not save the measurements."));
         return false;
     }
-    statusBar()->showMessage(tr("Measurements exported."));
+    // A withheld track has no measurements to export (UnknownState::withheld); the file cannot say so, so the window does.
+    const auto rows = model::trackRows(viewDocument().project);
+    if (const auto withheld = std::ranges::count_if(rows, &model::TrackRow::withheld); withheld > 0)
+        statusBar()->showMessage(
+            tr("Measurements exported. %n track(s) with lost data were not included.", nullptr, static_cast<int>(withheld)));
+    else
+        statusBar()->showMessage(tr("Measurements exported."));
     return true;
 }
 

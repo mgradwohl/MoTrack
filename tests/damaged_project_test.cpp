@@ -241,6 +241,8 @@ TEST(DamagedProject, AnOpenedProjectWithDamageSaysSoAndExplainsWhenAsked)
 
     // Opening an undamaged project takes the notice and the button away.
     ASSERT_TRUE(window.loadProject(whole));
+    EXPECT_TRUE(window.saveMeasurements(temporary.filePath("whole.csv")));
+    EXPECT_EQ(window.statusBar()->currentMessage(), "Measurements exported.");
     EXPECT_FALSE(notice.isVisible());
     EXPECT_FALSE(show.isVisible());
     EXPECT_TRUE(saveTracker.isEnabled());
@@ -295,6 +297,15 @@ TEST(DamagedProject, SavesNeverReplaceTheProtectedOriginalAndTrackerExportIsRefu
     EXPECT_FALSE(window.exportTrackerArchive(archive));
     EXPECT_TRUE(status().endsWith(LostDataText::damagedExport())) << status().toStdString();
     EXPECT_FALSE(QFile::exists(archive));
+
+    // Measurements are not written over the original either, and a CSV file says nothing about hidden tracks, so the
+    // window does.
+    EXPECT_FALSE(window.saveMeasurements(lost));
+    EXPECT_EQ(status(), LostDataText::refusedDestination(motrack::DestinationCheck::Protected, lost));
+    const auto csv = temporary.filePath("marks.csv");
+    EXPECT_TRUE(window.saveMeasurements(csv));
+    EXPECT_EQ(status(), "Measurements exported. 1 track(s) with lost data were not included.");
+    EXPECT_TRUE(QFile::exists(csv));
 
     // A new name keeps what is left, and the loss stays listed.
     const auto kept = temporary.filePath("kept.motrack");
