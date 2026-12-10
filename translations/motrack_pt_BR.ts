@@ -72,7 +72,7 @@
     <message><source>Opened tabset %1.</source><translation type="unfinished"></translation></message>
     <message><source>Some projects listed in %1 cannot be saved as Tracker files.</source><translation type="unfinished"></translation></message>
     <message><source>Some files listed in %1 were not opened.</source><translation type="unfinished"></translation></message>
-    <message><source>%1: %2</source><translation type="unfinished"></translation></message>
+    <message><source>%1: %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: %2</translation></message>
     <message><source>Opening canceled; the remaining tabset files were not opened.</source><translation type="unfinished"></translation></message>
     <message><source>%1: its links to the original Tracker tracks could not be restored, so it cannot be saved as a Tracker project. Open the original Tracker file again to include it.</source><translation type="unfinished"></translation></message>
     <message><source>%1: saved only as a MoTrack project. Use Save Tracker project… to include it.</source><translation type="unfinished"></translation></message>
@@ -118,8 +118,8 @@
     <message><source>%1 is already open.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 já está aberto.</translation></message>
     <message><source>Checking %1…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Verificando %1…</translation></message>
     <message><source>MoTrack and Tracker projects (*.motrack *.trk *.trz *.zip)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Projetos do MoTrack e do Tracker (*.motrack *.trk *.trz *.zip)</translation></message>
-    <message><source>%1 could not be opened.</source><translation type="unfinished"></translation></message>
-    <message><source>%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker project and cannot be included.</source><translation type="unfinished"></translation></message>
+    <message><source>%1 could not be opened.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Não foi possível abrir %1.</translation></message>
+    <message><source>%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker project and cannot be included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: alguns dos seus dados salvos foram perdidos ou podem ter sido alterados, por isso não pode ser salvo como projeto do Tracker nem incluído.</translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -347,10 +347,10 @@
     <message><source>Enter a mass of at least %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Digite uma massa de pelo menos %1.</translation></message>
     <message><source>This experiment cannot hold any more tracks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Este experimento não pode conter mais trajetórias.</translation></message>
     <message><source>AutoTracker stopped because its track is no longer in this experiment.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">A Trajetória Automática parou porque sua trajetória não está mais neste experimento.</translation></message>
-    <message><source>Show lost data…</source><translation type="unfinished"></translation></message>
-    <message><source>Lost data</source><translation type="unfinished"></translation></message>
-    <message><source>Some of this track's data was lost, so it cannot be changed, renamed or deleted.</source><translation type="unfinished"></translation></message>
-    <message numerus="yes"><source>Measurements exported. %n track(s) with lost data were not included.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform></translation></message>
+    <message><source>Show lost data…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Mostrar dados perdidos…</translation></message>
+    <message><source>Lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Dados perdidos</translation></message>
+    <message><source>Some of this track's data was lost, so it cannot be changed, renamed or deleted.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Alguns dos dados desta trajetória foram perdidos, por isso não pode ser alterada, renomeada nem excluída.</translation></message>
+    <message numerus="yes"><source>Measurements exported. %n track(s) with lost data were not included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>Medições exportadas. %n trajetória com dados perdidos não foi incluída.</numerusform><numerusform>Medições exportadas. %n trajetórias com dados perdidos não foram incluídas.</numerusform></translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
@@ -466,51 +466,51 @@
     <message><source>%1: %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: %2</translation></message>
     <message><source>Tracker class: %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Classe do Tracker: %1</translation></message>
     <message><source>It refers to a deleted track. Tracker files cannot be saved until that track is restored.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Ela faz referência a uma trajetória excluída. Os arquivos do Tracker não podem ser salvos até que essa trajetória seja restaurada.</translation></message>
-    <message><source>Some of this track's data was lost, so it is hidden. Its remaining data stays in the file.</source><translation type="unfinished"></translation></message>
-    <message><source>Track with lost data</source><translation type="unfinished"></translation></message>
-    <message><source>%1 (data lost)</source><translation type="unfinished"></translation></message>
+    <message><source>Some of this track's data was lost, so it is hidden. Its remaining data stays in the file.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Alguns dos dados desta trajetória foram perdidos, por isso está oculta. Os dados restantes permanecem no arquivo.</translation></message>
+    <message><source>Track with lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Trajetória com dados perdidos</translation></message>
+    <message><source>%1 (data lost)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (dados perdidos)</translation></message>
   </context>
   <context>
     <name>LostDataText</name>
-    <message><source>all of its data</source><translation type="unfinished"></translation></message>
-    <message><source>its name</source><translation type="unfinished"></translation></message>
-    <message><source>its mass</source><translation type="unfinished"></translation></message>
-    <message><source>its marks</source><translation type="unfinished"></translation></message>
-    <message><source>its vectors</source><translation type="unfinished"></translation></message>
-    <message><source>its key frames</source><translation type="unfinished"></translation></message>
-    <message><source>the description</source><translation type="unfinished"></translation></message>
-    <message><source>the selected track</source><translation type="unfinished"></translation></message>
-    <message><source>the Tracker version it was saved with</source><translation type="unfinished"></translation></message>
-    <message><source>the playback rate</source><translation type="unfinished"></translation></message>
-    <message><source>the current frame</source><translation type="unfinished"></translation></message>
-    <message><source>whether playback loops</source><translation type="unfinished"></translation></message>
-    <message><source>the location of the video or images</source><translation type="unfinished"></translation></message>
-    <message><source>the clip settings</source><translation type="unfinished"></translation></message>
-    <message><source>the time between frames</source><translation type="unfinished"></translation></message>
-    <message><source>the scale, origin or axes</source><translation type="unfinished"></translation></message>
-    <message><source>the units</source><translation type="unfinished"></translation></message>
-    <message><source>the reference frame</source><translation type="unfinished"></translation></message>
-    <message><source>some of its data</source><translation type="unfinished"></translation></message>
-    <message><source>A deleted %1</source><translation type="unfinished"></translation></message>
-    <message><source>Deleted track “%1”</source><translation type="unfinished"></translation></message>
-    <message><source>Track “%1”</source><translation type="unfinished"></translation></message>
-    <message><source>%1: %2</source><translation type="unfinished"></translation></message>
-    <message><source>This project lost data that it cannot be opened without. Its file has not been changed.</source><translation type="unfinished"></translation></message>
-    <message numerus="yes"><source>…and %n more.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform></translation></message>
-    <message><source>This project's file was changed outside MoTrack, so its values may be wrong. Tracker export is unavailable.</source><translation type="unfinished"></translation></message>
-    <message><source>Some of this project's saved data was lost. Tracker export is unavailable.</source><translation type="unfinished"></translation></message>
-    <message><source>What was lost:</source><translation type="unfinished"></translation></message>
-    <message numerus="yes"><source>%n track(s) with lost data are hidden, because results from the rest of their data could be wrong. What remains of them is kept in the file.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform></translation></message>
-    <message><source>The file's checksum does not match its contents, so MoTrack cannot tell what changed. Results can be wrong.</source><translation type="unfinished"></translation></message>
-    <message><source>An earlier open found that the file's checksum did not match its contents, so MoTrack cannot tell what changed. Results can be wrong.</source><translation type="unfinished"></translation></message>
-    <message><source>Tracker export is unavailable, because a Tracker file of this project could be incomplete or wrong. MoTrack cannot restore lost data.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was not saved: MoTrack is still reading a project that lost data, and cannot yet tell whether this is its file. Try again in a moment, or choose another name.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was not saved: it could be the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was not saved: it holds the same data as the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was not saved: it is the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translation type="unfinished"></translation></message>
-    <message><source>Tracker export is unavailable: this project lost data, so a Tracker file of it could be incomplete or wrong. Save it as a MoTrack project instead.</source><translation type="unfinished"></translation></message>
-    <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged. Tracker export is unavailable.</source><translation type="unfinished"></translation></message>
-    <message><source>MoTrack keeps the original file, %1, unchanged, so that nothing more of it is lost.</source><translation type="unfinished"></translation></message>
-    <message><source>Save asks for a new name.</source><translation type="unfinished"></translation></message>
+    <message><source>all of its data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">todos os seus dados</translation></message>
+    <message><source>its name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">seu nome</translation></message>
+    <message><source>its mass</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">sua massa</translation></message>
+    <message><source>its marks</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">suas marcas</translation></message>
+    <message><source>its vectors</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">seus vetores</translation></message>
+    <message><source>its key frames</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">seus quadros-chave</translation></message>
+    <message><source>the description</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">a descrição</translation></message>
+    <message><source>the selected track</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">a trajetória selecionada</translation></message>
+    <message><source>the Tracker version it was saved with</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">a versão do Tracker com que foi salvo</translation></message>
+    <message><source>the playback rate</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">a velocidade de reprodução</translation></message>
+    <message><source>the current frame</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">o quadro atual</translation></message>
+    <message><source>whether playback loops</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">se a reprodução se repete</translation></message>
+    <message><source>the location of the video or images</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">a localização do vídeo ou das imagens</translation></message>
+    <message><source>the clip settings</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">as configurações do clipe</translation></message>
+    <message><source>the time between frames</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">o tempo entre quadros</translation></message>
+    <message><source>the scale, origin or axes</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">a escala, a origem ou os eixos</translation></message>
+    <message><source>the units</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">as unidades</translation></message>
+    <message><source>the reference frame</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">o referencial</translation></message>
+    <message><source>some of its data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">alguns dos seus dados</translation></message>
+    <message><source>A deleted %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 excluído</translation></message>
+    <message><source>Deleted track “%1”</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Trajetória excluída “%1”</translation></message>
+    <message><source>Track “%1”</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Trajetória “%1”</translation></message>
+    <message><source>%1: %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: %2</translation></message>
+    <message><source>This project lost data that it cannot be opened without. Its file has not been changed.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Este projeto perdeu dados sem os quais não pode ser aberto. Seu arquivo não foi alterado.</translation></message>
+    <message numerus="yes"><source>…and %n more.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>…e mais %n.</numerusform><numerusform>…e mais %n.</numerusform></translation></message>
+    <message><source>This project's file was changed outside MoTrack, so its values may be wrong. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">O arquivo deste projeto foi alterado fora do MoTrack, por isso seus valores podem estar errados. A exportação para o Tracker não está disponível.</translation></message>
+    <message><source>Some of this project's saved data was lost. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Alguns dos dados salvos deste projeto foram perdidos. A exportação para o Tracker não está disponível.</translation></message>
+    <message><source>What was lost:</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">O que se perdeu:</translation></message>
+    <message numerus="yes"><source>%n track(s) with lost data are hidden, because results from the rest of their data could be wrong. What remains of them is kept in the file.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>%n trajetória com dados perdidos está oculta, porque os resultados obtidos do restante dos seus dados podem estar errados. O que resta dela é mantido no arquivo.</numerusform><numerusform>%n trajetórias com dados perdidos estão ocultas, porque os resultados obtidos do restante dos seus dados podem estar errados. O que resta delas é mantido no arquivo.</numerusform></translation></message>
+    <message><source>The file's checksum does not match its contents, so MoTrack cannot tell what changed. Results can be wrong.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">A soma de verificação do arquivo não corresponde ao seu conteúdo, por isso o MoTrack não consegue saber o que mudou. Os resultados podem estar errados.</translation></message>
+    <message><source>An earlier open found that the file's checksum did not match its contents, so MoTrack cannot tell what changed. Results can be wrong.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Uma abertura anterior verificou que a soma de verificação do arquivo não correspondia ao seu conteúdo, por isso o MoTrack não consegue saber o que mudou. Os resultados podem estar errados.</translation></message>
+    <message><source>Tracker export is unavailable, because a Tracker file of this project could be incomplete or wrong. MoTrack cannot restore lost data.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">A exportação para o Tracker não está disponível, porque um arquivo do Tracker deste projeto poderia ficar incompleto ou errado. O MoTrack não consegue recuperar dados perdidos.</translation></message>
+    <message><source>%1 was not saved: MoTrack is still reading a project that lost data, and cannot yet tell whether this is its file. Try again in a moment, or choose another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 não foi salvo: o MoTrack ainda está lendo um projeto que perdeu dados e ainda não consegue saber se este é o seu arquivo. Tente novamente daqui a pouco ou escolha outro nome.</translation></message>
+    <message><source>%1 was not saved: it could be the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 não foi salvo: pode ser o arquivo de um projeto aberto que perdeu dados, que o MoTrack não substitui. Escolha outro nome ou pasta.</translation></message>
+    <message><source>%1 was not saved: it holds the same data as the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 não foi salvo: contém os mesmos dados que o arquivo de um projeto aberto que perdeu dados, que o MoTrack não substitui. Escolha outro nome ou pasta.</translation></message>
+    <message><source>%1 was not saved: it is the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 não foi salvo: é o arquivo de um projeto aberto que perdeu dados, que o MoTrack não substitui. Escolha outro nome ou pasta.</translation></message>
+    <message><source>Tracker export is unavailable: this project lost data, so a Tracker file of it could be incomplete or wrong. Save it as a MoTrack project instead.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">A exportação para o Tracker não está disponível: este projeto perdeu dados, por isso um arquivo do Tracker dele poderia ficar incompleto ou errado. Em vez disso, salve-o como projeto do MoTrack.</translation></message>
+    <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Outro experimento no arquivo original deste projeto perdeu dados, por isso o MoTrack mantém esse arquivo inalterado. A exportação para o Tracker não está disponível.</translation></message>
+    <message><source>MoTrack keeps the original file, %1, unchanged, so that nothing more of it is lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">O MoTrack mantém o arquivo original, %1, inalterado, para que nada mais dele se perca.</translation></message>
+    <message><source>Save asks for a new name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Salvar pedirá um novo nome.</translation></message>
   </context>
 </TS>

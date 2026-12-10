@@ -72,7 +72,7 @@
     <message><source>Opened tabset %1.</source><translation type="unfinished"></translation></message>
     <message><source>Some projects listed in %1 cannot be saved as Tracker files.</source><translation type="unfinished"></translation></message>
     <message><source>Some files listed in %1 were not opened.</source><translation type="unfinished"></translation></message>
-    <message><source>%1: %2</source><translation type="unfinished"></translation></message>
+    <message><source>%1: %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: %2</translation></message>
     <message><source>Opening canceled; the remaining tabset files were not opened.</source><translation type="unfinished"></translation></message>
     <message><source>%1: its links to the original Tracker tracks could not be restored, so it cannot be saved as a Tracker project. Open the original Tracker file again to include it.</source><translation type="unfinished"></translation></message>
     <message><source>%1: saved only as a MoTrack project. Use Save Tracker project… to include it.</source><translation type="unfinished"></translation></message>
@@ -118,8 +118,8 @@
     <message><source>%1 is already open.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Soubor %1 je již otevřen.</translation></message>
     <message><source>Checking %1…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Kontroluje se %1…</translation></message>
     <message><source>MoTrack and Tracker projects (*.motrack *.trk *.trz *.zip)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Projekty MoTrack a Tracker (*.motrack *.trk *.trz *.zip)</translation></message>
-    <message><source>%1 could not be opened.</source><translation type="unfinished"></translation></message>
-    <message><source>%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker project and cannot be included.</source><translation type="unfinished"></translation></message>
+    <message><source>%1 could not be opened.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 nelze otevřít.</translation></message>
+    <message><source>%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker project and cannot be included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: část uložených dat byla ztracena nebo mohla být změněna, proto jej nelze uložit jako projekt Tracker ani zahrnout.</translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -347,10 +347,10 @@
     <message><source>Enter a mass of at least %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Zadejte hmotnost alespoň %1.</translation></message>
     <message><source>This experiment cannot hold any more tracks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Do tohoto experimentu nelze přidat další stopy.</translation></message>
     <message><source>AutoTracker stopped because its track is no longer in this experiment.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Autotrasování se zastavilo, protože jeho stopa už v tomto experimentu není.</translation></message>
-    <message><source>Show lost data…</source><translation type="unfinished"></translation></message>
-    <message><source>Lost data</source><translation type="unfinished"></translation></message>
-    <message><source>Some of this track's data was lost, so it cannot be changed, renamed or deleted.</source><translation type="unfinished"></translation></message>
-    <message numerus="yes"><source>Measurements exported. %n track(s) with lost data were not included.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform><numerusform></numerusform></translation></message>
+    <message><source>Show lost data…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Zobrazit ztracená data…</translation></message>
+    <message><source>Lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Ztracená data</translation></message>
+    <message><source>Some of this track's data was lost, so it cannot be changed, renamed or deleted.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Část dat této stopy se ztratila, proto ji nelze změnit, přejmenovat ani smazat.</translation></message>
+    <message numerus="yes"><source>Measurements exported. %n track(s) with lost data were not included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>Měření byla exportována. %n stopa se ztracenými daty nebyla zahrnuta.</numerusform><numerusform>Měření byla exportována. %n stopy se ztracenými daty nebyly zahrnuty.</numerusform><numerusform>Měření byla exportována. %n stop se ztracenými daty nebylo zahrnuto.</numerusform></translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
@@ -466,51 +466,51 @@
     <message><source>%1: %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: %2</translation></message>
     <message><source>Tracker class: %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Třída Trackeru: %1</translation></message>
     <message><source>It refers to a deleted track. Tracker files cannot be saved until that track is restored.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Odkazuje na smazanou stopu. Soubory Trackeru nelze uložit, dokud tato stopa nebude obnovena.</translation></message>
-    <message><source>Some of this track's data was lost, so it is hidden. Its remaining data stays in the file.</source><translation type="unfinished"></translation></message>
-    <message><source>Track with lost data</source><translation type="unfinished"></translation></message>
-    <message><source>%1 (data lost)</source><translation type="unfinished"></translation></message>
+    <message><source>Some of this track's data was lost, so it is hidden. Its remaining data stays in the file.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Část dat této stopy se ztratila, proto je skrytá. Její zbývající data zůstávají v souboru.</translation></message>
+    <message><source>Track with lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Stopa se ztracenými daty</translation></message>
+    <message><source>%1 (data lost)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (ztracená data)</translation></message>
   </context>
   <context>
     <name>LostDataText</name>
-    <message><source>all of its data</source><translation type="unfinished"></translation></message>
-    <message><source>its name</source><translation type="unfinished"></translation></message>
-    <message><source>its mass</source><translation type="unfinished"></translation></message>
-    <message><source>its marks</source><translation type="unfinished"></translation></message>
-    <message><source>its vectors</source><translation type="unfinished"></translation></message>
-    <message><source>its key frames</source><translation type="unfinished"></translation></message>
-    <message><source>the description</source><translation type="unfinished"></translation></message>
-    <message><source>the selected track</source><translation type="unfinished"></translation></message>
-    <message><source>the Tracker version it was saved with</source><translation type="unfinished"></translation></message>
-    <message><source>the playback rate</source><translation type="unfinished"></translation></message>
-    <message><source>the current frame</source><translation type="unfinished"></translation></message>
-    <message><source>whether playback loops</source><translation type="unfinished"></translation></message>
-    <message><source>the location of the video or images</source><translation type="unfinished"></translation></message>
-    <message><source>the clip settings</source><translation type="unfinished"></translation></message>
-    <message><source>the time between frames</source><translation type="unfinished"></translation></message>
-    <message><source>the scale, origin or axes</source><translation type="unfinished"></translation></message>
-    <message><source>the units</source><translation type="unfinished"></translation></message>
-    <message><source>the reference frame</source><translation type="unfinished"></translation></message>
-    <message><source>some of its data</source><translation type="unfinished"></translation></message>
-    <message><source>A deleted %1</source><translation type="unfinished"></translation></message>
-    <message><source>Deleted track “%1”</source><translation type="unfinished"></translation></message>
-    <message><source>Track “%1”</source><translation type="unfinished"></translation></message>
-    <message><source>%1: %2</source><translation type="unfinished"></translation></message>
-    <message><source>This project lost data that it cannot be opened without. Its file has not been changed.</source><translation type="unfinished"></translation></message>
-    <message numerus="yes"><source>…and %n more.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform><numerusform></numerusform></translation></message>
-    <message><source>This project's file was changed outside MoTrack, so its values may be wrong. Tracker export is unavailable.</source><translation type="unfinished"></translation></message>
-    <message><source>Some of this project's saved data was lost. Tracker export is unavailable.</source><translation type="unfinished"></translation></message>
-    <message><source>What was lost:</source><translation type="unfinished"></translation></message>
-    <message numerus="yes"><source>%n track(s) with lost data are hidden, because results from the rest of their data could be wrong. What remains of them is kept in the file.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform><numerusform></numerusform></translation></message>
-    <message><source>The file's checksum does not match its contents, so MoTrack cannot tell what changed. Results can be wrong.</source><translation type="unfinished"></translation></message>
-    <message><source>An earlier open found that the file's checksum did not match its contents, so MoTrack cannot tell what changed. Results can be wrong.</source><translation type="unfinished"></translation></message>
-    <message><source>Tracker export is unavailable, because a Tracker file of this project could be incomplete or wrong. MoTrack cannot restore lost data.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was not saved: MoTrack is still reading a project that lost data, and cannot yet tell whether this is its file. Try again in a moment, or choose another name.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was not saved: it could be the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was not saved: it holds the same data as the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was not saved: it is the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translation type="unfinished"></translation></message>
-    <message><source>Tracker export is unavailable: this project lost data, so a Tracker file of it could be incomplete or wrong. Save it as a MoTrack project instead.</source><translation type="unfinished"></translation></message>
-    <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged. Tracker export is unavailable.</source><translation type="unfinished"></translation></message>
-    <message><source>MoTrack keeps the original file, %1, unchanged, so that nothing more of it is lost.</source><translation type="unfinished"></translation></message>
-    <message><source>Save asks for a new name.</source><translation type="unfinished"></translation></message>
+    <message><source>all of its data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">všechna data</translation></message>
+    <message><source>its name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">název</translation></message>
+    <message><source>its mass</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">hmotnost</translation></message>
+    <message><source>its marks</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">značky</translation></message>
+    <message><source>its vectors</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">vektory</translation></message>
+    <message><source>its key frames</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">klíčové snímky</translation></message>
+    <message><source>the description</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">popis</translation></message>
+    <message><source>the selected track</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">vybraná stopa</translation></message>
+    <message><source>the Tracker version it was saved with</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">verze Trackeru, ve které byl uložen</translation></message>
+    <message><source>the playback rate</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">rychlost přehrávání</translation></message>
+    <message><source>the current frame</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">aktuální snímek</translation></message>
+    <message><source>whether playback loops</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">zda se přehrávání opakuje</translation></message>
+    <message><source>the location of the video or images</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">umístění videa nebo obrázků</translation></message>
+    <message><source>the clip settings</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">nastavení klipu</translation></message>
+    <message><source>the time between frames</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">čas mezi snímky</translation></message>
+    <message><source>the scale, origin or axes</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">měřítko, počátek nebo osy</translation></message>
+    <message><source>the units</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">jednotky</translation></message>
+    <message><source>the reference frame</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">vztažná soustava</translation></message>
+    <message><source>some of its data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">část dat</translation></message>
+    <message><source>A deleted %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Smazaný objekt: %1</translation></message>
+    <message><source>Deleted track “%1”</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Smazaná stopa „%1“</translation></message>
+    <message><source>Track “%1”</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Stopa „%1“</translation></message>
+    <message><source>%1: %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: %2</translation></message>
+    <message><source>This project lost data that it cannot be opened without. Its file has not been changed.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tento projekt přišel o data, bez kterých jej nelze otevřít. Jeho soubor nebyl změněn.</translation></message>
+    <message numerus="yes"><source>…and %n more.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>…a %n další.</numerusform><numerusform>…a %n další.</numerusform><numerusform>…a %n dalších.</numerusform></translation></message>
+    <message><source>This project's file was changed outside MoTrack, so its values may be wrong. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Soubor tohoto projektu byl změněn mimo MoTrack, takže jeho hodnoty mohou být chybné. Export do Trackeru není k dispozici.</translation></message>
+    <message><source>Some of this project's saved data was lost. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Část uložených dat tohoto projektu se ztratila. Export do Trackeru není k dispozici.</translation></message>
+    <message><source>What was lost:</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Co se ztratilo:</translation></message>
+    <message numerus="yes"><source>%n track(s) with lost data are hidden, because results from the rest of their data could be wrong. What remains of them is kept in the file.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>%n stopa se ztracenými daty je skrytá, protože výsledky ze zbytku jejích dat by mohly být chybné. Co z ní zbývá, zůstává v souboru.</numerusform><numerusform>%n stopy se ztracenými daty jsou skryté, protože výsledky ze zbytku jejich dat by mohly být chybné. Co z nich zbývá, zůstává v souboru.</numerusform><numerusform>%n stop se ztracenými daty je skryto, protože výsledky ze zbytku jejich dat by mohly být chybné. Co z nich zbývá, zůstává v souboru.</numerusform></translation></message>
+    <message><source>The file's checksum does not match its contents, so MoTrack cannot tell what changed. Results can be wrong.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Kontrolní součet souboru neodpovídá jeho obsahu, takže MoTrack nedokáže určit, co se změnilo. Výsledky mohou být chybné.</translation></message>
+    <message><source>An earlier open found that the file's checksum did not match its contents, so MoTrack cannot tell what changed. Results can be wrong.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Při dřívějším otevření se zjistilo, že kontrolní součet souboru neodpovídá jeho obsahu, takže MoTrack nedokáže určit, co se změnilo. Výsledky mohou být chybné.</translation></message>
+    <message><source>Tracker export is unavailable, because a Tracker file of this project could be incomplete or wrong. MoTrack cannot restore lost data.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Export do Trackeru není k dispozici, protože soubor Tracker z tohoto projektu by mohl být neúplný nebo chybný. MoTrack nedokáže obnovit ztracená data.</translation></message>
+    <message><source>%1 was not saved: MoTrack is still reading a project that lost data, and cannot yet tell whether this is its file. Try again in a moment, or choose another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Soubor %1 nebyl uložen: MoTrack ještě načítá projekt, který přišel o data, a zatím nedokáže určit, zda jde o jeho soubor. Zkuste to za chvíli znovu, nebo zvolte jiný název.</translation></message>
+    <message><source>%1 was not saved: it could be the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Soubor %1 nebyl uložen: mohl by to být soubor otevřeného projektu, který přišel o data, a MoTrack jej nepřepisuje. Zvolte jiný název nebo složku.</translation></message>
+    <message><source>%1 was not saved: it holds the same data as the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Soubor %1 nebyl uložen: obsahuje stejná data jako soubor otevřeného projektu, který přišel o data, a MoTrack jej nepřepisuje. Zvolte jiný název nebo složku.</translation></message>
+    <message><source>%1 was not saved: it is the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Soubor %1 nebyl uložen: je to soubor otevřeného projektu, který přišel o data, a MoTrack jej nepřepisuje. Zvolte jiný název nebo složku.</translation></message>
+    <message><source>Tracker export is unavailable: this project lost data, so a Tracker file of it could be incomplete or wrong. Save it as a MoTrack project instead.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Export do Trackeru není k dispozici: tento projekt přišel o data, takže soubor Tracker z něj by mohl být neúplný nebo chybný. Uložte jej raději jako projekt MoTrack.</translation></message>
+    <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">V jiném experimentu v původním souboru tohoto projektu se ztratila data, proto MoTrack tento soubor ponechává beze změny. Export do Trackeru není k dispozici.</translation></message>
+    <message><source>MoTrack keeps the original file, %1, unchanged, so that nothing more of it is lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack ponechává původní soubor %1 beze změny, aby se z něj neztratilo nic dalšího.</translation></message>
+    <message><source>Save asks for a new name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Při ukládání budete požádáni o nový název.</translation></message>
   </context>
 </TS>
