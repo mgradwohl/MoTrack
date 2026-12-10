@@ -111,6 +111,8 @@ class MainWindow final : public QMainWindow
     void cancelProjectOpen();
     /// Reports a project that lost data it cannot be opened without, and what it lost (MissingDataError).
     void refuseLostData(const std::vector<MissingData>& missing);
+    /// Explains the open project's damage (LostDataText::summary), built when it is asked for.
+    void showLostData();
     /// Defer owned open results during a save. Each completion must recheck its cancellation flag.
     void completeAfterSave(std::function<void()> completion);
     void displayStep(int step);
@@ -205,6 +207,7 @@ class MainWindow final : public QMainWindow
     QComboBox* m_PlotQuantity;
     QCheckBox* m_FitLine;
     QLabel* m_FitSummary;
+    QToolButton* m_ShowLostData = nullptr;
     QLabel* m_SourceNotice; ///< Persistent note about the open document's Tracker source.
     PositionPlot* m_Plot;
     DocumentSession m_Session;

@@ -47,4 +47,12 @@ inline void removeStoredField(const QString& path, const QString& family, const 
         throw std::runtime_error("Cannot write the test project");
 }
 
+/// Adds a line break to a saved version-7 project, so that its values are unchanged and its checksum no longer matches.
+inline void breakChecksum(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::Append) || file.write("\n") != 1)
+        throw std::runtime_error("Cannot change the test project");
+}
+
 } // namespace motrack::test

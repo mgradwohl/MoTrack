@@ -120,16 +120,6 @@ QString literalTitleText(QString text)
     return text.replace(QStringLiteral("[*]"), QStringLiteral("[*][*]"));
 }
 
-/// At most `MAX_LISTED` lines, then how many more there are; no message box grows taller than the screen.
-QStringList listedLines(const QStringList& lines)
-{
-    constexpr qsizetype MAX_LISTED = 20;
-    auto listed = lines.first(std::min(lines.size(), MAX_LISTED));
-    if (const auto more = static_cast<int>(lines.size() - MAX_LISTED); more > 0)
-        listed.push_back(QCoreApplication::translate("motrack::WorkspaceWindow", "…and %n more.", nullptr, more));
-    return listed;
-}
-
 /// Window-modal, without a nested event loop: why a project that lost data did not open, and what it lost.
 void showLostData(QWidget* parent, const QString& name, const QStringList& lines)
 {
@@ -143,7 +133,7 @@ void showLostData(QWidget* parent, const QString& name, const QStringList& lines
                                 parent);
     box->setTextFormat(Qt::PlainText);
     box->setObjectName("workspaceLostDataRefusal");
-    box->setInformativeText(listedLines(lines).join('\n'));
+    box->setInformativeText(LostDataText::limited(lines).join('\n'));
     box->setAttribute(Qt::WA_DeleteOnClose);
     box->open();
 }
@@ -151,7 +141,7 @@ void showLostData(QWidget* parent, const QString& name, const QStringList& lines
 /// Window-modal summary without a nested event loop; tests and users dismiss it independently.
 void showProblems(QWidget* parent, const QString& text, const QStringList& problems, const char* name)
 {
-    const auto listed = listedLines(problems);
+    const auto listed = LostDataText::limited(problems);
     auto* box = new QMessageBox(
         QMessageBox::Warning, QCoreApplication::translate("motrack::WorkspaceWindow", "Tabset"), text, QMessageBox::Ok, parent);
     box->setTextFormat(Qt::PlainText);
@@ -449,7 +439,7 @@ WorkspaceWindow::WorkspaceWindow(std::shared_ptr<WorkspaceContext> context)
                 const auto* item = m_Opening.value(request);
                 const auto name = item != nullptr ? item->data(Qt::UserRole + 1).toString() : QString{};
                 const auto lines = LostDataText::lines(missing);
-                const auto problem = LostDataText::refusedOpen() + '\n' + listedLines(lines).join('\n');
+                const auto problem = LostDataText::refusedOpen() + '\n' + LostDataText::limited(lines).join('\n');
                 finishOpen(request, problem);
                 statusBar()->showMessage(tr("Could not open: %1").arg(LostDataText::refusedOpen()));
                 completeTabsetInput(request, {}, problem);

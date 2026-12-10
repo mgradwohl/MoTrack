@@ -7,13 +7,16 @@
 #include "workspace_input.hpp"
 #include "workspace_window.hpp"
 
+#include <QAction>
 #include <QCryptographicHash>
 #include <QFile>
+#include <QLabel>
 #include <QMessageBox>
 #include <QSignalSpy>
 #include <QStatusBar>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QToolButton>
 #include <gtest/gtest.h>
 
 #include <vector>
@@ -30,14 +33,21 @@ QString fixture(const char* name)
     return QString::fromUtf8(MOTRACK_FIXTURES) + "/../corpus/fixtures/" + name;
 }
 
-/// A native project, saved from a Tracker fixture, that cannot be opened: its panel lost its mass unit.
-QString refusedProject(const QTemporaryDir& temporary, const QString& name)
+/// A native project saved from a Tracker fixture.
+QString savedProject(const QTemporaryDir& temporary, const QString& name)
 {
     auto input = motrack::prepareWorkspaceInput(fixture("linked-images/linked-images.trk"));
     auto document = input.document->document;
     const auto path = temporary.filePath(name);
     motrack::rebaseWorkspaceMedia(document, input.mediaProjectPath, path);
     motrack::writeWorkspaceDocument(path, document);
+    return path;
+}
+
+/// A native project that cannot be opened: its panel lost its mass unit.
+QString refusedProject(const QTemporaryDir& temporary, const QString& name)
+{
+    const auto path = savedProject(temporary, name);
     motrack::test::removeStoredField(path, "panel", "mass_unit");
     return path;
 }
@@ -180,4 +190,77 @@ TEST(DamagedProject, AStandaloneWindowSaysWhatARefusedProjectLost)
         EXPECT_TRUE(window.statusBar()->currentMessage().endsWith(LostDataText::refusedOpen()));
         box->accept();
     }
+}
+
+TEST(DamagedProject, AnOpenedProjectWithDamageSaysSoAndExplainsWhenAsked)
+{
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto lost = savedProject(temporary, "lost.motrack");
+    motrack::test::removeStoredField(lost, "point-mass", "mass");
+    const auto changed = savedProject(temporary, "changed.motrack");
+    motrack::test::breakChecksum(changed);
+    const auto whole = savedProject(temporary, "whole.motrack");
+
+    motrack::MainWindow window;
+    window.show();
+    auto& notice = *window.findChild<QLabel*>("sourceNotice");
+    auto& show = *window.findChild<QToolButton*>("showLostData");
+    auto& saveTracker = *window.findChild<QAction*>("saveTrackerProject");
+    const auto summary = [&]
+    {
+        show.click();
+        auto* box = waitForBox(window, "lostDataSummary");
+        if (box == nullptr)
+            return QString{};
+        EXPECT_EQ(box->text(), notice.text());
+        const auto text = box->informativeText();
+        box->accept();
+        EXPECT_TRUE(QTest::qWaitFor([&] { return window.findChild<QMessageBox*>("lostDataSummary") == nullptr; }));
+        return text;
+    };
+
+    ASSERT_TRUE(window.loadProject(lost));
+    EXPECT_TRUE(notice.isVisible());
+    EXPECT_EQ(notice.text(), "Some of this project's saved data was lost. Tracker export is unavailable.");
+    EXPECT_TRUE(show.isVisible());
+    EXPECT_FALSE(saveTracker.isEnabled());
+    auto text = summary();
+    EXPECT_TRUE(text.startsWith("What was lost:\nTrack “image mass”: its mass")) << text.toStdString();
+    EXPECT_TRUE(text.contains("1 track(s) with lost data are hidden")) << text.toStdString();
+    EXPECT_TRUE(text.contains("Save asks for a new name.")) << text.toStdString(); // This open found the damage.
+    EXPECT_TRUE(text.endsWith("MoTrack cannot restore lost data.")) << text.toStdString();
+    EXPECT_FALSE(text.contains("checksum")) << text.toStdString();
+
+    ASSERT_TRUE(window.loadProject(changed));
+    EXPECT_EQ(notice.text(),
+              "This project's file was changed outside MoTrack, so its values may be wrong. Tracker export is unavailable.");
+    text = summary();
+    EXPECT_TRUE(text.startsWith("The file's checksum does not match its contents")) << text.toStdString();
+    EXPECT_FALSE(text.contains("What was lost")) << text.toStdString();
+
+    // Opening an undamaged project takes the notice and the button away.
+    ASSERT_TRUE(window.loadProject(whole));
+    EXPECT_FALSE(notice.isVisible());
+    EXPECT_FALSE(show.isVisible());
+    EXPECT_TRUE(saveTracker.isEnabled());
+}
+
+TEST(DamagedProject, AWorkspaceTabShowsTheSameNotice)
+{
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto lost = savedProject(temporary, "lost.motrack");
+    motrack::test::removeStoredField(lost, "point-mass", "mass");
+    motrack::WorkspaceWindow window;
+    window.show();
+    QSignalSpy opened(window.context().get(), &motrack::WorkspaceContext::inputOpened);
+    ASSERT_TRUE(window.openProject(lost));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1; }));
+    const auto buttons = window.findChildren<QToolButton*>("showLostData");
+    ASSERT_EQ(buttons.size(), 1);
+    EXPECT_TRUE(QTest::qWaitFor([&] { return buttons.front()->isVisible(); }));
+    const auto* notice = window.findChild<QLabel*>("sourceNotice");
+    ASSERT_NE(notice, nullptr);
+    EXPECT_EQ(notice->text(), "Some of this project's saved data was lost. Tracker export is unavailable.");
 }

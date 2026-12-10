@@ -1,6 +1,7 @@
 #pragma once
 
 #include "missing_data.hpp"
+#include "workspace_document.hpp"
 
 #include <QCoreApplication>
 #include <QString>
@@ -24,6 +25,15 @@ class LostDataText
     [[nodiscard]] static QStringList lines(std::span<const MissingData> missing);
     /// Why a project that lost data it cannot be opened without did not open, and that its file was not changed.
     [[nodiscard]] static QString refusedOpen();
+    /// At most `MAX_LISTED` lines, then how many more there are, so that no message grows taller than the screen.
+    [[nodiscard]] static QStringList limited(QStringList lines);
+    /// The short notice of an open project with damage (`hasDamage`); empty without.
+    [[nodiscard]] static QString notice(const WorkspaceDocument& document);
+    /// The paragraphs that explain an open project's damage: what was lost, the hidden tracks, the checksum, the
+    /// protected original and Tracker export. Built from the document as it is now.
+    [[nodiscard]] static QStringList summary(const WorkspaceDocument& document);
+
+    static constexpr qsizetype MAX_LISTED = 20;
 };
 
 } // namespace motrack

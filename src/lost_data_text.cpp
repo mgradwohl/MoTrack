@@ -2,6 +2,7 @@
 
 #include <QLocale>
 
+#include <algorithm>
 #include <string_view>
 
 namespace motrack
@@ -88,6 +89,55 @@ QStringList LostDataText::lines(std::span<const MissingData> missing)
 QString LostDataText::refusedOpen()
 {
     return tr("This project lost data that it cannot be opened without. Its file has not been changed.");
+}
+
+QStringList LostDataText::limited(QStringList lines)
+{
+    if (const auto more = static_cast<int>(lines.size() - MAX_LISTED); more > 0)
+    {
+        lines.resize(MAX_LISTED);
+        lines.push_back(tr("…and %n more.", nullptr, more));
+    }
+    return lines;
+}
+
+QString LostDataText::notice(const WorkspaceDocument& document)
+{
+    if (!hasDamage(document))
+        return {};
+    return document.missingData.empty()
+               ? tr("This project's file was changed outside MoTrack, so its values may be wrong. Tracker export is unavailable.")
+               : tr("Some of this project's saved data was lost. Tracker export is unavailable.");
+}
+
+QStringList LostDataText::summary(const WorkspaceDocument& document)
+{
+    QStringList paragraphs;
+    if (!document.missingData.empty())
+        paragraphs.push_back(tr("What was lost:") + '\n' + limited(lines(document.missingData)).join('\n'));
+    if (const auto hidden = std::ranges::count_if(document.missingData, &MissingData::withheld); hidden > 0)
+        paragraphs.push_back(tr("%n track(s) with lost data are hidden, because results from the rest of their data could be wrong. "
+                                "What remains of them is kept in the file.",
+                                nullptr,
+                                static_cast<int>(hidden)));
+    switch (document.verification)
+    {
+    case Verification::Verified:
+        break;
+    case Verification::FoundUnverified:
+        paragraphs.push_back(tr("The file's checksum does not match its contents, so MoTrack cannot tell what changed. "
+                                "Results can be wrong."));
+        break;
+    case Verification::ListedUnverified:
+        paragraphs.push_back(tr("An earlier open found that the file's checksum did not match its contents, so MoTrack cannot "
+                                "tell what changed. Results can be wrong."));
+        break;
+    }
+    if (document.protectedOriginal)
+        paragraphs.push_back(tr("MoTrack will not save over this file, so that nothing more of it is lost. Save asks for a new name."));
+    paragraphs.push_back(tr("Tracker export is unavailable, because a Tracker file of this project could be incomplete or wrong. "
+                            "MoTrack cannot restore lost data."));
+    return paragraphs;
 }
 
 } // namespace motrack

@@ -563,6 +563,13 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
     m_SourceNotice->setTextFormat(Qt::PlainText);
     m_SourceNotice->hide();
     statusBar()->addPermanentWidget(m_SourceNotice);
+    m_ShowLostData = new QToolButton;
+    m_ShowLostData->setObjectName("showLostData");
+    m_ShowLostData->setText(tr("Show lost data…"));
+    m_ShowLostData->setAutoRaise(true);
+    m_ShowLostData->hide();
+    connect(m_ShowLostData, &QToolButton::clicked, this, &MainWindow::showLostData);
+    statusBar()->addPermanentWidget(m_ShowLostData);
     statusBar()->showMessage(tr("Ready"));
 
     displayStep(0);
@@ -991,16 +998,30 @@ void MainWindow::openProject(const QString& path)
                                          }));
 }
 
+void MainWindow::showLostData()
+{
+    if (!hasDamage(viewDocument()))
+        return;
+    if (auto* shown = findChild<QMessageBox*>("lostDataSummary"))
+    {
+        shown->raise();
+        shown->activateWindow();
+        return;
+    }
+    // Not modal: the experiment stays usable while the summary is read.
+    auto* box = new QMessageBox(QMessageBox::Warning, tr("Lost data"), LostDataText::notice(viewDocument()), QMessageBox::Ok, this);
+    box->setTextFormat(Qt::PlainText);
+    box->setObjectName("lostDataSummary");
+    box->setInformativeText(LostDataText::summary(viewDocument()).join("\n\n"));
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setWindowModality(Qt::NonModal);
+    box->show();
+}
+
 void MainWindow::refuseLostData(const std::vector<MissingData>& missing)
 {
     statusBar()->showMessage(tr("Could not open this project: %1").arg(LostDataText::refusedOpen()));
-    constexpr qsizetype MAX_LISTED = 20;
-    auto lines = LostDataText::lines(missing);
-    if (const auto more = static_cast<int>(lines.size() - MAX_LISTED); more > 0)
-    {
-        lines.resize(MAX_LISTED);
-        lines.push_back(tr("…and %n more.", nullptr, more));
-    }
+    const auto lines = LostDataText::limited(LostDataText::lines(missing));
     // Window-modal without a nested event loop, like the other reports of a failed open.
     auto* box = new QMessageBox(QMessageBox::Warning, tr("Open project"), LostDataText::refusedOpen(), QMessageBox::Ok, this);
     box->setTextFormat(Qt::PlainText);
@@ -1311,7 +1332,9 @@ void MainWindow::activateProject(const QString& path)
     m_NewVector->setEnabled(true);
     m_SaveAs->setEnabled(true);
     m_Save->setEnabled(true);
-    m_SaveTracker->setEnabled(viewDocument().project.baseline() != nullptr);
+    // A Tracker file of a project with damage could be incomplete or wrong (DamagedProjectExportError).
+    const bool damaged = hasDamage(viewDocument());
+    m_SaveTracker->setEnabled(viewDocument().project.baseline() != nullptr && !damaged);
     const auto& sourceRefusal = viewDocument().trackerSourceRefusal;
     const bool bindingsReset = trackerBindingsReset(viewDocument());
     const bool readingOutdated = viewDocument().trackerReadingOutdated;
@@ -1331,6 +1354,13 @@ void MainWindow::activateProject(const QString& path)
                                "and mass unit. Save the project to keep them.")
                           : QString{});
     m_SourceNotice->setVisible(!sourceRefusal.empty() || bindingsReset || readingOutdated || readingMigrated);
+    if (damaged)
+    {
+        // Damage replaces the other notes: each of them is about Tracker export, which damage rules out.
+        m_SourceNotice->setText(LostDataText::notice(viewDocument()));
+        m_SourceNotice->show();
+    }
+    m_ShowLostData->setVisible(damaged);
     m_ExportArchive->setEnabled(isLinkedMediaDocument(viewDocument()));
     refreshEditViews();
     syncClipControls();
