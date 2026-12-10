@@ -2362,6 +2362,7 @@ bool MainWindow::saveWorkspace(const QString& path)
     {
         NativeSaveResult save = {};
         std::optional<SaveDestinationConflict> conflict = std::nullopt;
+        std::optional<DestinationCheck> refusal = std::nullopt;
     };
     QFutureWatcher<SaveResult> watcher;
     connect(&watcher, &QFutureWatcher<SaveResult>::finished, &loop, &QEventLoop::quit);
@@ -2381,7 +2382,11 @@ bool MainWindow::saveWorkspace(const QString& path)
                               {
                                   return {.conflict = error.conflict()};
                               }
-                              catch (const std::exception&)
+                              catch (const ProtectedDestinationError& error)
+                              {
+                                  return {.refusal = error.reason()};
+                              }
+                              catch (const std::exception&) // Also a check cancelled with the save, which refuses nothing.
                               {
                                   return {};
                               }
@@ -2401,7 +2406,8 @@ bool MainWindow::saveWorkspace(const QString& path)
     if (outcome == SaveOutcome::Failed)
     {
         statusBar()->showMessage(
-            result.conflict == SaveDestinationConflict::PendingRecovery
+            result.refusal ? LostDataText::refusedDestination(*result.refusal, path)
+            : result.conflict == SaveDestinationConflict::PendingRecovery
                 ? tr("An interrupted paired save needs recovery. Use Save Tracker project for this destination, or save a copy elsewhere.")
             : result.conflict == SaveDestinationConflict::Busy
                 ? tr("Another save is using this destination. Wait for it to finish and retry, or save a copy elsewhere.")
@@ -2445,6 +2451,11 @@ bool MainWindow::chooseTrackerPath()
 {
     if (m_Saving)
         return false;
+    if (hasDamage(viewDocument()))
+    {
+        statusBar()->showMessage(LostDataText::damagedExport()); // Before the file dialog: nothing would be written.
+        return false;
+    }
     const auto checkpoint = viewCheckpoint();
     const bool archive = static_cast<bool>(viewDocument().archivePayload);
     const auto suffix = archive ? QStringLiteral("trz") : QStringLiteral("trk");
@@ -2462,6 +2473,12 @@ bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path)
 {
     if (m_Saving)
         return false;
+    if (hasDamage(viewDocument()))
+    {
+        // Before any question about the files: none of them would be written.
+        statusBar()->showMessage(LostDataText::damagedExport());
+        return false;
+    }
     // Ordinary Save passes a session member; the dialog's event loop can replace that session.
     const auto destination = path; // NOLINT(performance-unnecessary-copy-initialization)
     const auto checkpoint = viewCheckpoint();
@@ -2604,11 +2621,13 @@ bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending)
     }
     if (outcome == SaveOutcome::Failed)
     {
+        const auto refusal = LostDataText::pairedRefusal(saved);
         statusBar()->showMessage(saved.status == PairedSaveStatus::Cancelled
                                      ? (result.recovery && result.recovery->status == PairedSaveStatus::Saved
                                             ? tr("Interrupted save recovered. Saving the current edits was canceled.")
                                             : tr("Save canceled. Existing files were kept."))
-                                     : tr("Could not save the Tracker project: %1").arg(saved.diagnostic));
+                                 : !refusal.isEmpty() ? refusal
+                                                      : tr("Could not save the Tracker project: %1").arg(saved.diagnostic));
         return false;
     }
     setWindowTitle(tr("%1[*] — MoTrack").arg(QFileInfo(saved.standardPath).fileName()));
@@ -2702,6 +2721,15 @@ bool MainWindow::exportTrackerArchive(const QString& path)
                                             catch (const SaveDestinationError& error)
                                             {
                                                 return ExportResult{.diagnostic = {}, .conflict = error.conflict()};
+                                            }
+                                            catch (const ProtectedDestinationError& error)
+                                            {
+                                                return ExportResult{
+                                                    .diagnostic = LostDataText::refusedDestination(error.reason(), path)};
+                                            }
+                                            catch (const DamagedProjectExportError&)
+                                            {
+                                                return ExportResult{.diagnostic = LostDataText::damagedExport()};
                                             }
                                             catch (const std::exception& error)
                                             {

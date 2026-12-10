@@ -1196,8 +1196,9 @@ bool WorkspaceWindow::saveTabset(const QString& path)
                    .arg(name, QString::fromStdString(result.diagnostic)));
         return false;
     case TabsetSave::Status::Failed:
-        finish(result.diagnostic.empty() ? tr("Tabset not saved.")
-                                         : tr("Could not save the tabset: %1").arg(QString::fromStdString(result.diagnostic)));
+        finish(result.refusal              ? LostDataText::refusedDestination(*result.refusal, job->path)
+               : result.diagnostic.empty() ? tr("Tabset not saved.")
+                                           : tr("Could not save the tabset: %1").arg(QString::fromStdString(result.diagnostic)));
         return false;
     case TabsetSave::Status::Saved:
         break;

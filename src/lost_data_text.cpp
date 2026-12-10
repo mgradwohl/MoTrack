@@ -1,5 +1,6 @@
 #include "lost_data_text.hpp"
 
+#include <QFileInfo>
 #include <QLocale>
 
 #include <algorithm>
@@ -138,6 +139,47 @@ QStringList LostDataText::summary(const WorkspaceDocument& document)
     paragraphs.push_back(tr("Tracker export is unavailable, because a Tracker file of this project could be incomplete or wrong. "
                             "MoTrack cannot restore lost data."));
     return paragraphs;
+}
+
+QString LostDataText::refusedDestination(DestinationCheck reason, const QString& path)
+{
+    const auto name = QFileInfo(path).fileName();
+    switch (reason)
+    {
+    case DestinationCheck::Reading:
+        return tr("%1 was not saved: MoTrack is still reading a project that lost data, and cannot yet tell whether this is "
+                  "its file. Try again in a moment, or choose another name.")
+            .arg(name);
+    case DestinationCheck::Unknown:
+        return tr("%1 was not saved: it could be the file of an open project that lost data, which MoTrack does not save over. "
+                  "Choose another name or folder.")
+            .arg(name);
+    case DestinationCheck::SameContents:
+        return tr("%1 was not saved: it holds the same data as the file of an open project that lost data, which MoTrack does "
+                  "not save over. Choose another name or folder.")
+            .arg(name);
+    case DestinationCheck::Protected:
+    case DestinationCheck::Different:
+        break;
+    }
+    return tr("%1 was not saved: it is the file of an open project that lost data, which MoTrack does not save over. Choose "
+              "another name or folder.")
+        .arg(name);
+}
+
+QString LostDataText::damagedExport()
+{
+    return tr("Tracker export is unavailable: this project lost data, so a Tracker file of it could be incomplete or wrong. "
+              "Save it as a MoTrack project instead.");
+}
+
+QString LostDataText::pairedRefusal(const PairedSaveResult& result)
+{
+    if (result.damaged)
+        return damagedExport();
+    if (result.refusal)
+        return refusedDestination(*result.refusal, result.refusedPath);
+    return {};
 }
 
 } // namespace motrack

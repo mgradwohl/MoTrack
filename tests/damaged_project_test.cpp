@@ -264,3 +264,61 @@ TEST(DamagedProject, AWorkspaceTabShowsTheSameNotice)
     ASSERT_NE(notice, nullptr);
     EXPECT_EQ(notice->text(), "Some of this project's saved data was lost. Tracker export is unavailable.");
 }
+
+TEST(DamagedProject, SavesNeverReplaceTheProtectedOriginalAndTrackerExportIsRefused)
+{
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto lost = savedProject(temporary, "lost.motrack");
+    motrack::test::removeStoredField(lost, "point-mass", "mass");
+    const auto copy = temporary.filePath("copy.motrack");
+    ASSERT_TRUE(QFile::copy(lost, copy));
+    const auto original = digest(lost);
+    motrack::MainWindow window;
+    window.show();
+    ASSERT_TRUE(window.loadProject(lost));
+    const auto status = [&] { return window.statusBar()->currentMessage(); };
+
+    EXPECT_FALSE(window.saveWorkspace(lost));
+    EXPECT_EQ(status(), LostDataText::refusedDestination(motrack::DestinationCheck::Protected, lost));
+    EXPECT_TRUE(status().startsWith("lost.motrack was not saved: it is the file of an open project")) << status().toStdString();
+    EXPECT_FALSE(window.saveWorkspace(copy));
+    EXPECT_EQ(status(), LostDataText::refusedDestination(motrack::DestinationCheck::SameContents, copy));
+    EXPECT_EQ(digest(lost), original);
+    EXPECT_EQ(digest(copy), original);
+
+    const auto tracker = temporary.filePath("export.trk");
+    EXPECT_FALSE(window.saveTrackerProject(tracker));
+    EXPECT_EQ(status(), LostDataText::damagedExport());
+    EXPECT_FALSE(QFile::exists(tracker));
+    const auto archive = temporary.filePath("export.trz");
+    EXPECT_FALSE(window.exportTrackerArchive(archive));
+    EXPECT_TRUE(status().endsWith(LostDataText::damagedExport())) << status().toStdString();
+    EXPECT_FALSE(QFile::exists(archive));
+
+    // A new name keeps what is left, and the loss stays listed.
+    const auto kept = temporary.filePath("kept.motrack");
+    EXPECT_TRUE(window.saveWorkspace(kept));
+    EXPECT_FALSE(motrack::readWorkspaceDocument(kept).missingData.empty());
+    EXPECT_EQ(digest(lost), original);
+}
+
+TEST(LostDataText, EveryDestinationRefusalNamesTheFileAndAnotherWay)
+{
+    using motrack::DestinationCheck;
+    QStringList texts;
+    for (const auto reason : {DestinationCheck::Reading, DestinationCheck::Unknown, DestinationCheck::SameContents, DestinationCheck::Protected})
+    {
+        const auto text = LostDataText::refusedDestination(reason, "C:/folder/a %1.motrack");
+        EXPECT_TRUE(text.startsWith("a %1.motrack was not saved: ")) << text.toStdString();
+        EXPECT_FALSE(texts.contains(text));
+        texts.push_back(text);
+    }
+    motrack::PairedSaveResult result;
+    EXPECT_TRUE(LostDataText::pairedRefusal(result).isEmpty());
+    result.refusal = DestinationCheck::Unknown;
+    result.refusedPath = "b.motrack";
+    EXPECT_EQ(LostDataText::pairedRefusal(result), LostDataText::refusedDestination(DestinationCheck::Unknown, "b.motrack"));
+    result.damaged = true;
+    EXPECT_EQ(LostDataText::pairedRefusal(result), LostDataText::damagedExport());
+}

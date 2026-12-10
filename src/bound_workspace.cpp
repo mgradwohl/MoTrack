@@ -1,4 +1,6 @@
 #include "main_window.hpp"
+
+#include "lost_data_text.hpp"
 #include "tracker_archive.hpp"
 
 #include <QAction>
@@ -263,6 +265,7 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
         PairedSaveResult pair;
         QString diagnostic;
         std::optional<SaveDestinationConflict> conflict;
+        std::optional<DestinationCheck> refusal;
     };
     QFutureWatcher<Result> watcher;
     connect(&watcher, &QFutureWatcher<Result>::finished, &loop, &QEventLoop::quit);
@@ -280,6 +283,14 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
                                             catch (const SaveDestinationError& error)
                                             {
                                                 result.conflict = error.conflict();
+                                            }
+                                            catch (const ProtectedDestinationError& error)
+                                            {
+                                                result.refusal = error.reason();
+                                            }
+                                            catch (const DamagedProjectExportError&)
+                                            {
+                                                result.pair.damaged = true;
                                             }
                                             catch (const std::exception& error)
                                             {
@@ -305,8 +316,10 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
     }
     if (outcome == SaveOutcome::Failed || outcome == SaveOutcome::Replaced || outcome == SaveOutcome::Superseded)
     {
+        const auto refusal = result.refusal ? LostDataText::refusedDestination(*result.refusal, path) : LostDataText::pairedRefusal(result.pair);
         statusBar()->showMessage(
-            result.conflict == SaveDestinationConflict::PendingRecovery
+            !refusal.isEmpty() ? refusal
+            : result.conflict == SaveDestinationConflict::PendingRecovery
                 ? tr("An interrupted paired save needs recovery. Use Save Tracker project for this destination, or save a copy elsewhere.")
             : result.conflict == SaveDestinationConflict::Busy
                 ? tr("Another save is using this destination. Wait for it to finish and retry, or save a copy elsewhere.")
