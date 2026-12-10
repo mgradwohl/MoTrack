@@ -1550,7 +1550,8 @@ identity is never given to another track. A new track cannot take its name if th
 **Results.** Nothing may use what is left of a withheld track. **A result that depends on a withheld track must be
 unavailable,** for example a center of mass that has it as a member, and must not be calculated without it. No result
 depends on another track yet: each plot, table row and CSV row uses the marks of one track and the project's shared
-values. A withheld track has no rows in a CSV file, and the file does not say so.
+values. A withheld track has no rows in a CSV file. The file does not say so, but after **Export measurements** the
+status bar says how many tracks with lost data were not included.
 
 **What is not listed.** If an object has lost both its sidecar entry and its state, MoTrack does not list it, does not
 warn about it, and does not protect the file. In a file with known associations, an object of the baseline without an
