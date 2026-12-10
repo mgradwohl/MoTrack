@@ -21,6 +21,7 @@
     <name>MainWindow</name>
     <message numerus="yes"><source>The Tracker archive omits %n duplicate member(s) with unsafe names.</source><translation><numerusform>The Tracker archive omits %n duplicate member with an unsafe name.</numerusform><numerusform>The Tracker archive omits %n duplicate members with unsafe names.</numerusform></translation></message>
     <message numerus="yes"><source>The Tracker archive keeps %n unextracted member(s) whose names may show the author's folder or user names.</source><translation><numerusform>The Tracker archive keeps %n unextracted member whose name may show the author's folder or user name.</numerusform><numerusform>The Tracker archive keeps %n unextracted members whose names may show the author's folder or user names.</numerusform></translation></message>
+    <message numerus="yes"><source>Measurements exported. %n track(s) with lost data were not included.</source><translation><numerusform>Measurements exported. %n track with lost data was not included.</numerusform><numerusform>Measurements exported. %n tracks with lost data were not included.</numerusform></translation></message>
   </context>
   <context>
     <name>motrack::CaptureDialog</name>
@@ -29,5 +30,10 @@
     <message numerus="yes"><source>Recorded %n frames in %1 s, an average of %2 frames per second.</source><translation><numerusform>Recorded %n frame in %1 s, an average of %2 frames per second.</numerusform><numerusform>Recorded %n frames in %1 s, an average of %2 frames per second.</numerusform></translation></message>
     <message numerus="yes"><source>Camera frames dropped because they could not be recorded in time: %n. The clip keeps the real times of the frames it contains.</source><translation><numerusform>Camera frames dropped because they could not be recorded in time: %n. The clip keeps the real times of the frames it contains.</numerusform><numerusform>Camera frames dropped because they could not be recorded in time: %n. The clip keeps the real times of the frames it contains.</numerusform></translation></message>
     <message numerus="yes"><source>Frame intervals longer than 1.5 times the median (%1 ms): %n, the longest %2 ms. The camera or its driver may have skipped frames there.</source><translation><numerusform>Frame intervals longer than 1.5 times the median (%1 ms): %n, the longest %2 ms. The camera or its driver may have skipped frames there.</numerusform><numerusform>Frame intervals longer than 1.5 times the median (%1 ms): %n, the longest %2 ms. The camera or its driver may have skipped frames there.</numerusform></translation></message>
+  </context>
+  <context>
+    <name>LostDataText</name>
+    <message numerus="yes"><source>…and %n more.</source><translation><numerusform>…and %n more.</numerusform><numerusform>…and %n more.</numerusform></translation></message>
+    <message numerus="yes"><source>%n track(s) with lost data are hidden, because results from the rest of their data could be wrong. What remains of them is kept in the file.</source><translation><numerusform>%n track with lost data is hidden, because results from the rest of its data could be wrong. What remains of it is kept in the file.</numerusform><numerusform>%n tracks with lost data are hidden, because results from the rest of their data could be wrong. What remains of them is kept in the file.</numerusform></translation></message>
   </context>
 </TS>

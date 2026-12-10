@@ -406,6 +406,13 @@ it does not downgrade that obligation to an ordinary cancelled write. A request 
 worker needs even if the workspace is destroyed;
 destruction cancels its flag instead of leaving borrowed model pointers in the worker.
 
+A document with damage (`hasDamage`, [missing data](native-format.md#missing-data)) has no Tracker save path, so
+**Save** writes a `.motrack` file. Its windows refuse Tracker export before asking anything, and show a translated
+reason for each refused destination (`ProtectedDestinationError`): the protected original, a file with its contents,
+one the check cannot tell apart, or one still being read. Measurement CSV files and recordings that replace a file
+hold a `ReplacementPermit` for that step. A failed open reports `MissingDataError`'s list through
+`WorkspaceContext::inputFailed`.
+
 ## Tracker tabsets
 
 A tabset is a `.trk` whose root is Tracker's `TFrame` instead of a `TrackerPanel`. Its `tabs` property is a
@@ -459,7 +466,8 @@ standard Tracker file is referenced by that file. If it has unsaved changes, Yes
 canceled save writes no tabset, as in Tracker), No lists the file as it was last saved (Tracker lists every tab that
 has a file) with a note, and Cancel stops. An unchanged raw single movie or image is referenced by its own path.
 MoTrack-only sources, image sequences and changed raw media are reported as not included, because Tracker could not
-reopen them from one path; so is a native file whose Tracker links were reset, because its Tracker export is refused.
+reopen them from one path; so is a native file whose Tracker links were reset, because its Tracker export is refused,
+and a project with damage, whose protected original has no save path but is never listed as media.
 The dialog offers the tabset opened last. As Tracker's `fixXML` does, a name not ending in `.trk` gets `.trk` in
 place of its extension (`set.trz` and `Lab 3.5` become `set.trk` and `Lab 3.trk`); an existing file of that new name
 is not replaced unless it was chosen. The destination may not be an open source's experiment file, companion or raw
