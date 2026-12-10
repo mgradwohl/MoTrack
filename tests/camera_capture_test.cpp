@@ -1,4 +1,6 @@
 #include "capture_dialog.hpp"
+#include "lost_data_text.hpp"
+#include "protected_originals.hpp"
 #include "reduced_documents.hpp"
 #include "video_reader.hpp"
 #include "workspace_window.hpp"
@@ -757,6 +759,24 @@ TEST(CameraCapture, SavesAreAtomicCollisionFreeAndReplaceOnlyWhenAsked)
     EXPECT_EQ(motrack::moveCaptureFile(root.filePath("four.mov"), root.filePath("folder"), running, true, false).status,
               CaptureMoveStatus::Failed);
     EXPECT_TRUE(QFileInfo::exists(root.filePath("four.mov")));
+
+    // The original of a damaged project that is open is never replaced, by either route, and the clip stays.
+    ASSERT_TRUE(write("damaged.motrack", "kept"));
+    {
+        const auto protection = motrack::protectOriginal(root.filePath("damaged.motrack"));
+        for (const bool rename : {true, false})
+        {
+            SCOPED_TRACE(rename);
+            const auto refused = motrack::moveCaptureFile(root.filePath("four.mov"), root.filePath("damaged.motrack"), running, true, rename);
+            EXPECT_EQ(refused.status, CaptureMoveStatus::Failed);
+            EXPECT_EQ(refused.error,
+                      motrack::LostDataText::refusedDestination(motrack::DestinationCheck::Protected, root.filePath("damaged.motrack")));
+            EXPECT_EQ(read("damaged.motrack"), "kept");
+            EXPECT_EQ(read("four.mov"), "fourth");
+        }
+    }
+    EXPECT_EQ(motrack::moveCaptureFile(root.filePath("four.mov"), root.filePath("damaged.motrack"), running, true).status,
+              CaptureMoveStatus::Moved); // Closing the project ends the protection.
 
     // The captures folder: the first that exists or can be created.
     ASSERT_TRUE(write("blocker", ""));

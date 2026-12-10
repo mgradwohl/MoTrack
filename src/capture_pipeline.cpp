@@ -2,6 +2,8 @@
 
 #include "capture_encoder.hpp"
 #include "filesystem_path.hpp"
+#include "lost_data_text.hpp"
+#include "protected_originals.hpp"
 #include "video_reader.hpp"
 
 #include <QCoreApplication>
@@ -19,6 +21,7 @@
 #include <condition_variable>
 #include <deque>
 #include <exception>
+#include <expected>
 #include <filesystem>
 #include <mutex>
 #include <optional>
@@ -601,10 +604,34 @@ CaptureMove moveCaptureFile(const QString& source, const QString& target, const 
                           .arg(QDir::toNativeSeparators(output.absolutePath())));
     if (!replace && (output.exists() || output.isSymLink()))
         return {.status = CaptureMoveStatus::TargetExists, .error = {}};
+    // A replacing step holds a permit, so that it never replaces the original of a damaged project that is open
+    // (protected_originals.hpp). Without replace, an existing target is never touched. A refused move keeps the clip.
+    const auto place = [&](const QString& from) -> std::expected<std::error_code, DestinationCheck>
+    {
+        if (!replace)
+            return placeFile(from, target, false);
+        try
+        {
+            const ReplacementPermit permit(target);
+            return placeFile(from, target, true);
+        }
+        catch (const ProtectedDestinationError& error)
+        {
+            return std::unexpected(error.reason());
+        }
+        catch (const ProjectError&) // The check could not tell, so nothing is replaced.
+        {
+            return std::unexpected(DestinationCheck::Unknown);
+        }
+    };
+    const auto refused = [&](DestinationCheck reason) { return failed(LostDataText::refusedDestination(reason, target)); };
     // The same volume: one rename or link puts the complete file in place.
     if (allowRename)
     {
-        const auto error = placeFile(source, target, replace);
+        const auto placed = place(source);
+        if (!placed)
+            return refused(placed.error());
+        const auto error = *placed;
         if (!error)
             return {.status = CaptureMoveStatus::Moved, .error = {}};
         if (error == std::errc::file_exists)
@@ -616,7 +643,13 @@ CaptureMove moveCaptureFile(const QString& source, const QString& target, const 
         QStringLiteral(".%1.%2.part").arg(output.fileName(), QUuid::createUuid().toString(QUuid::WithoutBraces)));
     if (auto message = copyFile(source, staged, cancelled); !message.isEmpty())
         return failed(message);
-    const auto error = placeFile(staged, target, replace);
+    const auto placed = place(staged);
+    if (!placed)
+    {
+        QFile::remove(staged);
+        return refused(placed.error());
+    }
+    const auto error = *placed;
     if (error)
     {
         QFile::remove(staged);
