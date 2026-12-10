@@ -767,7 +767,8 @@ TEST(CameraCapture, SavesAreAtomicCollisionFreeAndReplaceOnlyWhenAsked)
         for (const bool rename : {true, false})
         {
             SCOPED_TRACE(rename);
-            const auto refused = motrack::moveCaptureFile(root.filePath("four.mov"), root.filePath("damaged.motrack"), running, true, rename);
+            const auto refused =
+                motrack::moveCaptureFile(root.filePath("four.mov"), root.filePath("damaged.motrack"), running, true, rename);
             EXPECT_EQ(refused.status, CaptureMoveStatus::Failed);
             EXPECT_EQ(refused.error,
                       motrack::LostDataText::refusedDestination(motrack::DestinationCheck::Protected, root.filePath("damaged.motrack")));

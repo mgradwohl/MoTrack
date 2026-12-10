@@ -1,6 +1,5 @@
-#include "main_window.hpp"
-
 #include "lost_data_text.hpp"
+#include "main_window.hpp"
 #include "tracker_archive.hpp"
 
 #include <QAction>
@@ -316,7 +315,8 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
     }
     if (outcome == SaveOutcome::Failed || outcome == SaveOutcome::Replaced || outcome == SaveOutcome::Superseded)
     {
-        const auto refusal = result.refusal ? LostDataText::refusedDestination(*result.refusal, path) : LostDataText::pairedRefusal(result.pair);
+        const auto refusal =
+            result.refusal ? LostDataText::refusedDestination(*result.refusal, path) : LostDataText::pairedRefusal(result.pair);
         statusBar()->showMessage(
             !refusal.isEmpty() ? refusal
             : result.conflict == SaveDestinationConflict::PendingRecovery

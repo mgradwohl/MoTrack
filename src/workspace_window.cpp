@@ -123,14 +123,14 @@ QString literalTitleText(QString text)
 /// Window-modal, without a nested event loop: why a project that lost data did not open, and what it lost.
 void showLostData(QWidget* parent, const QString& name, const QStringList& lines)
 {
-    auto* box = new QMessageBox(QMessageBox::Warning,
-                                QCoreApplication::translate("motrack::WorkspaceWindow", "Open project"),
-                                name.isEmpty() ? LostDataText::refusedOpen()
-                                               : QCoreApplication::translate("motrack::WorkspaceWindow", "%1 could not be opened.")
-                                                         .arg(name) +
-                                                     '\n' + LostDataText::refusedOpen(),
-                                QMessageBox::Ok,
-                                parent);
+    auto* box =
+        new QMessageBox(QMessageBox::Warning,
+                        QCoreApplication::translate("motrack::WorkspaceWindow", "Open project"),
+                        name.isEmpty() ? LostDataText::refusedOpen()
+                                       : QCoreApplication::translate("motrack::WorkspaceWindow", "%1 could not be opened.").arg(name) +
+                                             '\n' + LostDataText::refusedOpen(),
+                        QMessageBox::Ok,
+                        parent);
     box->setTextFormat(Qt::PlainText);
     box->setObjectName("workspaceLostDataRefusal");
     box->setInformativeText(LostDataText::limited(lines).join('\n'));
@@ -434,8 +434,8 @@ WorkspaceWindow::WorkspaceWindow(std::shared_ptr<WorkspaceContext> context)
                 }
                 // A requested file or a tabset member is listed with its batch's other problems; a file opened alone or
                 // chosen in the menu has its own message (finishOpen).
-                const bool inBatch = (m_Requested && m_Requested->request == request && !m_Requested->chosen) ||
-                                     (m_Tabset && m_Tabset->request == request);
+                const bool inBatch =
+                    (m_Requested && m_Requested->request == request && !m_Requested->chosen) || (m_Tabset && m_Tabset->request == request);
                 const auto* item = m_Opening.value(request);
                 const auto name = item != nullptr ? item->data(Qt::UserRole + 1).toString() : QString{};
                 const auto lines = LostDataText::lines(missing);

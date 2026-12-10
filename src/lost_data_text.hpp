@@ -29,7 +29,7 @@ class LostDataText
     [[nodiscard]] static QString refusedOpen();
     /// At most `MAX_LISTED` lines, then how many more there are, so that no message grows taller than the screen.
     [[nodiscard]] static QStringList limited(QStringList lines);
-    /// The short notice of an open project with damage (`hasDamage`); empty without.
+    /// The short notice of an open project with damage (`hasDamage`) or a protected original; empty without either.
     [[nodiscard]] static QString notice(const WorkspaceDocument& document);
     /// The paragraphs that explain an open project's damage: what was lost, the hidden tracks, the checksum, the
     /// protected original and Tracker export. Built from the document as it is now.

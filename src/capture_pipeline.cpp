@@ -624,7 +624,10 @@ CaptureMove moveCaptureFile(const QString& source, const QString& target, const 
             return std::unexpected(DestinationCheck::Unknown);
         }
     };
-    const auto refused = [&](DestinationCheck reason) { return failed(LostDataText::refusedDestination(reason, target)); };
+    const auto refused = [&](DestinationCheck reason)
+    {
+        return failed(LostDataText::refusedDestination(reason, target));
+    };
     // The same volume: one rename or link puts the complete file in place.
     if (allowRename)
     {

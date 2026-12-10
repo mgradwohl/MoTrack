@@ -268,7 +268,7 @@ struct MainWindow::PreparedProject
     QString member;
     QString mediaProjectPath;
     bool chooseArchiveTab = false;
-    QString failure; ///< Set instead of a document when preparing it failed off the GUI thread.
+    QString failure;                  ///< Set instead of a document when preparing it failed off the GUI thread.
     std::vector<MissingData> missing; ///< With `failure`: what a native project lost that it cannot be opened without.
 };
 
@@ -1002,7 +1002,7 @@ void MainWindow::openProject(const QString& path)
 
 void MainWindow::showLostData()
 {
-    if (!hasDamage(viewDocument()))
+    if (LostDataText::notice(viewDocument()).isEmpty())
         return;
     if (auto* shown = findChild<QMessageBox*>("lostDataSummary"))
     {
@@ -1334,8 +1334,9 @@ void MainWindow::activateProject(const QString& path)
     m_NewVector->setEnabled(true);
     m_SaveAs->setEnabled(true);
     m_Save->setEnabled(true);
-    // A Tracker file of a project with damage could be incomplete or wrong (DamagedProjectExportError).
-    const bool damaged = hasDamage(viewDocument());
+    // A Tracker file of a project with damage could be incomplete or wrong (DamagedProjectExportError). An undamaged
+    // member of a damaged archive shares its protection and its group's refusal.
+    const bool damaged = !LostDataText::notice(viewDocument()).isEmpty();
     m_SaveTracker->setEnabled(viewDocument().project.baseline() != nullptr && !damaged);
     const auto& sourceRefusal = viewDocument().trackerSourceRefusal;
     const bool bindingsReset = trackerBindingsReset(viewDocument());
@@ -1604,7 +1605,7 @@ const model::ObjectSlot* MainWindow::requireTrack(const std::optional<TrackKey>&
     {
         refreshEditViews(); // The list still shows a track that is gone.
     }
-    statusBar()->showMessage(!key            ? tr("Select a track first.")
+    statusBar()->showMessage(!key               ? tr("Select a track first.")
                              : track == nullptr ? staleText()
                                                 : TrackListModel::readOnlyReason(isWithheld(*track)));
     return nullptr;
@@ -2726,8 +2727,7 @@ bool MainWindow::exportTrackerArchive(const QString& path)
                                             }
                                             catch (const ProtectedDestinationError& error)
                                             {
-                                                return ExportResult{
-                                                    .diagnostic = LostDataText::refusedDestination(error.reason(), path)};
+                                                return ExportResult{.diagnostic = LostDataText::refusedDestination(error.reason(), path)};
                                             }
                                             catch (const DamagedProjectExportError&)
                                             {

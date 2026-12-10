@@ -1,6 +1,7 @@
 #include "lost_data_text.hpp"
 
 #include <QFileInfo>
+// text-api: allowed (LostDataText builds only window text, which lists in the display language)
 #include <QLocale>
 
 #include <algorithm>
@@ -76,9 +77,10 @@ QStringList LostDataText::lines(std::span<const MissingData> missing)
         const auto name = QString::fromStdString(data.name);
         const auto className = shortClassName(data.className);
         // Each text is an argument of one call, so a saved name that holds "%1" is not replaced again.
-        auto owner = data.removed     ? (name.isEmpty() ? tr("A deleted %1").arg(className) : tr("Deleted track “%1”").arg(name))
+        auto owner = data.removed      ? (name.isEmpty() ? tr("A deleted %1").arg(className) : tr("Deleted track “%1”").arg(name))
                      : !name.isEmpty() ? tr("Track “%1”").arg(name)
                                        : className;
+        // text-api: allowed (a list for people to read, in the display language)
         auto line = tr("%1: %2").arg(owner, QLocale().createSeparatedList(kinds));
         if (!data.archiveMember.empty())
             line = tr("%1: %2").arg(QString::fromStdString(data.archiveMember), line);
@@ -105,7 +107,10 @@ QStringList LostDataText::limited(QStringList lines)
 QString LostDataText::notice(const WorkspaceDocument& document)
 {
     if (!hasDamage(document))
-        return {};
+        // An undamaged member of an archive in which another experiment lost data shares its protected file.
+        return document.protectedOriginal ? tr("Another experiment in this file lost data, so MoTrack keeps the file unchanged. "
+                                               "Tracker export is unavailable.")
+                                          : QString{};
     return document.missingData.empty()
                ? tr("This project's file was changed outside MoTrack, so its values may be wrong. Tracker export is unavailable.")
                : tr("Some of this project's saved data was lost. Tracker export is unavailable.");

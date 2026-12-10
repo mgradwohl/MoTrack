@@ -511,5 +511,6 @@
     <message><source>%1 was not saved: it holds the same data as the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translation type="unfinished"></translation></message>
     <message><source>%1 was not saved: it is the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translation type="unfinished"></translation></message>
     <message><source>Tracker export is unavailable: this project lost data, so a Tracker file of it could be incomplete or wrong. Save it as a MoTrack project instead.</source><translation type="unfinished"></translation></message>
+    <message><source>Another experiment in this file lost data, so MoTrack keeps the file unchanged. Tracker export is unavailable.</source><translation type="unfinished"></translation></message>
   </context>
 </TS>

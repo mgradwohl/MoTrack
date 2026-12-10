@@ -2,6 +2,7 @@
 #include "lost_data_text.hpp"
 #include "main_window.hpp"
 #include "missing_data.hpp"
+#include "protected_originals.hpp"
 #include "workspace_context.hpp"
 #include "workspace_document.hpp"
 #include "workspace_input.hpp"
@@ -233,8 +234,7 @@ TEST(DamagedProject, AnOpenedProjectWithDamageSaysSoAndExplainsWhenAsked)
     EXPECT_FALSE(text.contains("checksum")) << text.toStdString();
 
     ASSERT_TRUE(window.loadProject(changed));
-    EXPECT_EQ(notice.text(),
-              "This project's file was changed outside MoTrack, so its values may be wrong. Tracker export is unavailable.");
+    EXPECT_EQ(notice.text(), "This project's file was changed outside MoTrack, so its values may be wrong. Tracker export is unavailable.");
     text = summary();
     EXPECT_TRUE(text.startsWith("The file's checksum does not match its contents")) << text.toStdString();
     EXPECT_FALSE(text.contains("What was lost")) << text.toStdString();
@@ -279,7 +279,10 @@ TEST(DamagedProject, SavesNeverReplaceTheProtectedOriginalAndTrackerExportIsRefu
     motrack::MainWindow window;
     window.show();
     ASSERT_TRUE(window.loadProject(lost));
-    const auto status = [&] { return window.statusBar()->currentMessage(); };
+    const auto status = [&]
+    {
+        return window.statusBar()->currentMessage();
+    };
 
     EXPECT_FALSE(window.saveWorkspace(lost));
     EXPECT_EQ(status(), LostDataText::refusedDestination(motrack::DestinationCheck::Protected, lost));
@@ -318,7 +321,8 @@ TEST(LostDataText, EveryDestinationRefusalNamesTheFileAndAnotherWay)
 {
     using motrack::DestinationCheck;
     QStringList texts;
-    for (const auto reason : {DestinationCheck::Reading, DestinationCheck::Unknown, DestinationCheck::SameContents, DestinationCheck::Protected})
+    for (const auto reason :
+         {DestinationCheck::Reading, DestinationCheck::Unknown, DestinationCheck::SameContents, DestinationCheck::Protected})
     {
         const auto text = LostDataText::refusedDestination(reason, "C:/folder/a %1.motrack");
         EXPECT_TRUE(text.startsWith("a %1.motrack was not saved: ")) << text.toStdString();
@@ -332,4 +336,26 @@ TEST(LostDataText, EveryDestinationRefusalNamesTheFileAndAnotherWay)
     EXPECT_EQ(LostDataText::pairedRefusal(result), LostDataText::refusedDestination(DestinationCheck::Unknown, "b.motrack"));
     result.damaged = true;
     EXPECT_EQ(LostDataText::pairedRefusal(result), LostDataText::damagedExport());
+}
+
+TEST(LostDataText, AnUndamagedMemberOfADamagedArchiveSaysThatItsFileIsKept)
+{
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto path = temporary.filePath("group.motrack");
+    {
+        QFile file(path);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        ASSERT_EQ(file.write("kept"), 4);
+    }
+    motrack::WorkspaceDocument member;
+    EXPECT_TRUE(LostDataText::notice(member).isEmpty());
+    // Every member of a group shares the protection that one damaged member gives the file (archive_group.cpp).
+    member.protectedOriginal = motrack::protectOriginal(path);
+    ASSERT_FALSE(motrack::hasDamage(member));
+    EXPECT_EQ(LostDataText::notice(member),
+              "Another experiment in this file lost data, so MoTrack keeps the file unchanged. Tracker export is unavailable.");
+    const auto summary = LostDataText::summary(member);
+    ASSERT_EQ(summary.size(), 2);
+    EXPECT_TRUE(summary.front().endsWith("Save asks for a new name.")) << summary.front().toStdString();
 }
