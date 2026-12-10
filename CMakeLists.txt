@@ -136,7 +136,7 @@ if(APPLE)
 endif()
 add_library(motrack_workspace STATIC src/image_sequence.cpp src/main_window.cpp src/movie_worker.cpp src/number_input.cpp src/position_plot.cpp
     src/video_canvas.cpp src/workspace_services.cpp src/workspace_context.cpp src/bound_workspace.cpp src/workspace_window.cpp src/ui_translations.cpp
-    src/desktop_launch.cpp src/track_list_model.cpp src/track_selection.cpp)
+    src/desktop_launch.cpp src/track_list_model.cpp src/track_selection.cpp src/lost_data_text.cpp)
 set_target_properties(motrack_workspace PROPERTIES AUTOMOC ON)
 add_library(motrack_media STATIC src/capture_encoder.cpp src/template_tracker.cpp src/video_reader.cpp)
 target_include_directories(motrack_media PUBLIC src)
@@ -203,7 +203,7 @@ function(motrack_add_translations)
         PLURALS_TS_FILE translations/motrack_en.ts
         SOURCES src/main_window.cpp src/bound_workspace.cpp src/workspace_window.cpp src/number_input.cpp src/position_plot.cpp src/tracker_image_package.cpp
                 src/tracker_archive.cpp src/workspace_input.cpp src/legacy_project.cpp
-                src/camera_source.cpp src/capture_dialog.cpp src/capture_pipeline.cpp src/track_list_model.cpp
+                src/camera_source.cpp src/capture_dialog.cpp src/capture_pipeline.cpp src/track_list_model.cpp src/lost_data_text.cpp
         RESOURCE_PREFIX "/i18n"
     )
 endfunction()
@@ -414,6 +414,7 @@ if(BUILD_TESTING)
         tests/paired_workspace_test.cpp
         tests/workspace_test.cpp
         tests/track_ui_test.cpp
+        tests/damaged_project_test.cpp
         tests/workspace_document_test.cpp
         tests/document_session_test.cpp
         tests/ui_translations_test.cpp

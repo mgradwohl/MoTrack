@@ -2,6 +2,7 @@
 
 #include "display_locale.hpp"
 #include "local_media_path.hpp"
+#include "lost_data_text.hpp"
 #include "measurements.hpp"
 #include "model/commands.hpp"
 #include "model/descriptors.hpp"
@@ -266,6 +267,7 @@ struct MainWindow::PreparedProject
     QString mediaProjectPath;
     bool chooseArchiveTab = false;
     QString failure; ///< Set instead of a document when preparing it failed off the GUI thread.
+    std::vector<MissingData> missing; ///< With `failure`: what a native project lost that it cannot be opened without.
 };
 
 MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
@@ -855,6 +857,11 @@ bool MainWindow::loadProject(const QString& path)
     {
         return applyProject(path, prepareProject(path, nullptr), nullptr);
     }
+    catch (const MissingDataError& error)
+    {
+        refuseLostData(error.missing());
+        return false;
+    }
     catch (const ProjectError& error)
     {
         statusBar()->showMessage(tr("Could not open this project: %1").arg(QString::fromUtf8(error.what())));
@@ -941,6 +948,11 @@ void MainWindow::openProject(const QString& path)
                             {
                                 throw ProjectError("Could not prepare project.");
                             }
+                            if (!result->missing.empty())
+                            {
+                                refuseLostData(result->missing);
+                                return;
+                            }
                             if (!result->failure.isEmpty())
                             {
                                 throw ProjectError(result->failure.toStdString());
@@ -963,6 +975,13 @@ void MainWindow::openProject(const QString& path)
                                              {
                                                  return std::make_shared<PreparedProject>(prepareProject(path, cancelled.get()));
                                              }
+                                             catch (const MissingDataError& error)
+                                             {
+                                                 auto failed = std::make_shared<PreparedProject>();
+                                                 failed->failure = QString::fromUtf8(error.what());
+                                                 failed->missing = error.missing();
+                                                 return failed;
+                                             }
                                              catch (const ProjectError& error)
                                              {
                                                  auto failed = std::make_shared<PreparedProject>();
@@ -970,6 +989,25 @@ void MainWindow::openProject(const QString& path)
                                                  return failed;
                                              }
                                          }));
+}
+
+void MainWindow::refuseLostData(const std::vector<MissingData>& missing)
+{
+    statusBar()->showMessage(tr("Could not open this project: %1").arg(LostDataText::refusedOpen()));
+    constexpr qsizetype MAX_LISTED = 20;
+    auto lines = LostDataText::lines(missing);
+    if (const auto more = static_cast<int>(lines.size() - MAX_LISTED); more > 0)
+    {
+        lines.resize(MAX_LISTED);
+        lines.push_back(tr("…and %n more.", nullptr, more));
+    }
+    // Window-modal without a nested event loop, like the other reports of a failed open.
+    auto* box = new QMessageBox(QMessageBox::Warning, tr("Open project"), LostDataText::refusedOpen(), QMessageBox::Ok, this);
+    box->setTextFormat(Qt::PlainText);
+    box->setObjectName("lostDataRefusal");
+    box->setInformativeText(lines.join('\n'));
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->open();
 }
 
 void MainWindow::completeAfterSave(std::function<void()> completion)

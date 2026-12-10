@@ -3,6 +3,7 @@
 #include "document_session.hpp"
 #include "image_sequence.hpp"
 #include "legacy_project.hpp"
+#include "missing_data.hpp"
 #include "template_tracker.hpp"
 #include "track_edits.hpp"
 #include "track_list_model.hpp"
@@ -26,6 +27,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <vector>
 
 class QLabel;
 class QAction;
@@ -107,6 +109,8 @@ class MainWindow final : public QMainWindow
     [[nodiscard]] static PreparedProject prepareProject(const QString& path, const std::atomic_bool* cancelled);
     bool applyProject(const QString& path, PreparedProject prepared, const std::atomic_bool* cancelled);
     void cancelProjectOpen();
+    /// Reports a project that lost data it cannot be opened without, and what it lost (MissingDataError).
+    void refuseLostData(const std::vector<MissingData>& missing);
     /// Defer owned open results during a save. Each completion must recheck its cancellation flag.
     void completeAfterSave(std::function<void()> completion);
     void displayStep(int step);
