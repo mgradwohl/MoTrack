@@ -502,6 +502,42 @@ bool isComPadrePath(std::string_view path) noexcept
     return path.starts_with(COMPADRE_QUERY);
 }
 
+std::string comPadreRequestUrl(std::string_view url)
+{
+    const auto question = url.find('?');
+    if (question == std::string_view::npos)
+    {
+        return std::string(url);
+    }
+    const auto isHex = [](char c)
+    {
+        return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+    };
+    // RFC 3986: query = *( pchar / "/" / "?" ), pchar = unreserved / pct-encoded / sub-delims / ":" / "@".
+    const auto isQueryCharacter = [](char c)
+    {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+               std::string_view("-._~!$&'()*+,;=:@/?").contains(c);
+    };
+    std::string out(url.substr(0, question + 1));
+    const auto query = url.substr(question + 1);
+    constexpr std::string_view DIGITS = "0123456789ABCDEF";
+    for (std::size_t index = 0; index < query.size(); ++index)
+    {
+        const char c = query[index];
+        if (isQueryCharacter(c) || (c == '%' && index + 2 < query.size() && isHex(query[index + 1]) && isHex(query[index + 2])))
+        {
+            out += c;
+            continue;
+        }
+        const auto byte = static_cast<unsigned char>(c);
+        out += '%';
+        out += DIGITS[byte >> 4U];
+        out += DIGITS[byte & 0x0FU];
+    }
+    return out;
+}
+
 bool isPrimarySubjectOnly(std::string_view path) noexcept
 {
     return path.find(COMPADRE_PRIMARY_ONLY) != std::string_view::npos;

@@ -1497,6 +1497,11 @@ bool fromTheWeb(const Origin& origin) noexcept
 
 } // namespace
 
+bool isWindowsDeviceName(std::string_view name)
+{
+    return isReservedDeviceName(name);
+}
+
 Origin Origin::user()
 {
     Origin origin;

@@ -234,6 +234,31 @@ and links only http(s) thumbnails and pages, where Tracker inserts the response'
 HTML, so the browser renders them without scripts or external resources (#301). Desktop Tracker shows a cached
 thumbnail; the browser maps the URL to its cache.
 
+## Downloads
+
+Slice I6.4 of the [Library Browser design](library-browser.md#downloads-and-archives) adds the Qt-free rules that
+decide what a downloaded file is and what it is called (#92). The service (I6.8) uses them; nothing does yet.
+
+- **`sniffContent`** (`src/library/content_kind.hpp`) reads at most the first 4 KiB. The content decides, never
+  the declared type, the URL or the proposed name.
+  - **XMLControl text**, by the root `object`'s `class`: Tracker experiment (`TrackerPanel`), tabset (`TFrame`),
+    collection (`LibraryCollection`), library (`Library`) or another class. The root must come after only white
+    space, comments, processing instructions and a DOCTYPE without an internal subset.
+  - **ZIP**, which the archive reader still has to verify before it counts as an experiment archive.
+  - **Movies** in the containers the movie reader opens (MP4/QuickTime/3GP, Matroska/WebM, AVI, ASF, FLV, MPEG
+    program and transport streams, Ogg, RealMedia, MXF, YUV4MPEG2), **pictures** (PNG, JPEG, GIF, BMP), **PDF** and
+    **HTML** as the WHATWG MIME sniffing standard recognizes it.
+  - Anything else is `Unknown` and is not opened.
+- **`fileNameFor`** (`src/library/file_names.hpp`) makes the name a file is saved under from a proposed one that
+  the service has normalized to NFC: the base name only, no control characters, `_` for the characters Windows does
+  not allow, no leading or trailing dots and spaces, a `_` before a Windows device name, at most 150 characters.
+  The extension is the content's. Unrecognized content keeps an inert extension (`.txt`, `.csv`, `.xml`, `.pdf`,
+  pictures, movies and the Tracker types) or gets `.download`, so a download never arrives as a program, script
+  or shortcut.
+- **`comPadreRequestUrl`** (`src/library/compadre.hpp`) percent-encodes a ComPADRE request's query before it is
+  sent (#301): every byte a URL query does not allow, and a stray `%`. A query that is already valid is sent byte
+  for byte unchanged; Tracker sends the tree's values raw, a space included.
+
 ## Libraries
 
 `loadLibrary` follows `Library.Loader`: collection paths keep duplicates and take their last name, a null path or

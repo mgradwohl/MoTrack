@@ -34,6 +34,14 @@ inline constexpr std::string_view COMPADRE_OSP_INFO_URL = "https://www.compadre.
 
 /// LibraryComPADRE.isComPADREPath: starts with COMPADRE_QUERY.
 [[nodiscard]] bool isComPadrePath(std::string_view path) noexcept;
+/// The URL a ComPADRE request is sent to: the record or tree query with a tree target's "&param=value" pairs
+/// appended, as Tracker composes it, with its query percent-encoded (#301, slice I6.4). Tracker appends the pairs raw.
+/// Every byte RFC 3986 does not allow in a query is encoded as %XX with upper-case digits: spaces, controls, '#',
+/// '"', '<', '>', '\', '^', '`', '{', '|', '}', and bytes of 0x80 and above (UTF-8 is encoded byte by byte), and a
+/// '%' that two hexadecimal digits do not follow becomes "%25". Everything the query allows, valid %XX included, is
+/// kept, so a query that is already valid is sent byte for byte unchanged. The part before the first '?' is not
+/// changed; a URL without '?' is returned as it is.
+[[nodiscard]] std::string comPadreRequestUrl(std::string_view url);
 /// LibraryComPADRE.isPrimarySubjectOnly.
 [[nodiscard]] bool isPrimarySubjectOnly(std::string_view path) noexcept;
 /// LibraryComPADRE.getCollectionName: by the tree query prefix.

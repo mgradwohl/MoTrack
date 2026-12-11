@@ -460,6 +460,11 @@ using Decision = std::variant<Allowed, ConsentNeeded, ConfirmationNeeded, Refuse
 /// Decides whether content of `origin` may make MoTrack use `reference` for `purpose`, given the per-host
 /// `consents` in effect. Pure: the same arguments give the same decision, and nothing outside them is read.
 /// Deciding again on an allowed target's `text()` gives the same target.
+/// Whether Windows reads a name, or the part of it before its first '.' or ':', as a device: CON, PRN, AUX, NUL,
+/// CONIN$, CONOUT$, COM0-COM9 and LPT0-LPT9 (also with the superscript digits 1-3), in any case and followed by
+/// spaces. Spaces before the name do not make it a device's. The list is the workspace's archive rule.
+[[nodiscard]] bool isWindowsDeviceName(std::string_view name);
+
 [[nodiscard]] Decision decideAccess(const Origin& origin, const TargetReference& reference, Purpose purpose, const Consents& consents);
 
 } // namespace motrack::library
