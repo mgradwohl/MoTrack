@@ -131,12 +131,6 @@ model::TrackerDocument& MainWindow::liveProject()
     return m_Workspace ? m_Workspace->session().project(m_WorkspaceDocument) : m_Session.document.project;
 }
 
-const LegacyProject& MainWindow::viewProject() const
-{
-    // The live owner's cache keeps the view alive until the document's next revision.
-    return m_Workspace ? *m_Workspace->session().legacyView(m_WorkspaceDocument) : *legacyView(m_Session);
-}
-
 TrackEdits& MainWindow::viewHistory()
 {
     return m_Workspace ? m_Workspace->session().history(m_WorkspaceDocument) : m_Session.history;

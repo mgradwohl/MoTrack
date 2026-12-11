@@ -1,6 +1,7 @@
 #pragma once
 
 #include "inspector/field_editors.hpp"
+#include "model/calibration_view.hpp"
 #include "model/commands.hpp"
 #include "model/tracker_document.hpp"
 #include "track_list_model.hpp"
@@ -96,10 +97,16 @@ class InspectorPanel final : public QWidget
     {
         std::string_view field;
         std::vector<QLineEdit*> components;
+        /// The coordinate space of each component, in the same order.
+        std::vector<model::CoordinateSpace> spaces;
+        /// The component in world units, for each image position or displacement component; null for the others.
+        std::vector<QLineEdit*> world;
         QLabel* none = nullptr;
     };
     std::vector<FrameField> m_FrameFields;
     std::shared_ptr<const model::TypedValue> m_Value;
+    /// The document's calibration when the track was last shown: frame fields show world units with it.
+    std::optional<model::CalibrationView> m_Calibration;
 };
 
 } // namespace motrack

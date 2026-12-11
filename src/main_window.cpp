@@ -6,6 +6,7 @@
 #include "local_media_path.hpp"
 #include "lost_data_text.hpp"
 #include "measurements.hpp"
+#include "model/calibration_view.hpp"
 #include "model/codecs.hpp"
 #include "model/commands.hpp"
 #include "model/descriptors.hpp"
@@ -275,6 +276,50 @@ struct MainWindow::PreparedProject
     QString failure;                  ///< Set instead of a document when preparing it failed off the GUI thread.
     std::vector<MissingData> missing; ///< With `failure`: what a native project lost that it cannot be opened without.
 };
+
+namespace
+{
+
+/// The clip range a tool or dialog starts from: a change of it drops the tool's result.
+struct ClipSpan
+{
+    std::int32_t firstFrame = 0;
+    std::int32_t stepSize = 1;
+    std::optional<std::int32_t> stepCount{};
+
+    bool operator==(const ClipSpan&) const = default;
+};
+
+ClipSpan clipSpan(const model::TrackerDocument& document)
+{
+    const auto clip = model::clipTimeline(document);
+    return {.firstFrame = clip.firstFrame, .stepSize = clip.stepSize, .stepCount = clip.stepCount};
+}
+
+std::optional<model::CoordinatesState> coordinatesOf(const model::TrackerDocument& document)
+{
+    const auto* coordinates = document.singleton(model::Role::Coordinates);
+    const auto* state =
+        coordinates != nullptr && coordinates->value ? std::get_if<model::CoordinatesState>(coordinates->value.get()) : nullptr;
+    return state != nullptr ? std::optional(*state) : std::nullopt;
+}
+
+/// The states of the listed tracks of one family, in the order the track list shows them.
+template <typename State> std::vector<const State*> listedStates(const model::TrackerDocument& document)
+{
+    std::vector<const State*> states;
+    for (const auto& row : model::trackRows(document))
+    {
+        const auto* object = document.object(row.id);
+        if (const auto* state = object != nullptr && object->value ? std::get_if<State>(object->value.get()) : nullptr)
+        {
+            states.push_back(state);
+        }
+    }
+    return states;
+}
+
+} // namespace
 
 MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
 {
@@ -608,7 +653,8 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
             statusBar()->showMessage(staleText());
             return;
         }
-        m_StepSlider->setValue((frame - viewProject().clip.firstFrame) / viewProject().clip.stepSize);
+        const auto clip = model::clipTimeline(viewDocument().project);
+        m_StepSlider->setValue((frame - clip.firstFrame) / clip.stepSize);
     };
     auto* plotControls = new QHBoxLayout;
     plotControls->addWidget(m_PlotQuantity, 1);
@@ -1183,11 +1229,12 @@ bool MainWindow::applyProject(const QString& path, PreparedProject prepared, con
                                                                 m_Session.document.mediaLocations);
     m_MoviePath.clear();
     m_MoviePresentationTimes.clear();
-    const auto clip = viewProject().clip;
+    const auto clip = model::clipTimeline(m_Session.document.project);
+    const auto& mediaReferences = m_Session.document.project.media().references;
     const auto steps = clip.stepCount.value_or(0);
-    if (!m_Sequence && clip.mediaReferences.size() == 1 && steps > 0)
+    if (!m_Sequence && mediaReferences.size() == 1 && steps > 0)
     {
-        const auto movie = workspaceMediaPath(m_Session.document, m_MediaProjectPath, clip.mediaReferences.front());
+        const auto movie = workspaceMediaPath(m_Session.document, m_MediaProjectPath, mediaReferences.front());
         if (QFileInfo(movie).isFile())
         {
             m_MoviePath = movie;
@@ -1202,7 +1249,7 @@ bool MainWindow::applyProject(const QString& path, PreparedProject prepared, con
     m_Session.document.movie = !m_MoviePath.isEmpty();
     activateProject(path);
     statusBar()->showMessage(
-        tr("Opened %1 marks. Unsupported tracks: %2.").arg(m_Marks->rowCount()).arg(viewProject().unsupportedTrackTypes.size()));
+        tr("Opened %1 marks. Unsupported tracks: %2.").arg(m_Marks->rowCount()).arg(viewDocument().project.unknownTrackClasses().size()));
     if (!m_MoviePath.isEmpty())
     {
         scheduleMovieIndex(m_MoviePath, false);
@@ -1534,7 +1581,8 @@ void MainWindow::syncClipControls()
                                          viewDocument().project.media().references,
                                          viewDocument().mediaLocations);
     }
-    const int stepCount = m_Sequence ? m_Sequence->stepCount() : (m_MoviePath.isEmpty() ? 0 : viewProject().clip.stepCount.value_or(0));
+    const int stepCount = m_Sequence ? m_Sequence->stepCount()
+                                     : (m_MoviePath.isEmpty() ? 0 : model::clipTimeline(viewDocument().project).stepCount.value_or(0));
     m_ClipSettings->setEnabled(stepCount > 0);
     {
         const QSignalBlocker blocker(m_StepSlider);
@@ -1552,7 +1600,7 @@ void MainWindow::undoOrRedo(bool redo)
 {
     cancelVectorMark();
     stopAutoTracking();
-    const auto before = clipRange(viewProject().clip);
+    const auto before = clipSpan(viewDocument().project);
     const auto affected = viewHistory().documentHistory().affectedObjects(redo ? model::HistoryStep::Redo : model::HistoryStep::Undo);
     // The names the list shows for the tracks that the step changes in one way; none for what it does not list.
     const auto names = [&](model::ObjectChange change)
@@ -1577,7 +1625,7 @@ void MainWindow::undoOrRedo(bool redo)
         statusBar()->showMessage(staleText());
         return;
     }
-    if (before != clipRange(viewProject().clip))
+    if (before != clipSpan(viewDocument().project))
     {
         syncClipControls();
     }
@@ -1601,11 +1649,12 @@ void MainWindow::editClipSettings()
     setPlaying(false);
     const auto request = m_RequestGeneration.load();
     const auto document = documentKey();
-    const auto& clip = viewProject().clip;
-    const auto before = clipRange(clip);
+    const auto clip = model::clipTimeline(viewDocument().project);
+    const auto before = clipSpan(viewDocument().project);
     const auto last = static_cast<std::int64_t>(clip.firstFrame) + static_cast<std::int64_t>(m_StepSlider->maximum()) * clip.stepSize;
     const auto safeLast = static_cast<int>(std::min<std::int64_t>(last, std::numeric_limits<int>::max()));
-    const auto sourceLast = m_Sequence ? static_cast<int>(clip.mediaReferences.size()) - 1 : clip.sourceFrameCount.value_or(0) - 1;
+    const auto sourceLast =
+        m_Sequence ? static_cast<int>(viewDocument().project.media().references.size()) - 1 : clip.sourceFrameCount.value_or(0) - 1;
     const auto maxFrame = std::max(safeLast, sourceLast);
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Clip Settings"));
@@ -1635,7 +1684,7 @@ void MainWindow::editClipSettings()
     {
         return;
     }
-    if (documentKey() != document || clipRange(viewProject().clip) != before || request != m_RequestGeneration)
+    if (documentKey() != document || clipSpan(viewDocument().project) != before || request != m_RequestGeneration)
     {
         refreshEditViews();
         statusBar()->showMessage(staleText());
@@ -1848,7 +1897,8 @@ void MainWindow::refreshPlot()
                                  : PlotSeries{};
     const auto timeUnit = QString::fromStdString(series.timeUnit);
     const auto horizontal = series.timed ? tr("Time (%1)").arg(timeUnit) : tr("Frame");
-    auto unit = series.calibrated ? QString::fromStdString(model::unitLabels(document).length) : tr("px");
+    const auto units = unitLabels();
+    auto unit = series.calibrated ? units.length : tr("px");
     if (!unit.isEmpty())
     {
         switch (quantity)
@@ -1864,12 +1914,10 @@ void MainWindow::refreshPlot()
             break;
         case PlotQuantity::MomentumX:
         case PlotQuantity::MomentumY:
-            unit = viewProject().massUnit.empty() ? QString{}
-                                                  : tr("%1·%2/%3").arg(QString::fromStdString(viewProject().massUnit), unit, timeUnit);
+            unit = units.mass.isEmpty() ? QString{} : tr("%1·%2/%3").arg(units.mass, unit, timeUnit);
             break;
         case PlotQuantity::KineticEnergy:
-            unit = viewProject().massUnit.empty() ? QString{}
-                                                  : tr("%1·%2²/%3²").arg(QString::fromStdString(viewProject().massUnit), unit, timeUnit);
+            unit = units.mass.isEmpty() ? QString{} : tr("%1·%2²/%3²").arg(units.mass, unit, timeUnit);
             break;
         default:
             break;
@@ -2075,10 +2123,10 @@ void MainWindow::updateInspector()
 
 UnitLabels MainWindow::unitLabels() const
 {
-    const auto& project = viewProject();
-    return {.length = QString::fromStdString(project.lengthUnit),
-            .mass = QString::fromStdString(project.massUnit),
-            .time = QString::fromStdString(project.timeUnit)};
+    const auto labels = model::unitLabels(viewDocument().project);
+    return {.length = QString::fromStdString(labels.length),
+            .mass = QString::fromStdString(labels.mass),
+            .time = QString::fromStdString(labels.time)};
 }
 
 void MainWindow::nameUndoActions()
@@ -2259,26 +2307,38 @@ void MainWindow::clearCalibrationPoint()
     m_Video->setCalibrationPoint(std::nullopt);
 }
 
+const std::optional<model::CalibrationView>& MainWindow::calibration() const
+{
+    const auto* coordinates = viewDocument().project.singleton(model::Role::Coordinates);
+    auto source = coordinates != nullptr ? coordinates->value : nullptr;
+    if (!m_CalibrationBuilt || source != m_CalibrationSource)
+    {
+        m_Calibration = model::calibrationView(viewDocument().project);
+        m_CalibrationSource = std::move(source);
+        m_CalibrationBuilt = true;
+    }
+    return m_Calibration;
+}
+
 void MainWindow::refreshAxesOverlay()
 {
-    const auto& project = viewProject();
     if (!m_ShowAxes->isChecked() || !m_DisplayedFrame || m_DisplayedFrame->image.isNull())
     {
         m_Video->setAxes(std::nullopt);
         return;
     }
     const auto& frame = *m_DisplayedFrame;
-    if (project.calibration)
+    if (const auto& calibration = this->calibration())
     {
-        m_Video->setAxes(calibrationAt(*project.calibration, frame.number));
+        m_Video->setAxes(calibration->at(frame.number));
         return;
     }
-    m_Video->setAxes(CalibrationKey{.frame = frame.number,
-                                    .originX = frame.image.width() / 2.0,
-                                    .originY = frame.image.height() / 2.0,
-                                    .angleDegrees = 0.0,
-                                    .scaleX = 1.0,
-                                    .scaleY = 1.0});
+    m_Video->setAxes(model::CalibrationTransform{.frame = frame.number,
+                                                 .originX = frame.image.width() / 2.0,
+                                                 .originY = frame.image.height() / 2.0,
+                                                 .angleDegrees = 0.0,
+                                                 .scaleX = 1.0,
+                                                 .scaleY = 1.0});
 }
 
 void MainWindow::pickAxesPoint(const QPointF& position)
@@ -2317,8 +2377,8 @@ void MainWindow::pickAxesPoint(const QPointF& position)
 MainWindow::CalibrationStart MainWindow::calibrationStart()
 {
     return {.document = documentKey(),
-            .calibration = viewProject().calibration,
-            .lengthUnit = viewProject().lengthUnit,
+            .coordinates = coordinatesOf(viewDocument().project),
+            .lengthUnit = model::unitLabels(viewDocument().project).length,
             .request = m_RequestGeneration.load()};
 }
 
@@ -2352,7 +2412,7 @@ void MainWindow::cancelMeasurement()
 
 void MainWindow::pickMeasurementPoint(const QPointF& point)
 {
-    const auto& project = viewProject();
+    const auto& document = viewDocument().project;
     if (!m_DisplayedFrame)
     {
         return;
@@ -2378,17 +2438,18 @@ void MainWindow::pickMeasurementPoint(const QPointF& point)
         return;
     }
 
-    std::array<WorldPoint, 3> pixels{};
-    std::array<WorldPoint, 3> world{};
-    bool calibrated = project.calibration.has_value();
+    std::array<model::WorldPoint, 3> pixels{};
+    std::array<model::WorldPoint, 3> world{};
+    const auto& calibration = this->calibration();
+    bool calibrated = calibration.has_value();
     for (qsizetype index = 0; index < required; ++index)
     {
         const auto coordinate = m_MeasurementPoints.at(index);
         const auto slot = static_cast<std::size_t>(index);
         pixels.at(slot) = {.x = coordinate.x(), .y = coordinate.y()};
-        if (project.calibration)
+        if (calibration)
         {
-            const auto converted = worldPosition(*project.calibration, {.frame = frame, .x = coordinate.x(), .y = coordinate.y()});
+            const auto converted = calibration->world(frame, coordinate.x(), coordinate.y());
             if (converted)
             {
                 world.at(slot) = *converted;
@@ -2411,7 +2472,7 @@ void MainWindow::pickMeasurementPoint(const QPointF& point)
         return;
     }
     const auto value = QLocale().toString(*result, 'g', 6);
-    const auto unit = calibrated ? QString::fromStdString(project.lengthUnit) : tr("px");
+    const auto unit = calibrated ? QString::fromStdString(model::unitLabels(document).length) : tr("px");
     statusBar()->showMessage(angle ? tr("Angle %1°").arg(value) : tr("Distance %1 %2").arg(value, unit).trimmed());
 }
 
@@ -2451,7 +2512,8 @@ void MainWindow::pickCalibrationPoint(const QPointF& position)
     // A text field, not a QDoubleSpinBox, so a classic "2.5" pasted with comma-decimal formats is not read as 25.
     auto* length = new QLineEdit(editableNumber(1.0));
     length->setObjectName("knownDistance");
-    auto* unit = new QLineEdit(viewProject().lengthUnit.empty() ? QStringLiteral("m") : QString::fromStdString(viewProject().lengthUnit));
+    const auto lengthUnit = model::unitLabels(viewDocument().project).length;
+    auto* unit = new QLineEdit(lengthUnit.empty() ? QStringLiteral("m") : QString::fromStdString(lengthUnit));
     unit->setObjectName("lengthUnit");
     auto* hint = new QLabel;
     hint->setObjectName("knownDistanceHint");
@@ -3034,26 +3096,28 @@ bool MainWindow::saveCsv(const QString& path, const std::string& csv, int withhe
 
 void MainWindow::displayMarks()
 {
-    const auto& project = viewProject();
+    const auto& document = viewDocument().project;
+    const auto& calibration = this->calibration();
     const auto locale = dataDisplayLocale();
     m_Marks->setRowCount(0);
-    for (const auto& track : project.pointMasses)
+    for (const auto* track : listedStates<model::PointMassState>(document))
     {
-        for (const auto& mark : track.marks)
-        {
-            const auto row = m_Marks->rowCount();
-            m_Marks->insertRow(row);
-            m_Marks->setItem(row, 0, new QTableWidgetItem(QString::fromStdString(track.name)));
-            m_Marks->setItem(row, 1, new QTableWidgetItem(locale.toString(mark.frame)));
-            m_Marks->setItem(row, 2, new QTableWidgetItem(locale.toString(mark.x, 'g', 12)));
-            m_Marks->setItem(row, 3, new QTableWidgetItem(locale.toString(mark.y, 'g', 12)));
-            const auto world = project.calibration ? worldPosition(*project.calibration, mark) : std::nullopt;
-            if (world)
+        const auto name = QString::fromStdString(model::loadedName(track->name));
+        track->marks.forEach(
+            [&](std::int32_t frame, const model::FrameElement<model::Mark>& mark)
             {
-                m_Marks->setItem(row, 4, new QTableWidgetItem(locale.toString(world->x, 'g', 12)));
-                m_Marks->setItem(row, 5, new QTableWidgetItem(locale.toString(world->y, 'g', 12)));
-            }
-        }
+                const auto row = m_Marks->rowCount();
+                m_Marks->insertRow(row);
+                m_Marks->setItem(row, 0, new QTableWidgetItem(name));
+                m_Marks->setItem(row, 1, new QTableWidgetItem(locale.toString(frame)));
+                m_Marks->setItem(row, 2, new QTableWidgetItem(locale.toString(mark.value.x, 'g', 12)));
+                m_Marks->setItem(row, 3, new QTableWidgetItem(locale.toString(mark.value.y, 'g', 12)));
+                if (const auto world = calibration ? calibration->world(frame, mark.value.x, mark.value.y) : std::nullopt)
+                {
+                    m_Marks->setItem(row, 4, new QTableWidgetItem(locale.toString(world->x, 'g', 12)));
+                    m_Marks->setItem(row, 5, new QTableWidgetItem(locale.toString(world->y, 'g', 12)));
+                }
+            });
     }
 }
 
@@ -3076,7 +3140,8 @@ void MainWindow::displayStep(int step)
     }
     else if (!m_MoviePath.isEmpty())
     {
-        const auto number = viewProject().clip.firstFrame + static_cast<std::int64_t>(step) * viewProject().clip.stepSize;
+        const auto clip = model::clipTimeline(viewDocument().project);
+        const auto number = clip.firstFrame + static_cast<std::int64_t>(step) * clip.stepSize;
         if (std::in_range<int>(number))
         {
             requestMovieFrame(static_cast<int>(number));
@@ -3115,21 +3180,21 @@ void MainWindow::displayFrame(const ImageFrame& frame, const QString& failureMes
     const auto label = tr("Frame %1").arg(dataDisplayLocale().toString(frame.number));
     m_FrameLabel->setText(label);
     QList<QPointF> points;
-    for (const auto& track : viewProject().pointMasses)
+    const auto& document = viewDocument().project;
+    for (const auto* track : listedStates<model::PointMassState>(document))
     {
-        const auto mark = std::ranges::lower_bound(track.marks, frame.number, {}, &Mark::frame);
-        if (mark != track.marks.end() && mark->frame == frame.number)
+        if (const auto* mark = track->marks.find(frame.number))
         {
-            points.emplaceBack(mark->x, mark->y);
+            points.emplaceBack(mark->value.x, mark->value.y);
         }
     }
     QList<QLineF> vectors;
-    for (const auto& track : viewProject().vectors)
+    for (const auto* track : listedStates<model::VectorState>(document))
     {
-        const auto sample = std::ranges::lower_bound(track.samples, frame.number, {}, &VectorSample::frame);
-        if (sample != track.samples.end() && sample->frame == frame.number)
+        if (const auto* sample = track->samples.find(frame.number))
         {
-            vectors.emplaceBack(sample->tailX, sample->tailY, sample->tailX + sample->componentX, sample->tailY + sample->componentY);
+            const auto& vector = sample->value;
+            vectors.emplaceBack(vector.xTail, vector.yTail, vector.xTail + vector.xComponent, vector.yTail + vector.yComponent);
         }
     }
     m_Video->display(frame.image, std::move(points), frame.image.isNull() ? failureMessage : label, std::move(vectors));
@@ -3230,7 +3295,7 @@ void MainWindow::autoTrackFrame(const ImageFrame& frame)
         return;
     }
     auto& session = *m_AutoTrack;
-    if (frame.image.isNull() || frame.number - session.lastFrame != viewProject().clip.stepSize)
+    if (frame.image.isNull() || frame.number - session.lastFrame != model::clipTimeline(viewDocument().project).stepSize)
     {
         stopAutoTracking(tr("AutoTracker stopped because the next clip frame was unavailable."));
         return;
@@ -3325,10 +3390,11 @@ void MainWindow::schedulePlayback()
         return;
     }
     const auto frame = static_cast<std::size_t>(m_DisplayedFrame->number);
-    const auto next = frame + static_cast<std::size_t>(viewProject().clip.stepSize);
+    const auto clip = model::clipTimeline(viewDocument().project);
+    const auto next = frame + static_cast<std::size_t>(clip.stepSize);
     const auto delayMs = next < viewDocument().movieFrameTimes.size()
                              ? 1000.0 * (viewDocument().movieFrameTimes.at(next) - viewDocument().movieFrameTimes.at(frame))
-                             : viewProject().clip.frameDurationMs.value_or(40.0) * viewProject().clip.stepSize;
+                             : clip.frameDurationMs.value_or(40.0) * clip.stepSize;
     m_PlayTimer.start(static_cast<int>(std::lround(std::clamp(delayMs, 1.0, 60'000.0))));
 }
 

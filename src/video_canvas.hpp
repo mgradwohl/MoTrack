@@ -1,6 +1,6 @@
 #pragma once
 
-#include "legacy_project.hpp"
+#include "model/calibration_view.hpp"
 
 #include <QImage>
 #include <QLineF>
@@ -19,7 +19,7 @@ class VideoCanvas final : public QWidget
     std::function<bool(QPointF, bool)> pick;
 
     void setCalibrationPoint(std::optional<QPointF> position);
-    void setAxes(std::optional<CalibrationKey> axes);
+    void setAxes(std::optional<model::CalibrationTransform> axes);
     void setMeasurementPolyline(QList<QPointF> points);
     void display(QImage image, QList<QPointF> marks, const QString& message, QList<QLineF> vectors = {});
     void zoomIn();
@@ -47,7 +47,7 @@ class VideoCanvas final : public QWidget
     QList<QLineF> m_Vectors;
     QString m_Message;
     std::optional<QPointF> m_CalibrationPoint;
-    std::optional<CalibrationKey> m_Axes;
+    std::optional<model::CalibrationTransform> m_Axes;
     QList<QPointF> m_MeasurementPolyline;
     double m_Zoom = 1.0;
     QPointF m_Pan;

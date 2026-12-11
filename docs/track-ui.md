@@ -221,7 +221,8 @@ is the frame number Tracker loads, never a clip step; the section refreshes its 
 without rebuilding widgets. A `Sparse` field shows the element at *n* or that there is none. A
 `HeldUntilNextKey` field shows the value in effect, the key it comes from, a toggle that adds a key at *n* (the
 effective value) or removes it, and its fixing flags. B3.3 shows marks and vector samples read-only in image
-pixels; world units follow in B3.4c with the calibration view (open question 6). Delete at this frame works for
+pixels; B3.4c adds them in world units while the document has a coordinate system. Editing them as numbers waits for C1
+and C2 (open question 6). Delete at this frame works for
 every frame-keyed field a command edits. PointMass `keyFrames` is not a separate editor: it changes in the same
 `Batch` as the mark it records.
 
@@ -588,14 +589,32 @@ Decisions where the design left a choice, or the code differs from what it assum
   the window use them. The point masses are in `trackRows`' export order, as the legacy view listed them.
 - **One implementation.** Each computation has one core; the legacy entry points (`Clip`, `Calibration`,
   `LegacyProject`) are adapters to it, kept for the code that still reads the legacy view (`track_edits.cpp`,
-  `tracker_compose.cpp`, the v1–6 reader, main_window's image import, and the canvas and table for B3.4c) and their
-  tests. B3.5b removes them.
+  `tracker_compose.cpp`, the v1–6 reader and main_window's image import) and their tests. B3.5b removes them.
 - **Evidence.** `TypedMeasurements.EveryCorpusFileExportsAndPlotsAsTheLegacyViewDid` compares the CSV, the timing guard
   and all ten plotted quantities of every point mass between the two paths on the 57 corpus documents that import (106
   calibrated, timed series). Both paths share the cores, so it shows that the typed reads, the conversion and the order
   agree; the unchanged legacy measurement tests check the cores' values, and the views have their own tests with values
   computed by hand. The corpus holds only Tracker imports: the order of created point masses follows from `trackRows`,
   whose own test covers it.
+
+#### B3.4c as built
+
+[PR #521](https://github.com/mgradwohl/MoTrack/pull/521).
+
+- **The window reads the typed document.** The marks table, the marks and arrows on the video, the axes overlay, the
+  distance and angle tools, the calibration stick and axes tools, the clip settings and stepping, playback timing,
+  the plot's units and the inspector's unit labels read `viewDocument().project` through B3.4a's views
+  (`clipTimeline`, `calibrationView`, `unitLabels`) and `trackRows`, which lists the tracks in the track list's order.
+  `MainWindow::viewProject()` is gone; the canvas takes a `model::CalibrationTransform` instead of `CalibrationKey`.
+  The calibration and axes tools compare the document's `CoordinatesState` and length unit to drop a stale result.
+- **World units in the inspector.** While the document has a coordinate system, **Frame *n*** shows each image
+  position and displacement again in the length unit, with y upwards, below the pixels: a mark's x and y, a vector's
+  tail as a position and its components as the difference between its tail and tip in world coordinates. Before the
+  first calibration key, the world fields stay empty. The rows come from the descriptors' coordinate spaces, so a
+  future family whose positions and displacements come in x, y pairs gets them too.
+- **What still reads `LegacyProject`** in the window: the image and image-sequence imports build one to create the
+  document (`workspaceDocument`), and the window still records edits through `TrackEdits` (`viewHistory()`). Both go in
+  B3.5b. No `TrackId` remains in `main_window.*`, `video_canvas.*` or the inspector.
 
 **B3.4 — Typed reads everywhere else**, four PRs (after B2.4b, B2.5 and B3.2):
 - **a** the clip and calibration views and measurements, CSV and plots by `ObjectId` (`src/model/clip_view.*`,
