@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFile>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
 
@@ -584,11 +585,20 @@ TEST_F(ProtectedOriginals, WaitsForAWriterThatMayAlreadyReplaceTheFile)
     std::atomic_bool protectedNow = false;
     std::shared_ptr<const motrack::ProtectedOriginal> original;
     auto permit = std::make_optional<motrack::ReplacementPermit>(path("lab.motrack"));
-    std::jthread opener(
+    // std::thread and a guard, not std::jthread: Apple's libc++ in Xcode 16 still marks jthread experimental. If an
+    // assertion leaves early, the guard frees the file first, so the thread can finish and be joined.
+    std::thread opener(
         [&]
         {
             original = protectOriginal(path("lab.motrack"));
             protectedNow = true;
+        });
+    const QScopeGuard joinOpener(
+        [&]
+        {
+            permit.reset();
+            if (opener.joinable())
+                opener.join();
         });
     // It cannot be listed while the writer may replace it. The wait only gives a wrong order time to show.
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
