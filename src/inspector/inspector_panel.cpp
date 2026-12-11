@@ -374,7 +374,7 @@ void InspectorPanel::refreshFrame()
     for (auto& shown : m_FrameFields)
     {
         const auto element = m_Value && m_DisplayedFrame
-                                 ? model::fieldValue(*m_Value, shown.field, *m_DisplayedFrame).value_or(model::CommandValue{})
+                                 ? model::fieldValue(*m_Value, shown.field, m_DisplayedFrame).value_or(model::CommandValue{})
                                  : model::CommandValue{};
         const auto values = componentValues(element);
         shown.none->setText(values.empty() ? tr("None at this frame") : QString());
