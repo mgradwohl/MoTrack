@@ -488,7 +488,7 @@ TEST(NativeDocument, StoresTheBaselineTheSidecarAndEveryTypedFieldWithItsReading
     // A created object has no baseline reading, so its fields record none.
     EXPECT_FALSE(fieldOf(body, created.id, "framedata").contains("base"));
     EXPECT_FALSE(fieldOf(body, created.id, "mass").contains("base"));
-    EXPECT_EQ(fieldOf(body, created.id, "framedata").value("elements"), (QJsonArray{QJsonArray{4, false, 40, 41}}));
+    EXPECT_EQ(fieldOf(body, created.id, "framedata").value("elements"), (QJsonArray{QJsonValue(QJsonArray{4, false, 40, 41})}));
 
     // Reopened, the document is equal: typed state, baseline bytes and sidecar.
     const auto reopened = decodeNativeDocument(body, nullptr);
@@ -762,7 +762,7 @@ TEST(NativeDocument, AnElementThatLostItsBaselineNodeStaysUnbound)
     const auto body = motrack::detail::encodeWorkspaceDocument(document);
     const auto frames = fieldOf(body, massA.id, "framedata");
     EXPECT_EQ(frames.value("elements").toArray().at(1), (QJsonArray{1, false, 110, 78.5}));
-    EXPECT_EQ(frames.value("base"), (QJsonArray{QJsonArray{1, QJsonArray{110, 78.5}}}));
+    EXPECT_EQ(frames.value("base"), (QJsonArray{QJsonValue(QJsonArray{1, QJsonArray{110, 78.5}})}));
     const auto reopened = decodeNativeDocument(body, {});
     EXPECT_EQ(reopened.project, document.project);
     for (const auto revision : {motrack::model::CURRENT_READER_REVISION, motrack::model::CURRENT_READER_REVISION + 1})
@@ -1094,7 +1094,7 @@ TEST(NativeDocument, BindingsThatDoNotHoldOpenTheStoredValuesNativeOnly)
     };
     const std::vector<std::pair<const char*, QJsonObject>> broken{
         {"a path beyond the baseline's children",
-         withEntry(body, massA.id, [](QJsonObject& entry) { entry.insert("path", QJsonArray{QJsonArray{999, "tracks"}}); })},
+         withEntry(body, massA.id, [](QJsonObject& entry) { entry.insert("path", QJsonArray{QJsonValue(QJsonArray{999, "tracks"})}); })},
         {"a path whose property has another name",
          withEntry(body,
                    massA.id,
@@ -1341,11 +1341,11 @@ TEST(NativeDocument, RejectsInvalidEnvelopesIdentitiesAndSidecars)
     entryRefused("class", QJsonValue::Null, "an object class is not a string");
     entryRefused("path", QJsonValue::Undefined, "an object entry has no baseline path");
     entryRefused("path", "tracks/0", "an object's baseline path is not a list");
-    entryRefused("path", QJsonArray{QJsonArray{0}}, "a baseline path step is not a pair");
+    entryRefused("path", QJsonArray{QJsonValue(QJsonArray{0})}, "a baseline path step is not a pair");
     entryRefused("path", QJsonArray{"tracks"}, "a baseline path step is not a pair");
-    entryRefused("path", QJsonArray{QJsonArray{-1, "tracks"}}, "a baseline path ordinal is invalid");
-    entryRefused("path", QJsonArray{QJsonArray{0.5, "tracks"}}, "a baseline path ordinal is invalid");
-    entryRefused("path", QJsonArray{QJsonArray{0, 7}}, "a baseline path name is invalid");
+    entryRefused("path", QJsonArray{QJsonValue(QJsonArray{-1, "tracks"})}, "a baseline path ordinal is invalid");
+    entryRefused("path", QJsonArray{QJsonValue(QJsonArray{0.5, "tracks"})}, "a baseline path ordinal is invalid");
+    entryRefused("path", QJsonArray{QJsonValue(QJsonArray{0, 7})}, "a baseline path name is invalid");
     entryRefused("label", "bound", "an object bound to the baseline stores a label");
     QJsonArray deep;
     for (int step = 0; step < 257; ++step)
@@ -1553,37 +1553,38 @@ TEST(NativeDocument, RejectsInvalidTypedState)
     };
     EXPECT_REFUSED(withElements(QJsonValue::Undefined), "a frame-keyed field has no element list");
     EXPECT_REFUSED(withElements(QJsonArray{5}), "a frame element is not a list");
-    EXPECT_REFUSED(withElements(QJsonArray{QJsonArray{0}}), "a frame element is not a list");
-    EXPECT_REFUSED(withElements(QJsonArray{QJsonArray{-1, false, 1, 2}}), "a frame number is invalid");
-    EXPECT_REFUSED(withElements(QJsonArray{QJsonArray{0.5, false, 1, 2}}), "a frame number is invalid");
-    EXPECT_REFUSED(withElements(QJsonArray{QJsonArray{3e9, false, 1, 2}}), "a frame number is invalid");
+    EXPECT_REFUSED(withElements(QJsonArray{QJsonValue(QJsonArray{0})}), "a frame element is not a list");
+    EXPECT_REFUSED(withElements(QJsonArray{QJsonValue(QJsonArray{-1, false, 1, 2})}), "a frame number is invalid");
+    EXPECT_REFUSED(withElements(QJsonArray{QJsonValue(QJsonArray{0.5, false, 1, 2})}), "a frame number is invalid");
+    EXPECT_REFUSED(withElements(QJsonArray{QJsonValue(QJsonArray{3e9, false, 1, 2})}), "a frame number is invalid");
     EXPECT_REFUSED(withElements(QJsonArray{QJsonArray{1, false, 1, 2}, QJsonArray{1, false, 1, 2}}),
                    "frame elements are not in ascending frame order");
     EXPECT_REFUSED(withElements(QJsonArray{QJsonArray{2, false, 1, 2}, QJsonArray{1, false, 1, 2}}),
                    "frame elements are not in ascending frame order");
-    EXPECT_REFUSED(withElements(QJsonArray{QJsonArray{0, 1, 1, 2}}), "a frame element's binding flag is invalid");
-    EXPECT_REFUSED(withElements(QJsonArray{QJsonArray{0, false, 1}}), "a frame element has the wrong number of values");
-    EXPECT_REFUSED(withElements(QJsonArray{QJsonArray{0, false, 1, 2, 3}}), "a frame element has the wrong number of values");
+    EXPECT_REFUSED(withElements(QJsonArray{QJsonValue(QJsonArray{0, 1, 1, 2})}), "a frame element's binding flag is invalid");
+    EXPECT_REFUSED(withElements(QJsonArray{QJsonValue(QJsonArray{0, false, 1})}), "a frame element has the wrong number of values");
+    EXPECT_REFUSED(withElements(QJsonArray{QJsonValue(QJsonArray{0, false, 1, 2, 3})}), "a frame element has the wrong number of values");
     for (const auto& number : {QJsonValue("NaN"), QJsonValue("Infinity"), QJsonValue(QJsonValue::Null), QJsonValue("1"), QJsonValue(true)})
     {
-        EXPECT_REFUSED(withElements(QJsonArray{QJsonArray{0, false, 1, number}}), "a frame element holds an invalid number");
+        EXPECT_REFUSED(withElements(QJsonArray{QJsonValue(QJsonArray{0, false, 1, number})}), "a frame element holds an invalid number");
     }
     EXPECT_REFUSED(withBase(QJsonArray{}), "an edited frame-keyed field lists no reading");
     EXPECT_REFUSED(withBase(QJsonObject{}), "a frame-keyed field's readings are not a list");
-    EXPECT_REFUSED(withBase(QJsonArray{QJsonArray{1}}), "a frame reading is not a pair");
-    EXPECT_REFUSED(withBase(QJsonArray{QJsonArray{1, 5}}), "a frame reading is invalid");
-    EXPECT_REFUSED(withBase(QJsonArray{QJsonArray{1, QJsonArray{1}}}), "a frame element has the wrong number of values");
+    EXPECT_REFUSED(withBase(QJsonArray{QJsonValue(QJsonArray{1})}), "a frame reading is not a pair");
+    EXPECT_REFUSED(withBase(QJsonArray{QJsonValue(QJsonArray{1, 5})}), "a frame reading is invalid");
+    EXPECT_REFUSED(withBase(QJsonArray{QJsonValue(QJsonArray{1, QJsonArray{1}})}), "a frame element has the wrong number of values");
     EXPECT_REFUSED(withBase(QJsonArray{QJsonArray{3, QJsonArray{1, 2}}, QJsonArray{1, QJsonArray{1, 2}}}),
                    "frame readings are not in ascending frame order");
     // An absent reading belongs to an inserted element, which the elements must hold.
-    EXPECT_REFUSED(withBase(QJsonArray{QJsonArray{7, QJsonValue::Null}}), "a frame reading names no element");
+    EXPECT_REFUSED(withBase(QJsonArray{QJsonValue(QJsonArray{7, QJsonValue::Null})}), "a frame reading names no element");
     // Readings and bound elements need a baseline node.
     EXPECT_REFUSED(withField(body, created.id, "mass", [](QJsonObject& field) { field.insert("base", 2); }),
                    "an object without a baseline path records baseline readings");
-    EXPECT_REFUSED(
-        withField(
-            body, created.id, "framedata", [](QJsonObject& field) { field.insert("elements", QJsonArray{QJsonArray{4, true, 40, 41}}); }),
-        "an object without a baseline path records baseline readings");
+    EXPECT_REFUSED(withField(body,
+                             created.id,
+                             "framedata",
+                             [](QJsonObject& field) { field.insert("elements", QJsonArray{QJsonValue(QJsonArray{4, true, 40, 41})}); }),
+                   "an object without a baseline path records baseline readings");
     // An Unknown object stores no typed state, and a typed one no label.
     EXPECT_REFUSED(withEntry(body, created.id, [](QJsonObject& entry) { entry.insert("label", "created"); }),
                    "a typed object stores a label");
@@ -2823,7 +2824,7 @@ void forEachMutation(const QJsonValue& node,
                                                       QJsonValue(QStringLiteral("x")),
                                                       QJsonValue(QStringLiteral("18446744073709551615")),
                                                       QJsonValue(QJsonArray{}),
-                                                      QJsonValue(QJsonArray{QJsonArray{}}),
+                                                      QJsonValue(QJsonArray{QJsonValue(QJsonArray{})}),
                                                       QJsonValue(QJsonObject{}),
                                                       QJsonValue(QJsonObject{{"unread", "missing"}})};
     for (const auto& replacement : replacements)
