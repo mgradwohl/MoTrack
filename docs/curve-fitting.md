@@ -285,7 +285,11 @@ that level off from below, such as a speed that approaches terminal velocity, an
   A and C are both free. That rounding grows with the number of points and depends on their order.
 - **After the fit,** if nothing is fixed, the result must be better than the straight line (see above). No rate near
   the result may be clearly better, and from scratch, no rate that the guess tried either. From the user's values,
-  only the nearby rates are compared, so a local minimum can still pass this check.
+  only the nearby rates are compared, so a local minimum can still pass this check. **The user's start chooses the
+  minimum:** where the best rms falls from the start's rate to a lower minimum than the one the minimizers reached,
+  without a rise on the way, the fit ends there instead. The minimizers can step over a rise into another valley
+  ([#501](https://github.com/mgradwohl/MoTrack/issues/501): A fixed, a start next to the best minimum, a result with
+  4.5 times its sum of squares). A start in the valley of a worse minimum keeps that minimum, and it is `Fitted`.
 - **Very fast growth or decay has a limit:** a jump, where only the points at the last or the first x leave a level.
   Where that is the best fit, as for y = 2, 2, 2, 2, 2, 10, **the data have no best rate:** the faster it is, the
   better. If the limit fits every point apart from rounding, the result is `DegenerateData`, and the given values

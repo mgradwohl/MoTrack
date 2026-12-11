@@ -5128,3 +5128,60 @@ TEST(CurveFit, CancellationIsPolledWhileCorrectedContinuesToAMinimum)
 }
 
 } // namespace
+
+TEST(CurveFit, CorrectedExponentialFromTheUsersStartEndsInTheStartsValley)
+{
+    // fixed/A/wrong/user/x15/unit1/17 of the fit studies (#501): A fixed at -8.0281, from B = -0.11326 and C = 3.4407. The
+    // best rms with that A falls from the start's rate to the best minimum, B = -0.120642 with a sum of squares of
+    // 8.3503e-4, but rises to 0.0708 at B = -0.06 before a second minimum at B = -0.022984 with 3.7767e-3 (60 digits).
+    // The minimizers stepped over the rise; the user's start chooses the first.
+    const std::vector<double> x{15,
+                                15.244279261828101,
+                                15.488558523656202,
+                                15.732837785484303,
+                                15.977117047312404,
+                                16.221396309140506,
+                                16.465675570968607,
+                                16.709954832796708,
+                                16.95423409462481,
+                                17.198513356452906,
+                                17.442792618281008,
+                                17.68707188010911,
+                                17.93135114193721,
+                                18.17563040376531,
+                                18.419909665593412,
+                                18.664188927421513,
+                                18.908468189249614,
+                                19.152747451077715};
+    const std::vector<double> y{1.5780278377579844,
+                                1.6282346314589682,
+                                1.6655258830911235,
+                                1.7015583577729168,
+                                1.7424426046838297,
+                                1.7753114027570667,
+                                1.801096781736229,
+                                1.8476007891763142,
+                                1.8720408054300897,
+                                1.9068479860668102,
+                                1.9396013546818316,
+                                1.954826925263575,
+                                1.9801614686086872,
+                                2.0100860928774056,
+                                2.0419609547222803,
+                                2.0538094869322716,
+                                2.085248783675287,
+                                2.098509103975765};
+    FitOptions how = options(FitDialect::Corrected, FitStart::FromCurrent);
+    how.fixed = {true, false, false};
+    const FitResult result = fitCurve(exponentialWith({-8.028080029131845, -0.1132560290449089, 3.4407435851603023}), x, y, how);
+    ASSERT_EQ(result.status, FitStatus::Fitted);
+    EXPECT_EQ(result.parameters[0], -8.028080029131845);
+    EXPECT_NEAR(result.parameters[1], -0.12064151708350747, 1e-6);
+    EXPECT_NEAR(result.parameters[2], 2.9063601804492363, 1e-4);
+    const double ss = result.rmsDeviation * result.rmsDeviation * static_cast<double>(x.size());
+    EXPECT_NEAR(ss, 8.350347056372473e-4, 1e-9);
+    // From a start next to the second minimum, the user chose that one, and it stays (fixed/A/right/user/x15/unit1/17).
+    const FitResult second = fitCurve(exponentialWith({-8.028080029131845, -0.025, 7.1}), x, y, how);
+    ASSERT_EQ(second.status, FitStatus::Fitted);
+    EXPECT_NEAR(second.parameters[1], -0.0229840621343377, 1e-6);
+}

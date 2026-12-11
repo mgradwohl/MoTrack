@@ -2292,6 +2292,24 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                     function.builtIn == BuiltInFit::Exponential)
                 {
                     moveToNearestMinimum(points, fitted, !fixed[1], deviation, levels, session);
+                    if (options.start == FitStart::FromCurrent && !fixed[1] && !session.stopped)
+                    {
+                        // The user's start chooses between minima: the result is the minimum that the best rms reaches
+                        // from the start's rate without a rise. The minimizers can step over a rise into another valley,
+                        // as with A fixed and a start next to the best minimum that ended at a worse one (#501). Only a
+                        // lower one replaces theirs, so a better minimum that they found stays.
+                        Curve fromStart = fitted;
+                        fromStart.setValues(original);
+                        double startDeviation = previousDeviation;
+                        moveToNearestMinimum(points, fromStart, true, startDeviation, levels, session);
+                        constexpr double CLEARLY_LOWER = 1e-9;
+                        if (!session.stopped && fromStart.values() != original &&
+                            scaledRmsDeviation(fromStart, session) < scaledRmsDeviation(fitted, session) * (1 - CLEARLY_LOWER))
+                        {
+                            fitted.setValues(fromStart.values());
+                            deviation = startDeviation;
+                        }
+                    }
                     distance = distanceFromBest(points, fitted.values(), !fixed[1], fitted.free().size(), levels, session);
                     // The minimizers can stop before their tolerance in a narrow valley, as with A fixed and x far from 0
                     // (set271, #426 item 2). Where the move then reaches the nearest minimum, the result is at a minimum
