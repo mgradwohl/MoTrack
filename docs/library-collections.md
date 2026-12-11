@@ -175,7 +175,7 @@ Qt-free, with no exception for malformed input. Its time and memory are linear i
   - **Links and images** keep `http:`, `https:` and scheme-less targets. The result lists them, and the caller
     checks each one with `decideAccess` before it fetches or hands anything off.
 - **Bounds** (`limits.hpp`): 1 MiB and 64 levels, as designed. The element and cell counts are provisional values
-  for I6.14 to fix. Each table counts as the grid that Qt lays out: its rows times its widest row. A page over a bound comes back as its text alone, one paragraph per block, with the bound named.
+  for I6.14 to fix. Each table counts as the grid that Qt lays out: its rows times its widest row, with cells placed after the columns that row spans cover. A page over a bound comes back as its text alone, one paragraph per block, with the bound named.
 - **`readPageInfo`** reads a page's title, its `<meta name content>` pairs and its `<!--redirect:…-->` comment as
   HTML, with references decoded. On every page that Tracker reads correctly it gives Tracker's result. Tracker's
   string splits miss or misread other pages ([MoTrack #510](https://github.com/mgradwohl/MoTrack/issues/510),

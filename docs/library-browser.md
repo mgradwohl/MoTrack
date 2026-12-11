@@ -563,7 +563,7 @@ except where marked. The [guide](library-collections.md#description-html) has th
 - **Elements.** Elements outside the allowlist lose their tags and keep their text, except the dangerous ones,
   which lose their content too. Sectioning elements such as `center`, `section` and `form` become `div`, and
   `td`, `th` and `colspan`/`rowspan` are kept, with the spans clamped as HTML clamps them. The cell bound counts the
-  grid that Qt's importer lays out for each table: its rows times its widest row.
+  grid that Qt's importer lays out for each table: its rows times its widest row, with cells placed after the columns that row spans cover.
 - **Bounds.** The element and cell counts are provisional (`limits.hpp`), to be fixed by I6.14 (maintainer's choice).
   A page over any bound, bytes included, comes back as its text alone, one paragraph per block.
 - **Page readers.** They read HTML, not Tracker's fixed spellings (maintainer's choice). On every page that

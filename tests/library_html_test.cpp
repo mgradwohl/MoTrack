@@ -14,6 +14,7 @@
 #include <iterator>
 #include <optional>
 #include <random>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -292,6 +293,17 @@ TEST(LibraryHtml, DangerousElementsAreDroppedWithTheirContent)
     EXPECT_EQ(sanitized("<button>a<button>b</button>rest"), "rest");
     EXPECT_EQ(sanitized("<table><tr><td><select><option>x</td><td>y</td></tr></table>"), "<table><tr><td></td><td>y</td></tr></table>");
     EXPECT_EQ(sanitized("<ul><li><video>v</ul>after"), "<ul><li></li></ul>after");
+    // An element inside the dropped one closes on its own end tag, not the enclosing element's (Copilot's case).
+    EXPECT_EQ(sanitized("<div><object><div></div><img src=\"hidden.png\"></object></div>"), "<div></div>");
+    EXPECT_EQ(sanitized("<div><object><div><p>x</div>y</object>z</div>"), "<div>z</div>");
+    // Past the nesting bound, inner elements are not followed, so their end tags cannot end the dropped element.
+    std::string deep = "<div><object>";
+    for (int i = 0; i < 70; ++i)
+    {
+        deep.insert(13, "<div>");
+        deep += "</div>";
+    }
+    EXPECT_EQ(sanitized(deep + "x</object>y</div>"), "<div>y</div>");
     // Empty elements of the head, forms and media are left out.
     for (const auto name : {"base", "link", "meta", "input", "param", "source", "track", "embed", "area", "col", "frame", "keygen"})
     {
@@ -565,6 +577,10 @@ TEST(LibraryHtml, EachBoundIsTestedAtItsEdge)
         {.bound = HtmlBound::TableCells,
          .within = "<table><tr>" + repeated("<td>", 1000) + repeated("<tr><td>", 4),
          .over = "<table><tr>" + repeated("<td>", 1000) + repeated("<tr><td>", 5)},
+        // A row span keeps its columns from the next rows' cells, which Qt places after them (Copilot's case).
+        {.bound = HtmlBound::TableCells,
+         .within = "<table>" + repeated("<tr><td rowspan=51>", 50),
+         .over = "<table>" + repeated("<tr><td rowspan=51>", 51)},
         // Tables one after the other, and nested ones, add their grids.
         {.bound = HtmlBound::TableCells,
          .within = repeated("<table><tr>" + repeated("<td>", 1000) + "</table>", 5),
@@ -598,6 +614,10 @@ TEST(LibraryHtml, APageOverABoundIsItsTextAlone)
     EXPECT_EQ(result.exceeded, HtmlBound::Elements);
     EXPECT_EQ(result.html, "<p>T</p><p>a b</p><p>c</p><p>d</p><p>e</p><p>i&lt;f</p><p>g</p><p>h</p>");
     EXPECT_TRUE(result.references.empty());
+
+    // The open elements are still followed, so the end tag of one open around a dropped element ends it.
+    limits.maxElements = 1;
+    EXPECT_EQ(library::sanitizeHtml("<h1>T</h1><div><button>Go</div><p>rest</p>", {.limits = limits}).html, "<p>T</p><p>rest</p>");
 }
 
 TEST(LibraryHtml, CancellationIsPolledEvery64KiB)
@@ -775,12 +795,14 @@ struct Validation
     std::vector<std::string> open;
     std::size_t elements = 0;
     // Each open table as Qt lays it out: rows, rows reached by row spans, the current row's width, the widest row.
+    // Columns a row span covers are recorded per (row, column) cell, and a new cell starts at the first free one.
     struct Grid
     {
         std::uint64_t rows = 0;
         std::uint64_t reached = 0;
         std::uint64_t width = 0;
         std::uint64_t widest = 0;
+        std::set<std::pair<std::uint64_t, std::uint64_t>> covered;
     };
     std::vector<Grid> tables;
     std::uint64_t closedCells = 0;
@@ -948,9 +970,21 @@ struct Validation
         else if (name == "td" || name == "th")
         {
             auto& table = tables.back();
+            const auto row = table.rows - 1;
+            while (table.covered.contains({row, table.width}))
+            {
+                ++table.width;
+            }
+            for (std::uint64_t r = row; r < row + rows; ++r)
+            {
+                for (std::uint64_t c = table.width; c < table.width + columns; ++c)
+                {
+                    table.covered.insert({r, c});
+                }
+            }
             table.width += columns;
             table.widest = std::max(table.widest, table.width);
-            table.reached = std::max(table.reached, table.rows - 1 + rows);
+            table.reached = std::max(table.reached, row + rows);
         }
         if (++elements > limits.maxElements || cells() > limits.maxTableCells)
         {

@@ -60,7 +60,8 @@ struct HtmlLimits
     std::size_t maxNesting = limits::MAX_HTML_NESTING;                       ///< Open elements of the output.
     std::size_t maxElements = limits::MAX_HTML_ELEMENTS;                     ///< Elements in the output.
     /// Table cells in the output. Each table counts as the grid that Qt's HTML importer lays out: its rows, also those its row spans reach,
-    /// times its widest row with column spans. Nested tables add their own grids.
+    /// times its widest row with column spans, each cell placed after the columns that earlier row spans cover. Nested
+    /// tables add their own grids.
     std::size_t maxTableCells = limits::MAX_HTML_TABLE_CELLS;
 };
 
@@ -133,7 +134,8 @@ struct SanitizedHtml
 /// dropped, and so is a link or image whose target is not kept: the link's text stays, and the image's `alt` text
 /// takes its place. A dropped element ends at its own end tag, at the end tag of an element open around it, or
 /// for `button` also at the next `button`, as in HTML; its text after such an end tag is kept. One that the page
-/// leaves open takes the rest of the page.
+/// leaves open takes the rest of the page. Elements inside a dropped one are followed to the nesting bound, so their
+/// end tags close only them; past that bound only the dropped element's own end tag ends it.
 ///
 /// **Unwrapped:** every other element is left out and its content kept. `center`, `section`, `article`,
 /// `header`, `footer`, `nav`, `main`, `aside`, `figure`, `figcaption`, `address`, `details`, `summary`, `form`,
