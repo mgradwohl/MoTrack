@@ -1983,6 +1983,14 @@ bool isDeviceSegment(std::string_view segment)
     return std::ranges::find(names, name) != names.end();
 }
 
+/// Whether a segment of an archive member's name is a device's for the archive reader, which compares the part before
+/// the first '.' after QString::trimmed(): spaces before it count too (" NUL.trk", U+00A0 or U+3000 before "aux").
+bool isDeviceMemberSegment(std::string_view segment)
+{
+    const auto name = QString::fromUtf8(segment.substr(0, segment.find('.'))).trimmed().toUtf8();
+    return isDeviceSegment(std::string_view(name.constData(), static_cast<std::size_t>(name.size())));
+}
+
 /// Whether the whole path, or any part of it between "!/" markers, has a device name as a segment.
 bool hasDeviceSegment(std::string_view path)
 {
@@ -2067,7 +2075,7 @@ std::string brokenParts(const CheckedTarget& target, const Origin& origin, std::
     }
     const auto badSegment = [](std::string_view segment)
     {
-        return segment.empty() || segment.ends_with('.') || segment.ends_with(' ') || isDeviceSegment(segment);
+        return segment.empty() || segment.ends_with('.') || segment.ends_with(' ') || isDeviceMemberSegment(segment);
     };
     if (member.contains("!/") || member.find_first_of(":\\?*\"<>|") != std::string::npos ||
         std::ranges::any_of(piecesOf(member, "/"), badSegment) ||
@@ -2299,7 +2307,14 @@ TEST(LibraryAccessPolicy, TheArchivePartNamesAFileAndTheMemberStaysInside)
                                "https://example.org/a.jar!/html/com1%2Ehtml",
                                "https://example.org/!/AUX",
                                "C:/lib/a.trz!/NUL",
-                               "C:/!/CON"})
+                               "C:/!/CON",
+                               // With spaces before it, which the archive reader trims too.
+                               "C:/lib/a.trz!/ NUL.trk",
+                               "C:/lib/a.trz!/html/\u00A0aux.html",
+                               "C:/lib/a.trz!/\u3000COM1 .txt",
+                               "https://example.org/a.jar!/%20NUL.html",
+                               "https://example.org/a.jar!/%E2%80%83con",
+                               "C:/lib/a.trz!/NUL\u00A0.trk"})
     {
         cases.push_back({.target = named(target), .reason = RefusalReason::DevicePath});
     }
@@ -2313,6 +2328,28 @@ TEST(LibraryAccessPolicy, TheArchivePartNamesAFileAndTheMemberStaysInside)
         cases.push_back({.target = named(target), .reason = RefusalReason::InvalidText});
     }
     expectRefusedForEveryone(cases);
+}
+
+// The archive reader trims a member's name with QString::trimmed() before it compares it with a device's, so every
+// character that QChar::isSpace() counts, before or after the name, makes it one. Outside an archive a space before
+// the name does not, as on Windows.
+TEST(LibraryAccessPolicy, EverySpaceTheArchiveReaderTrimsIsTrimmed)
+{
+    for (char16_t unit = 0; unit < 0xD800; ++unit)
+    {
+        if (!QChar(unit).isSpace())
+        {
+            continue;
+        }
+        const auto space = QString(QChar(unit)).toStdString();
+        for (const auto& member : {space + "NUL.trk", "html/aux" + space + ".html"})
+        {
+            const auto text = "C:/lib/a.trz!/" + member;
+            EXPECT_TRUE(verdict(decideAccess(Origin::user(), named(text), Purpose::Open, {})).starts_with("refuse")) << text;
+        }
+    }
+    EXPECT_EQ(verdict(decideAccess(Origin::user(), named("C:/lib/\u00A0NUL.trk"), Purpose::Open, {})), ALLOW);
+    EXPECT_EQ(verdict(decideAccess(Origin::user(), named("C:/lib/a.trz!/\u200BNUL.trk"), Purpose::Open, {})), ALLOW);
 }
 
 TEST(LibraryAccessPolicy, AJoinedReferenceStaysWithItsBase)

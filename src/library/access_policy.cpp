@@ -753,9 +753,61 @@ Result<WebUrl> parseWeb(std::string_view text)
 
 // Paths.
 
+/// The UTF-8 forms of the characters that QChar::isSpace() counts, which QString::trimmed() removes: the archive
+/// reader trims both ends of a member's name with it before it compares the name with a device's.
+constexpr std::array<std::string_view, 25> SPACES{" ",
+                                                  "\t",
+                                                  "\n",
+                                                  "\v",
+                                                  "\f",
+                                                  "\r",
+                                                  "\xC2\x85",
+                                                  "\xC2\xA0",
+                                                  "\xE1\x9A\x80",
+                                                  "\xE2\x80\x80",
+                                                  "\xE2\x80\x81",
+                                                  "\xE2\x80\x82",
+                                                  "\xE2\x80\x83",
+                                                  "\xE2\x80\x84",
+                                                  "\xE2\x80\x85",
+                                                  "\xE2\x80\x86",
+                                                  "\xE2\x80\x87",
+                                                  "\xE2\x80\x88",
+                                                  "\xE2\x80\x89",
+                                                  "\xE2\x80\x8A",
+                                                  "\xE2\x80\xA8",
+                                                  "\xE2\x80\xA9",
+                                                  "\xE2\x80\xAF",
+                                                  "\xE2\x81\x9F",
+                                                  "\xE3\x80\x80"};
+
+/// Without the spaces at either end, as QString::trimmed() takes them.
+std::string_view trimmedSpaces(std::string_view text) noexcept
+{
+    for (bool trimmed = true; trimmed;)
+    {
+        trimmed = false;
+        for (const auto space : SPACES)
+        {
+            if (text.starts_with(space))
+            {
+                text.remove_prefix(space.size());
+                trimmed = true;
+            }
+            if (text.ends_with(space))
+            {
+                text.remove_suffix(space.size());
+                trimmed = true;
+            }
+        }
+    }
+    return text;
+}
+
 /// CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM0 to COM9 and LPT0 to LPT9 (also with the superscript digits 1 to 3),
 /// in any case, followed by spaces and by an extension or stream: `NUL`, `nul.txt`, `COM1 .log`. The list is the
-/// workspace's archive rule (src/tracker_archive.cpp).
+/// workspace's archive rule (src/tracker_archive.cpp). Windows reads ` NUL` as a file, so spaces before a name do
+/// not make it a device's.
 bool isReservedDeviceName(std::string_view segment)
 {
     segment = segment.substr(0, segment.find_first_of(".:"));
@@ -1053,11 +1105,32 @@ std::string_view belowRoot(const LocalTarget& target) noexcept
     return path;
 }
 
+/// Whether a segment of a member's name is a device's for the archive reader (`safeMember` in
+/// src/tracker_archive.cpp): the part before its first '.', trimmed at both ends as QString::trimmed() trims it. So
+/// ` NUL.trk` is refused here, as the reader refuses it, while a file of that name on disk is an ordinary file.
+bool hasReservedMemberName(std::string_view member)
+{
+    while (true)
+    {
+        const auto slash = member.find('/');
+        const auto segment = member.substr(0, slash);
+        if (isReservedDeviceName(trimmedSpaces(segment.substr(0, segment.find('.')))))
+        {
+            return true;
+        }
+        if (slash == std::string_view::npos)
+        {
+            return false;
+        }
+        member.remove_prefix(slash + 1);
+    }
+}
+
 /// Why a decoded name cannot select a member, or nothing: the archive reader's rules for safe member names
 /// (docs/native-format.md) without their length limit, and no second "!/".
 std::optional<RefusalReason> memberProblem(std::string_view member)
 {
-    if (hasReservedDeviceName(member))
+    if (hasReservedMemberName(member))
     {
         return RefusalReason::DevicePath;
     }
