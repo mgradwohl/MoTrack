@@ -8,8 +8,11 @@
 
 #include <gtest/gtest.h>
 
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -428,6 +431,76 @@ TEST(LibraryFetcher, DestroyingTheFetcherCancelsItsTransfers)
     transport.run();
     EXPECT_EQ(recorder->code(), ErrorCode::Cancelled);
     EXPECT_EQ(transport.running(), 0U);
+}
+
+} // namespace
+
+namespace
+{
+
+/// A transport whose worker answers before `start` has returned: it delivers the head from inside `start`, as another
+/// thread could, and then keeps the transfer open until it is aborted.
+class EagerTransport final : public motrack::library_service::Transport
+{
+  public:
+    explicit EagerTransport(ResponseHead head) : m_Head(std::move(head))
+    {}
+
+    motrack::library_service::TransferId start(TransportRequest,
+                                               std::shared_ptr<motrack::library_service::TransferReceiver> receiver) override
+    {
+        const auto id = ++m_Started;
+        m_Receivers.emplace(id, receiver);
+        receiver->head(m_Head);
+        return id;
+    }
+
+    void abort(motrack::library_service::TransferId id) override
+    {
+        m_Aborted.push_back(id);
+        if (const auto found = m_Receivers.find(id); found != m_Receivers.end())
+        {
+            const auto receiver = found->second;
+            m_Receivers.erase(found);
+            receiver->finished(LibraryError{.code = ErrorCode::Cancelled});
+        }
+    }
+
+    void setOffline(bool) override
+    {}
+
+    [[nodiscard]] const std::vector<motrack::library_service::TransferId>& aborted() const noexcept
+    {
+        return m_Aborted;
+    }
+
+  private:
+    ResponseHead m_Head;
+    motrack::library_service::TransferId m_Started = 0;
+    std::map<motrack::library_service::TransferId, std::shared_ptr<motrack::library_service::TransferReceiver>> m_Receivers;
+    std::vector<motrack::library_service::TransferId> m_Aborted;
+};
+
+TEST(LibraryFetcher, EndsAHopThatAnsweredBeforeItWasRegistered)
+{
+    // A failure decided from the head: the hop must be aborted, or a server that keeps sending would hold the result.
+    EagerTransport failing(ResponseHead{.status = 500});
+    {
+        Fetcher fetcher(failing);
+        const auto recorder = std::make_shared<Recorder>();
+        fetcher.start(TransportRequest{.target = allowedTarget("https://example.org/a"), .maxBytes = 1'000}, recorder);
+        EXPECT_EQ(failing.aborted().size(), 1U);
+        ASSERT_TRUE(recorder->done());
+        EXPECT_EQ(recorder->code(), ErrorCode::HttpStatus) << describe(recorder->result());
+    }
+    // A redirect decided from the head: the hop is aborted so that the next one starts.
+    EagerTransport redirecting(ResponseHead{.status = 302, .location = "https://example.org/b"});
+    {
+        Fetcher fetcher(redirecting);
+        const auto recorder = std::make_shared<Recorder>();
+        fetcher.start(TransportRequest{.target = allowedTarget("https://example.org/a"), .maxBytes = 1'000}, recorder);
+        EXPECT_GE(redirecting.aborted().size(), 1U) << "the first hop ends";
+    }
 }
 
 } // namespace

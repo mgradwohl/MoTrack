@@ -510,6 +510,13 @@ server speaks it.
 - **Time.** MoTrack's own timers, not Qt's transfer timeout: 15 s until the request is sent, which covers the name
   lookup, the TLS handshake and every address tried (each address left gets an equal share of the time left), then
   30 s without a byte. A lookup that is cancelled or runs out of time is aborted.
+- **Proxies get no sign-in.** Qt's tunnel for `https:` through an HTTP proxy answers an NTLM or Negotiate challenge
+  itself, before any authentication signal, and with no proxy user it signs in as the Windows session: measured, its
+  tokens carried the computer's and the domain's names. MoTrack gives every proxy the user name `motrack` with an empty
+  password, so Qt signs in as that instead; a test drives NTLM, Negotiate and Basic through the tunnel and finds no user,
+  computer or domain name in any `Proxy-Authorization`. Two effects remain: the proxy sees the placeholder, and a proxy
+  that answers Negotiate and closes each connection gets a new attempt on every connection until the connect deadline,
+  because Qt starts that method over per connection. Linux's Qt is built without Kerberos, so it offers no Negotiate.
 - **Ending.** Destroying the transport ends every transfer with `Cancelled`, also one whose start was still queued to
   the transport's thread, so each receiver gets its one `finished`.
 - **Proxy.** The system's configuration, asked for each request; Qt's process-wide setting is not changed.

@@ -58,12 +58,31 @@ class NoCookies final : public QNetworkCookieJar
 };
 
 /// The platform's proxy configuration, asked for each request, without changing Qt's process-wide setting.
+/// A proxy that cannot sign in as the user. Qt's tunnel for https: through an HTTP proxy answers an NTLM or Negotiate
+/// challenge itself, before any authentication signal, with the signed-in session's identity when the proxy has no user
+/// (measured on Windows: tokens with the computer's and domain's names). With a user name, Qt signs in as that name
+/// with an empty password instead, so the proxy learns nothing about the user.
+QNetworkProxy withoutSignIn(QNetworkProxy proxy)
+{
+    if (proxy.type() != QNetworkProxy::NoProxy && proxy.type() != QNetworkProxy::DefaultProxy)
+    {
+        proxy.setUser(QStringLiteral("motrack"));
+        proxy.setPassword({});
+    }
+    return proxy;
+}
+
 class SystemProxies final : public QNetworkProxyFactory
 {
   public:
     QList<QNetworkProxy> queryProxy(const QNetworkProxyQuery& query) override
     {
-        return systemProxyForQuery(query);
+        auto proxies = systemProxyForQuery(query);
+        for (auto& proxy : proxies)
+        {
+            proxy = withoutSignIn(proxy);
+        }
+        return proxies;
     }
 };
 
@@ -253,7 +272,7 @@ class QtTransport::Worker final : public QObject
         m_Manager.setStrictTransportSecurityEnabled(false);
         if (m_Options.proxy)
         {
-            m_Manager.setProxy(*m_Options.proxy);
+            m_Manager.setProxy(withoutSignIn(*m_Options.proxy));
         }
         else
         {

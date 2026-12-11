@@ -157,7 +157,9 @@ struct Fetcher::Core
         }
         transfer->innerId = innerId;
         transfer->innerStarted = true;
-        if (transfer->cancelled || closed)
+        // The inner transport may have answered on its own thread before `start` returned: a failure or a redirect
+        // decided then could not abort it yet.
+        if (transfer->cancelled || closed || transfer->failure || transfer->next)
         {
             abortInner(*transfer, lock);
         }

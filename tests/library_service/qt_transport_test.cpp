@@ -14,6 +14,8 @@
 #include <QSslCertificate>
 #include <QSslConfiguration>
 #include <QSslKey>
+#include <QSysInfo>
+#include <QTcpServer>
 #include <QTest>
 #include <gtest/gtest.h>
 
@@ -252,6 +254,116 @@ TEST(LibraryQtTransport, GivesNoCredentialsToAProxy)
         ASSERT_EQ(proxy.requests().size(), 1U) << challenge.toStdString() << ": the challenge was answered";
         EXPECT_FALSE(proxy.requests()[0].header("proxy-authorization"));
         EXPECT_FALSE(proxy.requests()[0].header("authorization"));
+    }
+}
+
+/// An NTLM challenge (type 2) that Windows' SSPI accepts: NTLMv2 with target information.
+QByteArray ntlmChallenge()
+{
+    const auto utf16 = [](const char* text)
+    {
+        QByteArray bytes;
+        for (const char* c = text; *c != 0; ++c)
+        {
+            bytes.append(*c).append('\0');
+        }
+        return bytes;
+    };
+    const auto u16 = [](QByteArray& bytes, unsigned value)
+    {
+        bytes.append(static_cast<char>(value & 0xFFU)).append(static_cast<char>((value >> 8U) & 0xFFU));
+    };
+    const auto u32 = [&u16](QByteArray& bytes, unsigned value)
+    {
+        u16(bytes, value & 0xFFFFU);
+        u16(bytes, value >> 16U);
+    };
+    const auto target = utf16("TEST");
+    QByteArray info;
+    for (const auto& [kind, value] : {std::pair{2U, utf16("TEST")}, std::pair{1U, utf16("PROXY")}})
+    {
+        u16(info, kind);
+        u16(info, static_cast<unsigned>(value.size()));
+        info.append(value);
+    }
+    u32(info, 0); // MsvAvEOL
+    QByteArray message("NTLMSSP", 8);
+    u32(message, 2);
+    u16(message, static_cast<unsigned>(target.size()));
+    u16(message, static_cast<unsigned>(target.size()));
+    u32(message, 56);
+    u32(message, 0xA2898205U); // Unicode, request target, NTLM, always sign, domain, extended security, target info, version, 128, 56
+    message.append("\x01\x23\x45\x67\x89\xAB\xCD\xEF", 8);
+    message.append(QByteArray(8, '\0'));
+    u16(message, static_cast<unsigned>(info.size()));
+    u16(message, static_cast<unsigned>(info.size()));
+    u32(message, static_cast<unsigned>(56 + target.size()));
+    message.append("\x06\x01\xB1\x1D\x00\x00\x00\x0F", 8);
+    message.append(target).append(info);
+    return message;
+}
+
+/// Whether `header` (an `Authorization` value) carries `text` in ASCII or UTF-16LE, case-insensitively.
+bool carries(const std::optional<std::string>& header, const QString& text)
+{
+    if (!header || text.isEmpty())
+    {
+        return false;
+    }
+    const auto value = QByteArray::fromStdString(*header);
+    const auto space = value.indexOf(' ');
+    const auto decoded = QByteArray::fromBase64(space < 0 ? value : value.mid(space + 1)).toLower();
+    const auto lower = text.toLower();
+    const auto utf16 = QByteArray(reinterpret_cast<const char*>(lower.utf16()), lower.size() * 2);
+    return decoded.contains(lower.toUtf8()) || decoded.contains(utf16) || value.toLower().contains(lower.toUtf8());
+}
+
+TEST(LibraryQtTransport, GivesNoSignInToAProxyTunnel)
+{
+    // Qt's tunnel for https: through an HTTP proxy answers NTLM and Negotiate itself, without asking (§4).
+    const QString user = qEnvironmentVariable("USERNAME", qEnvironmentVariable("USER"));
+    const QString machine = QSysInfo::machineHostName();
+    const QString domain = qEnvironmentVariable("USERDOMAIN");
+    for (const QByteArray challenge : {"NTLM", "Negotiate", "Basic realm=\"proxy\""})
+    {
+        LoopbackServer proxy(
+            [&challenge](const RecordedRequest& request)
+            {
+                QByteArray offer = challenge;
+                const auto answer = request.header("proxy-authorization");
+                if (challenge == "NTLM" && answer && answer->starts_with("NTLM "))
+                {
+                    offer = "NTLM " + ntlmChallenge().toBase64();
+                }
+                return ScriptedResponse{
+                    .bytes = LoopbackServer::response(407, "Proxy Authentication Required", "Proxy-Authenticate: " + offer + "\r\n", "no")};
+            });
+        QtTransportOptions options;
+        options.proxy = QNetworkProxy(QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"), proxy.port());
+        options.connectTimeout = 5s;
+        QtTransport transport(options);
+        const auto recorder = fetch(transport, "https://example.test/page.html");
+        ASSERT_TRUE(waitFor(recorder)) << challenge.toStdString();
+        EXPECT_TRUE(recorder->result().has_value()) << challenge.toStdString();
+        ASSERT_FALSE(proxy.requests().empty()) << challenge.toStdString();
+        for (const auto& request : proxy.requests())
+        {
+            EXPECT_EQ(request.method, "CONNECT");
+            const auto answer = request.header("proxy-authorization");
+            EXPECT_FALSE(carries(answer, user))
+                << challenge.toStdString() << ": the user's name went to the proxy: " << answer.value_or("");
+            EXPECT_FALSE(carries(answer, machine))
+                << challenge.toStdString() << ": the computer's name went to the proxy: " << answer.value_or("");
+            EXPECT_FALSE(carries(answer, domain))
+                << challenge.toStdString() << ": the domain's name went to the proxy: " << answer.value_or("");
+        }
+        // NTLM and Basic end after the placeholder is refused; Negotiate starts over on each new connection to a proxy
+        // that closes it, until the connect deadline (§4).
+        if (challenge != "Negotiate")
+        {
+            EXPECT_LE(proxy.requests().size(), 3U) << challenge.toStdString();
+            EXPECT_EQ(recorder->code(), ErrorCode::Proxy) << challenge.toStdString() << ": " << describe(recorder->result());
+        }
     }
 }
 
@@ -615,6 +727,15 @@ TEST(LibraryQtTransport, TriesTheNextAddressOfANameWhenAConnectionFails)
     options.resolve = names.resolver();
     options.connectTimeout = 3s;
     options.idleTimeout = 5s;
+    // The system's proxy may exempt 127.0.0.1 and not ::1 (it did on CI's macOS runner), which sends the pinned ::1
+    // request to the proxy (§4, Pinning); this test is about addresses alone.
+    options.proxy = QNetworkProxy(QNetworkProxy::NoProxy);
+    // Nothing else may answer at ::1 on the server's port.
+    {
+        QTcpServer probe;
+        const bool free = probe.listen(QHostAddress::LocalHostIPv6, server.port());
+        EXPECT_TRUE(free || probe.serverError() != QAbstractSocket::AddressInUseError) << "[::1]:" << server.port() << " is in use";
+    }
     QtTransport transport(options);
     Consents consents;
     consents.grant(ConsentKind::PlainHttp, "pinned.test");
