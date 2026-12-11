@@ -1,5 +1,6 @@
 #include "legacy_view.hpp"
 
+#include "model/calibration_view.hpp"
 #include "model/tracker_loaders.hpp"
 #include "tracker_import.hpp"
 
@@ -24,56 +25,6 @@ using model::Role;
 template <typename State> const State* stateOf(const ObjectSlot* object)
 {
     return object ? std::get_if<State>(object->value.get()) : nullptr;
-}
-
-/// Whether the file saves the property, readable or not: B1 keeps an unreadable `length_unit` as an empty label.
-bool saved(const model::Read<std::string>& value)
-{
-    return value || value.error() != osp::DecodeError::Missing;
-}
-
-constexpr std::string_view DEFAULT_MASS_UNIT = "kg";
-constexpr std::string_view DEFAULT_TIME_UNIT = "s";
-
-/// TrackerPanel keeps its preferred length unit (SI "m") unless the file saves one (#214), and assigns a saved mass unit
-/// as it is, an empty one included (#315); B1 shows either unreadable label empty.
-std::string savedLabel(const model::Read<std::string>& value, std::string_view fallback)
-{
-    return saved(value) ? model::loadedName(value) : std::string(fallback);
-}
-
-/// VideoPanel.setTimeUnit keeps the default unless the file saves a non-empty time unit.
-std::string timeLabel(const model::Read<std::string>& value)
-{
-    auto label = model::loadedName(value);
-    return label.empty() ? std::string(DEFAULT_TIME_UNIT) : label;
-}
-
-/// The unit labels B1 shows for a panel. A bound panel shows Tracker's reading of its saved labels. An unbound one
-/// holds MoTrack's labels (an empty document, or native-only objects without associations), which no Tracker loader
-/// reads, so each shows as stored, an empty time unit included; only a missing one takes the default.
-struct UnitLabels
-{
-    std::string length;
-    std::string mass;
-    std::string time;
-};
-
-UnitLabels unitLabels(const model::PanelState& panel, bool bound)
-{
-    if (!bound)
-    {
-        const auto stored = [](const model::Read<std::string>& value, std::string_view fallback)
-        {
-            return value ? *value : std::string(fallback);
-        };
-        return {.length = stored(panel.lengthUnit, tracker::DEFAULT_LENGTH_UNIT),
-                .mass = stored(panel.massUnit, DEFAULT_MASS_UNIT),
-                .time = stored(panel.timeUnit, DEFAULT_TIME_UNIT)};
-    }
-    return {.length = savedLabel(panel.lengthUnit, tracker::DEFAULT_LENGTH_UNIT),
-            .mass = savedLabel(panel.massUnit, DEFAULT_MASS_UNIT),
-            .time = timeLabel(panel.timeUnit)};
 }
 
 Calibration calibration(const model::CoordinatesState& coords)
@@ -342,7 +293,7 @@ void overlaySingletons(model::DocumentParts& parts, const LegacyProject& project
     auto panel = std::get<model::PanelState>(*panelObject->value);
     setIfChanged(panel.semanticVersion, model::loadedName(panel.semanticVersion), project.version);
     setIfChanged(panel.description, model::loadedName(panel.description), project.description);
-    const auto labels = unitLabels(panel, panelObject->binding.has_value());
+    const auto labels = model::unitLabels(panel, panelObject->binding.has_value());
     setIfChanged(panel.lengthUnit, labels.length, project.lengthUnit);
     setIfChanged(panel.massUnit, labels.mass, project.massUnit);
     setIfChanged(panel.timeUnit, labels.time, project.timeUnit);
@@ -595,7 +546,7 @@ LegacyProject legacyProject(const model::TrackerDocument& document)
 {
     const auto& panelObject = *document.singleton(Role::Panel);
     const auto& panel = std::get<model::PanelState>(*panelObject.value);
-    auto labels = unitLabels(panel, panelObject.binding.has_value());
+    auto labels = model::unitLabels(panel, panelObject.binding.has_value());
     LegacyProject project{.version = model::loadedName(panel.semanticVersion),
                           .description = model::loadedName(panel.description),
                           .clip = {},
@@ -635,7 +586,7 @@ LegacyProject legacyProject(const model::TrackerDocument& document)
 
 model::PanelState nativeOnlyPanel(const model::PanelState& panel)
 {
-    auto labels = unitLabels(panel, true);
+    auto labels = model::unitLabels(panel, true);
     auto result = panel;
     result.lengthUnit = std::move(labels.length);
     result.massUnit = std::move(labels.mass);
