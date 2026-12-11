@@ -3972,6 +3972,46 @@ TEST(CurveFit, CorrectedExponentialRefitOfAFittedResultStaysFitted)
     }
 }
 
+TEST(CurveFit, CorrectedExponentialFitsTinyGapsOfXAsTheirUnitsOfOne)
+{
+    // Gaps of x down to 1e-16 (#426 item 8, `leadsToFastLimit` with gaps of 1e-12 and less): scaling x leaves A and C as
+    // they are and multiplies B by the inverse, from scratch and from a user's start with nothing fixed, which is where
+    // the check of a rms that only falls to the fastest rate runs.
+    for (const double perUnit : {-1.5, 0.8})
+    {
+        const auto plainX = grid(0, 0.1, 25);
+        std::vector<double> y;
+        y.reserve(plainX.size());
+        for (const double value : plainX)
+        {
+            y.push_back((3 * std::exp(perUnit * value)) - 2);
+        }
+        y = wiggle(y, 0.01);
+        const FitResult plain = fitCurve(builtInFit(BuiltInFit::Exponential), plainX, y);
+        ASSERT_EQ(plain.status, FitStatus::Fitted);
+        for (const double unit : {1e-9, 1e-12, 1e-15})
+        {
+            std::vector<double> x = plainX;
+            for (double& value : x)
+            {
+                value *= unit;
+            }
+            const FitResult scratch = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
+            const FitResult user =
+                fitCurve(exponentialWith({2.5, perUnit * 1.2 / unit, -1.5}), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
+            for (const FitResult* result : {&scratch, &user})
+            {
+                SCOPED_TRACE(testing::Message() << perUnit << ' ' << unit << (result == &user ? " user" : " scratch"));
+                EXPECT_EQ(result->status, FitStatus::Fitted);
+                ASSERT_EQ(result->parameters.size(), 3U);
+                EXPECT_NEAR(result->parameters[0] / plain.parameters[0], 1, 1e-6);
+                EXPECT_NEAR(result->parameters[1] * unit / plain.parameters[1], 1, 1e-6);
+                EXPECT_NEAR(result->parameters[2] / plain.parameters[2], 1, 1e-6);
+            }
+        }
+    }
+}
+
 TEST(CurveFit, CorrectedExponentialNotImprovedFromALevelStartIsThatStart)
 {
     // The minimizers move to another A with the same deviation as the level start. It is worse than the line, so the
