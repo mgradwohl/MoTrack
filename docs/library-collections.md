@@ -134,6 +134,11 @@ starts the name of a member, whatever the names are. The policy splits it once a
   [archive rules](native-format.md#unsafe-and-non-project-archive-members) for safe names except
   their length limit. It cannot hold a second `!/`.
 
+Since the split takes the first `!/` wherever it is, a web target whose query holds `!/`, such as a ComPADRE
+parameter `x=a!/b.html`, is read as archive `…?…&x=a` and member `b.html`. That stays on the same host and is checked
+as above, so it opens nothing that the policy refuses, but it is not the request that the target names. I6.4 encodes
+ComPADRE's parameter values, after which such a query no longer holds a literal `!/`.
+
 A folder whose name ends in `!` is therefore read as an archive, as OSP reads it. Other names that hold a `!` are
 ordinary.
 
