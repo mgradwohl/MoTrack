@@ -26,7 +26,7 @@ namespace motrack::library_service
 
 struct QtTransportOptions
 {
-    /// The longest wait for a connection, including the TLS handshake, until the request is sent.
+    /// The longest wait until the request is sent: the name lookup, the TLS handshake and every address tried.
     std::chrono::milliseconds connectTimeout{15'000};
     /// The longest wait for the next byte once the request is sent.
     std::chrono::milliseconds idleTimeout{30'000};

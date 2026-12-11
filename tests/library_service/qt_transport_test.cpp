@@ -9,6 +9,7 @@
 #include "library_service/test_support.hpp"
 #include "library_service/transport.hpp"
 
+#include <QElapsedTimer>
 #include <QFile>
 #include <QSslCertificate>
 #include <QSslConfiguration>
@@ -615,6 +616,50 @@ TEST(LibraryQtTransport, TriesTheNextAddressOfANameWhenAConnectionFails)
     ASSERT_TRUE(waitFor(none));
     EXPECT_TRUE(none->code() == ErrorCode::Connection || none->code() == ErrorCode::Timeout) << describe(none->result());
     EXPECT_EQ(server.requests().size(), 1U);
+}
+
+TEST(LibraryQtTransport, OneConnectDeadlineCoversEveryAddress)
+{
+    // A server that accepts and never answers, so the TLS handshake hangs, reached through both addresses of a name.
+    LoopbackServer server([](const RecordedRequest&) { return plain("never"); }, std::nullopt, true);
+    ASSERT_TRUE(server.listening());
+    Names names;
+    names.addresses = {{"localhost", {QHostAddress::LocalHost, QHostAddress::LocalHost}}};
+    QtTransportOptions options;
+    options.resolve = names.resolver();
+    options.connectTimeout = 2s;
+    QtTransport transport(options);
+    QElapsedTimer elapsed;
+    elapsed.start();
+    const auto recorder = fetch(transport, local(server, "/a", "https", "localhost"));
+    ASSERT_TRUE(waitFor(recorder));
+    EXPECT_EQ(recorder->code(), ErrorCode::Timeout) << describe(recorder->result());
+    EXPECT_EQ(server.connections(), 2) << "each address gets a share";
+    EXPECT_LT(elapsed.elapsed(), 3500) << "not a full connect timeout per address";
+}
+
+TEST(LibraryQtTransport, ATransferStillQueuedWhenTheTransportIsDestroyedIsCancelled)
+{
+    // Whatever the thread reaches before the transport is destroyed hangs on a server that never answers.
+    LoopbackServer server([](const RecordedRequest&) { return plain("never"); }, std::nullopt, true);
+    ASSERT_TRUE(server.listening());
+    Names names;
+    names.addresses = {{"localhost", {QHostAddress::LocalHost}}};
+    QtTransportOptions options;
+    options.resolve = names.resolver();
+    std::vector<std::shared_ptr<Recorder>> recorders;
+    {
+        QtTransport transport(options);
+        for (int index = 0; index < 20; ++index)
+        {
+            recorders.push_back(fetch(transport, local(server, "/" + std::to_string(index), "https", "localhost")));
+        }
+    }
+    for (const auto& recorder : recorders)
+    {
+        ASSERT_TRUE(recorder->done()) << "every receiver hears before the transport is gone";
+        EXPECT_EQ(recorder->code(), ErrorCode::Cancelled) << describe(recorder->result());
+    }
 }
 
 TEST(LibraryQtTransport, ANameWithoutAddressesIsADnsError)

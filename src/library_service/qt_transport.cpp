@@ -1,5 +1,7 @@
 #include "library_service/qt_transport.hpp"
 
+#include <QCoreApplication>
+#include <QDeadlineTimer>
 #include <QHostAddress>
 #include <QHostInfo>
 #include <QMetaEnum>
@@ -14,6 +16,7 @@
 #include <QThread>
 #include <QTimer>
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <future>
@@ -274,6 +277,11 @@ class QtTransport::Worker final : public QObject
     void begin(TransferId id, const TransportRequest& request, const std::shared_ptr<TransferReceiver>& receiver)
     {
         const auto& target = request.target;
+        if (m_Closing)
+        {
+            receiver->finished(LibraryError{.code = ErrorCode::Cancelled, .host = target.host()});
+            return;
+        }
         if (m_Offline)
         {
             receiver->finished(LibraryError{.code = ErrorCode::Offline, .host = target.host()});
@@ -292,6 +300,12 @@ class QtTransport::Worker final : public QObject
         active.url = *url;
         active.host = target.host();
         active.peerClass = target.literalHostClass().value_or(AddressClass::Public);
+        // One connect deadline covers the name lookup and every address tried; the idle timeout follows it.
+        active.deadline = QDeadlineTimer(m_Options.connectTimeout);
+        active.timer = new QTimer(this);
+        active.timer->setSingleShot(true);
+        connect(active.timer, &QTimer::timeout, this, [this, id] { timeOut(id); });
+        active.timer->start(m_Options.connectTimeout);
         // A name is resolved by MoTrack and the connection pinned to a checked address (I6.5b), unless the host is an
         // address already or a proxy will resolve it.
         if (!QHostAddress(url->host()).isNull() || usesProxy(*url))
@@ -307,7 +321,8 @@ class QtTransport::Worker final : public QObject
             return;
         }
         // The string form: Qt's templated overloads make the static analyzer report a leak inside Qt's header.
-        m_Lookups.emplace(QHostInfo::lookupHost(name, this, SLOT(hostFound(QHostInfo))), id);
+        active.lookup = QHostInfo::lookupHost(name, this, SLOT(hostFound(QHostInfo)));
+        m_Lookups.emplace(active.lookup, id);
     }
 
     void cancel(TransferId id)
@@ -348,13 +363,20 @@ class QtTransport::Worker final : public QObject
         {
             auto active = std::move(m_Active.begin()->second);
             m_Active.erase(m_Active.begin());
-            if (active.reply != nullptr)
-            {
-                active.reply->disconnect(this);
-                active.reply->deleteLater();
-            }
+            release(active);
             active.receiver->finished(LibraryError{.code = ErrorCode::Cancelled, .host = active.host});
         }
+    }
+
+    /// Ends the worker when its thread's event loop has returned: every running transfer, then every call still
+    /// queued to the worker, ends with `Cancelled`, so each receiver gets its one `finished` before the transport is
+    /// gone.
+    void close()
+    {
+        m_Closing = true;
+        shutdown();
+        QCoreApplication::sendPostedEvents(this);
+        shutdown();
     }
 
   private:
@@ -371,6 +393,10 @@ class QtTransport::Worker final : public QObject
         /// The checked addresses of a resolved name, in the order to try, and the one in use.
         QList<QHostAddress> addresses{};
         qsizetype address = 0;
+        /// The system resolver's lookup in progress, or -1.
+        int lookup = -1;
+        /// Ends the connect phase: the lookup and every address tried.
+        QDeadlineTimer deadline{};
         bool requestSent = false;
         bool headSent = false;
         bool cancelled = false;
@@ -382,13 +408,18 @@ class QtTransport::Worker final : public QObject
 
     [[nodiscard]] bool usesProxy(const QUrl& url) const
     {
+        // Only a proxy that resolves the name itself counts; `DefaultProxy` (the application's, by default none) does
+        // not, so the name is resolved and pinned then.
+        const auto resolvesTheName = [](const QNetworkProxy& proxy)
+        {
+            return proxy.type() == QNetworkProxy::HttpProxy || proxy.type() == QNetworkProxy::Socks5Proxy;
+        };
         if (m_Options.proxy)
         {
-            return m_Options.proxy->type() != QNetworkProxy::NoProxy;
+            return resolvesTheName(*m_Options.proxy);
         }
         const auto proxies = QNetworkProxyFactory::systemProxyForQuery(QNetworkProxyQuery(url));
-        return !proxies.isEmpty() && proxies.front().type() != QNetworkProxy::NoProxy &&
-               proxies.front().type() != QNetworkProxy::DefaultProxy;
+        return !proxies.isEmpty() && resolvesTheName(proxies.front());
     }
 
     /// Ends a transfer early: aborts its reply, or finishes it when no request exists yet.
@@ -406,7 +437,49 @@ class QtTransport::Worker final : public QObject
         }
         auto active = std::move(found->second);
         m_Active.erase(found);
-        active.receiver->finished(result(active));
+        const auto error = result(active);
+        release(active);
+        active.receiver->finished(error);
+    }
+
+    /// Frees what a finished transfer holds: its timer, its reply and its lookup.
+    void release(Active& active)
+    {
+        if (active.timer != nullptr)
+        {
+            active.timer->stop();
+            active.timer->deleteLater();
+            active.timer = nullptr;
+        }
+        if (active.reply != nullptr)
+        {
+            active.reply->disconnect(this);
+            active.reply->deleteLater();
+            active.reply = nullptr;
+        }
+        if (active.lookup != -1)
+        {
+            QHostInfo::abortHostLookup(active.lookup);
+            m_Lookups.erase(active.lookup);
+            active.lookup = -1;
+        }
+    }
+
+    /// The transfer's timer ran out: the connect deadline before the request is sent, the idle timeout after it.
+    void timeOut(TransferId id)
+    {
+        const auto found = m_Active.find(id);
+        if (found == m_Active.end())
+        {
+            return;
+        }
+        found->second.timedOut = true;
+        if (found->second.reply != nullptr)
+        {
+            found->second.reply->abort(); // May finish the transfer at once.
+            return;
+        }
+        stop(id);
     }
 
   private slots:
@@ -420,6 +493,10 @@ class QtTransport::Worker final : public QObject
         }
         const auto id = found->second;
         m_Lookups.erase(found);
+        if (const auto active = m_Active.find(id); active != m_Active.end())
+        {
+            active->second.lookup = -1;
+        }
         resolved(id, info.addresses());
     }
 
@@ -496,13 +573,15 @@ class QtTransport::Worker final : public QObject
         QNetworkRequest networkRequest(url);
         if (pinned)
         {
-            auto host = QUrl::toAce(active.url.host());
+            const auto name = QUrl::toAce(active.url.host());
+            auto host = name;
             if (active.url.port() != -1)
             {
                 host += ':' + QByteArray::number(active.url.port());
             }
             networkRequest.setRawHeader("Host", host);
-            networkRequest.setPeerVerifyName(active.url.host());
+            // The ACE form, as in `Host`: `QUrl` gives some international names in Unicode.
+            networkRequest.setPeerVerifyName(QString::fromLatin1(name));
             networkRequest.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
         }
         networkRequest.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
@@ -527,10 +606,7 @@ class QtTransport::Worker final : public QObject
         networkRequest.setSslConfiguration(tls);
 
         auto* reply = m_Manager.get(networkRequest);
-        auto* timer = new QTimer(reply);
-        timer->setSingleShot(true);
         active.reply = reply;
-        active.timer = timer;
         active.requestSent = false;
         active.timedOut = false;
         active.tlsErrors.clear();
@@ -568,18 +644,10 @@ class QtTransport::Worker final : public QObject
                     }
                 });
         connect(reply, &QNetworkReply::finished, this, [this, id] { complete(id); });
-        connect(timer,
-                &QTimer::timeout,
-                this,
-                [this, id]
-                {
-                    if (const auto found = m_Active.find(id); found != m_Active.end())
-                    {
-                        found->second.timedOut = true;
-                        found->second.reply->abort();
-                    }
-                });
-        timer->start(m_Options.connectTimeout);
+        // Each address left gets an equal share of the connect time left.
+        const auto left = active.addresses.isEmpty() ? qsizetype{1} : active.addresses.size() - active.address;
+        const auto remaining = std::max<qint64>(active.deadline.remainingTime(), 1);
+        active.timer->start(std::chrono::milliseconds(std::max<qint64>(remaining / left, 1)));
     }
 
     /// Whether a pinned request that failed to connect should try the name's next address.
@@ -592,7 +660,7 @@ class QtTransport::Worker final : public QObject
         }
         if (active.timedOut)
         {
-            return true;
+            return !active.deadline.hasExpired();
         }
         switch (active.reply->error())
         {
@@ -735,16 +803,16 @@ class QtTransport::Worker final : public QObject
             active.reply->disconnect(this);
             active.reply->deleteLater();
             active.reply = nullptr;
+            active.timedOut = false;
             ++active.address;
             startRequest(id);
             return;
         }
         auto active = std::move(found->second);
         m_Active.erase(found);
-        active.timer->stop();
-        active.reply->disconnect(this);
-        active.reply->deleteLater();
-        active.receiver->finished(result(active));
+        const auto error = result(active);
+        release(active);
+        active.receiver->finished(error);
     }
 
     [[nodiscard]] static std::optional<LibraryError> result(const Active& active)
@@ -840,6 +908,7 @@ class QtTransport::Worker final : public QObject
     QByteArray m_UserAgent;
     QNetworkAccessManager m_Manager;
     bool m_Offline = false;
+    bool m_Closing = false;
     std::map<TransferId, Active> m_Active;
     /// The system resolver's lookups in progress, by lookup id.
     std::map<int, TransferId> m_Lookups;
@@ -865,7 +934,7 @@ struct QtTransport::Thread final : public QThread
         Worker local(options);
         ready.set_value(&local);
         exec();
-        local.shutdown();
+        local.close();
     }
 
     QtTransportOptions options;

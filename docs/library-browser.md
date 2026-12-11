@@ -498,14 +498,20 @@ server speaks it.
   the request is sent, the next address is tried. The response's fetch-time class is the class of the address
   connected to. Two limits: a pinned request does not use HTTP/2, because its `:authority` would name the address
   and no test server speaks HTTP/2; and when a proxy applies to the URL, the proxy resolves the name, MoTrack
-  resolves nothing, and the class comes from the host's spelling, as before. An address or a listed private name is
+  resolves nothing, and the class comes from the host's spelling, as before. Only an HTTP or SOCKS5 proxy counts. The
+  system's configuration is asked about the URL with the name; Qt asks it again about the pinned URL with the address,
+  and a configuration (such as a PAC script) that answers differently for the two sends the pinned request through a
+  proxy, which then connects to the checked address. An address or a listed private name is
   not resolved for the decision, since its spelling decided already; a name such as `localhost` is resolved and
   pinned all the same.
 - **TLS** is TLS 1.2 or later with the platform's store; no certificate error is ignored. A loopback server with a
   committed self-signed certificate (`tests/fixtures/library-service/`) is refused, accepted when the test trusts it,
   and refused again for another host name. The error carries the host and Qt's description of each certificate error.
-- **Time.** MoTrack's own timers, not Qt's transfer timeout: 15 s until the request is sent, which includes the TLS
-  handshake, then 30 s without a byte.
+- **Time.** MoTrack's own timers, not Qt's transfer timeout: 15 s until the request is sent, which covers the name
+  lookup, the TLS handshake and every address tried (each address left gets an equal share of the time left), then
+  30 s without a byte. A lookup that is cancelled or runs out of time is aborted.
+- **Ending.** Destroying the transport ends every transfer with `Cancelled`, also one whose start was still queued to
+  the transport's thread, so each receiver gets its one `finished`.
 - **Proxy.** The system's configuration, asked for each request; Qt's process-wide setting is not changed.
 
 Further rules:

@@ -58,15 +58,15 @@ add_library(motrack_library STATIC src/library/access_policy.cpp src/library/col
 target_include_directories(motrack_library PUBLIC src)
 target_link_libraries(motrack_library PUBLIC motrack_osp)
 
-# The typed Tracker document (docs/tracker-document.md): typed loaders, source edits, families, descriptors, identities,
-# ID-addressed commands and history, and the unit and name codecs. Public headers are standard-only; Qt Core is linked privately for the codecs' QChar
-# classification only.
 # The Library Browser's services (docs/library-browser.md §3): the transport over Qt Network. No Qt Gui or Widgets.
 add_library(motrack_library_service STATIC src/library_service/library_error.cpp src/library_service/qt_transport.cpp src/library_service/transport.cpp)
 target_link_libraries(motrack_library_service PUBLIC motrack_library Qt6::Core Qt6::Network)
 set_target_properties(motrack_library_service PROPERTIES AUTOMOC ON)
 target_compile_definitions(motrack_library_service PRIVATE MOTRACK_VERSION="${PROJECT_VERSION}")
 
+# The typed Tracker document (docs/tracker-document.md): typed loaders, source edits, families, descriptors, identities,
+# ID-addressed commands and history, and the unit and name codecs. Public headers are standard-only; Qt Core is linked privately for the codecs' QChar
+# classification only.
 add_library(motrack_model STATIC src/model/codecs.cpp src/model/commands.cpp src/model/descriptors.cpp src/model/document_history.cpp
     src/model/families.cpp src/model/source_edits.cpp src/model/tracker_document.cpp src/model/tracker_loaders.cpp
     src/model/track_rows.cpp)
