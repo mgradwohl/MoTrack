@@ -61,36 +61,27 @@ CalibrationView::CalibrationView(std::vector<CalibrationTransform> keys, bool fi
 
 std::optional<CalibrationTransform> CalibrationView::at(std::int32_t frame) const
 {
-    const auto next = std::ranges::upper_bound(m_Keys, frame, {}, &CalibrationTransform::frame);
-    if (next == m_Keys.begin())
-    {
-        return std::nullopt;
-    }
-    const auto& active = *std::prev(next);
-    const auto& origin = m_FixedOrigin ? m_Keys.back() : active;
-    const auto& rotation = m_FixedAngle ? m_Keys.back() : active;
-    const auto& scale = m_FixedScale ? m_Keys.front() : active;
-    return CalibrationTransform{.frame = frame,
-                                .originX = origin.originX,
-                                .originY = origin.originY,
-                                .angleDegrees = rotation.angleDegrees,
-                                .scaleX = scale.scaleX,
-                                .scaleY = scale.scaleY};
+    return calibrationAt(std::span<const CalibrationTransform>(m_Keys), m_FixedOrigin, m_FixedAngle, m_FixedScale, frame);
 }
 
 std::optional<WorldPoint> CalibrationView::world(std::int32_t frame, double imageX, double imageY) const
 {
     const auto key = at(frame);
-    if (!key || key->scaleX == 0.0 || key->scaleY == 0.0)
+    return key ? worldPoint(*key, imageX, imageY) : std::nullopt;
+}
+
+std::optional<WorldPoint> worldPoint(const CalibrationTransform& transform, double imageX, double imageY)
+{
+    if (transform.scaleX == 0.0 || transform.scaleY == 0.0)
     {
         return std::nullopt;
     }
     // Invert OSP's world-to-image transform, including the downward image y axis.
-    const auto angle = key->angleDegrees * (std::numbers::pi / 180.0);
+    const auto angle = transform.angleDegrees * (std::numbers::pi / 180.0);
     const auto cosAngle = std::cos(angle);
     const auto sinAngle = std::sin(angle);
-    const auto x = (imageX - key->originX) / key->scaleX;
-    const auto y = (imageY - key->originY) / key->scaleY;
+    const auto x = (imageX - transform.originX) / transform.scaleX;
+    const auto y = (imageY - transform.originY) / transform.scaleY;
     const WorldPoint point{.x = (cosAngle * x) - (sinAngle * y), .y = (-sinAngle * x) - (cosAngle * y)};
     if (!std::isfinite(point.x) || !std::isfinite(point.y))
     {

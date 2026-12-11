@@ -592,7 +592,10 @@ Decisions where the design left a choice, or the code differs from what it assum
   tests. B3.5b removes them.
 - **Evidence.** `TypedMeasurements.EveryCorpusFileExportsAndPlotsAsTheLegacyViewDid` compares the CSV, the timing guard
   and all ten plotted quantities of every point mass between the two paths on the 57 corpus documents that import (106
-  calibrated, timed series); the views have their own tests with values computed by hand.
+  calibrated, timed series). Both paths share the cores, so it shows that the typed reads, the conversion and the order
+  agree; the unchanged legacy measurement tests check the cores' values, and the views have their own tests with values
+  computed by hand. The corpus holds only Tracker imports: the order of created point masses follows from `trackRows`,
+  whose own test covers it.
 
 **B3.4 — Typed reads everywhere else**, four PRs (after B2.4b, B2.5 and B3.2):
 - **a** the clip and calibration views and measurements, CSV and plots by `ObjectId` (`src/model/clip_view.*`,

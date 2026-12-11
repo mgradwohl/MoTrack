@@ -160,7 +160,11 @@ void writeCsvField(std::ostream& output, std::string_view value)
 
 std::optional<CalibrationKey> calibrationAt(const Calibration& calibration, int frame)
 {
-    const auto key = calibrationView(calibration).at(frame);
+    const auto key = model::calibrationAt(std::span<const CalibrationKey>(calibration.keyframes),
+                                          calibration.fixedOrigin,
+                                          calibration.fixedAngle,
+                                          calibration.fixedScale,
+                                          frame);
     if (!key)
     {
         return std::nullopt;
@@ -175,7 +179,12 @@ std::optional<CalibrationKey> calibrationAt(const Calibration& calibration, int 
 
 std::optional<WorldPoint> worldPosition(const Calibration& calibration, const Mark& mark)
 {
-    return calibrationView(calibration).world(mark.frame, mark.x, mark.y);
+    const auto key = model::calibrationAt(std::span<const CalibrationKey>(calibration.keyframes),
+                                          calibration.fixedOrigin,
+                                          calibration.fixedAngle,
+                                          calibration.fixedScale,
+                                          mark.frame);
+    return key ? model::worldPoint(*key, mark.x, mark.y) : std::nullopt;
 }
 
 std::optional<double> pointDistance(WorldPoint first, WorldPoint second)

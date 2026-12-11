@@ -2,8 +2,11 @@
 
 #include "model/families.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -35,6 +38,34 @@ struct CalibrationTransform
 
     bool operator==(const CalibrationTransform&) const = default;
 };
+
+/// The calibration at `frame` from `keys`, sorted by frame with at most one per frame, each with the fields of
+/// `CalibrationTransform`: the last key at or before `frame`, with a fixed origin or angle taken from the last key and a
+/// fixed scale from the first, as Tracker's loader leaves them. Nullopt before the first key. A template so that an
+/// adapter can pass its own keys without copying them.
+template <typename Key>
+[[nodiscard]] std::optional<CalibrationTransform>
+calibrationAt(std::span<const Key> keys, bool fixedOrigin, bool fixedAngle, bool fixedScale, std::int32_t frame)
+{
+    const auto next = std::ranges::upper_bound(keys, frame, {}, &Key::frame);
+    if (next == keys.begin())
+    {
+        return std::nullopt;
+    }
+    const auto& active = *std::prev(next);
+    const auto& origin = fixedOrigin ? keys.back() : active;
+    const auto& rotation = fixedAngle ? keys.back() : active;
+    const auto& scale = fixedScale ? keys.front() : active;
+    return CalibrationTransform{.frame = frame,
+                                .originX = origin.originX,
+                                .originY = origin.originY,
+                                .angleDegrees = rotation.angleDegrees,
+                                .scaleX = scale.scaleX,
+                                .scaleY = scale.scaleY};
+}
+
+/// An image-pixel point in world coordinates under `transform`, or nullopt where a scale is 0 or the result is not finite.
+[[nodiscard]] std::optional<WorldPoint> worldPoint(const CalibrationTransform& transform, double imageX, double imageY);
 
 /// ImageCoordSystem's keys by original frame and its fixed flags. Each key applies from its frame until the next one; a
 /// fixed origin or angle takes the last key's value at every frame, and a fixed scale the first key's, as Tracker's
