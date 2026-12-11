@@ -3,8 +3,9 @@
 This is the design and implementation plan for slice I6 of wave 3 in the
 [full-port plan](migration-plan.md#implementation-order-and-exit-gates): "Library Browser network, search and cache
 (L1)", requirement R24. **Status:** designed ([PR #410](https://github.com/mgradwohl/MoTrack/pull/410)). Two of its
-slices are implemented: the access policy of §4 (I6.1, [PR #432](https://github.com/mgradwohl/MoTrack/pull/432)) and
-the search grammar (I6.3); nothing in the application uses either yet. The maintainer accepted
+slices are implemented: the access policy of §4 (I6.1, [PR #432](https://github.com/mgradwohl/MoTrack/pull/432)), the
+description HTML sanitizer and page readers (I6.2, [PR #511](https://github.com/mgradwohl/MoTrack/pull/511)) and the search grammar (I6.3); nothing in the
+application uses them yet. The maintainer accepted
 every recommendation of §11. MoTrack has the Qt-free collection
 model of slice L1 ([library collections](library-collections.md), `src/library/`, merged) and no network code, no
 cache, no search service and no browser window. Sections 2 to 10 describe the intended design in the present tense; names
@@ -552,6 +553,24 @@ loader or form submission. On top of that:
 - A page's `<meta>` metadata and `<title>` are read as text. A `<!--redirect:…-->` path is an ordinary target with
   the page's origin.
 
+**As implemented in I6.2.** Where the code is more exact than the text above; not decisions of the maintainer
+except where marked. The [guide](library-collections.md#description-html) has the rules in full.
+
+- **References.** A link or image keeps an `http:` or `https:` URL or a reference without a scheme, which can be
+  relative; every other scheme is dropped. The sanitizer lists what it kept and decides no access: the service
+  and the view pass each target through `decideAccess` when they fetch or hand it off (maintainer's choice,
+  2026-12-11).
+- **Elements.** Elements outside the allowlist lose their tags and keep their text, except the dangerous ones,
+  which lose their content too. Sectioning elements such as `center`, `section` and `form` become `div`, and
+  `td`, `th` and `colspan`/`rowspan` are kept, with the spans clamped as HTML clamps them and counted in the cell
+  bound.
+- **Bounds.** The element and cell counts are provisional (`limits.hpp`), to be fixed by I6.14 (maintainer's choice).
+  A page over any bound, bytes included, comes back as its text alone, one paragraph per block.
+- **Page readers.** They read HTML, not Tracker's fixed spellings (maintainer's choice). On every page that
+  Tracker reads correctly they give its result, with references decoded; the differences are listed in
+  `html.hpp` and recorded as [MoTrack #510](https://github.com/mgradwohl/MoTrack/issues/510),
+  upstream [osp#72](https://github.com/OpenSourcePhysics/osp/issues/72).
+
 ### Desktop hand-off
 
 Handing something to the operating system starts whatever program is registered for it, so MoTrack hands over
@@ -864,7 +883,7 @@ Pure rules, in `motrack_library` (Qt-free; tests in `motrack_tests`):
 | Slice | Content | Edits | After | Exit |
 | --- | --- | --- | --- | --- |
 | **I6.1** Access policy. Implemented: [PR #432](https://github.com/mgradwohl/MoTrack/pull/432), [guide](library-collections.md#access-policy) | Origins with their kind, host and fetch-time address class, `decideAccess` with its reason codes, `CheckedTarget`, the private-host forms, the limits (`src/library/access_policy.*`, `limits.hpp`) | `docs/library-collections.md` | — | Every cell of §4's table, the redirect column included, every canonical-form fixture and literal host form, and every fixture of #301 has a test. |
-| **I6.2** HTML sanitizer | `sanitizeHtml` with its bounds; the title, meta and redirect readers (`src/library/html.*`) | — | — | Allowlist and bounds tested; fuzz seeds; no input makes it exceed its bounds. |
+| **I6.2** HTML sanitizer. Implemented: [PR #511](https://github.com/mgradwohl/MoTrack/pull/511), [guide](library-collections.md#description-html) | `sanitizeHtml` with its bounds; the title, meta and redirect readers (`src/library/html.*`) | — | — | Allowlist and bounds tested; fuzz seeds; no input makes it exceed its bounds. |
 | **I6.3** Search grammar. Implemented ([PR #430](https://github.com/mgradwohl/MoTrack/pull/430)) | The tip's grammar and its evaluation over a text predicate; each matching record listed and counted once ([#418](https://github.com/mgradwohl/MoTrack/issues/418)) (`src/library/search.*`) | — | — | Tests for the tip's grammar, syntax errors with positions, the 6.3.5 differences and #418's case. |
 | **I6.4** Content kinds and names | Content sniffing, the structural file-name rule and extension list, ComPADRE parameter encoding applied when a request's query is composed (`src/library/content_kind.*`, `file_names.*`) | `src/library/compadre.*` | — | Every supported kind and each hostile name class tested; valid ComPADRE queries unchanged byte for byte; the targets `loadComPadreTree` stores are unchanged, so the library oracle and its known differences in `tools/corpus.py` are untouched. |
 | **I6.17a** Editing operations | Add, remove, move, paste, set a field, the type or metadata on a collection tree; the clipboard text format with Tracker's `base_path` rule (`src/library/edit_operations.*`, `clipboard_text.*`) | — | — | Each operation reloads equal through L1; committed Tracker-written clipboard text parses. |

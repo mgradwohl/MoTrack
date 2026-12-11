@@ -161,6 +161,34 @@ every origin, and `C:x`, which is relative to a drive's current directory, count
 - a reference, base, joined target or canonical form longer than `limits::MAX_TARGET_BYTES`. `limits.hpp` holds the
   browser's other bounds, each group under its row of the design's table, for the slices that will enforce them.
 
+## Description HTML
+
+`html.hpp` is slice I6.2 of the [Library Browser design](library-browser.md#description-html). It is pure and
+Qt-free, with no exception for malformed input. Its time and memory are linear in the page, and the page is bounded.
+
+- **`sanitizeHtml`** turns an untrusted description page into well-formed HTML for the description view.
+  - **Kept:** headings, paragraphs, `div`, line breaks, rules, lists, block quotes, preformatted text, emphasis,
+    tables with their spans, `a[href]` and `img[src, alt, width, height]`, plus `dir` and `lang`.
+  - **Dropped with their content:** scripts, styles, frames, objects, media, forms' controls, `svg`, `math` and
+    templates. Every other attribute is dropped too.
+  - **Unwrapped:** other elements lose their tags and keep their text; sectioning elements become `div`.
+  - **Links and images** keep `http:`, `https:` and scheme-less targets. The result lists them, and the caller
+    checks each one with `decideAccess` before it fetches or hands anything off.
+- **Bounds** (`limits.hpp`): 1 MiB and 64 levels, as designed. The element and cell counts are provisional values
+  for I6.14 to fix. A page over a bound comes back as its text alone, one paragraph per block, with the bound named.
+- **`readPageInfo`** reads a page's title, its `<meta name content>` pairs and its `<!--redirect:…-->` comment as
+  HTML, with references decoded. On every page that Tracker reads correctly it gives Tracker's result. Tracker's
+  string splits miss or misread other pages ([MoTrack #510](https://github.com/mgradwohl/MoTrack/issues/510),
+  upstream [osp#72](https://github.com/OpenSourcePhysics/osp/issues/72)), and MoTrack does not copy them;
+  `html.hpp` lists each difference.
+- **Input:** UTF-8, decoded by the caller from the page's charset. Invalid bytes and NUL become U+FFFD, other
+  controls are removed, and line breaks become line feeds.
+- **Cancellation:** a caller's function is polled every 64 KiB, as in search.
+
+`tests/library_html_test.cpp` checks the allowlist, every bound at its edge and the readers. It also runs
+the seed pages in `tests/fixtures/library/html/`, mutations of them and random pages. A validator written without
+the sanitizer's code checks every output, and a second pass must leave each output unchanged.
+
 ## Saving
 
 `saveCollection` renders a `Patch` against the parsed baseline, so an unedited document is reproduced byte for
