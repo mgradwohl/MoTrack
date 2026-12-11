@@ -343,6 +343,24 @@ TEST(LibraryFileNames, TheNameIsMadeByMoTrack)
          .content = unknown,
          .name = "a" + replacement + ".txt"},
         {.proposed = "caf\xC3\xA9.trk", .content = experiment, .name = "caf\xC3\xA9.trk"},
+        // Invisible format characters: a right-to-left override, isolates, zero-width characters, a byte order mark.
+        {.proposed = "invoice\xE2\x80\xAEgpj.exe", .content = unknown, .name = "invoicegpj.exe.download"},
+        {.proposed = "a\xE2\x81\xA6"
+                     "b\xE2\x81\xA9"
+                     "c\xE2\x80\x8B"
+                     "d\xE2\x80\x8F"
+                     "e\xEF\xBB\xBF.txt",
+         .content = unknown,
+         .name = "abcde.txt"},
+        {.proposed = "\xD8\x9C"
+                     "x\xE2\x81\xA0.trk",
+         .content = experiment,
+         .name = "x.trk"},
+        {.proposed = "a\xE2\x80\x8A"
+                     "b.txt",
+         .content = unknown,
+         .name = "a\xE2\x80\x8A"
+                 "b.txt"},
         // Leading and trailing dots and spaces.
         {.proposed = "  ..hidden.trk. . ", .content = experiment, .name = "hidden.trk"},
         {.proposed = ".bashrc", .content = unknown, .name = "bashrc.download"},
@@ -369,18 +387,20 @@ TEST(LibraryFileNames, ANameHasAtMost150Characters)
     const auto experiment = sniffed(ContentKind::TrackerExperiment, ".trk");
     EXPECT_EQ(library::fileNameFor(std::string(300, 'a') + ".trk", experiment), std::string(146, 'a') + ".trk");
     EXPECT_EQ(library::fileNameFor(std::string(146, 'a') + ".trk", experiment), std::string(146, 'a') + ".trk");
-    // Two bytes a character: cut at a character boundary, counted in characters.
-    std::string accents;
-    for (int index = 0; index < 200; ++index)
+    // Several bytes a character: cut at a character boundary, at 150 characters or 255 bytes, whichever comes first.
+    const auto repeat = [](std::string_view text, int count)
     {
-        accents += "\xC3\xA9";
-    }
-    std::string expected;
-    for (int index = 0; index < 146; ++index)
-    {
-        expected += "\xC3\xA9";
-    }
-    EXPECT_EQ(library::fileNameFor(accents + ".txt", {}), expected + ".txt");
+        std::string all;
+        for (int index = 0; index < count; ++index)
+        {
+            all += text;
+        }
+        return all;
+    };
+    EXPECT_EQ(library::fileNameFor(repeat("\xC3\xA9", 200) + ".txt", {}), repeat("\xC3\xA9", 125) + ".txt"); // 254 bytes
+    EXPECT_EQ(library::fileNameFor(repeat("\xE6\xBC\xA2", 200) + ".trk", experiment), repeat("\xE6\xBC\xA2", 83) + ".trk");
+    EXPECT_EQ(library::fileNameFor(repeat("\xF0\x9F\x98\x80", 100) + ".txt", {}), repeat("\xF0\x9F\x98\x80", 62) + ".txt");
+    EXPECT_EQ(library::fileNameFor("a" + repeat("\xC3\xA9", 200) + ".txt", {}), "a" + repeat("\xC3\xA9", 125) + ".txt"); // 255
     // A cut that leaves a trailing dot or space drops it.
     EXPECT_EQ(library::fileNameFor(std::string(145, 'a') + ". b.trk", experiment), std::string(145, 'a') + ".trk");
     // ".download" counts too.
@@ -389,6 +409,14 @@ TEST(LibraryFileNames, ANameHasAtMost150Characters)
     {
         const auto name = library::fileNameFor(std::string(1000, 'y') + proposed, {});
         EXPECT_LE(name.size(), library::MAX_FILE_NAME_CHARACTERS) << proposed;
+    }
+    for (const auto* character : {"\xC3\xA9", "\xE6\xBC\xA2", "\xF0\x9F\x98\x80"})
+    {
+        for (const auto* extension : {".trk", ".exe", ""})
+        {
+            const auto name = library::fileNameFor(repeat(character, 300) + extension, {});
+            EXPECT_LE(name.size(), library::MAX_FILE_NAME_BYTES) << character << extension;
+        }
     }
 }
 

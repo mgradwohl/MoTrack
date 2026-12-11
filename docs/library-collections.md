@@ -251,7 +251,8 @@ decide what a downloaded file is and what it is called (#92). The service (I6.8)
   - Anything else is `Unknown` and is not opened.
 - **`fileNameFor`** (`src/library/file_names.hpp`) makes the name a file is saved under from a proposed one that
   the service has normalized to NFC: the base name only, no control characters, `_` for the characters Windows does
-  not allow, no leading or trailing dots and spaces, a `_` before a Windows device name, at most 150 characters.
+  not allow, no invisible direction or zero-width characters, no leading or trailing dots and spaces, a `_` before
+  a Windows device name, at most 150 characters and 255 bytes.
   The extension is the content's. Unrecognized content keeps an inert extension (`.txt`, `.csv`, `.xml`, `.pdf`,
   pictures, movies and the Tracker types) or gets `.download`, so a download never arrives as a program, script
   or shortcut.

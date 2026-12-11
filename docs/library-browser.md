@@ -579,8 +579,9 @@ The [guide](library-collections.md#downloads) has the rules in full.
 - **Kinds.** Movies are the containers the movie reader allows (its FFmpeg format list, less audio), pictures are
   PNG, JPEG, GIF and BMP, and XMLControl text is read up to its root's `class` within the first 4 KiB. An XHTML
   page after an XML declaration is HTML. A ZIP is only a ZIP until the archive reader verifies it (I6.7).
-- **Names.** Besides the rules above, the characters Windows does not allow in names become `_`, and leading dots
-  are removed. A name keeps its own extension when it is another spelling of the content's (`.jpeg`, `.mov`),
+- **Names.** Besides the rules above, the characters Windows does not allow in names become `_`, invisible direction
+  and zero-width characters are removed, leading dots are removed, and a name also has at most 255 bytes of UTF-8,
+  the limit of Linux file systems. A name keeps its own extension when it is another spelling of the content's (`.jpeg`, `.mov`),
   and a base that Windows reads as a device gets a leading `_`.
 - **ComPADRE.** "Percent-encoded" means every byte a URL query does not allow, and a `%` without two hexadecimal
   digits. L1 already turns `&` and `?` inside a tree value into `_`, so the change visible on today's tree is that

@@ -98,6 +98,15 @@ std::pair<char32_t, std::size_t> nextCodePoint(std::string_view text) noexcept
     return {code, length};
 }
 
+/// The format characters that change how a name is shown without being seen: bidirectional marks, embeddings,
+/// overrides and isolates, and zero-width characters. A right-to-left override makes "invoice\u202Egpj.exe" look
+/// like "invoiceexe.jpg". Fixed ranges, so no Unicode tables are needed.
+constexpr bool isInvisibleFormat(char32_t code) noexcept
+{
+    return code == 0x061C || code == 0x180E || (code >= 0x200B && code <= 0x200F) || (code >= 0x202A && code <= 0x202E) ||
+           (code >= 0x2060 && code <= 0x2064) || (code >= 0x2066 && code <= 0x2069) || code == 0xFEFF;
+}
+
 /// Valid UTF-8 without control characters, with the characters Windows does not allow as '_'.
 std::string cleaned(std::string_view text)
 {
@@ -107,7 +116,7 @@ std::string cleaned(std::string_view text)
     {
         const auto [code, length] = nextCodePoint(text);
         text.remove_prefix(length);
-        if (code < 0x20 || (code >= 0x7F && code <= 0x9F))
+        if (code < 0x20 || (code >= 0x7F && code <= 0x9F) || isInvisibleFormat(code))
         {
             continue;
         }
@@ -138,13 +147,18 @@ std::size_t characters(std::string_view text) noexcept
     return static_cast<std::size_t>(std::ranges::count_if(text, [](char c) { return (static_cast<unsigned char>(c) & 0xC0U) != 0x80U; }));
 }
 
-/// The first `count` characters of valid UTF-8.
-std::string_view firstCharacters(std::string_view text, std::size_t count) noexcept
+/// The longest start of valid UTF-8 with at most `count` characters and `bytes` bytes.
+std::string_view firstCharacters(std::string_view text, std::size_t count, std::size_t bytes) noexcept
 {
     std::size_t at = 0;
     for (std::size_t seen = 0; at < text.size() && seen < count; ++seen)
     {
-        at += nextCodePoint(text.substr(at)).second;
+        const auto length = nextCodePoint(text.substr(at)).second;
+        if (at + length > bytes)
+        {
+            break;
+        }
+        at += length;
     }
     return text.substr(0, at);
 }
@@ -228,7 +242,8 @@ std::string fileNameFor(std::string_view proposed, const SniffedContent& content
     }
 
     const auto room = MAX_FILE_NAME_CHARACTERS - std::min(characters(extension), MAX_FILE_NAME_CHARACTERS - 1);
-    std::string base(trimmed(firstCharacters(trimmed(stem), room)));
+    const auto roomBytes = MAX_FILE_NAME_BYTES - std::min(extension.size(), MAX_FILE_NAME_BYTES - 1);
+    std::string base(trimmed(firstCharacters(trimmed(stem), room, roomBytes)));
     if (base.empty())
     {
         base = FALLBACK_FILE_BASE;
@@ -236,7 +251,7 @@ std::string fileNameFor(std::string_view proposed, const SniffedContent& content
     if (isWindowsDeviceName(base + extension))
     {
         base.insert(0, 1, '_');
-        base = std::string(firstCharacters(base, room));
+        base = std::string(firstCharacters(base, room, roomBytes));
         while (!base.empty() && (base.back() == '.' || base.back() == ' '))
         {
             base.pop_back();

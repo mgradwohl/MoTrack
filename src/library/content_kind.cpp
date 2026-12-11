@@ -23,12 +23,6 @@ constexpr bool isXmlSpace(char c) noexcept
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
 
-/// White space as the WHATWG MIME sniffing standard skips it before HTML: also form feed.
-constexpr bool isSniffSpace(char c) noexcept
-{
-    return isXmlSpace(c) || c == '\f';
-}
-
 bool startsWithIgnoringCase(std::string_view text, std::string_view prefix) noexcept
 {
     return text.size() >= prefix.size() &&

@@ -14,6 +14,9 @@ namespace motrack::library
 {
 /// The most characters (code points) a file name has, its extension included.
 inline constexpr std::size_t MAX_FILE_NAME_CHARACTERS = 150;
+/// The most bytes of UTF-8 a file name has, its extension included: Linux file systems allow 255 bytes in a name, and
+/// 255 bytes of UTF-8 are never more than the 255 UTF-16 units that NTFS and macOS allow.
+inline constexpr std::size_t MAX_FILE_NAME_BYTES = 255;
 /// The name used when nothing usable is left of the proposed one.
 inline constexpr std::string_view FALLBACK_FILE_BASE = "download";
 /// Appended to a name whose extension is not inert, for content MoTrack does not recognize.
@@ -29,7 +32,9 @@ inline constexpr std::string_view UNRECOGNIZED_EXTENSION = ".download";
 /// The name a file is saved under, from a proposed name (`download_filename`, `Content-Disposition`, the last
 /// segment of the URL path or the resource's name), already in NFC:
 /// - Only the base name is kept: anything up to the last '/' or '\'.
-/// - Invalid UTF-8 becomes U+FFFD. Control characters (U+0000-U+001F, U+007F-U+009F) are removed, and the
+/// - Invalid UTF-8 becomes U+FFFD. Control characters (U+0000-U+001F, U+007F-U+009F) and the invisible format
+///   characters that change how a name is shown (bidirectional marks, embeddings, overrides and isolates,
+///   zero-width characters and U+FEFF) are removed, and the
 ///   characters Windows does not allow in names (`<`, `>`, `:`, `"`, `|`, `?`, `*`) become '_', so no stream or
 ///   device can be named.
 /// - Leading spaces and dots, and trailing ones, are removed, so the name is neither hidden nor read as a directory.
@@ -40,7 +45,8 @@ inline constexpr std::string_view UNRECOGNIZED_EXTENSION = ".download";
 ///   when that is inert, and otherwise `.download` is appended, so a download never arrives as a program, script or
 ///   shortcut.
 /// - A base that Windows reads as a device (CON, NUL, COM1, ...; see `isWindowsDeviceName`) gets a leading '_'.
-/// - At most MAX_FILE_NAME_CHARACTERS characters, the extension kept: the base is cut at a character boundary.
+/// - At most MAX_FILE_NAME_CHARACTERS characters and MAX_FILE_NAME_BYTES bytes, the extension kept: the base is cut at
+///   a character boundary.
 /// - An empty base becomes FALLBACK_FILE_BASE.
 [[nodiscard]] std::string fileNameFor(std::string_view proposed, const SniffedContent& content);
 } // namespace motrack::library

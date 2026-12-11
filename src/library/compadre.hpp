@@ -40,7 +40,8 @@ inline constexpr std::string_view COMPADRE_OSP_INFO_URL = "https://www.compadre.
 /// '"', '<', '>', '\', '^', '`', '{', '|', '}', and bytes of 0x80 and above (UTF-8 is encoded byte by byte), and a
 /// '%' that two hexadecimal digits do not follow becomes "%25". Everything the query allows, valid %XX included, is
 /// kept, so a query that is already valid is sent byte for byte unchanged. The part before the first '?' is not
-/// changed; a URL without '?' is returned as it is.
+/// changed; a URL without '?' is returned as it is. All of the rest is query: ComPADRE requests carry no fragment, so a
+/// '#' there is data and is sent as "%23".
 [[nodiscard]] std::string comPadreRequestUrl(std::string_view url);
 /// LibraryComPADRE.isPrimarySubjectOnly.
 [[nodiscard]] bool isPrimarySubjectOnly(std::string_view path) noexcept;
