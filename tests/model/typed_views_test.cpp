@@ -37,11 +37,12 @@ TEST(ClipView, MapsOriginalFramesAndStepsWithinTheClip)
     EXPECT_EQ(motrack::model::clipFrameOfStep(clip, 3), std::nullopt);
     // Without a step count the clip is open after its first frame up to the last int32 frame; a frame beyond int32 is
     // no frame.
+    // In parentheses: on Windows a system header that this file reaches defines max as a macro.
+    constexpr std::int32_t LAST_FRAME = (std::numeric_limits<std::int32_t>::max)();
     const ClipTimeline open{.firstFrame = 1, .stepSize = 2};
     EXPECT_EQ(motrack::model::clipStepOfFrame(open, 1001), 500);
-    EXPECT_EQ(motrack::model::clipFrameOfStep(open, std::numeric_limits<std::int32_t>::max()), std::nullopt);
-    EXPECT_EQ(motrack::model::clipStepOfFrame(ClipTimeline{.firstFrame = 0, .stepSize = 1}, std::numeric_limits<std::int32_t>::max()),
-              std::numeric_limits<std::int32_t>::max());
+    EXPECT_EQ(motrack::model::clipFrameOfStep(open, LAST_FRAME), std::nullopt);
+    EXPECT_EQ(motrack::model::clipStepOfFrame(ClipTimeline{.firstFrame = 0, .stepSize = 1}, LAST_FRAME), LAST_FRAME);
 }
 
 TEST(ClipView, TimesFramesOnlyWithAPositiveSavedDuration)
