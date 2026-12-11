@@ -146,8 +146,11 @@ struct FitOptions
 enum class FitStatus : std::uint8_t
 {
     /// Minimized (or solved in closed form) and kept. Corrected: the values are a local minimum of the deviation,
-    /// verified by minimizing once more in normalized units, whatever the magnitude of the data or of the starting
-    /// values (docs/curve-fitting.md).
+    /// whatever the magnitude of the data or of the starting values (docs/curve-fitting.md). A polynomial is solved in
+    /// closed form; an Exponential is moved to its nearest minimum and checked against the best curve for its rate; any
+    /// other fit is verified by minimizing once more in normalized units, which does not lower the deviation by more
+    /// than a millionth. A model whose deviation keeps falling towards a limit at infinity, as a*exp(b*x)+c entered as
+    /// a user function on straight data, can still pass that test partway along (#516).
     Fitted,
     /// The starting values were kept. Tracker: the last vector the minimizers evaluated was worse than the
     /// start. Corrected: no defined vector lowered the deviation and the start is not a verified minimum; there

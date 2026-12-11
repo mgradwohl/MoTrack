@@ -230,12 +230,18 @@ could not improve gets the same rounds, while an improvement that stopped short 
 `NotConverged`. A vector that passes the first round is returned bit for bit, so a fit that was a minimum is
 unchanged; the round costs about as much as one refit of the uncertainty estimate (4–8 % of an Exponential
 fit with its uncertainties). `Fitted` means a local minimum: from a start many orders away a fit with several
-coupled parameters can still end in another valley or at `NotConverged`.
+coupled parameters can still end in another valley or at `NotConverged`. **A deviation that keeps falling towards a
+limit at infinity** can pass the test partway along, because each round lowers it by less than 1e−6: `a*exp(b*x)+c`
+entered as a user function on 2,000 almost straight points was `Fitted` with A and C near ±600,000 and a sum of
+squares 0.5 % above the limit, the line ([#516](https://github.com/mgradwohl/MoTrack/issues/516)). The built-in
+Exponential compares itself with the line instead.
 
 Each round is bounded like the fit itself (one Newton run of 20 iterations and at most 100
 Levenberg-Marquardt runs of 20, each iteration 2m² + 3m + 1 evaluations of the deviation for m free
 parameters) plus at most 630 evaluations per parameter for its scale, so the main fit can evaluate the
-deviation about 25 times as often as before in the worst case; the cancellation callback is polled throughout.
+deviation about 25 times as often as before in the worst case; the cancellation callback is polled throughout. Such
+a case takes seconds: 2.6 to 5.9 s for 2,000 points of a user model without a finite minimum, against 0.4 s
+before, so fits run off the GUI thread.
 
 The uncertainty estimate still takes its first step ((|p|+1)/1e5) and its refits in the minimizers' units. It
 is exact for a model that is linear in its parameters, undetermined where χ² overflows or underflows

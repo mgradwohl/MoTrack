@@ -4078,31 +4078,48 @@ TEST(CurveFit, CorrectedExponentialWithAFixedLevelFitsAtAnySizeOfY)
     }
 }
 
-TEST(CurveFit, CorrectedExponentialNotImprovedFromALevelStartIsThatStart)
+TEST(CurveFit, CorrectedExponentialFromALevelStartReachesItsMinimum)
 {
     // Before #427, the minimizers moved from this level start only to another A with the same deviation, which is worse
     // than the line, so the result was NotImproved. The refinement in normalized units (#406) now reaches the best curve:
     // B = -12.25 with an rms of 1.731306, against 1.870673 for the line and 1.7710 for the fastest decay (60 digits).
+    // The rms of the two minima of these data; the first is not sqrt(3).
+    constexpr double BEST_RMS = 1.731306; // NOLINT(modernize-use-std-numbers)
+    constexpr double GROWTH_RMS = 1.829032;
     const std::vector<double> start{0, -1, 4};
     const std::vector<double> y{6, 6, 2, 2, 5, 1, 3, 7, 2, 4, 5, 5};
     const auto x = grid(0, 0.1, y.size());
     const FitResult result = fitCurve(exponentialWith(start), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
     EXPECT_EQ(result.status, FitStatus::Fitted);
     EXPECT_NEAR(result.parameters[1], -12.25, 0.05);
-    EXPECT_NEAR(result.rmsDeviation, 1.731306, 1e-6);
-    // NotImproved still promises exactly the start, from every level start that ends there.
+    EXPECT_NEAR(result.rmsDeviation, BEST_RMS, 1e-6);
+    // Every level start that ends Fitted ends at one of the two minima: that one, or a growth at B = 7.75 with an rms of
+    // 1.829032, also better than the line (60 digits). NotImproved, which none of these reaches on glibc, would return
+    // exactly the start (CorrectedExponentialThatIsNotImprovedKeepsItsStart).
+    std::size_t fitted = 0;
+    std::size_t best = 0;
     for (const double rate : {-1.0, -0.1, 0.1, 1.0, 5.0})
     {
         for (const double level : {0.0, 4.0, 10.0})
         {
+            SCOPED_TRACE(std::to_string(rate) + " " + std::to_string(level));
             const std::vector<double> levelStart{0, rate, level};
             const FitResult fit = fitCurve(exponentialWith(levelStart), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
-            if (fit.status == FitStatus::NotImproved)
+            if (fit.status == FitStatus::Fitted)
             {
-                EXPECT_EQ(fit.parameters, levelStart) << rate << ' ' << level;
+                ++fitted;
+                best += std::abs(fit.rmsDeviation - BEST_RMS) <= 1e-6 ? 1 : 0;
+                EXPECT_TRUE(std::abs(fit.rmsDeviation - BEST_RMS) <= 1e-6 || std::abs(fit.rmsDeviation - GROWTH_RMS) <= 1e-6)
+                    << fit.rmsDeviation;
+            }
+            else if (fit.status == FitStatus::NotImproved)
+            {
+                EXPECT_EQ(fit.parameters, levelStart);
             }
         }
     }
+    EXPECT_GE(fitted, 10U);
+    EXPECT_GE(best, 5U);
     // For these data, the rms falls without a rise from the rate of the start to a minimum that is better than the line
     // (2.8978 against 2.9154), so the fit moves there (#426 item 2).
     const std::vector<double> better{4, 8, 2, 1, 2, 8, 1, 7, 5, 1, 1, 8};
@@ -4903,8 +4920,8 @@ TEST(CurveFit, CorrectedExponentialIsFittedOnlyAtItsMinimum)
                 expectRelative(plain.uncertainties[i] * unit, result.uncertainties[i], 1e-4, "sigma");
             }
         }
-        // The band is hidden at this size, not at 1 (cause not investigated; the band work of #465 and #514). That is
-        // honest: no value is wrong. The test records it so that a change shows.
+        // The band is hidden at this size, not at 1, as on main before #427 (#517). Nothing wrong is shown; the test
+        // records it so that a change shows.
         EXPECT_FALSE(plain.uncertaintyBand.empty());
         EXPECT_TRUE(result.uncertaintyBand.empty());
     }
