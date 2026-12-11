@@ -46,6 +46,43 @@ QLineEdit* readOnlyField(const QString& text, const QString& name, const QString
     return field;
 }
 
+/// Each image position or displacement component of an element in world units at `frame`, or none where the calibration
+/// gives none. Components come in x, y pairs at even offsets; a displacement pair is measured from the position pair
+/// before it, as a vector's components from its tail: the world difference between the tail and the tip.
+std::vector<std::optional<double>> worldValues(const model::CalibrationView& calibration,
+                                               std::int32_t frame,
+                                               const std::vector<model::CoordinateSpace>& spaces,
+                                               const std::vector<double>& values)
+{
+    std::vector<std::optional<double>> world(values.size());
+    std::optional<model::WorldPoint> position;
+    double x = 0.0;
+    double y = 0.0;
+    for (std::size_t c = 0; c + 1 < values.size() && c + 1 < spaces.size(); c += 2)
+    {
+        if (spaces[c] == model::CoordinateSpace::ImagePosition)
+        {
+            x = values[c];
+            y = values[c + 1];
+            position = calibration.world(frame, x, y);
+            if (position)
+            {
+                world[c] = position->x;
+                world[c + 1] = position->y;
+            }
+        }
+        else if (spaces[c] == model::CoordinateSpace::ImageDisplacement && position)
+        {
+            if (const auto tip = calibration.world(frame, x + values[c], y + values[c + 1]))
+            {
+                world[c] = tip->x - position->x;
+                world[c + 1] = tip->y - position->y;
+            }
+        }
+    }
+    return world;
+}
+
 /// An element's components in the order of `ComponentSemantics`, which is the order Tracker saves them.
 std::vector<double> componentValues(const model::CommandValue& element)
 {
@@ -166,6 +203,7 @@ void InspectorPanel::showTrack(const model::TrackerDocument* document,
 {
     if (track == nullptr || document == nullptr)
     {
+        m_Calibration.reset();
         if (m_Key)
         {
             m_Key.reset();
@@ -174,6 +212,7 @@ void InspectorPanel::showTrack(const model::TrackerDocument* document,
         return;
     }
     m_Title->setText(title);
+    m_Calibration = model::calibrationView(*document);
     // A preserved track's view has no editors, and its references can change with any edit: it is built again.
     if (key != m_Key || track->family() != m_Family || units != m_Units || !presentsFamily(m_Family))
     {
@@ -319,6 +358,28 @@ void InspectorPanel::addFrameField(const model::FieldDescriptor& field,
         value->setLayoutDirection(Qt::LeftToRight);
         m_FrameForm->addRow(QStringLiteral("%1 (%2)").arg(label, unit), value);
         shown.components.push_back(value);
+        shown.spaces.push_back(component.space);
+    }
+    // The same positions and displacements in the coordinate system, shown while the document has one (y upwards).
+    constexpr model::Quantity LENGTH{.kind = model::QuantityKind::Physical, .powers = {.length = 1}};
+    const auto worldUnit = unitText(LENGTH, m_Units);
+    for (const auto& component : semantics.components)
+    {
+        if (component.space == model::CoordinateSpace::None)
+        {
+            shown.world.push_back(nullptr);
+            continue;
+        }
+        const auto* labelled = findComponentPresentation(m_Family, field.id, component.id);
+        const auto label = labelled != nullptr ? componentLabel(*labelled) : QString::fromUtf8(component.id);
+        const auto row = worldUnit.isEmpty() ? label : QStringLiteral("%1 (%2)").arg(label, worldUnit);
+        auto* value = readOnlyField({}, QStringLiteral("%1 %2").arg(plainLabel(name), row), reason);
+        value->setObjectName(
+            QStringLiteral("inspector.%1.%2.%3.world")
+                .arg(QString::fromUtf8(model::familyName(m_Family)), QString::fromUtf8(field.id), QString::fromUtf8(component.id)));
+        value->setLayoutDirection(Qt::LeftToRight);
+        m_FrameForm->addRow(row, value);
+        shown.world.push_back(value);
     }
     m_FrameFields.push_back(std::move(shown));
 }
@@ -422,6 +483,20 @@ void InspectorPanel::refreshFrame()
         {
             shown.components[c]->setText(c < values.size() ? editableNumber(values[c]) : QString());
             shown.components[c]->setCursorPosition(0);
+        }
+        const auto world = m_Calibration && m_DisplayedFrame ? worldValues(*m_Calibration, *m_DisplayedFrame, shown.spaces, values)
+                                                             : std::vector<std::optional<double>>{};
+        for (std::size_t c = 0; c < shown.world.size(); ++c)
+        {
+            auto* value = shown.world[c];
+            if (value == nullptr)
+            {
+                continue;
+            }
+            m_FrameForm->setRowVisible(value, m_Calibration.has_value());
+            const auto shownValue = c < world.size() ? world[c] : std::nullopt;
+            value->setText(shownValue ? editableNumber(*shownValue) : QString());
+            value->setCursorPosition(0);
         }
     }
 }

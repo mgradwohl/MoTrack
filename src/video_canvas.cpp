@@ -26,7 +26,7 @@ void VideoCanvas::setCalibrationPoint(std::optional<QPointF> position)
     update();
 }
 
-void VideoCanvas::setAxes(std::optional<CalibrationKey> axes)
+void VideoCanvas::setAxes(std::optional<model::CalibrationTransform> axes)
 {
     m_Axes = axes;
     update();

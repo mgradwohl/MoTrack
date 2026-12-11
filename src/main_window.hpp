@@ -80,9 +80,6 @@ class MainWindow final : public QMainWindow
 
   private:
     [[nodiscard]] const WorkspaceDocument& viewDocument() const;
-    /// The read-only legacy view of the document, which the marks table, the plot and the canvas still show.
-    /// The owner caches it for one document revision: do not keep the reference across an edit, undo or redo.
-    [[nodiscard]] const LegacyProject& viewProject() const;
     /// The live typed document, changed only through `viewHistory()`.
     [[nodiscard]] model::TrackerDocument& liveProject();
     [[nodiscard]] TrackEdits& viewHistory();
@@ -249,7 +246,7 @@ class MainWindow final : public QMainWindow
     struct CalibrationStart
     {
         DocumentKey document;
-        std::optional<Calibration> calibration;
+        std::optional<model::CoordinatesState> coordinates;
         std::string lengthUnit;
         quint64 request = 0;
 
