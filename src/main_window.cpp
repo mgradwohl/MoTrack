@@ -1429,7 +1429,9 @@ void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
 
 void MainWindow::activateProject(const QString& path)
 {
-    showMovieCut(std::nullopt); // Until the new movie's index says otherwise.
+    // A view of a workspace document adopts its movie's index, cut included; any other window shows the note when its
+    // own index is done.
+    showMovieCut(m_MovieTimeline && m_MovieTimeline->frameCount > 0 ? m_MovieTimeline->cut : std::nullopt);
     stopAutoTracking();
     cancelMeasurement();
     setPlaying(false);

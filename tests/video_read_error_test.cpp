@@ -2159,6 +2159,142 @@ INSTANTIATE_TEST_SUITE_P(Formats,
 
 } // namespace
 
+// The checks of a movie's end (#415) read bytes that the demuxer has read before, so the faults above rarely reach
+// them: these tests fail the checks' own reads.
+TEST(MovieEndCheck, FileBytesSaysWhenAReadOrTheMoveBackFails)
+{
+    QTemporaryDir folder;
+    ASSERT_TRUE(folder.isValid());
+    const auto path = folder.filePath("bytes.bin");
+    {
+        QFile file(path);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        ASSERT_EQ(file.write(QByteArray(1000, 'a')), 1000);
+    }
+    auto fault = std::make_shared<Fault>();
+    FaultyFile file(path, fault);
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+
+    // A read stops where the check says the file ends, and the file goes back to where the reader left it.
+    ASSERT_TRUE(file.seek(100));
+    {
+        motrack::detail::FileBytes bytes(file, 500);
+        EXPECT_EQ(bytes.read(480, 50).size(), 20);
+        EXPECT_TRUE(bytes.read(500, 10).isEmpty());
+        EXPECT_FALSE(bytes.failed());
+        EXPECT_TRUE(bytes.restore());
+    }
+    EXPECT_EQ(file.pos(), 100);
+
+    // A read that fails, or that returns bytes with a file error, is a failed read; the file is not moved back.
+    for (const std::optional<qint64> result : {std::optional<qint64>{}, std::optional<qint64>{5}})
+    {
+        fault->failReadsFrom = 600;
+        fault->failedReadResult = result;
+        motrack::detail::FileBytes bytes(file);
+        EXPECT_TRUE(bytes.read(700, 10).isEmpty());
+        EXPECT_TRUE(bytes.failed());
+        EXPECT_TRUE(bytes.readFailed());
+        EXPECT_TRUE(bytes.read(0, 10).isEmpty()) << "Nothing is read once a read failed.";
+        EXPECT_FALSE(bytes.restore());
+        fault->failReadsFrom.reset();
+        file.unsetError();
+    }
+
+    // A move back that fails makes the file unreadable too.
+    ASSERT_TRUE(file.seek(900));
+    fault->refuseSeeksFrom = 800;
+    motrack::detail::FileBytes bytes(file);
+    EXPECT_EQ(bytes.read(10, 5).size(), 5);
+    EXPECT_FALSE(bytes.readFailed());
+    EXPECT_FALSE(bytes.restore());
+}
+
+TEST(MovieEndCheck, AFailedReadOfTheEndCheckIsAReadErrorAndNeverAnotherEnd)
+{
+    struct CutClip
+    {
+        const char* file;
+        qint64 bytes;
+    };
+    // Cut clips of #415 whose checks read the container: AVI, ASF, MP4 and a transport stream.
+    for (const auto clip : {CutClip{.file = "h264-avi.avi", .bytes = 7013},
+                            CutClip{.file = "wmv2-asf.wmv", .bytes = 1000},
+                            CutClip{.file = "h264-mp4-fragmented.mp4", .bytes = 1821},
+                            CutClip{.file = "h264-ts.ts", .bytes = 2707}})
+    {
+        SCOPED_TRACE(clip.file);
+        QTemporaryDir folder;
+        ASSERT_TRUE(folder.isValid());
+        QFile whole(QString::fromUtf8(MOTRACK_FIXTURES) + "/media/" + clip.file);
+        ASSERT_TRUE(whole.open(QIODevice::ReadOnly));
+        const auto path = folder.filePath(QString::fromUtf8(clip.file));
+        {
+            QFile cut(path);
+            ASSERT_TRUE(cut.open(QIODevice::WriteOnly));
+            ASSERT_EQ(cut.write(whole.read(clip.bytes)), clip.bytes);
+        }
+
+        auto clean = std::make_shared<Fault>();
+        std::vector<motrack::MovieFrame> good;
+        std::optional<motrack::MovieCut> goodCut;
+        {
+            VideoReader reader(std::make_unique<FaultyFile>(path, clean));
+            good = readAll(reader);
+            goodCut = reader.cut();
+        }
+        ASSERT_TRUE(goodCut);
+        ASSERT_FALSE(good.empty());
+
+        // Fail every read from one of the last ones on, which include the checks' reads after the demuxer's last.
+        int errors = 0;
+        for (const std::optional<qint64> result : {std::optional<qint64>{}, std::optional<qint64>{0}})
+            for (int failing = std::max(1, clean->reads - 16); failing <= clean->reads; ++failing)
+            {
+                SCOPED_TRACE(failing);
+                auto fault = std::make_shared<Fault>();
+                fault->failedReadResult = result;
+                fault->onRead = [fault = fault.get(), failing]
+                {
+                    if (fault->reads == failing)
+                        fault->failReadsFrom = 0;
+                };
+                std::vector<motrack::MovieFrame> frames;
+                std::optional<motrack::MovieCut> cut;
+                bool failed = false;
+                try
+                {
+                    VideoReader reader(std::make_unique<FaultyFile>(path, fault));
+                    while (auto frame = reader.readNext())
+                        frames.push_back(std::move(*frame));
+                    cut = reader.cut();
+                }
+                catch (const motrack::VideoReadError&)
+                {
+                    failed = true;
+                }
+                // The frames that it gave are right, and it ends as the whole read ends or with an error.
+                ASSERT_LE(frames.size(), good.size());
+                for (std::size_t number = 0; number < frames.size(); ++number)
+                {
+                    EXPECT_EQ(frames[number].ordinal, good[number].ordinal);
+                    EXPECT_EQ(frames[number].presentationTicks, good[number].presentationTicks);
+                }
+                if (failed)
+                {
+                    ++errors;
+                    continue;
+                }
+                EXPECT_EQ(frames.size(), good.size());
+                ASSERT_TRUE(cut);
+                EXPECT_EQ(cut->reason, goodCut->reason);
+                EXPECT_EQ(cut->framesKept, goodCut->framesKept);
+                EXPECT_EQ(cut->framesDropped, goodCut->framesDropped);
+            }
+        EXPECT_GT(errors, 0);
+    }
+}
+
 int main(int argc, char** argv)
 {
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);

@@ -9,6 +9,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QCoreApplication>
 #include <QDialog>
 #include <QDir>
 #include <QFile>
@@ -36,6 +37,7 @@
 #include <QWindow>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <functional>
 #include <limits>
 #include <stdexcept>
@@ -617,6 +619,45 @@ TEST(WorkspaceShell, RawImagesAndMoviesOpenWithoutBecomingSaveDestinations)
     EXPECT_THROW((void)motrack::prepareWorkspaceImages({image, "missing.png"}, 25), motrack::ProjectError);
     auto unknown = motrack::prepareWorkspaceImages({image}, 0);
     EXPECT_FALSE(motrack::test::reduced(unknown.document->document.project).clip.frameDurationMs);
+}
+
+TEST(WorkspaceShell, AMovieCutShortSaysSoInItsTab)
+{
+    // The application opens movies through the workspace, whose views adopt the index instead of building their own.
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    QFile whole(QString::fromUtf8(MOTRACK_FIXTURES) + "/media/h264-avi.avi");
+    ASSERT_TRUE(whole.open(QIODevice::ReadOnly));
+    const auto path = temporary.filePath("cut.avi");
+    QFile cut(path);
+    ASSERT_TRUE(cut.open(QIODevice::WriteOnly));
+    ASSERT_EQ(cut.write(whole.read(7013)), 7013); // #415: keeps 6 frames and leaves out a damaged 7th.
+    cut.close();
+
+    motrack::WorkspaceWindow window;
+    window.show();
+    QSignalSpy opened(window.context().get(), &motrack::WorkspaceContext::inputOpened);
+    ASSERT_TRUE(window.openMovie(path));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1; }));
+    // Each view has its own status bar and note.
+    const auto first = window.findChildren<QLabel*>("movieCutNotice");
+    ASSERT_EQ(first.size(), 1);
+    auto* notice = first.front();
+    EXPECT_FALSE(notice->isHidden());
+    EXPECT_EQ(
+        notice->text(),
+        QCoreApplication::translate("MainWindow", "This video seems to be cut short: MoTrack shows its %n complete frame(s).", nullptr, 6));
+    EXPECT_EQ(window.context()->session().document(currentDocument(window)).movieFrameTimes.size(), 6U);
+
+    // A whole movie's tab has no note, and the cut one keeps its own.
+    ASSERT_TRUE(window.openMovie(fixture("linked-mov/constant-rate.mov")));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 2; }));
+    const auto notices = window.findChildren<QLabel*>("movieCutNotice");
+    ASSERT_EQ(notices.size(), 2);
+    const auto other = std::ranges::find_if(notices, [&](const QLabel* label) { return label != notice; });
+    ASSERT_NE(other, notices.end());
+    EXPECT_TRUE((*other)->isHidden());
+    EXPECT_FALSE(notice->isHidden());
 }
 
 TEST(WorkspaceShell, OpenControlsBoundAndCancelOnlyTheirOwnRequestWhileFailuresKeepEdits)

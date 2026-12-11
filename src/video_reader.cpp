@@ -1777,7 +1777,8 @@ std::shared_ptr<const MovieTimeline> retainMovieTimeline(const QString& path, Vi
                                                                .modifiedMsecs = file.lastModified().toMSecsSinceEpoch(),
                                                                .displayOrientation = orientation == VideoOrientation::Display,
                                                                .frameCount = index.frameCount,
-                                                               .presentationTimes = std::move(index.presentationTimes)});
+                                                               .presentationTimes = std::move(index.presentationTimes),
+                                                               .cut = index.cut});
 }
 
 bool matchesMovieTimeline(const MovieTimeline& timeline, const QString& path, VideoOrientation orientation)
