@@ -1,6 +1,7 @@
 #include "measurements.hpp"
 
 #include "model/families.hpp"
+#include "science/analysis/data_analysis.hpp"
 #include "science/motion/motion_derivatives.hpp"
 #include "science/motion/motion_types.hpp"
 
@@ -12,10 +13,12 @@
 #include <limits>
 #include <locale>
 #include <numbers>
+#include <optional>
 #include <ranges>
 #include <sstream>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace motrack
 {
@@ -198,12 +201,50 @@ std::string measurementsCsv(const LegacyProject& project)
     return output.str();
 }
 
+double movieTimeScale(std::optional<double> savedFrameDurationMs, const Clip& clip, std::span<const double> frameTimes)
+{
+    if (!savedFrameDurationMs || !std::isfinite(*savedFrameDurationMs) || *savedFrameDurationMs <= 0.0 || frameTimes.empty() ||
+        clip.firstFrame < 0 || std::cmp_greater_equal(clip.firstFrame, frameTimes.size()))
+    {
+        return 1.0;
+    }
+    const auto last = static_cast<std::int64_t>(frameTimes.size()) - 1;
+    auto end = last;
+    if (clip.stepCount)
+    {
+        end = std::min(last, std::int64_t{clip.firstFrame} + (std::int64_t{std::max(*clip.stepCount, 1)} - 1) * clip.stepSize);
+    }
+    const auto first = static_cast<std::size_t>(clip.firstFrame);
+    if (end <= clip.firstFrame)
+    {
+        return 1.0; // Tracker's average is 0 then, and its factor is not set.
+    }
+    const auto averageMs =
+        1000.0 * (frameTimes[static_cast<std::size_t>(end)] - frameTimes[first]) / static_cast<double>(end - clip.firstFrame);
+    if (!std::isfinite(averageMs) || averageMs <= 0.0)
+    {
+        return 1.0;
+    }
+    return *savedFrameDurationMs / averageMs;
+}
+
+MoviePlotTiming
+moviePlotTiming(std::optional<double> savedFrameDurationMs, const Clip& clip, std::span<const double> frameTimes, bool alignMovieToClip)
+{
+    const auto scale = movieTimeScale(savedFrameDurationMs, clip, frameTimes);
+    const auto first = clip.firstFrame;
+    const bool aligned = alignMovieToClip && first >= 0 && std::cmp_less(first, frameTimes.size());
+    return {.scale = scale,
+            .offsetSeconds = aligned ? clip.startTimeMs / 1000.0 - scale * frameTimes[static_cast<std::size_t>(first)] : 0.0};
+}
+
 PlotSeries measurementPlot(const LegacyProject& project,
                            std::size_t track,
                            PlotQuantity quantity,
                            std::span<const double> frameTimes,
                            double presentationOffsetSeconds,
-                           FrameTimeBase frameTimeBase)
+                           FrameTimeBase frameTimeBase,
+                           double timeScale)
 {
     const auto frameDurationMs = project.clip.frameDurationMs.value_or(0.0);
     const auto displayOffset = frameTimes.empty() ? 0.0 : presentationOffsetSeconds;
@@ -226,7 +267,7 @@ PlotSeries measurementPlot(const LegacyProject& project,
     {
         if (!frameTimes.empty())
         {
-            return frame >= 0 && std::cmp_less(frame, frameTimes.size()) ? frameTimes[static_cast<std::size_t>(frame)]
+            return frame >= 0 && std::cmp_less(frame, frameTimes.size()) ? timeScale * frameTimes[static_cast<std::size_t>(frame)]
                                                                          : std::numeric_limits<double>::quiet_NaN();
         }
         const auto time = clipFrameTimeMs(project.clip, frame);
@@ -305,9 +346,9 @@ PlotSeries measurementPlot(const LegacyProject& project,
         // values wherever a window is evenly spaced within the timestamps' precision (the stream's time base, or
         // 1 ms for whole-millisecond timestamps in finer ticks), and a time-aware five-point fit elsewhere (#87,
         // #331, #335; docs/motion-kernels.md).
-        const auto motion = frameTimes.empty()
-                                ? science::pointMassDerivatives(science::TRACKER_DEFAULT_DERIVATIVE_ALGORITHM, lattice, positions, times)
-                                : science::measuredTimeDerivatives(lattice, positions, times, frameTimeBase.resolutionSeconds());
+        const auto motion =
+            frameTimes.empty() ? science::pointMassDerivatives(science::TRACKER_DEFAULT_DERIVATIVE_ALGORITHM, lattice, positions, times)
+                               : science::measuredTimeDerivatives(lattice, positions, times, timeScale * frameTimeBase.resolutionSeconds());
         for (std::size_t step = 0; step < positions.size(); ++step)
         {
             const auto& derivative = acceleration ? motion.acceleration[step] : motion.velocity[step];
@@ -395,13 +436,23 @@ std::optional<LinearFit> fitStraightLine(std::span<const PlotSample> samples)
     {
         return std::nullopt;
     }
-    std::optional<double> rSquared;
-    if (varianceY > 0.0)
+    // R-squared is the Corrected one of the shared kernel, the value that a Corrected linear fit shows for the same
+    // samples (#268, #426): none with fewer than three samples or for a constant quantity, and otherwise from 0 to 1.
+    std::vector<double> horizontal;
+    std::vector<double> vertical;
+    horizontal.reserve(count);
+    vertical.reserve(count);
+    for (const auto& sample : samples)
     {
-        const auto correlation = covariance / std::sqrt(varianceX) / std::sqrt(varianceY);
-        rSquared = std::clamp(correlation * correlation, 0.0, 1.0);
+        if (std::isfinite(sample.horizontal) && std::isfinite(sample.vertical))
+        {
+            horizontal.push_back(sample.horizontal);
+            vertical.push_back(sample.vertical);
+        }
     }
-    return LinearFit{.slope = slope, .intercept = intercept, .rSquared = rSquared};
+    const double correlation = science::correctedLinearCorrelation(horizontal, vertical).rSquared;
+    return LinearFit{
+        .slope = slope, .intercept = intercept, .rSquared = std::isfinite(correlation) ? std::optional(correlation) : std::nullopt};
 }
 
 } // namespace motrack

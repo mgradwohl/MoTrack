@@ -17,7 +17,8 @@ void cancel(const MovieFrameRequest& request)
 
 } // namespace
 
-WorkspaceServices::WorkspaceServices() : m_MovieWorker(std::make_shared<MovieWorker>())
+WorkspaceServices::WorkspaceServices(std::shared_ptr<MovieWorker> worker)
+    : m_MovieWorker(worker ? std::move(worker) : std::make_shared<MovieWorker>())
 {
     m_FramePool.setMaxThreadCount(1);
     m_FramePool.setExpiryTimeout(-1); // Live decoders stay on the same thread until explicitly closed.

@@ -4,10 +4,13 @@
 #include "video_reader_detail.hpp"
 #include "workspace_document.hpp"
 
+#include <QByteArray>
+#include <QByteArrayView>
 #include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QTransform>
+#include <QtEndian>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -20,17 +23,25 @@ extern "C" {
 #include <libswscale/swscale.h>
 }
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <expected>
 #include <limits>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 namespace motrack
 {
@@ -118,34 +129,6 @@ struct FreeFrame
         av_frame_free(&frame);
     }
 };
-
-int readBytes(void* opaque, std::uint8_t* buffer, int size)
-{
-    auto& file = *static_cast<QFile*>(opaque);
-    const auto read = file.read(reinterpret_cast<char*>(buffer), size);
-    if (read < 0)
-    {
-        return AVERROR(EIO);
-    }
-    return read == 0 ? AVERROR_EOF : static_cast<int>(read);
-}
-
-std::int64_t seekBytes(void* opaque, std::int64_t offset, int whence)
-{
-    auto& file = *static_cast<QFile*>(opaque);
-    const auto mode = whence & ~AVSEEK_FORCE;
-    if (mode == AVSEEK_SIZE)
-    {
-        return file.size();
-    }
-
-    // AVIO translates seeks into absolute positions. Local QFile inputs always report their size.
-    if (mode != SEEK_SET || offset < 0)
-    {
-        return AVERROR(EINVAL);
-    }
-    return file.seek(offset) ? offset : AVERROR(EIO);
-}
 
 struct FreeBuffer
 {
@@ -242,10 +225,723 @@ detail::RgbaFrameConverter::Key swscaleKey(const AVFrame& frame)
             .flags = flags};
 }
 
+/// Where a frame ends, in ticks of the time base, when its timestamp and duration are known.
+std::optional<std::int64_t> endTicks(std::optional<std::int64_t> ticks, std::int64_t duration) noexcept
+{
+    if (!ticks || duration <= 0 || *ticks > std::numeric_limits<std::int64_t>::max() - duration)
+    {
+        return std::nullopt;
+    }
+    return *ticks + duration;
+}
+
+/// The latest that a frame can end. Its duration may or may not include its repeated fields, so this adds them to
+/// it, at half the duration for each, and one tick for rounding.
+std::optional<std::int64_t> latestEndTicks(const detail::EndFrame& frame) noexcept
+{
+    const auto end = endTicks(frame.ticks, frame.duration);
+    if (!end || frame.repeatedFields <= 0)
+    {
+        return end;
+    }
+    if (frame.duration > std::numeric_limits<std::int64_t>::max() / frame.repeatedFields)
+    {
+        return std::nullopt;
+    }
+    return endTicks(end, (frame.duration * frame.repeatedFields / 2) + 1);
+}
+
+// What a container's own structure shows about the end of its file (#415). FFmpeg reads a file that was cut short
+// as one that ends there, and marks only a packet whose data is cut (AV_PKT_FLAG_CORRUPT), and not in every
+// container. These checks read only the container's structure, at most once for each reader, and only once the
+// demuxer has reached the end of the file. They report a cut only where the file itself shows one. Bytes that do
+// not belong to the container show nothing, so a complete file followed by other data stays complete.
+//
+// Each check follows the parts of the file through one FileBytes, which limits its reads. Once that has failed,
+// every read returns nothing, so every loop ends.
+
+using detail::FileBytes;
+
+struct ContainerEnd
+{
+    /// The file ends inside a structure that can hold frames, or before frames that the container promises.
+    bool cut = false;
+    /// If so, the last packet is still known to hold all of its frame's data, unless it is marked as corrupt.
+    bool lastFrameWhole = true;
+};
+
+unsigned byteAt(QByteArrayView bytes, qsizetype at)
+{
+    return static_cast<unsigned char>(bytes.at(at));
+}
+
+/// Where a check can start instead of at the first part: the place in FFmpeg's index that holds the last key frame,
+/// whose packet is at `lastKey` (-1 if there is none). Every reader reads that frame on its way to the end, so they
+/// all start at the same place. The index can have later places, but not in every reader: FFmpeg reads a Matroska
+/// file's own index only when it first seeks. Callers check that what they expect is there, because what FFmpeg's
+/// index points at depends on the container.
+std::optional<qint64> lastKeyPlace(AVStream* stream, std::int64_t lastKey)
+{
+    for (int number = avformat_index_get_entries_count(stream) - 1; number >= 0; --number)
+    {
+        const auto* entry = avformat_index_get_entry(stream, number);
+        if (entry != nullptr && entry->pos <= lastKey)
+        {
+            return entry->pos;
+        }
+    }
+    return std::nullopt;
+}
+
+/// MP4 and QuickTime. The index gives the place of every frame, so a frame beyond the end of the file is missing.
+/// FFmpeg marks a frame that is cut.
+bool indexedFrameMissing(const FileBytes& file, AVStream* stream)
+{
+    for (int number = 0; number < avformat_index_get_entries_count(stream); ++number)
+    {
+        const auto* entry = avformat_index_get_entry(stream, number);
+        if (entry != nullptr && entry->pos > file.size() - entry->size)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// A fragmented MP4 describes its frames fragment by fragment. So it is also cut short when the file ends inside a
+/// box that starts another fragment.
+bool fragmentedMp4Cut(FileBytes& file)
+{
+    constexpr qint64 BOX_HEADER = 8;
+    constexpr std::array<QByteArrayView, 5> FRAGMENT_BOXES{"moof", "styp", "sidx", "prft", "emsg"};
+    bool fragmented = false;
+    for (qint64 at = 0; at < file.size();)
+    {
+        const auto header = file.read(at, 2 * BOX_HEADER);
+        // At least one letter of the type, because a size starts with zeros and may be padding.
+        const auto type =
+            QByteArrayView(header).sliced(std::min<qsizetype>(4, header.size())).first(std::clamp<qsizetype>(header.size() - 4, 0, 4));
+        const bool startsFragment =
+            !type.isEmpty() && std::ranges::any_of(FRAGMENT_BOXES, [type](QByteArrayView box) { return box.startsWith(type); });
+        if (header.size() < BOX_HEADER)
+        {
+            return fragmented && startsFragment;
+        }
+        auto length = static_cast<quint64>(qFromBigEndian<quint32>(header.constData()));
+        if (length == 1)
+        {
+            if (header.size() < 2 * BOX_HEADER)
+            {
+                return fragmented && startsFragment;
+            }
+            length = qFromBigEndian<quint64>(header.constData() + BOX_HEADER);
+        }
+        if (length < BOX_HEADER)
+        {
+            return false; // 0: the last box goes on to the end of the file. Otherwise this is not a box.
+        }
+        fragmented = fragmented || type == "moof";
+        if (std::cmp_greater(length, file.size() - at))
+        {
+            return fragmented && startsFragment;
+        }
+        at += static_cast<qint64>(length);
+    }
+    return false;
+}
+
+struct EbmlElement
+{
+    quint32 id = 0;
+    qint64 content = 0;
+    /// Nothing when the element's size is unknown, as in a file that was not finished or is streamed.
+    std::optional<qint64> end;
+};
+
+enum class EbmlError : std::uint8_t
+{
+    /// The file ends inside the element's header.
+    Incomplete,
+    /// There is no element here.
+    Invalid,
+};
+
+/// Reads the header of the Matroska element at an offset: its ID and its size. Each is a number whose length in
+/// bytes is one more than how many zero bits it starts with. An ID keeps its first one bit, and a size does not; a
+/// size with only one bits after it is unknown.
+std::expected<EbmlElement, EbmlError> ebmlElement(FileBytes& file, qint64 at)
+{
+    constexpr int LONGEST_ID = 4;
+    constexpr int LONGEST_SIZE = 8;
+    const auto bytes = file.read(at, LONGEST_ID + LONGEST_SIZE);
+    const auto lengthAt = [&bytes](qsizetype offset, int longest) -> std::expected<int, EbmlError>
+    {
+        if (offset >= bytes.size())
+        {
+            return std::unexpected(EbmlError::Incomplete);
+        }
+        const auto length = std::countl_zero(static_cast<std::uint8_t>(byteAt(bytes, offset))) + 1;
+        if (length > longest)
+        {
+            return std::unexpected(EbmlError::Invalid);
+        }
+        return length;
+    };
+    const auto idLength = lengthAt(0, LONGEST_ID);
+    if (!idLength)
+    {
+        return std::unexpected(idLength.error());
+    }
+    const auto sizeLength = lengthAt(*idLength, LONGEST_SIZE);
+    if (!sizeLength)
+    {
+        return std::unexpected(sizeLength.error());
+    }
+    const qsizetype headerLength = *idLength + *sizeLength;
+    if (bytes.size() < headerLength)
+    {
+        return std::unexpected(EbmlError::Incomplete);
+    }
+    EbmlElement element{.id = 0, .content = at + headerLength, .end = {}};
+    for (qsizetype offset = 0; offset < *idLength; ++offset)
+    {
+        element.id = (element.id << 8) | byteAt(bytes, offset);
+    }
+    const auto unknown = (std::uint64_t{1} << (7 * *sizeLength)) - 1;
+    std::uint64_t size = byteAt(bytes, *idLength) & (0xFFU >> *sizeLength);
+    for (qsizetype offset = *idLength + 1; offset < headerLength; ++offset)
+    {
+        size = (size << 8) | byteAt(bytes, offset);
+    }
+    // At most 56 bits, so this cannot overflow for any offset in a file.
+    if (size != unknown)
+    {
+        element.end = element.content + static_cast<qint64>(size);
+    }
+    return element;
+}
+
+/// Matroska and WebM. The file holds one segment, whose frames are in clusters, with its index and tags before or
+/// after them. A segment normally gives its size. When the file ends before that, or when the segment or a cluster
+/// was never given a size, this reads the elements to the end of the file, from `indexed` on if a cluster is there
+/// (the one with the last key frame). The index, tags and seek head can also come between clusters, so a complete one
+/// is passed over; only when the file ends in or right after such an element that follows the clusters are no frames
+/// missing.
+bool matroskaMovieCut(FileBytes& file, std::optional<qint64> indexed)
+{
+    constexpr quint32 EBML_HEADER = 0x1A45DFA3;
+    constexpr quint32 SEGMENT = 0x18538067;
+    constexpr quint32 CLUSTER = 0x1F43B675;
+    // Cluster timestamp, silent tracks, position, previous size, block, block group, encrypted block; then the
+    // elements that can be anywhere: padding and a checksum.
+    constexpr std::array<quint32, 9> IN_CLUSTER{0xE7, 0x5854, 0xA7, 0xAB, 0xA3, 0xA0, 0xAF, 0xEC, 0xBF};
+    // Seek head, information, tracks, index, attachments, chapters and tags.
+    constexpr std::array<quint32, 7> OTHER{0x114D9B74, 0x1549A966, 0x1654AE6B, 0x1C53BB6B, 0x1941A469, 0x1043A770, 0x1254C367};
+    const auto header = ebmlElement(file, 0);
+    if (!header || header->id != EBML_HEADER || !header->end)
+    {
+        return false;
+    }
+    const auto segment = ebmlElement(file, *header->end);
+    if (!segment || segment->id != SEGMENT || (segment->end && *segment->end <= file.size()))
+    {
+        return false;
+    }
+    const bool promisesMore = segment->end.has_value();
+    auto at = segment->content;
+    if (indexed)
+    {
+        const auto cluster = ebmlElement(file, *indexed);
+        if (cluster && cluster->id == CLUSTER)
+        {
+            at = *indexed;
+        }
+    }
+    bool clusters = false;
+    // The last element was one of OTHER, after clusters: if the file ends there, it is in what follows the frames.
+    bool afterFrames = false;
+    while (at < file.size())
+    {
+        const auto element = ebmlElement(file, at);
+        if (!element)
+        {
+            // Too few bytes for a header. Without a segment size, they must at least start a cluster, a block group,
+            // a block or a cluster timestamp.
+            const auto start = file.read(at, 4);
+            constexpr std::array<QByteArrayView, 4> WITH_FRAMES{"\x1F\x43\xB6\x75", "\xA0", "\xA3", "\xE7"};
+            const bool startsFrames =
+                !start.isEmpty() &&
+                std::ranges::any_of(WITH_FRAMES,
+                                    [&start](QByteArrayView id)
+                                    { return id.startsWith(QByteArrayView(start).first(std::min(id.size(), start.size()))); });
+            return (promisesMore && !afterFrames) || (clusters && element.error() == EbmlError::Incomplete && startsFrames);
+        }
+        if (element->id == CLUSTER)
+        {
+            clusters = true;
+            afterFrames = false;
+            if (!element->end)
+            {
+                at = element->content;
+                continue;
+            }
+        }
+        else if (std::ranges::contains(OTHER, element->id))
+        {
+            if (clusters)
+            {
+                afterFrames = true;
+                if (!element->end || *element->end > file.size())
+                {
+                    return false; // The file ends inside what follows the frames.
+                }
+            }
+        }
+        else if (!std::ranges::contains(IN_CLUSTER, element->id))
+        {
+            return promisesMore;
+        }
+        if (!element->end)
+        {
+            return promisesMore;
+        }
+        if (*element->end > file.size())
+        {
+            return promisesMore || clusters;
+        }
+        at = *element->end;
+    }
+    return promisesMore && !afterFrames;
+}
+
+/// AVI. The frames are in a list that gives its size, and an OpenDML file has several, each in its own RIFF list.
+/// The index comes after the frames, so a cut inside it loses none of them.
+bool aviMovieCut(FileBytes& file)
+{
+    constexpr qint64 LIST_HEADER = 12;
+    constexpr qint64 CHUNK_HEADER = 8;
+    // Sizes that FFmpeg and others write when they cannot come back to fill them in.
+    const auto unknown = [](quint32 size)
+    {
+        return size == 0 || size >= 0x7FFFFFFFU;
+    };
+    for (qint64 riff = 0;;)
+    {
+        const auto header = file.read(riff, LIST_HEADER);
+        const auto name = QByteArrayView(header).first(std::min<qsizetype>(4, header.size()));
+        if (name.isEmpty() || !QByteArrayView("RIFF").startsWith(name))
+        {
+            return false;
+        }
+        if (header.size() < LIST_HEADER)
+        {
+            return riff > 0;
+        }
+        const auto riffSize = qFromLittleEndian<quint32>(header.constData() + 4);
+        const auto riffEnd = unknown(riffSize) ? file.size() : riff + CHUNK_HEADER + riffSize + (riffSize & 1U);
+        for (auto at = riff + LIST_HEADER; at < riffEnd;)
+        {
+            const auto chunk = file.read(at, LIST_HEADER);
+            if (chunk.size() < LIST_HEADER)
+            {
+                return riff > 0;
+            }
+            if (chunk.startsWith('\0'))
+            {
+                return false; // Not a chunk.
+            }
+            const auto size = qFromLittleEndian<quint32>(chunk.constData() + 4);
+            if (chunk.startsWith("LIST") && chunk.endsWith("movi"))
+            {
+                if (unknown(size))
+                {
+                    return false;
+                }
+                if (size > file.size() - at - CHUNK_HEADER)
+                {
+                    return true;
+                }
+                break;
+            }
+            at += CHUNK_HEADER + size + (size & 1U);
+        }
+        if (unknown(riffSize))
+        {
+            return false;
+        }
+        riff = riffEnd;
+    }
+}
+
+/// ASF (Windows Media). The data object gives its size, and holds data packets of one fixed size, each with whole
+/// frames or parts of them. A live broadcast gives no size for the data. Nothing then follows the packets, so it is
+/// cut short when the file ends inside one. FFmpeg shortens a frame at a cut without marking it, so the last frame
+/// is known to be whole only when the file ends between two packets.
+ContainerEnd asfMovieEnd(FileBytes& file)
+{
+    constexpr char PACKET_START = '\x82'; // Two bytes of error correction data follow, as in every usual packet.
+    constexpr qint64 OBJECT_HEADER = 24;
+    constexpr qint64 FIRST_HEADER_OBJECT = 30;
+    constexpr qint64 DATA_HEADER = 50;
+    constexpr qint64 FLAGS = 88;
+    constexpr quint32 BROADCAST = 1;
+    constexpr quint64 SMALLEST_DATA = 100; // As in FFmpeg. A smaller size was never filled in.
+    const auto isObject = [](QByteArrayView bytes, const char* id)
+    {
+        return bytes.size() >= OBJECT_HEADER && bytes.first(16) == QByteArray::fromHex(id);
+    };
+    const auto sizeOf = [](const QByteArray& object)
+    {
+        return qFromLittleEndian<quint64>(object.constData() + 16);
+    };
+    const auto header = file.read(0, FIRST_HEADER_OBJECT);
+    if (!isObject(header, "3026b2758e66cf11a6d900aa0062ce6c") || sizeOf(header) >= static_cast<quint64>(file.size()))
+    {
+        return {};
+    }
+    const auto headerEnd = static_cast<qint64>(sizeOf(header));
+    quint32 packetSize = 0;
+    bool broadcast = false;
+    for (auto at = FIRST_HEADER_OBJECT; at < headerEnd;)
+    {
+        const auto object = file.read(at, FLAGS + 12);
+        if (object.size() < OBJECT_HEADER || sizeOf(object) < OBJECT_HEADER || sizeOf(object) > static_cast<quint64>(headerEnd - at))
+        {
+            return {};
+        }
+        // The file properties: flags, then the smallest and the largest packet size, which are equal.
+        if (isObject(object, "a1dcab8c47a9cf118ee400c00c205365") && object.size() == FLAGS + 12)
+        {
+            broadcast = (qFromLittleEndian<quint32>(object.constData() + FLAGS) & BROADCAST) != 0;
+            packetSize = qFromLittleEndian<quint32>(object.constData() + FLAGS + 8);
+        }
+        at += static_cast<qint64>(sizeOf(object));
+    }
+    const auto data = file.read(headerEnd, OBJECT_HEADER);
+    const auto packets = file.size() - headerEnd - DATA_HEADER;
+    if (!isObject(data, "3626b2758e66cf11a6d900aa0062ce6c") || packets <= 0)
+    {
+        return {};
+    }
+    const auto unfinished = packetSize > 0 ? packets % packetSize : 0;
+    const bool sizeKnown = !broadcast && sizeOf(data) >= SMALLEST_DATA;
+    const bool cut = sizeKnown ? sizeOf(data) > static_cast<quint64>(file.size() - headerEnd)
+                               : unfinished > 0 && file.read(file.size() - unfinished, 1).startsWith(PACKET_START);
+    return {.cut = cut, .lastFrameWhole = packetSize > 0 && unfinished == 0};
+}
+
+// The header of a Flash Video tag: its type, the length of its content (3 bytes), a time (4) and the stream ID (3).
+constexpr qint64 FLASH_TAG_HEADER = 11;
+constexpr unsigned FLASH_VIDEO = 9;
+constexpr std::array FLASH_TAG_TYPES{8U, FLASH_VIDEO, 18U}; // Audio, video and script data.
+
+/// The type of the Flash Video tag that has this header, or 0 if this is not a whole header. The stream ID is always
+/// 0. Other data after a movie rarely has that, but 3 of 32 random bytes have a tag's type, and a random length
+/// usually goes beyond the end of the file.
+unsigned flashTagType(const QByteArray& header)
+{
+    if (header.size() != FLASH_TAG_HEADER || !header.endsWith(QByteArray(3, '\0')))
+    {
+        return 0;
+    }
+    const auto type = byteAt(header, 0) & 0x1FU; // The upper bits are reserved or mark encryption.
+    return std::ranges::contains(FLASH_TAG_TYPES, type) ? type : 0U;
+}
+
+/// Whether the last bytes of a file, too few for a header, start a Flash Video tag. Such a short piece of other data
+/// can look like one more easily, so this asks for more: at least two bytes, a type without its upper bits, a
+/// length below 1 MiB, and only zeros in the part of the stream ID that is there.
+bool startsFlashTag(const QByteArray& bytes)
+{
+    constexpr qsizetype STREAM_ID = 8;
+    return bytes.size() >= 2 && std::ranges::contains(FLASH_TAG_TYPES, byteAt(bytes, 0)) && byteAt(bytes, 1) < 0x10U &&
+           std::ranges::all_of(bytes.sliced(std::min(bytes.size(), STREAM_ID)), [](char byte) { return byte == '\0'; });
+}
+
+/// Flash Video. The file is a series of tags, and each is followed by its length. FFmpeg marks a frame that is cut,
+/// but does not say that the file ends inside another kind of tag, a tag's header or the length after it. This
+/// reads the tags to the end of the file, from `indexed` on if a video tag is there (the last key frame).
+bool flashMovieCut(FileBytes& file, std::optional<qint64> indexed)
+{
+    constexpr qint64 LENGTH_FIELD = 4;
+    const auto header = file.read(0, 9);
+    if (header.size() < 9 || !header.startsWith("FLV"))
+    {
+        return false;
+    }
+    auto at = static_cast<qint64>(qFromBigEndian<quint32>(header.constData() + 5)) + LENGTH_FIELD;
+    if (indexed && flashTagType(file.read(*indexed, FLASH_TAG_HEADER)) == FLASH_VIDEO)
+    {
+        at = *indexed;
+    }
+    for (auto tag = file.read(at, FLASH_TAG_HEADER);;)
+    {
+        if (tag.size() < FLASH_TAG_HEADER)
+        {
+            return startsFlashTag(tag);
+        }
+        if (flashTagType(tag) == 0)
+        {
+            return false;
+        }
+        const auto length = FLASH_TAG_HEADER + (qFromBigEndian<quint32>(tag.constData()) & 0xFFFFFFU);
+        if (length > file.size() - at)
+        {
+            return true;
+        }
+        at += length;
+        // The length after this tag and the header of the next one, in one read.
+        const auto next = file.read(at, LENGTH_FIELD + FLASH_TAG_HEADER);
+        if (next.size() < LENGTH_FIELD)
+        {
+            std::array<char, LENGTH_FIELD> expected{};
+            qToBigEndian(static_cast<quint32>(length), expected.data());
+            return !next.isEmpty() && QByteArrayView(expected).startsWith(next);
+        }
+        at += LENGTH_FIELD;
+        tag = next.sliced(LENGTH_FIELD);
+    }
+}
+
+/// MPEG program stream. Following its parts from the start would read the whole of a large file, so this looks only
+/// near its end. A picture can go on in the next packet, so the last one is never known to be whole.
+bool programStreamCut(FileBytes& file)
+{
+    constexpr qint64 TAIL = qint64{256} * 1024; // Longer than any packet (65541 bytes) with the pack around it.
+    const auto tail = file.read(std::max<qint64>(0, file.size() - TAIL), TAIL);
+    return detail::checkProgramStreamTail(tail).cut;
+}
+
+/// MPEG transport stream: its last 256 KiB decide (detail::checkTransportStreamTail).
+ContainerEnd transportStreamEnd(FileBytes& file, int videoId)
+{
+    constexpr qint64 TAIL = qint64{256} * 1024;
+    const auto tail = detail::checkTransportStreamTail(file.read(std::max<qint64>(0, file.size() - TAIL), TAIL), videoId);
+    return {.cut = tail.cut, .lastFrameWhole = tail.lastPictureWhole};
+}
+
 } // namespace
 
 namespace detail
 {
+
+FileBytes::FileBytes(QFile& file) : FileBytes(file, file.size())
+{}
+
+FileBytes::FileBytes(QFile& file, qint64 size) : m_File(file), m_Size(size), m_Position(file.pos())
+{}
+
+FileBytes::~FileBytes()
+{
+    static_cast<void>(restore());
+}
+
+bool FileBytes::restore()
+{
+    // After a failed read, the reader does not use the file again (#477), so it is not moved back either. A move back that
+    // fails would leave FFmpeg reading at the wrong place, so it is a failed read too.
+    if (!std::exchange(m_Restored, true) && !m_ReadFailed && !m_File.seek(m_Position))
+    {
+        m_ReadFailed = true;
+    }
+    return !m_ReadFailed;
+}
+
+QByteArray FileBytes::read(qint64 offset, qint64 count)
+{
+    const auto available = std::min(count, m_Size - offset);
+    if (m_Failed || offset < 0 || available <= 0)
+    {
+        return {};
+    }
+    if (m_Reads == MAX_READS)
+    {
+        m_Failed = true;
+        return {};
+    }
+    ++m_Reads;
+    auto bytes = m_File.seek(offset) ? m_File.read(available) : QByteArray();
+    // As in readBytes(): Qt can return the bytes of a read that failed, with the error set (#477).
+    if (bytes.size() != available || m_File.error() != QFileDevice::NoError)
+    {
+        m_Failed = true;
+        m_ReadFailed = true;
+        return {};
+    }
+    return bytes;
+}
+
+bool partsShowCut(PartsOf container, FileBytes& file)
+{
+    switch (container)
+    {
+    case PartsOf::FragmentedMp4:
+        return fragmentedMp4Cut(file);
+    case PartsOf::Matroska:
+        return matroskaMovieCut(file, std::nullopt);
+    case PartsOf::Avi:
+        return aviMovieCut(file);
+    case PartsOf::Asf:
+        return asfMovieEnd(file).cut;
+    case PartsOf::Flash:
+        return flashMovieCut(file, std::nullopt);
+    }
+    return false;
+}
+
+TransportStreamTail checkTransportStreamTail(QByteArrayView view, int videoId)
+{
+    constexpr qsizetype PACKET = 188;
+    constexpr qsizetype PACKET_HEADER = 4;
+    constexpr qsizetype PES_START = 6; // Start code, stream and length, which does not count these bytes.
+    struct Layout
+    {
+        qsizetype size = 0;
+        /// How many bytes come before the packet itself.
+        qsizetype prefix = 0;
+    };
+    // Plain packets, packets after a timestamp (Blu-ray and AVCHD), and packets followed by a checksum.
+    constexpr std::array LAYOUTS{Layout{.size = 188}, Layout{.size = 192, .prefix = 4}, Layout{.size = 204}};
+    constexpr char SYNC = 0x47;
+    constexpr int CHECKED = 5;
+    constexpr int FEWEST = 3;
+    const auto packetsEndAt = [view](qsizetype end, const Layout& layout)
+    {
+        int found = 0;
+        for (auto at = end - layout.size; at >= 0 && found < CHECKED; at -= layout.size)
+        {
+            if (view.at(at + layout.prefix) != SYNC)
+            {
+                return false;
+            }
+            ++found;
+        }
+        return found >= FEWEST;
+    };
+    const auto packetId = [](QByteArrayView packet)
+    {
+        return static_cast<int>(((byteAt(packet, 1) & 0x1FU) << 8U) | byteAt(packet, 2));
+    };
+    const auto startsPes = [](QByteArrayView packet)
+    {
+        return (byteAt(packet, 1) & 0x40U) != 0;
+    };
+    for (const auto& layout : LAYOUTS)
+    {
+        for (qsizetype rest = 0; rest < layout.size; ++rest)
+        {
+            const auto end = view.size() - rest;
+            if (!packetsEndAt(end, layout))
+            {
+                continue;
+            }
+            // Back to where the last PES packet of the video starts, counting its bytes.
+            bool pesComplete = false;
+            qsizetype held = 0;
+            for (auto at = end - layout.size; at >= 0; at -= layout.size)
+            {
+                const auto packet = view.sliced(at + layout.prefix, PACKET);
+                if (packetId(packet) != videoId || (byteAt(packet, 3) & 0x10U) == 0)
+                {
+                    continue; // Another stream, or no data.
+                }
+                const auto skipped = (byteAt(packet, 3) & 0x20U) != 0 ? 1 + static_cast<qsizetype>(byteAt(packet, PACKET_HEADER)) : 0;
+                const auto data = packet.sliced(std::min(PACKET_HEADER + skipped, PACKET));
+                held += data.size();
+                if (startsPes(packet))
+                {
+                    // A length of 0 means that none is given, as is usual for video.
+                    const auto length = data.size() < PES_START ? 0 : static_cast<qsizetype>(qFromBigEndian<quint16>(data.data() + 4));
+                    if (length > 0 && held < PES_START + length)
+                    {
+                        return {.cut = true, .lastPictureWhole = false};
+                    }
+                    pesComplete = length > 0;
+                    break;
+                }
+            }
+            // The file ends inside a packet when another starts after the last whole one.
+            const auto partial = view.sliced(end);
+            const bool startsAnother = rest > layout.prefix && view.at(end + layout.prefix) == SYNC;
+            if (!startsAnother)
+            {
+                return {};
+            }
+            // A video PES packet starts with a picture, so the last picture is whole once its PES packet is: when it
+            // gave its length and all of it is here, or when the packet that the file ends in starts the next one.
+            // Bytes that fill up a packet (stuffing) prove nothing, because they may come in the middle of a picture.
+            const auto next = partial.sliced(layout.prefix);
+            const bool nextStarts = next.size() >= 3 && packetId(next) == videoId && startsPes(next);
+            return {.cut = true, .lastPictureWhole = pesComplete || nextStarts};
+        }
+    }
+    return {};
+}
+
+ProgramStreamTail checkProgramStreamTail(QByteArrayView tail)
+{
+    static constexpr QByteArrayView START_CODE("\0\0\1", 3);
+    constexpr unsigned END = 0xB9;
+    constexpr unsigned PACK = 0xBA;
+    // The length of the part at an offset, or nothing if none starts there. Where the file ends inside the fields
+    // that give the length, this is the smallest length, which is more than is left of the file.
+    const auto lengthAt = [tail](qsizetype at) -> std::optional<qsizetype>
+    {
+        const auto part = tail.sliced(at);
+        if (part.size() < 4 || !part.startsWith(START_CODE) || byteAt(part, 3) < END)
+        {
+            return std::nullopt;
+        }
+        if (byteAt(part, 3) == END)
+        {
+            return 4;
+        }
+        if (byteAt(part, 3) != PACK)
+        {
+            return part.size() < 6 ? 6 : 6 + static_cast<qsizetype>(qFromBigEndian<quint16>(part.data() + 4));
+        }
+        if (part.size() < 5 || (byteAt(part, 4) & 0xF0U) == 0x20U)
+        {
+            return 12; // MPEG-1
+        }
+        if ((byteAt(part, 4) & 0xC0U) != 0x40U)
+        {
+            return std::nullopt;
+        }
+        return part.size() < 14 ? 14 : 14 + static_cast<qsizetype>(byteAt(part, 13) & 0x07U); // MPEG-2, with stuffing
+    };
+    // The places from which the parts led nowhere. They lead nowhere from any earlier start too, so they are not
+    // followed again. The one exception is a start code that the file ends directly after, because it shows a cut
+    // only when a part leads to it. It is marked here without showing one only when it was itself the start. Starts
+    // are tried in order and parts only lead forward, so no later start leads back to it.
+    std::vector<bool> followed(static_cast<std::size_t>(tail.size()));
+    qsizetype places = 0;
+    for (auto start = tail.indexOf(START_CODE); start >= 0; start = tail.indexOf(START_CODE, start + 1))
+    {
+        for (auto at = start; !followed.at(static_cast<std::size_t>(at));)
+        {
+            followed.at(static_cast<std::size_t>(at)) = true;
+            ++places;
+            const auto length = lengthAt(at);
+            const auto left = tail.size() - at;
+            if (!length)
+            {
+                if (at > start && tail.sliced(at) == START_CODE)
+                {
+                    // The file ends after a start code, before the byte that says what it starts.
+                    return {.cut = true, .places = places};
+                }
+                break;
+            }
+            if (*length >= left)
+            {
+                return {.cut = *length > left, .places = places};
+            }
+            at += *length;
+        }
+    }
+    return {.cut = false, .places = places};
+}
 
 std::optional<RgbaLayout> paddedRgbaLayout(int width, int height)
 {
@@ -342,13 +1038,143 @@ QImage RgbaFrameConverter::convert(const AVFrame& frame)
 
 } // namespace detail
 
+int detail::readBytes(void* opaque, std::uint8_t* buffer, int size)
+{
+    auto& source = *static_cast<MovieSource*>(opaque);
+    if (source.failed)
+    {
+        return AVERROR(EIO);
+    }
+    auto& file = *source.file;
+    // Some file systems accept such a position, and refuse a read there. A size cannot decide this. The file can grow, and
+    // QFile can return an old size when the system cannot give the new one.
+    if (file.pos() >= POSITION_LIMIT)
+    {
+        return AVERROR_EOF;
+    }
+    const auto from = file.pos();
+    const auto read = file.read(reinterpret_cast<char*>(buffer), size);
+    // When a read fails after some bytes, QFile returns them, with or without the error. Without it, the next read goes on
+    // at the right byte or fails, so nothing is skipped.
+    if (read < 0 || file.error() != QFileDevice::NoError || (read == 0 && file.pos() < source.size))
+    {
+        source.failed = true;
+        return AVERROR(EIO);
+    }
+    // This read has reached the limit. The file has grown up to there, so the end would not be the end of the movie.
+    if (file.pos() >= POSITION_LIMIT)
+    {
+        source.failed = true;
+        return AVERROR(EIO);
+    }
+    if (read == 0)
+    {
+        // A read can also return fewer bytes before the end, so only one that returns none finds it.
+        source.endFound = source.endFound < 0 ? file.pos() : (std::min)(source.endFound, file.pos());
+        return AVERROR_EOF;
+    }
+    // The size can grow between a check and this read, so the bytes themselves show it.
+    if (source.endFound >= 0 && from + read > source.endFound)
+    {
+        source.grewPastEnd = true;
+    }
+    return static_cast<int>(read);
+}
+
+std::int64_t detail::seekBytes(void* opaque, std::int64_t offset, int whence)
+{
+    auto& source = *static_cast<MovieSource*>(opaque);
+    if (source.failed)
+    {
+        return AVERROR(EIO);
+    }
+    const auto mode = whence & ~AVSEEK_FORCE;
+    if (mode == AVSEEK_SIZE)
+    {
+        // The file can grow after it was opened. With an old size, the Matroska demuxer does not skip an element that ends
+        // behind it, and can find old data inside. A smaller size may be wrong. This decides nothing about failures.
+        return (std::max)(source.size, source.file->size());
+    }
+
+    // AVIO translates seeks into absolute positions. A demuxer can ask for a position before the start, from damaged
+    // data for example. That is refused, but no read has failed.
+    if (mode != SEEK_SET || offset < 0)
+    {
+        return AVERROR(EINVAL);
+    }
+    if (!source.file->seek(offset))
+    {
+        // Some file systems refuse large positions, and others accept them. One that refuses FIRST_REFUSABLE_SEEK has no
+        // larger files, so there, the movie was smaller than that when it was opened. A size of 0 is not known.
+        // If it is at least that large now, a failure is real. The present size can only lead to a failure, and never prevent one.
+        const bool smallFile = source.size > 0 && source.size < FIRST_REFUSABLE_SEEK && source.file->size() < FIRST_REFUSABLE_SEEK;
+        if (offset >= POSITION_LIMIT || (smallFile && offset >= FIRST_REFUSABLE_SEEK))
+        {
+            source.file->unsetError(); // A read from QFile's buffer would keep it, and look like a failure.
+            return AVERROR(EIO);
+        }
+        source.failed = true;
+        return AVERROR(EIO);
+    }
+    return offset;
+}
+
 struct VideoReader::Impl
 {
-    explicit Impl(const QString& path, VideoOrientation mode) : file(path)
+    Impl(std::unique_ptr<QFile> file, VideoOrientation orientationMode) : source{.file = std::move(file)}, mode(orientationMode)
     {
-        if (!file.open(QIODevice::ReadOnly))
+        if (!source.file || !source.file->open(QIODevice::ReadOnly))
         {
             throw VideoError("Could not open the video file.");
+        }
+        openMovie();
+    }
+
+    /// Opens the movie from the start of its file, with new FFmpeg state. If that fails, the reader cannot be used again.
+    void openMovie()
+    {
+        try
+        {
+            openMovieState();
+        }
+        catch (...)
+        {
+            source.failed = true;
+            throw;
+        }
+    }
+
+    void openMovieState()
+    {
+        codec.reset();
+        format.reset();
+        io.reset();
+        clock.reset();
+        nextOrdinal = 0;
+        positioned = false;
+        // What the last opening learned about the end of the movie (#415).
+        av_packet_unref(newest.get());
+        hasNewest = false;
+        packetsRead = 0;
+        lastSentMarked = false;
+        lastShown.reset();
+        lastKey = -1;
+        containerEnd.reset();
+        checkedFrom.reset();
+        afterSeek = false;
+        ended = false;
+        endFrames.clear();
+        cut.reset();
+        if (!source.file->seek(0))
+        {
+            throw VideoReadError("Could not read the video file.");
+        }
+        source.size = source.file->size();
+        source.endFound = -1;
+        source.grewPastEnd = false;
+        if (source.size >= detail::POSITION_LIMIT)
+        {
+            throw VideoError("The video file is too large.");
         }
 
         auto* buffer = static_cast<std::uint8_t*>(av_malloc(IO_BUFFER_SIZE));
@@ -356,7 +1182,7 @@ struct VideoReader::Impl
         {
             throw VideoError("Could not allocate the video I/O buffer.");
         }
-        io.reset(avio_alloc_context(buffer, IO_BUFFER_SIZE, 0, &file, readBytes, nullptr, seekBytes));
+        io.reset(avio_alloc_context(buffer, IO_BUFFER_SIZE, 0, &source, detail::readBytes, nullptr, detail::seekBytes));
         if (!io)
         {
             av_free(buffer);
@@ -375,11 +1201,14 @@ struct VideoReader::Impl
         requireSuccess(av_opt_set(format.get(), "format_whitelist", "mov,matroska,avi,asf,flv,mpeg,mpegts,ogg,rm,mxf,yuv4mpegpipe,wav", 0),
                        "Could not restrict movie formats");
         auto* input = format.release();
-        const auto name = file.fileName().toUtf8();
+        const auto name = source.file->fileName().toUtf8();
         const auto result = avformat_open_input(&input, name.constData(), nullptr, nullptr);
         format.reset(input);
+        requireReadable();
         requireSuccess(result, "Could not recognize the movie format");
-        requireSuccess(avformat_find_stream_info(format.get(), nullptr), "Could not read the movie streams");
+        const auto streams = avformat_find_stream_info(format.get(), nullptr);
+        requireReadable();
+        requireSuccess(streams, "Could not read the movie streams");
 
         const AVCodec* decoder = nullptr;
         streamIndex = av_find_best_stream(format.get(), AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
@@ -387,6 +1216,7 @@ struct VideoReader::Impl
         const auto* stream = format->streams[streamIndex];
         timeBase = stream->time_base;
         const auto* parameters = stream->codecpar;
+        orientation.reset();
         if (mode == VideoOrientation::Display)
         {
             orientation.emplace();
@@ -397,104 +1227,511 @@ struct VideoReader::Impl
             }
         }
         codec.reset(avcodec_alloc_context3(decoder));
-        if (!codec || !packet || !decoded)
+        if (!codec || !packet || !newest || !decoded)
         {
             throw VideoError("Could not allocate video decoding state.");
         }
         requireSuccess(avcodec_parameters_to_context(codec.get(), parameters), "Could not read the video codec parameters");
         codec->max_pixels = MAX_PIXELS;
+        codec->flags |= AV_CODEC_FLAG_COPY_OPAQUE; // Each frame says which packet it was decoded from.
         requireSuccess(avcodec_open2(codec.get(), decoder, nullptr), "Could not open the video decoder");
+        isProgramStream = std::string_view(format->iformat->name) == "mpeg";
+        isTransportStream = std::string_view(format->iformat->name) == "mpegts";
     }
 
-    void sendNextPacket()
+    /// Takes the decoder's next frame into `decoded`. False when it needs another packet or has been drained.
+    bool receiveFrame()
+    {
+        const auto result = avcodec_receive_frame(codec.get(), decoded.get());
+        if (result == AVERROR(EAGAIN) || result == AVERROR_EOF)
+        {
+            return false;
+        }
+        requireSuccess(result, "Could not decode the video frame");
+        return true;
+    }
+
+    /// Whether the file has grown past an end that a read found. A demuxer that read up to there can hold a packet that the
+    /// end cut short, and decode a wrong picture from it, with the right number and time (#482).
+    [[nodiscard]] bool grownPastEnd() const
+    {
+        return source.grewPastEnd || (source.endFound >= 0 && source.file->size() > source.endFound);
+    }
+
+    /// Called before and after each packet is read. Before the first frame or seek, the movie is opened again, but only a few
+    /// times for a file that keeps growing. After that, the reader cannot go on at the same place, so it is a read error, and
+    /// the caller can open the movie again (#477). Returns whether the movie was opened again.
+    bool requireUnchangedEnd()
+    {
+        if (!grownPastEnd())
+        {
+            return false;
+        }
+        if (!positioned && reopenings < MAX_REOPENINGS)
+        {
+            ++reopenings;
+            openMovie();
+            return true;
+        }
+        source.failed = true;
+        throw VideoReadError("The video file changed while it was read.");
+    }
+
+    /// Throws if reading the file has ever failed. Called after each FFmpeg call that can read, before its result
+    /// is used: FFmpeg can report success, or the end of the file, after a failed read.
+    void requireReadable() const
+    {
+        if (source.failed || !io || io->error < 0)
+        {
+            throw VideoReadError("Could not read the video file.");
+        }
+    }
+
+    /// Sends the decoder one video packet, except the last in the file. Until another packet is read, the newest
+    /// one may be the last, which may be cut short, so it is kept in `newest` (#415). False at the end of the file.
+    bool sendNextPacket()
     {
         for (;;)
         {
+            requireUnchangedEnd();
             const auto result = av_read_frame(format.get(), packet.get());
+            requireReadable();
+            // The packet can hold bytes from before and after the growth.
+            if (requireUnchangedEnd())
+            {
+                av_packet_unref(packet.get());
+                continue;
+            }
             if (result == AVERROR_EOF)
             {
-                requireSuccess(avcodec_send_packet(codec.get(), nullptr), "Could not drain the video decoder");
-                draining = true;
-                return;
+                return false;
             }
             requireSuccess(result, "Could not read the next video packet");
-            const bool video = packet->stream_index == streamIndex;
-            const auto sent = video ? avcodec_send_packet(codec.get(), packet.get()) : 0;
-            av_packet_unref(packet.get());
-            if (video)
+            if (packet->stream_index != streamIndex)
             {
+                av_packet_unref(packet.get());
+                continue;
+            }
+            if ((packet->flags & AV_PKT_FLAG_KEY) != 0)
+            {
+                lastKey = packet->pos;
+            }
+            packet->opaque = std::bit_cast<void*>(static_cast<std::uintptr_t>(++packetsRead));
+            std::swap(packet, newest);
+            if (std::exchange(hasNewest, true))
+            {
+                lastSentMarked = (packet->flags & AV_PKT_FLAG_CORRUPT) != 0;
+                const auto sent = avcodec_send_packet(codec.get(), packet.get());
+                av_packet_unref(packet.get());
                 requireSuccess(sent, "Could not submit the video packet");
-                return;
+                return true;
             }
         }
     }
 
-    QImage convertFrame()
+    /// The size that the container checks read up to: where a read found the end of the file, so that they see the bytes
+    /// that the demuxer read, also if the file has grown since (#482).
+    [[nodiscard]] qint64 checkedSize() const
     {
-        const auto width = decoded->width;
-        const auto height = decoded->height;
+        return source.endFound >= 0 ? source.endFound : source.file->size();
+    }
+
+    /// After a container check: a read of the file that failed is a failure of the reader (#477).
+    void requireCheckReadable(FileBytes& bytes)
+    {
+        if (!bytes.restore())
+        {
+            source.failed = true;
+        }
+        requireReadable();
+    }
+
+    /// What the container shows about the end of the file. Call it once the demuxer has reached the end.
+    ContainerEnd readContainerEnd()
+    {
+        auto* stream = format->streams[streamIndex];
+        const std::string_view name = format->iformat->name;
+        const auto start = name == "matroska,webm" || name == "flv" ? lastKeyPlace(stream, lastKey) : std::nullopt;
+        if (!containerEnd || start != checkedFrom)
+        {
+            checkedFrom = start;
+            FileBytes bytes(*source.file, checkedSize());
+            ContainerEnd end;
+            if (name == "mov,mp4,m4a,3gp,3g2,mj2")
+            {
+                end.cut = indexedFrameMissing(bytes, stream) || fragmentedMp4Cut(bytes);
+            }
+            else if (name == "matroska,webm")
+            {
+                end.cut = matroskaMovieCut(bytes, start);
+            }
+            else if (name == "avi")
+            {
+                end.cut = aviMovieCut(bytes);
+            }
+            else if (name == "asf")
+            {
+                end = asfMovieEnd(bytes);
+            }
+            else if (name == "flv")
+            {
+                end.cut = flashMovieCut(bytes, start);
+            }
+            else if (isProgramStream)
+            {
+                end = {.cut = programStreamCut(bytes), .lastFrameWhole = false};
+            }
+            else if (isTransportStream)
+            {
+                end = transportStreamEnd(bytes, stream->id);
+            }
+            requireCheckReadable(bytes);
+            containerEnd = bytes.failed() ? ContainerEnd{} : end;
+        }
+        return *containerEnd;
+    }
+
+    /// Whether the newest packet is not from a frame of a Flash movie, although FFmpeg takes it for an incomplete one.
+    /// FFmpeg does not check a tag's stream ID, so it takes other data after the movie that otherwise starts like a
+    /// video tag in the movie's codec for a frame. And if the file ends inside a tag's header, it can take the last
+    /// bytes of that for a frame. flashMovieCut() decides whether either shows a cut. The packet's position is where
+    /// FFmpeg found the header.
+    bool newestIsNoFrame()
+    {
+        if (!hasNewest || (newest->flags & AV_PKT_FLAG_CORRUPT) == 0 || newest->pos < 0 || std::string_view(format->iformat->name) != "flv")
+        {
+            return false;
+        }
+        FileBytes bytes(*source.file, checkedSize());
+        const auto header = bytes.read(newest->pos, FLASH_TAG_HEADER);
+        requireCheckReadable(bytes);
+        // Without a video tag's type, the position is not that of a header, and shows nothing.
+        return !header.isEmpty() && (byteAt(header, 0) & 0x1FU) == FLASH_VIDEO && flashTagType(header) == 0;
+    }
+
+    using FramePointer = std::unique_ptr<AVFrame, FreeFrame>;
+
+    /// Collects the frames that the decoder returns for the last packets, until it needs another or is drained.
+    void collectEndFrames(bool heldBack, std::deque<FramePointer>& frames, std::vector<detail::EndFrame>& described)
+    {
+        while (receiveFrame())
+        {
+            FramePointer frame(av_frame_alloc());
+            if (!frame)
+            {
+                throw VideoError("Could not allocate video decoding state.");
+            }
+            av_frame_move_ref(frame.get(), decoded.get());
+            described.push_back(describe(*frame, heldBack));
+            frames.push_back(std::move(frame));
+        }
+    }
+
+    /// Decodes the rest of the movie and puts the frames of it that are shown in `endFrames` (#415), once it is
+    /// decided which those are. An incomplete last packet is not decoded at all, so that it cannot affect another
+    /// frame. The decoder keeps only a few frames back, and they are in its memory already, so holding them here
+    /// takes no more.
+    void readEnd()
+    {
+        ended = true;
+        const auto container = readContainerEnd();
+        const bool isMpegStream = isProgramStream || isTransportStream;
+        const bool isMpegVideo = codec->codec_id == AV_CODEC_ID_MPEG1VIDEO || codec->codec_id == AV_CODEC_ID_MPEG2VIDEO;
+        detail::MovieEnd end{.framesHaveSizes = !isMpegStream, .fixedFrameRate = isMpegStream && isMpegVideo, .afterSeek = afterSeek};
+        if (newestIsNoFrame())
+        {
+            av_packet_unref(newest.get());
+            hasNewest = false;
+        }
+        // A packet is marked when some of its data is missing, as where the file ended before all of it could be
+        // read. If a parser splits that data into frames, as it does for MPEG-1 in QuickTime, the mark is on the
+        // frame before the last one instead. That frame may have been damaged on its own, unless the file is cut.
+        const bool newestMarked = hasNewest && (newest->flags & AV_PKT_FLAG_CORRUPT) != 0;
+        const bool marked = newestMarked || (lastSentMarked && container.cut);
+        // An AVI file that has as many frames as its header promises misses none, even if its list of frames gives
+        // a wrong size. FFmpeg numbers the frames from 0 in their decoding times.
+        const auto promised = format->streams[streamIndex]->nb_frames;
+        const bool allThere = std::string_view(format->iformat->name) == "avi" && promised > 0 && hasNewest && newest->dts == promised - 1;
+        end.cut = marked || (container.cut && !allThere);
+        const bool incomplete = hasNewest && (marked || (end.cut && !container.lastFrameWhole));
+
+        int dropped = 0;
+        std::deque<FramePointer> frames;
+        std::vector<detail::EndFrame> described;
+        if (incomplete)
+        {
+            ++dropped;
+        }
+        else if (hasNewest)
+        {
+            end.lastPacket = packetsRead;
+            const auto sent = avcodec_send_packet(codec.get(), newest.get());
+            if (sent == AVERROR_INVALIDDATA && !end.framesHaveSizes)
+            {
+                end.lastPacketRejected = true;
+                ++dropped;
+            }
+            else
+            {
+                requireSuccess(sent, "Could not submit the video packet");
+            }
+            collectEndFrames(false, frames, described);
+        }
+        av_packet_unref(newest.get());
+        hasNewest = false;
+        requireSuccess(avcodec_send_packet(codec.get(), nullptr), "Could not drain the video decoder");
+        collectEndFrames(true, frames, described);
+
+        const auto decision = detail::decideEnd(described, lastShown, end);
+        dropped += static_cast<int>(frames.size() - decision.kept);
+        frames.resize(decision.kept);
+        endFrames = std::move(frames);
+        if (decision.reason)
+        {
+            cut = {.reason = *decision.reason, .framesKept = static_cast<int>(nextOrdinal + decision.kept), .framesDropped = dropped};
+        }
+    }
+
+    QImage convertFrame(const AVFrame& frame)
+    {
+        const auto width = frame.width;
+        const auto height = frame.height;
         if (width <= 0 || height <= 0 || static_cast<std::int64_t>(width) * height > MAX_PIXELS)
         {
             throw VideoError("The video frame dimensions are unsupported.");
         }
-        auto image = converter.convert(*decoded);
+        auto image = converter.convert(frame);
         if (!orientation)
         {
             return image;
         }
         auto transform = *orientation;
-        if (const auto* side = av_frame_get_side_data(decoded.get(), AV_FRAME_DATA_DISPLAYMATRIX))
+        if (const auto* side = av_frame_get_side_data(&frame, AV_FRAME_DATA_DISPLAYMATRIX))
         {
             transform = displayOrientation(side->data, side->size).value_or(transform);
         }
         return transform.isIdentity() ? image : image.transformed(transform);
     }
 
-    MovieFrame takeFrame(bool convertPixels)
+    static detail::EndFrame describe(const AVFrame& frame, bool heldBack)
     {
-        std::optional<std::chrono::nanoseconds> time;
         std::optional<std::int64_t> ticks;
-        if (decoded->best_effort_timestamp != AV_NOPTS_VALUE)
+        if (frame.best_effort_timestamp != AV_NOPTS_VALUE)
         {
-            ticks = decoded->best_effort_timestamp;
-            time.emplace(av_rescale_q(*ticks, timeBase, AVRational{.num = 1, .den = 1'000'000'000}));
+            ticks = frame.best_effort_timestamp;
         }
-        return {.ordinal = nextOrdinal++,
-                .presentationTime = time,
-                .presentationTicks = ticks,
-                .image = convertPixels ? convertFrame() : QImage{}};
+        // AVFrame::duration is the frame's packet duration in ticks of the time base, or 0 when unknown.
+        return {.ticks = ticks,
+                .duration = frame.duration,
+                .packet = std::bit_cast<std::uintptr_t>(frame.opaque),
+                .damaged = frame.decode_error_flags != 0 || (frame.flags & AV_FRAME_FLAG_CORRUPT) != 0,
+                .heldBack = heldBack,
+                .repeatedFields = frame.repeat_pict};
     }
 
-    QFile file;
+    MovieFrame takeFrame(const AVFrame& frame, bool convertPixels)
+    {
+        std::optional<std::chrono::nanoseconds> time;
+        const auto shown = describe(frame, false);
+        const auto stamp = clock.next(shown.ticks, shown.duration);
+        if (stamp.ticks)
+        {
+            time.emplace(av_rescale_q(*stamp.ticks, timeBase, AVRational{.num = 1, .den = 1'000'000'000}));
+        }
+        lastShown = shown;
+        return {.ordinal = nextOrdinal++,
+                .presentationTime = time,
+                .presentationTicks = stamp.ticks,
+                .timeDerived = stamp.derived,
+                .contradictsDerived = stamp.contradictsDerived,
+                .image = convertPixels ? convertFrame(frame) : QImage{}};
+    }
+
+    // Ordered by size, to keep the padding small.
     std::unique_ptr<AVIOContext, CloseIo> io;
     std::unique_ptr<AVFormatContext, CloseFormat> format;
     std::unique_ptr<AVCodecContext, FreeCodec> codec;
     std::unique_ptr<AVPacket, FreePacket> packet{av_packet_alloc()};
     std::unique_ptr<AVFrame, FreeFrame> decoded{av_frame_alloc()};
+    std::uint64_t nextOrdinal = 0;
+    /// The newest video packet, not sent to the decoder yet, when `hasNewest` says that there is one (#415).
+    std::unique_ptr<AVPacket, FreePacket> newest{av_packet_alloc()};
+    /// How many video packets were read since the movie was opened. A packet's number is its AVPacket::opaque.
+    std::uint64_t packetsRead = 0;
+    /// Where the last video packet with a key frame was in the file, or -1.
+    std::int64_t lastKey = -1;
+    /// Where the container check started; see `containerEnd`.
+    std::optional<qint64> checkedFrom;
+    PresentationClock clock;
+    detail::MovieSource source;
+    /// What is left to show once the demuxer has reached the end of the file (`ended`).
+    std::deque<FramePointer> endFrames;
     detail::RgbaFrameConverter converter;
-    AVRational timeBase{};
+    std::optional<detail::EndFrame> lastShown;
     std::optional<QTransform> orientation;
     int streamIndex = -1;
-    std::uint64_t nextOrdinal = 0;
-    bool draining = false;
+    /// How often the movie was opened again because its file grew (#482).
+    int reopenings = 0;
+    AVRational timeBase{};
+    std::optional<MovieCut> cut;
+    bool isProgramStream = false;
+    bool isTransportStream = false;
+    bool hasNewest = false;
+    /// The packet sent last was marked as corrupt.
+    bool lastSentMarked = false;
+    bool afterSeek = false;
+    /// The demuxer reached the end of the file. What is left to show is in `endFrames`.
+    bool ended = false;
+    VideoOrientation mode;
+    /// Whether a frame was returned or a seek was made since the movie was opened.
+    bool positioned = false;
+    /// What the container shows, once it was needed. Its check starts at `checkedFrom`, which changes only if the reader
+    /// reached the end before without reading the last key frame, as when a seek led to no frame.
+    std::optional<ContainerEnd> containerEnd;
+    static constexpr int MAX_REOPENINGS = 8;
 };
 
-VideoReader::VideoReader(const QString& path, VideoOrientation orientation) : m_Impl(std::make_unique<Impl>(path, orientation))
+PresentationClock::Stamp PresentationClock::next(std::optional<std::int64_t> decoderTicks, std::int64_t durationTicks) noexcept
+{
+    Stamp stamp{.ticks = decoderTicks};
+    bool onCadence = false;
+    if (decoderTicks)
+    {
+        onCadence = m_PreviousEnd == decoderTicks;
+        stamp.contradictsDerived = m_PreviousDerived && !onCadence;
+    }
+    else if (m_PreviousEnd && m_PreviousOnCadence)
+    {
+        stamp = {.ticks = m_PreviousEnd, .derived = true};
+        onCadence = true;
+    }
+    m_PreviousOnCadence = onCadence;
+    m_PreviousDerived = stamp.derived;
+    m_PreviousEnd = endTicks(stamp.ticks, durationTicks);
+    return stamp;
+}
+
+void PresentationClock::reset() noexcept
+{
+    m_PreviousEnd.reset();
+    m_PreviousOnCadence = false;
+    m_PreviousDerived = false;
+}
+
+detail::EndDecision detail::decideEnd(std::span<const EndFrame> frames, const std::optional<EndFrame>& previous, const MovieEnd& end)
+{
+    const auto before = [frames, &previous](std::size_t number) -> const EndFrame*
+    {
+        if (number > 0)
+        {
+            return &frames[number - 1];
+        }
+        return previous ? &*previous : nullptr;
+    };
+    const auto damaged = static_cast<std::size_t>(std::ranges::distance(
+        frames.begin(),
+        std::ranges::find_if(frames, [&end](const EndFrame& frame) { return frame.damaged && frame.packet == end.lastPacket; })));
+    bool lastFrameDamaged = false;
+    if (damaged < frames.size() && !end.framesHaveSizes)
+    {
+        const auto* earlier = before(damaged);
+        lastFrameDamaged = earlier == nullptr || !earlier->damaged;
+    }
+    const bool cut = end.cut || end.lastPacketRejected || lastFrameDamaged;
+    std::optional<MovieCutReason> reason;
+    if (cut)
+    {
+        reason = end.cut ? MovieCutReason::FileEndsEarly : MovieCutReason::LastFrameDamaged;
+    }
+    for (std::size_t number = 0; number < frames.size(); ++number)
+    {
+        const auto& frame = frames[number];
+        const auto* earlier = before(number);
+        if (lastFrameDamaged && number == damaged)
+        {
+            return {.kept = number, .reason = reason};
+        }
+        if (!frame.heldBack)
+        {
+            continue;
+        }
+        const auto earlierEnd = earlier != nullptr ? endTicks(earlier->ticks, earlier->duration) : std::nullopt;
+        if (cut)
+        {
+            if (!earlierEnd || frame.ticks != earlierEnd)
+            {
+                return {.kept = number, .reason = reason};
+            }
+        }
+        else if (end.fixedFrameRate)
+        {
+            bool missing = false;
+            if (earlier == nullptr)
+            {
+                missing = end.afterSeek && frame.packet != end.lastPacket;
+            }
+            else
+            {
+                const auto latestEnd = latestEndTicks(*earlier);
+                const auto nextEnd = endTicks(latestEnd, earlier->duration);
+                if (latestEnd && nextEnd && frame.ticks)
+                {
+                    missing = earlier->packet > frame.packet && *frame.ticks > *latestEnd && *frame.ticks >= *nextEnd - 1;
+                }
+            }
+            if (missing)
+            {
+                return {.kept = number, .reason = MovieCutReason::FrameMissing};
+            }
+        }
+    }
+    return {.kept = frames.size(), .reason = reason};
+}
+
+VideoReader::VideoReader(const QString& path, VideoOrientation orientation) : VideoReader(std::make_unique<QFile>(path), orientation)
+{}
+
+VideoReader::VideoReader(std::unique_ptr<QFile> file, VideoOrientation orientation)
+    : m_Impl(std::make_unique<Impl>(std::move(file), orientation))
 {}
 
 VideoReader::~VideoReader() = default;
 
 bool VideoReader::seekTo(std::chrono::nanoseconds time)
 {
+    m_Impl->requireReadable();
+    // A seek starts anew, so the movie can be opened again without losing a frame. Without this, the next packet would be
+    // a read error.
+    if (m_Impl->grownPastEnd())
+    {
+        m_Impl->openMovie();
+    }
     const auto timestamp = av_rescale_q(time.count(), AVRational{.num = 1, .den = 1'000'000'000}, m_Impl->timeBase);
-    if (av_seek_frame(m_Impl->format.get(), m_Impl->streamIndex, timestamp, AVSEEK_FLAG_BACKWARD) < 0)
+    const auto result = av_seek_frame(m_Impl->format.get(), m_Impl->streamIndex, timestamp, AVSEEK_FLAG_BACKWARD);
+    m_Impl->requireReadable();
+    if (result < 0)
     {
         return false;
     }
     avcodec_flush_buffers(m_Impl->codec.get());
-    m_Impl->draining = false;
+    av_packet_unref(m_Impl->newest.get());
+    m_Impl->hasNewest = false;
+    m_Impl->lastSentMarked = false;
+    m_Impl->lastShown.reset();
+    m_Impl->afterSeek = true;
+    m_Impl->ended = false;
+    m_Impl->endFrames.clear();
+    m_Impl->cut.reset();
+    m_Impl->clock.reset();
     m_Impl->nextOrdinal = 0;
+    // Opening the movie again would start at its beginning, so growth from here on is a read error.
+    m_Impl->positioned = true;
     return true;
+}
+
+std::optional<MovieCut> VideoReader::cut() const noexcept
+{
+    return m_Impl->cut;
 }
 
 FrameTimeBase VideoReader::timeBase() const noexcept
@@ -515,20 +1752,29 @@ std::optional<MovieFrame> VideoReader::skipNext()
 
 std::optional<MovieFrame> VideoReader::decodeNext(bool convertPixels)
 {
-    for (;;)
+    // Not even the frames that the decoder already holds are returned after a failed read.
+    m_Impl->requireReadable();
+    while (!m_Impl->ended)
     {
-        const auto result = avcodec_receive_frame(m_Impl->codec.get(), m_Impl->decoded.get());
-        if (result == AVERROR_EOF)
+        if (m_Impl->receiveFrame())
         {
-            return std::nullopt;
+            // From here on, a file that grows is a read error: opening the movie again would start at its beginning.
+            m_Impl->positioned = true;
+            return m_Impl->takeFrame(*m_Impl->decoded, convertPixels);
         }
-        if (result != AVERROR(EAGAIN) || m_Impl->draining)
+        if (!m_Impl->sendNextPacket())
         {
-            requireSuccess(result, "Could not decode the video frame");
-            return m_Impl->takeFrame(convertPixels);
+            m_Impl->readEnd();
         }
-        m_Impl->sendNextPacket();
     }
+    if (m_Impl->endFrames.empty())
+    {
+        return std::nullopt;
+    }
+    const auto frame = std::move(m_Impl->endFrames.front());
+    m_Impl->endFrames.pop_front();
+    m_Impl->positioned = true;
+    return m_Impl->takeFrame(*frame, convertPixels);
 }
 
 std::shared_ptr<const MovieTimeline> retainMovieTimeline(const QString& path, VideoOrientation orientation, MovieIndex& index)
@@ -539,7 +1785,8 @@ std::shared_ptr<const MovieTimeline> retainMovieTimeline(const QString& path, Vi
                                                                .modifiedMsecs = file.lastModified().toMSecsSinceEpoch(),
                                                                .displayOrientation = orientation == VideoOrientation::Display,
                                                                .frameCount = index.frameCount,
-                                                               .presentationTimes = std::move(index.presentationTimes)});
+                                                               .presentationTimes = std::move(index.presentationTimes),
+                                                               .cut = index.cut});
 }
 
 bool matchesMovieTimeline(const MovieTimeline& timeline, const QString& path, VideoOrientation orientation)
@@ -551,9 +1798,119 @@ bool matchesMovieTimeline(const MovieTimeline& timeline, const QString& path, Vi
            timeline.displayOrientation == (orientation == VideoOrientation::Display);
 }
 
+detail::MovieIndexBuilder::MovieIndexBuilder(FrameTimeBase timeBase)
+    : m_TimeBase(timeBase), m_Precision({.numerator = timeBase.numerator, .denominator = timeBase.denominator})
+{}
+
+void detail::MovieIndexBuilder::endCompleteSeries()
+{
+    if (m_Index.untimedFrames.empty())
+    {
+        m_Index.knownTimes.assign(m_Index.presentationTimes.begin(), m_Index.presentationTimes.end());
+        m_Index.frameTimes.clear();
+        m_Index.presentationTimes.clear();
+    }
+}
+
+void detail::MovieIndexBuilder::withdrawDerivedRun()
+{
+    if (m_DerivedRun == 0)
+    {
+        return;
+    }
+    endCompleteSeries();
+    for (int number = m_Index.frameCount - m_DerivedRun; number < m_Index.frameCount; ++number)
+    {
+        m_Index.knownTimes.at(static_cast<std::size_t>(number)).reset();
+        m_Index.untimedFrames.push_back(number);
+    }
+    m_Index.derivedTimes -= m_DerivedRun;
+    m_Latest = m_LatestBeforeRun;
+    m_DerivedRun = 0;
+}
+
+void detail::MovieIndexBuilder::add(const MovieFrame& frame)
+{
+    if (!m_Ordered)
+    {
+        ++m_Index.frameCount;
+        return;
+    }
+    const bool timed = frame.presentationTime && frame.presentationTicks;
+    if (!timed || frame.contradictsDerived)
+    {
+        // Nothing confirms the derived times directly before this frame.
+        withdrawDerivedRun();
+    }
+    const auto ordinal = m_Index.frameCount++;
+    if (!timed)
+    {
+        // This frame's time is unknown; the others keep theirs (#414).
+        endCompleteSeries();
+        m_Index.untimedFrames.push_back(ordinal);
+        m_Index.knownTimes.emplace_back();
+        return;
+    }
+    const auto seconds = std::chrono::duration<double>(*frame.presentationTime).count();
+    m_Start = m_Start.value_or(seconds);
+    const auto relative = seconds - *m_Start;
+    if (m_Latest && !(relative > *m_Latest))
+    {
+        m_Ordered = false;
+        m_DerivedRun = 0;
+        m_Index.frameTimes.clear();
+        m_Index.presentationTimes.clear();
+        m_Index.untimedFrames.clear();
+        m_Index.knownTimes.clear();
+        m_Index.derivedTimes = 0;
+        return;
+    }
+    if (!frame.timeDerived)
+    {
+        m_DerivedRun = 0;
+    }
+    else
+    {
+        if (m_DerivedRun == 0)
+        {
+            m_LatestBeforeRun = m_Latest;
+        }
+        ++m_DerivedRun;
+        ++m_Index.derivedTimes;
+    }
+    m_Latest = relative;
+    if (m_Index.untimedFrames.empty())
+    {
+        m_Index.frameTimes.push_back(relative);
+        m_Index.presentationTimes.push_back(*frame.presentationTime);
+        m_Precision.add(*frame.presentationTicks);
+    }
+    else
+    {
+        m_Index.knownTimes.emplace_back(*frame.presentationTime);
+    }
+}
+
+MovieIndex detail::MovieIndexBuilder::finish()
+{
+    if (m_DerivedRun > MAX_UNCHECKED_DERIVED_FRAMES)
+    {
+        withdrawDerivedRun();
+    }
+    // The time base and the precision inferred from the timestamps (#335) describe the frame times, so they are
+    // known exactly when the frame times are.
+    if (!m_Index.frameTimes.empty() && m_TimeBase.known())
+    {
+        const auto inferred = m_Precision.precision();
+        m_Index.timeBase = m_TimeBase;
+        m_Index.timeBase.precisionNumerator = inferred.numerator;
+        m_Index.timeBase.precisionDenominator = inferred.denominator;
+    }
+    return std::move(m_Index);
+}
+
 MovieIndex buildMovieIndex(const QString& path, VideoOrientation orientation, const std::atomic_bool& cancelled)
 {
-    constexpr int MAX_INDEXED_FRAMES = 2'000'000;
     if (cancelled)
     {
         return {};
@@ -561,54 +1918,34 @@ MovieIndex buildMovieIndex(const QString& path, VideoOrientation orientation, co
     try
     {
         VideoReader reader(path, orientation);
-        MovieIndex index;
-        const auto timeBase = reader.timeBase();
-        science::TimestampPrecision precision({.numerator = timeBase.numerator, .denominator = timeBase.denominator});
-        std::optional<double> start;
-        bool hasTiming = true;
+        return buildMovieIndex(reader, cancelled);
+    }
+    catch (const VideoError&)
+    {
+        return {};
+    }
+}
+
+MovieIndex buildMovieIndex(VideoReader& reader, const std::atomic_bool& cancelled)
+{
+    constexpr int MAX_INDEXED_FRAMES = 2'000'000;
+    try
+    {
+        detail::MovieIndexBuilder builder(reader.timeBase());
         while (!cancelled)
         {
-            const auto frame = index.frameCount == 0 ? reader.readNext() : reader.skipNext();
+            const auto frame = builder.frameCount() == 0 ? reader.readNext() : reader.skipNext();
             if (!frame)
             {
-                // The time base and the precision inferred from the timestamps (#335) describe the frame times, so
-                // they are known exactly when the frame times are.
-                if (!index.frameTimes.empty() && timeBase.known())
-                {
-                    const auto inferred = precision.precision();
-                    index.timeBase = timeBase;
-                    index.timeBase.precisionNumerator = inferred.numerator;
-                    index.timeBase.precisionDenominator = inferred.denominator;
-                }
+                auto index = builder.finish();
+                index.cut = reader.cut();
                 return index;
             }
-            if (index.frameCount == MAX_INDEXED_FRAMES)
+            if (builder.frameCount() == MAX_INDEXED_FRAMES)
             {
                 return {};
             }
-            ++index.frameCount;
-            if (hasTiming)
-            {
-                if (frame->presentationTime && frame->presentationTicks)
-                {
-                    const auto seconds = std::chrono::duration<double>(*frame->presentationTime).count();
-                    start = start.value_or(seconds);
-                    const auto relative = seconds - *start;
-                    hasTiming = index.frameTimes.empty() || relative > index.frameTimes.back();
-                    index.frameTimes.push_back(relative);
-                    index.presentationTimes.push_back(*frame->presentationTime);
-                    precision.add(*frame->presentationTicks);
-                }
-                else
-                {
-                    hasTiming = false;
-                }
-                if (!hasTiming)
-                {
-                    index.frameTimes.clear();
-                    index.presentationTimes.clear();
-                }
-            }
+            builder.add(*frame);
         }
     }
     catch (const VideoError&)

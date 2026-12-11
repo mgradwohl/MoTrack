@@ -453,29 +453,11 @@ PartsEdit clipState(const std::function<void(model::ClipState&)>& edit)
     };
 }
 
-/// Swaps the first and last point masses (or vectors) in the track list.
-PartsEdit swapEnds(model::Family family)
-{
-    return [family](model::DocumentParts& parts)
-    {
-        std::vector<std::size_t> positions;
-        for (std::size_t index = 0; index < parts.trackOrder.size(); ++index)
-        {
-            if (slotOf(parts, parts.trackOrder[index]).family() == family)
-            {
-                positions.push_back(index);
-            }
-        }
-        std::swap(parts.trackOrder[positions.front()], parts.trackOrder[positions.back()]);
-    };
-}
-
 /// Takes a created track out of the document, as erasing it from the project does.
 PartsEdit eraseTrack(motrack::TrackId id)
 {
     return [id](model::DocumentParts& parts)
     {
-        std::erase(parts.trackOrder, model::ObjectId{id});
         std::erase_if(parts.objects, [&](const model::ObjectSlot& object) { return object.id == model::ObjectId{id}; });
     };
 }
@@ -503,9 +485,6 @@ PartsEdit appendPointMass(const motrack::PointMass& added)
                                  .role = model::Role::Track,
                                  .className = std::string(motrack::tracker::POINT_MASS_CLASS),
                                  .value = std::make_shared<const model::TypedValue>(std::move(state))});
-        const auto last = std::ranges::find_if(parts.trackOrder,
-                                               [&](model::ObjectId id) { return slotOf(parts, id).family() != model::Family::PointMass; });
-        parts.trackOrder.insert(last, model::ObjectId{track.id});
         parts.nextObjectId = std::max(parts.nextObjectId, track.id + 1);
     };
 }
@@ -528,7 +507,6 @@ PartsEdit appendVector(const motrack::VectorTrack& added)
                                  .role = model::Role::Track,
                                  .className = std::string(motrack::tracker::VECTOR_CLASS),
                                  .value = std::make_shared<const model::TypedValue>(std::move(state))});
-        parts.trackOrder.push_back(model::ObjectId{track.id});
     };
 }
 
@@ -546,6 +524,13 @@ PartsEdit unsupportedTracks(std::vector<std::string> classes)
                                      .value = std::make_shared<const model::TypedValue>(model::UnknownState{})});
         }
     };
+}
+
+/// Returns a track taken out of the reduced project to where the export order lists it: after the tracks of lower
+/// identity. A typed document stores no list order, so the reference project is kept in the same order.
+template <typename Track> void putInOrder(std::vector<Track>& tracks, const Track& track)
+{
+    tracks.insert(std::ranges::lower_bound(tracks, track.id, {}, &Track::id), track);
 }
 
 TEST(HistoryParity, KeepsIndependentSaveTargetsAcrossUndoRedoAndNewHistoryBranches)
@@ -573,71 +558,87 @@ TEST(HistoryParity, KeepsIndependentSaveTargetsAcrossUndoRedoAndNewHistoryBranch
     EXPECT_FALSE(twin.isModified(motrack::SaveTarget::Tracker));
 }
 
-TEST(HistoryParity, PointMassCommandsFollowIdentityAfterTheTrackOrderChanges)
+TEST(HistoryParity, PointMassCommandsFollowIdentityWhenListPositionsShift)
 {
+    // No list order is stored (B2.4a's follow-up): the list follows the export order, here ascending identity. What
+    // can still change under a recorded edit is the position of its track, when a track before it leaves the document.
     Twin twin;
     ASSERT_TRUE(twin.createPointMass("A"));
     ASSERT_TRUE(twin.createPointMass("B"));
     const auto a = twin.project().pointMasses.front().id;
     const auto b = twin.project().pointMasses.back().id;
-    const auto swap = [&]
-    {
-        twin.outOfBand([](auto& p) { std::swap(p.pointMasses.front(), p.pointMasses.back()); }, swapEnds(model::Family::PointMass));
-    };
-    ASSERT_TRUE(twin.markPointMass(1, {.frame = 3, .x = 99, .y = 99}));
+    ASSERT_LT(a, b);
+    ASSERT_TRUE(twin.markPointMass(0, {.frame = 3, .x = 99, .y = 99}));
     twin.clear();
-    ASSERT_TRUE(twin.setPointMassValue(0, 3.5));
-    ASSERT_TRUE(twin.renamePointMass(0, "Target"));
-    ASSERT_TRUE(twin.markPointMass(0, {.frame = 3, .x = 7, .y = 8}));
-    swap();
+    // Edits of B, recorded at list position 1.
+    ASSERT_TRUE(twin.setPointMassValue(1, 3.5));
+    ASSERT_TRUE(twin.renamePointMass(1, "Target"));
+    ASSERT_TRUE(twin.markPointMass(1, {.frame = 3, .x = 7, .y = 8}));
+    // A leaves the document outside history, so B moves to position 0: undo and redo still reach B.
+    const auto first = twin.project().pointMasses.front();
+    twin.outOfBand([&](auto& p) { std::erase_if(p.pointMasses, [&](const auto& mass) { return mass.id == a; }); }, eraseTrack(a));
+    ASSERT_EQ(twin.project().pointMasses.front().id, b);
     ASSERT_TRUE(twin.undo());
     ASSERT_TRUE(twin.undo());
     ASSERT_TRUE(twin.undo());
+    EXPECT_EQ(twin.project().pointMasses.front().name, "B");
     ASSERT_TRUE(twin.redo());
     ASSERT_TRUE(twin.redo());
     ASSERT_TRUE(twin.redo());
-    EXPECT_EQ(twin.project().pointMasses.back().id, a);
-    ASSERT_TRUE(twin.removePointMass(1));
+    EXPECT_EQ(twin.project().pointMasses.front().name, "Target");
+    EXPECT_EQ(twin.project().pointMasses.front().mass, 3.5);
+    // A returns, and the list shows it first again: the export order, whatever order the tracks came back in.
+    twin.outOfBand([&](auto& p) { putInOrder(p.pointMasses, first); }, appendPointMass(first));
+    EXPECT_EQ(twin.project().pointMasses.front().id, a);
+    EXPECT_EQ(twin.project().pointMasses.back().id, b);
+    // Deleting the first track and undoing puts it back first; redoing leaves B first.
+    ASSERT_TRUE(twin.removePointMass(0));
     ASSERT_TRUE(twin.undo());
-    swap();
+    EXPECT_EQ(twin.project().pointMasses.front().id, a);
     ASSERT_TRUE(twin.redo());
     EXPECT_EQ(twin.project().pointMasses.front().id, b);
     twin.clear();
     ASSERT_TRUE(twin.createPointMass("C"));
-    swap();
+    EXPECT_EQ(twin.project().pointMasses.back().name, "C");
     ASSERT_TRUE(twin.undo());
     ASSERT_TRUE(twin.redo());
+    EXPECT_EQ(twin.project().pointMasses.back().name, "C");
 }
 
-TEST(HistoryParity, VectorCommandsFollowIdentityAfterTheTrackOrderChanges)
+TEST(HistoryParity, VectorCommandsFollowIdentityWhenListPositionsShift)
 {
     Twin twin;
     ASSERT_TRUE(twin.createVector("A"));
     ASSERT_TRUE(twin.createVector("B"));
+    const auto a = twin.project().vectors.front().id;
     const auto b = twin.project().vectors.back().id;
-    const auto swap = [&]
-    {
-        twin.outOfBand([](auto& p) { std::swap(p.vectors.front(), p.vectors.back()); }, swapEnds(model::Family::Vector));
-    };
-    ASSERT_TRUE(twin.markVector(1, {.frame = 3, .tailX = 99, .tailY = 0, .componentX = 1, .componentY = 2}));
+    ASSERT_LT(a, b);
+    ASSERT_TRUE(twin.markVector(0, {.frame = 3, .tailX = 99, .tailY = 0, .componentX = 1, .componentY = 2}));
     twin.clear();
-    ASSERT_TRUE(twin.renameVector(0, "Target"));
-    ASSERT_TRUE(twin.markVector(0, {.frame = 3, .tailX = 7, .tailY = 8, .componentX = 1, .componentY = 2}));
-    swap();
+    // Edits of B, recorded at list position 1.
+    ASSERT_TRUE(twin.renameVector(1, "Target"));
+    ASSERT_TRUE(twin.markVector(1, {.frame = 3, .tailX = 7, .tailY = 8, .componentX = 1, .componentY = 2}));
+    // A leaves the document outside history, so B moves to position 0: undo and redo still reach B.
+    const auto first = twin.project().vectors.front();
+    twin.outOfBand([&](auto& p) { std::erase_if(p.vectors, [&](const auto& vector) { return vector.id == a; }); }, eraseTrack(a));
     ASSERT_TRUE(twin.undo());
     ASSERT_TRUE(twin.undo());
+    EXPECT_EQ(twin.project().vectors.front().name, "B");
     ASSERT_TRUE(twin.redo());
     ASSERT_TRUE(twin.redo());
-    ASSERT_TRUE(twin.removeVector(1));
+    EXPECT_EQ(twin.project().vectors.front().name, "Target");
+    twin.outOfBand([&](auto& p) { putInOrder(p.vectors, first); }, appendVector(first));
+    EXPECT_EQ(twin.project().vectors.front().id, a);
+    ASSERT_TRUE(twin.removeVector(0));
     ASSERT_TRUE(twin.undo());
-    swap();
+    EXPECT_EQ(twin.project().vectors.front().id, a);
     ASSERT_TRUE(twin.redo());
     EXPECT_EQ(twin.project().vectors.front().id, b);
     twin.clear();
     ASSERT_TRUE(twin.createVector("C"));
-    swap();
     ASSERT_TRUE(twin.undo());
     ASSERT_TRUE(twin.redo());
+    EXPECT_EQ(twin.project().vectors.back().name, "C");
 }
 
 TEST(HistoryParity, RejectsMissingAndRestoredTargetsWithoutAdvancingHistory)
@@ -660,7 +661,8 @@ TEST(HistoryParity, RejectsMissingAndRestoredTargetsWithoutAdvancingHistory)
     };
     const auto put = [&](const motrack::PointMass& track)
     {
-        twin.outOfBand([&](auto& p) { p.pointMasses.push_back(track); }, appendPointMass(track));
+        // Back where the export order lists it: no document stores another order.
+        twin.outOfBand([&](auto& p) { putInOrder(p.pointMasses, track); }, appendPointMass(track));
     };
 
     auto removed = take();
@@ -682,9 +684,11 @@ TEST(HistoryParity, RejectsMissingAndRestoredTargetsWithoutAdvancingHistory)
     EXPECT_TRUE(twin.canRedo());
     put(removed);
     ASSERT_TRUE(twin.redo());
-    EXPECT_EQ(twin.project().pointMasses.back().marks.front().x, 7);
-    const auto marked = twin.project().pointMasses.back();
-    ASSERT_TRUE(twin.removePointMass(1));
+    // A returned to the front, where the export order lists it; it is still the track the steps below delete.
+    EXPECT_EQ(twin.project().pointMasses.front().id, a);
+    EXPECT_EQ(twin.project().pointMasses.front().marks.front().x, 7);
+    const auto marked = twin.project().pointMasses.front();
+    ASSERT_TRUE(twin.removePointMass(0));
     put(marked); // Another owner already restored this identity.
     const auto removedRevision = twin.revision();
     EXPECT_FALSE(twin.undo());
@@ -710,11 +714,15 @@ TEST(HistoryParity, RejectsMissingAndRestoredTargetsWithoutAdvancingHistory)
 
 TEST(HistoryParity, KeepsDistinctIdentitiesAcrossRenameDeleteUndoRedoAndNewHistory)
 {
-    Twin twin;
-    ASSERT_TRUE(twin.createPointMass("same"));
-    ASSERT_TRUE(twin.createPointMass("same"));
-    ASSERT_TRUE(twin.createVector("same"));
-    const auto vector = twin.project().vectors.at(0).id;
+    // Three tracks share a name, so only identities tell them apart. A file can hold them; a new command cannot make them
+    // (`CommandErrorCode::NameInUse`), so the document opens with them and the created vector has another name.
+    LegacyProject project;
+    project.pointMasses = {{.name = "same", .id = motrack::allocateTrackId(project)},
+                           {.name = "same", .id = motrack::allocateTrackId(project)}};
+    project.vectors = {{.name = "same", .id = motrack::allocateTrackId(project)}};
+    Twin twin(project);
+    ASSERT_TRUE(twin.createVector("created"));
+    const auto vector = twin.project().vectors.at(1).id;
     ASSERT_TRUE(twin.renamePointMass(1, "renamed"));
     ASSERT_TRUE(twin.removePointMass(0));
     ASSERT_TRUE(twin.undo());
@@ -724,11 +732,14 @@ TEST(HistoryParity, KeepsDistinctIdentitiesAcrossRenameDeleteUndoRedoAndNewHisto
     ASSERT_TRUE(twin.undo());
     const auto counter = twin.project().nextTrackId;
     ASSERT_TRUE(twin.redo());
-    EXPECT_EQ(twin.project().vectors.front().id, vector);
+    EXPECT_EQ(twin.project().vectors.back().id, vector);
     EXPECT_EQ(twin.project().nextTrackId, counter);
     ASSERT_TRUE(twin.undo());
+    EXPECT_EQ(twin.project().pointMasses.at(0).name, "same");
+    EXPECT_EQ(twin.project().pointMasses.at(1).name, "same");
+    EXPECT_EQ(twin.project().vectors.at(0).name, "same");
     ASSERT_TRUE(twin.createVector("replacement"));
-    EXPECT_GT(twin.project().vectors.front().id, vector);
+    EXPECT_GT(twin.project().vectors.back().id, vector);
     EXPECT_FALSE(twin.canRedo());
     twin.clear();
     EXPECT_NO_THROW(motrack::validateTrackIdentities(twin.project()));
@@ -1372,9 +1383,9 @@ std::string corpusFile(std::string_view name)
     return {std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
 }
 
-/// The reorder and delete scenarios on tracks bound to a baseline: TrackEdits on B1's import, commands on the typed import.
-/// Bound tracks keep their slots while removed, and every restoration returns where its history entry recorded it.
-TEST(HistoryParity, BoundTracksFollowIdentityAndReturnWhereTheirEntriesRecordedThem)
+/// The delete and edit scenarios on tracks bound to a baseline: TrackEdits on B1's import, commands on the typed import.
+/// Bound tracks keep their slots while removed, and every restoration returns to its place in the baseline's order.
+TEST(HistoryParity, BoundTracksFollowIdentityAndReturnToTheirPlaceInTheBaselineOrder)
 {
     for (const auto* name : {"center-of-mass.trk", "independent-vectors.trk"})
     {
@@ -1382,7 +1393,6 @@ TEST(HistoryParity, BoundTracksFollowIdentityAndReturnWhereTheirEntriesRecordedT
         Twin twin(FromTracker{.xml = corpusFile(name)});
         ASSERT_EQ(twin.document().associations(), model::Associations::Known);
         const bool masses = !twin.project().pointMasses.empty();
-        const auto family = masses ? model::Family::PointMass : model::Family::Vector;
         const auto count = [&]
         {
             return masses ? twin.project().pointMasses.size() : twin.project().vectors.size();
@@ -1392,22 +1402,18 @@ TEST(HistoryParity, BoundTracksFollowIdentityAndReturnWhereTheirEntriesRecordedT
         {
             return masses ? twin.project().pointMasses.at(index).id : twin.project().vectors.at(index).id;
         };
-        const auto swap = [&]
+        const auto order = [&]
         {
-            twin.outOfBand(
-                [&](auto& p)
-                {
-                    if (masses)
-                    {
-                        std::swap(p.pointMasses.front(), p.pointMasses.back());
-                    }
-                    else
-                    {
-                        std::swap(p.vectors.front(), p.vectors.back());
-                    }
-                },
-                swapEnds(family));
+            std::vector<motrack::TrackId> ids;
+            ids.reserve(count());
+            for (std::size_t index = 0; index < count(); ++index)
+            {
+                ids.push_back(id(index));
+            }
+            return ids;
         };
+        // The list is the export order, which for bound tracks is the baseline's; it never changes while they live.
+        const auto baselineOrder = order();
         const auto remove = [&](std::size_t index)
         {
             return masses ? twin.removePointMass(index) : twin.removeVector(index);
@@ -1423,29 +1429,36 @@ TEST(HistoryParity, BoundTracksFollowIdentityAndReturnWhereTheirEntriesRecordedT
         };
         const auto first = id(0);
 
-        // Removed at position 0, the track returns there after a reorder between its undo and redo.
+        // Removed at position 0, the track returns there on every undo.
         ASSERT_TRUE(remove(0));
         ASSERT_TRUE(twin.undo());
-        swap();
+        EXPECT_EQ(order(), baselineOrder);
         ASSERT_TRUE(twin.redo());
         ASSERT_TRUE(twin.undo());
         EXPECT_EQ(id(0), first);
+        EXPECT_EQ(order(), baselineOrder);
         const auto* restored = twin.document().object(model::ObjectId{first});
         ASSERT_NE(restored, nullptr);
         EXPECT_TRUE(restored->binding);
 
-        // Edits follow identity across a reorder.
+        // Edits of the last track follow its identity while the track before it is deleted and restored.
         twin.clear();
-        ASSERT_TRUE(rename(0, "Renamed"));
-        ASSERT_TRUE(mark(0, 7, 11));
-        swap();
+        const auto last = count() - 1;
+        ASSERT_TRUE(rename(last, "Renamed"));
+        ASSERT_TRUE(mark(last, 7, 11));
+        ASSERT_TRUE(remove(0));
+        EXPECT_EQ(id(count() - 1), baselineOrder.back());
+        ASSERT_TRUE(twin.undo());
         ASSERT_TRUE(twin.undo());
         ASSERT_TRUE(twin.undo());
         ASSERT_TRUE(twin.redo());
         ASSERT_TRUE(twin.redo());
+        ASSERT_TRUE(twin.redo());
+        ASSERT_TRUE(twin.undo());
+        EXPECT_EQ(order(), baselineOrder);
         ASSERT_TRUE(remove(count() - 1));
-        swap();
         ASSERT_TRUE(twin.undo());
+        EXPECT_EQ(order(), baselineOrder);
         ASSERT_TRUE(twin.redo());
 
         // Every track deleted, then every step undone and redone.

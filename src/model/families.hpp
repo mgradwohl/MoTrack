@@ -362,6 +362,11 @@ struct VectorState // NOLINT(bugprone-exception-escape): holds a FrameSeries (st
 struct UnknownState
 {
     std::optional<std::string> label{};
+    /// A track whose data was partly lost, so that using the rest could give wrong results. A native file keeps what is
+    /// left, apart from the typed document, and nothing here reads it. Only the native reader makes a withheld object;
+    /// importing a Tracker file never does. It is a live track with a class and no binding, in a document without
+    /// known associations, so that no baseline value can take the place of lost data.
+    bool withheld = false;
 
     bool operator==(const UnknownState&) const = default;
 };

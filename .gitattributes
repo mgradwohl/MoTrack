@@ -32,3 +32,11 @@
 tests/fixtures/** -text
 tests/corpus/fixtures/** -text
 tests/fixtures/README.md text eol=lf
+
+# The codec matrix clips (docs/media-formats.md) are media whatever their extension: .ts there is an MPEG
+# transport stream, not a Qt translation. Their notes and checksum list are text.
+tests/fixtures/media/** binary
+tests/fixtures/media/README.md -binary text eol=lf diff merge
+tests/fixtures/media/SHA256SUMS -binary text eol=lf diff merge
+tests/fixtures/read-errors/*.ts binary
+tests/fixtures/read-errors/README.md text eol=lf

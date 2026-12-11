@@ -1,6 +1,7 @@
 #include "workspace_storage.hpp"
 
 #include "local_media_path.hpp"
+#include "protected_originals.hpp"
 #include "tracker_archive.hpp"
 #include "utf8_thread_locale.hpp"
 
@@ -9,12 +10,16 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonValue>
 #include <QSaveFile>
 #include <QTemporaryDir>
 
 #include <array>
 #include <memory>
 #include <utility>
+#include <vector>
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -26,6 +31,11 @@ namespace
 
 constexpr std::size_t BLOCK_BYTES = std::size_t{64} * 1024;
 constexpr qint64 MAX_BUNDLE_BYTES = MAX_WORKSPACE_JSON_BYTES + MAX_TRACKER_ARCHIVE_BYTES + qint64{8} * 1024 * 1024;
+
+[[noreturn]] void refuseDepth()
+{
+    throw ProjectError("This MoTrack project's data is nested too deeply.");
+}
 
 void require(bool valid)
 {
@@ -60,7 +70,15 @@ QString externalArchiveDestination(const QString& path, const TrackerArchive& so
     return physical;
 }
 
-WorkspaceStorage readBundle(const QString& path, const std::atomic_bool* cancelled)
+struct BundleContents
+{
+    QByteArray json;
+    QByteArray archiveDigest; ///< As `TrackerArchive::sourceDigest`. Empty when the archive was copied.
+};
+
+/// Reads a bundle and checks its members. Its archive is copied to `archivePath`, or only hashed when that is empty,
+/// which needs no temporary space.
+BundleContents readBundleMembers(const QString& path, const QString& archivePath, const std::atomic_bool* cancelled)
 {
     const ScopedUtf8ThreadLocale utf8Names; // libarchive converts names through the thread's LC_CTYPE on POSIX
     const std::unique_ptr<archive, decltype(&archive_read_free)> reader(archive_read_new(), &archive_read_free);
@@ -70,10 +88,9 @@ WorkspaceStorage readBundle(const QString& path, const std::atomic_bool* cancell
 #else
     require(archive_read_open_filename(reader.get(), QFile::encodeName(path).constData(), BLOCK_BYTES) == ARCHIVE_OK);
 #endif
-    QTemporaryDir payload;
-    require(payload.isValid());
-    const auto sourcePath = payload.filePath("source.trz");
-    WorkspaceStorage result;
+    BundleContents result;
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    const bool copy = !archivePath.isEmpty();
     bool hasJson = false;
     bool hasArchive = false;
     std::array<char, BLOCK_BYTES> buffer{};
@@ -90,8 +107,8 @@ WorkspaceStorage readBundle(const QString& path, const std::atomic_bool* cancell
         require((json && !hasJson) || (member == "tracker/source.trz" && !hasArchive));
         const auto expected = archive_entry_size(entry);
         require(expected >= 0 && expected <= (json ? MAX_WORKSPACE_JSON_BYTES : MAX_TRACKER_ARCHIVE_BYTES));
-        QFile output(sourcePath);
-        if (!json)
+        QFile output(archivePath);
+        if (!json && copy)
         {
             require(output.open(QIODevice::WriteOnly | QIODevice::NewOnly));
         }
@@ -109,20 +126,49 @@ WorkspaceStorage readBundle(const QString& path, const std::atomic_bool* cancell
             {
                 result.json.append(buffer.data(), static_cast<qsizetype>(count));
             }
-            else
+            else if (copy)
             {
                 require(output.write(buffer.data(), count) == count);
             }
+            else
+            {
+                digest.addData(QByteArrayView(buffer.data(), count));
+            }
             copied += count;
         }
-        require(copied == expected && (json || output.flush()));
+        require(copied == expected && (json || !copy || output.flush()));
         hasJson = hasJson || json;
         hasArchive = hasArchive || !json;
     }
     require(hasJson && hasArchive && archive_read_close(reader.get()) == ARCHIVE_OK);
-    // The archive takes its own bounded snapshot before this temporary extraction is removed.
-    result.archive = std::make_shared<TrackerArchive>(TrackerArchive::open(sourcePath, cancelled));
+    if (!copy)
+    {
+        result.archiveDigest = digest.result();
+    }
     return result;
+}
+
+WorkspaceStorage readBundle(const QString& path, const std::atomic_bool* cancelled)
+{
+    QTemporaryDir payload;
+    require(payload.isValid());
+    const auto sourcePath = payload.filePath("source.trz");
+    auto contents = readBundleMembers(path, sourcePath, cancelled);
+    // The archive takes its own bounded snapshot before this temporary extraction is removed.
+    return {.json = std::move(contents.json), .archive = std::make_shared<TrackerArchive>(TrackerArchive::open(sourcePath, cancelled))};
+}
+
+/// Whether a file still holds `storage`. It extracts nothing.
+bool holdsStorage(const QString& path, const WorkspaceStorage& storage, const std::atomic_bool* cancelled)
+{
+    if (storage.archive)
+    {
+        const auto contents = readBundleMembers(path, {}, cancelled);
+        return contents.json == storage.json && contents.archiveDigest == storage.archive->sourceDigest();
+    }
+    QFile input(path);
+    // One byte more than expected, so that a longer file differs.
+    return input.open(QIODevice::ReadOnly) && input.read(storage.json.size() + 1) == storage.json;
 }
 
 la_ssize_t writeBlock(archive*, void* context, const void* data, std::size_t size)
@@ -174,6 +220,65 @@ void writeMember(archive* writer,
 
 } // namespace
 
+QJsonObject parseWorkspaceJson(const QByteArray& json)
+{
+    int depth = 0;
+    bool inString = false;
+    bool escaped = false;
+    for (const char character : json)
+    {
+        if (inString)
+        {
+            if (escaped)
+                escaped = false;
+            else if (character == '\\')
+                escaped = true;
+            else if (character == '"')
+                inString = false;
+        }
+        else if (character == '"')
+            inString = true;
+        else if (character == '{' || character == '[')
+        {
+            if (++depth > MAX_WORKSPACE_JSON_DEPTH)
+                refuseDepth();
+        }
+        else if (character == '}' || character == ']')
+            --depth;
+    }
+    return QJsonDocument::fromJson(json).object();
+}
+
+void requireWorkspaceJsonDepth(const QJsonObject& object)
+{
+    std::vector<std::pair<QJsonValue, int>> pending;
+    pending.emplace_back(object, 1);
+    while (!pending.empty())
+    {
+        const auto [container, depth] = std::move(pending.back());
+        pending.pop_back();
+        if (depth > MAX_WORKSPACE_JSON_DEPTH)
+            refuseDepth();
+        const auto visit = [&pending, depth](const QJsonValue& value)
+        {
+            if (value.isObject() || value.isArray())
+                pending.emplace_back(value, depth + 1);
+        };
+        if (container.isObject())
+        {
+            const auto values = container.toObject();
+            for (auto item = values.constBegin(); item != values.constEnd(); ++item)
+                visit(item.value());
+        }
+        else
+        {
+            const auto values = container.toArray();
+            for (const auto& value : values)
+                visit(value);
+        }
+    }
+}
+
 WorkspaceStorage readWorkspaceStorage(const QString& path, const std::atomic_bool* cancelled)
 {
     require(!cancelled || !*cancelled);
@@ -190,6 +295,26 @@ WorkspaceStorage readWorkspaceStorage(const QString& path, const std::atomic_boo
     return {.json = std::move(json), .archive = {}};
 }
 
+std::shared_ptr<const ProtectedOriginal>
+protectWorkspaceStorage(const QString& path, const WorkspaceStorage& storage, const std::atomic_bool* cancelled)
+{
+    auto original = protectOriginal(path, cancelled);
+    // The protected file itself: `path` can go through a link that changed since.
+    const bool holds = holdsStorage(original->physicalPath, storage, cancelled);
+    // The contents are read once more: if the file changed while it was protected and then changed back, `original` has
+    // the contents of the changed file. No test can change the file back at the right moment, so none needs this.
+    const bool same = holds && readFileContents(original->physicalPath, cancelled) == original->contents;
+    if (cancelled != nullptr && cancelled->load())
+    {
+        throw DestinationCheckCancelled();
+    }
+    if (!same)
+    {
+        throw ProjectError("This project file changed while it was opened. Open it again.");
+    }
+    return original;
+}
+
 void writeWorkspaceStorage(const QString& path,
                            const QByteArray& json,
                            const std::shared_ptr<const TrackerArchive>& source,
@@ -197,12 +322,15 @@ void writeWorkspaceStorage(const QString& path,
                            const std::function<void(WorkspaceWriteProgress)>& progress)
 {
     require((!cancelled || !*cancelled) && json.size() <= MAX_WORKSPACE_JSON_BYTES);
-    QSaveFile output(source ? externalArchiveDestination(path, *source) : path);
+    const auto destination = source ? externalArchiveDestination(path, *source) : path;
+    requireUnprotectedDestination(destination, cancelled);
+    QSaveFile output(destination);
     if (!source)
     {
         require(output.open(QIODevice::WriteOnly) && output.write(json) == json.size());
         if (progress)
             progress(WorkspaceWriteProgress::ReadyToCommit);
+        const ReplacementPermit permit(destination, cancelled);
         require((!cancelled || !*cancelled) && output.commit());
         return;
     }
@@ -226,6 +354,7 @@ void writeWorkspaceStorage(const QString& path,
     writer.reset();
     if (progress)
         progress(WorkspaceWriteProgress::ReadyToCommit);
+    const ReplacementPermit permit(destination, cancelled);
     require((!cancelled || !*cancelled) && output.commit());
 }
 

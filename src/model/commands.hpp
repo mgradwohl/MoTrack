@@ -1,6 +1,7 @@
 #pragma once
 
 #include "model/dependencies/dependency_graph.hpp"
+#include "model/descriptors.hpp"
 #include "model/families.hpp"
 #include "model/object_id.hpp"
 #include "model/tracker_document.hpp"
@@ -81,8 +82,6 @@ struct Insert
     ObjectSlot object{};
     /// The object's index in the document's objects; ignored when a bound object returns to the slot it kept.
     std::size_t position = 0;
-    /// The index in the track list (`trackOrder`) of a point mass or vector track; absent for anything else.
-    std::optional<std::size_t> trackPosition{};
     /// New objects only.
     std::vector<OwnedDependency> dependencies{};
     /// Restorations only: what `DependencyGraph::removeObject` returned.
@@ -93,12 +92,11 @@ struct Insert
     bool operator==(const Insert&) const = default;
 };
 
-/// Where an object goes back into the document: its index in the objects and, for a point mass or vector, in the track
-/// list.
+/// Where an unbound object goes back into the document: its index in the objects. The track list has no stored
+/// position: it follows the export order, which the object's binding and identity decide.
 struct Placement
 {
     std::size_t position = 0;
-    std::optional<std::size_t> trackPosition{};
 
     bool operator==(const Placement&) const = default;
 };
@@ -111,8 +109,7 @@ struct Remove
     ObjectId object{};
     /// Where the restoration that undoes this removal puts the object back; absent: where it was. The inverse of an
     /// `Insert` keeps the insertion's placement, so every undo and redo of one history entry reinserts the object where
-    /// the entry was recorded, as TrackEdits does, whatever reordered the tracks in between. A bound object takes the
-    /// recorded track list position and returns to the slot it kept; only an unbound one takes the recorded index.
+    /// the entry was recorded. A bound object returns to the slot it kept; only an unbound one takes the recorded index.
     std::optional<Placement> restoreAt{};
 
     bool operator==(const Remove&) const = default;
@@ -161,7 +158,9 @@ enum class CommandErrorCode : std::uint8_t
     InvalidObject,   ///< An inserted object of the wrong state, class, role or binding, or a duplicate singleton.
     InvalidPosition, ///< An insertion position past the end, or a track position given or missing wrongly.
     NotRemovable,    ///< The panel, or a singleton bound to the baseline.
+    Withheld,        ///< The target, or the inserted object, is withheld (`UnknownState::withheld`). Undo and redo too.
     TimingInvariant, ///< The clip's constant timing or its timing-provider guard would not hold.
+    NameInUse,       ///< Another live track already has the name a new command gives a track (`trackLabelInUse`).
     GraphRefused,    ///< The dependency graph refused a change, for example a new edge that closes a cycle.
     ForeignDocument, ///< A history was given a document other than the live one it belongs to.
     NothingToUndo,   ///< The history has no entry in that direction.
@@ -174,6 +173,12 @@ struct CommandError
 {
     CommandErrorCode code = CommandErrorCode::UnknownObject;
     std::string message{};
+    /// For `InvalidValue` from a new command's domain check: why `validateField` refuses the value, so that an editor
+    /// shows the same translated reason for a refused command as while typing. A new `SetField` (the refusal of its
+    /// `after`) and every field or element of an inserted object set it. It is absent when the value is not at fault:
+    /// an inserted element at a negative frame, or a `keyFrames` element command whose `before` is no boolean. Absent
+    /// for every other code, and in undo and redo.
+    std::optional<FieldRefusal> refusal{};
 
     bool operator==(const CommandError&) const = default;
 };
@@ -218,6 +223,14 @@ prepare(const TrackerDocument& document, const Command& command, const ApplyOpti
 /// the highest unused value below the low-water mark and at or above the counter. Nothing when the range is exhausted.
 [[nodiscard]] std::optional<ObjectId> freshIdentity(const TrackerDocument& document, AllocationRange range);
 
+/// Whether a live track other than `except` has exactly this label (`graphLabel`): any element of `tracks`, so a point
+/// mass, a vector, a preserved track or a tool. Labels are compared byte for byte. A new command that names a track, a
+/// `SetField` of its label or the `Insert` of a new one, is refused with `NameInUse` when this holds, so that names stay
+/// unique in the document, and whatever proposes a name asks the same question. Undo and redo do not ask it, so a
+/// document that already holds duplicates opens and can be edited, undone and redone. Each member of a `Batch` is
+/// checked against the labels that the members before it produce: exchanging two names takes a third, temporary one.
+[[nodiscard]] bool trackLabelInUse(const TrackerDocument& document, std::string_view label, ObjectId except = {});
+
 /// The current value of a field, or of one element of a frame-keyed field (`std::monostate` when absent); nothing when
 /// the family has no such field or the element key does not fit its kind.
 [[nodiscard]] std::optional<CommandValue>
@@ -225,8 +238,8 @@ fieldValue(const TypedValue& value, std::string_view field, std::optional<std::i
 /// Writes a field or element as `SetField` does, without checks beyond the value's type; false when it does not fit.
 [[nodiscard]] bool setFieldValue(TypedValue& value, std::string_view field, std::optional<std::int32_t> frame, const CommandValue& written);
 
-/// A new point mass or vector named `name`, appended after the last track of its family, with Tracker's default mass
-/// for a point mass. Nothing when the counter is exhausted or the family is neither.
+/// A new point mass or vector named `name`, with Tracker's default mass for a point mass. The track list shows it after
+/// the other tracks of its family, as the export order does. Nothing when the counter is exhausted or the family is neither.
 [[nodiscard]] std::optional<Insert> createTrack(const TrackerDocument& document, Family family, std::string name);
 /// A new unbound singleton of `role` (the clip, clip control or coordinate system) holding `value`, at the end of the
 /// document's objects. Nothing when the countdown is exhausted. A new command sets only the fields commands edit, and the

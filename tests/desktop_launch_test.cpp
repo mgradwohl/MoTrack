@@ -2,6 +2,7 @@
 
 #include "archive_fixture.hpp"
 #include "filesystem_path.hpp"
+#include "inspector_input.hpp"
 #include "local_media_path.hpp"
 #include "main_window.hpp"
 #include "reduced_documents.hpp"
@@ -184,24 +185,7 @@ class BlockedInputs
 bool editMass(motrack::WorkspaceWindow& window, double mass)
 {
     auto* view = static_cast<motrack::MainWindow*>(window.findChild<QTabWidget*>("experimentTabs")->currentWidget());
-    auto* action = view ? view->findChild<QAction*>("setPointMassValue") : nullptr;
-    if (!action || !action->isEnabled())
-        return false;
-    bool accepted = false;
-    QTimer::singleShot(0,
-                       &window,
-                       [&]
-                       {
-                           if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
-                           {
-                               if (auto* field = dialog->findChild<QLineEdit*>("numberInput"))
-                                   field->setText(QLocale().toString(mass));
-                               accepted = true;
-                               dialog->accept();
-                           }
-                       });
-    action->trigger();
-    return accepted;
+    return view != nullptr && motrack::test::editMass(*view, mass);
 }
 
 /// Answer the next modal question with this object name: run `request` inside its event loop, give held work time to

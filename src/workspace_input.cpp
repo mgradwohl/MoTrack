@@ -12,7 +12,6 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QImageReader>
-#include <QJsonDocument>
 
 #include <algorithm>
 #include <cmath>
@@ -119,12 +118,14 @@ PreparedWorkspaceInput prepareWorkspaceInput(const QString& path, const std::ato
     }
     if (path.endsWith(".motrack", Qt::CaseInsensitive))
     {
-        auto storage = readWorkspaceStorage(physical, cancelled);
+        const auto storage = readWorkspaceStorage(physical, cancelled);
         checkCancellation(cancelled);
-        const auto metadata = QJsonDocument::fromJson(storage.json).object();
+        const auto contents = detail::parseNativeStorage(storage, cancelled);
+        const auto& metadata = contents.object;
         if (metadata.value("kind") == "archive-group")
         {
-            auto group = detail::decodeArchiveGroup(metadata, std::move(storage.archive), cancelled);
+            auto group = detail::decodeArchiveGroup(metadata, storage.archive, contents.checksum, cancelled);
+            detail::protectDamagedOriginal(group, physical, storage, cancelled);
             const auto mediaPath = QDir(group.archive->root()).absoluteFilePath("archive.trk");
             for (auto& member : group.members)
                 prepareMovieMetadata(member.document, mediaPath, cancelled);
@@ -132,7 +133,8 @@ PreparedWorkspaceInput prepareWorkspaceInput(const QString& path, const std::ato
             result.group->replace(std::move(group), path);
             return result;
         }
-        document = detail::decodeWorkspaceDocument(metadata, std::move(storage.archive));
+        document = detail::decodeWorkspaceDocument(metadata, storage.archive, contents.checksum);
+        detail::protectDamagedOriginal(document, physical, storage, cancelled);
         if (!document.archivePayload && !document.archiveReference.empty())
         {
             const auto source = resolveLocalMediaPath(physical, document.archiveReference);

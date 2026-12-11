@@ -3,6 +3,7 @@
 #include "filesystem_path.hpp"
 #include "legacy_track_edits.hpp"
 #include "legacy_view.hpp"
+#include "model/command_checks.hpp"
 #include "model/commands.hpp"
 #include "model/legacy_project_dump.hpp"
 #include "reduced_documents.hpp"
@@ -13,9 +14,13 @@
 #include <QString>
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 /// The seams of the type switch (B2.4a, docs/tracker-document.md "Behind `WorkspaceDocument::project`"): a session
@@ -28,6 +33,7 @@ using motrack::DocumentSession;
 using motrack::LegacyProject;
 using motrack::SaveTarget;
 using motrack::test::LegacyTrackEdits;
+using motrack::test::required;
 
 QString baselinePath()
 {
@@ -433,6 +439,316 @@ TEST(TypedSession, FrameEditsUpdateAnUnsharedViewInPlaceAndNeverAViewAWorkerHold
     ASSERT_TRUE(session->history.markPointMass(session->document.project, 0, {.frame = 42, .x = 5.0, .y = 6.0}));
     EXPECT_EQ(motrack::legacyProject(copy.project).pointMasses.front().marks.size(), marks + 1);
     EXPECT_EQ(motrack::legacyView(*session)->pointMasses.front().marks.size(), marks + 2);
+}
+
+namespace model = motrack::model;
+
+/// The tracks of the baseline fixture: a point mass with marks at frames 0, 1 and 3, all key frames, a vector without
+/// samples and a point mass with one mark.
+constexpr model::ObjectId MASS_A{1};
+constexpr model::ObjectId VECTOR_V{2};
+constexpr model::ObjectId MASS_B{3};
+
+model::Command markEdit(const model::TrackerDocument& document, model::ObjectId id, int frame, std::optional<model::Mark> mark)
+{
+    return model::setMark(document, id, frame, mark).value();
+}
+
+/// A `SetField` of a frame-keyed element or a scalar field from its current value.
+model::Command
+setEdit(const model::TrackerDocument& document, model::ObjectId id, const char* field, std::optional<int> frame, model::CommandValue after)
+{
+    return model::SetField{.object = id,
+                           .field = field,
+                           .frame = frame,
+                           .before = required(model::fieldValue(*document.object(id)->value, field, frame)),
+                           .after = std::move(after)};
+}
+
+model::Command sampleEdit(const model::TrackerDocument& document, int frame, std::optional<model::VectorSample> sample)
+{
+    return setEdit(document,
+                   VECTOR_V,
+                   "framedata",
+                   frame,
+                   sample ? model::CommandValue(model::FrameElement<model::VectorSample>{.value = *sample}) : model::CommandValue{});
+}
+
+/// One command by identity, and whether a view that nobody else holds takes it in place.
+struct IdentityEdit
+{
+    const char* name;
+    bool inPlace;
+    std::function<model::Command(const model::TrackerDocument&)> make;
+};
+
+std::vector<IdentityEdit> identityEdits()
+{
+    using Document = model::TrackerDocument;
+    using model::Mark;
+    using model::VectorSample;
+    const auto mark = [](double x) -> model::CommandValue
+    {
+        return model::FrameElement<Mark>{.value = {.x = x, .y = 1.0}};
+    };
+    return {
+        // Marks: with and without a key frame of their own, after, between and instead of the saved ones.
+        {.name = "new mark", .inPlace = true, .make = [](const Document& d) { return markEdit(d, MASS_A, 7, Mark{.x = 12.5, .y = -3.0}); }},
+        {.name = "moved new mark",
+         .inPlace = true,
+         .make = [](const Document& d) { return markEdit(d, MASS_A, 7, Mark{.x = 13.5, .y = -3.0}); }},
+        {.name = "mark between others",
+         .inPlace = true,
+         .make = [](const Document& d) { return markEdit(d, MASS_A, 2, Mark{.x = 1.0, .y = 2.0}); }},
+        {.name = "moved saved mark",
+         .inPlace = true,
+         .make = [](const Document& d) { return markEdit(d, MASS_A, 1, Mark{.x = 5.0, .y = 6.0}); }},
+        {.name = "removed saved mark", .inPlace = true, .make = [](const Document& d) { return markEdit(d, MASS_A, 3, std::nullopt); }},
+        {.name = "removed new mark", .inPlace = true, .make = [](const Document& d) { return markEdit(d, MASS_A, 7, std::nullopt); }},
+        // Key frames alone, which the view does not show.
+        {.name = "one key frame",
+         .inPlace = true,
+         .make = [](const Document&)
+         { return model::SetField{.object = MASS_A, .field = "keyFrames", .frame = 9, .before = false, .after = true}; }},
+        {.name = "every key frame",
+         .inPlace = true,
+         .make = [](const Document& d) { return setEdit(d, MASS_A, "keyFrames", std::nullopt, std::vector<std::int32_t>{0}); }},
+        // Vector samples.
+        {.name = "new sample",
+         .inPlace = true,
+         .make = [](const Document& d)
+         { return sampleEdit(d, 4, VectorSample{.xTail = 1, .yTail = 2, .xComponent = 3, .yComponent = 4}); }},
+        {.name = "sample before another",
+         .inPlace = true,
+         .make = [](const Document& d)
+         { return sampleEdit(d, 2, VectorSample{.xTail = 5, .yTail = 6, .xComponent = 7, .yComponent = 8}); }},
+        {.name = "moved sample",
+         .inPlace = true,
+         .make = [](const Document& d)
+         { return sampleEdit(d, 4, VectorSample{.xTail = 1, .yTail = 2, .xComponent = -3, .yComponent = 4}); }},
+        {.name = "removed sample", .inPlace = true, .make = [](const Document& d) { return sampleEdit(d, 4, std::nullopt); }},
+        // Several at once, whatever the nesting, and one frame twice, where the last value counts.
+        {.name = "three tracks in nested batches",
+         .inPlace = true,
+         .make =
+             [](const Document& d)
+         {
+             return model::Batch{.commands = {markEdit(d, MASS_A, 9, Mark{.x = 9.0, .y = 9.0}),
+                                              model::Batch{.commands = {markEdit(d, MASS_B, 5, Mark{.x = 5.0, .y = 5.0}),
+                                                                        sampleEdit(d, 6, VectorSample{.xTail = 6, .xComponent = 1})}}}};
+         }},
+        {.name = "one mark twice",
+         .inPlace = true,
+         .make =
+             [mark](const Document&)
+         {
+             const auto set = [](model::CommandValue before, model::CommandValue after)
+             {
+                 return model::SetField{
+                     .object = MASS_B, .field = "framedata", .frame = 20, .before = std::move(before), .after = std::move(after)};
+             };
+             return model::Batch{.commands = {set({}, mark(1.0)), set(mark(1.0), mark(2.0))}};
+         }},
+        // Everything else the view shows is rebuilt, also when a batch edits a mark as well.
+        {.name = "name",
+         .inPlace = false,
+         .make = [](const Document& d) { return setEdit(d, MASS_A, "name", std::nullopt, std::string("renamed")); }},
+        {.name = "mass", .inPlace = false, .make = [](const Document& d) { return setEdit(d, MASS_A, "mass", std::nullopt, 2.5); }},
+        {.name = "mark, then name",
+         .inPlace = false,
+         .make =
+             [](const Document& d)
+         {
+             return model::Batch{.commands = {markEdit(d, MASS_B, 8, Mark{.x = 8.0, .y = 8.0}),
+                                              setEdit(d, MASS_B, "name", std::nullopt, std::string("both"))}};
+         }},
+        {.name = "name, then mark",
+         .inPlace = false,
+         .make =
+             [](const Document& d)
+         {
+             return model::Batch{.commands = {setEdit(d, VECTOR_V, "name", std::nullopt, std::string("arrow")),
+                                              sampleEdit(d, 8, VectorSample{.xTail = 8})}};
+         }},
+        // A calibration key is frame-keyed too, but the view holds it with the whole calibration.
+        {.name = "calibration key",
+         .inPlace = false,
+         .make =
+             [](const Document& d)
+         {
+             const model::CoordKey key{.xOrigin = 4, .yOrigin = 5, .angle = 6, .xScale = 7, .yScale = 8};
+             return setEdit(
+                 d, d.singleton(model::Role::Coordinates)->id, "framedata", 0, model::FrameElement<model::CoordKey>{.value = key});
+         }},
+        {.name = "unit",
+         .inPlace = false,
+         .make = [](const Document& d)
+         { return setEdit(d, d.singleton(model::Role::Panel)->id, "mass_unit", std::nullopt, std::string("g")); }},
+        {.name = "created track",
+         .inPlace = false,
+         .make = [](const Document& d) { return required(model::createTrack(d, model::Family::PointMass, "created")); }},
+        {.name = "mark of the created track",
+         .inPlace = true,
+         .make = [](const Document& d) { return markEdit(d, model::ObjectId{d.nextObjectId() - 1}, 0, Mark{.x = 1.0, .y = 1.0}); }},
+        {.name = "created and marked vector",
+         .inPlace = false,
+         .make =
+             [](const Document& d)
+         {
+             auto created = required(model::createTrack(d, model::Family::Vector, "made"));
+             const model::SetField sample{.object = created.object.id,
+                                          .field = "framedata",
+                                          .frame = 3,
+                                          .before = {},
+                                          .after = model::FrameElement<VectorSample>{.value = {.xTail = 3}}};
+             return model::Batch{.commands = {std::move(created), sample}};
+         }},
+        {.name = "mark, then removal",
+         .inPlace = false,
+         .make = [](const Document& d)
+         { return model::Batch{.commands = {markEdit(d, MASS_B, 30, Mark{.x = 3.0, .y = 3.0}), model::Remove{.object = MASS_B}}}; }},
+    };
+}
+
+TEST(TypedSession, CommandsByIdentityPatchExactlyTheFrameEditsAndRebuildTheViewOtherwise)
+{
+    const auto session = openSession();
+    auto& project = session->document.project;
+    const auto fresh = [&]
+    {
+        const auto view = motrack::legacyView(*session);
+        EXPECT_EQ(*view, motrack::legacyProject(project));
+        EXPECT_EQ(text(*view), text(motrack::legacyProject(project)));
+        return *view;
+    };
+    std::size_t patched = 0;
+    for (const auto& edit : identityEdits())
+    {
+        SCOPED_TRACE(edit.name);
+        auto before = fresh();
+        // Only the cache keeps the view, so it lives on exactly when it was edited in place: a rebuild replaces it.
+        const std::weak_ptr<const LegacyProject> cached = motrack::legacyView(*session);
+        const auto applied = session->history.apply(project, edit.make(project));
+        ASSERT_TRUE(applied) << applied.error().message;
+        const auto after = fresh();
+        EXPECT_EQ(cached.expired(), !edit.inPlace);
+        EXPECT_TRUE(!edit.inPlace || cached.lock() == motrack::legacyView(*session));
+        patched += edit.inPlace ? 1 : 0;
+
+        ASSERT_TRUE(session->history.undo(project));
+        before.nextTrackId = after.nextTrackId; // Undoing a creation never rewinds the identity counter.
+        EXPECT_EQ(text(fresh()), text(before));
+        EXPECT_EQ(fresh(), before);
+        ASSERT_TRUE(session->history.redo(project));
+        EXPECT_EQ(fresh(), after);
+    }
+    EXPECT_GE(patched, 15u);
+
+    // All the way back and forth: every view equals a fresh one, whatever was patched on the way.
+    const auto last = fresh();
+    while (session->history.canUndo())
+    {
+        ASSERT_TRUE(session->history.undo(project));
+        fresh();
+    }
+    while (session->history.canRedo())
+    {
+        ASSERT_TRUE(session->history.redo(project));
+        fresh();
+    }
+    EXPECT_EQ(fresh(), last);
+}
+
+TEST(TypedSession, ACommandByIdentityNeverChangesAViewThatSomeoneHolds)
+{
+    const auto session = openSession();
+    auto& project = session->document.project;
+    const auto held = motrack::legacyView(*session);
+    const auto frozen = text(*held);
+    ASSERT_TRUE(session->history.apply(project, markEdit(project, MASS_A, 7, model::Mark{.x = 1.0, .y = 2.0})));
+    EXPECT_EQ(text(*held), frozen);
+    const auto current = motrack::legacyView(*session);
+    EXPECT_NE(current, held);
+    EXPECT_EQ(*current, motrack::legacyProject(project));
+
+    // A refused command changes neither the document nor the view, a stale one, one that changes nothing and one for
+    // another document alike.
+    const auto stamp = session->history.stamp();
+    const auto value = project;
+    auto stale = std::get<model::Batch>(markEdit(project, MASS_A, 8, model::Mark{}));
+    std::get<model::SetField>(stale.commands.front()).before = model::FrameElement<model::Mark>{.value = {.x = 9.0, .y = 9.0}};
+    const auto refused = session->history.apply(project, stale);
+    ASSERT_FALSE(refused);
+    EXPECT_EQ(refused.error().code, model::CommandErrorCode::StaleValue);
+    const auto same = session->history.apply(project, markEdit(project, MASS_A, 7, model::Mark{.x = 1.0, .y = 2.0}));
+    ASSERT_FALSE(same);
+    EXPECT_EQ(same.error().code, model::CommandErrorCode::NoChange);
+    auto other = project;
+    const auto foreign = session->history.apply(other, markEdit(other, MASS_A, 9, model::Mark{}));
+    ASSERT_FALSE(foreign);
+    EXPECT_EQ(foreign.error().code, model::CommandErrorCode::ForeignDocument);
+    EXPECT_EQ(other, value);
+    EXPECT_EQ(project, value);
+    EXPECT_EQ(session->history.stamp(), stamp);
+    EXPECT_EQ(motrack::legacyView(*session), current);
+
+    // A history whose view was never asked for has none to patch; the first request builds it.
+    auto unseen = value;
+    motrack::TrackEdits edits;
+    ASSERT_TRUE(edits.apply(unseen, markEdit(unseen, MASS_B, 4, model::Mark{.x = 4.0, .y = 4.0})));
+    EXPECT_EQ(*edits.view(unseen), motrack::legacyProject(unseen));
+}
+
+TEST(TypedSession, ATrackingRunOfCommandsByIdentityNeverRebuildsTheView)
+{
+    const auto session = openSession();
+    auto& project = session->document.project;
+    const std::weak_ptr<const LegacyProject> cached = motrack::legacyView(*session);
+    const auto marks = cached.lock()->pointMasses.front().marks.size();
+    for (int frame = 100; frame < 400; ++frame)
+    {
+        // As the editor does for each match: the mark, then a read of the view.
+        ASSERT_TRUE(session->history.apply(project, markEdit(project, MASS_A, frame, model::Mark{.x = frame * 0.5, .y = 1.0})));
+        const auto view = motrack::legacyView(*session);
+        ASSERT_FALSE(cached.expired()) << "The view was rebuilt at frame " << frame;
+        ASSERT_EQ(view, cached.lock());
+        ASSERT_EQ(view->pointMasses.front().marks.back().frame, frame);
+    }
+    EXPECT_EQ(cached.lock()->pointMasses.front().marks.size(), marks + 300);
+    EXPECT_EQ(*motrack::legacyView(*session), motrack::legacyProject(project));
+    // The check above can fail: an edit that is not frame-keyed does rebuild the view.
+    ASSERT_TRUE(session->history.apply(project, setEdit(project, MASS_A, "mass", std::nullopt, 7.0)));
+    EXPECT_EQ(motrack::legacyView(*session)->pointMasses.front().mass, 7.0);
+    EXPECT_TRUE(cached.expired());
+}
+
+TEST(TypedSession, TheAssignmentCountFollowsReplacementAndRevertButNoEditOrUpdate)
+{
+    const auto session = openSession();
+    auto& project = session->document.project;
+    const auto& history = session->history.documentHistory();
+    EXPECT_EQ(history.runtimeIdentity(), session->history.stamp().runtime);
+    EXPECT_EQ(history.documentRevision(), session->history.stamp().revision);
+    EXPECT_EQ(history.revision(), session->history.revision());
+    const auto opened = history.assignmentCount();
+    EXPECT_EQ(opened, 1u) << "Opening replaced the empty document of the new session.";
+
+    ASSERT_TRUE(session->history.apply(project, setEdit(project, MASS_A, "mass", std::nullopt, 7.0)));
+    EXPECT_EQ(history.affectedObjects(model::HistoryStep::Undo),
+              (std::vector<model::AffectedObject>{{.object = MASS_A, .change = model::ObjectChange::Edited}}));
+    ASSERT_TRUE(session->history.renamePointMass(project, 0, "renamed"));
+    ASSERT_TRUE(session->history.undo(project));
+    ASSERT_TRUE(session->history.redo(project));
+    session->updateProject(model::adoptMediaExtent(project, 99));
+    EXPECT_EQ(history.assignmentCount(), opened);
+
+    const auto runtime = history.runtimeIdentity();
+    ASSERT_TRUE(session->restoreSavedProject());
+    EXPECT_EQ(history.assignmentCount(), opened + 1);
+    session->replace(motrack::importTrackerDocument(baselinePath()), baselinePath());
+    EXPECT_EQ(history.assignmentCount(), opened + 2);
+    EXPECT_EQ(history.runtimeIdentity(), runtime) << "Only the count tells the replacement's identities apart.";
+    EXPECT_EQ(project.object(MASS_A)->family(), model::Family::PointMass);
 }
 
 TEST(TypedSession, TwoDocumentsKeepIndependentHistoriesRevisionsAndViews)

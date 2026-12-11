@@ -1,14 +1,20 @@
 #include "science/analysis/data_analysis.hpp"
 
+#include "correlation_reference.hpp"
+
+#include <QString>
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <limits>
 #include <numbers>
 #include <optional>
 #include <span>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 // Independent expectations for the Data Tool analysis kernel: textbook statistics, analytic
@@ -169,6 +175,247 @@ TEST(DataAnalysisCorrelation, SquaredPearsonCorrelation)
     EXPECT_FALSE(squaredCorrelation(pointsOf(x, std::vector<double>(5, 2.0))));
     EXPECT_FALSE(squaredCorrelation(pointsOf(std::vector<double>(4, 1.0), std::vector<double>{1, 2, 3, 4})));
     EXPECT_FALSE(squaredCorrelation(pointsOf(x, std::vector<double>{1e200, -1e200, 1e200, -1e200, 3e200})));
+}
+
+TEST(DataAnalysisCorrelation, SharedLinearCorrelationOfPairedValues)
+{
+    // The one implementation behind the Data Tool's status bar, the curve fitter and the plot's straight-line fit
+    // (#268): no pair is skipped, and constant data are reported so that a fit can discard its uncertainties.
+    using motrack::science::linearCorrelation;
+    const std::vector<double> x{0, 1, 2, 3, 4};
+    const std::vector<double> y{1, 2, 1, 2, 4};
+    EXPECT_NEAR(linearCorrelation(x, y).rSquared, 36.0 / 60.0, 1e-15);
+    EXPECT_FALSE(linearCorrelation(x, y).constant);
+    EXPECT_EQ(linearCorrelation(x, y).rSquared, squaredCorrelation(pointsOf(x, y)).value_or(NOT_A_NUMBER));
+    // Fewer than three pairs: undefined, and not "constant".
+    const auto two = linearCorrelation(std::vector<double>{0, 1}, std::vector<double>{3, 5});
+    EXPECT_TRUE(std::isnan(two.rSquared));
+    EXPECT_FALSE(two.constant);
+    // No variation in x or in y: undefined and constant.
+    const auto flatY = linearCorrelation(x, std::vector<double>(5, 2.0));
+    EXPECT_TRUE(std::isnan(flatY.rSquared));
+    EXPECT_TRUE(flatY.constant);
+    EXPECT_TRUE(linearCorrelation(std::vector<double>(4, 1.0), std::vector<double>{1, 2, 3, 4}).constant);
+    // An overflowing product is returned as Tracker computes it; squaredCorrelation hides the non-finite value.
+    const auto overflow = linearCorrelation(x, std::vector<double>{1e200, -1e200, 1e200, -1e200, 3e200});
+    EXPECT_FALSE(std::isfinite(overflow.rSquared));
+    EXPECT_FALSE(overflow.constant);
+}
+
+/// How far the corrected correlation (#426) may be from the exact value. The limit is absolute, because the relative
+/// error has no bound near zero. It is derived and not measured: the rounding errors of long, regular series can all
+/// have one direction, and those of random data mostly cancel. With n pairs and u = 2^-53, and without terms that are
+/// smaller still, R-squared is off by at most
+/// - 4 n u from the three plain sums of n rounded products: by Cauchy-Schwarz, each is off by at most n u of the square
+///   root of the product of the two sums of squares;
+/// - 4 (sqrt(2 n) + 1) u from the rounded differences. With D the largest difference from the first value, the sum of
+///   squares is at least D^2 / 2, so rounding changes a column by at most (sqrt(2 n) + 1) u of its length as a vector;
+/// - 8 n^3 u^2 from the error of the two means, at most about n u D each;
+/// - 3 u from the final product, quotient and square.
+/// Their sum is below the limit for 3 to 3,000,000 pairs. The largest error in the long cases is 1.8 % of the limit.
+double correlationLimit(std::size_t points)
+{
+    const auto n = static_cast<double>(points);
+    return 0x1p-53 * ((4 * n) + (20 * std::sqrt(n)));
+}
+
+/// The relative error allowed where the exact value is at least 0.01. This one is measured: the same steps in Python had
+/// at most 3.8e-15 up to 100 pairs, for 19 kinds of data with 400 random sets of each kind for the shortest lengths. The
+/// short cases have at most 100 pairs.
+constexpr double SHORT_RELATIVE_LIMIT = 2e-14;
+
+TEST(DataAnalysisCorrelation, CorrectedMatchesExactArithmetic)
+{
+    const auto cases = motrack::test::correlationCases();
+    ASSERT_GT(cases.size(), 100U);
+    int trackerDiffers = 0;
+    for (const auto& item : cases)
+    {
+        SCOPED_TRACE(item.name);
+        const auto actual = correctedLinearCorrelation(item.x, item.y);
+        const auto tracker = linearCorrelation(item.x, item.y);
+        EXPECT_EQ(actual.constant, item.constant);
+        // Which column is which does not matter, to the last bit.
+        const auto exchanged = correctedLinearCorrelation(item.y, item.x);
+        EXPECT_EQ(exchanged.constant, item.constant);
+        if (std::isnan(item.rSquared))
+        {
+            EXPECT_TRUE(std::isnan(actual.rSquared));
+            EXPECT_TRUE(std::isnan(exchanged.rSquared));
+            trackerDiffers += std::isfinite(tracker.rSquared) || tracker.constant != item.constant ? 1 : 0;
+            continue;
+        }
+        ASSERT_LE(item.x.size(), 100U);
+        EXPECT_NEAR(actual.rSquared, item.rSquared, correlationLimit(item.x.size()));
+        EXPECT_EQ(exchanged.rSquared, actual.rSquared);
+        EXPECT_GE(actual.rSquared, 0.0);
+        EXPECT_LE(actual.rSquared, 1.0);
+        if (item.rSquared >= 0.01)
+        {
+            EXPECT_NEAR(actual.rSquared / item.rSquared, 1.0, SHORT_RELATIVE_LIMIT);
+        }
+        const bool close = std::isfinite(tracker.rSquared) && std::abs(tracker.rSquared - item.rSquared) <= 1e-9;
+        trackerDiffers += close ? 0 : 1;
+    }
+    EXPECT_GT(trackerDiffers, 40) << "Tracker's value is close to the exact one, so these cases do not show the difference";
+}
+
+/// A series of correlation_reference.py's long_cases(). Every value is an integer, or 0.1 or the next double, so both
+/// make the same ones.
+std::pair<std::vector<double>, std::vector<double>> longSeries(std::string_view name, std::size_t points)
+{
+    std::pair<std::vector<double>, std::vector<double>> series;
+    auto& [x, y] = series;
+    x.reserve(points);
+    y.reserve(points);
+    const double offset = name == "offset" || name.starts_with("zero") ? 1e12 : 0.0;
+    for (std::size_t i = 0; i < points; ++i)
+    {
+        x.push_back(offset + static_cast<double>(i));
+        if (name == "lastBit")
+        {
+            y.push_back(i >= points / 2 ? std::nextafter(0.1, 1.0) : 0.1);
+        }
+        else
+        {
+            const std::size_t variation = name == "offset" ? (i * i) % 1009 : (i * 7919) % 101;
+            y.push_back(offset + static_cast<double>((2 * i) + variation));
+        }
+    }
+    const std::size_t outlier = name.ends_with("Last") ? points - 1 : 0;
+    if (name.starts_with("zero"))
+    {
+        x[outlier] = 0.0;
+        y[outlier] = 0.0;
+    }
+    else if (name.starts_with("opposite"))
+    {
+        x[outlier] = 1e9;
+        y[outlier] = -1e9;
+    }
+    return series;
+}
+
+TEST(DataAnalysisCorrelation, CorrectedStaysAccurateInLongSeries)
+{
+    // Errors of a mean of the values themselves would gather with every addition: in "lastBit" with 1,000,000 values,
+    // even sums corrected for that error are 0.08 from the exact 0.75 (#426). "opposite" and "zero" have one value far
+    // from the others, first or last.
+    const auto cases = motrack::test::longCorrelationCases();
+    ASSERT_EQ(cases.size(), 21U);
+    for (const auto& item : cases)
+    {
+        SCOPED_TRACE(testing::Message() << item.name << ", " << item.points << " points");
+        const auto [x, y] = longSeries(item.name, item.points);
+        const auto actual = correctedLinearCorrelation(x, y);
+        EXPECT_FALSE(actual.constant);
+        EXPECT_NEAR(actual.rSquared, item.rSquared, correlationLimit(item.points));
+    }
+}
+
+TEST(DataAnalysisCorrelation, CorrectedLimitsOnlyTheRoundingAboveOne)
+{
+    int above = 0;
+    for (const std::size_t points : {3U, 4U, 10U, 31U, 100U, 500U})
+    {
+        for (const double step : {1.0, 0.1, 1.0 / 30.0})
+        {
+            for (const double slope : {1.0, -2.0, 0.1, 1.0 / 3.0, 17.3})
+            {
+                for (const double start : {0.0, 0.1, -250.5})
+                {
+                    SCOPED_TRACE(testing::Message() << points << " points, " << step << ", " << slope << ", " << start);
+                    const auto x = uniformTimes(points, 0.0, step);
+                    std::vector<double> y;
+                    y.reserve(points);
+                    std::ranges::transform(x, std::back_inserter(y), [&](double value) { return start + (slope * value); });
+                    // The limit must never hide a result that is wrong by more than rounding.
+                    const double unlimited = detail::unlimitedCorrelation(x, y);
+                    EXPECT_NEAR(unlimited, 1.0, correlationLimit(points));
+                    EXPECT_EQ(correctedLinearCorrelation(x, y).rSquared, std::min(unlimited, 1.0));
+                    above += unlimited > 1.0 ? 1 : 0;
+                }
+            }
+        }
+    }
+    EXPECT_GT(above, 10) << "No result was above 1, so this test does not show the limit";
+}
+
+TEST(DataAnalysisCorrelation, CorrectedDoesNotChangeWithAPowerOfTwo)
+{
+    // Scaling whole numbers by these powers of two is exact, so the result must be the same to the last bit.
+    const std::vector<double> x{0, 1, 2, 3, 5, 8};
+    const std::vector<double> y{4, 1, 7, 3, 9, 8};
+    const auto scaled = [](const std::vector<double>& values, int exponent)
+    {
+        std::vector<double> result;
+        result.reserve(values.size());
+        std::ranges::transform(values, std::back_inserter(result), [exponent](double value) { return std::ldexp(value, exponent); });
+        return result;
+    };
+    const double expected = correctedLinearCorrelation(x, y).rSquared;
+    ASSERT_TRUE(expected > 0.0 && expected < 1.0);
+    for (const int exponentX : {-1070, -560, 0, 560, 1020})
+    {
+        for (const int exponentY : {-1070, -560, 0, 560, 1019})
+        {
+            SCOPED_TRACE(testing::Message() << exponentX << " and " << exponentY);
+            const auto actual = correctedLinearCorrelation(scaled(x, exponentX), scaled(y, exponentY));
+            EXPECT_EQ(actual.rSquared, expected);
+            EXPECT_FALSE(actual.constant);
+        }
+    }
+}
+
+TEST(DataAnalysisCorrelation, CorrectedIsUndefinedWithoutThreeFinitePairs)
+{
+    const std::vector<double> x{1, 2, 4, 3};
+    const std::vector<double> y{1, 3, 2, 5};
+    for (const double bad : {NOT_A_NUMBER, INFINITE, -INFINITE})
+    {
+        for (const bool horizontal : {true, false})
+        {
+            for (const bool everyValue : {true, false})
+            {
+                SCOPED_TRACE(testing::Message() << bad << (horizontal ? " in x" : " in y") << (everyValue ? ", every value" : ""));
+                auto changed = horizontal ? x : y;
+                std::fill(changed.begin() + 1, everyValue ? changed.end() : changed.begin() + 2, bad);
+                if (everyValue)
+                {
+                    changed.front() = bad;
+                }
+                // Infinities that are all equal are not a constant quantity.
+                const auto result = horizontal ? correctedLinearCorrelation(changed, y) : correctedLinearCorrelation(x, changed);
+                EXPECT_TRUE(std::isnan(result.rSquared));
+                EXPECT_FALSE(result.constant);
+            }
+        }
+    }
+    const auto none = correctedLinearCorrelation({}, {});
+    EXPECT_TRUE(std::isnan(none.rSquared));
+    EXPECT_FALSE(none.constant);
+}
+
+TEST(DataAnalysisCorrelation, CorrectedShowsTheSameDigitsAsTrackerForOrdinaryData)
+{
+    const auto shown = [](double value)
+    {
+        return QString::number(value, 'g', 6).toStdString();
+    };
+    int compared = 0;
+    for (const auto& item : motrack::test::correlationCases())
+    {
+        if (!item.name.starts_with("ordinary") && !item.name.starts_with("uncorrelated") && !item.name.starts_with("perfect"))
+        {
+            continue;
+        }
+        SCOPED_TRACE(item.name);
+        ASSERT_GE(item.rSquared, 1e-9) << "The digits of a smaller value can be only rounding";
+        EXPECT_EQ(shown(correctedLinearCorrelation(item.x, item.y).rSquared), shown(linearCorrelation(item.x, item.y).rSquared));
+        EXPECT_EQ(shown(correctedLinearCorrelation(item.x, item.y).rSquared), shown(item.rSquared));
+        ++compared;
+    }
+    EXPECT_EQ(compared, 27);
 }
 
 TEST(DataAnalysisPlotData, ExcludesRowsWithoutFiniteXAndKeepsGaps)

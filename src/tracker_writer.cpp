@@ -2,6 +2,9 @@
 
 #include "legacy_view.hpp"
 #include "local_media_path.hpp"
+#include "model/commands.hpp"
+#include "model/tracker_document.hpp"
+#include "protected_originals.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_archive_writer.hpp"
 #include "tracker_compose.hpp"
@@ -15,12 +18,12 @@
 
 #include <atomic>
 #include <cstdint>
-#include <exception>
 #include <functional>
 #include <span>
 #include <string>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace motrack
@@ -38,35 +41,72 @@ void require(bool valid)
 
 std::atomic<detail::CompositionObserver> observer{nullptr};
 
-/// The production composition (B1's until B2.4b), reported to an installed observer with its outcome.
-std::string renderTrackerProjectImpl(const LegacyProject& project,
-                                     const TrackerSource& source,
-                                     LinkedMedia media,
-                                     std::span<const double> frameTimes = {})
+/// Runs a composition and returns its export, or the refusal it threw.
+template <typename Compose> detail::CompositionOutcome outcomeOf(const Compose& compose)
 {
-    const ExportMedia exportMedia{.kind = media, .frameTimes = frameTimes};
-    const auto report = observer.load();
-    if (!report)
-    {
-        return detail::composeLegacyExport(project, source, exportMedia);
-    }
-    detail::CompositionOutcome outcome;
-    std::exception_ptr failure;
     try
     {
-        outcome = detail::composeLegacyExport(project, source, exportMedia);
+        return compose();
     }
     catch (const ProjectError& error)
     {
-        outcome = detail::CompositionRefusal{.message = error.what()};
-        failure = std::current_exception();
+        return detail::CompositionRefusal{.message = error.what()};
     }
-    report(project, source, exportMedia, outcome);
-    if (failure)
+}
+
+/// The export of an outcome, or its refusal thrown again.
+std::string exported(detail::CompositionOutcome outcome)
+{
+    if (const auto* refusal = std::get_if<detail::CompositionRefusal>(&outcome))
     {
-        std::rethrow_exception(failure);
+        throw ProjectError(refusal->message);
     }
     return std::get<std::string>(std::move(outcome));
+}
+
+/// The production composition of a typed document (B2.4b): the descriptor composition. `source` is the document's
+/// source view with the bindings its owner kept, which only B1's composition reads.
+std::string composeProduction(const model::TrackerDocument& document, const TrackerSource& source, const ExportMedia& media)
+{
+    if (document.associations() != model::Associations::Known)
+    {
+        // The descriptor composition exports only known associations, so this export is refused whatever follows.
+        // B1's composition words the refusal by what its diff meets first; its message stays until B3 deletes it.
+        // Nothing B1 composes is ever written.
+        static_cast<void>(detail::composeLegacyExport(legacyProject(document), source, media));
+        throw ProjectError("Tracker export requires original object associations.");
+    }
+    return composeTrackerExport(document, media);
+}
+
+/// Production export: the descriptor composition of the typed document. Under an installed observer (tests and the
+/// corpus probe) B1's composition of the document's legacy view is composed as well and the two are reported.
+std::string renderTrackerDocumentImpl(const model::TrackerDocument& document, const TrackerSource& source, const ExportMedia& media)
+{
+    const auto report = observer.load();
+    if (!report)
+    {
+        return composeProduction(document, source, media);
+    }
+    auto descriptor = outcomeOf([&] { return composeProduction(document, source, media); });
+    report({.legacy = outcomeOf([&] { return detail::composeLegacyExport(legacyProject(document), source, media); }),
+            .descriptor = descriptor});
+    return exported(std::move(descriptor));
+}
+
+/// B1's composition of a reduced model, which only tests reach (B3 deletes it). Under an installed observer the
+/// descriptor composition of the typed document the model converts to is composed as well and the two are reported.
+std::string renderTrackerProjectImpl(const LegacyProject& project, const TrackerSource& source)
+{
+    const ExportMedia media{};
+    const auto report = observer.load();
+    if (!report)
+    {
+        return detail::composeLegacyExport(project, source, media);
+    }
+    auto legacy = outcomeOf([&] { return detail::composeLegacyExport(project, source, media); });
+    report(detail::compareWithDescriptorComposition(project, source, media, legacy));
+    return exported(std::move(legacy));
 }
 
 void writeXml(const QString& path, const std::string& xml)
@@ -74,7 +114,9 @@ void writeXml(const QString& path, const std::string& xml)
     require(path.endsWith(".trk", Qt::CaseInsensitive));
     QSaveFile output(path);
     const auto size = static_cast<qint64>(xml.size());
-    if (!output.open(QIODevice::WriteOnly) || output.write(xml.data(), size) != size || !output.commit())
+    const bool written = output.open(QIODevice::WriteOnly) && output.write(xml.data(), size) == size;
+    const ReplacementPermit permit(path);
+    if (!written || !output.commit())
     {
         throw ProjectError("Could not write Tracker project: " + output.errorString().toStdString());
     }
@@ -103,7 +145,7 @@ detail::CompositionObserver detail::compositionObserver() noexcept
 
 std::string renderTrackerProject(const LegacyProject& project, const TrackerSource& source)
 {
-    return renderTrackerProjectImpl(project, source, LinkedMedia::None);
+    return renderTrackerProjectImpl(project, source);
 }
 
 void writeTrackerProject(const QString& path, const LegacyProject& project, const TrackerSource& source)
@@ -124,7 +166,8 @@ std::string prepareTrackerDocument(const QString& path,
                                    const QString& mediaProjectPath,
                                    const ReferenceSpelling& spelling = {})
 {
-    // B1's composition still exports the reduced model: the legacy view of this snapshot and its source view.
+    requireUndamaged(document);
+    // The source view carries the bindings a document without known associations kept, for the refusal's wording.
     const auto sourceView = trackerSourceView(document);
     if (!sourceView)
         throw ProjectError("Tracker export requires its original source.");
@@ -139,18 +182,21 @@ std::string prepareTrackerDocument(const QString& path,
     const auto& source = *sourceView;
     require(!document.useDisplayOrientation && !document.archivePayload && !document.archiveMember && document.archiveReference.empty());
     require(document.movie ? document.alignMovieToClip && !document.movieFrameTimes.empty() : document.movieFrameTimes.empty());
-    auto project = legacyProject(document.project);
-    const auto media = document.movie ? LinkedMedia::Movie : project.clip.mediaReferences.empty() ? LinkedMedia::None : LinkedMedia::Images;
+    // The exported document is this snapshot with the media extension the destination needs: the references as the
+    // exported file spells them, and no native frame bound.
+    auto references = document.project.media().references;
+    auto sourceFrameCount = document.project.media().sourceFrameCount;
+    const auto media = document.movie ? LinkedMedia::Movie : references.empty() ? LinkedMedia::None : LinkedMedia::Images;
     if (media != LinkedMedia::None)
     {
-        require(project.clip.mediaReferences.size() <= 10000 && !mediaProjectPath.isEmpty() && QFileInfo(mediaProjectPath).isAbsolute());
+        require(references.size() <= 10000 && !mediaProjectPath.isEmpty() && QFileInfo(mediaProjectPath).isAbsolute());
         // A file symlink can be opened under two different project directories. Require a
         // regular destination; directory aliases are resolved consistently by the reader.
         require(!QFileInfo(path).isSymbolicLink());
         const auto targetParent = localProjectDirectory(path);
         require(!targetParent.isEmpty());
         const QDir targetDirectory(targetParent);
-        for (auto& reference : project.clip.mediaReferences)
+        for (auto& reference : references)
         {
             requireLocalReference(reference);
             const auto resolved = workspaceMediaPath(document, mediaProjectPath, reference);
@@ -164,24 +210,27 @@ std::string prepareTrackerDocument(const QString& path,
             require(sameLocalFile(resolveLocalMediaPath(path, reference), resolved));
         }
         // Native frame bounds are runtime metadata, not an edit to the preserved standard clip.
-        if (project.clip.sourceFrameCount)
+        if (sourceFrameCount)
         {
-            const auto count = *project.clip.sourceFrameCount;
-            const auto clipEnd = static_cast<std::int64_t>(project.clip.firstFrame) +
-                                 (static_cast<std::int64_t>(project.clip.stepCount.value_or(0)) - 1) * project.clip.stepSize + 1;
+            const auto count = *sourceFrameCount;
+            const auto clip = legacyProject(document.project).clip;
+            const auto clipEnd = static_cast<std::int64_t>(clip.firstFrame) +
+                                 (static_cast<std::int64_t>(clip.stepCount.value_or(0)) - 1) * clip.stepSize + 1;
             require(count > 0 &&
-                    (media == LinkedMedia::Images ? std::cmp_equal(count, project.clip.mediaReferences.size())
+                    (media == LinkedMedia::Images ? std::cmp_equal(count, references.size())
                                                   : std::cmp_equal(count, document.movieFrameTimes.size()) || count == clipEnd));
-            project.clip.sourceFrameCount.reset();
+            sourceFrameCount.reset();
         }
         if (spelling)
         {
-            auto written = spelling(project.clip.mediaReferences);
-            require(written.size() == project.clip.mediaReferences.size());
-            project.clip.mediaReferences = std::move(written);
+            auto written = spelling(references);
+            require(written.size() == references.size());
+            references = std::move(written);
         }
     }
-    return renderTrackerProjectImpl(project, source, media, document.movieFrameTimes);
+    const auto exportedDocument =
+        model::resolveArchiveMedia(model::adoptMediaExtent(document.project, sourceFrameCount), std::move(references));
+    return renderTrackerDocumentImpl(exportedDocument, source, {.kind = media, .frameTimes = document.movieFrameTimes});
 }
 } // namespace
 
@@ -255,6 +304,9 @@ void writeTrackerArchiveDocument(const QString& path, const WorkspaceDocument& d
 void writeTrackerArchiveDocuments(const QString& path, std::span<const WorkspaceDocument> documents, const std::atomic_bool* cancelled)
 {
     require(!cancelled || !cancelled->load());
+    // All of them are written, so one is enough to refuse the archive.
+    for (const auto& document : documents)
+        requireUndamaged(document);
     require(!documents.empty() && documents.front().archivePayload);
     const auto& source = *documents.front().archivePayload;
     require(documents.size() <= static_cast<std::size_t>(source.projects().size()));

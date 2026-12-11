@@ -26,6 +26,7 @@ endif()
 option(MOTRACK_COVERAGE "Instrument MoTrack's production targets for LLVM coverage" OFF)
 option(MOTRACK_STAGE_DESKTOP "Enable a local install with desktop runtime dependencies" OFF)
 option(MOTRACK_BUILD_BENCHMARKS "Build the legacy import benchmark" OFF)
+option(MOTRACK_BUILD_FIT_STUDY "Build the seeded Exponential fit studies (tools/fit_study, needs libquadmath)" OFF)
 option(MOTRACK_THIN_LTO "Enable Clang ThinLTO for MoTrack" OFF)
 option(MOTRACK_COMPATIBLE "Use the baseline desktop CPU instruction set" OFF)
 option(MOTRACK_PGO_GENERATE "Instrument MoTrack for profile-guided optimization" OFF)
@@ -51,8 +52,9 @@ target_include_directories(motrack_osp PUBLIC src)
 add_library(motrack_dependencies STATIC src/model/dependencies/dependency_graph.cpp src/model/dependencies/name_binding.cpp)
 target_include_directories(motrack_dependencies PUBLIC src)
 # Digital Library collections, libraries and ComPADRE responses on motrack_osp; no Qt, network or file I/O.
-add_library(motrack_library STATIC src/library/collection.cpp src/library/compadre.cpp src/library/java_string.cpp src/library/library.cpp
-    src/library/osp_values.cpp src/library/paths.cpp src/library/resource.cpp src/library/xml_dom.cpp)
+add_library(motrack_library STATIC src/library/access_policy.cpp src/library/collection.cpp src/library/compadre.cpp src/library/content_kind.cpp
+    src/library/file_names.cpp src/library/html.cpp
+    src/library/java_string.cpp src/library/library.cpp src/library/search.cpp src/library/osp_values.cpp src/library/paths.cpp src/library/resource.cpp src/library/xml_dom.cpp)
 target_include_directories(motrack_library PUBLIC src)
 target_link_libraries(motrack_library PUBLIC motrack_osp)
 
@@ -60,15 +62,16 @@ target_link_libraries(motrack_library PUBLIC motrack_osp)
 # ID-addressed commands and history, and the unit and name codecs. Public headers are standard-only; Qt Core is linked privately for the codecs' QChar
 # classification only.
 add_library(motrack_model STATIC src/model/codecs.cpp src/model/commands.cpp src/model/descriptors.cpp src/model/document_history.cpp
-    src/model/families.cpp src/model/source_edits.cpp src/model/tracker_document.cpp src/model/tracker_loaders.cpp)
+    src/model/families.cpp src/model/source_edits.cpp src/model/tracker_document.cpp src/model/tracker_loaders.cpp
+    src/model/track_rows.cpp)
 target_include_directories(motrack_model PUBLIC src)
 target_link_libraries(motrack_model PUBLIC motrack_osp motrack_dependencies PRIVATE Qt6::Core)
 
-add_library(motrack_project STATIC src/archive_group.cpp src/archive_group_session.cpp src/document_session.cpp src/legacy_project.cpp src/legacy_view.cpp src/local_media_path.cpp src/paired_save.cpp src/save_state.cpp src/save_observation.cpp src/measurements.cpp src/track_edits.cpp src/track_identity.cpp
+add_library(motrack_project STATIC src/archive_group.cpp src/archive_group_session.cpp src/document_session.cpp src/legacy_project.cpp src/legacy_view.cpp src/local_media_path.cpp src/protected_originals.cpp src/paired_save.cpp src/save_state.cpp src/save_observation.cpp src/lost_data_text.cpp src/measurements.cpp src/missing_data.cpp src/native_checksum.cpp src/native_document.cpp src/track_edits.cpp src/track_identity.cpp
     src/tracker_archive.cpp src/tracker_archive_writer.cpp src/tracker_compose.cpp src/tracker_references.cpp src/tracker_rename.cpp src/tracker_tabset.cpp src/tracker_writer.cpp src/workspace_document.cpp src/workspace_session.cpp src/workspace_storage.cpp)
 target_include_directories(motrack_project PUBLIC src)
 # Tracker import/export reads and patches XML through motrack_osp only; QtXml is a test diagnostic dependency.
-target_link_libraries(motrack_project PUBLIC Qt6::Core motrack_osp motrack_model PRIVATE motrack_archive motrack_motion)
+target_link_libraries(motrack_project PUBLIC Qt6::Core motrack_osp motrack_model PRIVATE motrack_archive motrack_motion motrack_analysis)
 
 # Package validation decodes staged images/movies without adding codecs to the project model.
 add_library(motrack_image_package STATIC src/tracker_image_package.cpp)
@@ -134,7 +137,8 @@ if(APPLE)
 endif()
 add_library(motrack_workspace STATIC src/image_sequence.cpp src/main_window.cpp src/movie_worker.cpp src/number_input.cpp src/position_plot.cpp
     src/video_canvas.cpp src/workspace_services.cpp src/workspace_context.cpp src/bound_workspace.cpp src/workspace_window.cpp src/ui_translations.cpp
-    src/desktop_launch.cpp)
+    src/desktop_launch.cpp src/track_list_model.cpp src/track_selection.cpp
+    src/inspector/field_presentation.cpp src/inspector/field_editors.cpp src/inspector/inspector_panel.cpp)
 set_target_properties(motrack_workspace PROPERTIES AUTOMOC ON)
 add_library(motrack_media STATIC src/capture_encoder.cpp src/template_tracker.cpp src/video_reader.cpp)
 target_include_directories(motrack_media PUBLIC src)
@@ -145,7 +149,7 @@ target_link_libraries(motrack_media PUBLIC Qt6::Gui PRIVATE motrack_ffmpeg motra
 add_library(motrack_fit STATIC src/science/fit/curve_fit.cpp src/science/fit/built_in_fits.cpp src/science/fit/fit_format.cpp
     src/science/fit/minimizers.cpp)
 target_include_directories(motrack_fit PUBLIC src)
-target_link_libraries(motrack_fit PRIVATE motrack_java_math)
+target_link_libraries(motrack_fit PRIVATE motrack_java_math motrack_analysis)
 target_compile_options(motrack_fit PRIVATE ${MOTRACK_JAVA_FP_OPTIONS})
 
 # Input adaptation may probe/index media; keep Qt Gui and FFmpeg outside the document model.
@@ -169,7 +173,7 @@ target_link_libraries(motrack_filters PRIVATE motrack_java_math)
 add_library(motrack_capture STATIC src/camera_source.cpp src/capture_dialog.cpp src/capture_pipeline.cpp)
 set_target_properties(motrack_capture PROPERTIES AUTOMOC ON)
 target_include_directories(motrack_capture PUBLIC src)
-target_link_libraries(motrack_capture PUBLIC Qt6::Widgets Qt6::Multimedia PRIVATE motrack_media Qt6::Concurrent)
+target_link_libraries(motrack_capture PUBLIC Qt6::Widgets Qt6::Multimedia PRIVATE motrack_media motrack_project Qt6::Concurrent)
 target_link_libraries(motrack_workspace PUBLIC motrack_project motrack_input motrack_capture Qt6::Widgets PRIVATE motrack_media motrack_image_package Qt6::Concurrent)
 target_link_libraries(motrack PRIVATE motrack_workspace motrack_locale)
 # One catalog per non-English locale in Tracker.getLocales(); tools/translations.py check verifies the list.
@@ -183,14 +187,34 @@ set(motrack_ts_files
     translations/motrack_sv.ts translations/motrack_th.ts translations/motrack_tr.ts translations/motrack_uk.ts
     translations/motrack_vi.ts translations/motrack_zh_CN.ts translations/motrack_zh_TW.ts)
 # English plural forms only; shipping it also keeps an English-first language list from selecting a later language.
-qt_add_translations(motrack
-    TS_FILES ${motrack_ts_files}
-    PLURALS_TS_FILE translations/motrack_en.ts
-    SOURCES src/main_window.cpp src/bound_workspace.cpp src/workspace_window.cpp src/number_input.cpp src/position_plot.cpp src/tracker_image_package.cpp
-            src/tracker_archive.cpp src/workspace_input.cpp src/legacy_project.cpp
-            src/camera_source.cpp src/capture_dialog.cpp src/capture_pipeline.cpp
-    RESOURCE_PREFIX "/i18n"
-)
+# Qt postpones qt_add_translations to the end of this directory by writing its arguments into CMake code that it parses
+# again, which splits the build directory and every catalog path at a space (#413, QTBUG-149035). MoTrack postpones
+# the call itself and passes IMMEDIATE_CALL: the call Qt would make, at the same point, with every path kept whole. Qt
+# writes a stub into the source tree for a catalog that does not exist, so a missing one stops the configuration first.
+function(motrack_add_translations)
+    foreach(catalog IN LISTS motrack_ts_files ITEMS translations/motrack_en.ts)
+        if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${catalog}")
+            message(FATAL_ERROR "The translation catalog ${catalog} does not exist (CONTRIBUTING.md, Translations).")
+        endif()
+    endforeach()
+    # Absolute, as Qt forwarded them: on macOS Qt reads each catalog's language with xmllint from the directory
+    # CMake was started in, which is not the source directory in a nested or automatic configure.
+    list(TRANSFORM motrack_ts_files PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+    # LUPDATE_OPTIONS: lupdate reads a class's namespace from its header, which the sources include relative to src/.
+    # Without it, a namespaced QObject's messages are filed under a context that its translation never looks up.
+    # tools/translations.py reads this call's lists, so it keeps no comments.
+    qt_add_translations(motrack IMMEDIATE_CALL
+        TS_FILES ${motrack_ts_files}
+        PLURALS_TS_FILE translations/motrack_en.ts
+        SOURCES src/main_window.cpp src/bound_workspace.cpp src/workspace_window.cpp src/number_input.cpp src/position_plot.cpp src/tracker_image_package.cpp
+                src/tracker_archive.cpp src/workspace_input.cpp src/legacy_project.cpp
+                src/camera_source.cpp src/capture_dialog.cpp src/capture_pipeline.cpp src/track_list_model.cpp src/lost_data_text.cpp
+                src/inspector/field_presentation.cpp src/inspector/field_editors.cpp src/inspector/inspector_panel.cpp
+        LUPDATE_OPTIONS -I "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        RESOURCE_PREFIX "/i18n"
+    )
+endfunction()
+cmake_language(DEFER CALL motrack_add_translations)
 
 if(MOTRACK_STAGE_DESKTOP)
     include(GNUInstallDirs)
@@ -249,6 +273,15 @@ if(MOTRACK_STAGE_DESKTOP)
 endif()
 
 set(motrack_targets motrack_dependencies motrack_osp motrack_model motrack_library motrack_expression motrack_ode motrack_fit motrack_analysis motrack_motion motrack_project motrack_input motrack_image_package motrack_media motrack_capture motrack_workspace motrack_locale motrack motrack_java_math)
+if(MOTRACK_BUILD_FIT_STUDY)
+    # Development tool for #426: not built by default, not part of coverage or the application.
+    # libquadmath comes with GCC; Clang does not search GCC's own include directory.
+    find_path(MOTRACK_QUADMATH_INCLUDE quadmath.h HINTS "$ENV{MOTRACK_GCC_INSTALL_DIR}/include" REQUIRED)
+    find_library(MOTRACK_QUADMATH quadmath HINTS "$ENV{MOTRACK_GCC_INSTALL_DIR}" REQUIRED)
+    add_executable(motrack_fit_study tools/fit_study/fit_study.cpp)
+    target_include_directories(motrack_fit_study SYSTEM PRIVATE "${MOTRACK_QUADMATH_INCLUDE}")
+    target_link_libraries(motrack_fit_study PRIVATE motrack_fit "${MOTRACK_QUADMATH}")
+endif()
 if(MOTRACK_BUILD_BENCHMARKS)
     add_executable(motrack_import_benchmark benchmarks/import_benchmark.cpp)
     target_link_libraries(motrack_import_benchmark PRIVATE motrack_project)
@@ -312,14 +345,17 @@ if(BUILD_TESTING)
     )
     FetchContent_MakeAvailable(googletest)
 
-    add_executable(motrack_tests tests/workspace_session_test.cpp tests/archive_group_session_test.cpp tests/archive_group_save_test.cpp tests/archive_group_test.cpp tests/paired_save_test.cpp tests/legacy_project_test.cpp tests/measurements_test.cpp tests/track_edits_test.cpp tests/typed_session_test.cpp
+    add_executable(motrack_tests tests/workspace_session_test.cpp tests/archive_group_session_test.cpp tests/archive_group_save_test.cpp tests/archive_group_test.cpp tests/paired_save_test.cpp tests/protected_originals_test.cpp tests/protected_writers_test.cpp tests/workspace_storage_test.cpp tests/legacy_project_test.cpp tests/measurements_test.cpp tests/native_checksum_test.cpp tests/native_document_test.cpp tests/track_edits_test.cpp tests/typed_session_test.cpp
         tests/tracker_archive_test.cpp tests/tracker_archive_writer_test.cpp tests/tracker_compose_test.cpp tests/tracker_image_package_test.cpp tests/tracker_movie_package_test.cpp tests/tracker_references_test.cpp tests/tracker_tabset_test.cpp tests/tracker_writer_test.cpp
         tests/science/decimal_conversion_test.cpp tests/science/expression_reference_test.cpp tests/science/expression_test.cpp tests/science/java_math_test.cpp
         tests/osp_java_text_test.cpp tests/osp_source_test.cpp tests/source_edits_test.cpp tests/osp_render_test.cpp tests/osp_corpus_test.cpp
         tests/science/ode_solver_test.cpp tests/science/data_analysis_test.cpp tests/science/fft_test.cpp tests/science/analysis_reference_test.cpp
         tests/model/dependency_graph_test.cpp tests/model/name_binding_test.cpp tests/model/tracker_document_test.cpp tests/model/legacy_view_parity_test.cpp
         tests/model/commands_test.cpp tests/model/history_parity_test.cpp tests/model/command_sequence_test.cpp
-        tests/library_paths_test.cpp tests/library_collection_test.cpp tests/library_compadre_test.cpp tests/library_limits_test.cpp)
+        tests/model/descriptor_semantics_test.cpp tests/model/track_rows_test.cpp
+        tests/library_search_test.cpp
+        tests/library_paths_test.cpp tests/library_collection_test.cpp tests/library_compadre_test.cpp tests/library_limits_test.cpp
+        tests/library_access_policy_test.cpp tests/library_html_test.cpp tests/library_content_kind_test.cpp)
     target_link_libraries(motrack_tests PRIVATE motrack_osp motrack_library motrack_model motrack_project motrack_dependencies motrack_java_math motrack_expression motrack_ode motrack_analysis
         motrack_image_package GTest::gtest_main motrack_archive Qt6::Xml Qt6::Gui)
     target_compile_definitions(motrack_tests PRIVATE
@@ -344,7 +380,27 @@ if(BUILD_TESTING)
     # The fit models must round like the Java oracle's.
     set_source_files_properties(tests/science/curve_fit_test.cpp tests/science/curve_fit_api_test.cpp
         PROPERTIES COMPILE_OPTIONS "${MOTRACK_JAVA_FP_OPTIONS}")
-    add_test(NAME legacy_project COMMAND motrack_tests)
+    # motrack_tests runs as several CTest groups, so `ctest -j` can use the cores and a failure names its family
+    # (#433). Each group is one process with a --gtest_filter; `legacy_project` takes every suite that no group
+    # names, so a new suite runs there until it is given a group, and no test can fall between groups.
+    set(motrack_test_groups
+        "project_writer|TrackerWriter.*"
+        "project_references|TrackerReferences.*:TrackerArchiveWriter.*"
+        "project_corpus|TrackerCompose.*:CommandSequences.*:OspCorpus.*:LegacyViewParity.*"
+        "archive_sessions|ArchiveGroupSession.*:ArchiveGroupSave.*"
+        "paired_sessions|WorkspaceSession.*:PairedSave.*"
+        "curve_fit|CurveFit.*:CurveFitReference.*"
+        "native_checksum|NativeChecksum.*")
+    set(motrack_grouped_suites "")
+    foreach(group IN LISTS motrack_test_groups)
+        string(REPLACE "|" ";" group "${group}")
+        list(GET group 0 group_name)
+        list(GET group 1 group_filter)
+        add_test(NAME ${group_name} COMMAND motrack_tests "--gtest_filter=${group_filter}")
+        list(APPEND motrack_grouped_suites "${group_filter}")
+    endforeach()
+    list(JOIN motrack_grouped_suites ":" motrack_grouped_suites)
+    add_test(NAME legacy_project COMMAND motrack_tests "--gtest_filter=-${motrack_grouped_suites}")
     target_sources(motrack_tests PRIVATE tests/science/sampling_test.cpp tests/science/sampling_reference_test.cpp)
     target_link_libraries(motrack_tests PRIVATE motrack_sampling)
     target_compile_definitions(motrack_tests PRIVATE
@@ -374,6 +430,9 @@ if(BUILD_TESTING)
         tests/image_package_workspace_test.cpp
         tests/paired_workspace_test.cpp
         tests/workspace_test.cpp
+        tests/track_ui_test.cpp
+        tests/inspector_test.cpp
+        tests/damaged_project_test.cpp
         tests/workspace_document_test.cpp
         tests/document_session_test.cpp
         tests/ui_translations_test.cpp
@@ -389,7 +448,9 @@ if(BUILD_TESTING)
         MOTRACK_EXECUTABLE="$<TARGET_FILE:motrack>")
     # Keep every case while bounding UI saving, persistence and session groups independently.
     add_test(NAME workspace COMMAND motrack_workspace_tests
-        "--gtest_filter=-PairedWorkspace.*:DocumentSession.*:WorkspaceDocument.*:ImagePackageWorkspace.*:WorkspaceShell.*:UiTranslations.*:CameraCapture.*:NonAsciiRoundTrip.*:WorkspaceLocale.*:DesktopLaunch.*:WorkspaceTabset.*:MenuOpen.*")
+        "--gtest_filter=-PairedWorkspace.*:DocumentSession.*:WorkspaceDocument.*:ImagePackageWorkspace.*:WorkspaceShell.*:UiTranslations.*:CameraCapture.*:NonAsciiRoundTrip.*:WorkspaceLocale.*:DesktopLaunch.*:WorkspaceTabset.*:MenuOpen.*:TrackUi.*:Inspector.*")
+    # The track list, its selection, what each track allows and the inspector, in their own time budget.
+    add_test(NAME track_ui COMMAND motrack_workspace_tests --gtest_filter=TrackUi.*:Inspector.*)
     # The shell's save/revert flows take seconds each and slow down most on loaded runners (#283).
     add_test(NAME workspace_shell COMMAND motrack_workspace_tests --gtest_filter=WorkspaceShell.*)
     # Tabset open/save flows, which drive several files and dialogs each, in their own time budget.
@@ -410,7 +471,8 @@ if(BUILD_TESTING)
     add_test(NAME document_session COMMAND motrack_workspace_tests "--gtest_filter=DocumentSession.*-DocumentSession.*Journal*")
     add_test(NAME document_session_journals COMMAND motrack_workspace_tests "--gtest_filter=DocumentSession.*Journal*")
     set_tests_properties(workspace workspace_shell workspace_tabset workspace_saving workspace_document ui_translations
-        document_session document_session_journals camera_capture workspace_text desktop_launch menu_open PROPERTIES TIMEOUT 60)
+        document_session document_session_journals camera_capture workspace_text desktop_launch menu_open track_ui
+        PROPERTIES TIMEOUT 60)
     add_executable(motrack_media_tests tests/capture_encoder_test.cpp tests/template_tracker_test.cpp tests/video_frame_conversion_test.cpp
         tests/video_reader_test.cpp)
     # The tests encode synthetic movies and drive swscale with FFmpeg's own types.
@@ -418,6 +480,16 @@ if(BUILD_TESTING)
     target_compile_definitions(motrack_media_tests PRIVATE
         MOTRACK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     add_test(NAME video_reader COMMAND motrack_media_tests)
+    # The supported codec and container matrix (docs/media-formats.md) over the clips in tests/fixtures/media.
+    target_sources(motrack_media_tests PRIVATE tests/media_matrix_test.cpp)
+    # Failed reads of movie files, in the reader, the index and the movie worker, which is in motrack_workspace.
+    add_executable(motrack_read_error_tests tests/video_read_error_test.cpp)
+    target_link_libraries(motrack_read_error_tests PRIVATE motrack_workspace motrack_media motrack_locale motrack_ffmpeg
+        GTest::gtest Qt6::Test)
+    target_compile_definitions(motrack_read_error_tests PRIVATE
+        MOTRACK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    add_test(NAME video_read_errors COMMAND motrack_read_error_tests)
+    set_tests_properties(video_read_errors PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     # The locale setup and comma-decimal formatting, in their own process: main() starts in a German or French
     # environment where one is installed, and the cases change the process's locales.
     add_executable(motrack_locale_tests tests/app_locale_test.cpp tests/locale_formats_test.cpp)
@@ -439,12 +511,27 @@ if(BUILD_TESTING)
         check --lupdate "$<TARGET_FILE:Qt6::lupdate>" --lrelease "$<TARGET_FILE:Qt6::lrelease>")
     add_test(NAME translation_tool COMMAND Python3::Interpreter -I -X utf8 -m unittest discover -s tests -p test_translations.py
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    # A probe run that finishes leaves nothing in the temporary directory, whatever it did with its input (#340).
+    add_test(NAME probe_temp_cleanup COMMAND Python3::Interpreter -I -X utf8
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/temp_cleanup_check.py" probe "$<TARGET_FILE:motrack_corpus_probe>"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+    # Six runs of at most 60 s each (tests/temp_cleanup_check.py).
+    set_tests_properties(probe_temp_cleanup PROPERTIES TIMEOUT 420)
+    # A checkout or build path with a space must keep configuring and must leave the source tree alone (#413): this
+    # configures the project again, without building it, with this build's toolchain and GoogleTest sources.
+    add_test(NAME configure_path_with_space COMMAND "${CMAKE_COMMAND}"
+        "-DMOTRACK_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}" "-DMOTRACK_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+        "-DCMAKE_GENERATOR=${CMAKE_GENERATOR}" "-DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}" "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+        "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}" "-DQt6_DIR=${Qt6_DIR}" "-DMOTRACK_FFMPEG_ROOT=${MOTRACK_FFMPEG_ROOT}"
+        "-DMOTRACK_GCC_INSTALL_DIR=${MOTRACK_GCC_INSTALL_DIR}" "-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=${googletest_SOURCE_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/MoTrackPathWithSpaceTest.cmake")
+    set_tests_properties(configure_path_with_space PROPERTIES TIMEOUT 300)
     add_test(NAME desktop_smoke COMMAND motrack --smoke-test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/point-mass.trk")
     add_test(NAME desktop_invalid_project COMMAND motrack --smoke-test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/missing.trk")
     set_tests_properties(workspace workspace_shell workspace_tabset workspace_saving workspace_document ui_translations
-        document_session document_session_journals camera_capture workspace_text desktop_launch menu_open desktop_smoke
+        document_session document_session_journals camera_capture workspace_text desktop_launch menu_open track_ui desktop_smoke
         desktop_invalid_project PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     set_tests_properties(desktop_invalid_project PROPERTIES WILL_FAIL TRUE)
     # The application's own locale setup and, on Windows, its manifest's UTF-8 code page: the CI runners' system
@@ -464,6 +551,13 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/point-mass.trk")
         add_test(NAME autotracker_benchmark_smoke COMMAND motrack_autotracker_benchmark
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/native/baseline.trk" 300)
+        # The autotracker benchmark extracts an archive to the temporary directory and leaves nothing there
+        # (#340). The import benchmark creates no temporary files, so there is nothing to check for it.
+        add_test(NAME autotracker_benchmark_temp_cleanup COMMAND Python3::Interpreter -I -X utf8
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/temp_cleanup_check.py" command
+            "$<TARGET_FILE:motrack_autotracker_benchmark>"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/archive.trz!image-sequence.trk" 300)
+        set_tests_properties(autotracker_benchmark_temp_cleanup PROPERTIES TIMEOUT 150)
     endif()
 
     # Windows loads Qt's and FFmpeg's DLLs from PATH. Prepend their directories for every test, so CTest also
@@ -489,7 +583,7 @@ if(BUILD_TESTING)
 
     if(MOTRACK_COVERAGE)
         file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/coverage-objects.txt"
-            CONTENT "$<TARGET_FILE:motrack>\n$<TARGET_FILE:motrack_tests>\n$<TARGET_FILE:motrack_workspace_tests>\n$<TARGET_FILE:motrack_media_tests>\n$<TARGET_FILE:motrack_matching_tests>\n$<TARGET_FILE:motrack_locale_tests>\n")
+            CONTENT "$<TARGET_FILE:motrack>\n$<TARGET_FILE:motrack_tests>\n$<TARGET_FILE:motrack_workspace_tests>\n$<TARGET_FILE:motrack_media_tests>\n$<TARGET_FILE:motrack_read_error_tests>\n$<TARGET_FILE:motrack_matching_tests>\n$<TARGET_FILE:motrack_locale_tests>\n")
     endif()
 endif()
 

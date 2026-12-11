@@ -1,9 +1,11 @@
 #include "workspace_window.hpp"
 
 #include "local_media_path.hpp"
+#include "lost_data_text.hpp"
 #include "main_window.hpp"
 #include "number_input.hpp"
 #include "tracker_archive.hpp"
+#include "workspace_document.hpp"
 #include "workspace_input.hpp"
 
 #include <QAction>
@@ -71,6 +73,7 @@ QMessageBox::StandardButton askQuestion(QWidget* parent,
     QObject lifetime;
     QObject::connect(parent, &QObject::destroyed, &lifetime, [&] { ownerAlive = false; });
     auto* dialog = new QMessageBox(QMessageBox::Question, title, message, buttons, parent);
+    dialog->setTextFormat(Qt::PlainText);
     dialog->setObjectName(name);
     dialog->setDefaultButton(defaultButton);
     QObject::connect(dialog, &QObject::destroyed, &lifetime, [&] { dialogAlive = false; });
@@ -97,15 +100,51 @@ Qt::DropAction safeDropAction(Qt::DropActions possible)
     return set.size() != before;
 }
 
+/// A tooltip that shows this text exactly as written.
+QString plainToolTip(const QString& text)
+{
+    return Qt::mightBeRichText(text) ? Qt::convertFromPlainText(text) : text;
+}
+
+/// Tab or menu text that shows @p text exactly as written. Qt reads '&' there as the mark of a keyboard shortcut and
+/// shows "&&" as '&' (#458).
+QString literalMnemonicText(QString text)
+{
+    return text.replace('&', QStringLiteral("&&"));
+}
+
+/// Window-title text that shows @p text exactly as written. Qt reads "[*]" there as the place of the unsaved-changes
+/// mark and shows "[*][*]" as "[*]" (#458).
+QString literalTitleText(QString text)
+{
+    return text.replace(QStringLiteral("[*]"), QStringLiteral("[*][*]"));
+}
+
+/// Window-modal, without a nested event loop: why a project that lost data did not open, and what it lost.
+void showLostData(QWidget* parent, const QString& name, const QStringList& lines)
+{
+    auto* box =
+        new QMessageBox(QMessageBox::Warning,
+                        QCoreApplication::translate("motrack::WorkspaceWindow", "Open project"),
+                        name.isEmpty() ? LostDataText::refusedOpen()
+                                       : QCoreApplication::translate("motrack::WorkspaceWindow", "%1 could not be opened.").arg(name) +
+                                             '\n' + LostDataText::refusedOpen(),
+                        QMessageBox::Ok,
+                        parent);
+    box->setTextFormat(Qt::PlainText);
+    box->setObjectName("workspaceLostDataRefusal");
+    box->setInformativeText(LostDataText::limited(lines).join('\n'));
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->open();
+}
+
 /// Window-modal summary without a nested event loop; tests and users dismiss it independently.
 void showProblems(QWidget* parent, const QString& text, const QStringList& problems, const char* name)
 {
-    constexpr qsizetype MAX_LISTED = 20;
-    auto listed = problems.first(std::min(problems.size(), MAX_LISTED));
-    if (const auto more = static_cast<int>(problems.size() - MAX_LISTED); more > 0)
-        listed.push_back(QCoreApplication::translate("motrack::WorkspaceWindow", "…and %n more.", nullptr, more));
+    const auto listed = LostDataText::limited(problems);
     auto* box = new QMessageBox(
         QMessageBox::Warning, QCoreApplication::translate("motrack::WorkspaceWindow", "Tabset"), text, QMessageBox::Ok, parent);
+    box->setTextFormat(Qt::PlainText);
     box->setObjectName(name);
     box->setInformativeText(listed.join('\n'));
     box->setAttribute(Qt::WA_DeleteOnClose);
@@ -384,11 +423,28 @@ WorkspaceWindow::WorkspaceWindow(std::shared_ptr<WorkspaceContext> context)
     connect(m_Context.get(),
             &WorkspaceContext::inputFailed,
             this,
-            [this](QUuid request, const QString& diagnostic)
+            [this](QUuid request, const QString& diagnostic, const std::vector<MissingData>& missing)
             {
-                finishOpen(request, diagnostic);
-                statusBar()->showMessage(tr("Could not open: %1").arg(diagnostic));
-                completeTabsetInput(request, {}, diagnostic);
+                if (missing.empty())
+                {
+                    finishOpen(request, diagnostic);
+                    statusBar()->showMessage(tr("Could not open: %1").arg(diagnostic));
+                    completeTabsetInput(request, {}, diagnostic);
+                    return;
+                }
+                // A requested file or a tabset member is listed with its batch's other problems; a file opened alone or
+                // chosen in the menu has its own message (finishOpen).
+                const bool inBatch =
+                    (m_Requested && m_Requested->request == request && !m_Requested->chosen) || (m_Tabset && m_Tabset->request == request);
+                const auto* item = m_Opening.value(request);
+                const auto name = item != nullptr ? item->data(Qt::UserRole + 1).toString() : QString{};
+                const auto lines = LostDataText::lines(missing);
+                const auto problem = LostDataText::refusedOpen() + '\n' + LostDataText::limited(lines).join('\n');
+                finishOpen(request, problem);
+                statusBar()->showMessage(tr("Could not open: %1").arg(LostDataText::refusedOpen()));
+                completeTabsetInput(request, {}, problem);
+                if (!inBatch && isVisible())
+                    showLostData(this, name, lines);
             });
     connect(m_Context.get(),
             &WorkspaceContext::inputCancelled,
@@ -610,10 +666,11 @@ void WorkspaceWindow::beginTabset(const QString& tabset, const std::vector<Tabse
                             "workspaceTabsetMissing");
             if (!alive)
                 return;
-            const auto located =
-                answer == QMessageBox::Yes
-                    ? QFileDialog::getOpenFileName(this, tr("Locate %1").arg(QFileInfo(listed).fileName()), QFileInfo(item.tabset).path())
-                    : QString{};
+            const auto located = answer == QMessageBox::Yes
+                                     ? QFileDialog::getOpenFileName(this,
+                                                                    tr("Locate %1").arg(literalTitleText(QFileInfo(listed).fileName())),
+                                                                    QFileInfo(item.tabset).path())
+                                     : QString{};
             if (!alive)
                 return;
             const auto canonical = located.isEmpty() ? QString{} : QFileInfo(located).canonicalFilePath();
@@ -855,6 +912,15 @@ std::optional<QString> WorkspaceWindow::tabsetReference(QUuid source, QStringLis
         const auto& saved = session.standardSavePath(source);
         return localProjectPath(saved.isEmpty() && isTrackerZipPath(session.sourcePath(source)) ? session.sourcePath(source) : saved);
     };
+    // A project that has lost data has no Tracker file and can never get one (DamagedProjectExportError). Its protected
+    // original is not a save path either, so it must not reach the raw-media rule below: its .motrack is no video.
+    if (std::ranges::any_of(session.sourceDocuments(source), [&](QUuid document) { return hasDamage(session.document(document)); }))
+    {
+        problems.push_back(tr("%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker "
+                              "project and cannot be included.")
+                               .arg(name));
+        return std::nullopt;
+    }
     if (!session.nativeSavePath(source).isEmpty() || !standard().isEmpty())
     {
         if (standard().isEmpty())
@@ -898,6 +964,12 @@ std::optional<QString> WorkspaceWindow::tabsetReference(QUuid source, QStringLis
             }
         }
         return standard();
+    }
+    // A MoTrack project without a save path is never media, whatever left its paths empty.
+    if (session.sourcePath(source).endsWith(".motrack", Qt::CaseInsensitive))
+    {
+        problems.push_back(tr("%1: saved only as a MoTrack project. Use Save Tracker project… to include it.").arg(name));
+        return std::nullopt;
     }
     // Raw media: Tracker records an unchanged video's own path. A sequence needs a saved project instead.
     if (session.isModified(source))
@@ -1124,8 +1196,9 @@ bool WorkspaceWindow::saveTabset(const QString& path)
                    .arg(name, QString::fromStdString(result.diagnostic)));
         return false;
     case TabsetSave::Status::Failed:
-        finish(result.diagnostic.empty() ? tr("Tabset not saved.")
-                                         : tr("Could not save the tabset: %1").arg(QString::fromStdString(result.diagnostic)));
+        finish(result.refusal              ? LostDataText::refusedDestination(*result.refusal, job->path)
+               : result.diagnostic.empty() ? tr("Tabset not saved.")
+                                           : tr("Could not save the tabset: %1").arg(QString::fromStdString(result.diagnostic)));
         return false;
     case TabsetSave::Status::Saved:
         break;
@@ -1170,7 +1243,7 @@ void WorkspaceWindow::openFiles(RequestedFiles requested)
         }
         if (batch.accepted > MAX_REQUESTED_FILES)
             continue;
-        batch.files.push_back({.path = std::move(file), .chosen = std::nullopt});
+        batch.files.push_back({.path = std::move(file), .chosen = std::nullopt, .id = {}});
         ++batch.accepted;
     }
     refreshLabels(); // Save tabset waits until requested files, which may include a tabset, have opened.
@@ -1308,6 +1381,7 @@ void WorkspaceWindow::continueRequestedFiles()
                                                                 : tr("Some requested files could not be opened, or opened with limits."),
                                     QMessageBox::Ok,
                                     this);
+        box->setTextFormat(Qt::PlainText);
         box->setObjectName("workspaceRequestedFileProblems");
         box->setInformativeText(listed.join('\n'));
         box->setAttribute(Qt::WA_DeleteOnClose);
@@ -1542,6 +1616,12 @@ WorkspaceWindow::ArchiveNotices WorkspaceWindow::reportArchiveLimits(const QList
                                  nullptr,
                                  skipped - omitted));
     }
+    // Tracker shows no mark for a step saved without a finite position either (#229).
+    std::size_t ignored = 0;
+    for (const auto document : documents)
+        ignored += model::ignoredPointMassSteps(m_Context->session().document(document).project);
+    if (ignored > 0)
+        notices.push_back(tr("%n saved step(s) without a position were ignored.", nullptr, static_cast<int>(ignored)));
     // Name one project so a large archive cannot flood the status bar; the Experiments menu lists them all.
     if (unreadable.size() == 1)
         shown.unreadable = tr("Could not read the Tracker project %1; see the Experiments menu.").arg(unreadable.front().member);
@@ -1584,7 +1664,7 @@ void WorkspaceWindow::addDocuments(const QList<QUuid>& documents)
                 continue;
             auto* page = new QWidget(m_Tabs);
             m_Pages.insert(document, page);
-            const auto index = m_Tabs->addTab(page, documentLabel(document));
+            const auto index = m_Tabs->addTab(page, literalMnemonicText(documentLabel(document)));
             for (const auto side : {QTabBar::LeftSide, QTabBar::RightSide})
                 if (auto* button = m_Tabs->tabBar()->tabButton(index, side))
                     button->setToolTip(tr("Hide view; keep this experiment in the workspace"));
@@ -1618,7 +1698,7 @@ void WorkspaceWindow::createView(QUuid document)
     delete placeholder;
     m_Pages.insert(document, editor);
     m_Views.insert(document, editor);
-    m_Tabs->insertTab(index, editor, documentLabel(document));
+    m_Tabs->insertTab(index, editor, literalMnemonicText(documentLabel(document)));
     for (const auto side : {QTabBar::LeftSide, QTabBar::RightSide})
         if (auto* button = m_Tabs->tabBar()->tabButton(index, side))
             button->setToolTip(tr("Hide view; keep this experiment in the workspace"));
@@ -1750,8 +1830,8 @@ void WorkspaceWindow::refreshLabels()
         const auto source = session.sourceId(view.key());
         const auto index = m_Tabs->indexOf(view.value());
         const auto label = documentLabel(view.key());
-        m_Tabs->setTabText(index, session.isModified(source) ? tr("%1 *").arg(label) : label);
-        m_Tabs->setTabToolTip(index, session.sourcePath(source));
+        m_Tabs->setTabText(index, literalMnemonicText(session.isModified(source) ? tr("%1 *").arg(label) : label));
+        m_Tabs->setTabToolTip(index, plainToolTip(session.sourcePath(source)));
     }
     m_Empty->setVisible(m_Tabs->count() == 0);
     m_Tabs->setVisible(m_Tabs->count() > 0);
@@ -1762,7 +1842,7 @@ void WorkspaceWindow::refreshLabels()
     m_SaveAll->setEnabled(!m_Busy && !sources.empty());
     m_SaveTabset->setEnabled(!m_Busy && !sources.empty() && !tabsetOpening());
     const auto current = currentDocument();
-    setWindowTitle(current ? tr("%1[*] — MoTrack").arg(documentLabel(*current)) : tr("MoTrack[*]"));
+    setWindowTitle(current ? tr("%1[*] — MoTrack").arg(literalTitleText(documentLabel(*current))) : tr("MoTrack[*]"));
     setWindowModified(std::ranges::any_of(sources, [&session](QUuid source) { return session.isModified(source); }));
 }
 
@@ -1773,7 +1853,8 @@ void WorkspaceWindow::rebuildExperimentsMenu()
         for (const auto document : m_Context->session().sourceDocuments(source))
         {
             const auto label = documentLabel(document);
-            auto* action = m_ExperimentsMenu->addAction(m_Pages.contains(document) ? label : tr("%1 (hidden)").arg(label));
+            auto* action =
+                m_ExperimentsMenu->addAction(literalMnemonicText(m_Pages.contains(document) ? label : tr("%1 (hidden)").arg(label)));
             action->setData(document);
             action->setCheckable(true);
             action->setChecked(currentDocument() == document);
@@ -1785,8 +1866,8 @@ void WorkspaceWindow::rebuildExperimentsMenu()
         for (const auto& project : m_Unreadable.value(source))
         {
             // Choosing the entry states the reason; the text alone tells keyboard and screen-reader users.
-            auto* action = m_ExperimentsMenu->addAction(tr("%1 — %2 (could not be read)").arg(name, project.member));
-            action->setToolTip(project.reason);
+            auto* action = m_ExperimentsMenu->addAction(literalMnemonicText(tr("%1 — %2 (could not be read)").arg(name, project.member)));
+            action->setToolTip(plainToolTip(project.reason));
             connect(action,
                     &QAction::triggered,
                     this,
@@ -1859,6 +1940,9 @@ bool WorkspaceWindow::saveAll()
 {
     if (m_Busy)
         return false;
+    // Text typed in an inspector belongs to its document's changes, before anything decides what to save.
+    for (auto* view : std::as_const(m_Views))
+        view->commitTypedInput();
     setBusy(true);
     refreshLabels();
     bool alive = true;

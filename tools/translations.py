@@ -555,7 +555,8 @@ class SourceMessage:
 
 
 def cmake_translation_block(root: Path = ROOT) -> dict[str, list[str]]:
-    """TS_FILES (expanding set(motrack_ts_files ...)), PLURALS_TS_FILE and SOURCES of qt_add_translations()."""
+    """TS_FILES (expanding set(motrack_ts_files ...)), PLURALS_TS_FILE, SOURCES and LUPDATE_OPTIONS of
+    qt_add_translations()."""
     text = (root / "CMakeLists.txt").read_text(encoding="utf-8")
     block = re.search(r"qt_add_translations\((.*?)\)", text, re.S)
     if not block:
@@ -571,7 +572,8 @@ def cmake_translation_block(root: Path = ROOT) -> dict[str, list[str]]:
     if ts_files == ["${motrack_ts_files}"]:
         variable = re.search(r"set\(motrack_ts_files\s+(.*?)\)", text, re.S)
         ts_files = variable.group(1).split() if variable else []
-    return {"TS_FILES": ts_files, "PLURALS_TS_FILE": lists.get("PLURALS_TS_FILE", []), "SOURCES": lists.get("SOURCES", [])}
+    return {"TS_FILES": ts_files, "PLURALS_TS_FILE": lists.get("PLURALS_TS_FILE", []), "SOURCES": lists.get("SOURCES", []),
+            "LUPDATE_OPTIONS": lists.get("LUPDATE_OPTIONS", [])}
 
 
 def read_messages(path: Path) -> list[SourceMessage]:
@@ -590,12 +592,15 @@ def read_messages(path: Path) -> list[SourceMessage]:
 
 def extract_sources(lupdate: str, root: Path = ROOT) -> list[SourceMessage]:
     """Run lupdate on the CMake translation sources into a temporary catalog."""
-    sources = cmake_translation_block(root)["SOURCES"]
+    block = cmake_translation_block(root)
+    sources = block["SOURCES"]
+    # The same options as the build's lupdate, such as the include path that gives a class its namespace.
+    options = [option.replace("${CMAKE_CURRENT_SOURCE_DIR}", str(root)) for option in block["LUPDATE_OPTIONS"]]
     if not sources:
         raise ToolError("qt_add_translations() lists no SOURCES.")
     with tempfile.TemporaryDirectory() as directory:
         output = Path(directory) / "sources.ts"
-        result = subprocess.run([lupdate, "-silent", "-locations", "none", "-no-obsolete",
+        result = subprocess.run([lupdate, "-silent", "-locations", "none", "-no-obsolete", *options,
                                  *[str(root / source) for source in sources], "-ts", str(output)],
                                 capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
         if result.returncode != 0 or not output.is_file():

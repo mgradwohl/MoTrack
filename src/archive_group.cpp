@@ -1,14 +1,18 @@
 #include "archive_group.hpp"
 
 #include "archive_group_codec.hpp"
+#include "native_document.hpp"
 #include "tracker_archive.hpp"
 #include "workspace_document_codec.hpp"
 #include "workspace_storage.hpp"
 
+#include <QByteArray>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSet>
 
+#include <algorithm>
+#include <string>
 #include <utility>
 
 namespace motrack
@@ -16,7 +20,10 @@ namespace motrack
 namespace
 {
 
-constexpr int GROUP_VERSION = 6;
+/// The group envelope written today: version-7 bodies (native_document.hpp). Version 6 held version-5 bodies.
+constexpr int GROUP_VERSION = 7;
+constexpr int REDUCED_GROUP_VERSION = 6;
+constexpr int REDUCED_MEMBER_VERSION = 5;
 
 void require(bool valid)
 {
@@ -102,16 +109,46 @@ QUuid appendArchiveGroupDocument(ArchiveGroup& group, WorkspaceDocument document
 
 ArchiveGroup readArchiveGroup(const QString& path, const std::atomic_bool* cancelled)
 {
-    auto storage = readWorkspaceStorage(path, cancelled);
-    return detail::decodeArchiveGroup(QJsonDocument::fromJson(storage.json).object(), std::move(storage.archive), cancelled);
+    const auto storage = readWorkspaceStorage(path, cancelled);
+    const auto contents = detail::parseNativeStorage(storage, cancelled);
+    auto group = detail::decodeArchiveGroup(contents.object, storage.archive, contents.checksum, cancelled);
+    detail::protectDamagedOriginal(group, path, storage, cancelled);
+    return group;
 }
 
-ArchiveGroup
-detail::decodeArchiveGroup(const QJsonObject& input, std::shared_ptr<const TrackerArchive> archive, const std::atomic_bool* cancelled)
+void detail::protectDamagedOriginal(ArchiveGroup& group,
+                                    const QString& path,
+                                    const WorkspaceStorage& storage,
+                                    const std::atomic_bool* cancelled)
+{
+    if (std::ranges::any_of(group.members, [](const auto& member) { return foundDamage(member.document); }))
+    {
+        // One damaged member protects the file, so every member keeps it: any of them can be the last one open.
+        const auto original = protectWorkspaceStorage(path, storage, cancelled);
+        for (auto& member : group.members)
+        {
+            member.document.protectedOriginal = original;
+        }
+    }
+}
+
+ArchiveGroup detail::decodeArchiveGroup(const QJsonObject& input,
+                                        std::shared_ptr<const TrackerArchive> archive,
+                                        ChecksumResult checksum,
+                                        const std::atomic_bool* cancelled)
 {
     checkCancellation(cancelled);
-    require(input.value("format") == "MoTrack" && input.value("version").toInt() == GROUP_VERSION &&
-            input.value("kind") == "archive-group" && archive);
+    require(input.value("format") == "MoTrack" && input.value("kind") == "archive-group");
+    const auto version = input.value("version").toInt();
+    if (version > GROUP_VERSION)
+    {
+        // Refused before anything is read, so nothing of a newer format is misread or changed.
+        throw ProjectError("This project was saved by a newer MoTrack (format version " + std::to_string(version) +
+                           "). Open it with that version.");
+    }
+    require((version == GROUP_VERSION || version == REDUCED_GROUP_VERSION) && archive);
+    // Each envelope holds bodies of one version only: version 6 the reduced model, version 7 the typed document.
+    const auto memberVersion = version == GROUP_VERSION ? GROUP_VERSION : REDUCED_MEMBER_VERSION;
     require(input.value("sourceDigest").isString() &&
             input.value("sourceDigest").toString() == QString::fromLatin1(archive->sourceDigest().toHex()));
     ArchiveGroup result{.id = readId(input.value("groupId")), .archive = std::move(archive), .members = {}};
@@ -119,6 +156,7 @@ detail::decodeArchiveGroup(const QJsonObject& input, std::shared_ptr<const Track
     const auto members = input.value("members").toArray();
     require(!members.isEmpty() && members.size() <= result.archive->projects().size());
     result.members.reserve(static_cast<std::size_t>(members.size()));
+    std::vector<MissingData> refused;
     for (const auto& entry : members)
     {
         checkCancellation(cancelled);
@@ -126,15 +164,60 @@ detail::decodeArchiveGroup(const QJsonObject& input, std::shared_ptr<const Track
         const auto member = entry.toObject();
         require(member.value("member").isString() && member.value("document").isObject());
         const auto document = member.value("document").toObject();
-        require(document.value("version").toInt() == 5);
-        result.members.push_back({.id = readId(member.value("documentId")),
-                                  // Companions saved before #308 may hold macOS's NFD spelling.
-                                  .member = archiveMemberKey(member.value("member").toString().toStdString()),
-                                  .document = detail::decodeWorkspaceDocument(document, result.archive)});
+        require(document.value("version").toInt() == memberVersion);
+        const auto id = readId(member.value("documentId"));
+        // Companions saved before #308 may hold macOS's NFD spelling.
+        const auto name = archiveMemberKey(member.value("member").toString().toStdString());
+        try
+        {
+            result.members.push_back(
+                {.id = id, .member = name, .document = detail::decodeWorkspaceDocument(document, result.archive, checksum)});
+        }
+        catch (const MissingDataError& error)
+        {
+            for (auto data : error.missing())
+            {
+                data.archiveMember = name;
+                refused.push_back(std::move(data));
+            }
+        }
+    }
+    if (!refused.empty())
+    {
+        throw MissingDataError(std::move(refused));
     }
     validateMembership(result, cancelled);
     return result;
 }
+
+namespace
+{
+
+/// Parses and decodes a group's exact bytes before the destination is opened. A body that reopens on its own need not
+/// do so in a group, whose envelope adds nesting levels, and JSON text has a depth limit.
+void requireReopens(const QByteArray& bytes, const ArchiveGroup& group, const std::atomic_bool* cancelled)
+{
+    const auto contents = detail::parseNativeStorage({.json = bytes, .archive = group.archive}, cancelled);
+    bool same = contents.checksum == detail::ChecksumResult::Matches && !contents.object.isEmpty();
+    if (same)
+    {
+        const auto reopened = detail::decodeArchiveGroup(contents.object, group.archive, contents.checksum, cancelled);
+        same = reopened.id == group.id && std::ranges::equal(reopened.members,
+                                                             group.members,
+                                                             [](const auto& left, const auto& right)
+                                                             {
+                                                                 return left.id == right.id &&
+                                                                        left.member == archiveMemberKey(right.member) &&
+                                                                        detail::sameNativeDocument(left.document, right.document);
+                                                             });
+    }
+    if (!same)
+    {
+        throw ProjectError("This project cannot be saved: its native document would not reopen with the same content.");
+    }
+}
+
+} // namespace
 
 void writeArchiveGroup(const QString& path, const ArchiveGroup& group, const std::atomic_bool* cancelled)
 {
@@ -145,7 +228,7 @@ void writeArchiveGroup(const QString& path, const ArchiveGroup& group, const std
                        {"groupId", group.id.toString(QUuid::WithoutBraces)},
                        {"sourceDigest", QString::fromLatin1(group.archive->sourceDigest().toHex())},
                        {"members", QJsonArray{}}};
-    qint64 metadataSize = QJsonDocument(output).toJson(QJsonDocument::Compact).size();
+    qint64 metadataSize = detail::nativeJson(output).size() + detail::NATIVE_CHECKSUM_BYTES;
     QJsonArray members;
     for (const auto& member : group.members)
     {
@@ -153,13 +236,11 @@ void writeArchiveGroup(const QString& path, const ArchiveGroup& group, const std
         const bool sourceIntact = group.archive->memberMatchesSource(QString::fromStdString(member.member), cancelled);
         checkCancellation(cancelled);
         require(sourceIntact);
-        const auto document = detail::encodeWorkspaceDocument(member.document);
-        // Verify readability before opening the destination or committing any group member.
-        (void)detail::decodeWorkspaceDocument(document, group.archive);
+        const auto document = detail::encodeNativeDocument(member.document);
         const QJsonObject encoded{{"documentId", member.id.toString(QUuid::WithoutBraces)},
                                   {"member", QString::fromStdString(member.member)},
                                   {"document", document}};
-        const auto size = QJsonDocument(encoded).toJson(QJsonDocument::Compact).size();
+        const auto size = detail::nativeJson(encoded).size();
         const qint64 separator = members.isEmpty() ? 0 : 1;
         require(size <= MAX_WORKSPACE_JSON_BYTES - metadataSize - separator);
         metadataSize += size + separator;
@@ -167,7 +248,10 @@ void writeArchiveGroup(const QString& path, const ArchiveGroup& group, const std
     }
     checkCancellation(cancelled);
     output.insert("members", members);
-    writeWorkspaceStorage(path, QJsonDocument(output).toJson(QJsonDocument::Compact), group.archive, cancelled);
+    const auto bytes = detail::sealNativeJson(detail::nativeJson(output), group.archive.get(), cancelled);
+    requireReopens(bytes, group, cancelled);
+    checkCancellation(cancelled);
+    writeWorkspaceStorage(path, bytes, group.archive, cancelled);
 }
 
 } // namespace motrack

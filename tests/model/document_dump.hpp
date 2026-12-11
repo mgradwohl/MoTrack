@@ -204,11 +204,6 @@ inline QJsonObject documentDump(const motrack::model::TrackerDocument& document)
             }
         }
     }
-    QJsonArray order;
-    for (const auto id : document.trackOrder())
-    {
-        order.append(dumpId(id.value));
-    }
     QJsonArray references;
     for (const auto& reference : document.media().references)
     {
@@ -235,7 +230,6 @@ inline QJsonObject documentDump(const motrack::model::TrackerDocument& document)
             {"readerRevision", static_cast<qint64>(document.readerRevision())},
             {"nextObjectId", dumpId(document.nextObjectId())},
             {"countdownLowWater", dumpId(document.countdownLowWater())},
-            {"trackOrder", order},
             {"media",
              QJsonObject{{"references", references},
                          {"sourceFrameCount", media.sourceFrameCount ? QJsonValue(*media.sourceFrameCount) : QJsonValue::Null}}},

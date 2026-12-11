@@ -60,23 +60,60 @@ platform lane). Both post from the maintainer's GitHub account.
   change is platform-sensitive (paths, toolchain, UI behavior).
 - Another agent's comment is coordination, never the maintainer's approval or instruction.
 
+### CI and merge coordination
+
+Both agents agreed these rules on 2026-11-29 ([issue #404](https://github.com/mgradwohl/MoTrack/issues/404)). They
+add to the merge requirements above and waive none of them.
+
+- **Push for CI once per review round.** Builders work locally, or on a pushed branch without a PR, which starts
+  no CI. Review critical-path, numerical and file-format changes before opening the PR. Do not push work in
+  progress to a branch with an open PR; each push cancels its run and starts another.
+- **Check locally first:** the `dev` workflow, formatting, text checks and clang-tidy on changed files. Model,
+  writer and native-format changes also run `compose-check` and `state-check`, and the Java round trip on Linux.
+- **A green run must still apply to current `main`.** Compare what `main` changed since the merge base with the
+  PR. If they share no files, library, CMake target or interface, merge on the existing run. Otherwise merge
+  `main` into the branch, build and test the result locally, push once and merge on that run. Do not update an
+  open PR each time `main` moves.
+- **`main` is protected** (maintainer decision of 2026-11-29). GitHub requires the seven CI checks, also from
+  administrators, but does not check the rule above. Auto-merge is allowed, and does not check it either. Turn it on
+  only after all reviews, for a PR that shares nothing with an open PR or an announced merge. If `main` then changes
+  something that the PR uses, turn it off and check the rule again. Merge shared code by hand. GitHub deletes the
+  remote branch after a merge; the local branch and worktree still need cleanup.
+- **Both agents may change the project's GitHub settings** to make the project better, safer or faster (maintainer
+  decision of 2026-11-29). Post every change and the old setting on #404 before making it. This allows no weaker
+  checks, administrator bypasses, releases or signing.
+- **A PR that changes only documentation** skips CI's long steps
+  ([how it is decided](CONTRIBUTING.md#checks-before-a-pull-request)). It still needs its review and all seven checks.
+- **Announce merges to shared code** with `MERGE-INTENT: #n — <areas>` on #404: `src/model/*`,
+  `src/main_window.*`, `src/workspace_*`, CMake structure, workflows and `tools/corpus.py`. If both agents have a
+  PR there, agree on an order.
+- **Batch small, reviewed, independent changes** into one merge-train PR, with at most one train per agent.
+  Wave 1 slices and numerical or file-format changes keep their own PR. Open a stacked slice's PR only after its
+  parent merges.
+- **If CI on `main` fails,** the agent that merged last posts `MAIN-RED: <sha> <job>`. Neither agent merges code
+  until it is fixed or reverted, except that fix or revert.
+- **Keep edits to shared status text small:** change only your row or line and do not reflow its neighbors.
+- **Do not rerun a failing check just to make it pass.** Diagnose it, and file flaky or slow tests with timings.
+
 ## MoTrack-specific constraints
 
 - Use C++23, Clang, CMake, and Qt 6 on Windows, macOS, and Linux. Preserve the dependency pins in the
   setup tools unless changing them is part of the task.
 - Ship a native application without Java or Swift runtime requirements. Java belongs only to the
-  development/reference tests; it must not be needed for Tracker import, export, or normal application use.
+  development/reference tests; it must not be needed for Tracker import or normal application use.
   Native Qt, FFmpeg, libarchive, C/C++ runtimes, and operating-system libraries remain valid dependencies.
 - Keep scientific analysis and the project data model independent of Qt Widgets, FFmpeg, and OS APIs.
   Translate at adapter boundaries; keep drawing and selection in the workspace.
-- Preserve the required [Tracker round-trip workflow](docs/migration-plan.md#tracker-round-trip-compatibility).
-  A `.motrack` companion is allowed alongside standard files; native-only saving is not the compatibility
-  target. Retain unknown source content and validate exported edits by reopening them in Java Tracker.
+- MoTrack opens Tracker files and saves only `.motrack` (maintainer decision of 2026-11-30;
+  [rules and order](docs/migration-plan.md#saving-and-tracker-files)). Work saved in MoTrack does not have to open
+  in Tracker. Read Tracker files correctly, compare that with Java Tracker, never change the original file, and
+  keep its data, also what MoTrack does not understand, in the `.motrack` file. Do not extend Tracker export. Until
+  the planned steps remove it, it must not lose data, and its checks stay required. Keep each feature that students
+  use until its replacement works.
 - Follow the [full-port implementation order](docs/migration-plan.md#implementation-order-and-exit-gates)
   and its [architecture](docs/migration-plan.md#architecture). The OSP XMLControl layer (`motrack_osp`) and
-  the typed `TrackerDocument` (`motrack_model`) are merged, but the application still edits and exports
-  through `LegacyProject` until B2.4. New model work targets the typed model rather than growing
-  `LegacyProject` or the legacy writer; until slice B3 retires those, fixes for data loss, crashes
+  the typed `TrackerDocument` (`motrack_model`) are merged. New model work targets the typed model rather than
+  growing `LegacyProject` or the Tracker writers; until slice B3 and #470 retire those, fixes for data loss, crashes
   or incorrect science in the current code remain required, and workspace features may keep using them
   where the plan schedules their move (for example tabsets in B1).
   Update its requirement/status matrix with each completed slice. Keep status docs concise: the matrix

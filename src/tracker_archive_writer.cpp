@@ -1,5 +1,6 @@
 #include "tracker_archive_writer.hpp"
 
+#include "protected_originals.hpp"
 #include "tracker_archive.hpp"
 
 #include <QCryptographicHash>
@@ -288,6 +289,7 @@ void writeTrackerArchive(const QString& path,
     const auto parent = QFileInfo(target.absolutePath()).canonicalFilePath();
     require(!parent.isEmpty(), "The Tracker archive destination directory must exist.");
     const auto destination = parent + '/' + target.fileName();
+    requireUnprotectedDestination(destination, cancelled);
     for (const auto& owned : {source.root(), QFileInfo(source.sourcePath()).absolutePath()})
     {
         const auto root = QFileInfo(owned).canonicalFilePath();
@@ -431,6 +433,7 @@ void writeTrackerArchive(const QString& path,
     QSaveFile output(path);
     require(output.open(QIODevice::WriteOnly), "Could not open the Tracker archive destination.");
     copyRange(staged, output, 0, staged.size(), cancelled);
+    const ReplacementPermit permit(destination, cancelled);
     checkCancelled(cancelled);
     require(output.commit(), "Could not replace the Tracker archive destination.");
 }

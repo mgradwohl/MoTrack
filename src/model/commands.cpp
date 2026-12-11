@@ -62,9 +62,20 @@ static_assert(std::is_nothrow_move_constructible_v<Command> && std::is_nothrow_m
 namespace
 {
 
-std::unexpected<CommandError> refuse(CommandErrorCode code, std::string message)
+std::unexpected<CommandError> refuse(CommandErrorCode code, std::string message, std::optional<FieldRefusal> refusal = std::nullopt)
 {
-    return std::unexpected(CommandError{.code = code, .message = std::move(message)});
+    return std::unexpected(CommandError{.code = code, .message = std::move(message), .refusal = refusal});
+}
+
+// `validateField` checks exactly the values a `SetField` writes.
+static_assert(std::is_same_v<CommandValue, FieldInput>);
+
+/// Why `validateField` refuses a value that a new command writes; nothing when it accepts it.
+std::optional<FieldRefusal>
+domainRefusal(Family family, std::string_view field, const CommandValue& value, ValueForm form = ValueForm::Whole)
+{
+    const auto valid = validateField(family, field, value, form);
+    return valid ? std::nullopt : std::optional(valid.error());
 }
 
 template <typename T> CommandValue fromRead(const Read<T>& value)
@@ -292,11 +303,6 @@ bool fitsRole(const ObjectSlot& object)
     return kind && kind->role == object.role;
 }
 
-bool typedTrack(const ObjectSlot& object)
-{
-    return object.role == Role::Track && (object.family() == Family::PointMass || object.family() == Family::Vector);
-}
-
 /// The working copy a command edits: the document's parts, its graph (copied on the first change) and its issues.
 struct Working
 {
@@ -351,6 +357,33 @@ std::optional<ObjectId> fresh(const DocumentParts& parts, AllocationRange range)
     // Every counter identity lies below the counter and every countdown identity at or above the low-water mark, so
     // the value just below the mark is unused while it stays at or above the counter.
     return lowWater > 1 && lowWater - 1 >= next ? std::optional(ObjectId{lowWater - 1}) : std::nullopt;
+}
+
+/// `trackLabelInUse` among a document's objects, or among those that a batch has produced so far.
+bool labelInUse(std::span<const ObjectSlot> objects, std::string_view label, ObjectId except)
+{
+    return std::ranges::any_of(
+        objects,
+        [&](const ObjectSlot& object)
+        { return object.role == Role::Track && object.state == ObjectState::Live && object.id != except && graphLabel(object) == label; });
+}
+
+std::unexpected<CommandError> refuseName()
+{
+    return refuse(CommandErrorCode::NameInUse, "Another track of the document already has this name.");
+}
+
+/// Whether the object is a track whose data was partly lost. No command may change, remove, replace or add one, in any
+/// mode: what is left of it is kept apart from the document and would be lost or used as if it were complete.
+bool isWithheld(const ObjectSlot& object)
+{
+    const auto* unknown = object.value ? std::get_if<UnknownState>(object.value.get()) : nullptr;
+    return unknown != nullptr && unknown->withheld;
+}
+
+std::unexpected<CommandError> refuseWithheld()
+{
+    return refuse(CommandErrorCode::Withheld, "Part of this track's data was lost, so no command can change it.");
 }
 
 std::vector<std::string> unknownTrackClasses(std::span<const ObjectSlot> objects)
@@ -488,6 +521,10 @@ std::expected<Command, CommandError> applySet(Working& working, const SetField& 
     {
         return refuse(CommandErrorCode::UnknownObject, "The command's object is not a live object of the document.");
     }
+    if (isWithheld(*object))
+    {
+        return refuseWithheld();
+    }
     const auto family = object->family();
     const auto* field = findField(family, set.field);
     if (field == nullptr || !field->commandEdits)
@@ -522,6 +559,12 @@ std::expected<Command, CommandError> applySet(Working& working, const SetField& 
         if (sameValue(current, written))
         {
             return refuse(CommandErrorCode::NoChange, "The command does not change the field '" + set.field + "'.");
+        }
+        // After the check above: a track keeps its own name even when another one has it too.
+        const auto* name = field->label ? std::get_if<std::string>(&written) : nullptr;
+        if (name != nullptr && labelInUse(working.parts.objects, *name, set.object))
+        {
+            return refuseName();
         }
         // A replaced element keeps its frame object, so unknown properties on it survive the edit.
         std::visit(
@@ -568,6 +611,10 @@ std::expected<Command, CommandError> applyRemove(Working& working, const Remove&
     }
     auto& objects = working.parts.objects;
     const auto& object = objects[*index];
+    if (isWithheld(object))
+    {
+        return refuseWithheld();
+    }
     if (object.role == Role::Panel || (object.role != Role::Track && object.binding))
     {
         return refuse(CommandErrorCode::NotRemovable, "Only tracks and singletons MoTrack inserted can be removed.");
@@ -577,26 +624,14 @@ std::expected<Command, CommandError> applyRemove(Working& working, const Remove&
     {
         return refuse(CommandErrorCode::GraphRefused, std::string(errorMessage(removed.error().code)));
     }
-    Insert inverse{
-        .object = object, .position = *index, .trackPosition = std::nullopt, .dependencies = {}, .restores = *std::move(removed)};
+    Insert inverse{.object = object, .position = *index, .dependencies = {}, .restores = *std::move(removed)};
     const auto owned = std::ranges::stable_partition(working.issues, [&](const ReferenceIssue& issue) { return issue.owner != object.id; });
     inverse.issues.assign(owned.begin(), owned.end());
     working.issues.erase(owned.begin(), owned.end());
-    auto& order = working.parts.trackOrder;
-    if (const auto found = std::ranges::find(order, object.id); found != order.end())
+    // A bound object returns to the slot it keeps, an unbound one to the index the history entry recorded.
+    if (remove.restoreAt && !object.binding)
     {
-        inverse.trackPosition = static_cast<std::size_t>(found - order.begin());
-        order.erase(found);
-    }
-    // The track list position comes from the history entry; a bound object returns to the slot it keeps, an unbound one
-    // to the index the entry recorded.
-    if (remove.restoreAt)
-    {
-        inverse.trackPosition = remove.restoreAt->trackPosition;
-        if (!object.binding)
-        {
-            inverse.position = remove.restoreAt->position;
-        }
+        inverse.position = remove.restoreAt->position;
     }
     if (object.binding)
     {
@@ -631,21 +666,32 @@ std::expected<void, CommandError> addNewObject(Working& working, const Insert& i
             if (field.kind == FieldKind::FrameKeyed)
             {
                 bool valid = true;
+                // Why `validateField` refuses the first element that is at fault; none for a negative frame.
+                std::optional<FieldRefusal> refusal;
                 std::visit(
                     [&](const auto& state)
                     {
                         seriesField(state,
                                     [&](const auto& series)
                                     {
-                                        series.forEach([&](std::int32_t frame, const auto& element)
-                                                       { valid = valid && frame >= 0 && !element.node && finite(element.value); });
+                                        series.forEach(
+                                            [&](std::int32_t frame, const auto& element)
+                                            {
+                                                const bool accepted = frame >= 0 && !element.node && finite(element.value);
+                                                if (valid && !accepted && frame >= 0)
+                                                {
+                                                    refusal = domainRefusal(family, field.id, CommandValue(element));
+                                                }
+                                                valid = valid && accepted;
+                                            });
                                     });
                     },
                     *object.value);
                 if (!valid)
                 {
                     return refuse(CommandErrorCode::InvalidValue,
-                                  "A new object's elements must be finite, at loaded frames, without nodes.");
+                                  "A new object's elements must be finite, at loaded frames, without nodes.",
+                                  refusal);
                 }
                 continue;
             }
@@ -655,14 +701,21 @@ std::expected<void, CommandError> addNewObject(Working& working, const Insert& i
             if (field.commandEdits && !(missing && !field.label) && !validNewValue(family, field, value))
             {
                 return refuse(CommandErrorCode::InvalidValue,
-                              "A new object's field '" + std::string(field.id) + "' fails its domain check.");
+                              "A new object's field '" + std::string(field.id) + "' fails its domain check.",
+                              domainRefusal(family, field.id, value));
             }
             // Fields no command edits stay unsaved (a created clip has no frame shift, a created clip control no rate),
             // except the fixed flags a new calibration chooses.
             if (!field.commandEdits && !missing && !(family == Family::Coordinates && std::holds_alternative<bool>(value)))
             {
-                return refuse(CommandErrorCode::InvalidValue, "A new object saves no value for the field '" + std::string(field.id) + "'.");
+                return refuse(CommandErrorCode::InvalidValue,
+                              "A new object saves no value for the field '" + std::string(field.id) + "'.",
+                              domainRefusal(family, field.id, value));
             }
+        }
+        if (const auto label = graphLabel(object); label && labelInUse(working.parts.objects, *label, object.id))
+        {
+            return refuseName();
         }
     }
     auto& graph = working.editGraph();
@@ -761,16 +814,19 @@ std::expected<Command, CommandError> applyInsert(Working& working, const Insert&
     {
         return refuse(CommandErrorCode::InvalidObject, "An inserted object is a live object of its role other than the panel.");
     }
-    if (working.live(object.id) != nullptr)
+    const auto* existing = working.live(object.id);
+    if (isWithheld(object) || (existing != nullptr && isWithheld(*existing)))
+    {
+        return refuseWithheld();
+    }
+    if (existing != nullptr)
     {
         return refuse(CommandErrorCode::InvalidIdentity, "The inserted identity is already live.");
     }
     const auto& parts = working.parts;
-    if (typedTrack(object) != insert.trackPosition.has_value() ||
-        (insert.trackPosition && *insert.trackPosition > parts.trackOrder.size()) ||
-        (!insert.restores && insert.position > parts.objects.size()))
+    if (!insert.restores && insert.position > parts.objects.size())
     {
-        return refuse(CommandErrorCode::InvalidPosition, "The insertion position is past the end, or a track position is wrong.");
+        return refuse(CommandErrorCode::InvalidPosition, "The insertion position is past the end.");
     }
     if (object.role != Role::Track && std::ranges::any_of(parts.objects,
                                                           [&](const ObjectSlot& slot)
@@ -790,12 +846,7 @@ std::expected<Command, CommandError> applyInsert(Working& working, const Insert&
     {
         return std::unexpected(std::move(added.error()));
     }
-    if (insert.trackPosition)
-    {
-        auto& order = working.parts.trackOrder;
-        order.insert(order.begin() + static_cast<std::ptrdiff_t>(*insert.trackPosition), object.id);
-    }
-    return Remove{.object = object.id, .restoreAt = Placement{.position = insert.position, .trackPosition = insert.trackPosition}};
+    return Remove{.object = object.id, .restoreAt = Placement{.position = insert.position}};
 }
 
 std::expected<Command, CommandError> applyBatch(Working& working, const Batch& batch, ApplyMode mode)
@@ -819,6 +870,24 @@ std::expected<Command, CommandError> applyBatch(Working& working, const Batch& b
     return inverse;
 }
 
+/// A refused `SetField` with the reason `validateField` gives, when a new command's value failed its domain check.
+/// A refused command changed nothing, so the object and its family are still the ones the check saw.
+std::expected<Command, CommandError>
+withFieldRefusal(Working& working, const SetField& set, ApplyMode mode, std::expected<Command, CommandError> result)
+{
+    if (!result && result.error().code == CommandErrorCode::InvalidValue && mode == ApplyMode::New)
+    {
+        if (const auto* object = working.live(set.object))
+        {
+            // An element key on a frame list addresses one item of it (a key frame of a point mass).
+            const auto* semantics = fieldSemantics(object->family(), set.field);
+            const bool item = set.frame.has_value() && semantics != nullptr && semantics->domain.kind == DomainKind::FrameList;
+            result.error().refusal = domainRefusal(object->family(), set.field, set.after, item ? ValueForm::Element : ValueForm::Whole);
+        }
+    }
+    return result;
+}
+
 std::expected<Command, CommandError> applyCommand(Working& working, const Command& command, ApplyMode mode)
 {
     return std::visit(
@@ -827,7 +896,7 @@ std::expected<Command, CommandError> applyCommand(Working& working, const Comman
             using Item = std::decay_t<decltype(item)>;
             if constexpr (std::is_same_v<Item, SetField>)
             {
-                return applySet(working, item, mode);
+                return withFieldRefusal(working, item, mode, applySet(working, item, mode));
             }
             else if constexpr (std::is_same_v<Item, Insert>)
             {
@@ -933,8 +1002,12 @@ std::string_view commandErrorName(CommandErrorCode code) noexcept
         return "invalid-position";
     case CommandErrorCode::NotRemovable:
         return "not-removable";
+    case CommandErrorCode::Withheld:
+        return "withheld";
     case CommandErrorCode::TimingInvariant:
         return "timing-invariant";
+    case CommandErrorCode::NameInUse:
+        return "name-in-use";
     case CommandErrorCode::GraphRefused:
         return "graph-refused";
     case CommandErrorCode::ForeignDocument:
@@ -1001,6 +1074,11 @@ TrackerDocument resolveArchiveMedia(TrackerDocument document, std::vector<std::s
 std::optional<ObjectId> freshIdentity(const TrackerDocument& document, AllocationRange range)
 {
     return fresh(document.parts(), range);
+}
+
+bool trackLabelInUse(const TrackerDocument& document, std::string_view label, ObjectId except)
+{
+    return labelInUse(document.objects(), label, except);
 }
 
 std::optional<CommandValue> fieldValue(const TypedValue& value, std::string_view field, std::optional<std::int32_t> frame)
@@ -1097,17 +1175,7 @@ std::optional<Insert> createTrack(const TrackerDocument& document, Family family
     }
     auto value = family == Family::PointMass ? TypedValue(PointMassState{.name = std::move(name), .mass = 1.0})
                                              : TypedValue(VectorState{.name = std::move(name)});
-    // After the last track of its family: the track list shows point masses, then vectors.
-    const auto order = document.trackOrder();
-    std::size_t trackPosition = family == Family::PointMass ? 0 : order.size();
-    for (std::size_t index = order.size(); index > 0; --index)
-    {
-        if (document.object(order[index - 1])->family() == family)
-        {
-            trackPosition = index;
-            break;
-        }
-    }
+    // The track list needs no position: a created track is listed after its family's others, by its identity.
     return Insert{.object = {.id = *id,
                              .range = AllocationRange::Counter,
                              .role = Role::Track,
@@ -1115,8 +1183,7 @@ std::optional<Insert> createTrack(const TrackerDocument& document, Family family
                              .binding = std::nullopt,
                              .state = ObjectState::Live,
                              .value = std::make_shared<const TypedValue>(std::move(value))},
-                  .position = document.objects().size(),
-                  .trackPosition = trackPosition};
+                  .position = document.objects().size()};
 }
 
 std::optional<Insert> createSingleton(const TrackerDocument& document, Role role, TypedValue value)

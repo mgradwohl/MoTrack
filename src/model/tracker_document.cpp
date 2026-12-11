@@ -67,6 +67,18 @@ double coordinate(const Read<double>& value)
 
 template <typename T> using Indexed = std::vector<std::pair<std::int32_t, FrameElement<T>>>;
 
+/// A point-mass step as Tracker shows it: XMLControlElement.getDouble reads a missing, unreadable or NaN coordinate as
+/// NaN, and PointMass.refreshData removes a step with a NaN position, so the frame has no mark (#229). Tracker keeps an
+/// infinite one; MoTrack cannot show it and leaves the frame without a mark too (see `ignoredPointMassSteps`).
+std::optional<Mark> pointMassMark(const tracker::PointMassFrameData& data)
+{
+    if (!data.x || !data.y || !std::isfinite(*data.x) || !std::isfinite(*data.y))
+    {
+        return std::nullopt;
+    }
+    return Mark{.x = *data.x, .y = *data.y};
+}
+
 /// Frames in file order, sorted by frame; a repeated frame is refused with `duplicate`.
 template <typename T> FrameSeries<T> series(Indexed<T> frames, std::string_view duplicate)
 {
@@ -143,7 +155,8 @@ std::optional<std::int32_t> loadedFrame(const tracker::ArrayElement& element, st
     return dropped && index >= *dropped ? std::optional(index - *dropped) : std::nullopt;
 }
 
-/// A track's frames by Tracker's loaded frame number; `decode` reads one kept frame's value.
+/// A track's frames by Tracker's loaded frame number; `decode` reads one kept frame's value, or none for a frame that
+/// Tracker loads without a value.
 template <typename T, typename Data, typename Decode>
 FrameSeries<T> trackSeries(
     const osp::Source& source, const tracker::FrameArray<Data>& array, std::int32_t shift, Decode decode, std::string_view duplicate)
@@ -154,7 +167,17 @@ FrameSeries<T> trackSeries(
     {
         if (const auto number = loadedFrame(frame->element, dropped))
         {
-            elements.emplace_back(*number, FrameElement<T>{.value = decode(frame->data), .node = frame->element.property});
+            if constexpr (std::is_same_v<std::invoke_result_t<Decode, const Data&>, std::optional<T>>)
+            {
+                if (auto value = decode(frame->data))
+                {
+                    elements.emplace_back(*number, FrameElement<T>{.value = std::move(*value), .node = frame->element.property});
+                }
+            }
+            else
+            {
+                elements.emplace_back(*number, FrameElement<T>{.value = decode(frame->data), .node = frame->element.property});
+            }
         }
     }
     return series(std::move(elements), duplicate);
@@ -169,11 +192,7 @@ PointMassState pointMass(const osp::Source& source, const tracker::PointMassLoad
             source,
             *loaded.frames,
             shift,
-            [](const tracker::PointMassFrameData& data)
-            {
-                const auto x = coordinate(data.x);
-                return Mark{.x = x, .y = coordinate(data.y)};
-            },
+            [](const tracker::PointMassFrameData& data) { return pointMassMark(data); },
             "Duplicate Tracker point mass frame.");
     }
     return state;
@@ -408,13 +427,12 @@ std::expected<void, DocumentError> validate(const DocumentParts& parts)
     {
         return invalid("Invalid document identity counter.");
     }
-    if (parts.readerRevision > CURRENT_READER_REVISION)
-    {
-        return invalid("A newer MoTrack read this document's Tracker source.");
-    }
+    // Bindings bind typed objects to this build's reading. Values without known associations keep the revision they
+    // follow, a newer one included: native version 7 opens such a document native-only instead of refusing it.
     if (parts.associations == Associations::Known && parts.readerRevision != CURRENT_READER_REVISION)
     {
-        return invalid("Known associations follow the current reader.");
+        return invalid(parts.readerRevision > CURRENT_READER_REVISION ? "A newer MoTrack read this document's Tracker source."
+                                                                      : "Known associations follow the current reader.");
     }
     if ((parts.associations == Associations::None) == static_cast<bool>(parts.baseline))
     {
@@ -451,6 +469,17 @@ std::expected<void, DocumentError> validate(const DocumentParts& parts)
         if (object.role == Role::Panel && object.state == ObjectState::Live && family == Family::Panel)
         {
             ++panels;
+        }
+        if (const auto* unknown = std::get_if<UnknownState>(object.value.get()); unknown != nullptr && unknown->withheld)
+        {
+            if (object.role != Role::Track || object.state != ObjectState::Live || object.className.empty())
+            {
+                return invalid("Only a live track with a class can be withheld.");
+            }
+            if (object.binding || parts.associations == Associations::Known)
+            {
+                return invalid("A withheld track cannot take values from a Tracker source.");
+            }
         }
         if (object.binding)
         {
@@ -511,26 +540,6 @@ std::expected<void, DocumentError> validate(const DocumentParts& parts)
         {
             return invalid("A known document binds every addressable baseline object exactly once.");
         }
-    }
-    std::unordered_set<ObjectId> ordered;
-    for (const auto id : parts.trackOrder)
-    {
-        const auto found = std::ranges::find(parts.objects, id, &ObjectSlot::id);
-        if (found == parts.objects.end() || found->role != Role::Track || found->state != ObjectState::Live ||
-            (found->family() != Family::PointMass && found->family() != Family::Vector) || !ordered.insert(id).second)
-        {
-            return invalid("Invalid document track order.");
-        }
-    }
-    const auto typedTracks = std::ranges::count_if(parts.objects,
-                                                   [](const ObjectSlot& object)
-                                                   {
-                                                       return object.role == Role::Track && object.state == ObjectState::Live &&
-                                                              (object.family() == Family::PointMass || object.family() == Family::Vector);
-                                                   });
-    if (std::cmp_not_equal(typedTracks, parts.trackOrder.size()))
-    {
-        return invalid("Invalid document track order.");
     }
     return {};
 }
@@ -765,17 +774,6 @@ std::expected<TrackerDocument, DocumentError> TrackerDocument::importBaseline(st
             object.id = ObjectId{parts.nextObjectId++};
         }
     }
-    // The track list shows point masses, then vectors, each in source order.
-    for (const auto family : {Family::PointMass, Family::Vector})
-    {
-        for (const auto& object : objects)
-        {
-            if (object.role == Role::Track && object.family() == family)
-            {
-                parts.trackOrder.push_back(object.id);
-            }
-        }
-    }
     return assemble(std::move(parts));
 }
 
@@ -913,11 +911,6 @@ const ObjectSlot* TrackerDocument::singleton(Role role) const
     return findSingleton(m_Parts.objects, role);
 }
 
-std::span<const ObjectId> TrackerDocument::trackOrder() const noexcept
-{
-    return m_Parts.trackOrder;
-}
-
 std::uint64_t TrackerDocument::nextObjectId() const noexcept
 {
     return m_Parts.nextObjectId;
@@ -985,8 +978,7 @@ bool operator==(const TrackerDocument& left, const TrackerDocument& right)
     const auto& b = right.m_Parts;
     const bool sameBaseline = a.baseline == b.baseline || (a.baseline && b.baseline && a.baseline->bytes() == b.baseline->bytes());
     return sameBaseline && a.associations == b.associations && a.readerRevision == b.readerRevision && a.objects == b.objects &&
-           a.trackOrder == b.trackOrder && a.nextObjectId == b.nextObjectId && a.countdownLowWater == b.countdownLowWater &&
-           a.media == b.media;
+           a.nextObjectId == b.nextObjectId && a.countdownLowWater == b.countdownLowWater && a.media == b.media;
 }
 
 void TrackerDocument::swap(TrackerDocument& other) noexcept
@@ -1060,6 +1052,61 @@ std::optional<double> loadedFrameDuration(const ObjectSlot* video, const ObjectS
     return duration;
 }
 
+namespace
+{
+
+std::optional<double> positiveDuration(std::optional<double> duration)
+{
+    if (!duration || *duration == 0.0)
+    {
+        return std::nullopt;
+    }
+    return std::abs(*duration);
+}
+
+/// A document without typed video objects (a native project read without its associations) keeps the Tracker baseline.
+/// Its clip control applies only while the document still has the baseline's movie as its one media reference.
+std::optional<double> baselineMovieFrameDuration(const TrackerDocument& document)
+{
+    const auto& source = document.baseline();
+    if (!source || document.media().references.size() != 1)
+    {
+        return std::nullopt;
+    }
+    try
+    {
+        const auto panel = tracker::loadPanel(*source);
+        if (!panel.videoClip || !panel.videoClip->video || panel.videoClip->video->className == tracker::IMAGE_VIDEO_CLASS ||
+            !panel.clipControl || !panel.videoClip->video->path || *panel.videoClip->video->path != document.media().references.front())
+        {
+            return std::nullopt;
+        }
+        return positiveDuration(finiteValue(panel.clipControl->deltaT));
+    }
+    catch (const std::exception&)
+    {
+        return std::nullopt;
+    }
+}
+
+} // namespace
+
+std::optional<double> savedMovieFrameDuration(const TrackerDocument& document)
+{
+    const auto* video = findSingleton(document.objects(), Role::Video);
+    if (!video)
+    {
+        return baselineMovieFrameDuration(document);
+    }
+    if (video->className == tracker::IMAGE_VIDEO_CLASS)
+    {
+        return std::nullopt;
+    }
+    const auto* control = findSingleton(document.objects(), Role::ClipControl);
+    const auto* state = control ? std::get_if<ClipControlState>(control->value.get()) : nullptr;
+    return positiveDuration(state ? finiteValue(state->deltaT) : std::nullopt);
+}
+
 ClipTimeline clipTimeline(std::span<const ObjectSlot> objects, const MediaExtension& media)
 {
     ClipTimeline timeline{.media = !media.references.empty(), .sourceFrameCount = media.sourceFrameCount};
@@ -1125,6 +1172,47 @@ std::shared_ptr<const BaselinePointMass> baselineReading(const TrackerDocument& 
         readings.entries.insert_or_assign(id, BaselineReadings::Entry{.shift = shift, .reading = reading});
     }
     return reading;
+}
+
+std::size_t ignoredPointMassSteps(const TrackerDocument& document)
+{
+    if (document.associations() != Associations::Known || !document.baseline())
+    {
+        return 0;
+    }
+    const auto* clip = findSingleton(document.objects(), Role::Clip);
+    const auto* clipState = clip ? std::get_if<ClipState>(clip->value.get()) : nullptr;
+    const auto shift = clipState ? trackFrameShift(*clipState) : 0;
+    const auto& source = *document.baseline();
+    std::size_t count = 0;
+    for (const auto& object : document.objects())
+    {
+        if (object.role != Role::Track || object.state != ObjectState::Live || object.family() != Family::PointMass || !object.binding)
+        {
+            continue;
+        }
+        try
+        {
+            const auto loaded = tracker::loadPointMass(source, *object.binding);
+            if (!loaded.frames)
+            {
+                continue;
+            }
+            // A frame marked since then, in MoTrack, no longer lacks its mark.
+            const auto* current = std::get_if<PointMassState>(object.value.get());
+            const auto dropped = droppedSlots(*loaded.frames, shift);
+            for (const auto* frame : trackFrames(source, *loaded.frames))
+            {
+                const auto number = loadedFrame(frame->element, dropped);
+                count += number && !pointMassMark(frame->data) && (current == nullptr || current->marks.find(*number) == nullptr) ? 1 : 0;
+            }
+        }
+        catch (const Refusal&)
+        {
+            continue; // Unreachable: importing the same baseline typed this object.
+        }
+    }
+    return count;
 }
 
 std::optional<PointMassState> baselinePointMass(const TrackerDocument& document, ObjectId id)

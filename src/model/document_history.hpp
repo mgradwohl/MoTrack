@@ -2,6 +2,7 @@
 
 #include "model/commands.hpp"
 #include "model/families.hpp"
+#include "model/object_id.hpp"
 #include "model/tracker_document.hpp"
 
 #include <array>
@@ -25,6 +26,29 @@ enum class SaveTarget : std::uint8_t
     Tracker,
 };
 
+/// A step that moves a history by one entry.
+enum class HistoryStep : std::uint8_t
+{
+    Undo,
+    Redo,
+};
+
+/// What a history step does to an object it addresses.
+enum class ObjectChange : std::uint8_t
+{
+    Edited,   ///< It is live before and after the step.
+    Restored, ///< It is live only after the step: an undone removal or a redone insertion.
+    Removed,  ///< It is not live after the step: an undone insertion, a redone removal or both in one batch.
+};
+
+struct AffectedObject
+{
+    ObjectId object{};
+    ObjectChange change = ObjectChange::Edited;
+
+    bool operator==(const AffectedObject&) const = default;
+};
+
 /// The history binds to the live document it is first given and refuses any other: undo entries address that document's
 /// identities and state. The owner keeps the live document at a stable address for the history's lifetime.
 class DocumentHistory
@@ -46,9 +70,21 @@ class DocumentHistory
     /// Advances whenever the history revision does and on every update outside history, so caches keyed by
     /// (runtime identity, document revision) never match an earlier or replaced value.
     [[nodiscard]] std::uint64_t documentRevision() const noexcept;
+    /// How often another value has been assigned to the live document: by `assign` and `replace`, after they installed
+    /// it. Commands, undo, redo, `update` and `clear` leave it. A replacement's identities can start at 1 again, so an
+    /// identity kept outside the document is valid only with the runtime identity and the count it was taken at.
+    [[nodiscard]] std::uint64_t assignmentCount() const noexcept;
 
     [[nodiscard]] bool canUndo() const noexcept;
     [[nodiscard]] bool canRedo() const noexcept;
+    /// The objects that the next undo or redo addresses, each once, in the order the step first reaches them, batches
+    /// within batches included. Empty when there is no such step or it changes nothing (`recordUnchanged`). It describes
+    /// the stored command and does not check that the step would be accepted.
+    [[nodiscard]] std::vector<AffectedObject> affectedObjects(HistoryStep step) const;
+    /// The command that the next undo or redo applies: the inverse of the entry it undoes, or the command it redoes. Null
+    /// when there is no such step or it changes nothing (`recordUnchanged`). It describes the stored command, as
+    /// `affectedObjects` does, and does not check that the step would be accepted. Valid until the history changes.
+    [[nodiscard]] const Command* stepCommand(HistoryStep step) const noexcept;
     /// `storedValues` of every entry: a size proxy for tests and the benchmark.
     [[nodiscard]] std::size_t storedValues() const noexcept;
 
@@ -112,6 +148,7 @@ class DocumentHistory
     std::array<std::optional<std::size_t>, 2> m_SavedHeads{0, 0};
     std::uint64_t m_Revision = 0;
     std::uint64_t m_DocumentRevision = 0;
+    std::uint64_t m_AssignmentCount = 0;
 };
 
 } // namespace motrack::model

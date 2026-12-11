@@ -238,9 +238,12 @@ PointMass readPointMass(const osp::Source& source, const tracker::PointMassLoad&
         const auto dropped = droppedSlots(*loaded.frames, frameShift);
         for (const auto* frame : trackFrames(source, *loaded.frames, reading))
         {
-            if (const auto number = loadedFrame(frame->element, dropped))
+            // Tracker reads a missing, unreadable or non-finite coordinate as no mark; see `pointMassMark` (#229).
+            const auto x = finiteNumber(frame->data.x);
+            const auto y = finiteNumber(frame->data.y);
+            if (const auto number = loadedFrame(frame->element, dropped); number && x && y)
             {
-                track.marks.push_back({.frame = *number, .x = coordinate(frame->data.x), .y = coordinate(frame->data.y)});
+                track.marks.push_back({.frame = *number, .x = *x, .y = *y});
             }
         }
     }

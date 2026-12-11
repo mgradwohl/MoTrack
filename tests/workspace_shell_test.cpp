@@ -1,4 +1,5 @@
 #include "archive_fixture.hpp"
+#include "inspector_input.hpp"
 #include "main_window.hpp"
 #include "reduced_documents.hpp"
 #include "track_identity.hpp"
@@ -8,10 +9,13 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QCoreApplication>
 #include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
+#include <QKeySequence>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QLocale>
@@ -29,8 +33,11 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTextDocument>
+#include <QWindow>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <functional>
 #include <limits>
 #include <stdexcept>
@@ -79,35 +86,7 @@ motrack::MainWindow* editor(motrack::WorkspaceWindow& window)
 bool editMass(motrack::WorkspaceWindow& window, double mass)
 {
     auto* view = editor(window);
-    auto* action = view->findChild<QAction*>("setPointMassValue");
-    if (!action || !action->isEnabled())
-        return false;
-    bool accepted = false;
-    QTimer watchdog;
-    watchdog.setSingleShot(true);
-    QObject::connect(&watchdog,
-                     &QTimer::timeout,
-                     &window,
-                     []
-                     {
-                         if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
-                             dialog->reject();
-                     });
-    watchdog.start(2000);
-    QTimer::singleShot(0,
-                       &window,
-                       [&]
-                       {
-                           if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
-                           {
-                               if (auto* field = dialog->findChild<QLineEdit*>("numberInput"))
-                                   field->setText(QLocale().toString(mass));
-                               accepted = true;
-                               dialog->accept();
-                           }
-                       });
-    action->trigger();
-    return accepted;
+    return view != nullptr && motrack::test::editMass(*view, mass);
 }
 
 // Respond to real modal controls; keep a bounded fallback if an unexpected dialog is shown.
@@ -254,6 +233,33 @@ TEST(WorkspaceShell, ArchiveTabsAreLazyAndHiddenEditsSaveOnceWithTheWholeSource)
     EXPECT_FALSE(window.hideDocument(documents[1]));
 }
 
+TEST(WorkspaceShell, ReportsStepsSavedWithoutAPosition)
+{
+    // Tracker shows no mark for these steps; MoTrack says how many it ignored (#229).
+    QTemporaryDir temporary;
+    QFile original(fixture());
+    ASSERT_TRUE(original.open(QIODevice::ReadOnly));
+    auto bytes = original.readAll();
+    const QByteArray y(R"(<property name="y" type="double">16.0</property>)");
+    ASSERT_TRUE(bytes.contains(y));
+    bytes.replace(y, R"(<property name="y" type="double">NaN</property>)");
+    ASSERT_TRUE(QDir(temporary.path()).mkdir("images"));
+    for (int frame = 0; frame < 4; ++frame)
+    {
+        const auto image = QString("images/frame%1.png").arg(frame);
+        ASSERT_TRUE(QFile::copy(fixture("linked-images/") + image, temporary.filePath(image)));
+    }
+    const auto path = temporary.filePath("nan-step.trk");
+    QFile copy(path);
+    ASSERT_TRUE(copy.open(QIODevice::WriteOnly) && copy.write(bytes) == bytes.size());
+    copy.close();
+    motrack::WorkspaceWindow window;
+    window.show();
+    ASSERT_TRUE(openProject(window, path));
+    const auto opened = window.statusBar()->currentMessage();
+    EXPECT_TRUE(opened.contains("1 saved step(s) without a position were ignored.")) << opened.toStdString();
+}
+
 TEST(WorkspaceShell, ReportsSkippedArchiveMembersOnOpenAndTheirOmissionOnSave)
 {
     QTemporaryDir temporary;
@@ -319,6 +325,161 @@ TEST(WorkspaceShell, ReportsSkippedArchiveMembersOnOpenAndTheirOmissionOnSave)
     ASSERT_TRUE(window.closeSource(window.context()->session().sources().front()));
     Q_EMIT menu->aboutToShow();
     EXPECT_TRUE(menu->actions().isEmpty());
+}
+
+/// A name that every file system allows.
+constexpr auto WRITTEN = "a &lt;b&gt;  c";
+
+/// What a tooltip with this text shows.
+QString shownToolTip(const QString& text)
+{
+    if (!Qt::mightBeRichText(text))
+        return text;
+    QTextDocument document;
+    document.setHtml(text);
+    // Qt writes each space that it must keep as one that does not break.
+    return document.toPlainText().replace(QChar::Nbsp, ' ');
+}
+
+/// Checks that every text of a message box is shown exactly as written, the list below the main text included.
+void expectShownAsWritten(const QMessageBox& box, int texts)
+{
+    int shown = 0;
+    for (const auto* label : box.findChildren<QLabel*>())
+    {
+        if (label->text().isEmpty())
+            continue;
+        EXPECT_EQ(label->textFormat(), Qt::PlainText) << label->text().toStdString();
+        ++shown;
+    }
+    EXPECT_EQ(shown, texts);
+}
+
+/// Cancels the message box that opens while `run` runs, after checking that it shows its text exactly as written.
+/// Returns the text.
+QString cancelledQuestion(const std::function<void()>& run)
+{
+    QString text;
+    QTimer timer;
+    QObject::connect(&timer,
+                     &QTimer::timeout,
+                     &timer,
+                     [&]
+                     {
+                         if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
+                         {
+                             if (const auto* box = qobject_cast<QMessageBox*>(dialog))
+                             {
+                                 text = box->text();
+                                 expectShownAsWritten(*box, 1);
+                             }
+                             dialog->reject();
+                         }
+                     });
+    timer.start(1);
+    run();
+    return text;
+}
+
+TEST(WorkspaceShell, ShowsTextFromFilesExactlyAsWritten)
+{
+    QTemporaryDir temporary;
+    motrack::WorkspaceWindow window;
+    window.show();
+    ASSERT_TRUE(openProject(window, nativeCopy(temporary, WRITTEN)));
+    const auto source = window.context()->session().sources().front();
+    const auto path = window.context()->session().sourcePath(source);
+    ASSERT_TRUE(path.contains(WRITTEN));
+    EXPECT_EQ(shownToolTip(tabs(window)->tabToolTip(0)), path);
+    const auto* notice = editor(window)->findChild<QLabel*>("sourceNotice");
+    ASSERT_NE(notice, nullptr);
+    EXPECT_EQ(notice->textFormat(), Qt::PlainText);
+
+    // The reason in the menu, as written by the reader of a project that could not be opened.
+    auto* menu = window.findChild<QMenu*>("workspaceExperimentsMenu");
+    ASSERT_NE(menu, nullptr);
+    for (const auto* written : {"Plain reason.", "<b>bold</b> & &amp;", "two  spaces\n<i>and</i> a line", "&lt;"})
+    {
+        SCOPED_TRACE(written);
+        const auto reason = QString::fromUtf8(written);
+        Q_EMIT window.context()->inputOpened(QUuid::createUuid(), source, {}, {{.member = "broken.trk", .reason = reason}});
+        Q_EMIT menu->aboutToShow();
+        ASSERT_FALSE(menu->actions().isEmpty());
+        EXPECT_EQ(shownToolTip(menu->actions().back()->toolTip()), reason);
+    }
+
+    // A tabset lists what it cannot include, here the only project.
+    EXPECT_FALSE(window.saveTabset(temporary.filePath("tabs.trk")));
+    auto* problems = window.findChild<QMessageBox*>("workspaceTabsetProblems");
+    ASSERT_NE(problems, nullptr);
+    EXPECT_TRUE(problems->informativeText().contains(WRITTEN)) << problems->informativeText().toStdString();
+    expectShownAsWritten(*problems, 2);
+    problems->accept();
+
+    // So do files that cannot be opened.
+    QSignalSpy opened(&window, &motrack::WorkspaceWindow::filesOpened);
+    window.openFiles({.files = {temporary.filePath(QString("missing ") + WRITTEN + ".trk")}});
+    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1; }));
+    problems = window.findChild<QMessageBox*>("workspaceRequestedFileProblems");
+    ASSERT_NE(problems, nullptr);
+    EXPECT_TRUE(problems->informativeText().contains(WRITTEN)) << problems->informativeText().toStdString();
+    expectShownAsWritten(*problems, 2);
+    problems->accept();
+
+    ASSERT_TRUE(editMass(window, 7));
+    const auto question = cancelledQuestion([&] { EXPECT_FALSE(window.closeSource(source)); });
+    EXPECT_TRUE(question.contains(WRITTEN)) << question.toStdString();
+}
+
+TEST(WorkspaceShell, NamesWithAmpersandsAndUnsavedMarksAreShownAsWrittenWithoutShortcuts)
+{
+    // Qt reads '&' in tab and menu text as a shortcut mark, and "[*]" in a window title as the unsaved-changes mark
+    // (#458). Windows file names cannot contain '*', so there the title is checked with '&' only.
+#ifdef _WIN32
+    const QString name = "Lab A & C&D";
+#else
+    const QString name = "Lab A & C&D [*]";
+#endif
+    const auto file = name + ".motrack";
+    QTemporaryDir temporary;
+    motrack::WorkspaceWindow window;
+    window.show();
+    ASSERT_TRUE(openProject(window, nativeCopy(temporary, name)));
+    const auto escaped = QString(file).replace('&', "&&");
+
+    EXPECT_EQ(tabs(window)->tabText(0), escaped);
+    EXPECT_TRUE(QKeySequence::mnemonic(tabs(window)->tabText(0)).isEmpty());
+    ASSERT_NE(window.windowHandle(), nullptr);
+    EXPECT_EQ(window.windowHandle()->title(), file + QString::fromUtf8(" — MoTrack"));
+
+    auto* menu = window.findChild<QMenu*>("workspaceExperimentsMenu");
+    ASSERT_NE(menu, nullptr);
+    const auto source = window.context()->session().sources().front();
+    Q_EMIT window.context()->inputOpened(QUuid::createUuid(), source, {}, {{.member = "x&&y&z.trk", .reason = "Broken."}});
+    Q_EMIT menu->aboutToShow();
+    ASSERT_EQ(menu->actions().size(), 2);
+    EXPECT_EQ(menu->actions().front()->text(), escaped);
+    EXPECT_EQ(menu->actions().back()->text(), escaped + QString::fromUtf8(" — x&&&&y&&z.trk (could not be read)"));
+    for (const auto* action : menu->actions())
+        EXPECT_TRUE(QKeySequence::mnemonic(action->text()).isEmpty()) << action->text().toStdString();
+
+    // An edit adds the unsaved mark after the name; the name itself stays as written.
+    ASSERT_TRUE(editMass(window, 7));
+    EXPECT_TRUE(QTest::qWaitFor([&] { return tabs(window)->tabText(0) == escaped + " *"; })) << tabs(window)->tabText(0).toStdString();
+    EXPECT_TRUE(window.windowHandle()->title().startsWith(file)) << window.windowHandle()->title().toStdString();
+}
+
+TEST(WorkspaceShell, AQuestionOfAnEditorShowsItsTextExactlyAsWritten)
+{
+    QTemporaryDir temporary;
+    motrack::MainWindow window;
+    window.show();
+    ASSERT_TRUE(window.loadProject(nativeCopy(temporary, WRITTEN)));
+    auto* create = window.findChild<QAction*>("newPointMass");
+    ASSERT_NE(create, nullptr);
+    create->trigger();
+    ASSERT_TRUE(window.isWindowModified());
+    EXPECT_FALSE(cancelledQuestion([&] { EXPECT_FALSE(window.close()); }).isEmpty());
 }
 
 TEST(WorkspaceShell, CloseProjectCancelSaveAndDiscardIncludeHiddenMembers)
@@ -458,6 +619,45 @@ TEST(WorkspaceShell, RawImagesAndMoviesOpenWithoutBecomingSaveDestinations)
     EXPECT_THROW((void)motrack::prepareWorkspaceImages({image, "missing.png"}, 25), motrack::ProjectError);
     auto unknown = motrack::prepareWorkspaceImages({image}, 0);
     EXPECT_FALSE(motrack::test::reduced(unknown.document->document.project).clip.frameDurationMs);
+}
+
+TEST(WorkspaceShell, AMovieCutShortSaysSoInItsTab)
+{
+    // The application opens movies through the workspace, whose views adopt the index instead of building their own.
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    QFile whole(QString::fromUtf8(MOTRACK_FIXTURES) + "/media/h264-avi.avi");
+    ASSERT_TRUE(whole.open(QIODevice::ReadOnly));
+    const auto path = temporary.filePath("cut.avi");
+    QFile cut(path);
+    ASSERT_TRUE(cut.open(QIODevice::WriteOnly));
+    ASSERT_EQ(cut.write(whole.read(7013)), 7013); // #415: keeps 6 frames and leaves out a damaged 7th.
+    cut.close();
+
+    motrack::WorkspaceWindow window;
+    window.show();
+    QSignalSpy opened(window.context().get(), &motrack::WorkspaceContext::inputOpened);
+    ASSERT_TRUE(window.openMovie(path));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1; }));
+    // Each view has its own status bar and note.
+    const auto first = window.findChildren<QLabel*>("movieCutNotice");
+    ASSERT_EQ(first.size(), 1);
+    auto* notice = first.front();
+    EXPECT_FALSE(notice->isHidden());
+    EXPECT_EQ(
+        notice->text(),
+        QCoreApplication::translate("MainWindow", "This video seems to be cut short: MoTrack shows its %n complete frame(s).", nullptr, 6));
+    EXPECT_EQ(window.context()->session().document(currentDocument(window)).movieFrameTimes.size(), 6U);
+
+    // A whole movie's tab has no note, and the cut one keeps its own.
+    ASSERT_TRUE(window.openMovie(fixture("linked-mov/constant-rate.mov")));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 2; }));
+    const auto notices = window.findChildren<QLabel*>("movieCutNotice");
+    ASSERT_EQ(notices.size(), 2);
+    const auto other = std::ranges::find_if(notices, [&](const QLabel* label) { return label != notice; });
+    ASSERT_NE(other, notices.end());
+    EXPECT_TRUE((*other)->isHidden());
+    EXPECT_FALSE(notice->isHidden());
 }
 
 TEST(WorkspaceShell, OpenControlsBoundAndCancelOnlyTheirOwnRequestWhileFailuresKeepEdits)

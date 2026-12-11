@@ -2,12 +2,16 @@
 
 This is the design and implementation plan for slice B3 of wave 1 in the
 [full-port plan](migration-plan.md#implementation-order-and-exit-gates): "ID-based track list/selection and
-descriptor-driven inspector; delete `LegacyProject` and the QDom writer." **Status:** design only; nothing here is
-implemented. B3 follows B2 ([design](tracker-document.md)): B2.1 has landed
-([PR #337](https://github.com/mgradwohl/MoTrack/pull/337)); B2.2 (commands and history) and B2.3 (export
-composition) are being built; B2.4a, B2.4b and B2.5 are not started. Names this document takes from the B2
-design, such as `SetField`, `Batch`, `DocumentHistory` and the document revision, mean what that design says;
-they are not merged code. Wave 2 lands each family's interface PR after B3 (the plan in
+descriptor-driven inspector; delete `LegacyProject` and the QDom writer." **Status:** B3.1 is implemented
+([PR #408](https://github.com/mgradwohl/MoTrack/pull/408), [as built](#b31-as-built)): the field semantics,
+`validateField` and `trackRows` exist in `motrack_model`. B3.2 is implemented ([PR #454](https://github.com/mgradwohl/MoTrack/pull/454), [as built](#b32-as-built)): the track
+list, the selection and every track command use identities. B3.3 is implemented ([as built](#b33-as-built)): the
+inspector shows and edits the selected track's fields. The rest is design only. B3 follows B2 ([design](tracker-document.md)): B2.1, B2.2 (commands and history) and B2.3 (export
+composition) and B2.4a (the type switch) have landed ([PR #337](https://github.com/mgradwohl/MoTrack/pull/337),
+[#354](https://github.com/mgradwohl/MoTrack/pull/354), [#355](https://github.com/mgradwohl/MoTrack/pull/355),
+[#409](https://github.com/mgradwohl/MoTrack/pull/409)), and so have B2.4b ([#437](https://github.com/mgradwohl/MoTrack/pull/437)) and B2.5 ([#499](https://github.com/mgradwohl/MoTrack/pull/499)). Names this document takes
+from the B2 design, such as `SetField`, `Batch`, `DocumentHistory` and the document revision, mean what that design
+says. Wave 2 lands each family's interface PR after B3 (the plan in
 [#172](https://github.com/mgradwohl/MoTrack/issues/172)), so the inspector must take any family's descriptors
 without a widget written for that family.
 
@@ -39,9 +43,9 @@ bytes change only once, in B3.5, as §1 describes.
 - After B2.4a, edits pass through `TrackEdits`' index-based façade over B2.2's commands and the consumers in
   [What LegacyProject keeps until B3](tracker-document.md#what-legacyproject-keeps-until-b3) read `legacyView`.
   After B2.4b export composes from typed state, with B1's composition as a required comparison; after B2.5
-  native files are version 7, and versions 1–6 open through the reduced model. The type switch keeps B2.1's
-  `DocumentParts::trackOrder`; B2.4a's follow-up, a separate slice before B3, removes it. Until then B2.2's commands
-  keep it equal to the export order, so B2.5 never reads or writes it.
+  native files are version 7, and versions 1–6 open through the reduced model. The type switch kept B2.1's
+  `DocumentParts::trackOrder`; B2.4a's follow-up removed it ([PR #428](https://github.com/mgradwohl/MoTrack/pull/428)), so no document stores a track order and B2.5
+  never reads or writes one.
 - Production code has had no QDom since B1 ([#294](https://github.com/mgradwohl/MoTrack/pull/294)). The "QDom
   writer" of the plan is B1's edit composition in `tracker_writer.cpp` and `tracker_rename.cpp`, which descends
   from it: it diffs a fresh `LegacyProject` import against the live one. QDom remains only in test snippet
@@ -64,9 +68,9 @@ Tracker itself appends a created track in creation order (`TActions.addTrack` �
 `addDrawable`), so during a session the lists differ when point masses and vectors are created alternately. B3.5
 switches export and rows together to ascending identity across families, which is creation order, as a documented
 change of the bytes exported for documents that create both kinds. No separate presentation order exists, so rows
-have one source: B2.4a's follow-up removes `DocumentParts::trackOrder` and its validation, and makes the v1–6
+have one source: B2.4a's follow-up removed `DocumentParts::trackOrder` and its validation, and made the v1–6
 conversion compare each family's tracks by identity, so a stored list order that differs from the export order is
-not a conversion failure. Native v7 stores no presentation order either ([B2 design](tracker-document.md#envelope)).
+not a conversion failure: the file opens and is listed in export order. Native v7 stores no presentation order either ([B2 design](tracker-document.md#envelope)).
 
 **Groups and kinds.** Rows are grouped as Tracker's Select menu groups them: user tracks, then the tracks that
 `TrackerPanel.getUserTracks` leaves out (the axes, calibration and measuring tools and perspective tracks), using
@@ -226,6 +230,9 @@ every frame-keyed field a command edits. PointMass `keyFrames` is not a separate
 - A field the file does not save shows the loader default marked "(default)" and stays absent on export until
   edited; showing a value never creates an edit.
 - A saved value the loader cannot read shows "Unreadable in the file"; replacing an editable one is one edit.
+- A saved value that Tracker loads differently shows the loaded one, which the analysis uses, marked with what the file
+  saves: a mass of −2 shows 2 "(the file saves -2)", and 0 shows 1E-30 (`model::loadedMass`). Showing it creates no
+  edit.
 - A preserved track shows "Preserved from the Tracker file; MoTrack does not edit it yet", its class and label,
   and each reference slot of its reference-only descriptors with the target's label, marked when the target was
   deleted (which blocks standard export). Each target can be selected from there.
@@ -294,12 +301,17 @@ in use by any track; number fields that commit on Enter or focus-out.
 | Autotracker… | Tracks ▸ AutoTracker, basic until C6 |
 | Clicking a step on the video selects its track | With step selection in C2 (R06, [U8](upstream-delta.md)'s hit tolerance) |
 
-**Code-reading observations**, not reproduced, with no matching MoTrack or upstream issue on 2026-11-22: Tracker's
-static name dialog keeps the first track that opened it, so a later rename can act on a deleted track or check
-names in another tab; menus, undo and the Notes dialog look tracks up by name; step undo entries go stale once a
-deletion is undone. Identities rule these out in B3. B3.3 reproduces the name-dialog case against the pinned JAR
-and records it as AGENTS.md requires before the guide cites it; field commits converted with the current frame
-instead of the step's go to C2, and the tape key-frame order in `commitMagField` to C3.
+**Reproduced against the pinned JAR** ([#507](https://github.com/mgradwohl/MoTrack/issues/507), upstream
+[tracker#111](https://github.com/OpenSourcePhysics/tracker/issues/111)): Tracker's static name dialog renames through
+the panel of the first track that opened it. Once that track is deleted, a rename throws and the modal dialog cannot be
+closed. Once it has been opened in one tab, a rename in another tab checks the name against the first tab's tracks: it
+accepts a duplicate and rejects a name used only in the first tab. MoTrack renames by identity and checks names only in
+the document being edited.
+
+**Code-reading observations**, not reproduced, with no matching MoTrack or upstream issue on 2026-11-22: menus, undo
+and the Notes dialog look tracks up by name; step undo entries go stale once a deletion is undone. Identities rule these
+out in B3. Field commits converted with the current frame instead of the step's go to C2, and the tape key-frame order
+in `commitMagField` to C3.
 
 ## 4. Removing `LegacyProject` and the QDom writer
 
@@ -387,6 +399,61 @@ Each PR depends on merged PRs only and updates the R04, R06, R21 and R25 rows an
   adds to `descriptors.*`; separate members and functions keep that conflict textual.
 - Exit: every typed field has semantics; `validateField` agrees with `SetField` on every sample; coverage holds.
 
+#### B3.1 as built
+
+Decisions where the merged code differed from what this design assumed, or the design was silent:
+
+- **Semantics beside the descriptors.** `fieldSemantics(family, id)` returns a `FieldSemantics` (quantity, domain,
+  reference slots, components, key policy) from tables parallel to B2.1's, which stay unchanged; a `static_assert`
+  pairs every descriptor with its entry. The slots member is `referenceSlots`, because Qt defines `slots` as a macro,
+  and `slotSemantics` gives the layout of a reference-only descriptor. Only the variants B2's fields need exist:
+  choices, colours and variable-length elements come with the wave-2 fields that use them.
+- **Refusals.** `validateField(family, field, value)` returns `std::expected<void, FieldRefusal>` and takes the value
+  type of `SetField` (`FieldInput`, which is `CommandValue`). It reads no document, so stale values, element keys and
+  family invariants stay with the command. A refused new `SetField`, and an inserted object whose field or element
+  fails its check, carry the code in `CommandError::refusal`.
+- **Key frames.** PointMass `keyFrames` is a `FrameList`: loaded frames at or after 0 in strictly ascending order.
+  A command sets the whole list or, with an element key, adds or removes that one frame by writing a boolean
+  (`ValueForm::Element`, B2.4a's form, which a mark uses), so `validateField` takes the form as a fourth argument and
+  the field has a key policy although it is not frame-keyed: each frame stands alone, and the file saves the numbers
+  as loaded frames, because Tracker's frame adjuster moves `framedata` only. One value is outside the domain and still
+  accepted by the command, because only the document can tell: the whole list returning to the unsaved or unreadable
+  reading of the point mass's own baseline. `validateField` refuses it as `WrongType`; no editor writes it.
+- **Follow-up: one check.** `SetField` still decides with B2.2's own domain check and takes only the refusal code
+  from `validateField`, because B3.1 was built beside B2.4a and stays out of the functions it changed. The tests
+  require both to agree on every sample, both forms of the key frames included, for the synthetic fixture and every
+  typed object of the corpus. A follow-up makes `SetField` call `validateField` and deletes the second check.
+- **Frame numberings.** A file with a `frameshift` has two. VideoClip `startframe` and ClipControl `frame` are
+  `SavedFrame`s and `video_framecount` is a `SavedFrameCount`: the numbers the file saves, from which Tracker's loaders
+  subtract the shift (`loadedFrameNumber`; the clip's start also stays at or after frame 0, `loadedStartFrame`). The
+  key of every frame-keyed element is a `LoadedFrame`, the numbering of clip steps and times; `KeySemantics::savedIndex`
+  says where the file saves it: marks and vector samples `trackFrameShift` slots later, coordinate keys at the loaded
+  frame, since Tracker never shifts them. With `frameshift` 5 and `startframe` 8 the field holds 8 and the clip starts
+  at frame 3, where a mark saved at index 8 loads. The step size, the step count and the shift itself are plain
+  counts. An editor converts a saved frame before showing it beside steps, times or element keys.
+- **Angles and slots.** A coordinate key's angle is the world x-axis measured from the image x-axis in degrees,
+  positive counterclockwise as the image is displayed (toward decreasing image y), as `ImageCoordSystem` defines it.
+  For positional slots (`tool.attachments`) `maxSlots` is only the reader's bound on the array index; the number of ends
+  or vertices of each tool class comes with the slice that types the tools. No typed field has a maximum yet, so only
+  `validateNumber` returns `AboveMaximum`.
+- **Rows.** `trackRows` returns one row per live element of `tracks` in three groups, each in export order: `User`
+  and `Tool`, the two parts of Tracker's Select menu (`TTrackBar.getSelectTrackPopup`), then `Unlisted`. Unbound
+  Unknown tracks (the class-only placeholders of a document without a usable baseline, which standard export never
+  writes) come last in document order. The kind is `Typed` for a typed family and `Preserved` for an Unknown object,
+  whatever its class. A row's reference dangles only when it is bound to a deleted object; a saved name that never
+  resolved is not counted.
+- **The class table against Tracker's menu.** `TrackerPanel.addTrack` and `getUserTracks` make `CoordAxes`,
+  `TapeMeasure` (a calibration or a measuring tool by its `readonly` flag, a tool either way), `Protractor`,
+  `CircleFitter`, `Calibration` and `OffsetOrigin` tools, listed after the menu's separator; no Tracker class extends
+  one of them. The menu lists every user track and every tool whether it is hidden, locked, dependent or not viewable
+  (`isViewable` only keeps the axes, calibration tools and perspective tracks out of plot and table views), and
+  choosing a hidden tool shows it. Two things differ from a plain class table. A `PerspectiveTrack` is saved in
+  `tracks` but never listed: the menu skips it, the track bar gives it no button, and Tracker selects it itself while
+  its perspective filter's dialog is open; its row is `Unlisted`, so that it keeps an identity and its place in export
+  order, and B3.2's list leaves it out or marks it. And Tracker omits the axes and the calibration tools that the
+  file's enabled-features configuration (`TrackerPanel.isEnabled`) turns off; MoTrack does not read that
+  configuration, so they stay `Tool` rows, a deliberate difference for B3.2's user documentation.
+
 **B3.2 — ID-based track list and selection** (after B2.4a and B3.1; parallel with B2.4b and B2.5)
 - Content: `TrackListModel` and the list dock, `TrackSelection` with its keys and rules, the enablement table,
   track commands by `ObjectId` without the façade, document-wide default names, keyed captured actions and
@@ -396,6 +463,65 @@ Each PR depends on merged PRs only and updates the R04, R06, R21 and R25 rows an
   `tests/track_ui_test.cpp`; `tests/workspace_test.cpp`; `main_window.*` is the hot file.
 - Exit: the workspace tests pass with only the track box's order and empty state updated; the selection, kind and
   stale-result tests pass; `MainWindow` turns no row index into a track outside the view glue.
+
+#### B3.2 as built
+
+Decisions where the design left a choice, or the code differs from what it assumed:
+
+- **The history's side.** `DocumentHistory::assignmentCount()` goes up in `assign` (Revert) and `replace`, once the
+  value is installed. It is in the history, beside the runtime identity, so `DocumentSession` did not change.
+  `affectedObjects(HistoryStep)` takes the direction of the step instead of an entry. It gives each object once, as
+  edited, restored or removed.
+- **Commands by identity.** `MainWindow` reaches a live document's history only through its owner, `TrackEdits`, whose
+  `DocumentHistory` was private. Its public `apply(document, command)` applies and records a command and returns why one
+  was refused. It edits an unshared legacy view in place only for marks (with their key frames) and vector samples,
+  from the committed document's values. After any other command, a calibration key or a batch with another kind of
+  edit included, the next request rebuilds the view, so it is never out of date. `documentHistory()` reads the history.
+  The index-based methods stay until B3.5b.
+- **Keys.** `DocumentKey` is the runtime identity and the assignment count, and `TrackKey` adds the `ObjectId`.
+  `MainWindow::trackOf` is the only place that turns a key into a track. It gives nothing for another document or
+  assignment, or for a track that is gone. The toolbar box and the list turn a row into a key only in the event handler
+  that read the row.
+- **Rows.** The list leaves out `Unlisted` rows, so a perspective track cannot be selected, and a `selectedtrack` that
+  names one falls through to the first typed user track. Vectors keep their "(vector)" suffix in both views. A track
+  without a saved name is shown by its class. A row whose reference dangles says in its tooltip that Tracker files
+  cannot be saved until the deleted track is restored. An icon is a shape, not a color. Text from files is shown
+  exactly as written, also in the tooltip and the mass dialog's label; the accessible texts are plain.
+- **Two views, one selection.** When the selected row goes away, Qt moves a view's current row to a neighbor, and it
+  can give a list that takes the focus a current row. `TrackSelection` therefore ignores what the views report while it
+  changes them, and takes the list's *selected* row, never its current row. Ctrl+click on the selected row deselects it.
+- **Scrolling.** This differs on purpose from one row of the event table, "Rename, field edit, deleting another track".
+  The list scrolls to the selected track only when a row or the selection changes. An edit that changes no row, such as
+  a mass edit or a mark, leaves the list where it is. Otherwise, AutoTracker would undo the user's scrolling at every
+  mark.
+- **Which events select.** `refresh` never selects a created track: the action that created it selects it. A step that
+  restores several tracks selects the first in list order. The status bar names the tracks that any other step edits
+  or removes.
+- **The dock** can be hidden (View ▸ Tracks) and moved, but it does not float: a floating list would stay visible
+  beside another tab's experiment and act on this one. Right-clicking a row opens its menu without selecting it.
+  Until B3.3 builds that menu from the presentation entries, it has Rename track…, Set mass… (point masses) and Delete
+  track. F2 and Delete work only while the list has the focus.
+- **Refusals.** No refused command is silent. The status bar, or the rename or mass dialog, gives a translated reason,
+  never the command's own English text: the name is in use, empty or one Tracker files cannot store, the mass is too
+  small, or the experiment changed in the meantime. After a refusal the dialog opens again with the rejected name or
+  mass. An action that the selected track does not allow is disabled, or says that MoTrack does not edit this kind of
+  track yet; without a selected track, it says to select one first.
+- **Stale actions.** These are dropped with a message when their document, track or `before` value has changed:
+  renaming, setting a mass, the row menu, the tip of a vector, the calibration stick from its first endpoint, the axes
+  from their origin, and clip settings. The two CSV exports and a click on the plot check their document or plotted
+  track. Opening another document still ends a pending vector or an AutoTracker run at once, as before. A pending match
+  expects a frame without a mark. A track that is gone, or a frame marked meanwhile, stops the run with a message.
+- **Names (question 10).** The review of [PR #351](https://github.com/mgradwohl/MoTrack/pull/351) adopted the rule.
+  `CommandErrorCode::NameInUse` refuses a new `SetField` of a label, or a new `Insert`, when another live track has
+  exactly that label: a point mass, a vector, a preserved track, a tool or an unlisted track. Labels are compared byte
+  for byte, so different Unicode forms are different names. Setting a track's own name again is `NoChange`, even when
+  another track has that name too. In a `Batch`, each command is compared with the names that the commands before it
+  produce. Swapping two names therefore needs a temporary third name, as in A → temporary, B → A, temporary → B. Undo,
+  redo, opening and importing are not checked, so a document that already holds duplicates keeps working. The
+  New-name generators ask the same function, `trackLabelInUse`. If a name is taken between choosing and using it, the
+  action says so and changes nothing.
+- **Two differences from B3.1's notes,** both in the user guide: perspective tracks are not listed, and tools that the
+  file's enabled-features configuration turns off are.
 
 **B3.3 — Descriptor-driven inspector** (after B3.2; parallel with B2.5)
 - Content: the inspector dock, editor factory and row menus; presentation entries for point masses, vectors and
@@ -407,6 +533,47 @@ Each PR depends on merged PRs only and updates the R04, R06, R21 and R25 rows an
   `src/main_window.*`, `CMakeLists.txt`, `translations/*.ts`, `README.md`.
 - Exit: the generic inspector test passes for every presented field, one history entry per commit, and the
   dialog tests are converted.
+
+#### B3.3 as built
+
+Decisions where the design left a choice, or the code differs from what it assumed:
+
+- **Editors built so far.** One `FieldEditor`, a `QLineEdit` with its unit, edits the two domain kinds that B2's
+  edited fields have: names and numbers. Check boxes, colours, choices, references and records come with the first
+  field that needs each (open question 7). The completeness test requires an editor of a built kind for every field
+  of the **Track** section, an entry for every typed field of a presented family, and a fixture with samples.
+- **Checks.** While typing, the editor reads the number (regional format, then the classic one, without a trailing
+  unit of the field's own) and calls `validateField`; a refusal shows under the editor, in its accessible description
+  and in the status bar. A name's refusal names the rule it breaks, as the dialog's did, so the window gives the
+  editor its refusal texts. What only the command can tell (the name in use, a stale `before`) appears after the
+  commit, and the editor keeps the text that was refused.
+- **Commits.** Enter or losing the focus commits; a value that equals the document's, also when written differently
+  ("2.50" for 2.5, or the name with spaces added at its ends), issues nothing. The editor's
+  command goes to the track it was built for. Selecting another track or another document builds new editors and drops
+  uncommitted text; when the user clicks elsewhere, the focus leaves first, so the text is committed to its own track.
+  Some actions leave the focus in the editor: a toolbar button, a shortcut such as Ctrl+S, closing the window. While an
+  editor holds text it watches the application and commits first, unless the text shows a problem. macOS's menu bar
+  chooses an item without an event that the editor sees, so opening any menu commits the text, and Save, the exports
+  and Save all commit it before they read the document. A preserved track's view is built again with every change, so
+  its references stay current; a reference names its target as typed (no mnemonic), and only a deleted target, not
+  one the file never resolved, says that it blocks saving a Tracker file.
+  The command's `before` is the value that the field held when the user began to type: a change meanwhile, such as an
+  undo, refreshes the panel without replacing the text, and the commit is refused with the stale message. A commit
+  whose track is gone is refused with the stale message in the status bar too.
+- **Undo names.** `DocumentHistory::stepCommand` gives the command of the next undo or redo. A `SetField`, or a batch's
+  first member that has a presentation label, is named "*Label* of *track*" (a mark: "Mark of A", not its key frame);
+  removing or inserting a track is "New *track*" or "Delete *track*". Any other step keeps the plain Undo or Redo.
+- **Row menu.** Its items come from the presentation entries (`menuText`): Rename track… and Set mass… keep their
+  translations. An item selects the row's track and focuses its editor; a preserved track's menu has only the reason
+  and Delete track, disabled.
+- **Sections.** **Frame *n*** shows each component in a read-only field in image pixels, or "None at this frame".
+  Deleting the element stays Tracks ▸ Delete mark on this frame; the section has no button of its own until C2 adds
+  step selection. No typed field of a point mass or vector is read-only, so **Details** stays hidden; **Appearance**
+  waits for C2. A preserved track shows its class, name and reference slots in the **Track** section, each live target
+  as a button that selects it, a deleted one marked "(deleted)" and an unresolved name "(not found)".
+- **The dock** sits below the track list and, like it, does not float. View ▸ Inspector shows or hides it.
+- **Name dialog:** the name-dialog case of §3 is reproduced against the pinned JAR after B3.3
+  ([#507](https://github.com/mgradwohl/MoTrack/issues/507)).
 
 **B3.4 — Typed reads everywhere else**, four PRs (after B2.4b, B2.5 and B3.2):
 - **a** the clip and calibration views and measurements, CSV and plots by `ObjectId` (`src/model/clip_view.*`,
@@ -438,7 +605,7 @@ The review of [PR #351](https://github.com/mgradwohl/MoTrack/pull/351) adopted t
 
 1. **Preserved (Unknown) tracks are rows**, read-only, grouped by the Qt-free class table and limited by the
    enablement table of §1. Tracker lists every track, and the plan asks MoTrack to show what it preserves.
-2. **Rows follow the export order**, with no separately stored presentation order: B2.4a's follow-up removes
+2. **Rows follow the export order**, with no separately stored presentation order: B2.4a's follow-up removed
    `DocumentParts::trackOrder`, and B1's created-track order stays until B3.5b, which switches export and rows to
    ascending identity as a documented byte change (§1).
 3. **Undo and redo select a track only when they restore it**; otherwise the selection stays and the status bar

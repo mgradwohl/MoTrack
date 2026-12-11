@@ -1,12 +1,18 @@
 #include "workspace_input.hpp"
 
 #include "archive_fixture.hpp"
+#include "archive_group.hpp"
 #include "main_window.hpp"
+#include "native_document.hpp"
+#include "native_files.hpp"
+#include "native_version5.hpp"
+#include "protected_originals.hpp"
 #include "reduced_documents.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
 #include "workspace_context.hpp"
 #include "workspace_document_codec.hpp"
+#include "workspace_storage.hpp"
 
 #include <QDir>
 #include <QFile>
@@ -25,6 +31,7 @@
 #include <array>
 #include <cmath>
 #include <initializer_list>
+#include <memory>
 #include <span>
 #include <string>
 #include <utility>
@@ -81,6 +88,150 @@ class HeldAnalysis
     std::shared_ptr<motrack::WorkspaceServices> m_Services;
     std::shared_ptr<State> m_State = std::make_shared<State>();
 };
+
+TEST(WorkspaceInput, RefusesANativeFileThatIsNestedTooDeeply)
+{
+    // Refused before Qt parses it: its recursive parser can overflow the opening worker's stack (#441).
+    QTemporaryDir temporary;
+    const auto path = temporary.filePath("deep.motrack");
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    ASSERT_GT(file.write("{\"deep\":" + QByteArray(1'000, '[') + QByteArray(1'000, ']') + "}"), 0);
+    file.close();
+    std::string message;
+    try
+    {
+        (void)motrack::prepareWorkspaceInput(path);
+    }
+    catch (const motrack::ProjectError& error)
+    {
+        message = error.what();
+    }
+    EXPECT_NE(message.find("nested too deeply"), std::string::npos) << message;
+}
+
+TEST(WorkspaceInput, OpeningDamagedProjectsProtectsTheirFiles)
+{
+    // The workspace reads and decodes files itself, so this is not what the tests of the readers cover.
+    QTemporaryDir temporary;
+    const auto save = [](const QString& path, const QByteArray& bytes)
+    {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    };
+    // Removes the panel's description, which no result needs.
+    const auto damaged = [](QJsonObject body)
+    {
+        auto state = body.value("state").toObject();
+        int changed = 0;
+        for (const auto& key : state.keys())
+        {
+            auto object = state.value(key).toObject();
+            if (object.value("family") == "panel")
+            {
+                auto fields = object.value("fields").toObject();
+                changed += fields.contains("description") ? 1 : 0;
+                fields.remove("description");
+                object.insert("fields", fields);
+                state.insert(key, object);
+            }
+        }
+        EXPECT_EQ(changed, 1);
+        body.insert("state", state);
+        return body;
+    };
+    const auto path = temporary.filePath("damaged.motrack");
+    const auto whole = motrack::detail::encodeWorkspaceDocument(motrack::importTrackerDocument(fixture()));
+    ASSERT_TRUE(save(path, motrack::test::sealedFile(damaged(whole))));
+    {
+        const auto input = motrack::prepareWorkspaceInput(path);
+        ASSERT_TRUE(input.document);
+        EXPECT_EQ(input.document->document.missingData.size(), 1u);
+        EXPECT_TRUE(input.document->document.protectedOriginal);
+        EXPECT_FALSE(input.document->isModified());
+        EXPECT_EQ(input.document->sourcePath(), path);
+        EXPECT_EQ(input.document->nativeSavePath(), ""); // Saving asks for a new file.
+        EXPECT_EQ(motrack::checkDestination(path), motrack::DestinationCheck::Protected);
+    }
+    EXPECT_EQ(motrack::checkDestination(path), motrack::DestinationCheck::Different);
+
+    const auto archivePath = temporary.filePath("source.trz");
+    QFile source(QString::fromUtf8(MOTRACK_FIXTURES) + "/native/baseline.trk");
+    ASSERT_TRUE(source.open(QIODevice::ReadOnly));
+    const auto xml = source.readAll();
+    ASSERT_TRUE(motrack::test::writeArchive(archivePath, {{.name = "a.trk", .bytes = xml}, {.name = "b.trk", .bytes = xml}}));
+    const auto payload = std::make_shared<motrack::TrackerArchive>(motrack::TrackerArchive::open(archivePath));
+    const auto member = [&payload](const char* name)
+    {
+        auto result = motrack::importTrackerDocument(payload->projectPath(QString::fromLatin1(name)));
+        payload->resolveMedia(result.project, QString::fromLatin1(name));
+        result.archivePayload = payload;
+        result.archiveMember = name;
+        return result;
+    };
+    auto group = motrack::makeArchiveGroup(member("a.trk"));
+    static_cast<void>(motrack::appendArchiveGroupDocument(group, member("b.trk")));
+    const auto wholeGroup = temporary.filePath("whole.motrack");
+    motrack::writeArchiveGroup(wholeGroup, group);
+    auto body = motrack::test::nativeBody(motrack::readWorkspaceStorage(wholeGroup, nullptr).json);
+    auto members = body.value("members").toArray();
+    ASSERT_EQ(members.size(), 2);
+    auto second = members.at(1).toObject();
+    second.insert("document", damaged(second.value("document").toObject()));
+    members.replace(1, second);
+    body.insert("members", members);
+    const auto groupPath = temporary.filePath("group.motrack");
+    QFile archive(archivePath);
+    ASSERT_TRUE(archive.open(QIODevice::ReadOnly));
+    ASSERT_TRUE(motrack::test::writeArchive(groupPath,
+                                            {{.name = "project.json", .bytes = motrack::test::sealedFile(body, payload)},
+                                             {.name = "tracker/source.trz", .bytes = archive.readAll()}}));
+    {
+        const auto input = motrack::prepareWorkspaceInput(groupPath);
+        ASSERT_TRUE(input.group);
+        EXPECT_EQ(input.group->nativeSavePath(), "");
+        // The undamaged member holds the protection too.
+        EXPECT_TRUE(input.group->document(group.members.at(0).id).missingData.empty());
+        EXPECT_TRUE(input.group->document(group.members.at(0).id).protectedOriginal);
+        EXPECT_EQ(input.group->document(group.members.at(1).id).missingData.size(), 1u);
+        EXPECT_EQ(motrack::checkDestination(groupPath), motrack::DestinationCheck::Protected);
+    }
+    EXPECT_EQ(motrack::checkDestination(groupPath), motrack::DestinationCheck::Different);
+
+    // A checksum that does not match, for one project and for a group. Each has a line break at its end.
+    const auto mismatch = temporary.filePath("mismatch.motrack");
+    ASSERT_TRUE(save(mismatch, motrack::test::sealedFile(whole) + "\n"));
+    {
+        const auto input = motrack::prepareWorkspaceInput(mismatch);
+        ASSERT_TRUE(input.document);
+        EXPECT_EQ(input.document->document.verification, motrack::Verification::FoundUnverified);
+        EXPECT_TRUE(input.document->document.missingData.empty());
+        EXPECT_EQ(input.document->nativeSavePath(), "");
+        EXPECT_FALSE(input.document->isModified());
+        EXPECT_EQ(motrack::checkDestination(mismatch), motrack::DestinationCheck::Protected);
+    }
+    const auto groupMismatch = temporary.filePath("group-mismatch.motrack");
+    const auto storage = motrack::readWorkspaceStorage(wholeGroup, nullptr);
+    QFile payloadFile(archivePath);
+    ASSERT_TRUE(payloadFile.open(QIODevice::ReadOnly));
+    ASSERT_TRUE(motrack::test::writeArchive(
+        groupMismatch,
+        {{.name = "project.json", .bytes = storage.json + "\n"}, {.name = "tracker/source.trz", .bytes = payloadFile.readAll()}}));
+    {
+        const auto input = motrack::prepareWorkspaceInput(groupMismatch);
+        ASSERT_TRUE(input.group);
+        for (const auto& id : input.group->memberIds())
+        {
+            EXPECT_EQ(input.group->document(id).verification, motrack::Verification::FoundUnverified);
+        }
+        EXPECT_EQ(input.group->nativeSavePath(), "");
+        EXPECT_EQ(motrack::checkDestination(groupMismatch), motrack::DestinationCheck::Protected);
+    }
+    EXPECT_EQ(motrack::checkDestination(groupMismatch), motrack::DestinationCheck::Different);
+    // Without the change, neither is damaged.
+    EXPECT_EQ(motrack::prepareWorkspaceInput(wholeGroup).group->document(group.members.at(0).id).verification,
+              motrack::Verification::Verified);
+}
 
 TEST(WorkspaceInput, StandaloneTrackerAndNativeInputsRetainPhysicalMediaAndIndependentHistory)
 {
@@ -359,7 +510,7 @@ TEST(WorkspaceInput, OlderExternalArchiveCompanionRetainsPayloadWithoutInventing
     ASSERT_TRUE(QFile::copy(fixture("linked-images/multitab-images.trz"), archivePath));
     auto prepared = motrack::prepareWorkspaceInput(archivePath);
     const auto document = prepared.group->prepareSave().snapshot.members.front().document;
-    auto metadata = motrack::detail::encodeWorkspaceDocument(document);
+    auto metadata = motrack::test::encodeVersion5Document(document);
     metadata.insert("version", 4);
     metadata.remove("embeddedArchive");
     metadata.remove("archiveMember");
@@ -595,6 +746,10 @@ TEST(WorkspaceInput, MovieTimeBaseIsIndexedAndSavedWithTheFrameTimes)
     }
     const auto native = temporary.filePath("time-base.motrack");
     motrack::writeWorkspaceDocument(native, indexed);
+    EXPECT_EQ(motrack::readWorkspaceDocument(native).movieTimeBase, timeBase);
+    // The rules below are those of the version-5 keys; version 7 keeps them for its `media` fields
+    // (NativeDocument.RejectsInvalidMediaFields).
+    motrack::test::writeVersion5Document(native, indexed);
     EXPECT_EQ(motrack::readWorkspaceDocument(native).movieTimeBase, timeBase);
 
     const auto rewrite = [&native](const char* key, const QJsonValue& value)

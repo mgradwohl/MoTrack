@@ -229,45 +229,165 @@ ColumnStatistics columnStatistics(std::span<const double> values, std::span<cons
     return statisticsOf(selected);
 }
 
-std::optional<double> squaredCorrelation(std::span<const PlotPoint> points)
+LinearCorrelation linearCorrelation(std::span<const double> x, std::span<const double> y)
 {
-    // doLinearRegression receives Dataset.getValidXPoints/getValidYPoints: the points with a y.
-    std::vector<PlotPoint> valid;
-    valid.reserve(points.size());
-    std::ranges::copy_if(points, std::back_inserter(valid), [](const PlotPoint& point) { return !std::isnan(point.y); });
-    if (valid.size() < 3)
+    LinearCorrelation result;
+    const std::size_t count = std::min(x.size(), y.size());
+    if (count < 3)
     {
-        return std::nullopt;
+        return result;
     }
-    const auto n = static_cast<double>(valid.size());
-    double meanX = valid[0].x;
-    double meanY = valid[0].y;
-    for (std::size_t i = 1; i < valid.size(); ++i)
+    const auto n = static_cast<double>(count);
+    double meanX = x[0];
+    double meanY = y[0];
+    for (std::size_t i = 1; i < count; ++i)
     {
-        meanX += valid[i].x;
-        meanY += valid[i].y;
+        meanX += x[i];
+        meanY += y[i];
     }
     meanX /= n;
     meanY /= n;
     double sumSquaresX = 0.0;
     double sumSquaresY = 0.0;
     double sumCoproduct = 0.0;
-    for (const PlotPoint& point : valid)
+    for (std::size_t i = 0; i < count; ++i)
     {
-        const double deltaX = point.x - meanX;
-        const double deltaY = point.y - meanY;
+        const double deltaX = x[i] - meanX;
+        const double deltaY = y[i] - meanY;
         sumSquaresX += deltaX * deltaX;
         sumSquaresY += deltaY * deltaY;
         sumCoproduct += deltaX * deltaY;
     }
     if (sumSquaresX == 0 || sumSquaresY == 0)
     {
-        return std::nullopt;
+        result.constant = true;
+        return result;
     }
     const double populationVarianceX = sumSquaresX / n;
     const double populationVarianceY = sumSquaresY / n;
     const double covariance = sumCoproduct / n;
-    const double correlation = covariance * covariance / (populationVarianceX * populationVarianceY);
+    result.rSquared = covariance * covariance / (populationVarianceX * populationVarianceY);
+    return result;
+}
+
+namespace
+{
+
+/// The values less their mean, after scaling by the power of two that brings the largest to between 1/4 and 1/2, so
+/// that their squares and products neither overflow nor underflow far enough to matter. A value that the scaling makes
+/// subnormal or zero is more than 2^1000 times smaller than the largest, far below the rounding of the sums.
+///
+/// The first value is subtracted before the mean is taken. The differences can be rounded, each by at most half of its
+/// own last bit. Where the values lie close together, however far from zero, the differences are small, and so is the
+/// error of their mean. The mean of the values themselves would gather errors of the values' size with every addition,
+/// which makes the result of a long series wrong (#426). Ordinary rounding of the mean, the squares, the products and
+/// their sums remains. Together, they change R-squared by at most about 4 n * 2^-53 for n values.
+///
+/// A first value far from the others makes the differences large, but does no harm. With D the largest difference, two
+/// values are D apart, so the sum of squares is at least D^2 / 2 whatever the mean. A plain sum of n differences gives
+/// the mean an error of about n * 2^-53 * D at most, which adds only about 2 * n^3 * 2^-106 of the sum of squares: 2.5e-14
+/// for a million values. Keep the sums plain and in order, so that every build gives the same bits.
+std::vector<double> scaledDeviations(std::span<const double> values)
+{
+    double largest = 0.0;
+    for (const double value : values)
+    {
+        largest = std::max(largest, std::abs(value));
+    }
+    const int exponent = binaryExponent(largest);
+    // Each value is scaled on its own: the power of two that subnormal data needs does not fit in a double.
+    const auto scaled = [exponent](double value)
+    {
+        return std::ldexp(value, -exponent - 1);
+    };
+
+    const double first = scaled(values.front());
+    std::vector<double> deviations;
+    deviations.reserve(values.size());
+    double mean = 0.0;
+    for (const double value : values)
+    {
+        deviations.push_back(scaled(value) - first);
+        mean += deviations.back();
+    }
+    mean /= static_cast<double>(values.size());
+    for (double& deviation : deviations)
+    {
+        deviation -= mean;
+    }
+    return deviations;
+}
+
+} // namespace
+
+double detail::unlimitedCorrelation(std::span<const double> x, std::span<const double> y)
+{
+    const auto deviationsX = scaledDeviations(x);
+    const auto deviationsY = scaledDeviations(y);
+    double sumSquaresX = 0.0;
+    double sumSquaresY = 0.0;
+    double sumCoproduct = 0.0;
+    for (std::size_t i = 0; i < deviationsX.size(); ++i)
+    {
+        sumSquaresX += deviationsX[i] * deviationsX[i];
+        sumSquaresY += deviationsY[i] * deviationsY[i];
+        sumCoproduct += deviationsX[i] * deviationsY[i];
+    }
+    return sumCoproduct * sumCoproduct / (sumSquaresX * sumSquaresY);
+}
+
+LinearCorrelation correctedLinearCorrelation(std::span<const double> x, std::span<const double> y)
+{
+    LinearCorrelation result;
+    const std::size_t count = std::min(x.size(), y.size());
+    if (count < 3)
+    {
+        return result;
+    }
+    x = x.first(count);
+    y = y.first(count);
+    const auto finite = [](double value)
+    {
+        return std::isfinite(value);
+    };
+    if (!std::ranges::all_of(x, finite) || !std::ranges::all_of(y, finite))
+    {
+        return result;
+    }
+    // The values themselves, so neither a rounded mean nor an underflow decides this, and no tolerance hides a change.
+    const auto allEqual = [](std::span<const double> values)
+    {
+        return std::ranges::all_of(values, [first = values.front()](double value) { return value == first; });
+    };
+    if (allEqual(x) || allEqual(y))
+    {
+        result.constant = true;
+        return result;
+    }
+    const double rSquared = detail::unlimitedCorrelation(x, y);
+    if (std::isfinite(rSquared))
+    {
+        result.rSquared = std::min(rSquared, 1.0); // Rounding can take a perfect line slightly above 1.
+    }
+    return result;
+}
+
+std::optional<double> squaredCorrelation(std::span<const PlotPoint> points)
+{
+    // doLinearRegression receives Dataset.getValidXPoints/getValidYPoints: the points with a y.
+    std::vector<double> x;
+    std::vector<double> y;
+    x.reserve(points.size());
+    y.reserve(points.size());
+    for (const PlotPoint& point : points)
+    {
+        if (!std::isnan(point.y))
+        {
+            x.push_back(point.x);
+            y.push_back(point.y);
+        }
+    }
+    const double correlation = linearCorrelation(x, y).rSquared;
     if (!std::isfinite(correlation))
     {
         return std::nullopt;

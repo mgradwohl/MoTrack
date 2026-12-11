@@ -328,6 +328,11 @@ std::string absoluteHtmlPath(std::span<const Resource* const> lineage)
     return resource.htmlPath.empty() ? std::string{} : resolvedPath(resource.htmlPath, inheritedBasePath(lineage));
 }
 
+bool isPopulatedCollection(const Resource& resource)
+{
+    return resource.isCollection() && !resource.children.empty();
+}
+
 std::string browserBasePath(std::span<const Resource* const> lineage, std::string_view documentPath)
 {
     const auto inherited = inheritedBasePath(lineage);
@@ -342,8 +347,7 @@ std::optional<std::string> browserAbsoluteTarget(std::span<const Resource* const
         return std::nullopt;
     }
     const auto base = browserBasePath(lineage, documentPath);
-    // LibraryBrowser.isPopulatedCollection: a collection node with child nodes.
-    if (resource.isCollection() && !resource.children.empty())
+    if (isPopulatedCollection(resource))
     {
         return base + resource.target;
     }
