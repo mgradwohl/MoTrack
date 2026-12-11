@@ -352,6 +352,12 @@
     <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">لا يمكن أن يكون اسم المسار “null”، لأن ملفات Tracker تقرؤه على أنه بلا اسم.</translation></message>
     <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">يمكن أن يتكون اسم المسار من 4096 حرفًا على الأكثر.</translation></message>
     <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">لا يمكن أن يحتوي اسم المسار على أحرف غير مرئية، مثل علامات الجدولة أو فواصل الأسطر.</translation></message>
+    <message><source>Inspector</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">المفتش</translation></message>
+    <message><source>%1 of %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 المسار %2</translation></message>
+    <message><source>New %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">إنشاء %1</translation></message>
+    <message><source>Delete %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">حذف %1</translation></message>
+    <message><source>&amp;Undo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;تراجع: %1</translation></message>
+    <message><source>&amp;Redo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;الإعادة: %1</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
@@ -467,5 +473,51 @@
     <message><source>%1: %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: %2</translation></message>
     <message><source>Tracker class: %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">فئة Tracker: %1</translation></message>
     <message><source>It refers to a deleted track. Tracker files cannot be saved until that track is restored.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">يشير إلى مسار محذوف. لا يمكن حفظ ملفات Tracker حتى تتم استعادة ذلك المسار.</translation></message>
+  </context>
+  <context>
+    <name>Vector</name>
+    <message><source>&amp;Name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;الاسم</translation></message>
+    <message><source>The track's name. No other track can have it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">اسم المسار. لا يمكن أن يحمله أي مسار آخر.</translation></message>
+    <message><source>Vector</source><translation type="unfinished"></translation></message>
+    <message><source>The vector at this frame, in image pixels from the top left.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">الشعاع في هذه اللقطة، بوحدات بكسل الصورة من أعلى اليسار.</translation></message>
+    <message><source>Tail x</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">الذيل x</translation></message>
+    <message><source>Tail y</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">الذيل y</translation></message>
+    <message><source>Component x</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">المركبة x</translation></message>
+    <message><source>Component y</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">المركبة y</translation></message>
+  </context>
+  <context>
+    <name>PointMass</name>
+    <message><source>&amp;Name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;الاسم</translation></message>
+    <message><source>The track's name. No other track can have it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">اسم المسار. لا يمكن أن يحمله أي مسار آخر.</translation></message>
+    <message><source>&amp;Mass</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ال&amp;كتلة</translation></message>
+    <message><source>The mass of the point mass, which momentum and energy use.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">كتلة الكتلة النقطية، التي يستخدمها الزخم والطاقة.</translation></message>
+    <message><source>Mark</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">العلامة</translation></message>
+    <message><source>The mark at this frame, in image pixels from the top left.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">العلامة في هذه اللقطة، بوحدات بكسل الصورة من أعلى اليسار.</translation></message>
+    <message><source>x</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">x</translation></message>
+    <message><source>y</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">y</translation></message>
+  </context>
+  <context>
+    <name>InspectorPanel</name>
+    <message><source>Track</source><translation type="unfinished"></translation></message>
+    <message><source>Select a track to see its properties.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">حدّد مسارًا لعرض خصائصه.</translation></message>
+    <message><source>Details</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">التفاصيل</translation></message>
+    <message><source>Marks and vectors are read-only here. Edit them on the video.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">العلامات والأشعة للقراءة فقط هنا. حرّرها على الفيديو.</translation></message>
+    <message><source>None at this frame</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">لا شيء في هذه اللقطة</translation></message>
+    <message><source>Preserved from the Tracker file; MoTrack does not edit it yet.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">محفوظ من ملف Tracker؛ لا يحرّره MoTrack بعد.</translation></message>
+    <message><source>Class</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">الفئة</translation></message>
+    <message><source>Name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">الاسم</translation></message>
+    <message><source>Reference</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">المرجع</translation></message>
+    <message><source>Select this track.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">تحديد هذا المسار.</translation></message>
+    <message><source>%1 (deleted)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (محذوف)</translation></message>
+    <message><source>%1 (not found)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (غير موجود)</translation></message>
+    <message><source>Tracker files cannot be saved until the deleted track is restored.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">لا يمكن حفظ ملفات Tracker حتى تتم استعادة المسار المحذوف.</translation></message>
+    <message><source>Frame %1</source><translation type="unfinished"></translation></message>
+    <message><source>No frame shown</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">لا توجد لقطة معروضة</translation></message>
+  </context>
+  <context>
+    <name>FieldText</name>
+    <message><source>(default)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">(افتراضي)</translation></message>
+    <message><source>Unreadable in the file</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">غير قابل للقراءة في الملف</translation></message>
+    <message><source>px</source><translation type="unfinished"></translation></message>
   </context>
 </TS>

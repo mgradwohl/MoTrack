@@ -2,6 +2,7 @@
 
 #include "document_session.hpp"
 #include "image_sequence.hpp"
+#include "inspector/field_editors.hpp"
 #include "legacy_project.hpp"
 #include "template_tracker.hpp"
 #include "track_edits.hpp"
@@ -32,6 +33,7 @@ class QLabel;
 class QAction;
 class QCloseEvent;
 class QCheckBox;
+class QDockWidget;
 class QComboBox;
 class QListView;
 class QPoint;
@@ -45,6 +47,7 @@ namespace motrack
 
 class VideoCanvas;
 class PositionPlot;
+class InspectorPanel;
 
 class MainWindow final : public QMainWindow
 {
@@ -149,10 +152,20 @@ class MainWindow final : public QMainWindow
     /// Gives a track's frame the mark or sample `after`, or none, when it still holds `before`. False, with the reason in
     /// the status bar and nothing changed, when the edit is refused. True without an edit when it holds `after` already.
     bool writeFrame(const TrackKey& key, int frame, const model::CommandValue& before, const model::CommandValue& after);
-    // Each takes its key by value: the menu or dialog that asks for it can be gone before it returns.
+    // Each takes its key by value: the menu that asks for it can be gone before it returns.
+    /// Selects the track and puts the keyboard focus in the inspector's editor of `field`, when it allows `action`.
+    void focusTrackField(std::optional<TrackKey> key, std::string_view field, bool TrackActions::* action);
     void renameTrack(std::optional<TrackKey> key);
     void setTrackMass(std::optional<TrackKey> key);
     void removeTrack(std::optional<TrackKey> key);
+    /// Applies an inspector edit to the track that `key` names: the empty text, or why it was refused.
+    [[nodiscard]] QString commitField(const TrackKey& key, const model::SetField& command);
+    /// Shows the selected track and the displayed frame in the inspector.
+    void updateInspector();
+    /// The panel's unit labels.
+    [[nodiscard]] UnitLabels unitLabels() const;
+    /// Names Undo and Redo after the step each would take.
+    void nameUndoActions();
     /// Opens the menu of the list's row at a position in the list. Its actions keep the key of that row's track.
     void showTrackMenu(const QPoint& position);
     void removeCurrentMark();
@@ -201,6 +214,8 @@ class MainWindow final : public QMainWindow
     QAction* m_MeasureAngle;
     TrackSelection* m_Tracks; ///< The rows and the selected track, shown by the list and the toolbar's track box.
     QListView* m_TrackList;
+    InspectorPanel* m_Inspector;
+    QDockWidget* m_InspectorDock;
     QComboBox* m_PlotQuantity;
     QCheckBox* m_FitLine;
     QLabel* m_FitSummary;

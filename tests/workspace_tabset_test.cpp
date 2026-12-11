@@ -1,6 +1,7 @@
 #include "archive_fixture.hpp"
 #include "archive_group.hpp"
 #include "filesystem_path.hpp"
+#include "inspector_input.hpp"
 #include "local_media_path.hpp"
 #include "main_window.hpp"
 #include "reduced_documents.hpp"
@@ -159,23 +160,7 @@ DialogScript::Step chooseFile(QString path)
 bool editMass(motrack::WorkspaceWindow& window, double mass)
 {
     auto* view = static_cast<motrack::MainWindow*>(tabs(window)->currentWidget());
-    auto* action = view->findChild<QAction*>("setPointMassValue");
-    if (!action || !action->isEnabled())
-        return false;
-    bool accepted = false;
-    DialogScript script({[&](QWidget* widget)
-                         {
-                             auto* dialog = qobject_cast<QDialog*>(widget);
-                             auto* field = dialog ? dialog->findChild<QLineEdit*>("numberInput") : nullptr;
-                             if (!field)
-                                 return false;
-                             field->setText(QLocale().toString(mass));
-                             accepted = true;
-                             dialog->accept();
-                             return true;
-                         }});
-    action->trigger();
-    return accepted;
+    return view != nullptr && motrack::test::editMass(*view, mass);
 }
 
 /// Opening completes when every listed tab exists and no input remains pending.

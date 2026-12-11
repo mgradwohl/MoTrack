@@ -59,6 +59,17 @@ bool DocumentHistory::canRedo() const noexcept
     return m_Head < m_Entries.size();
 }
 
+const Command* DocumentHistory::stepCommand(HistoryStep step) const noexcept
+{
+    const bool undo = step == HistoryStep::Undo;
+    if (undo ? !canUndo() : !canRedo())
+    {
+        return nullptr;
+    }
+    const auto& entry = m_Entries[undo ? m_Head - 1 : m_Head];
+    return entry.unchanged ? nullptr : &entry.next;
+}
+
 std::vector<AffectedObject> DocumentHistory::affectedObjects(HistoryStep step) const
 {
     const bool undo = step == HistoryStep::Undo;
