@@ -15,7 +15,6 @@
 #include <QSslConfiguration>
 #include <QSslKey>
 #include <QSysInfo>
-#include <QTcpServer>
 #include <QTcpSocket>
 #include <QTest>
 #include <gtest/gtest.h>
@@ -719,59 +718,38 @@ TEST(LibraryQtTransport, ConnectsToAPrivateAddressOfANameOnlyAsThePolicyAllows)
 TEST(LibraryQtTransport, TriesTheNextAddressOfANameWhenAConnectionFails)
 {
     LoopbackServer server([](const RecordedRequest&) { return plain("reached"); });
+    // The server listens on 127.0.0.1 only. Nothing listens at 127.0.0.2 on its port: Linux and Windows refuse the
+    // connection, and macOS, which has only 127.0.0.1 on its loopback, drops it. The first ends the attempt at once,
+    // the second at its share of the connect time. ::1 does not serve here: CI's macOS runner accepts every connection
+    // to it and never answers, so the request counts as sent.
+    const QHostAddress unused(QStringLiteral("127.0.0.2"));
     Names names;
-    // The server listens on 127.0.0.1 only, so ::1 refuses the connection, has no route or drops it: the first two
-    // end the attempt at once, the last at its share of the connect time.
-    names.addresses = {{"pinned.test", {QHostAddress::LocalHostIPv6, QHostAddress::LocalHost}},
-                       {"nowhere.test", {QHostAddress::LocalHostIPv6}}};
+    names.addresses = {{"pinned.test", {unused, QHostAddress::LocalHost}}, {"nowhere.test", {unused}}};
     QtTransportOptions options;
     options.resolve = names.resolver();
     options.connectTimeout = 3s;
     options.idleTimeout = 5s;
-    // The system's proxy may exempt 127.0.0.1 and not ::1 (it did on CI's macOS runner), which sends the pinned ::1
-    // request to the proxy (§4, Pinning); this test is about addresses alone.
+    // A system proxy that exempts 127.0.0.1 and not the unused address would get the pinned request (§4, Pinning);
+    // this test is about addresses alone.
     options.proxy = QNetworkProxy(QNetworkProxy::NoProxy);
-    // Nothing else may answer at ::1 on the server's port.
     {
-        QTcpServer probe;
-        const bool free = probe.listen(QHostAddress::LocalHostIPv6, server.port());
-        EXPECT_TRUE(free || probe.serverError() != QAbstractSocket::AddressInUseError) << "[::1]:" << server.port() << " is in use";
-    }
-    // What a plain socket meets at ::1 on the server's port, for the failure message.
-    std::string atIpv6;
-    {
+        // The test means nothing if a socket gets through.
         QTcpSocket socket;
-        QElapsedTimer probing;
-        probing.start();
-        socket.connectToHost(QHostAddress::LocalHostIPv6, server.port());
-        const bool connected = socket.waitForConnected(2000);
-        atIpv6 = std::string(connected ? "connected to " + socket.peerAddress().toString().toStdString() : "not connected") + " (" +
-                 socket.errorString().toStdString() + ", state " + std::to_string(static_cast<int>(socket.state())) + ", " +
-                 std::to_string(probing.elapsed()) + " ms)";
-        if (connected)
-        {
-            socket.write("GET / HTTP/1.0\r\n\r\n");
-            socket.waitForReadyRead(1000);
-            atIpv6 += " answered " + std::to_string(socket.bytesAvailable()) + " bytes";
-        }
+        socket.connectToHost(unused, server.port());
+        ASSERT_FALSE(socket.waitForConnected(1000)) << "something accepts connections at 127.0.0.2:" << server.port();
     }
     QtTransport transport(options);
     Consents consents;
     consents.grant(ConsentKind::PlainHttp, "pinned.test");
     consents.grant(ConsentKind::PlainHttp, "nowhere.test");
-    QElapsedTimer clock;
-    clock.start();
     const auto second = fetch(transport, local(server, "/a", "http", "pinned.test"), BodyUse::Document, MAX_BYTES, consents);
     ASSERT_TRUE(waitFor(second));
-    const auto secondMs = clock.restart();
     EXPECT_EQ(second->result(), std::nullopt) << describe(second->result()) << "; the server had " << server.connections()
-                                              << " connections and " << server.requests().size() << " requests in " << secondMs
-                                              << " ms; a socket to [::1] was " << atIpv6;
+                                              << " connections and " << server.requests().size() << " requests";
     EXPECT_EQ(second->body(), "reached");
     const auto none = fetch(transport, local(server, "/a", "http", "nowhere.test"), BodyUse::Document, MAX_BYTES, consents);
     ASSERT_TRUE(waitFor(none));
-    EXPECT_TRUE(none->code() == ErrorCode::Connection || none->code() == ErrorCode::Timeout)
-        << describe(none->result()) << " in " << clock.elapsed() << " ms";
+    EXPECT_TRUE(none->code() == ErrorCode::Connection || none->code() == ErrorCode::Timeout) << describe(none->result());
     EXPECT_EQ(server.requests().size(), 1U);
 }
 
