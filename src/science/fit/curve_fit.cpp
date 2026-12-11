@@ -2294,17 +2294,25 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                     moveToNearestMinimum(points, fitted, !fixed[1], deviation, levels, session);
                     if (options.start == FitStart::FromCurrent && !fixed[1] && !session.stopped)
                     {
-                        // The user's start chooses between minima: the result is the minimum that the best rms reaches
-                        // from the start's rate without a rise. The minimizers can step over a rise into another valley,
-                        // as with A fixed and a start next to the best minimum that ended at a worse one (#501). Only a
-                        // lower one replaces theirs, so a better minimum that they found stays.
+                        // The user's start chooses between minima: the minimum that the best rms reaches from the
+                        // start's rate without a rise replaces the minimizers' result where it is clearly lower. They can
+                        // step over a rise into another valley, as with A fixed and a start next to the best minimum that
+                        // ended at a worse one (#501). A better minimum that they found stays. The search from the start
+                        // ends after a limited number of steps or at the fastest rate, so its end is taken only where it
+                        // is a minimum; otherwise a real minimum of the minimizers would be replaced by a point that the
+                        // checks below refuse. "Clearly" allows for the rounding of y, as `worseThanAnotherRate` does.
                         Curve fromStart = fitted;
                         fromStart.setValues(original);
                         double startDeviation = previousDeviation;
                         moveToNearestMinimum(points, fromStart, true, startDeviation, levels, session);
                         constexpr double CLEARLY_LOWER = 1e-9;
+                        const auto [lowY, highY] = std::ranges::minmax(points.y);
+                        const double rounding = 8 * std::numeric_limits<double>::epsilon() * std::max(std::abs(lowY), std::abs(highY));
                         if (!session.stopped && fromStart.values() != original &&
-                            scaledRmsDeviation(fromStart, session) < scaledRmsDeviation(fitted, session) * (1 - CLEARLY_LOWER))
+                            scaledRmsDeviation(fromStart, session) <
+                                (scaledRmsDeviation(fitted, session) * (1 - CLEARLY_LOWER)) - rounding &&
+                            !distanceFromBest(points, fromStart.values(), true, fromStart.free().size(), levels, session).notAtMinimum &&
+                            !session.stopped)
                         {
                             fitted.setValues(fromStart.values());
                             deviation = startDeviation;

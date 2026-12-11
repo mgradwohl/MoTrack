@@ -5127,8 +5127,6 @@ TEST(CurveFit, CancellationIsPolledWhileCorrectedContinuesToAMinimum)
     }
 }
 
-} // namespace
-
 TEST(CurveFit, CorrectedExponentialFromTheUsersStartEndsInTheStartsValley)
 {
     // fixed/A/wrong/user/x15/unit1/17 of the fit studies (#501): A fixed at -8.0281, from B = -0.11326 and C = 3.4407. The
@@ -5185,3 +5183,5 @@ TEST(CurveFit, CorrectedExponentialFromTheUsersStartEndsInTheStartsValley)
     ASSERT_EQ(second.status, FitStatus::Fitted);
     EXPECT_NEAR(second.parameters[1], -0.0229840621343377, 1e-6);
 }
+
+} // namespace
