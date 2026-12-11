@@ -2,8 +2,9 @@
 
 This is the design and implementation plan for slice I6 of wave 3 in the
 [full-port plan](migration-plan.md#implementation-order-and-exit-gates): "Library Browser network, search and cache
-(L1)", requirement R24. **Status:** designed ([PR #410](https://github.com/mgradwohl/MoTrack/pull/410)). Only
-the search grammar (I6.3) is implemented, and nothing in the application uses it yet. The maintainer accepted
+(L1)", requirement R24. **Status:** designed ([PR #410](https://github.com/mgradwohl/MoTrack/pull/410)). Two of its
+slices are implemented: the access policy of §4 (I6.1, [PR #432](https://github.com/mgradwohl/MoTrack/pull/432)) and
+the search grammar (I6.3); nothing in the application uses either yet. The maintainer accepted
 every recommendation of §11. MoTrack has the Qt-free collection
 model of slice L1 ([library collections](library-collections.md), `src/library/`, merged) and no network code, no
 cache, no search service and no browser window. Sections 2 to 10 describe the intended design in the present tense; names
@@ -426,6 +427,38 @@ dots and spaces, and stream names.
 | Any other scheme (`ftp:`, `smb:`, `qrc:`, `data:`, `mailto:`, `javascript:`, custom schemes) | refuse | refuse | refuse | never |
 | A URL with user information (`user:password@`) | refuse, asking to remove it | refuse | refuse | never |
 
+**As implemented in I6.1.** These points describe the code where it is more exact or stricter than the text above;
+they are not decisions of the maintainer. The [guide](library-collections.md#access-policy) has the rules in full.
+
+- **Order.** A reference is joined to its base first, by L1's rule and on the text as written. The canonical form is
+  then built from the result and classified.
+- **Archive members.** The first `!/` of the canonical form ends the name of an archive, as in L1. The whole target,
+  the archive part and the member's name are each checked, and `CheckedTarget::location()` is what is opened or
+  fetched. The archive part must name a file. The member's name must be safe by the archive rules of "Starting
+  point", except their length limit, and cannot hold a second `!/`.
+- **Place.** A target that is joined to its base must stay with the base's scheme, host and port, its server, its
+  drive (whose root and current directory are two places) or the root, and in its archive. Otherwise it has left
+  its origin.
+- **References.** A reference that a document from the web makes without its base is refused. So is a path from the
+  web that is not absolute.
+- **Private hosts.** A document that came over `https:` cannot name its own private host over `http:`, and neither
+  can a redirect. `::`, the IPv6 spelling of `0.0.0.0`, is private too.
+- **For I6.5a.** Open or fetch `location()`, never `text()`. Parse it with `QUrl` in strict mode, and make no request
+  unless `QUrl` reads the target's `scheme()`, `host()` and `port()`. This was measured on Windows with Qt 6.8.3, for
+  a list of host forms only: `QUrl` read the same hosts as the policy. It gave an IPv6 host without brackets, kept
+  its zone, and wrote `::7f00:1` as `::127.0.0.1`, so IPv6 hosts have to be compared as addresses. It refused labels
+  that start or end with `-`, as the policy does.
+- **Paths and queries in I6.5a.** Measured the same way for every escape from `%00` to `%FF`, with digits of
+  either case, and for every character that a canonical form keeps as it is, in a path and in a query; I6.1's
+  tests repeat the measurement. `QUrl` differs from `location()` in two things only. It decodes the escape of an
+  unreserved character (a letter, a digit, `-`, `.`, `_` or `~`), and it writes the digits of any other escape in
+  upper case. It keeps empty, `.` and `..` segments, also those that it decodes. I6.5a has to apply these two
+  changes to `location()`, compare the result with the path and query of its `QUrl`, and make no request if they
+  differ. It may not use a `QUrl` function that removes segments. What is sent on the wire, after `QUrl`, has not
+  been measured: I6.5a's adapter tests have to compare it too.
+- **Documents in I6.5a.** A document's base path comes from its final URL, like its origin. The transport resolves
+  a `Location` by RFC 3986 and then uses `redirectLocation`.
+
 Further rules:
 
 - **Private hosts** are `localhost` and `*.localhost`, `*.local`, a trailing-dot form of any of these, IPv4 in
@@ -541,7 +574,8 @@ A URL-type resource whose target is not a web address is shown as text with the 
 
 ### Limits
 
-Initial values; each implementing slice fixes them with tests at the boundary.
+Initial values; each implementing slice fixes them with tests at the boundary. The last row describes the bound
+that I6.1 implements; it is not a decision of the maintainer.
 
 | Input | Bound |
 | --- | --- |
@@ -556,6 +590,7 @@ Initial values; each implementing slice fixes them with tests at the boundary.
 | Time | 15 s to connect; 30 s without a byte |
 | Folder scan for a live collection | Depth 16; 20,000 entries; links out of the folder are not followed |
 | Search | 5,000 results shown; the rest counted |
+| Target: the reference, its base, the two joined, or the canonical form | 8 KiB of UTF-8 (I6.1's own bound) |
 
 A download is also refused when the destination volume lacks the declared size plus a margin.
 
@@ -828,7 +863,7 @@ Pure rules, in `motrack_library` (Qt-free; tests in `motrack_tests`):
 
 | Slice | Content | Edits | After | Exit |
 | --- | --- | --- | --- | --- |
-| **I6.1** Access policy | Origins with their kind, host and fetch-time address class, `decideAccess` with its reason codes, `CheckedTarget`, the private-host forms, the limits (`src/library/access_policy.*`, `limits.hpp`) | `docs/library-collections.md` | — | Every cell of §4's table, the redirect column included, every canonical-form fixture and literal host form, and every fixture of #301 has a test. |
+| **I6.1** Access policy. Implemented: [PR #432](https://github.com/mgradwohl/MoTrack/pull/432), [guide](library-collections.md#access-policy) | Origins with their kind, host and fetch-time address class, `decideAccess` with its reason codes, `CheckedTarget`, the private-host forms, the limits (`src/library/access_policy.*`, `limits.hpp`) | `docs/library-collections.md` | — | Every cell of §4's table, the redirect column included, every canonical-form fixture and literal host form, and every fixture of #301 has a test. |
 | **I6.2** HTML sanitizer | `sanitizeHtml` with its bounds; the title, meta and redirect readers (`src/library/html.*`) | — | — | Allowlist and bounds tested; fuzz seeds; no input makes it exceed its bounds. |
 | **I6.3** Search grammar. Implemented ([PR #430](https://github.com/mgradwohl/MoTrack/pull/430)) | The tip's grammar and its evaluation over a text predicate; each matching record listed and counted once ([#418](https://github.com/mgradwohl/MoTrack/issues/418)) (`src/library/search.*`) | — | — | Tests for the tip's grammar, syntax errors with positions, the 6.3.5 differences and #418's case. |
 | **I6.4** Content kinds and names | Content sniffing, the structural file-name rule and extension list, ComPADRE parameter encoding applied when a request's query is composed (`src/library/content_kind.*`, `file_names.*`) | `src/library/compadre.*` | — | Every supported kind and each hostile name class tested; valid ComPADRE queries unchanged byte for byte; the targets `loadComPadreTree` stores are unchanged, so the library oracle and its known differences in `tools/corpus.py` are untouched. |

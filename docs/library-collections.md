@@ -3,9 +3,11 @@
 `motrack_library` models the Open Source Physics Digital Library: collection files (`LibraryResource` and
 `LibraryCollection` XMLControl documents), "my library" files (`Library`) and ComPADRE REST responses. It is
 wave 0 slice L1 of the [migration plan](migration-plan.md#implementation-order-and-exit-gates) and the data
-layer of the Library Browser (slice I6, requirement R24; [design](library-browser.md), not implemented), which adds
-network access, search, the cache and the UI. The library has no Qt, network or file-system dependency (`src/library/`, namespace `motrack::library`) and
-reads and writes OSP documents through [`motrack_osp`](osp-xmlcontrol.md).
+layer of the Library Browser (slice I6, requirement R24; [design](library-browser.md)), which is to add network
+access, search, the cache and the UI. Of the browser, only slice I6.1, the [access policy](#access-policy), exists;
+it is part of this library and nothing calls it yet. The library has no Qt, network or file-system dependency
+(`src/library/`, namespace `motrack::library`) and reads and writes OSP documents through
+[`motrack_osp`](osp-xmlcontrol.md).
 
 The reference is OSP [`d56207b`](https://github.com/OpenSourcePhysics/osp/tree/d56207b0ae737458a31365d368f1c28e4bd3202a)
 (Tracker 6.3.5). The `swingJS` tip (`d49c6ec`) differs only in reading a `resources` ArrayList (below) and in
@@ -86,6 +88,78 @@ choice (`file:/` on Windows, `file://` elsewhere) is a parameter.
 `relativePath`, used when authoring, follows `XML.getPathRelativeTo` (forward slashes, at most five `../`
 levels, unrooted paths unchanged) but matches the base on whole segments: OSP turns `C:/library/a.html` relative
 to `C:/lib` into `rary/a.html` (#265).
+
+## Access policy
+
+`decideAccess` (`access_policy.hpp`, slice I6.1) decides what a collection, a library file, a page or a redirect may
+make MoTrack fetch or open. The [Library Browser design](library-browser.md#access-policy) has its table, and
+`tests/library_access_policy_test.cpp` repeats that table cell by cell. Its inputs are:
+
+- the origin of the content that named the target: a user string; a local document; a remote document, with the
+  scheme and host of its URL and the class, public or private, of the address it was fetched from; or a redirecting
+  response;
+- the reference, the purpose (browse or open) and the per-host consents in effect.
+
+Its result is one of four: allowed, consent needed for a host, confirmation needed for this target, or refused with
+a reason code. The policy reads no file and opens no connection. Nothing calls it yet, so #301's rules take effect
+with the transport and interface slices.
+
+**References.** A `TargetReference` is either complete text (`userString`, `redirectLocation`, `checkedText`) or what
+a document names together with its base path. `targetOf` and `htmlPathOf` make the reference of a resource, also for
+a populated collection, whose target is appended to its base path; `inDocument` makes any other. A path that L1 has
+already resolved no longer shows its base, so the results of `resolvedPath`, `resolvePathChecked`, `absoluteTarget`,
+`absoluteHtmlPath`, `browserAbsoluteTarget` and `browserHtmlPath` are to show, and must not be passed to the policy
+on their own. A reference that a document from the web makes without a base is refused.
+
+**Canonical form.** The reference is first joined to its base as L1 joins them, on the text as written. Then
+backslashes become slashes, one `jar:` is unwrapped, a `file:` URL is decoded once into the path it names
+(`file://host/x` is the share `//host/x`), one `\\?\` or `\\?\UNC\` prefix is removed, and an http(s) URL gets a
+lower-case scheme and host, a dotted-decimal or RFC 5952 address, no default port or fragment and a percent-encoded
+path and query. `classifyPath` classifies the result. Nothing is decoded or trimmed afterwards, so a `%5C` outside a
+`file:` URL is never a backslash.
+
+**Place.** A reference that is joined to its base stays in the place the base lives in: the same scheme, host and
+port; the same server; the root of the same drive, or that drive's current directory; the root; or, for paths that
+are not absolute, no place. If the base is inside an archive, the target stays in that archive. The base is read as
+a directory, and the canonical forms are compared, so it does not matter how the base is written. Another share
+of the same server is judged as that share.
+
+**Archive members.** As in `splitArchiveMember`, the first `!/` of the canonical form ends the name of an archive and
+starts the name of a member, whatever the names are. The policy splits it once and checks three things:
+
+- the whole target;
+- the archive part, by every rule for a target of its own; it must also name a file, and be the same kind of target
+  in the same place as the whole;
+- the member's name, percent-decoded once for a URL, by the
+  [archive rules](native-format.md#unsafe-and-non-project-archive-members) for safe names except
+  their length limit. It cannot hold a second `!/`.
+
+Since the split takes the first `!/` wherever it is, a web target whose query holds `!/`, such as a ComPADRE
+parameter `x=a!/b.html`, is read as archive `…?…&x=a` and member `b.html`. That stays on the same host and is checked
+as above, so it opens nothing that the policy refuses, but it is not the request that the target names. I6.4 encodes
+ComPADRE's parameter values, after which such a query no longer holds a literal `!/`.
+
+A folder whose name ends in `!` is therefore read as an archive, as OSP reads it. Other names that hold a `!` are
+ordinary.
+
+**Checked targets.** An allowed target is a `CheckedTarget`, which only the policy can make. Open or fetch
+`location()`, never `text()`. The location is used exactly as it is: the archive part if there is one, otherwise the
+whole target. `text()` is the whole
+target, to show and to record; `archivePath()` and `memberPath()` are the two parts; `port()` is the port to connect
+to. Later layers do not split, decode or parse the text again.
+
+**Other rules.** A host is private by its spelling: loopback, link-local and private-use IPv4 and IPv6 addresses in
+every notation (`127.1`, `0x7f000001`, `2130706433`, `[::ffff:7f00:1]`), `localhost`, `*.localhost` and `*.local`;
+resolving names belongs to the transport (I6.5b). Three choices go beyond `classifyPath`: a path with a `:` outside a
+drive prefix (an alternate data stream) and device names (`\\.\`, `NUL`, `COM1`, in any segment) are refused for
+every origin, and `C:x`, which is relative to a drive's current directory, counts as relative. Also refused are:
+
+- other schemes, and user information;
+- a host name that is not ASCII (an internationalized name has to arrive in its ASCII form; this library has no
+  Unicode tables), or that has a label that starts or ends with `-`, as `QUrl` refuses it;
+- an empty reference, and text that is not UTF-8 or holds control characters;
+- a reference, base, joined target or canonical form longer than `limits::MAX_TARGET_BYTES`. `limits.hpp` holds the
+  browser's other bounds, each group under its row of the design's table, for the slices that will enforce them.
 
 ## Saving
 

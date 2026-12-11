@@ -221,9 +221,14 @@ void setProperty(Resource& resource, std::string key, std::optional<std::string>
 /// LibraryResource.getAbsoluteHTMLPath: "" without an HTML path, else resolved like the target.
 [[nodiscard]] std::string absoluteHtmlPath(std::span<const Resource* const> lineage);
 
+/// LibraryBrowser.isPopulatedCollection: a collection that has children, whose target the browser appends to its
+/// base path.
+[[nodiscard]] bool isPopulatedCollection(const Resource& resource);
+
 /// What the Library Browser shows (LibraryTreeNode): the base path falls back from the resource's ancestors to
 /// the directory of the collection file or URL (`documentPath`), and a collection that has children
-/// concatenates base path and target without a separator (ComPADRE query parameters).
+/// concatenates base path and target without a separator (ComPADRE query parameters). These are to show: what
+/// the access policy decides on is `TargetReference::targetOf` and `htmlPathOf` (access_policy.hpp).
 [[nodiscard]] std::string browserBasePath(std::span<const Resource* const> lineage, std::string_view documentPath);
 [[nodiscard]] std::optional<std::string> browserAbsoluteTarget(std::span<const Resource* const> lineage, std::string_view documentPath);
 [[nodiscard]] std::optional<std::string> browserHtmlPath(std::span<const Resource* const> lineage, std::string_view documentPath);
