@@ -286,6 +286,11 @@ TEST(LibraryHtml, DangerousElementsAreDroppedWithTheirContent)
     EXPECT_EQ(sanitized("a<svg><svg/>x</svg>b"), "ab");
     // An element the page leaves open takes the rest of the page.
     EXPECT_EQ(sanitized("a<object><p>b</p>"), "a");
+    // The end tag of an element open around it closes it, and a button closes the open button, as in HTML.
+    EXPECT_EQ(sanitized("<div><button>Go</div><p>rest</p>"), "<div></div><p>rest</p>");
+    EXPECT_EQ(sanitized("<button>a<button>b</button>rest"), "rest");
+    EXPECT_EQ(sanitized("<table><tr><td><select><option>x</td><td>y</td></tr></table>"), "<table><tr><td></td><td>y</td></tr></table>");
+    EXPECT_EQ(sanitized("<ul><li><video>v</ul>after"), "<ul><li></li></ul>after");
     // Empty elements of the head, forms and media are left out.
     for (const auto name : {"base", "link", "meta", "input", "param", "source", "track", "embed", "area", "col", "frame", "keygen"})
     {
@@ -552,6 +557,20 @@ TEST(LibraryHtml, EachBoundIsTestedAtItsEdge)
         {.bound = HtmlBound::TableCells,
          .within = "<table><tr><td colspan=50 rowspan=100>",
          .over = "<table><tr><td colspan=50 rowspan=100><td>"},
+        // Qt lays out every row as wide as the widest, so one wide row makes every row count (the review's case).
+        {.bound = HtmlBound::TableCells,
+         .within = "<table><tr><td colspan=1000></td></tr>" + repeated("<tr><td>x", 4),
+         .over = "<table><tr><td colspan=1000></td></tr>" + repeated("<tr><td>x", 5)},
+        {.bound = HtmlBound::TableCells,
+         .within = "<table><tr>" + repeated("<td>", 1000) + repeated("<tr><td>", 4),
+         .over = "<table><tr>" + repeated("<td>", 1000) + repeated("<tr><td>", 5)},
+        // Tables one after the other, and nested ones, add their grids.
+        {.bound = HtmlBound::TableCells,
+         .within = repeated("<table><tr>" + repeated("<td>", 1000) + "</table>", 5),
+         .over = repeated("<table><tr>" + repeated("<td>", 1000) + "</table>", 5) + "<table><tr><td>"},
+        {.bound = HtmlBound::TableCells,
+         .within = "<table><tr><td>" + repeated("<td>", 4998) + "<table><tr><td>x</table>",
+         .over = "<table><tr><td>" + repeated("<td>", 4998) + "<table><tr><td><td>x</table>"},
         {.bound = HtmlBound::Bytes, .within = std::string(defaults.maxBytes, 'x'), .over = std::string(defaults.maxBytes + 1, 'x')},
     };
     for (const auto& testCase : cases)
@@ -754,7 +773,25 @@ struct Validation
     };
     std::vector<std::string> open;
     std::size_t elements = 0;
-    std::uint64_t cells = 0;
+    // Each open table as Qt lays it out: rows, rows reached by row spans, the current row's width, the widest row.
+    struct Grid
+    {
+        std::uint64_t rows = 0;
+        std::uint64_t reached = 0;
+        std::uint64_t width = 0;
+        std::uint64_t widest = 0;
+    };
+    std::vector<Grid> tables;
+    std::uint64_t closedCells = 0;
+    const auto cells = [&]
+    {
+        auto all = closedCells;
+        for (const auto& table : tables)
+        {
+            all += std::max(table.rows, table.reached) * table.widest;
+        }
+        return all;
+    };
     std::size_t at = 0;
     while (at < html.size())
     {
@@ -791,6 +828,11 @@ struct Validation
                 return result;
             }
             open.pop_back();
+            if (name == "table")
+            {
+                closedCells += std::max(tables.back().rows, tables.back().reached) * tables.back().widest;
+                tables.pop_back();
+            }
             ++at;
             continue;
         }
@@ -893,11 +935,23 @@ struct Validation
             return result;
         }
         ++at;
-        if (name == "td" || name == "th")
+        if (name == "table")
         {
-            cells += columns * rows;
+            tables.emplace_back();
         }
-        if (++elements > limits.maxElements || cells > limits.maxTableCells)
+        else if (name == "tr")
+        {
+            ++tables.back().rows;
+            tables.back().width = 0;
+        }
+        else if (name == "td" || name == "th")
+        {
+            auto& table = tables.back();
+            table.width += columns;
+            table.widest = std::max(table.widest, table.width);
+            table.reached = std::max(table.reached, table.rows - 1 + rows);
+        }
+        if (++elements > limits.maxElements || cells() > limits.maxTableCells)
         {
             result.error = "too many elements or cells";
             return result;

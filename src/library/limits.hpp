@@ -44,7 +44,8 @@ inline constexpr std::size_t MAX_DOCUMENT_RESOURCES = 50'000;
 inline constexpr std::uint64_t MAX_HTML_BYTES = 1 * MIB; ///< Decoded.
 inline constexpr std::size_t MAX_HTML_NESTING = 64;
 inline constexpr std::size_t MAX_HTML_ELEMENTS = 20'000;
-/// Each `td` or `th` counts as its column span times its row span.
+/// Each table counts as the grid that Qt's HTML importer lays out: its rows (also those its row spans reach) times its
+/// widest row with column spans.
 inline constexpr std::size_t MAX_HTML_TABLE_CELLS = 5'000;
 
 // Row "Image or thumbnail". Enforced by the transport (I6.5a) for bytes and the description view (I6.14) for pixels.

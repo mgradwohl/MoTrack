@@ -920,6 +920,20 @@ void appendEscaped(std::string& out, std::string_view text)
     }
 }
 
+/// The grid that Qt's HTML importer builds for one table: every row as wide as the widest.
+struct TableGrid
+{
+    std::uint64_t rows = 0;
+    std::uint64_t spannedRows = 0; ///< The rows that the row spans reach.
+    std::uint64_t rowWidth = 0;    ///< Of the current row, with column spans.
+    std::uint64_t columns = 0;     ///< The widest row.
+
+    [[nodiscard]] std::uint64_t cells() const noexcept
+    {
+        return std::max(rows, spannedRows) * columns;
+    }
+};
+
 struct OutputAttribute
 {
     std::string_view name;
@@ -1061,6 +1075,11 @@ class Sanitizer
         {
             const auto name = m_Open.back();
             m_Open.pop_back();
+            if (name == "table" && !m_Tables.empty())
+            {
+                m_ClosedTableCells += m_Tables.back().cells();
+                m_Tables.pop_back();
+            }
             if (!m_Exceeded)
             {
                 m_Html += "</";
@@ -1170,8 +1189,21 @@ class Sanitizer
         return true;
     }
 
-    /// Writes an element's start tag and counts it. False when a bound is exceeded.
-    bool open(std::string_view name, const std::vector<OutputAttribute>& attributes, std::uint64_t cells = 0)
+    /// The cells of all tables, as Qt's importer lays them out: each table as a grid of its rows, also those its row
+    /// spans reach, times its widest row with column spans.
+    [[nodiscard]] std::uint64_t tableCells(const std::vector<TableGrid>& open) const
+    {
+        auto cells = m_ClosedTableCells;
+        for (const auto& table : open)
+        {
+            cells += table.cells();
+        }
+        return cells;
+    }
+
+    /// Writes an element's start tag and counts it. False when a bound is exceeded. `span` is a cell's column and row
+    /// span.
+    bool open(std::string_view name, const std::vector<OutputAttribute>& attributes, std::pair<std::uint64_t, std::uint64_t> span = {1, 1})
     {
         if (++m_Elements > m_Limits.maxElements)
         {
@@ -1183,15 +1215,32 @@ class Sanitizer
             exceed(HtmlBound::Nesting);
             return false;
         }
-        m_Cells += cells;
-        if (m_Cells > m_Limits.maxTableCells)
-        {
-            exceed(HtmlBound::TableCells);
-            return false;
-        }
         if (m_Exceeded)
         {
             return false;
+        }
+        if (!m_Tables.empty() && (name == "tr" || name == "td" || name == "th"))
+        {
+            auto tables = m_Tables;
+            auto& table = tables.back();
+            if (name == "tr")
+            {
+                ++table.rows;
+                table.rowWidth = 0;
+            }
+            else
+            {
+                const auto [columns, rows] = span;
+                table.rowWidth += columns;
+                table.columns = std::max(table.columns, table.rowWidth);
+                table.spannedRows = std::max(table.spannedRows, table.rows - 1 + rows);
+            }
+            if (tableCells(tables) > m_Limits.maxTableCells)
+            {
+                exceed(HtmlBound::TableCells);
+                return false;
+            }
+            m_Tables.back() = table;
         }
         m_Html += '<';
         m_Html += name;
@@ -1208,6 +1257,10 @@ class Sanitizer
         {
             m_Open.push_back(name);
         }
+        if (name == "table")
+        {
+            m_Tables.emplace_back();
+        }
         return true;
     }
 
@@ -1222,7 +1275,8 @@ class Sanitizer
         const auto& name = token.text;
         if (!m_Skipped.empty())
         {
-            if (name == m_Skipped && !hasNoContent(token))
+            // A `button` inside a button closes the first, as in HTML, so it does not nest.
+            if (name == m_Skipped && name != "button" && !hasNoContent(token))
             {
                 ++m_SkippedDepth;
             }
@@ -1273,7 +1327,7 @@ class Sanitizer
                 attributes.push_back({.name = "lang", .value = *value});
             }
         }
-        std::uint64_t cells = 0;
+        std::pair<std::uint64_t, std::uint64_t> cellSpan{1, 1};
         std::optional<HtmlReference> reference;
         if (keptName == "a")
         {
@@ -1331,10 +1385,11 @@ class Sanitizer
                 }
                 return clamped;
             };
-            cells = span("colspan", MAX_COLUMN_SPAN) * span("rowspan", MAX_ROW_SPAN);
+            const auto columns = span("colspan", MAX_COLUMN_SPAN);
+            cellSpan = {columns, span("rowspan", MAX_ROW_SPAN)};
             attributes.insert(attributes.begin(), spans.begin(), spans.end());
         }
-        if (open(keptName, attributes, cells) && reference)
+        if (open(keptName, attributes, cellSpan) && reference)
         {
             m_References.push_back(std::move(*reference));
         }
@@ -1347,24 +1402,32 @@ class Sanitizer
 
     void end(std::string_view name)
     {
+        const auto [rule, keptName] = ruleFor(name);
+        const bool kept = rule == Rule::Keep || rule == Rule::Div;
         if (!m_Skipped.empty())
         {
-            if (name != m_Skipped)
+            if (name == m_Skipped)
+            {
+                if (m_SkippedDepth == 0)
+                {
+                    m_Skipped.clear();
+                }
+                else
+                {
+                    --m_SkippedDepth;
+                }
+                return;
+            }
+            // The end tag of an element that is open around the dropped one closes both, as in HTML:
+            // `<div><button>Go</div>` ends the button with the div, and the rest of the page is kept.
+            if (!kept || std::ranges::find(m_Open, keptName) == m_Open.end())
             {
                 return;
             }
-            if (m_SkippedDepth == 0)
-            {
-                m_Skipped.clear();
-            }
-            else
-            {
-                --m_SkippedDepth;
-            }
-            return;
+            m_Skipped.clear();
+            m_SkippedDepth = 0;
         }
-        const auto [rule, keptName] = ruleFor(name);
-        if (rule != Rule::Keep && rule != Rule::Div)
+        if (!kept)
         {
             return;
         }
@@ -1390,7 +1453,8 @@ class Sanitizer
     std::string m_Skipped{};
     std::size_t m_SkippedDepth = 0;
     std::size_t m_Elements = 0;
-    std::uint64_t m_Cells = 0;
+    std::vector<TableGrid> m_Tables{};
+    std::uint64_t m_ClosedTableCells = 0;
     std::optional<HtmlBound> m_Exceeded{};
 };
 

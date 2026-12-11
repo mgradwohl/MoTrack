@@ -59,7 +59,8 @@ struct HtmlLimits
     std::size_t maxBytes = static_cast<std::size_t>(limits::MAX_HTML_BYTES); ///< Of the page as given.
     std::size_t maxNesting = limits::MAX_HTML_NESTING;                       ///< Open elements of the output.
     std::size_t maxElements = limits::MAX_HTML_ELEMENTS;                     ///< Elements in the output.
-    /// Table cells in the output, each `td` or `th` counted as its column span times its row span.
+    /// Table cells in the output. Each table counts as the grid that Qt's HTML importer lays out: its rows, also those its row spans reach,
+    /// times its widest row with column spans. Nested tables add their own grids.
     std::size_t maxTableCells = limits::MAX_HTML_TABLE_CELLS;
 };
 
@@ -94,7 +95,9 @@ struct HtmlReference
 struct HtmlOptions
 {
     HtmlLimits limits{};
-    /// Polled at least every 64 KiB of the page. When it returns true the work stops and the result says so.
+    /// Polled every 64 KiB while the page is read, then between tokens once each further 64 KiB is reached. A token
+    /// is read without a poll; it takes linear time in its length. When it returns true the work stops and the
+    /// result says so.
     std::function<bool()> cancelled{};
 };
 
@@ -128,7 +131,9 @@ struct SanitizedHtml
 /// `template`, `select`, `button`, `datalist` and `map`; also `head`'s `base`, `link` and `meta`, `input` and the
 /// other empty elements of forms and media. Every other attribute, `style` and event attributes included, is
 /// dropped, and so is a link or image whose target is not kept: the link's text stays, and the image's `alt` text
-/// takes its place.
+/// takes its place. A dropped element ends at its own end tag, at the end tag of an element open around it, or
+/// for `button` also at the next `button`, as in HTML; its text after such an end tag is kept. One that the page
+/// leaves open takes the rest of the page.
 ///
 /// **Unwrapped:** every other element is left out and its content kept. `center`, `section`, `article`,
 /// `header`, `footer`, `nav`, `main`, `aside`, `figure`, `figcaption`, `address`, `details`, `summary`, `form`,
@@ -136,8 +141,8 @@ struct SanitizedHtml
 ///
 /// Elements are closed as a reader of HTML expects: a block closes an open `p`, and `li`, `dt`, `dd`, `tr`, `td`,
 /// `th` and the table sections close the open one of their kind. A table part outside a table, an `li` outside a
-/// list, a `dt` or `dd` outside `dl` and an `a` inside another `a` are unwrapped. An end tag without an open element
-/// of its name is ignored, and the end of the page closes everything.
+/// list and a `dt` or `dd` outside `dl` are unwrapped, and an `a` closes an open link, so links never nest. An end tag
+/// without an open element of its name is ignored, and the end of the page closes everything.
 [[nodiscard]] SanitizedHtml sanitizeHtml(std::string_view page, const HtmlOptions& options = {});
 
 /// A `<meta name="…" content="…">` pair, as written with references decoded.
@@ -154,8 +159,9 @@ struct PageMetadata
 struct PageInfo
 {
     std::optional<std::string> title{};
-    /// Every `meta` element with a non-empty `name` and `content`, in document order. Mapping names to the
-    /// standard metadata types is the loader's (I6.9), as in Tracker's `LibraryTreeNode`.
+    /// Every `meta` element with a non-empty `name` and `content`, in document order, at most
+    /// `HtmlLimits::maxElements` of them. Mapping names to the standard metadata types is the loader's (I6.9), as in
+    /// Tracker's `LibraryTreeNode`.
     std::vector<PageMetadata> metadata{};
     /// The text after `redirect:` of the first closed comment that starts with it, both trimmed of ASCII
     /// whitespace. It is a reference like any other target, resolved and checked with the page's origin.
