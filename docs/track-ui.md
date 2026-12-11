@@ -230,6 +230,9 @@ every frame-keyed field a command edits. PointMass `keyFrames` is not a separate
 - A field the file does not save shows the loader default marked "(default)" and stays absent on export until
   edited; showing a value never creates an edit.
 - A saved value the loader cannot read shows "Unreadable in the file"; replacing an editable one is one edit.
+- A saved value that Tracker loads differently shows the loaded one, which the analysis uses, marked with what the file
+  saves: a mass of −2 shows 2 "(the file saves -2)", and 0 shows 1E-30 (`model::loadedMass`). Showing it creates no
+  edit.
 - A preserved track shows "Preserved from the Tracker file; MoTrack does not edit it yet", its class and label,
   and each reference slot of its reference-only descriptors with the target's label, marked when the target was
   deleted (which blocks standard export). Each target can be selected from there.
@@ -544,9 +547,14 @@ Decisions where the design left a choice, or the code differs from what it assum
   command goes to the track it was built for. Selecting another track or another document builds new editors and drops
   uncommitted text; when the user clicks elsewhere, the focus leaves first, so the text is committed to its own track.
   Some actions leave the focus in the editor: a toolbar button, a shortcut such as Ctrl+S, closing the window. While an
-  editor holds text it watches the application and commits first, unless the text shows a problem. A preserved track's
-  view is built again with every change, so its references stay current.
-  A commit whose track is gone is refused with the stale message in the status bar.
+  editor holds text it watches the application and commits first, unless the text shows a problem. macOS's menu bar
+  chooses an item without an event that the editor sees, so opening any menu commits the text, and Save, the exports
+  and Save all commit it before they read the document. A preserved track's view is built again with every change, so
+  its references stay current; a reference names its target as typed (no mnemonic), and only a deleted target, not
+  one the file never resolved, says that it blocks saving a Tracker file.
+  The command's `before` is the value that the field held when the user began to type: a change meanwhile, such as an
+  undo, refreshes the panel without replacing the text, and the commit is refused with the stale message. A commit
+  whose track is gone is refused with the stale message in the status bar too.
 - **Undo names.** `DocumentHistory::stepCommand` gives the command of the next undo or redo. A `SetField`, or a batch's
   first member that has a presentation label, is named "*Label* of *track*" (a mark: "Mark of A", not its key frame);
   removing or inserting a track is "New *track*" or "Delete *track*". Any other step keeps the plain Undo or Redo.

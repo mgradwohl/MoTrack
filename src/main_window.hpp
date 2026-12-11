@@ -68,6 +68,8 @@ class MainWindow final : public QMainWindow
     bool saveWorkspace(const QString& path);
     /// Normal Save action, including whole-source paired saving and recovery prompts in a workspace.
     bool saveCurrentWorkspace();
+    /// Commits text typed in the inspector that shows no problem, before a command that reads the document.
+    void commitTypedInput();
     bool saveTrackerProject(const QString& path, bool recoverPending = false);
     bool exportTrackerArchive(const QString& path);
     /// Shared services outlive every borrowing view; default construction creates one workspace owner.

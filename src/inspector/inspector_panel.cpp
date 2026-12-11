@@ -14,11 +14,25 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 
 namespace motrack
 {
 namespace
 {
+/// The mass that Tracker loads from a saved finite one, when it differs (`model::loadedMass`): its absolute value, at
+/// least 1E-30.
+std::optional<double> loadedNumber(const model::TypedValue& value, std::string_view field, const model::FieldValue& saved)
+{
+    const auto* mass = std::get_if<model::PointMassState>(&value);
+    const auto* number = std::get_if<double>(&saved);
+    if (mass == nullptr || field != "mass" || number == nullptr || !std::isfinite(*number))
+    {
+        return std::nullopt;
+    }
+    const auto loaded = model::loadedMass(*mass);
+    return loaded != *number ? std::optional(loaded) : std::nullopt;
+}
 
 /// A focusable field that shows a value nobody can edit here, and says so.
 QLineEdit* readOnlyField(const QString& text, const QString& name, const QString& reason)
@@ -209,6 +223,7 @@ void InspectorPanel::clearSections()
     }
     m_Editors.clear();
     m_Before.clear();
+    m_Latest.clear();
     m_FrameFields.clear();
     m_Value.reset();
     clearForm(*m_TrackForm);
@@ -249,7 +264,9 @@ void InspectorPanel::rebuild(const model::TrackerDocument* document, const model
             const auto index = m_Editors.size();
             m_Editors.push_back(editor);
             m_Before.emplace_back();
+            m_Latest.emplace_back();
             connect(editor, &FieldEditor::problemChanged, this, &InspectorPanel::problemChanged);
+            connect(editor, &FieldEditor::holdStarted, this, [this, index] { m_Before.at(index) = m_Latest.at(index); });
             connect(editor,
                     &FieldEditor::commitRequested,
                     this,
@@ -339,7 +356,9 @@ void InspectorPanel::addPreserved(const model::TrackerDocument& document, const 
                                                                              : dependency.savedName);
             if (dependency.target && graph.contains(*dependency.target))
             {
-                auto* button = new QPushButton(targetName);
+                // A name is no mnemonic: "A&B" shows as typed.
+                auto* button = new QPushButton(QString(targetName).replace('&', QStringLiteral("&&")));
+                button->setAccessibleName(targetName);
                 button->setObjectName(QStringLiteral("inspectorReference.%1").arg(dependency.target->value));
                 button->setToolTip(tr("Select this track."));
                 connect(button,
@@ -349,9 +368,25 @@ void InspectorPanel::addPreserved(const model::TrackerDocument& document, const 
                 m_TrackForm->addRow(heading, button);
                 continue;
             }
+            // A target that the file never resolved is written back as it was; only a deleted one keeps a Tracker file from
+            // being saved.
             const auto text = dependency.target ? tr("%1 (deleted)").arg(targetName) : tr("%1 (not found)").arg(targetName);
-            auto* missing = readOnlyField(text, heading, tr("Tracker files cannot be saved until the deleted track is restored."));
+            auto* missing = readOnlyField(
+                text, heading, dependency.target ? tr("Tracker files cannot be saved until the deleted track is restored.") : QString());
             m_TrackForm->addRow(heading, missing);
+        }
+    }
+}
+
+void InspectorPanel::commitHeld()
+{
+    // A commit refreshes the panel, which may replace its editors.
+    const std::vector<QPointer<FieldEditor>> editors(m_Editors.begin(), m_Editors.end());
+    for (const auto& editor : editors)
+    {
+        if (editor)
+        {
+            editor->commitHeld();
         }
     }
 }
@@ -362,8 +397,13 @@ void InspectorPanel::refresh(const model::ObjectSlot& track)
     for (std::size_t i = 0; i < m_Editors.size(); ++i)
     {
         const auto field = m_Editors[i]->field();
-        m_Before[i] = model::fieldValue(*m_Value, field).value_or(model::CommandValue{});
-        m_Editors[i]->showValue(model::scalarValue(*m_Value, *model::findField(m_Family, field)));
+        m_Latest[i] = model::fieldValue(*m_Value, field).value_or(model::CommandValue{});
+        if (!m_Editors[i]->holdsInput())
+        {
+            m_Before[i] = m_Latest[i];
+        }
+        const auto saved = model::scalarValue(*m_Value, *model::findField(m_Family, field));
+        m_Editors[i]->showValue(saved, loadedNumber(*m_Value, field, saved));
     }
     refreshFrame();
 }

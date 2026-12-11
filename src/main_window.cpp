@@ -463,6 +463,21 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
     addDockWidget(Qt::LeftDockWidgetArea, m_InspectorDock);
     splitDockWidget(trackDock, m_InspectorDock, Qt::Vertical);
     m_InspectorDock->toggleViewAction()->setObjectName("showInspector");
+    // Text typed in the inspector is committed before a command that reads the document. A shortcut, a toolbar button
+    // and a click elsewhere commit it from the editor; macOS's menu bar chooses an item without an event that the editor
+    // sees, so opening a menu commits it too, and these actions commit it first in any case: their slots run in the
+    // order of connection, and their own handlers are connected below.
+    for (const auto& action : menuBar()->actions())
+    {
+        if (auto* menu = action->menu())
+        {
+            connect(menu, &QMenu::aboutToShow, m_Inspector, &InspectorPanel::commitHeld);
+        }
+    }
+    for (auto* action : {m_Save, m_SaveAs, m_SaveTracker, m_ExportArchive, m_Export, m_ExportPlot})
+    {
+        connect(action, &QAction::triggered, m_Inspector, &InspectorPanel::commitHeld);
+    }
     viewMenu->addAction(m_InspectorDock->toggleViewAction());
     connect(m_Inspector,
             &InspectorPanel::problemChanged,
@@ -2437,6 +2452,11 @@ bool MainWindow::chooseWorkspacePath()
     if (!path || checkpoint.identity != viewCheckpoint().identity)
         return false;
     return saveWorkspace(*path);
+}
+
+void MainWindow::commitTypedInput()
+{
+    m_Inspector->commitHeld();
 }
 
 bool MainWindow::saveCurrentWorkspace()

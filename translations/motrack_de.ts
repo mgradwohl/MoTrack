@@ -1206,7 +1206,7 @@
     <message><source>y</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">y</translation></message>
   </context>
   <context>
-    <name>InspectorPanel</name>
+    <name>motrack::InspectorPanel</name>
     <message><source>Track</source><translation type="unfinished"></translation></message>
     <message><source>Select a track to see its properties.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Wählen Sie eine Spur aus, um ihre Eigenschaften zu sehen.</translation></message>
     <message><source>Details</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Details</translation></message>
@@ -1228,5 +1228,6 @@
     <message><source>(default)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">(Standard)</translation></message>
     <message><source>Unreadable in the file</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">In der Datei nicht lesbar</translation></message>
     <message><source>px</source><translation type="unfinished"></translation></message>
+    <message><source>(the file saves %1)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">(die Datei speichert %1)</translation></message>
   </context>
 </TS>

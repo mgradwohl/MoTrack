@@ -50,6 +50,9 @@ class InspectorPanel final : public QWidget
     bool focusField(std::string_view field);
     /// The editor of a field, or null.
     [[nodiscard]] FieldEditor* editor(std::string_view field) const;
+    /// Commits the text that an editor holds, unless it shows a problem: before a command, such as Save, that may be
+    /// chosen without an event that the editor sees, as from macOS's menu bar.
+    void commitHeld();
 
   Q_SIGNALS:
     /// The user chose a preserved track's reference target, to select it.
@@ -83,8 +86,11 @@ class InspectorPanel final : public QWidget
     UnitLabels m_Units;
     std::optional<std::int32_t> m_DisplayedFrame;
     std::vector<FieldEditor*> m_Editors;
-    /// The value each editor's field held at the last refresh: the `before` of its command.
+    /// The value each editor's field held when the user began to type, or at the last refresh when no text is held: the
+    /// `before` of its command, so that a change meanwhile is refused as stale rather than overwritten.
     std::vector<model::CommandValue> m_Before;
+    /// The value each editor's field held at the last refresh.
+    std::vector<model::CommandValue> m_Latest;
     /// A frame-keyed field's component fields, and the label that says there is no element.
     struct FrameField
     {

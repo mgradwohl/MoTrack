@@ -541,7 +541,7 @@
     <message><source>y</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">y</translation></message>
   </context>
   <context>
-    <name>InspectorPanel</name>
+    <name>motrack::InspectorPanel</name>
     <message><source>Track</source><translation type="unfinished"></translation></message>
     <message><source>Select a track to see its properties.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">选择一条轨迹以查看其属性。</translation></message>
     <message><source>Details</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">详细信息</translation></message>
@@ -563,5 +563,6 @@
     <message><source>(default)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">(默认)</translation></message>
     <message><source>Unreadable in the file</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">文件中无法读取</translation></message>
     <message><source>px</source><translation type="unfinished"></translation></message>
+    <message><source>(the file saves %1)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">(文件保存的值为 %1)</translation></message>
   </context>
 </TS>

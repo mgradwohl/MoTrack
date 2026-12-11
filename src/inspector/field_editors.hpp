@@ -61,8 +61,12 @@ class FieldEditor final : public QWidget
     [[nodiscard]] std::string_view field() const noexcept;
     /// The widget that takes the keyboard focus, and the label's buddy.
     [[nodiscard]] QLineEdit* input() const noexcept;
-    /// Shows the document's value. Text that the user typed and did not commit stays.
-    void showValue(const model::FieldValue& value);
+    /// Shows the document's value. Text that the user typed and did not commit stays. `loaded` is the number that
+    /// Tracker loads from a saved one, when they differ, as for a negative mass: the editor shows it and notes what the
+    /// file saves, without an edit.
+    void showValue(const model::FieldValue& value, std::optional<double> loaded = std::nullopt);
+    /// Commits typed text that shows no problem, before a command that may use the field's value.
+    void commitHeld();
     /// Whether it holds typed text that differs from the document's value.
     [[nodiscard]] bool holdsInput() const noexcept;
     /// Shows the document's value again and clears the problem.
@@ -76,6 +80,9 @@ class FieldEditor final : public QWidget
     void commitRequested(const model::CommandValue& after);
     /// A problem appeared (non-empty) or was cleared (empty).
     void problemChanged(const QString& problem);
+    /// The user began to type text that differs from the document's value. The value it started from is the one that
+    /// the commit expects to replace, also after refreshes while the text is held.
+    void holdStarted();
 
   protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -118,6 +125,8 @@ class FieldText
     [[nodiscard]] static QString defaulted();
     [[nodiscard]] static QString unreadable();
     [[nodiscard]] static QString pixels();
+    /// Beside a value that Tracker loads differently from what the file saves.
+    [[nodiscard]] static QString saved(const QString& value);
 };
 
 } // namespace motrack

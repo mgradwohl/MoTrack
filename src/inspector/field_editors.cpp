@@ -175,11 +175,16 @@ QLineEdit* FieldEditor::input() const noexcept
     return m_Input;
 }
 
-void FieldEditor::showValue(const model::FieldValue& value)
+void FieldEditor::showValue(const model::FieldValue& value, std::optional<double> loaded)
 {
     const auto* error = std::get_if<osp::DecodeError>(&value);
     const bool missing = error != nullptr && *error == osp::DecodeError::Missing;
-    if (missing && !m_Field.loaderDefault.empty())
+    m_Default->setText(loaded ? FieldText::saved(valueText(value)) : FieldText::defaulted());
+    if (loaded)
+    {
+        m_Shown = editableNumber(*loaded);
+    }
+    else if (missing && !m_Field.loaderDefault.empty())
     {
         // The value Tracker loads, not one the file saves: showing it creates no edit.
         const auto text = QString::fromUtf8(m_Field.loaderDefault);
@@ -189,7 +194,7 @@ void FieldEditor::showValue(const model::FieldValue& value)
     {
         m_Shown = valueText(value);
     }
-    m_Default->setVisible(missing && !m_Field.loaderDefault.empty());
+    m_Default->setVisible(loaded || (missing && !m_Field.loaderDefault.empty()));
     m_Input->setPlaceholderText(error != nullptr && !missing ? FieldText::unreadable() : QString());
     if (!m_Holds)
     {
@@ -329,10 +334,19 @@ void FieldEditor::hold(bool holds)
     if (holds)
     {
         qApp->installEventFilter(this);
+        Q_EMIT holdStarted();
     }
     else
     {
         qApp->removeEventFilter(this);
+    }
+}
+
+void FieldEditor::commitHeld()
+{
+    if (m_Holds && problem().isEmpty())
+    {
+        commit(); // Text with a problem waits for the user, who sees why.
     }
 }
 
@@ -408,6 +422,11 @@ QString FieldText::unreadable()
 QString FieldText::pixels()
 {
     return tr("px");
+}
+
+QString FieldText::saved(const QString& value)
+{
+    return tr("(the file saves %1)").arg(value);
 }
 
 } // namespace motrack

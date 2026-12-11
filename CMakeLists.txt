@@ -199,6 +199,9 @@ function(motrack_add_translations)
     # Absolute, as Qt forwarded them: on macOS Qt reads each catalog's language with xmllint from the directory
     # CMake was started in, which is not the source directory in a nested or automatic configure.
     list(TRANSFORM motrack_ts_files PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+    # LUPDATE_OPTIONS: lupdate reads a class's namespace from its header, which the sources include relative to src/.
+    # Without it, a namespaced QObject's messages are filed under a context that its translation never looks up.
+    # tools/translations.py reads this call's lists, so it keeps no comments.
     qt_add_translations(motrack IMMEDIATE_CALL
         TS_FILES ${motrack_ts_files}
         PLURALS_TS_FILE translations/motrack_en.ts
@@ -206,6 +209,7 @@ function(motrack_add_translations)
                 src/tracker_archive.cpp src/workspace_input.cpp src/legacy_project.cpp
                 src/camera_source.cpp src/capture_dialog.cpp src/capture_pipeline.cpp src/track_list_model.cpp src/lost_data_text.cpp
                 src/inspector/field_presentation.cpp src/inspector/field_editors.cpp src/inspector/inspector_panel.cpp
+        LUPDATE_OPTIONS -I "${CMAKE_CURRENT_SOURCE_DIR}/src"
         RESOURCE_PREFIX "/i18n"
     )
 endfunction()

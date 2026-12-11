@@ -19,10 +19,12 @@
 #include <QListView>
 #include <QLocale>
 #include <QMenu>
+#include <QMenuBar>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <QToolBar>
 #include <gtest/gtest.h>
 
@@ -305,6 +307,104 @@ TEST(Inspector, TypedTextIsCommittedBeforeAnActionThatLeavesTheFocusInTheEditor)
     EXPECT_NE(chosen(window), "Ball");
 }
 
+TEST(Inspector, TypedTextKeepsTheValueItStartedFromSoAChangeMeanwhileIsRefused)
+{
+    const QTemporaryDir folder;
+    const Bench bench(writeExperiment(folder, "meanwhile.trk", {massTrack("A")}, "A"));
+    auto& window = *bench.window;
+    activate(window);
+    const auto massOf = [&]
+    {
+        return std::get<model::PointMassState>(*bench.document().object(idOf(bench.document(), "A"))->value).mass;
+    };
+    const auto original = massOf();
+    auto& mass = input(window, Family::PointMass, "mass");
+    typeInto(mass, "3");
+    enter(mass);
+    ASSERT_EQ(massOf(), 3.0);
+
+    // The mass changes while the user types, here by undoing that edit from the menu: the refresh keeps the text, and
+    // the commit does not overwrite a value that the user never saw.
+    typeInto(mass, "7");
+    child<QAction>(window, "undoEdit").trigger();
+    ASSERT_EQ(massOf(), original);
+    EXPECT_EQ(mass.text(), "7");
+    enter(mass);
+    EXPECT_EQ(problemOf(window, Family::PointMass, "mass"), STALE);
+    EXPECT_EQ(massOf(), original);
+
+    // Typing again starts from the value shown now.
+    QTest::keyClick(&mass, Qt::Key_Escape);
+    typeInto(mass, "7");
+    enter(mass);
+    EXPECT_TRUE(problemOf(window, Family::PointMass, "mass").isEmpty());
+    EXPECT_EQ(massOf(), 7.0);
+}
+
+TEST(Inspector, OpeningAMenuOrChoosingSaveCommitsTypedText)
+{
+    const QTemporaryDir folder;
+    const Bench bench(writeExperiment(folder, "menu.trk", {massTrack("A")}, "A"));
+    auto& window = *bench.window;
+    activate(window);
+    const auto massOf = [&]
+    {
+        return std::get<model::PointMassState>(*bench.document().object(idOf(bench.document(), "A"))->value).mass;
+    };
+    auto& mass = input(window, Family::PointMass, "mass");
+
+    // macOS's menu bar sends the editor no event: opening the menu commits the text.
+    typeInto(mass, "7");
+    auto* edit = window.menuBar()->actions().at(1)->menu();
+    ASSERT_NE(edit, nullptr);
+    Q_EMIT edit->aboutToShow();
+    EXPECT_EQ(massOf(), 7.0);
+
+    // So does an action that reads the document, before its own handler: here its file dialog, which the test closes.
+    typeInto(mass, "8");
+    bool asked = false;
+    QTimer::singleShot(0,
+                       &window,
+                       [&]
+                       {
+                           if (auto* dialog = QApplication::activeModalWidget())
+                           {
+                               asked = true;
+                               EXPECT_EQ(massOf(), 8.0);
+                               dialog->close();
+                           }
+                       });
+    child<QAction>(window, "saveWorkspace").trigger();
+    EXPECT_TRUE(asked);
+    EXPECT_EQ(massOf(), 8.0);
+}
+
+TEST(Inspector, AMassThatTrackerLoadsDifferentlyShowsTheLoadedValueAndWhatTheFileSaves)
+{
+    const QTemporaryDir folder;
+    const Bench bench(writeExperiment(folder, "negative.trk", {track("PointMass", "A", {osp::doubleProperty("mass", -2)})}, "A"));
+    auto& window = *bench.window;
+    activate(window);
+    auto& mass = input(window, Family::PointMass, "mass");
+    // Tracker's PointMass.setMass takes the absolute value, which momentum and energy use.
+    EXPECT_EQ(mass.text(), "2");
+    auto& saved = child<QLabel>(window, "inspector.point-mass.mass.default");
+    EXPECT_TRUE(saved.isVisibleTo(&window));
+    EXPECT_EQ(saved.text(), "(the file saves -2)");
+
+    // Showing it creates no edit, nor does taking it as it is.
+    const auto revision = bench.edits().revision();
+    typeInto(mass, "2");
+    enter(mass);
+    EXPECT_EQ(bench.edits().revision(), revision);
+
+    // A mass that the file saves as Tracker loads it has no note.
+    typeInto(mass, "4");
+    enter(mass);
+    EXPECT_EQ(mass.text(), "4");
+    EXPECT_FALSE(saved.isVisibleTo(&window));
+}
+
 TEST(Inspector, ARefusedCommitKeepsTheTextAndSaysWhy)
 {
     const QTemporaryDir folder;
@@ -408,11 +508,12 @@ TEST(Inspector, APreservedTrackShowsItsClassNameAndReferences)
     const QTemporaryDir folder;
     std::vector<osp::PropertyValue> members;
     members.push_back(osp::stringProperty("item", "A"));
-    members.push_back(osp::stringProperty("item", "B"));
+    members.push_back(osp::stringProperty("item", "B&C"));
+    members.push_back(osp::stringProperty("item", "Z")); // No track has this name.
     std::vector<osp::PropertyValue> masses;
     masses.push_back(osp::collectionProperty("masses", "java.util.ArrayList", std::move(members)));
     const Bench bench(
-        writeExperiment(folder, "preserved.trk", {massTrack("A"), massTrack("B"), track("CenterOfMass", "cm", std::move(masses))}));
+        writeExperiment(folder, "preserved.trk", {massTrack("A"), massTrack("B&C"), track("CenterOfMass", "cm", std::move(masses))}));
     auto& window = *bench.window;
     choose(window, "cm");
     EXPECT_EQ(child<QLabel>(window, "inspectorTitle").text(), "cm");
@@ -425,6 +526,15 @@ TEST(Inspector, APreservedTrackShowsItsClassNameAndReferences)
     const auto a = QStringLiteral("inspectorReference.%1").arg(idOf(bench.document(), "A").value);
     ASSERT_NE(window.findChild<QPushButton*>(a), nullptr);
     EXPECT_EQ(window.findChild<QPushButton*>(a)->text(), "A");
+    // A name is no mnemonic.
+    const auto bc = QStringLiteral("inspectorReference.%1").arg(idOf(bench.document(), "B&C").value).toUtf8();
+    EXPECT_EQ(child<QPushButton>(window, bc.constData()).text(), "B&&C");
+    EXPECT_EQ(child<QPushButton>(window, bc.constData()).accessibleName(), "B&C");
+    // A target that the file never resolved is written back as it was: it keeps no file from being saved.
+    const auto unresolved = window.findChildren<QLineEdit*>();
+    const auto z = std::ranges::find_if(unresolved, [](const QLineEdit* line) { return line->text() == "Z (not found)"; });
+    ASSERT_NE(z, unresolved.end());
+    EXPECT_TRUE((*z)->toolTip().isEmpty()) << (*z)->toolTip().toStdString();
 
     // A deleted target is marked and cannot be chosen; the other one selects its track.
     choose(window, "A");
@@ -432,9 +542,11 @@ TEST(Inspector, APreservedTrackShowsItsClassNameAndReferences)
     choose(window, "cm");
     EXPECT_EQ(window.findChild<QPushButton*>(a), nullptr);
     const auto lines = window.findChildren<QLineEdit*>();
-    EXPECT_TRUE(std::ranges::any_of(lines, [](const QLineEdit* line) { return line->text() == "A (deleted)"; }));
-    child<QPushButton>(window, QStringLiteral("inspectorReference.%1").arg(idOf(bench.document(), "B").value).toUtf8().constData()).click();
-    EXPECT_EQ(chosen(window), "B");
+    const auto deleted = std::ranges::find_if(lines, [](const QLineEdit* line) { return line->text() == "A (deleted)"; });
+    ASSERT_NE(deleted, lines.end());
+    EXPECT_FALSE((*deleted)->toolTip().isEmpty());
+    child<QPushButton>(window, bc.constData()).click();
+    EXPECT_EQ(chosen(window), "B&C");
 
     // While the preserved track stays selected, its references follow the document.
     child<QAction>(window, "undoEdit").trigger(); // Restores and selects A.
