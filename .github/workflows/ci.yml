@@ -104,9 +104,17 @@ jobs:
           $reported
           $llvm | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
           "LLVM_BIN=$llvm" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
-          choco install ccache --version $env:MOTRACK_CCACHE_VERSION --yes --no-progress
+          # The pinned ccache from its GitHub release: the download is retried after a temporary failure, and the
+          # archive is checked against its SHA-256 from tools/toolchain.env (#451).
+          $ccache = Join-Path $env:RUNNER_TEMP 'ccache'
+          python -X utf8 tools/dev_sdk.py ccache --directory $ccache
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          "$env:ChocolateyInstall/bin" | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
+          # All of its output, so that nothing stops it early: the step ends with the exit code of its last program.
+          $reported = @(& (Join-Path $ccache 'ccache.exe') --version)[0]
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($reported -notmatch "version $([regex]::Escape($env:MOTRACK_CCACHE_VERSION))\b") { throw "Expected ccache $env:MOTRACK_CCACHE_VERSION, found: $reported" }
+          $reported
+          $ccache | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Install Linux LLVM, libstdc++ and Qt system libraries
         if: runner.os == 'Linux' && steps.scope.outputs.docs_only != 'true'
         run: |
@@ -404,7 +412,8 @@ jobs:
   setup:
     name: Contributor setup (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # Setup plus the full build and clang-tidy have taken up to 44 minutes on GitHub's runners (#487).
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

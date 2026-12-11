@@ -1,9 +1,12 @@
 #include "model/tracker_document.hpp"
 
 #include "../osp_layout.hpp"
+#include "legacy_project.hpp"
 #include "legacy_view.hpp"
 #include "model/codecs.hpp"
+#include "model/commands.hpp"
 #include "model/descriptors.hpp"
+#include "model/document_history.hpp"
 
 #include <gtest/gtest.h>
 
@@ -413,7 +416,7 @@ TEST(TrackerDocument, RefusesWithB1sMessagesWhereB1RefusesTheFile)
                                        "whose index is unreadable or beyond the last element's. Tracker opens the file without any of its "
                                        "tracks.";
     EXPECT_EQ(refusal(mass(mark(-2, "1.0", "1.0"))), unplacedFrames);
-    EXPECT_EQ(refusal(mass(mark(0, "Infinity", "1.0"))), "Invalid Tracker numeric property.");
+    EXPECT_EQ(refusal(mass(mark(0, "Infinity", "1.0"))), "accepted"); // A frame without a mark (#229).
     // Java's slots: the last of duplicate indices wins, and any index below the last one's is placed. An index beyond
     // the last one's makes Tracker load none of the tracks (#315).
     EXPECT_EQ(refusal(mass(mark(0, "1.0", "1.0") + mark(0, "2.0", "2.0"))), "accepted");
@@ -424,6 +427,50 @@ TEST(TrackerDocument, RefusesWithB1sMessagesWhereB1RefusesTheFile)
               "Tracker cannot open this file: the calibration's \"framedata\" array has an element whose index is unreadable or beyond "
               "the last element's.");
     EXPECT_FALSE(TrackerDocument::importBaseline(nullptr));
+}
+
+TEST(TrackerDocument, ImportsStepsWithoutAFinitePositionAsNoMark)
+{
+    // Tracker 4.88 saved a step with y = NaN in two library experiments (#229). XMLControlElement.getDouble reads a
+    // missing, unreadable or NaN coordinate as NaN, and PointMass.refreshData removes such a step. Tracker keeps an
+    // infinite one, which MoTrack cannot show. B1's import and the typed model both read these frames as no mark.
+    const std::string onlyX = "<property name='[2]' type='object'><object class='" + cls("PointMass$FrameData") + "'>" +
+                              number("x", "2.0") + "</object></property>";
+    const auto xml = panel("<property name='tracks' type='collection' class='java.util.ArrayList'>" +
+                           track("PointMass",
+                                 "m",
+                                 marks(mark(0, "1.0", "1.5") + mark(1, "NaN", "2.0") + onlyX + mark(3, "3.0", "-Infinity") +
+                                       mark(4, "abc", "4.0") + mark(5, "5.0", "5.5"))) +
+                           "</property>");
+    const auto document = import(xml);
+    const auto& object = named(document, cls("PointMass"));
+    const auto state = baselinePointMass(document, object.id);
+    ASSERT_TRUE(state);
+    std::vector<std::int32_t> frames;
+    state->marks.forEach([&](std::int32_t frame, const motrack::model::FrameElement<motrack::model::Mark>& /*mark*/)
+                         { frames.push_back(frame); });
+    EXPECT_EQ(frames, (std::vector<std::int32_t>{0, 5}));
+    EXPECT_EQ(ignoredPointMassSteps(document), 4U);
+    // A frame marked since then no longer counts.
+    auto marked = document;
+    motrack::model::DocumentHistory history;
+    const auto command = motrack::model::setMark(marked, object.id, 1, Mark{.x = 2.0, .y = 2.0});
+    ASSERT_TRUE(command);
+    ASSERT_TRUE(history.apply(marked, *command));
+    EXPECT_EQ(ignoredPointMassSteps(marked), 3U);
+    EXPECT_EQ(ignoredPointMassSteps(document), 4U);
+    const auto legacy = motrack::parseLegacyProject(xml);
+    ASSERT_EQ(legacy.pointMasses.size(), 1U);
+    EXPECT_EQ(legacy.pointMasses.front().marks,
+              (std::vector<motrack::Mark>{{.frame = 0, .x = 1.0, .y = 1.5}, {.frame = 5, .x = 5.0, .y = 5.5}}));
+
+    // A frame shift drops leading slots first: only the ignored steps that load count.
+    const auto shifted =
+        panel("<property name='videoclip' type='object'><object class='" + std::string("org.opensourcephysics.media.core.VideoClip") +
+              "'>" + number("frameshift", "2", "int") + "</object></property>" +
+              "<property name='tracks' type='collection' class='java.util.ArrayList'>" +
+              track("PointMass", "m", marks(mark(0, "NaN", "1.0") + mark(1, "1.0", "1.0") + mark(3, "NaN", "2.0"))) + "</property>");
+    EXPECT_EQ(ignoredPointMassSteps(import(shifted)), 1U);
 }
 
 /// The parts of a small imported document, for assembly tests.
@@ -594,6 +641,88 @@ TEST(TrackerDocument, CopiesShareValuesAndEqualityComparesBaselineBytesNotTheGra
     EXPECT_NE(TrackerDocument::assemble(parts).value(), first);
 }
 
+TEST(TrackerDocument, OnlyAnUnboundLiveTrackCanBeWithheld)
+{
+    using motrack::model::UnknownState;
+    const auto value = [](UnknownState state)
+    {
+        return std::make_shared<const motrack::model::TypedValue>(std::move(state));
+    };
+    const auto withTrack = [&](DocumentParts parts)
+    {
+        parts.objects.push_back({.role = Role::Track, .className = cls("PointMass"), .value = value({.label = "ball", .withheld = true})});
+        return parts;
+    };
+    // A document with no Tracker source, and one with a source that its values no longer follow.
+    const auto created = withTrack(TrackerDocument().parts());
+    EXPECT_EQ(assembleError(created), "accepted");
+    auto stale = sampleParts();
+    stale.associations = Associations::Stale;
+    for (auto& object : stale.objects)
+    {
+        object.binding.reset();
+    }
+    EXPECT_EQ(assembleError(withTrack(stale)), "accepted");
+    stale.associations = Associations::Unknown;
+    EXPECT_EQ(assembleError(withTrack(stale)), "accepted");
+
+    // Never where a baseline value could take the place of lost data, bound or not.
+    EXPECT_EQ(assembleError(withTrack(sampleParts())), "A withheld track cannot take values from a Tracker source.");
+    auto bound = sampleParts();
+    const auto unsupported =
+        std::ranges::find_if(bound.objects, [](const auto& object) { return object.className == cls("CenterOfMass"); });
+    ASSERT_NE(unsupported, bound.objects.end());
+    unsupported->value = value({.label = "cm", .withheld = true});
+    EXPECT_EQ(assembleError(bound), "A withheld track cannot take values from a Tracker source.");
+
+    auto parts = created;
+    parts.objects.back().state = motrack::model::ObjectState::Removed;
+    EXPECT_EQ(assembleError(parts), "Only a live track with a class can be withheld.");
+    parts = created;
+    parts.objects.back().className.clear();
+    EXPECT_EQ(assembleError(parts), "Only a live track with a class can be withheld.");
+    parts = created;
+    parts.objects.back().role = Role::Coordinates;
+    EXPECT_EQ(assembleError(parts), "Only a live track with a class can be withheld.");
+
+    // It is part of the state: copies keep it, the parts give it back, and equality sees it.
+    const auto document = TrackerDocument::assemble(created);
+    ASSERT_TRUE(document.has_value()) << document.error().message;
+    const auto& copy = *document; // NOLINT(performance-unnecessary-copy-initialization)
+    const auto again = TrackerDocument::assemble(copy.parts());
+    ASSERT_TRUE(again.has_value()) << again.error().message;
+    EXPECT_EQ(*again, *document);
+    auto visible = document->parts();
+    visible.objects.back().value = value({.label = "ball"});
+    const auto other = TrackerDocument::assemble(std::move(visible));
+    ASSERT_TRUE(other.has_value()) << other.error().message;
+    EXPECT_NE(*other, *document);
+}
+
+TEST(TrackerDocument, ImportingNeverWithholdsATrack)
+{
+    // Unsupported classes, and typed classes that the import cannot present.
+    const auto document = import(panel(
+        "<property name='tracks' type='collection' class='java.util.ArrayList'>" + track("PointMass", "A", marks(mark(0, "1.0", "1.0"))) +
+        track("CenterOfMass", "cm", collection("masses", text("item", "A"))) + track("FutureTrack", "f", "") +
+        track("Vector",
+              "broken",
+              "<property name='framedata' type='array' class='[L" + cls("Vector$FrameData") + ";'>" + vectorFrame(0, "NaN") +
+                  "</property>") +
+        "</property>"));
+    std::size_t unknown = 0;
+    for (const auto& object : document.objects())
+    {
+        if (const auto* state = std::get_if<motrack::model::UnknownState>(object.value.get()))
+        {
+            ++unknown;
+            EXPECT_FALSE(state->withheld) << object.className;
+        }
+    }
+    EXPECT_EQ(named(document, cls("Vector")).family(), Family::Unknown);
+    EXPECT_EQ(unknown, 3u);
+}
+
 TEST(TrackerDocument, FrameSeriesCopiesOneChunkPerEdit)
 {
     FrameSeries<Mark> series;
@@ -735,6 +864,37 @@ TEST(TrackerDocument, CodecsKeepTheirRules)
     }
     EXPECT_TRUE(isTrackerTrackName(std::string(4096, 'n')));
     EXPECT_FALSE(isTrackerTrackName(std::string(4097, 'n')));
+}
+
+TEST(TrackerDocument, ARefusedTrackNameSaysWhichRuleItBreaks)
+{
+    using motrack::model::trackerTrackNameProblem;
+    using motrack::model::TrackNameProblem;
+    const std::vector<std::pair<std::string, std::optional<TrackNameProblem>>> cases{
+        {"mass A", std::nullopt},
+        {"\xC3", TrackNameProblem::NotUtf8},
+        {"", TrackNameProblem::Empty},
+        {std::string(4097, 'n'), TrackNameProblem::TooLong},
+        {" A", TrackNameProblem::SurroundingSpace},
+        {"A\t", TrackNameProblem::SurroundingSpace},
+        {"null", TrackNameProblem::Null},
+        {"Ball, red", TrackNameProblem::Separator},
+        {"a;b", TrackNameProblem::Separator},
+        {"a]]>b", TrackNameProblem::CdataEnd},
+        {"a\x7F"
+         "b",
+         TrackNameProblem::InvisibleCharacter},
+        {"a\tb", TrackNameProblem::InvisibleCharacter},
+        {"a\xE2\x80\x8B"
+         "b" /* zero-width space */,
+         TrackNameProblem::InvisibleCharacter},
+    };
+    for (const auto& [name, problem] : cases)
+    {
+        SCOPED_TRACE(name);
+        EXPECT_EQ(trackerTrackNameProblem(name), problem);
+        EXPECT_EQ(motrack::model::isTrackerTrackName(name), !problem.has_value());
+    }
 }
 
 TEST(TrackerDocument, TimingGuardAllowsOnlyMediaFreeExperimentsWithoutTimeProviders)

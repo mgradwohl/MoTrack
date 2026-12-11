@@ -51,6 +51,9 @@ struct TrackRow
     /// Whether a reference slot of the track is bound to an object that has been deleted, which blocks standard export
     /// until the target returns. A saved name that never resolved is not counted.
     bool danglingReference = false;
+    /// A `Preserved` track that is withheld because part of its data was lost (`UnknownState::withheld`). Its label is
+    /// its saved name, or empty when that was lost too.
+    bool withheld = false;
 
     bool operator==(const TrackRow&) const = default;
 };

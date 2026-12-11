@@ -2,6 +2,7 @@
 #include "archive_fixture.hpp"
 #include "image_sequence.hpp"
 #include "main_window.hpp"
+#include "native_version5.hpp"
 #include "reduced_documents.hpp"
 #include "track_identity.hpp"
 #include "video_canvas.hpp"
@@ -223,7 +224,7 @@ TEST(Workspace, MigratesAnExternalArchiveWithoutInventingASelectedTab)
     ASSERT_TRUE(QFile::copy(fixturePath("archive.trz"), original));
     auto document = motrack::importTrackerDocument(fixturePath("image-sequence.trk"));
     document.archiveReference = "archive.trz";
-    motrack::writeWorkspaceDocument(native, document);
+    motrack::test::writeVersion5Document(native, document);
     QFile input(native);
     ASSERT_TRUE(input.open(QIODevice::ReadOnly));
     auto old = QJsonDocument::fromJson(input.readAll()).object();
@@ -642,6 +643,41 @@ TEST(Workspace, IndexesAnImportedMoviesTimebase)
     EXPECT_NEAR(saved.movieFrameTimes.at(1), 0.128, 1e-12);
     EXPECT_NEAR(saved.movieFrameTimes.at(3), 0.328, 1e-12);
     EXPECT_DOUBLE_EQ(motrack::test::reduced(saved.project).clip.startTimeMs, -200.0);
+}
+
+TEST(Workspace, AMovieCutShortOpensWithItsCompleteFramesAndSaysSo)
+{
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    // The clip of #415 that keeps 6 of its 8 frames and leaves out a damaged 7th.
+    QFile whole(fixturePath("media/h264-avi.avi"));
+    ASSERT_TRUE(whole.open(QIODevice::ReadOnly));
+    const auto path = temporary.filePath("cut.avi");
+    QFile cut(path);
+    ASSERT_TRUE(cut.open(QIODevice::WriteOnly));
+    ASSERT_EQ(cut.write(whole.read(7013)), 7013);
+    cut.close();
+
+    motrack::MainWindow window;
+    auto* status = window.statusBar();
+    auto* notice = window.findChild<QLabel*>("movieCutNotice");
+    ASSERT_TRUE(status && notice);
+    EXPECT_FALSE(notice->isVisibleTo(&window));
+    window.openMovie(path);
+    ASSERT_TRUE(QTest::qWaitFor([status] { return status->currentMessage() == "Opened video with 6 frames."; }));
+    EXPECT_TRUE(notice->isVisibleTo(&window));
+    EXPECT_EQ(
+        notice->text(),
+        QCoreApplication::translate("MainWindow", "This video seems to be cut short: MoTrack shows its %n complete frame(s).", nullptr, 6));
+    EXPECT_TRUE(notice->toolTip().startsWith("The file ends inside its last frame")) << notice->toolTip().toStdString();
+    EXPECT_TRUE(notice->toolTip().endsWith(QCoreApplication::translate("MainWindow", "%n frame(s) at the end were left out.", nullptr, 1)))
+        << notice->toolTip().toStdString();
+    EXPECT_EQ(notice->accessibleName(), notice->text());
+
+    // A whole movie has no note.
+    window.openMovie(fixturePath("vfr.mp4"));
+    ASSERT_TRUE(QTest::qWaitFor([status] { return status->currentMessage() == "Opened video with 4 frames."; }));
+    EXPECT_FALSE(notice->isVisibleTo(&window));
 }
 
 TEST(Workspace, OpensStandaloneMovieAndKeepsTheWorkspaceAfterAFailedOpen)

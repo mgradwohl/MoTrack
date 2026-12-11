@@ -8,6 +8,7 @@
 
 #include <QByteArray>
 #include <QByteArrayView>
+#include <QFile>
 #include <QImage>
 
 #include <cstddef>
@@ -22,6 +23,41 @@ struct SwsContext;
 
 namespace motrack::detail
 {
+
+/// The movie's file and whether reading it has failed (#477). FFmpeg can go on after a failed read: it passes on
+/// the packet that the failure cut short, or continues at a later place. So the first failure is final here.
+/// Nothing more is read, and the reader reports it instead of using what FFmpeg makes of it.
+struct MovieSource
+{
+    std::unique_ptr<QFile> file;
+    /// The size when the file was opened. An end before it is a failure, not the end of the movie.
+    qint64 size = 0;
+    bool failed = false;
+    /// The first place where a read found the end of the file, or -1. A demuxer that reads up to the end can keep a packet
+    /// that the end cuts short, without marking it, and return it later as a whole one (#482).
+    qint64 endFound = -1;
+    /// Whether a read returned bytes behind endFound: the file has grown, even if its size is not known to be larger yet.
+    bool grewPastEnd = false;
+};
+
+/// No supported movie has data from here on (16 TiB). Some file systems refuse to seek to or read at such positions, which
+/// a demuxer can ask for, from damaged data for example.
+inline constexpr qint64 POSITION_LIMIT = qint64{1} << 44;
+/// Some file systems have no files that are larger than this, and refuse to seek to here. In a file that was smaller when it
+/// was opened, and is not known to have reached this size, such a refused seek is no failure.
+inline constexpr qint64 FIRST_REFUSABLE_SEEK = (qint64{1} << 32) - 1;
+
+/// FFmpeg's read callback for a MovieSource. From POSITION_LIMIT on, it returns AVERROR_EOF and does not touch the file.
+/// Before it, every failed read is a failure of the source, whatever size the file has or reports. So is an end before the
+/// size from the opening, and a read that reaches the limit. A read that returns nothing records where in MovieSource::endFound, and one
+/// that returns bytes behind it sets MovieSource::grewPastEnd.
+[[nodiscard]] int readBytes(void* source, std::uint8_t* buffer, int size);
+/// FFmpeg's seek callback for a MovieSource. For AVSEEK_SIZE, it returns the present size, but at least the one from the
+/// opening. A position before the start, and modes other than SEEK_SET and AVSEEK_SIZE, give EINVAL. They are no failure of
+/// the source, because a demuxer can ask for them. A seek that the file system refuses gives EIO. It is no failure from
+/// POSITION_LIMIT on, or from FIRST_REFUSABLE_SEEK on if the size from the opening is known and smaller than that, and the
+/// present size is smaller as well. Any other refused seek is a failure.
+[[nodiscard]] std::int64_t seekBytes(void* source, std::int64_t offset, int whence);
 
 /// Row stride and allocation size, in bytes, of an RGBA destination for swscale.
 struct RgbaLayout
@@ -105,6 +141,8 @@ class FileBytes
 
     /// `file` must be open, and must outlive this.
     explicit FileBytes(QFile& file);
+    /// Reads `file` as if it ended at `size`.
+    FileBytes(QFile& file, qint64 size);
     ~FileBytes();
     FileBytes(const FileBytes&) = delete;
     FileBytes& operator=(const FileBytes&) = delete;
@@ -126,6 +164,14 @@ class FileBytes
     {
         return m_Failed;
     }
+    /// A read of the file failed, which is not the read limit: the file is not readable.
+    [[nodiscard]] bool readFailed() const noexcept
+    {
+        return m_ReadFailed;
+    }
+    /// Moves the file back to where it was, once; the destructor does it otherwise. False if a read failed or the move back
+    /// did: the file is not readable.
+    [[nodiscard]] bool restore();
 
   private:
     QFile& m_File;
@@ -133,6 +179,8 @@ class FileBytes
     qint64 m_Position = 0;
     int m_Reads = 0;
     bool m_Failed = false;
+    bool m_ReadFailed = false;
+    bool m_Restored = false;
 };
 
 /// The containers whose parts a check follows one after another.

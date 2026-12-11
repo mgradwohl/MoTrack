@@ -359,6 +359,33 @@ std::optional<ObjectId> fresh(const DocumentParts& parts, AllocationRange range)
     return lowWater > 1 && lowWater - 1 >= next ? std::optional(ObjectId{lowWater - 1}) : std::nullopt;
 }
 
+/// `trackLabelInUse` among a document's objects, or among those that a batch has produced so far.
+bool labelInUse(std::span<const ObjectSlot> objects, std::string_view label, ObjectId except)
+{
+    return std::ranges::any_of(
+        objects,
+        [&](const ObjectSlot& object)
+        { return object.role == Role::Track && object.state == ObjectState::Live && object.id != except && graphLabel(object) == label; });
+}
+
+std::unexpected<CommandError> refuseName()
+{
+    return refuse(CommandErrorCode::NameInUse, "Another track of the document already has this name.");
+}
+
+/// Whether the object is a track whose data was partly lost. No command may change, remove, replace or add one, in any
+/// mode: what is left of it is kept apart from the document and would be lost or used as if it were complete.
+bool isWithheld(const ObjectSlot& object)
+{
+    const auto* unknown = object.value ? std::get_if<UnknownState>(object.value.get()) : nullptr;
+    return unknown != nullptr && unknown->withheld;
+}
+
+std::unexpected<CommandError> refuseWithheld()
+{
+    return refuse(CommandErrorCode::Withheld, "Part of this track's data was lost, so no command can change it.");
+}
+
 std::vector<std::string> unknownTrackClasses(std::span<const ObjectSlot> objects)
 {
     std::vector<std::string> classes;
@@ -494,6 +521,10 @@ std::expected<Command, CommandError> applySet(Working& working, const SetField& 
     {
         return refuse(CommandErrorCode::UnknownObject, "The command's object is not a live object of the document.");
     }
+    if (isWithheld(*object))
+    {
+        return refuseWithheld();
+    }
     const auto family = object->family();
     const auto* field = findField(family, set.field);
     if (field == nullptr || !field->commandEdits)
@@ -528,6 +559,12 @@ std::expected<Command, CommandError> applySet(Working& working, const SetField& 
         if (sameValue(current, written))
         {
             return refuse(CommandErrorCode::NoChange, "The command does not change the field '" + set.field + "'.");
+        }
+        // After the check above: a track keeps its own name even when another one has it too.
+        const auto* name = field->label ? std::get_if<std::string>(&written) : nullptr;
+        if (name != nullptr && labelInUse(working.parts.objects, *name, set.object))
+        {
+            return refuseName();
         }
         // A replaced element keeps its frame object, so unknown properties on it survive the edit.
         std::visit(
@@ -574,6 +611,10 @@ std::expected<Command, CommandError> applyRemove(Working& working, const Remove&
     }
     auto& objects = working.parts.objects;
     const auto& object = objects[*index];
+    if (isWithheld(object))
+    {
+        return refuseWithheld();
+    }
     if (object.role == Role::Panel || (object.role != Role::Track && object.binding))
     {
         return refuse(CommandErrorCode::NotRemovable, "Only tracks and singletons MoTrack inserted can be removed.");
@@ -672,6 +713,10 @@ std::expected<void, CommandError> addNewObject(Working& working, const Insert& i
                               domainRefusal(family, field.id, value));
             }
         }
+        if (const auto label = graphLabel(object); label && labelInUse(working.parts.objects, *label, object.id))
+        {
+            return refuseName();
+        }
     }
     auto& graph = working.editGraph();
     if (auto added = graph.addObject(object.id, {.label = graphLabel(object), .className = object.className}); !added)
@@ -769,7 +814,12 @@ std::expected<Command, CommandError> applyInsert(Working& working, const Insert&
     {
         return refuse(CommandErrorCode::InvalidObject, "An inserted object is a live object of its role other than the panel.");
     }
-    if (working.live(object.id) != nullptr)
+    const auto* existing = working.live(object.id);
+    if (isWithheld(object) || (existing != nullptr && isWithheld(*existing)))
+    {
+        return refuseWithheld();
+    }
+    if (existing != nullptr)
     {
         return refuse(CommandErrorCode::InvalidIdentity, "The inserted identity is already live.");
     }
@@ -952,8 +1002,12 @@ std::string_view commandErrorName(CommandErrorCode code) noexcept
         return "invalid-position";
     case CommandErrorCode::NotRemovable:
         return "not-removable";
+    case CommandErrorCode::Withheld:
+        return "withheld";
     case CommandErrorCode::TimingInvariant:
         return "timing-invariant";
+    case CommandErrorCode::NameInUse:
+        return "name-in-use";
     case CommandErrorCode::GraphRefused:
         return "graph-refused";
     case CommandErrorCode::ForeignDocument:
@@ -1020,6 +1074,11 @@ TrackerDocument resolveArchiveMedia(TrackerDocument document, std::vector<std::s
 std::optional<ObjectId> freshIdentity(const TrackerDocument& document, AllocationRange range)
 {
     return fresh(document.parts(), range);
+}
+
+bool trackLabelInUse(const TrackerDocument& document, std::string_view label, ObjectId except)
+{
+    return labelInUse(document.objects(), label, except);
 }
 
 std::optional<CommandValue> fieldValue(const TypedValue& value, std::string_view field, std::optional<std::int32_t> frame)

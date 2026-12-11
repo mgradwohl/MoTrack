@@ -145,7 +145,8 @@ struct CaptureMove
 /// not at all. A move within one volume is a single link or rename; across volumes the recording is
 /// copied in chunks (checking cancelled between them) to a hidden part file beside the target, which
 /// is then moved into place the same way. With replace, an existing target is replaced (the user
-/// confirmed it); without, it is never touched and TargetExists is returned. allowRename false forces
+/// confirmed it) unless it is, or could be, the original of a damaged project that is open, which fails with a
+/// translated reason; without, it is never touched and TargetExists is returned. allowRename false forces
 /// the copy route. On failure or cancellation the source stays and no part file remains. Any thread.
 [[nodiscard]] CaptureMove
 moveCaptureFile(const QString& source, const QString& target, const std::atomic_bool& cancelled, bool replace, bool allowRename = true);

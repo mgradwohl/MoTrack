@@ -119,7 +119,8 @@ struct DocumentParts
     std::uint64_t countdownLowWater = COUNTDOWN_START;
     MediaExtension media{};
     /// The loader revision the typed values follow. A document imported by this build follows the current one; one
-    /// converted from a native file keeps the revision that file records, never transformed again.
+    /// converted from a native file keeps the revision that file records, never transformed again. Known associations
+    /// require the current revision; values without them may follow an earlier or a newer one.
     std::uint32_t readerRevision = CURRENT_READER_REVISION;
 };
 
@@ -239,6 +240,14 @@ struct PathStep
 /// a non-zero value (#214). Movies have none here; their decoder times them.
 [[nodiscard]] std::optional<double> loadedFrameDuration(const ObjectSlot* video, const ObjectSlot* control);
 
+/// The frame duration in milliseconds that a movie's clip control saves (`delta_t`), as a positive number, or none.
+/// Tracker stretches a movie's own times with it (#483; StepperClipControl and VideoClipControl.setFrameDuration): it
+/// ignores the sign and a duration of 0. None for an image sequence, a project without a video, and a missing or
+/// non-finite value (Tracker gives NaN or infinite times then; MoTrack keeps the movie's own times). A document without
+/// typed video objects reads the Tracker baseline's clip control, but only while its one media reference is the
+/// baseline's movie.
+[[nodiscard]] std::optional<double> savedMovieFrameDuration(const TrackerDocument& document);
+
 /// The clip of these objects and media extension as B1's import policy presents it (the legacy view's clip).
 [[nodiscard]] ClipTimeline clipTimeline(std::span<const ObjectSlot> objects, const MediaExtension& media);
 [[nodiscard]] ClipTimeline clipTimeline(const TrackerDocument& document);
@@ -247,6 +256,10 @@ struct PathStep
 /// loaded frame and its saved key frames, which B1's key rule compares edits with. Nothing for an unbound object, one
 /// that is not a point mass, or a document without known associations. Reads the object's frames again: O(marks).
 [[nodiscard]] std::optional<PointMassState> baselinePointMass(const TrackerDocument& document, ObjectId id);
+/// How many saved steps of the live, bound point masses Tracker loads without a position, a missing, unreadable or
+/// non-finite x or y, whose frame still has no mark (#229). Tracker drops the NaN ones too; it keeps an infinite one,
+/// which MoTrack cannot show. 0 without known associations.
+[[nodiscard]] std::size_t ignoredPointMassSteps(const TrackerDocument& document);
 /// `baselinePointMass` with the reading's key frames, read once per document and baseline object and then shared: null
 /// where `baselinePointMass` gives nothing. Safe to call from any thread that holds a copy of the document.
 [[nodiscard]] std::shared_ptr<const BaselinePointMass> baselineReading(const TrackerDocument& document, ObjectId id);

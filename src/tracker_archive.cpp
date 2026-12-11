@@ -10,9 +10,11 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QSet>
+#include <QStringDecoder>
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -56,10 +58,14 @@ bool safeMember(const QString& path)
         return false;
     }
     const auto parts = path.split('/');
-    return std::ranges::none_of(
-        parts,
-        [](const QString& part)
-        { return part.isEmpty() || part.endsWith('.') || part.endsWith(' ') || part.section('.', 0, 0).trimmed().contains(device); });
+    return std::ranges::none_of(parts,
+                                [](const QString& part)
+                                {
+                                    return part.isEmpty() || part.endsWith('.') || part.endsWith(' ') ||
+                                           part.section('.', 0, 0).trimmed().contains(device) ||
+                                           // Names are stored as UTF-8 and read back.
+                                           QString::fromUtf8(part.toUtf8()) != part;
+                                });
 }
 
 /// Platform-independent comparison form shared by duplicate detection and media lookup: '\' read as '/',
@@ -95,6 +101,209 @@ bool appleDouble(const QString& member, const QByteArray& head)
 {
     static const auto magic = QByteArray::fromHex("00051607");
     return head.startsWith(magic) || (fileName(member).startsWith("._") && member.split('/').contains(QStringLiteral("__MACOSX")));
+}
+
+/// A member as Tracker's java.util.zip.ZipInputStream reads it: by the name in its local record (#378).
+struct StoredMember
+{
+    quint64 size = 0;
+    QString name;
+    std::optional<QString> unicodePath; ///< The name in an Info-ZIP Unicode Path field (0x7075) of the local record.
+    bool msDos = false;                 ///< libarchive reads a name with '\\' and no '/' with '/'.
+};
+
+/// The number at @p offset, or 0 where @p bytes end before it. Every caller has checked that they hold it.
+template <typename Number> Number littleEndian(const QByteArray& bytes, qsizetype offset)
+{
+    if (offset < 0 || offset > bytes.size() - static_cast<qsizetype>(sizeof(Number)))
+        return 0;
+    std::uint64_t value = 0;
+    for (std::size_t i = sizeof(Number); i-- > 0;)
+        value = (value << 8) | static_cast<unsigned char>(bytes[offset + static_cast<qsizetype>(i)]);
+    return static_cast<Number>(value);
+}
+
+std::optional<QByteArray> readBytes(QFile& file, quint64 offset, quint64 size)
+{
+    const auto length = static_cast<quint64>(file.size());
+    if (offset > length || size > length - offset || !file.seek(static_cast<qint64>(offset)))
+        return std::nullopt;
+    auto bytes = file.read(static_cast<qint64>(size));
+    if (bytes.size() != static_cast<qsizetype>(size))
+        return std::nullopt;
+    return bytes;
+}
+
+/// The members of the ZIP at @p path in the order of libarchive's seekable reader: by the offset of their local record,
+/// the lowest first, and only the first record of an offset. The directory is found as libarchive finds it. Each name
+/// is the one in the local record, which ZipInputStream reads, decoded with QString::fromUtf8 as libarchive's names are.
+/// A name that is not strict UTF-8 refuses the archive, as java.util.zip refuses it (a CESU-8 surrogate pair too). Null
+/// where the records cannot be read like this; the caller then keeps libarchive's names.
+std::optional<std::vector<StoredMember>> storedMembers(const QString& path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    // libarchive takes the last end record in the final 16 KiB, wherever it ends.
+    const auto fileSize = static_cast<quint64>(file.size());
+    const quint64 tailOffset = fileSize - std::min<quint64>(fileSize, quint64{16} * 1024);
+    const auto tail = readBytes(file, tailOffset, fileSize - tailOffset);
+    if (!tail)
+        return std::nullopt;
+    qsizetype end = -1;
+    for (qsizetype i = tail->size() - 22; i > 0 && end < 0; --i)
+    {
+        if (littleEndian<quint32>(*tail, i) == 0x06054b50U)
+            end = i;
+    }
+    if (end < 0)
+        return std::nullopt;
+    // libarchive's checks of the classic end record (read_eocd) and of the ZIP64 records (read_zip64_eocd), and no more:
+    // it does not check the ZIP64 signature. An accepted ZIP64 end record wins, and its directory offset is used as it
+    // is. Otherwise bytes before the archive move every recorded offset by the same amount. Without either, libarchive
+    // opens nothing.
+    const quint64 position = tailOffset + static_cast<quint64>(end);
+    const quint64 size = littleEndian<quint32>(*tail, end + 12);
+    const quint64 recorded = littleEndian<quint32>(*tail, end + 16);
+    const bool classic = littleEndian<quint16>(*tail, end + 4) == 0 && littleEndian<quint16>(*tail, end + 6) == 0 &&
+                         littleEndian<quint16>(*tail, end + 8) == littleEndian<quint16>(*tail, end + 10) && recorded + size <= position;
+    std::optional<quint64> zip64Start;
+    const qsizetype locator = end - 20;
+    if (locator >= 0 && littleEndian<quint32>(*tail, locator) == 0x07064b50U && littleEndian<quint32>(*tail, locator + 4) == 0 &&
+        littleEndian<quint32>(*tail, locator + 16) == 1)
+    {
+        const auto at = littleEndian<quint64>(*tail, locator + 8);
+        const auto head = readBytes(file, at, 56);
+        const quint64 length = head ? littleEndian<quint64>(*head, 4) : 0;
+        if (head && length >= 44 && length <= 16384 - 12 && readBytes(file, at, length + 12) && littleEndian<quint32>(*head, 16) == 0 &&
+            littleEndian<quint32>(*head, 20) == 0 && littleEndian<quint64>(*head, 24) == littleEndian<quint64>(*head, 32))
+        {
+            zip64Start = littleEndian<quint64>(*head, 48);
+        }
+    }
+    quint64 start = 0;
+    quint64 correction = 0;
+    if (zip64Start)
+    {
+        start = *zip64Start;
+    }
+    else if (classic)
+    {
+        start = position - size;
+        correction = start - recorded;
+    }
+    else
+    {
+        return std::nullopt;
+    }
+    struct Record
+    {
+        quint64 offset = 0;
+        quint64 size = 0;
+    };
+    std::vector<Record> records;
+    // libarchive walks the directory to its end record and does not use the count.
+    for (quint64 position = start;;)
+    {
+        const auto head = readBytes(file, position, 4);
+        if (!head)
+            return std::nullopt;
+        const auto signature = littleEndian<quint32>(*head, 0);
+        if (signature == 0x06054b50U || signature == 0x06064b50U)
+            break;
+        const auto central = readBytes(file, position, 46);
+        if (signature != 0x02014b50U || !central || records.size() >= MAX_MEMBERS)
+            return std::nullopt;
+        const quint64 nameSize = littleEndian<quint16>(*central, 28);
+        const quint64 extraSize = littleEndian<quint16>(*central, 30);
+        quint64 size = littleEndian<quint32>(*central, 24);
+        quint64 compressed = littleEndian<quint32>(*central, 20);
+        quint64 offset = littleEndian<quint32>(*central, 42);
+        const auto extra = readBytes(file, position + 46 + nameSize, extraSize);
+        if (!extra)
+            return std::nullopt;
+        for (qsizetype field = 0; field + 4 <= extra->size();)
+        {
+            const auto tag = littleEndian<quint16>(*extra, field);
+            const auto length = littleEndian<quint16>(*extra, field + 2);
+            qsizetype value = field + 4;
+            // The ZIP64 values follow in this order, each only where the record holds 0xffffffff.
+            const auto next = [&](quint64& number)
+            {
+                if (number == 0xffffffffU && value + 8 <= field + 4 + length)
+                {
+                    number = littleEndian<quint64>(*extra, value);
+                    value += 8;
+                }
+            };
+            if (tag == 0x0001)
+            {
+                next(size);
+                next(compressed);
+                next(offset);
+            }
+            field += 4 + length;
+        }
+        if (offset > fileSize - correction)
+            return std::nullopt;
+        records.push_back({.offset = offset + correction, .size = size});
+        position += 46 + nameSize + extraSize + littleEndian<quint16>(*central, 32);
+    }
+    std::ranges::stable_sort(records, {}, &Record::offset);
+    const auto [first, last] = std::ranges::unique(records, {}, &Record::offset);
+    records.erase(first, last);
+    std::vector<StoredMember> members;
+    members.reserve(records.size());
+    for (const auto& record : records)
+    {
+        const auto local = readBytes(file, record.offset, 30);
+        if (!local || littleEndian<quint32>(*local, 0) != 0x04034b50U)
+            return std::nullopt;
+        const quint64 nameSize = littleEndian<quint16>(*local, 26);
+        const auto bytes = readBytes(file, record.offset + 30, nameSize);
+        const auto extra = readBytes(file, record.offset + 30 + nameSize, littleEndian<quint16>(*local, 28));
+        if (!bytes || !extra)
+            return std::nullopt;
+        QStringDecoder strict(QStringConverter::Utf8, QStringConverter::Flag::Stateless | QStringConverter::Flag::ConvertInitialBom);
+        static_cast<void>(QString(strict(*bytes)));
+        if (strict.hasError())
+            refuseNonUtf8Name();
+        StoredMember member{.size = record.size,
+                            .name = archiveMemberKey(QString::fromUtf8(*bytes)),
+                            .unicodePath = std::nullopt,
+                            .msDos = static_cast<unsigned char>((*local)[5]) == 0};
+        for (qsizetype field = 0; field + 4 <= extra->size();)
+        {
+            const auto tag = littleEndian<quint16>(*extra, field);
+            const auto length = littleEndian<quint16>(*extra, field + 2);
+            if (tag == 0x7075 && length >= 5 && field + 4 + length <= extra->size())
+                member.unicodePath = archiveMemberKey(QString::fromUtf8(extra->mid(field + 9, length - 5)));
+            field += 4 + length;
+        }
+        members.push_back(std::move(member));
+    }
+    return members;
+}
+
+/// The name of a member that Tracker reads, given libarchive's name and its type. Only the two differences that the
+/// stored record explains change it: libarchive cut the name at a NUL, or took it from an Info-ZIP Unicode Path field
+/// (#378). Everything else keeps libarchive's name, such as its '/' for '\' and for a folder.
+QString trackerName(const QString& libarchiveName, unsigned type, const StoredMember* stored)
+{
+    if (!stored || type != AE_IFREG || libarchiveName == stored->name || stored->name.endsWith('/'))
+        return libarchiveName;
+    // libarchive turns '\\' into '/' after it cut the name or took it from the field.
+    const auto spelled = [stored](QString name)
+    {
+        if (stored->msDos && !name.contains('/'))
+            name.replace('\\', '/');
+        return name;
+    };
+    const auto nul = stored->name.indexOf(QChar(0));
+    if ((nul >= 0 && libarchiveName == spelled(stored->name.left(nul))) ||
+        (stored->unicodePath && libarchiveName == spelled(*stored->unicodePath)))
+        return spelled(stored->name);
+    return libarchiveName;
 }
 
 using ArchiveReader = std::unique_ptr<archive, decltype(&archive_read_free)>;
@@ -203,6 +412,16 @@ std::optional<QSet<QString>> trackerArchiveProjectNames(const QString& path)
     const auto reader = openZipReader(path);
     if (!reader)
         return std::nullopt;
+    std::optional<std::vector<StoredMember>> stored;
+    try
+    {
+        stored = storedMembers(path);
+    }
+    catch (const ProjectError&)
+    {
+        return std::nullopt;
+    }
+    std::size_t next = 0;
     QSet<QString> names;
     int members = 0;
     archive_entry* entry = nullptr;
@@ -213,9 +432,15 @@ std::optional<QSet<QString>> trackerArchiveProjectNames(const QString& path)
         // As TrackerArchive::open, any header problem (a name that is not UTF-8 among them) refuses the archive.
         if (status != ARCHIVE_OK || ++members > MAX_MEMBERS || !entry)
             return std::nullopt;
-        if (archive_entry_filetype(entry) != AE_IFREG)
+        // As TrackerArchive::open, with the name that Tracker reads (#378).
+        const auto* record = stored && next < stored->size() ? &(*stored)[next] : nullptr;
+        ++next;
+        if (record && archive_entry_size_is_set(entry) && std::cmp_not_equal(archive_entry_size(entry), record->size))
+            record = nullptr;
+        const auto type = archive_entry_filetype(entry);
+        if (type != AE_IFREG)
             continue;
-        const auto member = memberIdentity(entry);
+        const auto member = trackerName(memberIdentity(entry), type, record);
         if (member.endsWith(".trk", Qt::CaseInsensitive) && !appleDouble(member, {}))
             names.insert(member);
     }
@@ -240,6 +465,16 @@ TrackerArchive TrackerArchive::open(const QString& path, const std::atomic_bool*
     const ScopedUtf8ThreadLocale utf8Names;
     const auto reader = openZipReader(result.sourcePath());
     require(reader != nullptr);
+    const auto stored = storedMembers(result.sourcePath());
+    std::size_t next = 0;
+    // The record of the member that libarchive returned, if it reads it as libarchive does.
+    const auto storedFor = [&](archive_entry* member) -> const StoredMember*
+    {
+        const auto* record = stored && next < stored->size() ? &(*stored)[next] : nullptr;
+        ++next;
+        return record && (!archive_entry_size_is_set(member) || std::cmp_equal(archive_entry_size(member), record->size)) ? record
+                                                                                                                          : nullptr;
+    };
     const QDir destination(result.m_Directory.path());
     QSet<QString> seen;
     std::array<char, READ_BLOCK_BYTES> buffer{};
@@ -290,7 +525,7 @@ TrackerArchive TrackerArchive::open(const QString& path, const std::atomic_bool*
         // From here on the member is known by its identity, so every platform lists, extracts and looks up the same
         // names (#308). Names that differ only in normalization share an identity and are refused as duplicates
         // below. A name holding U+FFFD is valid UTF-8 and unsafe: safeMember() rejects it like any other.
-        auto member = memberIdentity(entry);
+        auto member = trackerName(memberIdentity(entry), type, storedFor(entry));
         if (type == AE_IFDIR && member.endsWith('/'))
         {
             member.chop(1);

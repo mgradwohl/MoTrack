@@ -68,6 +68,36 @@ Each `*.document.json` is the typed document the fixture converts into (`tests/m
 baseline's SHA-256, and each `*.export.txt` is B1's standard export of it, the exported member for archives, or
 `refused:` and B1's reason.
 
+The `v7-*.motrack` files are native version 7 ([format](../../docs/native-format.md#version-7)). They pin how this
+build's reader opens version 7, so that a later reader change cannot alter it unnoticed, and their bytes are never
+rewritten. `LegacyViewParity.WriteNativeVersion7Fixtures` wrote them and their goldens with slice B2.5's build on
+Linux (Ubuntu 26.04, Clang 23.1.6, Qt 6.8.3), with `MOTRACK_WRITE_NATIVE_V7_FIXTURES` naming this directory. The generator
+never overwrites an existing file: to add a fixture, add it to `version7Fixtures()` and run the generator; to replace
+one, which needs a reason in the commit message, remove its files first. Review every new file.
+
+They were written again before version 7 was first released, when object entries gained `typed`. Compared with the
+first set, all 14 projects differ only in that key. So do `v7-broken-path.open.json` and `v7-conflict.open.json`, which
+keep stored entries as stale bindings. The other goldens are byte for byte the same. Once version 7 is released, never
+write these files again.
+
+- Written by the version-7 writer from an earlier fixture, opened by B2.5's reader: `v7-plain` (from `v5-plain`: known
+  associations, edited fields with their recorded readings, a tombstone, a removed and a created object), `v7-none`
+  (from `v1-cd710be`: no baseline), `v7-unindexed` (from `v3-69be876`: a baseline that was never indexed),
+  `v7-stale-ordinals` (from `v4-stale`: the dropped version-4 bindings kept verbatim as `staleBindings`, #317),
+  `v7-kept-ordinals` (from `v5-dom-unknown-track`: bindings B1's writers still take), `v7-outdated` (from
+  `v4-frame-shift`: values of reader revision 0), `v7-refused-source` (from `v5-unloadable-track-frames`), `v7-archive`
+  (from `v5-archive`: the baseline is the archive member, stored once) and `v7-group` (from `v6-group`). Each opens to
+  the same typed document, export or refusal and notes as the fixture it was saved from, which the test checks.
+- `v7-plain` with one change made to its JSON by the generator (`version7Fixtures()` holds each change):
+  `v7-earlier-revision` and `v7-newer-revision` (`readerRevision` 2 and 4; every recorded reading agrees with the
+  current reader, so they open as `v7-plain` does), `v7-conflict` (`readerRevision` 2 and a recorded reading of mass
+  A's mass that the current reader does not give: every stored value kept, stale associations), `v7-broken-path` (the
+  clip's baseline path names no node: stale associations with the sidecar kept as `staleBindings`) and `v7-extension`
+  (extension data this build does not know).
+
+Each `v7-*.open.json` records what opening reports beside the typed document: the notes, the stale bindings and the
+extension data.
+
 `unloadable-track-frames.trk` and `classless-coords.trk` are `native/baseline.trk` with one edit each (#315): mass A's
 `framedata` element `[1]` renamed `[5]`, so its indices `[0] [5] [3]` leave `[5]` beyond the length the last element
 sets, and the calibration's `framedata` without its `class` attribute. Tracker 6.3.5's application loader opened the

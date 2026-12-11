@@ -162,7 +162,8 @@ staging name. If that download fails, the previous verified pin is kept.
 - Files hosted on `opensourcephysics.github.io` carry the heading of the license file of the
   `OpenSourcePhysics/resources` repository.
 - `iwant2study.org` entries have none, because its listing publishes no statement.
-- The corpus fetches files only for local testing and never redistributes them.
+- The corpus fetches files only for local testing and never redistributes them. Some experiments are also in
+  [`samples/`](../../samples/README.md), after their own checks, with their licenses.
 
 The census ([library-census.json](library-census.json)) records the following:
 
@@ -249,6 +250,12 @@ validation run ([44978631660](https://github.com/mgradwohl/MoTrack/actions/runs/
 undefined behaviour needs `known_issues`: Windows' debug CRT stopped all 12 affected experiments, while
 Linux glibc aborted on four (`double free or corruption`) and opened the rest.
 
+The `linux` rows were regenerated on 2026-12-07, after the fixes for #212 and #224, and the `windows` rows on
+2026-12-10, also after #229's fix for steps without a position (#495, #321). Only that fix makes the platforms differ:
+it opens both `RVhimnokkinematics01` experiments, which the `linux` rows still show as refused until they are
+regenerated. The Java harness cannot report their NaN step (`Nonfinite reference value`), so the reference row lists
+them as `java_rejected`; Tracker itself opens them.
+
 <!-- library-census:start -->
 
 Generated from manifest refresh 2026-11-21 by `python tools/corpus.py library-census`; see `library-census.json` for every experiment.
@@ -265,15 +272,13 @@ Generated from manifest refresh 2026-11-21 by `python tools/corpus.py library-ce
 | Data functions | 1057 in 133 projects |
 | Archive member types (experiments) | trk (492), html (295), png (295), mp4 (245), pdf (77), jpg (63), mov (13), docx (8), … 13 more |
 | Tabs per experiment (experiments) | 1 (480), 2 (6), 3 (3), 4 (2), 0 (1) |
-| MoTrack desktop open, linux (experiments) | opened (445), rejected (47) |
-| MoTrack open failures, linux (excluding known issues) | Choose a Tracker or MoTrack project file. (33), Invalid or unsupported Tracker archive. (6), Invalid Tracker XML. (4), Expected a TrackerPanel project. (2), Invalid Tracker numeric property. (2) |
-| Unsupported tracks reported, linux (experiments) | CoordAxes (444), TapeMeasure (408), DynamicParticle (191), AnalyticParticle (74), Protractor (28), Calibration (23), DynamicParticlePolar (23), LineProfile (18), CenterOfMass (9), PerspectiveTrack (5), … 5 more |
-| ZIP experiments renamed .trz, linux | opened (33) |
-| MoTrack desktop open, windows (experiments) | opened (445), rejected (47) |
-| MoTrack open failures, windows (excluding known issues) | Choose a Tracker or MoTrack project file. (33), Invalid or unsupported Tracker archive. (6), Invalid Tracker XML. (4), Expected a TrackerPanel project. (2), Invalid Tracker numeric property. (2) |
-| Unsupported tracks reported, windows (experiments) | CoordAxes (444), TapeMeasure (408), DynamicParticle (191), AnalyticParticle (74), Protractor (28), Calibration (23), DynamicParticlePolar (23), LineProfile (18), CenterOfMass (9), PerspectiveTrack (5), … 5 more |
-| ZIP experiments renamed .trz, windows | opened (33) |
-| Java 6.3.5 XML/coordinate vs MoTrack import (projects) | match (491), differs (14), both_rejected (4), native_rejected (1) |
+| MoTrack desktop open, linux (experiments) | opened (487), rejected (5) |
+| MoTrack open failures, linux (excluding known issues) | Invalid Tracker XML at line 10: No OSP root object in the first 10 lines. (1), Invalid Tracker numeric property. (1), No Tracker project in this archive could be read. CM_Breaklookang_analysis_CM_Breaklookang.trk: Invalid Tracker XML at line 753: The document is not valid UTF-8. It reads as Windows-1252 text, which Tracker's File &gt; Export &gt; Tracker file writes on some systems. Convert the file to UTF-8, for example (1), No Tracker project in this archive could be read. RVhimnokkinematics01/RVhimnokkinematics01.trk: Invalid Tracker numeric property. (1), No file listed in this Tracker tabset could be opened (Bungeemodelenergy.trz!/Bungeemodelenergy.trk: not found). (1) |
+| Unsupported tracks reported, linux (experiments) | CoordAxes (486), TapeMeasure (450), DynamicParticle (202), AnalyticParticle (75), Calibration (39), LineProfile (34), Protractor (28), DynamicParticlePolar (24), CenterOfMass (11), PerspectiveTrack (5), … 6 more |
+| MoTrack desktop open, windows (experiments) | opened (489), rejected (3) |
+| MoTrack open failures, windows (excluding known issues) | Invalid Tracker XML at line 10: No OSP root object in the first 10 lines. (1), No Tracker project in this archive could be read. CM_Breaklookang_analysis_CM_Breaklookang.trk: Invalid Tracker XML at line 753: The document is not valid UTF-8. It reads as Windows-1252 text, which Tracker's File &gt; Export &gt; Tracker file writes on some systems. Convert the file to UTF-8, for example (1), No file listed in this Tracker tabset could be opened (Bungeemodelenergy.trz!/Bungeemodelenergy.trk: not found). (1) |
+| Unsupported tracks reported, windows (experiments) | CoordAxes (488), TapeMeasure (452), DynamicParticle (202), AnalyticParticle (75), Calibration (39), LineProfile (34), Protractor (28), DynamicParticlePolar (24), CenterOfMass (11), PerspectiveTrack (5), … 6 more |
+| Java 6.3.5 XML/coordinate vs MoTrack import (projects) | match (491), differs (14), both_rejected (2), java_rejected (2), native_rejected (1) |
 
 <!-- library-census:end -->
 
@@ -363,6 +368,15 @@ comparison of its own exports, including those of Tracker-authored inputs (`firs
 `clip-boundary`). With `MOTRACK_COMPOSE_REPORT` naming a file, the probe appends one JSON line per composition.
 `compose-check` writes its exports to a temporary directory under the checkout's `build` directory, never into the
 cache, and is a required step of the CI build on Linux, macOS and Windows; `roundtrip` runs on Linux CI.
+
+Every export of the round trip also takes the **native route** (O5, slice B2.5;
+[design](../../docs/tracker-document.md#5-oracles-and-tests)): the probe saves the document as native version 7
+beside its native file, reopens it, requires the same typed state and exports again, and the two exports must hold
+the same bytes, or be refused with the same message. A paired save reopens the pair's own version-7 companion
+instead, and the archive-group modes compare the export from separate companions with the export after the group
+envelope is reopened. The probe makes the check in every export command, so `compose-check` and `roundtrip` both
+fail on a difference; with `MOTRACK_NATIVE_ROUTE_REPORT` naming a file it appends one JSON line per route, which
+`roundtrip` summarizes.
 
 `filter-oracle` runs the pinned OSP [video filters](../../docs/video-filters.md) on synthetic frames and compares
 the result with `tests/science/video-filter-reference.json` exactly; `--record` replaces the fixture for review.

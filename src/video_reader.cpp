@@ -130,34 +130,6 @@ struct FreeFrame
     }
 };
 
-int readBytes(void* opaque, std::uint8_t* buffer, int size)
-{
-    auto& file = *static_cast<QFile*>(opaque);
-    const auto read = file.read(reinterpret_cast<char*>(buffer), size);
-    if (read < 0)
-    {
-        return AVERROR(EIO);
-    }
-    return read == 0 ? AVERROR_EOF : static_cast<int>(read);
-}
-
-std::int64_t seekBytes(void* opaque, std::int64_t offset, int whence)
-{
-    auto& file = *static_cast<QFile*>(opaque);
-    const auto mode = whence & ~AVSEEK_FORCE;
-    if (mode == AVSEEK_SIZE)
-    {
-        return file.size();
-    }
-
-    // AVIO translates seeks into absolute positions. Local QFile inputs always report their size.
-    if (mode != SEEK_SET || offset < 0)
-    {
-        return AVERROR(EINVAL);
-    }
-    return file.seek(offset) ? offset : AVERROR(EIO);
-}
-
 struct FreeBuffer
 {
     void operator()(std::uint8_t* data) const
@@ -834,12 +806,26 @@ ContainerEnd transportStreamEnd(FileBytes& file, int videoId)
 namespace detail
 {
 
-FileBytes::FileBytes(QFile& file) : m_File(file), m_Size(file.size()), m_Position(file.pos())
+FileBytes::FileBytes(QFile& file) : FileBytes(file, file.size())
+{}
+
+FileBytes::FileBytes(QFile& file, qint64 size) : m_File(file), m_Size(size), m_Position(file.pos())
 {}
 
 FileBytes::~FileBytes()
 {
-    static_cast<void>(m_File.seek(m_Position));
+    static_cast<void>(restore());
+}
+
+bool FileBytes::restore()
+{
+    // After a failed read, the reader does not use the file again (#477), so it is not moved back either. A move back that
+    // fails would leave FFmpeg reading at the wrong place, so it is a failed read too.
+    if (!std::exchange(m_Restored, true) && !m_ReadFailed && !m_File.seek(m_Position))
+    {
+        m_ReadFailed = true;
+    }
+    return !m_ReadFailed;
 }
 
 QByteArray FileBytes::read(qint64 offset, qint64 count)
@@ -856,9 +842,11 @@ QByteArray FileBytes::read(qint64 offset, qint64 count)
     }
     ++m_Reads;
     auto bytes = m_File.seek(offset) ? m_File.read(available) : QByteArray();
-    if (bytes.size() != available)
+    // As in readBytes(): Qt can return the bytes of a read that failed, with the error set (#477).
+    if (bytes.size() != available || m_File.error() != QFileDevice::NoError)
     {
         m_Failed = true;
+        m_ReadFailed = true;
         return {};
     }
     return bytes;
@@ -1042,13 +1030,143 @@ QImage RgbaFrameConverter::convert(const AVFrame& frame)
 
 } // namespace detail
 
+int detail::readBytes(void* opaque, std::uint8_t* buffer, int size)
+{
+    auto& source = *static_cast<MovieSource*>(opaque);
+    if (source.failed)
+    {
+        return AVERROR(EIO);
+    }
+    auto& file = *source.file;
+    // Some file systems accept such a position, and refuse a read there. A size cannot decide this. The file can grow, and
+    // QFile can return an old size when the system cannot give the new one.
+    if (file.pos() >= POSITION_LIMIT)
+    {
+        return AVERROR_EOF;
+    }
+    const auto from = file.pos();
+    const auto read = file.read(reinterpret_cast<char*>(buffer), size);
+    // When a read fails after some bytes, QFile returns them, with or without the error. Without it, the next read goes on
+    // at the right byte or fails, so nothing is skipped.
+    if (read < 0 || file.error() != QFileDevice::NoError || (read == 0 && file.pos() < source.size))
+    {
+        source.failed = true;
+        return AVERROR(EIO);
+    }
+    // This read has reached the limit. The file has grown up to there, so the end would not be the end of the movie.
+    if (file.pos() >= POSITION_LIMIT)
+    {
+        source.failed = true;
+        return AVERROR(EIO);
+    }
+    if (read == 0)
+    {
+        // A read can also return fewer bytes before the end, so only one that returns none finds it.
+        source.endFound = source.endFound < 0 ? file.pos() : (std::min)(source.endFound, file.pos());
+        return AVERROR_EOF;
+    }
+    // The size can grow between a check and this read, so the bytes themselves show it.
+    if (source.endFound >= 0 && from + read > source.endFound)
+    {
+        source.grewPastEnd = true;
+    }
+    return static_cast<int>(read);
+}
+
+std::int64_t detail::seekBytes(void* opaque, std::int64_t offset, int whence)
+{
+    auto& source = *static_cast<MovieSource*>(opaque);
+    if (source.failed)
+    {
+        return AVERROR(EIO);
+    }
+    const auto mode = whence & ~AVSEEK_FORCE;
+    if (mode == AVSEEK_SIZE)
+    {
+        // The file can grow after it was opened. With an old size, the Matroska demuxer does not skip an element that ends
+        // behind it, and can find old data inside. A smaller size may be wrong. This decides nothing about failures.
+        return (std::max)(source.size, source.file->size());
+    }
+
+    // AVIO translates seeks into absolute positions. A demuxer can ask for a position before the start, from damaged
+    // data for example. That is refused, but no read has failed.
+    if (mode != SEEK_SET || offset < 0)
+    {
+        return AVERROR(EINVAL);
+    }
+    if (!source.file->seek(offset))
+    {
+        // Some file systems refuse large positions, and others accept them. One that refuses FIRST_REFUSABLE_SEEK has no
+        // larger files, so there, the movie was smaller than that when it was opened. A size of 0 is not known.
+        // If it is at least that large now, a failure is real. The present size can only lead to a failure, and never prevent one.
+        const bool smallFile = source.size > 0 && source.size < FIRST_REFUSABLE_SEEK && source.file->size() < FIRST_REFUSABLE_SEEK;
+        if (offset >= POSITION_LIMIT || (smallFile && offset >= FIRST_REFUSABLE_SEEK))
+        {
+            source.file->unsetError(); // A read from QFile's buffer would keep it, and look like a failure.
+            return AVERROR(EIO);
+        }
+        source.failed = true;
+        return AVERROR(EIO);
+    }
+    return offset;
+}
+
 struct VideoReader::Impl
 {
-    explicit Impl(const QString& path, VideoOrientation mode) : file(path)
+    Impl(std::unique_ptr<QFile> file, VideoOrientation orientationMode) : source{.file = std::move(file)}, mode(orientationMode)
     {
-        if (!file.open(QIODevice::ReadOnly))
+        if (!source.file || !source.file->open(QIODevice::ReadOnly))
         {
             throw VideoError("Could not open the video file.");
+        }
+        openMovie();
+    }
+
+    /// Opens the movie from the start of its file, with new FFmpeg state. If that fails, the reader cannot be used again.
+    void openMovie()
+    {
+        try
+        {
+            openMovieState();
+        }
+        catch (...)
+        {
+            source.failed = true;
+            throw;
+        }
+    }
+
+    void openMovieState()
+    {
+        codec.reset();
+        format.reset();
+        io.reset();
+        clock.reset();
+        nextOrdinal = 0;
+        positioned = false;
+        // What the last opening learned about the end of the movie (#415).
+        av_packet_unref(newest.get());
+        hasNewest = false;
+        packetsRead = 0;
+        lastSentMarked = false;
+        lastShown.reset();
+        lastKey = -1;
+        containerEnd.reset();
+        checkedFrom.reset();
+        afterSeek = false;
+        ended = false;
+        endFrames.clear();
+        cut.reset();
+        if (!source.file->seek(0))
+        {
+            throw VideoReadError("Could not read the video file.");
+        }
+        source.size = source.file->size();
+        source.endFound = -1;
+        source.grewPastEnd = false;
+        if (source.size >= detail::POSITION_LIMIT)
+        {
+            throw VideoError("The video file is too large.");
         }
 
         auto* buffer = static_cast<std::uint8_t*>(av_malloc(IO_BUFFER_SIZE));
@@ -1056,7 +1174,7 @@ struct VideoReader::Impl
         {
             throw VideoError("Could not allocate the video I/O buffer.");
         }
-        io.reset(avio_alloc_context(buffer, IO_BUFFER_SIZE, 0, &file, readBytes, nullptr, seekBytes));
+        io.reset(avio_alloc_context(buffer, IO_BUFFER_SIZE, 0, &source, detail::readBytes, nullptr, detail::seekBytes));
         if (!io)
         {
             av_free(buffer);
@@ -1075,11 +1193,14 @@ struct VideoReader::Impl
         requireSuccess(av_opt_set(format.get(), "format_whitelist", "mov,matroska,avi,asf,flv,mpeg,mpegts,ogg,rm,mxf,yuv4mpegpipe,wav", 0),
                        "Could not restrict movie formats");
         auto* input = format.release();
-        const auto name = file.fileName().toUtf8();
+        const auto name = source.file->fileName().toUtf8();
         const auto result = avformat_open_input(&input, name.constData(), nullptr, nullptr);
         format.reset(input);
+        requireReadable();
         requireSuccess(result, "Could not recognize the movie format");
-        requireSuccess(avformat_find_stream_info(format.get(), nullptr), "Could not read the movie streams");
+        const auto streams = avformat_find_stream_info(format.get(), nullptr);
+        requireReadable();
+        requireSuccess(streams, "Could not read the movie streams");
 
         const AVCodec* decoder = nullptr;
         streamIndex = av_find_best_stream(format.get(), AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
@@ -1087,6 +1208,7 @@ struct VideoReader::Impl
         const auto* stream = format->streams[streamIndex];
         timeBase = stream->time_base;
         const auto* parameters = stream->codecpar;
+        orientation.reset();
         if (mode == VideoOrientation::Display)
         {
             orientation.emplace();
@@ -1121,13 +1243,57 @@ struct VideoReader::Impl
         return true;
     }
 
+    /// Whether the file has grown past an end that a read found. A demuxer that read up to there can hold a packet that the
+    /// end cut short, and decode a wrong picture from it, with the right number and time (#482).
+    [[nodiscard]] bool grownPastEnd() const
+    {
+        return source.grewPastEnd || (source.endFound >= 0 && source.file->size() > source.endFound);
+    }
+
+    /// Called before and after each packet is read. Before the first frame or seek, the movie is opened again, but only a few
+    /// times for a file that keeps growing. After that, the reader cannot go on at the same place, so it is a read error, and
+    /// the caller can open the movie again (#477). Returns whether the movie was opened again.
+    bool requireUnchangedEnd()
+    {
+        if (!grownPastEnd())
+        {
+            return false;
+        }
+        if (!positioned && reopenings < MAX_REOPENINGS)
+        {
+            ++reopenings;
+            openMovie();
+            return true;
+        }
+        source.failed = true;
+        throw VideoReadError("The video file changed while it was read.");
+    }
+
+    /// Throws if reading the file has ever failed. Called after each FFmpeg call that can read, before its result
+    /// is used: FFmpeg can report success, or the end of the file, after a failed read.
+    void requireReadable() const
+    {
+        if (source.failed || !io || io->error < 0)
+        {
+            throw VideoReadError("Could not read the video file.");
+        }
+    }
+
     /// Sends the decoder one video packet, except the last in the file. Until another packet is read, the newest
     /// one may be the last, which may be cut short, so it is kept in `newest` (#415). False at the end of the file.
     bool sendNextPacket()
     {
         for (;;)
         {
+            requireUnchangedEnd();
             const auto result = av_read_frame(format.get(), packet.get());
+            requireReadable();
+            // The packet can hold bytes from before and after the growth.
+            if (requireUnchangedEnd())
+            {
+                av_packet_unref(packet.get());
+                continue;
+            }
             if (result == AVERROR_EOF)
             {
                 return false;
@@ -1155,6 +1321,23 @@ struct VideoReader::Impl
         }
     }
 
+    /// The size that the container checks read up to: where a read found the end of the file, so that they see the bytes
+    /// that the demuxer read, also if the file has grown since (#482).
+    [[nodiscard]] qint64 checkedSize() const
+    {
+        return source.endFound >= 0 ? source.endFound : source.file->size();
+    }
+
+    /// After a container check: a read of the file that failed is a failure of the reader (#477).
+    void requireCheckReadable(FileBytes& bytes)
+    {
+        if (!bytes.restore())
+        {
+            source.failed = true;
+        }
+        requireReadable();
+    }
+
     /// What the container shows about the end of the file. Call it once the demuxer has reached the end.
     ContainerEnd readContainerEnd()
     {
@@ -1164,7 +1347,7 @@ struct VideoReader::Impl
         if (!containerEnd || start != checkedFrom)
         {
             checkedFrom = start;
-            FileBytes bytes(file);
+            FileBytes bytes(*source.file, checkedSize());
             ContainerEnd end;
             if (name == "mov,mp4,m4a,3gp,3g2,mj2")
             {
@@ -1194,6 +1377,7 @@ struct VideoReader::Impl
             {
                 end = transportStreamEnd(bytes, stream->id);
             }
+            requireCheckReadable(bytes);
             containerEnd = bytes.failed() ? ContainerEnd{} : end;
         }
         return *containerEnd;
@@ -1210,8 +1394,9 @@ struct VideoReader::Impl
         {
             return false;
         }
-        FileBytes bytes(file);
+        FileBytes bytes(*source.file, checkedSize());
         const auto header = bytes.read(newest->pos, FLASH_TAG_HEADER);
+        requireCheckReadable(bytes);
         // Without a video tag's type, the position is not that of a header, and shows nothing.
         return !header.isEmpty() && (byteAt(header, 0) & 0x1FU) == FLASH_VIDEO && flashTagType(header) == 0;
     }
@@ -1354,41 +1539,48 @@ struct VideoReader::Impl
                 .image = convertPixels ? convertFrame(frame) : QImage{}};
     }
 
-    QFile file;
+    // Ordered by size, to keep the padding small.
     std::unique_ptr<AVIOContext, CloseIo> io;
     std::unique_ptr<AVFormatContext, CloseFormat> format;
     std::unique_ptr<AVCodecContext, FreeCodec> codec;
     std::unique_ptr<AVPacket, FreePacket> packet{av_packet_alloc()};
     std::unique_ptr<AVFrame, FreeFrame> decoded{av_frame_alloc()};
-    detail::RgbaFrameConverter converter;
-    AVRational timeBase{};
-    std::optional<QTransform> orientation;
-    PresentationClock clock;
-    int streamIndex = -1;
     std::uint64_t nextOrdinal = 0;
-
-    // The end of the movie (#415).
-    bool isProgramStream = false;
-    bool isTransportStream = false;
-    /// The newest video packet, not sent to the decoder yet, when `hasNewest` says that there is one.
+    /// The newest video packet, not sent to the decoder yet, when `hasNewest` says that there is one (#415).
     std::unique_ptr<AVPacket, FreePacket> newest{av_packet_alloc()};
-    bool hasNewest = false;
     /// How many video packets were read since the movie was opened. A packet's number is its AVPacket::opaque.
     std::uint64_t packetsRead = 0;
-    /// The packet sent last was marked as corrupt.
-    bool lastSentMarked = false;
-    std::optional<detail::EndFrame> lastShown;
     /// Where the last video packet with a key frame was in the file, or -1.
     std::int64_t lastKey = -1;
-    /// What the container shows, once it was needed, and where its check started. That place changes only if the
-    /// reader reached the end before without reading the last key frame, as when a seek led to no frame.
-    std::optional<ContainerEnd> containerEnd;
+    /// Where the container check started; see `containerEnd`.
     std::optional<qint64> checkedFrom;
+    PresentationClock clock;
+    detail::MovieSource source;
+    /// What is left to show once the demuxer has reached the end of the file (`ended`).
+    std::deque<FramePointer> endFrames;
+    detail::RgbaFrameConverter converter;
+    std::optional<detail::EndFrame> lastShown;
+    std::optional<QTransform> orientation;
+    int streamIndex = -1;
+    /// How often the movie was opened again because its file grew (#482).
+    int reopenings = 0;
+    AVRational timeBase{};
+    std::optional<MovieCut> cut;
+    bool isProgramStream = false;
+    bool isTransportStream = false;
+    bool hasNewest = false;
+    /// The packet sent last was marked as corrupt.
+    bool lastSentMarked = false;
     bool afterSeek = false;
     /// The demuxer reached the end of the file. What is left to show is in `endFrames`.
     bool ended = false;
-    std::deque<FramePointer> endFrames;
-    std::optional<MovieCut> cut;
+    VideoOrientation mode;
+    /// Whether a frame was returned or a seek was made since the movie was opened.
+    bool positioned = false;
+    /// What the container shows, once it was needed. Its check starts at `checkedFrom`, which changes only if the reader
+    /// reached the end before without reading the last key frame, as when a seek led to no frame.
+    std::optional<ContainerEnd> containerEnd;
+    static constexpr int MAX_REOPENINGS = 8;
 };
 
 PresentationClock::Stamp PresentationClock::next(std::optional<std::int64_t> decoderTicks, std::int64_t durationTicks) noexcept
@@ -1488,15 +1680,28 @@ detail::EndDecision detail::decideEnd(std::span<const EndFrame> frames, const st
     return {.kept = frames.size(), .reason = reason};
 }
 
-VideoReader::VideoReader(const QString& path, VideoOrientation orientation) : m_Impl(std::make_unique<Impl>(path, orientation))
+VideoReader::VideoReader(const QString& path, VideoOrientation orientation) : VideoReader(std::make_unique<QFile>(path), orientation)
+{}
+
+VideoReader::VideoReader(std::unique_ptr<QFile> file, VideoOrientation orientation)
+    : m_Impl(std::make_unique<Impl>(std::move(file), orientation))
 {}
 
 VideoReader::~VideoReader() = default;
 
 bool VideoReader::seekTo(std::chrono::nanoseconds time)
 {
+    m_Impl->requireReadable();
+    // A seek starts anew, so the movie can be opened again without losing a frame. Without this, the next packet would be
+    // a read error.
+    if (m_Impl->grownPastEnd())
+    {
+        m_Impl->openMovie();
+    }
     const auto timestamp = av_rescale_q(time.count(), AVRational{.num = 1, .den = 1'000'000'000}, m_Impl->timeBase);
-    if (av_seek_frame(m_Impl->format.get(), m_Impl->streamIndex, timestamp, AVSEEK_FLAG_BACKWARD) < 0)
+    const auto result = av_seek_frame(m_Impl->format.get(), m_Impl->streamIndex, timestamp, AVSEEK_FLAG_BACKWARD);
+    m_Impl->requireReadable();
+    if (result < 0)
     {
         return false;
     }
@@ -1511,6 +1716,8 @@ bool VideoReader::seekTo(std::chrono::nanoseconds time)
     m_Impl->cut.reset();
     m_Impl->clock.reset();
     m_Impl->nextOrdinal = 0;
+    // Opening the movie again would start at its beginning, so growth from here on is a read error.
+    m_Impl->positioned = true;
     return true;
 }
 
@@ -1537,10 +1744,14 @@ std::optional<MovieFrame> VideoReader::skipNext()
 
 std::optional<MovieFrame> VideoReader::decodeNext(bool convertPixels)
 {
+    // Not even the frames that the decoder already holds are returned after a failed read.
+    m_Impl->requireReadable();
     while (!m_Impl->ended)
     {
         if (m_Impl->receiveFrame())
         {
+            // From here on, a file that grows is a read error: opening the movie again would start at its beginning.
+            m_Impl->positioned = true;
             return m_Impl->takeFrame(*m_Impl->decoded, convertPixels);
         }
         if (!m_Impl->sendNextPacket())
@@ -1554,6 +1765,7 @@ std::optional<MovieFrame> VideoReader::decodeNext(bool convertPixels)
     }
     const auto frame = std::move(m_Impl->endFrames.front());
     m_Impl->endFrames.pop_front();
+    m_Impl->positioned = true;
     return m_Impl->takeFrame(*frame, convertPixels);
 }
 
@@ -1690,7 +1902,6 @@ MovieIndex detail::MovieIndexBuilder::finish()
 
 MovieIndex buildMovieIndex(const QString& path, VideoOrientation orientation, const std::atomic_bool& cancelled)
 {
-    constexpr int MAX_INDEXED_FRAMES = 2'000'000;
     if (cancelled)
     {
         return {};
@@ -1698,6 +1909,19 @@ MovieIndex buildMovieIndex(const QString& path, VideoOrientation orientation, co
     try
     {
         VideoReader reader(path, orientation);
+        return buildMovieIndex(reader, cancelled);
+    }
+    catch (const VideoError&)
+    {
+        return {};
+    }
+}
+
+MovieIndex buildMovieIndex(VideoReader& reader, const std::atomic_bool& cancelled)
+{
+    constexpr int MAX_INDEXED_FRAMES = 2'000'000;
+    try
+    {
         detail::MovieIndexBuilder builder(reader.timeBase());
         while (!cancelled)
         {

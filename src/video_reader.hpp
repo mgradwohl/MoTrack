@@ -12,6 +12,8 @@
 #include <stdexcept>
 #include <vector>
 
+class QFile;
+
 namespace motrack
 {
 
@@ -84,6 +86,14 @@ class VideoError : public std::runtime_error
     using std::runtime_error::runtime_error;
 };
 
+/// Reading the movie's file failed (#477). What FFmpeg decodes after that can be a wrong picture or a frame with
+/// another number, so it is never used.
+class VideoReadError : public VideoError
+{
+  public:
+    using VideoError::VideoError;
+};
+
 enum class VideoOrientation : std::uint8_t
 {
     Encoded,
@@ -147,6 +157,8 @@ struct MovieIndex
 
 /// Decodes a local movie in presentation order. Each reader belongs to a single thread.
 ///
+/// After a failed read or seek of the file, or an end before the size it had when it was opened, every call throws
+/// VideoReadError, also after a seek and when the file could be read again (#477). Only a new reader can continue.
 /// Where the reader finds that the end of the movie is not whole (MovieCut), it does not return a frame there
 /// that is incomplete or damaged, that cannot be shown to be whole, or that may follow a missing frame, whether
 /// it is reached in order or after a seek (#415). It never compares frames with each other, so a movie of a
@@ -157,6 +169,8 @@ class VideoReader
 {
   public:
     explicit VideoReader(const QString& path, VideoOrientation orientation = VideoOrientation::Display);
+    /// Reads a file that is not open yet, for example one whose reads fail in a test.
+    explicit VideoReader(std::unique_ptr<QFile> file, VideoOrientation orientation = VideoOrientation::Display);
     ~VideoReader();
 
     VideoReader(const VideoReader&) = delete;
@@ -185,7 +199,10 @@ class VideoReader
 /// the decoder leaves unstamped gets the end of the previous frame where that is exact (PresentationClock) and a
 /// later timestamp confirms it, or where it is the last frame (detail::MovieIndexBuilder). One whose time cannot
 /// be determined is listed in MovieIndex::untimedFrames, and no time is made up for it.
+/// The index is empty if the movie cannot be read to its end, also after a failed read (#477).
 [[nodiscard]] MovieIndex buildMovieIndex(const QString& path, VideoOrientation orientation, const std::atomic_bool& cancelled);
+/// The same for a reader that has not read a frame yet.
+[[nodiscard]] MovieIndex buildMovieIndex(VideoReader& reader, const std::atomic_bool& cancelled);
 
 /// Retain the completed index's absolute timestamps without copying them into each view.
 [[nodiscard]] std::shared_ptr<const MovieTimeline>

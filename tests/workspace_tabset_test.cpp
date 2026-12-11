@@ -1,8 +1,10 @@
 #include "archive_fixture.hpp"
 #include "archive_group.hpp"
+#include "damaged_projects.hpp"
 #include "filesystem_path.hpp"
 #include "local_media_path.hpp"
 #include "main_window.hpp"
+#include "native_version5.hpp"
 #include "reduced_documents.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_tabset.hpp"
@@ -690,6 +692,61 @@ TEST(WorkspaceTabset, NativeOnlyAndChangedMediaSourcesAreReportedInsteadOfRefere
     EXPECT_EQ(tabset->entries.front().relative, "clip.mov");
 }
 
+TEST(WorkspaceTabset, ProjectsThatLostDataAreReportedAndNeverListedAsMedia)
+{
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    auto input = motrack::prepareWorkspaceInput(fixture("linked-images/linked-images.trk"));
+    auto document = input.document->document;
+    // A protected original has no save path at all, which once made it look like an unchanged video (B2.5).
+    const auto damaged = temporary.filePath("damaged.motrack");
+    motrack::rebaseWorkspaceMedia(document, input.mediaProjectPath, damaged);
+    motrack::writeWorkspaceDocument(damaged, document);
+    motrack::test::removeStoredField(damaged, "point-mass", "mass");
+    // A saved copy lists its loss, has a native save path and is not protected, but still cannot become a Tracker file.
+    const auto copy = temporary.filePath("copy.motrack");
+    auto listed = motrack::readWorkspaceDocument(damaged);
+    ASSERT_FALSE(listed.missingData.empty());
+    motrack::rebaseWorkspaceMedia(listed, damaged, copy);
+    motrack::writeWorkspaceDocument(copy, listed);
+    const auto movie = temporary.filePath("clip.mov");
+    ASSERT_TRUE(QFile::copy(fixture("linked-mov/constant-rate.mov"), movie));
+
+    motrack::WorkspaceWindow window;
+    window.show();
+    QSignalSpy opened(window.context().get(), &motrack::WorkspaceContext::inputOpened);
+    for (const auto& path : {damaged, copy})
+    {
+        const auto count = opened.count();
+        ASSERT_TRUE(window.openProject(path));
+        ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == count + 1; }));
+    }
+    ASSERT_TRUE(window.openMovie(movie));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 3; }));
+    const auto& session = window.context()->session();
+    const auto sources = session.sources();
+    ASSERT_EQ(sources.size(), 3U);
+    EXPECT_TRUE(session.nativeSavePath(sources[0]).isEmpty()); // the protected original
+    EXPECT_TRUE(session.standardSavePath(sources[0]).isEmpty());
+    EXPECT_FALSE(session.nativeSavePath(sources[1]).isEmpty()); // the copy
+
+    const auto set = temporary.filePath("set.trk");
+    ASSERT_TRUE(window.saveTabset(set));
+    auto* box = problems(window);
+    ASSERT_NE(box, nullptr);
+    const auto text = box->informativeText();
+    EXPECT_TRUE(text.contains("damaged.motrack: some of its saved data was lost")) << text.toStdString();
+    EXPECT_TRUE(text.contains("copy.motrack: some of its saved data was lost")) << text.toStdString();
+    EXPECT_FALSE(text.contains("Save Tracker project")) << text.toStdString();
+    box->accept();
+    QFile file(set);
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    const auto tabset = motrack::parseTrackerTabset(file.readAll().toStdString());
+    ASSERT_TRUE(tabset.has_value());
+    ASSERT_EQ(tabset->entries.size(), 1U);
+    EXPECT_EQ(tabset->entries.front().relative, "clip.mov");
+}
+
 TEST(WorkspaceTabset, SavingOverTheOpenedTabsetKeepsItsBytesAndAddsOnlyNewTabs)
 {
     QTemporaryDir temporary;
@@ -787,7 +844,7 @@ TEST(WorkspaceTabset, NativeMembersWithResetTrackerLinksOpenWithTheirNoticeAndSt
     auto document = input.document->document;
     const auto native = temporary.filePath("stale.motrack");
     motrack::rebaseWorkspaceMedia(document, input.mediaProjectPath, native);
-    motrack::writeWorkspaceDocument(native, document);
+    motrack::test::writeVersion5Document(native, document);
     // Associations that no longer name the source's track objects, as a native file saved before B1 can hold. B1 drops
     // them on open, keeps the measurements and refuses Tracker export.
     {
