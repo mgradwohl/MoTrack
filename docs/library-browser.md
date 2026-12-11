@@ -2,9 +2,10 @@
 
 This is the design and implementation plan for slice I6 of wave 3 in the
 [full-port plan](migration-plan.md#implementation-order-and-exit-gates): "Library Browser network, search and cache
-(L1)", requirement R24. **Status:** designed ([PR #410](https://github.com/mgradwohl/MoTrack/pull/410)). Two of its
+(L1)", requirement R24. **Status:** designed ([PR #410](https://github.com/mgradwohl/MoTrack/pull/410)). Four of its
 slices are implemented: the access policy of §4 (I6.1, [PR #432](https://github.com/mgradwohl/MoTrack/pull/432)), the
-description HTML sanitizer and page readers (I6.2, [PR #511](https://github.com/mgradwohl/MoTrack/pull/511)) and the search grammar (I6.3); nothing in the
+description HTML sanitizer and page readers (I6.2, [PR #511](https://github.com/mgradwohl/MoTrack/pull/511)), the search grammar (I6.3) and content
+kinds, file names and ComPADRE query encoding (I6.4, [PR #515](https://github.com/mgradwohl/MoTrack/pull/515)); nothing in the
 application uses them yet. The maintainer accepted
 every recommendation of §11. MoTrack has the Qt-free collection
 model of slice L1 ([library collections](library-collections.md), `src/library/`, merged) and no network code, no
@@ -572,6 +573,20 @@ except where marked. The [guide](library-collections.md#description-html) has th
   `html.hpp` and recorded as [MoTrack #510](https://github.com/mgradwohl/MoTrack/issues/510),
   upstream [osp#72](https://github.com/OpenSourcePhysics/osp/issues/72).
 
+**As implemented in I6.4.** Where the code is more exact than the text above; not decisions of the maintainer.
+The [guide](library-collections.md#downloads) has the rules in full.
+
+- **Kinds.** Movies are the containers the movie reader allows (its FFmpeg format list, less audio), pictures are
+  PNG, JPEG, GIF and BMP, and XMLControl text is read up to its root's `class` within the first 4 KiB. An XHTML
+  page after an XML declaration is HTML. A ZIP is only a ZIP until the archive reader verifies it (I6.7).
+- **Names.** Besides the rules above, the characters Windows does not allow in names become `_`, invisible direction
+  and zero-width characters are removed, leading dots are removed, and a name also has at most 255 bytes of UTF-8,
+  the limit of Linux file systems. A name keeps its own extension when it is another spelling of the content's (`.jpeg`, `.mov`),
+  and a base that Windows reads as a device gets a leading `_`.
+- **ComPADRE.** "Percent-encoded" means every byte a URL query does not allow, and a `%` without two hexadecimal
+  digits. L1 already turns `&` and `?` inside a tree value into `_`, so the change visible on today's tree is that
+  a space (`%20` in the response, decoded by L1) is sent as `%20` again.
+
 ### Desktop hand-off
 
 Handing something to the operating system starts whatever program is registered for it, so MoTrack hands over
@@ -886,7 +901,7 @@ Pure rules, in `motrack_library` (Qt-free; tests in `motrack_tests`):
 | **I6.1** Access policy. Implemented: [PR #432](https://github.com/mgradwohl/MoTrack/pull/432), [guide](library-collections.md#access-policy) | Origins with their kind, host and fetch-time address class, `decideAccess` with its reason codes, `CheckedTarget`, the private-host forms, the limits (`src/library/access_policy.*`, `limits.hpp`) | `docs/library-collections.md` | — | Every cell of §4's table, the redirect column included, every canonical-form fixture and literal host form, and every fixture of #301 has a test. |
 | **I6.2** HTML sanitizer. Implemented: [PR #511](https://github.com/mgradwohl/MoTrack/pull/511), [guide](library-collections.md#description-html) | `sanitizeHtml` with its bounds; the title, meta and redirect readers (`src/library/html.*`) | — | — | Allowlist and bounds tested; fuzz seeds; no input makes it exceed its bounds. |
 | **I6.3** Search grammar. Implemented ([PR #430](https://github.com/mgradwohl/MoTrack/pull/430)) | The tip's grammar and its evaluation over a text predicate; each matching record listed and counted once ([#418](https://github.com/mgradwohl/MoTrack/issues/418)) (`src/library/search.*`) | — | — | Tests for the tip's grammar, syntax errors with positions, the 6.3.5 differences and #418's case. |
-| **I6.4** Content kinds and names | Content sniffing, the structural file-name rule and extension list, ComPADRE parameter encoding applied when a request's query is composed (`src/library/content_kind.*`, `file_names.*`) | `src/library/compadre.*` | — | Every supported kind and each hostile name class tested; valid ComPADRE queries unchanged byte for byte; the targets `loadComPadreTree` stores are unchanged, so the library oracle and its known differences in `tools/corpus.py` are untouched. |
+| **I6.4** Content kinds and names. Implemented: [PR #515](https://github.com/mgradwohl/MoTrack/pull/515), [guide](library-collections.md#downloads) | Content sniffing, the structural file-name rule and extension list, ComPADRE parameter encoding applied when a request's query is composed (`src/library/content_kind.*`, `file_names.*`) | `src/library/compadre.*` | — | Every supported kind and each hostile name class tested; valid ComPADRE queries unchanged byte for byte; the targets `loadComPadreTree` stores are unchanged, so the library oracle and its known differences in `tools/corpus.py` are untouched. |
 | **I6.17a** Editing operations | Add, remove, move, paste, set a field, the type or metadata on a collection tree; the clipboard text format with Tracker's `base_path` rule (`src/library/edit_operations.*`, `clipboard_text.*`) | — | — | Each operation reloads equal through L1; committed Tracker-written clipboard text parses. |
 
 Services, in the new `motrack_library_service` (Qt Core and Qt Network; tests on the fake transport):

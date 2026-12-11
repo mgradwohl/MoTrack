@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -13,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace
@@ -463,3 +465,85 @@ TEST(LibraryComPadre, HtmlBodyAndSizes)
 }
 
 } // namespace
+
+namespace
+{
+/// Every request URL the tree offers: each node's target resolved as the browser resolves it.
+void collectRequests(std::vector<const Resource*>& lineage, std::vector<std::string>& requests)
+{
+    const auto& node = *lineage.back();
+    if (const auto request = library::browserAbsoluteTarget(lineage, ""); !node.target.empty() && request)
+    {
+        requests.push_back(*request);
+    }
+    for (const auto& child : node.children)
+    {
+        lineage.push_back(&child);
+        collectRequests(lineage, requests);
+        lineage.pop_back();
+    }
+}
+} // namespace
+
+TEST(LibraryComPadre, RequestsThatAreAlreadyValidAreSentUnchanged)
+{
+    // #301: the tree's targets are appended raw. L1 stores them as Tracker does: "%20" decoded to a space, and '&' and
+    // '?' inside a value as '_'. Every request is sent unchanged but for that space, which Tracker sends raw.
+    const auto tracker = library::comPadreCollection(library::COMPADRE_TRACKER_TREE, readFixture("tracker-tree.rest"));
+    std::vector<const Resource*> lineage{&tracker};
+    std::vector<std::string> requests;
+    collectRequests(lineage, requests);
+    ASSERT_GE(requests.size(), 5U);
+    std::size_t withSpace = 0;
+    for (const auto& request : requests)
+    {
+        auto expected = request;
+        if (const auto space = expected.find(' '); space != std::string::npos)
+        {
+            ++withSpace;
+            expected.replace(space, 1, "%20");
+        }
+        EXPECT_EQ(library::comPadreRequestUrl(request), expected);
+    }
+    EXPECT_EQ(withSpace, 1U) << "the fixture's \"251%20b\"";
+    for (const auto constant : {library::COMPADRE_TRACKER_TREE,
+                                library::COMPADRE_TRACKER_RECORDS,
+                                library::COMPADRE_EJS_TREE,
+                                library::COMPADRE_EJS_RECORDS,
+                                std::string_view(RELOAD)})
+    {
+        EXPECT_EQ(library::comPadreRequestUrl(constant), constant);
+    }
+    // Traversal text is no path in a query: it stays as it is, and the request goes to the same endpoint.
+    const auto traversal = std::string(library::COMPADRE_TRACKER_RECORDS) + "&x=../../evil";
+    EXPECT_EQ(library::comPadreRequestUrl(traversal), traversal);
+}
+
+TEST(LibraryComPadre, RequestsArePercentEncoded)
+{
+    const std::string base(library::COMPADRE_TRACKER_RECORDS);
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"&OSPSubject=a b", "&OSPSubject=a%20b"},
+        {"&OSPSubject=1#fragment", "&OSPSubject=1%23fragment"},
+        {"&x=\"<>\\^`{|}", "&x=%22%3C%3E%5C%5E%60%7B%7C%7D"},
+        {"&x=caf\xC3\xA9", "&x=caf%C3%A9"},
+        {"&x=\xFF\x80", "&x=%FF%80"},
+        {"&x=a\tb\nc\x7F", "&x=a%09b%0Ac%7F"},
+        {std::string("&x=a\0b", 6), "&x=a%00b"},
+        {"&x=%zz", "&x=%25zz"},
+        {"&x=%2f%2F", "&x=%2f%2F"},
+        {"&x=%", "&x=%25"},
+        {"&x=%4", "&x=%254"},
+        {"&x=%%41", "&x=%25%41"},
+        {"&x=-._~!$&'()*+,;=:@/?", "&x=-._~!$&'()*+,;=:@/?"},
+    };
+    for (const auto& [target, encoded] : cases)
+    {
+        EXPECT_EQ(library::comPadreRequestUrl(base + target), base + encoded) << target;
+    }
+    // Only the query is encoded, and a URL without one is returned as it is.
+    EXPECT_EQ(library::comPadreRequestUrl("https://example.org/a b?c d"), "https://example.org/a b?c%20d");
+    EXPECT_EQ(library::comPadreRequestUrl("https://example.org/a b"), "https://example.org/a b");
+    EXPECT_EQ(library::comPadreRequestUrl("https://example.org/?"), "https://example.org/?");
+    EXPECT_EQ(library::comPadreRequestUrl(""), "");
+}
