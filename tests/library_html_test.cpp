@@ -1,5 +1,6 @@
 #include "library/html.hpp"
 #include "library/limits.hpp"
+#include "utf8_path.hpp"
 
 #include <gtest/gtest.h>
 
@@ -60,9 +61,9 @@ constexpr std::string_view FFFD = "\xEF\xBF\xBD";
 
 [[nodiscard]] std::string fixture(std::string_view name)
 {
-    const auto path = std::filesystem::path(MOTRACK_FIXTURES) / "library" / "html" / name;
+    const auto path = motrack::utf8Path(MOTRACK_FIXTURES) / "library" / "html" / name;
     std::ifstream file(path, std::ios::binary);
-    EXPECT_TRUE(file.good()) << path.string();
+    EXPECT_TRUE(file.good()) << motrack::utf8String(path);
     std::ostringstream text;
     text << file.rdbuf();
     return text.str();
