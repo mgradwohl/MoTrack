@@ -250,11 +250,10 @@ validation run ([44978631660](https://github.com/mgradwohl/MoTrack/actions/runs/
 undefined behaviour needs `known_issues`: Windows' debug CRT stopped all 12 affected experiments, while
 Linux glibc aborted on four (`double free or corruption`) and opened the rest.
 
-The `linux` rows were regenerated on 2026-12-07, after the fixes for #212 and #224, and the `windows` rows on
-2026-12-10, also after #229's fix for steps without a position (#495, #321). Only that fix makes the platforms differ:
-it opens both `RVhimnokkinematics01` experiments, which the `linux` rows still show as refused until they are
-regenerated. The Java harness cannot report their NaN step (`Nonfinite reference value`), so the reference row lists
-them as `java_rejected`; Tracker itself opens them.
+The `windows` rows were regenerated on 2026-12-10 and the `linux` rows on 2026-12-11, both after #229's fix for steps
+without a position (#495, #321), which opens both `RVhimnokkinematics01` experiments. The platforms now agree. The Java
+reference drops a point-mass step whose x or y is NaN or missing, as Tracker's `PointMass.refreshData` does, so both
+experiments match it too.
 
 <!-- library-census:start -->
 
@@ -272,13 +271,13 @@ Generated from manifest refresh 2026-11-21 by `python tools/corpus.py library-ce
 | Data functions | 1057 in 133 projects |
 | Archive member types (experiments) | trk (492), html (295), png (295), mp4 (245), pdf (77), jpg (63), mov (13), docx (8), … 13 more |
 | Tabs per experiment (experiments) | 1 (480), 2 (6), 3 (3), 4 (2), 0 (1) |
-| MoTrack desktop open, linux (experiments) | opened (487), rejected (5) |
-| MoTrack open failures, linux (excluding known issues) | Invalid Tracker XML at line 10: No OSP root object in the first 10 lines. (1), Invalid Tracker numeric property. (1), No Tracker project in this archive could be read. CM_Breaklookang_analysis_CM_Breaklookang.trk: Invalid Tracker XML at line 753: The document is not valid UTF-8. It reads as Windows-1252 text, which Tracker's File &gt; Export &gt; Tracker file writes on some systems. Convert the file to UTF-8, for example (1), No Tracker project in this archive could be read. RVhimnokkinematics01/RVhimnokkinematics01.trk: Invalid Tracker numeric property. (1), No file listed in this Tracker tabset could be opened (Bungeemodelenergy.trz!/Bungeemodelenergy.trk: not found). (1) |
-| Unsupported tracks reported, linux (experiments) | CoordAxes (486), TapeMeasure (450), DynamicParticle (202), AnalyticParticle (75), Calibration (39), LineProfile (34), Protractor (28), DynamicParticlePolar (24), CenterOfMass (11), PerspectiveTrack (5), … 6 more |
+| MoTrack desktop open, linux (experiments) | opened (489), rejected (3) |
+| MoTrack open failures, linux (excluding known issues) | Invalid Tracker XML at line 10: No OSP root object in the first 10 lines. (1), No Tracker project in this archive could be read. CM_Breaklookang_analysis_CM_Breaklookang.trk: Invalid Tracker XML at line 753: The document is not valid UTF-8. It reads as Windows-1252 text, which Tracker's File &gt; Export &gt; Tracker file writes on some systems. Convert the file to UTF-8, for example (1), No file listed in this Tracker tabset could be opened (Bungeemodelenergy.trz!/Bungeemodelenergy.trk: not found). (1) |
+| Unsupported tracks reported, linux (experiments) | CoordAxes (488), TapeMeasure (452), DynamicParticle (202), AnalyticParticle (75), Calibration (39), LineProfile (34), Protractor (28), DynamicParticlePolar (24), CenterOfMass (11), PerspectiveTrack (5), … 6 more |
 | MoTrack desktop open, windows (experiments) | opened (489), rejected (3) |
 | MoTrack open failures, windows (excluding known issues) | Invalid Tracker XML at line 10: No OSP root object in the first 10 lines. (1), No Tracker project in this archive could be read. CM_Breaklookang_analysis_CM_Breaklookang.trk: Invalid Tracker XML at line 753: The document is not valid UTF-8. It reads as Windows-1252 text, which Tracker's File &gt; Export &gt; Tracker file writes on some systems. Convert the file to UTF-8, for example (1), No file listed in this Tracker tabset could be opened (Bungeemodelenergy.trz!/Bungeemodelenergy.trk: not found). (1) |
 | Unsupported tracks reported, windows (experiments) | CoordAxes (488), TapeMeasure (452), DynamicParticle (202), AnalyticParticle (75), Calibration (39), LineProfile (34), Protractor (28), DynamicParticlePolar (24), CenterOfMass (11), PerspectiveTrack (5), … 6 more |
-| Java 6.3.5 XML/coordinate vs MoTrack import (projects) | match (491), differs (14), both_rejected (2), java_rejected (2), native_rejected (1) |
+| Java 6.3.5 XML/coordinate vs MoTrack import (projects) | match (493), differs (14), both_rejected (2), native_rejected (1) |
 
 <!-- library-census:end -->
 
