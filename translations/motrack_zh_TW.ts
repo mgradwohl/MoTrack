@@ -58,7 +58,6 @@
     <message><source>Recording saved as %1. Opening it as a new experiment…</source><translation type="unfinished"></translation></message>
     <message><source>Recording saved as %1. Open it with Open video once the current files finish opening.</source><translation type="unfinished"></translation></message>
     <message><source>The camera recording is kept: it opens as a new experiment once it is saved.</source><translation type="unfinished"></translation></message>
-    <message numerus="yes"><source>…and %n more.</source><translation type="unfinished"><numerusform></numerusform></translation></message>
     <message><source>Tabset</source><translation type="unfinished"></translation></message>
     <message><source>Save &amp;tabset as…</source><translation type="unfinished"></translation></message>
     <message><source>Save a Tracker tabset that reopens all open projects together.</source><translation type="unfinished"></translation></message>
@@ -73,7 +72,7 @@
     <message><source>Opened tabset %1.</source><translation type="unfinished"></translation></message>
     <message><source>Some projects listed in %1 cannot be saved as Tracker files.</source><translation type="unfinished"></translation></message>
     <message><source>Some files listed in %1 were not opened.</source><translation type="unfinished"></translation></message>
-    <message><source>%1: %2</source><translation type="unfinished"></translation></message>
+    <message><source>%1: %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1：%2</translation></message>
     <message><source>Opening canceled; the remaining tabset files were not opened.</source><translation type="unfinished"></translation></message>
     <message><source>%1: its links to the original Tracker tracks could not be restored, so it cannot be saved as a Tracker project. Open the original Tracker file again to include it.</source><translation type="unfinished"></translation></message>
     <message><source>%1: saved only as a MoTrack project. Use Save Tracker project… to include it.</source><translation type="unfinished"></translation></message>
@@ -119,6 +118,9 @@
     <message><source>%1 is already open.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 已開啟。</translation></message>
     <message><source>Checking %1…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">正在檢查 %1…</translation></message>
     <message><source>MoTrack and Tracker projects (*.motrack *.trk *.trz *.zip)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack 與 Tracker 專案 (*.motrack *.trk *.trz *.zip)</translation></message>
+    <message><source>%1 could not be opened.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">無法開啟 %1。</translation></message>
+    <message><source>%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker project and cannot be included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1：其部分已儲存的資料已遺失或可能已被變更，因此無法儲存為 Tracker 專案，也無法包含在內。</translation></message>
+    <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform></translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -241,13 +243,6 @@
     <message><source>%1·%2²/%3²</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1·%2²/%3²</translation></message>
     <message><source>%1 (%2)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (%2)</translation></message>
     <message><source>Shift-click the vector tip. Escape cancels.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">按住 Shift 並按一下向量尖端。按 Esc 取消。</translation></message>
-    <message><source>Rename track</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">重新命名軌跡</translation></message>
-    <message><source>Track name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">軌跡名稱</translation></message>
-    <message><source>Choose a unique, nonempty track name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">請選擇唯一且非空白的軌跡名稱。</translation></message>
-    <message><source>Mass</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">質量</translation></message>
-    <message><source>Mass (%1)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">質量 (%1)</translation></message>
-    <message><source>Set point-mass value</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">設定質點質量</translation></message>
-    <message><source>Enter a finite, positive mass.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">請輸入有限的正質量值。</translation></message>
     <message><source>Click a point along the positive x axis.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">請按一下正 x 軸上的一點。</translation></message>
     <message><source>Choose a different point for the positive x axis.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">請為正 x 軸選擇另一個點。</translation></message>
     <message><source>Coordinate axes updated.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">座標軸已更新。</translation></message>
@@ -346,6 +341,26 @@
     <message><source>Enter a mass of at least %1.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">請輸入不小於 %1 的質量。</translation></message>
     <message><source>This experiment cannot hold any more tracks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此實驗無法容納更多軌跡。</translation></message>
     <message><source>AutoTracker stopped because its track is no longer in this experiment.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">自動追蹤軌跡已停止，因為其軌跡已不在此實驗中。</translation></message>
+    <message><source>Show lost data…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">顯示遺失的資料…</translation></message>
+    <message><source>Lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">遺失的資料</translation></message>
+    <message><source>Some of this track's data was lost, so it cannot be changed, renamed or deleted.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此軌跡的部分資料已遺失，因此無法變更、重新命名或刪除。</translation></message>
+    <message numerus="yes"><source>Measurements exported. %n track(s) with lost data were not included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>測量值已匯出。未包含 %n 條遺失了資料的軌跡。</numerusform></translation></message>
+    <message><source>A track name cannot contain a comma or semicolon, because Tracker files separate track names with them.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">軌跡名稱不能包含逗號或分號，因為 Tracker 檔案用它們分隔軌跡名稱。</translation></message>
+    <message><source>A track name cannot contain “]]&gt;”, because Tracker files would end the name there.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">軌跡名稱不能包含「]]&gt;」，因為 Tracker 檔案會在那裡結束名稱。</translation></message>
+    <message><source>A track name cannot be “null”, because Tracker files read it as no name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">軌跡名稱不能是「null」，因為 Tracker 檔案會將其讀作沒有名稱。</translation></message>
+    <message><source>A track name can have at most 4096 characters.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">軌跡名稱最多可有 4096 個字元。</translation></message>
+    <message><source>A track name cannot contain invisible characters, such as tabs or line breaks.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">軌跡名稱不能包含不可見字元，例如定位字元或換行字元。</translation></message>
+    <message numerus="yes"><source>This video seems to be cut short: MoTrack shows its %n complete frame(s).</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>此影片似乎被截斷：MoTrack 顯示其 %n 個完整影格。</numerusform></translation></message>
+    <message><source>The file ends inside its last frame or before the end that its format promises. A copy or download may have been interrupted, or the recording stopped early.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">檔案在其最後一個影格中途或在其格式宣告的結尾之前結束。複製或下載可能已中斷，或錄影提前停止。</translation></message>
+    <message><source>Its last frame could not be decoded completely. The file may end early, or that frame is damaged.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">無法完整解碼影片的最後一個影格。檔案可能提前結束，或該影格已損毀。</translation></message>
+    <message><source>A frame before its last one is missing. The file may end early, or that frame was lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">缺少最後一個影格之前的某個影格。檔案可能提前結束，或該影格已遺失。</translation></message>
+    <message numerus="yes"><source>%n frame(s) at the end were left out.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>結尾的 %n 個影格已略去。</numerusform></translation></message>
+    <message><source>Inspector</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">檢閱器</translation></message>
+    <message><source>%1 of %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%2 的%1</translation></message>
+    <message><source>New %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">新增 %1</translation></message>
+    <message><source>Delete %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">刪除 %1</translation></message>
+    <message><source>&amp;Undo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">復原 %1(&amp;U)</translation></message>
+    <message><source>&amp;Redo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">取消復原 %1(&amp;R)</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
@@ -461,5 +476,98 @@
     <message><source>%1: %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: %2</translation></message>
     <message><source>Tracker class: %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tracker 類別：%1</translation></message>
     <message><source>It refers to a deleted track. Tracker files cannot be saved until that track is restored.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">它參照了已刪除的軌跡。還原該軌跡之前，無法儲存 Tracker 檔案。</translation></message>
+    <message><source>Some of this track's data was lost, so it is hidden. Its remaining data stays in the file.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此軌跡的部分資料已遺失，因此已隱藏。其剩餘資料仍保留在檔案中。</translation></message>
+    <message><source>Track with lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">遺失了資料的軌跡</translation></message>
+    <message><source>%1 (data lost)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1（資料已遺失）</translation></message>
+  </context>
+  <context>
+    <name>LostDataText</name>
+    <message><source>all of its data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">其全部資料</translation></message>
+    <message><source>its name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">其名稱</translation></message>
+    <message><source>its mass</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">其質量</translation></message>
+    <message><source>its marks</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">其標記</translation></message>
+    <message><source>its vectors</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">其向量</translation></message>
+    <message><source>its key frames</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">其關鍵影格</translation></message>
+    <message><source>the description</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">描述</translation></message>
+    <message><source>the selected track</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">所選軌跡</translation></message>
+    <message><source>the Tracker version it was saved with</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">儲存時所用的 Tracker 版本</translation></message>
+    <message><source>the playback rate</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">播放速率</translation></message>
+    <message><source>the current frame</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">目前影格</translation></message>
+    <message><source>whether playback loops</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">是否循環播放</translation></message>
+    <message><source>the location of the video or images</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">影片或影像的位置</translation></message>
+    <message><source>the clip settings</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">影片剪輯設定</translation></message>
+    <message><source>the time between frames</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">影格間隔時間</translation></message>
+    <message><source>the scale, origin or axes</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">比例尺、原點或座標軸</translation></message>
+    <message><source>the units</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">單位</translation></message>
+    <message><source>the reference frame</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">參考座標系</translation></message>
+    <message><source>some of its data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">其部分資料</translation></message>
+    <message><source>A deleted %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">已刪除的%1</translation></message>
+    <message><source>Deleted track “%1”</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">已刪除的軌跡「%1」</translation></message>
+    <message><source>Track “%1”</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">軌跡「%1」</translation></message>
+    <message><source>%1: %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1：%2</translation></message>
+    <message><source>This project lost data that it cannot be opened without. Its file has not been changed.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此專案遺失了開啟所必需的資料。其檔案未被變更。</translation></message>
+    <message numerus="yes"><source>…and %n more.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>…以及另外 %n 項。</numerusform></translation></message>
+    <message><source>This project's file was changed outside MoTrack, so its values may be wrong. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此專案的檔案已在 MoTrack 之外被變更，因此其數值可能有誤。無法匯出 Tracker 檔案。</translation></message>
+    <message><source>Some of this project's saved data was lost. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此專案的部分已儲存資料已遺失。無法匯出 Tracker 檔案。</translation></message>
+    <message><source>What was lost:</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">遺失的內容：</translation></message>
+    <message numerus="yes"><source>%n track(s) with lost data are hidden, because results from the rest of their data could be wrong. What remains of them is kept in the file.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>已隱藏 %n 條遺失了資料的軌跡，因為根據其餘資料得出的結果可能有誤。它們剩餘的部分仍保留在檔案中。</numerusform></translation></message>
+    <message><source>The file's checksum does not match its contents, so MoTrack cannot tell what changed. Results can be wrong.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">檔案的總和檢查碼與其內容不符，因此 MoTrack 無法判斷哪些內容已變更。結果可能有誤。</translation></message>
+    <message><source>An earlier open found that the file's checksum did not match its contents, so MoTrack cannot tell what changed. Results can be wrong.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">先前開啟時發現檔案的總和檢查碼與其內容不符，因此 MoTrack 無法判斷哪些內容已變更。結果可能有誤。</translation></message>
+    <message><source>Tracker export is unavailable, because a Tracker file of this project could be incomplete or wrong. MoTrack cannot restore lost data.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">無法匯出 Tracker 檔案，因為此專案的 Tracker 檔案可能不完整或有誤。MoTrack 無法復原遺失的資料。</translation></message>
+    <message><source>%1 was not saved: MoTrack is still reading a project that lost data, and cannot yet tell whether this is its file. Try again in a moment, or choose another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 未儲存：MoTrack 仍在讀取一個遺失了資料的專案，暫時無法判斷這是否為該專案的檔案。請稍後再試，或選擇其他名稱。</translation></message>
+    <message><source>%1 was not saved: it could be the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 未儲存：它可能是某個已開啟且遺失了資料的專案的檔案，MoTrack 不會覆寫該檔案。請選擇其他名稱或資料夾。</translation></message>
+    <message><source>%1 was not saved: it holds the same data as the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 未儲存：它與某個已開啟且遺失了資料的專案的檔案包含相同的資料，MoTrack 不會覆寫該檔案。請選擇其他名稱或資料夾。</translation></message>
+    <message><source>%1 was not saved: it is the file of an open project that lost data, which MoTrack does not save over. Choose another name or folder.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 未儲存：它是某個已開啟且遺失了資料的專案的檔案，MoTrack 不會覆寫該檔案。請選擇其他名稱或資料夾。</translation></message>
+    <message><source>Tracker export is unavailable: this project lost data, so a Tracker file of it could be incomplete or wrong. Save it as a MoTrack project instead.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">無法匯出 Tracker 檔案：此專案遺失了資料，因此其 Tracker 檔案可能不完整或有誤。請改為將其儲存為 MoTrack 專案。</translation></message>
+    <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此專案原始檔案中的另一個實驗遺失了資料，因此 MoTrack 保持該檔案不變。無法匯出 Tracker 檔案。</translation></message>
+    <message><source>MoTrack keeps the original file, %1, unchanged, so that nothing more of it is lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack 保持原始檔案 %1 不變，以免其更多內容遺失。</translation></message>
+    <message><source>Save asks for a new name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">「儲存」將要求輸入新名稱。</translation></message>
+  </context>
+  <context>
+    <name>Vector</name>
+    <message><source>&amp;Name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">名稱(&amp;N)</translation></message>
+    <message><source>The track's name. No other track can have it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">軌跡的名稱。其他軌跡不能使用相同名稱。</translation></message>
+    <message><source>Vector</source><translation type="unfinished"></translation></message>
+    <message><source>The vector at this frame, in image pixels from the top left.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此影格上的向量，以影像像素為單位，從左上角起算。</translation></message>
+    <message><source>Tail x</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">尾端 x</translation></message>
+    <message><source>Tail y</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">尾端 y</translation></message>
+    <message><source>Component x</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">分量 x</translation></message>
+    <message><source>Component y</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">分量 y</translation></message>
+  </context>
+  <context>
+    <name>PointMass</name>
+    <message><source>&amp;Name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">名稱(&amp;N)</translation></message>
+    <message><source>The track's name. No other track can have it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">軌跡的名稱。其他軌跡不能使用相同名稱。</translation></message>
+    <message><source>&amp;Mass</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">質量(&amp;M)</translation></message>
+    <message><source>The mass of the point mass, which momentum and energy use.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">質點的質量，用於計算動量和能量。</translation></message>
+    <message><source>Mark</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">標記</translation></message>
+    <message><source>The mark at this frame, in image pixels from the top left.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此影格上的標記，以影像像素為單位，從左上角起算。</translation></message>
+    <message><source>x</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">x</translation></message>
+    <message><source>y</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">y</translation></message>
+  </context>
+  <context>
+    <name>motrack::InspectorPanel</name>
+    <message><source>Track</source><translation type="unfinished"></translation></message>
+    <message><source>Select a track to see its properties.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">選取軌跡以檢視其屬性。</translation></message>
+    <message><source>Details</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">詳細資料</translation></message>
+    <message><source>Marks and vectors are read-only here. Edit them on the video.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">標記和向量在此為唯讀。請在影片上編輯。</translation></message>
+    <message><source>None at this frame</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此影格上沒有</translation></message>
+    <message><source>Preserved from the Tracker file; MoTrack does not edit it yet.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">保留自 Tracker 檔案；MoTrack 尚無法編輯。</translation></message>
+    <message><source>Class</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">類別</translation></message>
+    <message><source>Name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">名稱</translation></message>
+    <message><source>Reference</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">參照</translation></message>
+    <message><source>Select this track.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">選取此軌跡。</translation></message>
+    <message><source>%1 (deleted)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (已刪除)</translation></message>
+    <message><source>%1 (not found)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (找不到)</translation></message>
+    <message><source>Tracker files cannot be saved until the deleted track is restored.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">還原已刪除的軌跡之前，無法儲存 Tracker 檔案。</translation></message>
+    <message><source>Frame %1</source><translation type="unfinished"></translation></message>
+    <message><source>No frame shown</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">未顯示影格</translation></message>
+  </context>
+  <context>
+    <name>FieldText</name>
+    <message><source>(default)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">(預設)</translation></message>
+    <message><source>Unreadable in the file</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">檔案中無法讀取</translation></message>
+    <message><source>px</source><translation type="unfinished"></translation></message>
+    <message><source>(the file saves %1)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">(檔案儲存的值為 %1)</translation></message>
   </context>
 </TS>

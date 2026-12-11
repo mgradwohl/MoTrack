@@ -1,15 +1,21 @@
 #include "main_window.hpp"
 
 #include "display_locale.hpp"
+#include "inspector/field_presentation.hpp"
+#include "inspector/inspector_panel.hpp"
 #include "local_media_path.hpp"
+#include "lost_data_text.hpp"
 #include "measurements.hpp"
+#include "model/codecs.hpp"
 #include "model/commands.hpp"
 #include "model/descriptors.hpp"
 #include "model/families.hpp"
+#include "model/track_rows.hpp"
 #include "movie_worker.hpp"
 #include "number_input.hpp"
 #include "paired_save.hpp"
 #include "position_plot.hpp"
+#include "protected_originals.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
 #include "video_canvas.hpp"
@@ -44,6 +50,7 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
@@ -265,7 +272,8 @@ struct MainWindow::PreparedProject
     QString member;
     QString mediaProjectPath;
     bool chooseArchiveTab = false;
-    QString failure; ///< Set instead of a document when preparing it failed off the GUI thread.
+    QString failure;                  ///< Set instead of a document when preparing it failed off the GUI thread.
+    std::vector<MissingData> missing; ///< With `failure`: what a native project lost that it cannot be opened without.
 };
 
 MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
@@ -435,6 +443,64 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
     addListKey("renameListedTrack", {QKeySequence(Qt::Key_F2)}, &MainWindow::renameTrack);
     addListKey("removeListedTrack", QKeySequence::keyBindings(QKeySequence::Delete), &MainWindow::removeTrack);
 
+    // The inspector shows the selected track below the list. It does not float either, for the same reason.
+    m_Inspector = new InspectorPanel(
+        [this](const TrackKey& key, const model::SetField& command) { return commitField(key, command); },
+        [](model::FieldRefusal refusal, const model::CommandValue& value)
+        {
+            const auto* name = std::get_if<std::string>(&value);
+            return refusal == model::FieldRefusal::InvalidName && name != nullptr
+                       ? trackNameRefusalText(*name)
+                       : refusalText(model::CommandError{.code = model::CommandErrorCode::InvalidValue, .refusal = refusal});
+        });
+    m_InspectorDock = new QDockWidget(tr("Inspector"), this);
+    m_InspectorDock->setObjectName("inspectorDock");
+    m_InspectorDock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
+    auto* inspectorScroll = new QScrollArea;
+    inspectorScroll->setWidgetResizable(true);
+    inspectorScroll->setWidget(m_Inspector);
+    m_InspectorDock->setWidget(inspectorScroll);
+    addDockWidget(Qt::LeftDockWidgetArea, m_InspectorDock);
+    splitDockWidget(trackDock, m_InspectorDock, Qt::Vertical);
+    m_InspectorDock->toggleViewAction()->setObjectName("showInspector");
+    // Text typed in the inspector is committed before a command that reads the document. A shortcut, a toolbar button
+    // and a click elsewhere commit it from the editor; macOS's menu bar chooses an item without an event that the editor
+    // sees, so opening a menu commits it too, and these actions commit it first in any case: their slots run in the
+    // order of connection, and their own handlers are connected below.
+    for (const auto& action : menuBar()->actions())
+    {
+        if (auto* menu = action->menu())
+        {
+            connect(menu, &QMenu::aboutToShow, m_Inspector, &InspectorPanel::commitHeld);
+        }
+    }
+    for (auto* action : {m_Save, m_SaveAs, m_SaveTracker, m_ExportArchive, m_Export, m_ExportPlot})
+    {
+        connect(action, &QAction::triggered, m_Inspector, &InspectorPanel::commitHeld);
+    }
+    viewMenu->addAction(m_InspectorDock->toggleViewAction());
+    connect(m_Inspector,
+            &InspectorPanel::problemChanged,
+            this,
+            [this](const QString& problem)
+            {
+                if (!problem.isEmpty())
+                {
+                    statusBar()->showMessage(problem);
+                }
+            });
+    connect(m_Inspector,
+            &InspectorPanel::selectRequested,
+            this,
+            [this](const TrackKey& key)
+            {
+                if (!m_Tracks->select(key))
+                {
+                    refreshEditViews();
+                    statusBar()->showMessage(staleText());
+                }
+            });
+
     auto* workspace = new QSplitter;
     auto* videoPane = new QWidget;
     auto* layout = new QVBoxLayout(videoPane);
@@ -561,6 +627,18 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
     m_SourceNotice->setTextFormat(Qt::PlainText);
     m_SourceNotice->hide();
     statusBar()->addPermanentWidget(m_SourceNotice);
+    m_MovieNotice = new QLabel;
+    m_MovieNotice->setObjectName("movieCutNotice");
+    m_MovieNotice->setTextFormat(Qt::PlainText);
+    m_MovieNotice->hide();
+    statusBar()->addPermanentWidget(m_MovieNotice);
+    m_ShowLostData = new QToolButton;
+    m_ShowLostData->setObjectName("showLostData");
+    m_ShowLostData->setText(tr("Show lost data…"));
+    m_ShowLostData->setAutoRaise(true);
+    m_ShowLostData->hide();
+    connect(m_ShowLostData, &QToolButton::clicked, this, &MainWindow::showLostData);
+    statusBar()->addPermanentWidget(m_ShowLostData);
     statusBar()->showMessage(tr("Ready"));
 
     displayStep(0);
@@ -812,6 +890,7 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
                 cancelVectorMark();
                 stopAutoTracking();
                 updatePointMassActions();
+                updateInspector();
                 refreshPlot();
             });
     connect(m_PlotQuantity, &QComboBox::currentIndexChanged, this, &MainWindow::refreshPlot);
@@ -854,6 +933,11 @@ bool MainWindow::loadProject(const QString& path)
     try
     {
         return applyProject(path, prepareProject(path, nullptr), nullptr);
+    }
+    catch (const MissingDataError& error)
+    {
+        refuseLostData(error.missing());
+        return false;
     }
     catch (const ProjectError& error)
     {
@@ -941,6 +1025,11 @@ void MainWindow::openProject(const QString& path)
                             {
                                 throw ProjectError("Could not prepare project.");
                             }
+                            if (!result->missing.empty())
+                            {
+                                refuseLostData(result->missing);
+                                return;
+                            }
                             if (!result->failure.isEmpty())
                             {
                                 throw ProjectError(result->failure.toStdString());
@@ -963,6 +1052,13 @@ void MainWindow::openProject(const QString& path)
                                              {
                                                  return std::make_shared<PreparedProject>(prepareProject(path, cancelled.get()));
                                              }
+                                             catch (const MissingDataError& error)
+                                             {
+                                                 auto failed = std::make_shared<PreparedProject>();
+                                                 failed->failure = QString::fromUtf8(error.what());
+                                                 failed->missing = error.missing();
+                                                 return failed;
+                                             }
                                              catch (const ProjectError& error)
                                              {
                                                  auto failed = std::make_shared<PreparedProject>();
@@ -970,6 +1066,47 @@ void MainWindow::openProject(const QString& path)
                                                  return failed;
                                              }
                                          }));
+}
+
+bool MainWindow::trackerExportRefused() const
+{
+    // Damage (DamagedProjectExportError), or an undamaged member of a damaged archive, which shares its group's refusal.
+    return !LostDataText::notice(viewDocument()).isEmpty();
+}
+
+void MainWindow::showLostData()
+{
+    if (!trackerExportRefused())
+        return;
+    auto* box = findChild<QMessageBox*>("lostDataSummary");
+    if (box == nullptr)
+    {
+        // Not modal: the experiment stays usable while the summary is read.
+        box = new QMessageBox(QMessageBox::Warning, tr("Lost data"), {}, QMessageBox::Ok, this);
+        box->setTextFormat(Qt::PlainText);
+        box->setObjectName("lostDataSummary");
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setWindowModality(Qt::NonModal);
+    }
+    // An open summary may be about a project that this window showed before.
+    box->setText(LostDataText::notice(viewDocument()));
+    box->setInformativeText(LostDataText::summary(viewDocument(), viewNativeSavePath().isEmpty()).join("\n\n"));
+    box->show();
+    box->raise();
+    box->activateWindow();
+}
+
+void MainWindow::refuseLostData(const std::vector<MissingData>& missing)
+{
+    statusBar()->showMessage(tr("Could not open this project: %1").arg(LostDataText::refusedOpen()));
+    const auto lines = LostDataText::limited(LostDataText::lines(missing));
+    // Window-modal without a nested event loop, like the other reports of a failed open.
+    auto* box = new QMessageBox(QMessageBox::Warning, tr("Open project"), LostDataText::refusedOpen(), QMessageBox::Ok, this);
+    box->setTextFormat(Qt::PlainText);
+    box->setObjectName("lostDataRefusal");
+    box->setInformativeText(lines.join('\n'));
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->open();
 }
 
 void MainWindow::completeAfterSave(std::function<void()> completion)
@@ -1152,6 +1289,41 @@ void MainWindow::openMovie(const QString& path)
     scheduleMovieIndex(physicalSourcePath(path), true);
 }
 
+void MainWindow::showMovieCut(const std::optional<MovieCut>& cut)
+{
+    if (!cut)
+    {
+        m_MovieNotice->clear();
+        m_MovieNotice->setToolTip({});
+        m_MovieNotice->hide();
+        return;
+    }
+    const auto text = tr("This video seems to be cut short: MoTrack shows its %n complete frame(s).", nullptr, cut->framesKept);
+    QString why;
+    switch (cut->reason)
+    {
+    case MovieCutReason::FileEndsEarly:
+        why = tr("The file ends inside its last frame or before the end that its format promises. A copy or download may have "
+                 "been interrupted, or the recording stopped early.");
+        break;
+    case MovieCutReason::LastFrameDamaged:
+        why = tr("Its last frame could not be decoded completely. The file may end early, or that frame is damaged.");
+        break;
+    case MovieCutReason::FrameMissing:
+        why = tr("A frame before its last one is missing. The file may end early, or that frame was lost.");
+        break;
+    }
+    if (cut->framesDropped > 0)
+    {
+        why += '\n' + tr("%n frame(s) at the end were left out.", nullptr, cut->framesDropped);
+    }
+    m_MovieNotice->setText(text);
+    m_MovieNotice->setToolTip(why);
+    m_MovieNotice->setAccessibleName(text);
+    m_MovieNotice->setAccessibleDescription(why);
+    m_MovieNotice->show();
+}
+
 void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
 {
     cancelMovieOpen();
@@ -1177,6 +1349,7 @@ void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
                     {
                         return;
                     }
+                    const auto cut = index.cut;
                     if (!standalone)
                     {
                         if (!m_Workspace)
@@ -1200,8 +1373,9 @@ void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
                             if (const auto extent = indexedMediaExtent(m_Session.document.project, index.frameCount))
                                 m_Session.updateProject(model::adoptMediaExtent(m_Session.document.project, extent));
                         }
-                        m_ExportArchive->setEnabled(isLinkedMediaDocument(viewDocument()));
+                        m_ExportArchive->setEnabled(isLinkedMediaDocument(viewDocument()) && !trackerExportRefused());
                         refreshPlot();
+                        showMovieCut(index.frameCount > 0 ? cut : std::nullopt);
                         return;
                     }
                     if (index.frameCount == 0)
@@ -1238,6 +1412,7 @@ void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
                     m_Session.document.movieFrameTimes = std::move(index.frameTimes);
                     m_Session.document.movieTimeBase = index.timeBase;
                     activateProject(path);
+                    showMovieCut(cut);
                     statusBar()->showMessage(tr("Opened video with %1 frames.").arg(index.frameCount));
                 });
         });
@@ -1254,6 +1429,9 @@ void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
 
 void MainWindow::activateProject(const QString& path)
 {
+    // A view of a workspace document adopts its movie's index, cut included; any other window shows the note when its
+    // own index is done.
+    showMovieCut(m_MovieTimeline && m_MovieTimeline->frameCount > 0 ? m_MovieTimeline->cut : std::nullopt);
     stopAutoTracking();
     cancelMeasurement();
     setPlaying(false);
@@ -1273,7 +1451,10 @@ void MainWindow::activateProject(const QString& path)
     m_NewVector->setEnabled(true);
     m_SaveAs->setEnabled(true);
     m_Save->setEnabled(true);
-    m_SaveTracker->setEnabled(viewDocument().project.baseline() != nullptr);
+    // A Tracker file of a project with damage could be incomplete or wrong (DamagedProjectExportError). An undamaged
+    // member of a damaged archive shares its protection and its group's refusal.
+    const bool damaged = trackerExportRefused();
+    m_SaveTracker->setEnabled(viewDocument().project.baseline() != nullptr && !damaged);
     const auto& sourceRefusal = viewDocument().trackerSourceRefusal;
     const bool bindingsReset = trackerBindingsReset(viewDocument());
     const bool readingOutdated = viewDocument().trackerReadingOutdated;
@@ -1293,7 +1474,14 @@ void MainWindow::activateProject(const QString& path)
                                "and mass unit. Save the project to keep them.")
                           : QString{});
     m_SourceNotice->setVisible(!sourceRefusal.empty() || bindingsReset || readingOutdated || readingMigrated);
-    m_ExportArchive->setEnabled(isLinkedMediaDocument(viewDocument()));
+    if (damaged)
+    {
+        // Damage replaces the other notes: each of them is about Tracker export, which damage rules out.
+        m_SourceNotice->setText(LostDataText::notice(viewDocument()));
+        m_SourceNotice->show();
+    }
+    m_ShowLostData->setVisible(damaged);
+    m_ExportArchive->setEnabled(isLinkedMediaDocument(viewDocument()) && !trackerExportRefused());
     refreshEditViews();
     syncClipControls();
     setWindowTitle(tr("%1[*] — MoTrack").arg(QFileInfo(path).fileName()));
@@ -1534,13 +1722,39 @@ const model::ObjectSlot* MainWindow::requireTrack(const std::optional<TrackKey>&
     {
         refreshEditViews(); // The list still shows a track that is gone.
     }
-    statusBar()->showMessage(!key ? tr("Select a track first.") : track == nullptr ? staleText() : TrackListModel::readOnlyReason());
+    statusBar()->showMessage(!key               ? tr("Select a track first.")
+                             : track == nullptr ? staleText()
+                                                : TrackListModel::readOnlyReason(isWithheld(*track)));
     return nullptr;
 }
 
 QString MainWindow::staleText()
 {
     return tr("The experiment changed in the meantime, so nothing was done.");
+}
+
+QString MainWindow::trackNameRefusalText(std::string_view name)
+{
+    switch (model::trackerTrackNameProblem(name).value_or(model::TrackNameProblem::NotUtf8))
+    {
+    case model::TrackNameProblem::Separator:
+        return tr("A track name cannot contain a comma or semicolon, because Tracker files separate track names with them.");
+    case model::TrackNameProblem::CdataEnd:
+        return tr("A track name cannot contain “]]>”, because Tracker files would end the name there.");
+    case model::TrackNameProblem::Null:
+        return tr("A track name cannot be “null”, because Tracker files read it as no name.");
+    case model::TrackNameProblem::TooLong:
+        return tr("A track name can have at most 4096 characters.");
+    case model::TrackNameProblem::InvisibleCharacter:
+        return tr("A track name cannot contain invisible characters, such as tabs or line breaks.");
+    case model::TrackNameProblem::Empty:
+        return tr("Enter a track name.");
+    case model::TrackNameProblem::SurroundingSpace: // The dialog trims what is typed.
+    case model::TrackNameProblem::NotUtf8:
+        break;
+    }
+    return tr("Tracker files cannot store this name. It must not be “null”, have more than 4096 characters, or contain "
+              "commas, semicolons, “]]>” or invisible characters.");
 }
 
 QString MainWindow::refusalText(const model::CommandError& error)
@@ -1552,6 +1766,10 @@ QString MainWindow::refusalText(const model::CommandError& error)
     if (error.code == model::CommandErrorCode::NameInUse)
     {
         return tr("Another track already has this name. Choose a different name.");
+    }
+    if (error.code == model::CommandErrorCode::Withheld)
+    {
+        return tr("Some of this track's data was lost, so it cannot be changed, renamed or deleted.");
     }
     if (error.code == model::CommandErrorCode::InvalidValue && error.refusal)
     {
@@ -1582,8 +1800,10 @@ void MainWindow::refreshEditViews(std::span<const model::AffectedObject> replaye
     cancelVectorMark();
     m_Tracks->refreshAfterReplay(
         viewDocument().project, viewHistory().stamp(), viewHistory().documentHistory().assignmentCount(), replayed);
+    updateInspector();
     m_Undo->setEnabled(viewHistory().canUndo());
     m_Redo->setEnabled(viewHistory().canRedo());
+    nameUndoActions();
     setWindowModified(viewModified());
     displayMarks();
     refreshPlot();
@@ -1768,49 +1988,25 @@ void MainWindow::markVectorAt(const TrackKey& key, const QPointF& position)
     }
 }
 
-void MainWindow::renameTrack(std::optional<TrackKey> key)
+void MainWindow::focusTrackField(std::optional<TrackKey> key, std::string_view field, bool TrackActions::* action)
 {
-    const auto* track = requireTrack(key, &TrackActions::edit);
-    if (track == nullptr || !key)
+    if (requireTrack(key, action) == nullptr || !key)
     {
         return;
     }
-    stopAutoTracking();
-    setPlaying(false);
-    const auto before = model::fieldValue(*track->value, "name").value_or(model::CommandValue{});
-    const auto current = QString::fromStdString(model::graphLabel(*track).value_or(std::string()));
-    auto typed = current;
-    QString problem;
-    while (true)
+    if (m_Tracks->current() != key && !m_Tracks->select(*key))
     {
-        bool accepted = false;
-        const auto label = problem.isEmpty() ? tr("Track name") : problem + '\n' + tr("Track name");
-        typed = QInputDialog::getText(this, tr("Rename track"), label, QLineEdit::Normal, typed, &accepted);
-        const auto name = typed.trimmed();
-        // Not accepted also means that this window is gone, if it was destroyed while the dialog was open. A name from a
-        // file can have spaces at its ends, so accepting it as it is must not trim it.
-        if (!accepted || typed == current || name == current)
-        {
-            return;
-        }
-        std::expected<void, model::CommandError> renamed =
-            std::unexpected(model::CommandError{.code = model::CommandErrorCode::UnknownObject});
-        if (trackOf(*key) != nullptr)
-        {
-            renamed = viewHistory().apply(
-                liveProject(), model::SetField{.object = key->track, .field = "name", .before = before, .after = name.toStdString()});
-        }
-        if (renamed || isStale(renamed.error().code))
-        {
-            refreshEditViews();
-            if (!renamed)
-            {
-                statusBar()->showMessage(refusalText(renamed.error()));
-            }
-            return;
-        }
-        problem = refusalText(renamed.error()); // The dialog opens again with the typed name and why it was refused.
+        statusBar()->showMessage(staleText());
+        return;
     }
+    m_InspectorDock->show();
+    m_InspectorDock->raise();
+    m_Inspector->focusField(field);
+}
+
+void MainWindow::renameTrack(std::optional<TrackKey> key)
+{
+    focusTrackField(key, "name", &TrackActions::edit);
 }
 
 void MainWindow::removeTrack(std::optional<TrackKey> key)
@@ -1831,55 +2027,107 @@ void MainWindow::removeTrack(std::optional<TrackKey> key)
 
 void MainWindow::setTrackMass(std::optional<TrackKey> key)
 {
-    const auto* track = requireTrack(key, &TrackActions::mass);
-    const auto* state = track != nullptr ? std::get_if<model::PointMassState>(track->value.get()) : nullptr;
-    if (state == nullptr || !key)
+    focusTrackField(key, "mass", &TrackActions::mass);
+}
+
+QString MainWindow::commitField(const TrackKey& key, const model::SetField& command)
+{
+    // The status bar says why, also when the track and its editor are gone by then.
+    const auto refuse = [this](const QString& problem)
     {
-        return;
+        statusBar()->showMessage(problem);
+        return problem;
+    };
+    if (trackOf(key) == nullptr)
+    {
+        refreshEditViews();
+        return refuse(staleText());
     }
     stopAutoTracking();
     setPlaying(false);
-    const auto before = model::fieldValue(*track->value, "mass").value_or(model::CommandValue{});
-    const auto current = model::loadedMass(*state);
-    const auto massUnit = QString::fromStdString(viewProject().massUnit);
-    const auto label = massUnit.isEmpty() ? tr("Mass") : tr("Mass (%1)").arg(massUnit);
-    auto shown = current;
-    QString problem;
-    while (true)
+    const auto applied = viewHistory().apply(liveProject(), command);
+    refreshEditViews();
+    if (applied)
     {
-        // The dialog keeps ambiguous or invalid text open for correction; its OK button accepts only a positive mass.
-        const auto heading = (problem.isEmpty() ? QString{} : problem.toHtmlEscaped() + "<br>") + label.toHtmlEscaped();
-        const auto mass = askNumber(this,
-                                    tr("Set point-mass value"),
-                                    "<qt>" + heading + "</qt>",
-                                    shown,
-                                    std::numeric_limits<double>::denorm_min(),
-                                    std::numeric_limits<double>::max(),
-                                    tr("Enter a finite, positive mass."));
-        // No number also means that this window is gone, if it was destroyed while the dialog was open.
-        if (!mass || *mass == current)
-        {
-            return;
-        }
-        std::expected<void, model::CommandError> changed =
-            std::unexpected(model::CommandError{.code = model::CommandErrorCode::UnknownObject});
-        if (trackOf(*key) != nullptr)
-        {
-            changed = viewHistory().apply(liveProject(),
-                                          model::SetField{.object = key->track, .field = "mass", .before = before, .after = *mass});
-        }
-        if (changed || isStale(changed.error().code))
-        {
-            refreshEditViews();
-            if (!changed)
-            {
-                statusBar()->showMessage(refusalText(changed.error()));
-            }
-            return;
-        }
-        problem = refusalText(changed.error()); // The dialog opens again with the typed mass and why it was refused.
-        shown = *mass;
+        return {};
     }
+    const auto* name = std::get_if<std::string>(&command.after);
+    return refuse(applied.error().refusal == model::FieldRefusal::InvalidName && name != nullptr ? trackNameRefusalText(*name)
+                                                                                                 : refusalText(applied.error()));
+}
+
+void MainWindow::updateInspector()
+{
+    const auto key = m_Tracks->current();
+    const auto* track = key ? trackOf(*key) : nullptr;
+    const auto row = key ? m_Tracks->tracks().rowOf(*key) : -1;
+    const auto title = row >= 0 ? m_Tracks->tracks().index(row).data().toString() : QString();
+    m_Inspector->showTrack(track != nullptr ? &viewDocument().project : nullptr, key, track, title, unitLabels());
+    m_Inspector->showFrame(m_DisplayedFrame ? std::optional<std::int32_t>(m_DisplayedFrame->number) : std::nullopt);
+}
+
+UnitLabels MainWindow::unitLabels() const
+{
+    const auto& project = viewProject();
+    return {.length = QString::fromStdString(project.lengthUnit),
+            .mass = QString::fromStdString(project.massUnit),
+            .time = QString::fromStdString(project.timeUnit)};
+}
+
+void MainWindow::nameUndoActions()
+{
+    const auto& document = viewDocument().project;
+    // A name from a file can hold "&", which a menu would take for a mnemonic.
+    const auto label = [](const model::ObjectSlot& object)
+    {
+        return QString::fromStdString(model::graphLabel(object).value_or(std::string())).replace('&', QStringLiteral("&&"));
+    };
+    const auto name = [&](model::HistoryStep step) -> QString
+    {
+        const auto* command = viewHistory().documentHistory().stepCommand(step);
+        // A batch is named after its first member that has a name: a mark, not the key frame that records it.
+        if (const auto* batch = command != nullptr ? std::get_if<model::Batch>(command) : nullptr)
+        {
+            const auto named = std::ranges::find_if(batch->commands,
+                                                    [&](const model::Command& member)
+                                                    {
+                                                        const auto* set = std::get_if<model::SetField>(&member);
+                                                        const auto* object = set != nullptr ? document.object(set->object) : nullptr;
+                                                        const auto* entry =
+                                                            object != nullptr ? findPresentation(object->family(), set->field) : nullptr;
+                                                        return entry != nullptr && entry->label != nullptr;
+                                                    });
+            command = named != batch->commands.end() ? &*named : nullptr;
+        }
+        const bool undo = step == model::HistoryStep::Undo;
+        if (const auto* set = command != nullptr ? std::get_if<model::SetField>(command) : nullptr)
+        {
+            const auto* object = document.object(set->object);
+            const auto* entry = object != nullptr ? findPresentation(object->family(), set->field) : nullptr;
+            return entry != nullptr && entry->label != nullptr
+                       ? tr("%1 of %2").arg(plainLabel(fieldLabel(*entry)).replace('&', QStringLiteral("&&")), label(*object))
+                       : QString();
+        }
+        // Undoing a creation removes the track, and so does redoing a deletion; the other two insert it.
+        if (const auto* removed = command != nullptr ? std::get_if<model::Remove>(command) : nullptr)
+        {
+            const auto* object = document.object(removed->object);
+            if (object != nullptr && object->role == model::Role::Track)
+            {
+                return undo ? tr("New %1").arg(label(*object)) : tr("Delete %1").arg(label(*object));
+            }
+        }
+        else if (const auto* inserted = command != nullptr ? std::get_if<model::Insert>(command) : nullptr;
+                 inserted != nullptr && inserted->object.role == model::Role::Track)
+        {
+            return undo ? tr("Delete %1").arg(label(inserted->object)) : tr("New %1").arg(label(inserted->object));
+        }
+        return {};
+    };
+    const auto undo = name(model::HistoryStep::Undo);
+    const auto redo = name(model::HistoryStep::Redo);
+    m_Undo->setText(undo.isEmpty() ? tr("&Undo") : tr("&Undo %1").arg(undo));
+    m_Redo->setText(redo.isEmpty() ? tr("&Redo") : tr("&Redo %1").arg(redo));
 }
 
 void MainWindow::showTrackMenu(const QPoint& position)
@@ -1902,7 +2150,7 @@ void MainWindow::showTrackMenu(const QPoint& position)
     menu->setAttribute(Qt::WA_DeleteOnClose);
     if (!actions.edit)
     {
-        menu->addAction(TrackListModel::readOnlyReason())->setEnabled(false);
+        menu->addAction(TrackListModel::readOnlyReason(isWithheld(*track)))->setEnabled(false);
     }
     const auto add = [&](const char* name, const QString& text, bool enabled, void (MainWindow::*run)(std::optional<TrackKey>))
     {
@@ -1912,10 +2160,17 @@ void MainWindow::showTrackMenu(const QPoint& position)
         // The row's track when the menu opened, whatever is selected or listed there when an item is chosen.
         connect(action, &QAction::triggered, this, [this, key, run] { (this->*run)(key); });
     };
-    add("renameRowTrack", tr("&Rename track…"), actions.edit, &MainWindow::renameTrack);
-    if (actions.mass)
+    // The track's fields, from their presentation: each item selects the track and focuses its editor.
+    for (const auto& entry : fieldPresentations())
     {
-        add("setRowMass", tr("Set &mass…"), true, &MainWindow::setTrackMass);
+        if (entry.family != track->family() || entry.menuText == nullptr)
+        {
+            continue;
+        }
+        auto* item = menu->addAction(QCoreApplication::translate("MainWindow", entry.menuText));
+        item->setObjectName(entry.menuObject);
+        item->setEnabled(actions.edit);
+        connect(item, &QAction::triggered, this, [this, key, field = entry.field] { focusTrackField(key, field, &TrackActions::edit); });
     }
     add("removeRowTrack", tr("&Delete track"), actions.edit, &MainWindow::removeTrack);
     menu->popup(m_TrackList->viewport()->mapToGlobal(position));
@@ -2245,6 +2500,11 @@ bool MainWindow::chooseWorkspacePath()
     return saveWorkspace(*path);
 }
 
+void MainWindow::commitTypedInput()
+{
+    m_Inspector->commitHeld();
+}
+
 bool MainWindow::saveCurrentWorkspace()
 {
     if (viewRequiresPairedSave() || (m_Workspace && !viewStandardSavePath().isEmpty()))
@@ -2288,6 +2548,7 @@ bool MainWindow::saveWorkspace(const QString& path)
     {
         NativeSaveResult save = {};
         std::optional<SaveDestinationConflict> conflict = std::nullopt;
+        std::optional<DestinationCheck> refusal = std::nullopt;
     };
     QFutureWatcher<SaveResult> watcher;
     connect(&watcher, &QFutureWatcher<SaveResult>::finished, &loop, &QEventLoop::quit);
@@ -2307,7 +2568,11 @@ bool MainWindow::saveWorkspace(const QString& path)
                               {
                                   return {.conflict = error.conflict()};
                               }
-                              catch (const std::exception&)
+                              catch (const ProtectedDestinationError& error)
+                              {
+                                  return {.refusal = error.reason()};
+                              }
+                              catch (const std::exception&) // Also a check cancelled with the save, which refuses nothing.
                               {
                                   return {};
                               }
@@ -2327,7 +2592,8 @@ bool MainWindow::saveWorkspace(const QString& path)
     if (outcome == SaveOutcome::Failed)
     {
         statusBar()->showMessage(
-            result.conflict == SaveDestinationConflict::PendingRecovery
+            result.refusal ? LostDataText::refusedDestination(*result.refusal, path)
+            : result.conflict == SaveDestinationConflict::PendingRecovery
                 ? tr("An interrupted paired save needs recovery. Use Save Tracker project for this destination, or save a copy elsewhere.")
             : result.conflict == SaveDestinationConflict::Busy
                 ? tr("Another save is using this destination. Wait for it to finish and retry, or save a copy elsewhere.")
@@ -2371,6 +2637,11 @@ bool MainWindow::chooseTrackerPath()
 {
     if (m_Saving)
         return false;
+    if (trackerExportRefused())
+    {
+        statusBar()->showMessage(LostDataText::damagedExport()); // Before the file dialog: nothing would be written.
+        return false;
+    }
     const auto checkpoint = viewCheckpoint();
     const bool archive = static_cast<bool>(viewDocument().archivePayload);
     const auto suffix = archive ? QStringLiteral("trz") : QStringLiteral("trk");
@@ -2388,6 +2659,12 @@ bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path)
 {
     if (m_Saving)
         return false;
+    if (trackerExportRefused())
+    {
+        // Before any question about the files: none of them would be written.
+        statusBar()->showMessage(LostDataText::damagedExport());
+        return false;
+    }
     // Ordinary Save passes a session member; the dialog's event loop can replace that session.
     const auto destination = path; // NOLINT(performance-unnecessary-copy-initialization)
     const auto checkpoint = viewCheckpoint();
@@ -2530,11 +2807,13 @@ bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending)
     }
     if (outcome == SaveOutcome::Failed)
     {
+        const auto refusal = LostDataText::pairedRefusal(saved);
         statusBar()->showMessage(saved.status == PairedSaveStatus::Cancelled
                                      ? (result.recovery && result.recovery->status == PairedSaveStatus::Saved
                                             ? tr("Interrupted save recovered. Saving the current edits was canceled.")
                                             : tr("Save canceled. Existing files were kept."))
-                                     : tr("Could not save the Tracker project: %1").arg(saved.diagnostic));
+                                 : !refusal.isEmpty() ? refusal
+                                                      : tr("Could not save the Tracker project: %1").arg(saved.diagnostic));
         return false;
     }
     setWindowTitle(tr("%1[*] — MoTrack").arg(QFileInfo(saved.standardPath).fileName()));
@@ -2551,6 +2830,11 @@ bool MainWindow::chooseArchivePath()
 {
     if (m_Saving)
         return false;
+    if (trackerExportRefused())
+    {
+        statusBar()->showMessage(LostDataText::damagedExport()); // Before the file dialog: nothing would be written.
+        return false;
+    }
     const auto checkpoint = viewCheckpoint();
     const auto path = chooseSaveFile(this, tr("Export portable archive"), {}, tr("Tracker archives (*.trz)"), "trz");
     if (!path || checkpoint.identity != viewCheckpoint().identity)
@@ -2572,6 +2856,8 @@ bool MainWindow::exportTrackerArchive(const QString& path)
         bool saved = false;
         QString diagnostic;
         std::optional<SaveDestinationConflict> conflict = std::nullopt;
+        std::optional<DestinationCheck> refusal = std::nullopt; ///< Translated on the GUI thread.
+        bool damaged = false;
     };
     const auto workspace = m_Workspace;
     auto request = workspace ? workspace->session().beginSave(m_WorkspaceDocument) : std::optional<WorkspaceSaveRequest>{};
@@ -2629,6 +2915,14 @@ bool MainWindow::exportTrackerArchive(const QString& path)
                                             {
                                                 return ExportResult{.diagnostic = {}, .conflict = error.conflict()};
                                             }
+                                            catch (const ProtectedDestinationError& error)
+                                            {
+                                                return ExportResult{.diagnostic = {}, .refusal = error.reason()};
+                                            }
+                                            catch (const DamagedProjectExportError&)
+                                            {
+                                                return ExportResult{.diagnostic = {}, .damaged = true};
+                                            }
                                             catch (const std::exception& error)
                                             {
                                                 return ExportResult{.saved = false, .diagnostic = QString::fromUtf8(error.what())};
@@ -2649,7 +2943,9 @@ bool MainWindow::exportTrackerArchive(const QString& path)
     if (!result.saved)
     {
         statusBar()->showMessage(
-            wasCancelled ? tr("Export canceled. Existing files were kept.")
+            wasCancelled     ? tr("Export canceled. Existing files were kept.")
+            : result.damaged ? LostDataText::damagedExport()
+            : result.refusal ? LostDataText::refusedDestination(*result.refusal, path)
             : result.conflict == SaveDestinationConflict::PendingRecovery
                 ? tr("An interrupted paired save needs recovery. Use Save Tracker project for this destination, or save a copy elsewhere.")
             : result.conflict == SaveDestinationConflict::Busy
@@ -2665,19 +2961,66 @@ bool MainWindow::exportTrackerArchive(const QString& path)
 
 bool MainWindow::saveMeasurements(const QString& path)
 {
-    return saveCsv(path, measurementsCsv(viewProject()));
+    // A withheld track has no measurements to export (UnknownState::withheld); the file cannot say so, so the window does.
+    const auto rows = model::trackRows(viewDocument().project);
+    return saveCsv(path, measurementsCsv(viewProject()), static_cast<int>(std::ranges::count_if(rows, &model::TrackRow::withheld)));
 }
 
-bool MainWindow::saveCsv(const QString& path, const std::string& csv)
+bool MainWindow::saveCsv(const QString& path, const std::string& csv, int withheld)
 {
-    QSaveFile file(path);
-    const auto size = static_cast<qint64>(csv.size());
-    if (!file.open(QIODevice::WriteOnly) || file.write(csv.data(), size) != size || !file.commit())
+    // Like the other saves, so that an open that finishes meanwhile waits (completeAfterSave).
+    if (m_Saving)
+        return false;
+    m_Saving = true;
+    struct Result
     {
-        statusBar()->showMessage(tr("Could not save the measurements."));
+        bool saved = false;
+        std::optional<DestinationCheck> refusal = std::nullopt;
+    };
+    // On the save worker: checking a destination can read a whole file (checkDestination).
+    bool alive = true;
+    QEventLoop loop;
+    connect(this, &QObject::destroyed, &loop, [&alive] { alive = false; });
+    QFutureWatcher<Result> watcher;
+    connect(&watcher, &QFutureWatcher<Result>::finished, &loop, &QEventLoop::quit);
+    watcher.setFuture(QtConcurrent::run(m_SavePool,
+                                        [path, csv]() -> Result
+                                        {
+                                            try
+                                            {
+                                                // Refuse before writing anything, then hold the permit while replacing.
+                                                requireUnprotectedDestination(path);
+                                                QSaveFile file(path);
+                                                const auto size = static_cast<qint64>(csv.size());
+                                                if (!file.open(QIODevice::WriteOnly) || file.write(csv.data(), size) != size)
+                                                    return {};
+                                                const ReplacementPermit permit(path);
+                                                return {.saved = file.commit()};
+                                            }
+                                            catch (const ProtectedDestinationError& error)
+                                            {
+                                                return {.refusal = error.reason()};
+                                            }
+                                            catch (const std::exception&)
+                                            {
+                                                return {};
+                                            }
+                                        }));
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
+    if (!alive)
+        return false;
+    finishSaving();
+    const auto result = watcher.result();
+    if (!result.saved)
+    {
+        statusBar()->showMessage(result.refusal ? LostDataText::refusedDestination(*result.refusal, path)
+                                                : tr("Could not save the measurements."));
         return false;
     }
-    statusBar()->showMessage(tr("Measurements exported."));
+    if (withheld > 0)
+        statusBar()->showMessage(tr("Measurements exported. %n track(s) with lost data were not included.", nullptr, withheld));
+    else
+        statusBar()->showMessage(tr("Measurements exported."));
     return true;
 }
 
@@ -2754,6 +3097,7 @@ void MainWindow::displayFrame(const ImageFrame& frame, const QString& failureMes
         m_EditAxes->setChecked(false);
     }
     m_DisplayedFrame = frame;
+    m_Inspector->showFrame(frame.number);
     m_Calibrate->setEnabled(!frame.image.isNull());
     m_EditAxes->setEnabled(!frame.image.isNull());
     m_MeasureDistance->setEnabled(!frame.image.isNull());

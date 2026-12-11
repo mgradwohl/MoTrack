@@ -1,4 +1,5 @@
 #include "image_sequence.hpp"
+#include "inspector_input.hpp"
 #include "main_window.hpp"
 #include "paired_save.hpp"
 #include "reduced_documents.hpp"
@@ -15,6 +16,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QInputDialog>
+#include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
 #include <QLockFile>
@@ -56,37 +58,11 @@ void put(const QString& path, const QByteArray& data)
         throw std::runtime_error("Could not write paired workspace fixture.");
 }
 
+using motrack::test::commitInspector;
+
 bool editMass(motrack::MainWindow& window, double value)
 {
-    auto* action = window.findChild<QAction*>("setPointMassValue");
-    if (!action || !action->isEnabled())
-        return false;
-    QTimer watchdog;
-    watchdog.setSingleShot(true);
-    QObject::connect(&watchdog,
-                     &QTimer::timeout,
-                     &window,
-                     []
-                     {
-                         if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
-                             dialog->reject();
-                     });
-    watchdog.start(2000);
-    bool accepted = false;
-    QTimer::singleShot(0,
-                       &window,
-                       [&]
-                       {
-                           if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
-                           {
-                               if (auto* field = dialog->findChild<QLineEdit*>("numberInput"))
-                                   field->setText(QLocale().toString(value));
-                               accepted = true;
-                               dialog->accept();
-                           }
-                       });
-    action->trigger();
-    return accepted;
+    return motrack::test::editMass(window, value);
 }
 
 TEST(PairedWorkspace, SavesIndexedMovieEditsAndNativeCompanionAfterSourceRemoval)
@@ -211,20 +187,8 @@ TEST(PairedWorkspace, SavesImageAndMovieVectorAuthoringThroughDesktopHistory)
             ASSERT_TRUE(
                 QTest::qWaitFor([canvas, exportArchive] { return canvas->accessibleName() == "Frame 0" && exportArchive->isEnabled(); }));
             create->trigger();
-            bool named = false;
-            QTimer::singleShot(0,
-                               &window,
-                               [&]
-                               {
-                                   if (auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget()))
-                                   {
-                                       dialog->setTextValue(QString::fromUtf8("media vector β"));
-                                       named = true;
-                                       dialog->accept();
-                                   }
-                               });
             rename->trigger();
-            ASSERT_TRUE(named);
+            ASSERT_TRUE(commitInspector(window, "inspector.vector.name", QString::fromUtf8("media vector β")));
             ASSERT_TRUE(canvas->pick({0, 0}, true));
             ASSERT_TRUE(canvas->pick({4, 4}, true));
             remove->trigger();
@@ -275,20 +239,8 @@ TEST(PairedWorkspace, SavesMovieTrackCreationRenameAndDeletionThroughDesktopHist
         ASSERT_TRUE(plot && canvas && create && rename && remove && undo && redo);
         ASSERT_TRUE(QTest::qWaitFor([plot] { return plot->accessibleName().endsWith("Time (s)"); }));
         create->trigger();
-        bool named = false;
-        QTimer::singleShot(0,
-                           &window,
-                           [&]
-                           {
-                               if (auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget()))
-                               {
-                                   dialog->setTextValue(QString::fromUtf8("new movie β"));
-                                   named = true;
-                                   dialog->accept();
-                               }
-                           });
         rename->trigger();
-        ASSERT_TRUE(named);
+        ASSERT_TRUE(commitInspector(window, "inspector.point-mass.name", QString::fromUtf8("new movie β")));
         ASSERT_TRUE(editMass(window, 4));
         ASSERT_TRUE(canvas->pick({8, 4}, true));
         remove->trigger();

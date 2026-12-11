@@ -1,4 +1,5 @@
 #include "archive_fixture.hpp"
+#include "inspector_input.hpp"
 #include "main_window.hpp"
 #include "reduced_documents.hpp"
 #include "track_identity.hpp"
@@ -8,6 +9,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QCoreApplication>
 #include <QDialog>
 #include <QDir>
 #include <QFile>
@@ -35,6 +37,7 @@
 #include <QWindow>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <functional>
 #include <limits>
 #include <stdexcept>
@@ -83,35 +86,7 @@ motrack::MainWindow* editor(motrack::WorkspaceWindow& window)
 bool editMass(motrack::WorkspaceWindow& window, double mass)
 {
     auto* view = editor(window);
-    auto* action = view->findChild<QAction*>("setPointMassValue");
-    if (!action || !action->isEnabled())
-        return false;
-    bool accepted = false;
-    QTimer watchdog;
-    watchdog.setSingleShot(true);
-    QObject::connect(&watchdog,
-                     &QTimer::timeout,
-                     &window,
-                     []
-                     {
-                         if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
-                             dialog->reject();
-                     });
-    watchdog.start(2000);
-    QTimer::singleShot(0,
-                       &window,
-                       [&]
-                       {
-                           if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
-                           {
-                               if (auto* field = dialog->findChild<QLineEdit*>("numberInput"))
-                                   field->setText(QLocale().toString(mass));
-                               accepted = true;
-                               dialog->accept();
-                           }
-                       });
-    action->trigger();
-    return accepted;
+    return view != nullptr && motrack::test::editMass(*view, mass);
 }
 
 // Respond to real modal controls; keep a bounded fallback if an unexpected dialog is shown.
@@ -256,6 +231,33 @@ TEST(WorkspaceShell, ArchiveTabsAreLazyAndHiddenEditsSaveOnceWithTheWholeSource)
     EXPECT_TRUE(window.context()->session().isModified(source));
     EXPECT_DOUBLE_EQ(motrack::test::reduced(window.context()->session().project(documents[1])).pointMasses.front().mass, 9);
     EXPECT_FALSE(window.hideDocument(documents[1]));
+}
+
+TEST(WorkspaceShell, ReportsStepsSavedWithoutAPosition)
+{
+    // Tracker shows no mark for these steps; MoTrack says how many it ignored (#229).
+    QTemporaryDir temporary;
+    QFile original(fixture());
+    ASSERT_TRUE(original.open(QIODevice::ReadOnly));
+    auto bytes = original.readAll();
+    const QByteArray y(R"(<property name="y" type="double">16.0</property>)");
+    ASSERT_TRUE(bytes.contains(y));
+    bytes.replace(y, R"(<property name="y" type="double">NaN</property>)");
+    ASSERT_TRUE(QDir(temporary.path()).mkdir("images"));
+    for (int frame = 0; frame < 4; ++frame)
+    {
+        const auto image = QString("images/frame%1.png").arg(frame);
+        ASSERT_TRUE(QFile::copy(fixture("linked-images/") + image, temporary.filePath(image)));
+    }
+    const auto path = temporary.filePath("nan-step.trk");
+    QFile copy(path);
+    ASSERT_TRUE(copy.open(QIODevice::WriteOnly) && copy.write(bytes) == bytes.size());
+    copy.close();
+    motrack::WorkspaceWindow window;
+    window.show();
+    ASSERT_TRUE(openProject(window, path));
+    const auto opened = window.statusBar()->currentMessage();
+    EXPECT_TRUE(opened.contains("1 saved step(s) without a position were ignored.")) << opened.toStdString();
 }
 
 TEST(WorkspaceShell, ReportsSkippedArchiveMembersOnOpenAndTheirOmissionOnSave)
@@ -617,6 +619,45 @@ TEST(WorkspaceShell, RawImagesAndMoviesOpenWithoutBecomingSaveDestinations)
     EXPECT_THROW((void)motrack::prepareWorkspaceImages({image, "missing.png"}, 25), motrack::ProjectError);
     auto unknown = motrack::prepareWorkspaceImages({image}, 0);
     EXPECT_FALSE(motrack::test::reduced(unknown.document->document.project).clip.frameDurationMs);
+}
+
+TEST(WorkspaceShell, AMovieCutShortSaysSoInItsTab)
+{
+    // The application opens movies through the workspace, whose views adopt the index instead of building their own.
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    QFile whole(QString::fromUtf8(MOTRACK_FIXTURES) + "/media/h264-avi.avi");
+    ASSERT_TRUE(whole.open(QIODevice::ReadOnly));
+    const auto path = temporary.filePath("cut.avi");
+    QFile cut(path);
+    ASSERT_TRUE(cut.open(QIODevice::WriteOnly));
+    ASSERT_EQ(cut.write(whole.read(7013)), 7013); // #415: keeps 6 frames and leaves out a damaged 7th.
+    cut.close();
+
+    motrack::WorkspaceWindow window;
+    window.show();
+    QSignalSpy opened(window.context().get(), &motrack::WorkspaceContext::inputOpened);
+    ASSERT_TRUE(window.openMovie(path));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1; }));
+    // Each view has its own status bar and note.
+    const auto first = window.findChildren<QLabel*>("movieCutNotice");
+    ASSERT_EQ(first.size(), 1);
+    auto* notice = first.front();
+    EXPECT_FALSE(notice->isHidden());
+    EXPECT_EQ(
+        notice->text(),
+        QCoreApplication::translate("MainWindow", "This video seems to be cut short: MoTrack shows its %n complete frame(s).", nullptr, 6));
+    EXPECT_EQ(window.context()->session().document(currentDocument(window)).movieFrameTimes.size(), 6U);
+
+    // A whole movie's tab has no note, and the cut one keeps its own.
+    ASSERT_TRUE(window.openMovie(fixture("linked-mov/constant-rate.mov")));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 2; }));
+    const auto notices = window.findChildren<QLabel*>("movieCutNotice");
+    ASSERT_EQ(notices.size(), 2);
+    const auto other = std::ranges::find_if(notices, [&](const QLabel* label) { return label != notice; });
+    ASSERT_NE(other, notices.end());
+    EXPECT_TRUE((*other)->isHidden());
+    EXPECT_FALSE(notice->isHidden());
 }
 
 TEST(WorkspaceShell, OpenControlsBoundAndCancelOnlyTheirOwnRequestWhileFailuresKeepEdits)

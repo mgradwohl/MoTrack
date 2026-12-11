@@ -413,6 +413,56 @@ squares, 1e−4 for linear standard errors and 5 % for nonlinear ones, which the
 finite δ rather than by linearization. Chaotic cases carry no expectation, nor do the damped-sine outlier and
 fixed-offset fits, which do not converge from Tracker's own initial guess.
 
+## Exponential studies
+
+The oracle covers a few cases of each fit. Changes to how the Corrected dialect fits `A*exp(B*x)+C`
+([#426](https://github.com/mgradwohl/MoTrack/issues/426)) are also checked on thousands of seeded data sets by
+[`tools/fit_study/fit_study.cpp`](../tools/fit_study/fit_study.cpp), a development tool outside the default
+build and coverage. It fits through the public `fitCurve` and needs GCC's libquadmath:
+
+```bash
+cmake --preset release -B build/study -DMOTRACK_BUILD_FIT_STUDY=ON
+cmake --build build/study --target motrack_fit_study
+build/study/motrack_fit_study --out main.tsv      # options: --study users|edge|fixed|all, --seed N, --limit N
+```
+
+- **Studies** (seed 426 by default):
+  - *users* (2,160 fits): users' values over y offsets up to 10⁹, rates, amplitudes, sizes, noise and missing
+    rows.
+  - *edge* (1,120): almost level lines with three decimals at x offsets up to 10⁵, and curves at x offsets from
+    −300 to 1000, each fitted from scratch and refitted from that result.
+  - *fixed* (3,600): every mask of fixed parameters with right and wrong fixed values, from scratch and from a
+    user's start, x from 0 or 15, in three units.
+- **Reference.** Each fit is compared with its own minimum in binary128. For each rate the free A and C have a closed
+  form. The rate is searched on a logarithmic grid of |B|·range from 10⁻¹¹ to 10⁴ on both sides, refined by golden
+  section, and the limits of infinitely fast growth or decay are included. Only points that double parameters can
+  reach count: exp(B·x) may not overflow a double at any x, and A must be a finite double that has not underflowed.
+  Where the binary128 minimum lies beyond that, as for almost level lines far from x = 0, the reference is the best
+  point on that boundary, so both runs may get such fits wrong, and only the rule against ending further from the
+  minimum compares them. The tool first checks that it reproduces two minima computed with 60 digits, an exact fit
+  with A, B and C free, and a fast-decay limit.
+- **Wrong** means reported as `Fitted` while the sum of squares exceeds the minimum's by more than both of these:
+  1 % of the residual variance at the minimum, SS<sub>min</sub>/(n − free parameters), and an amount whose root mean
+  square is 10⁻⁶ of the range of y. A `Fitted` curve that isn't finite is wrong too. A fit that the tool can't judge,
+  because of data that isn't finite or no finite minimum, is `invalid`.
+
+[`tools/fit_study/compare.py`](../tools/fit_study/compare.py) matches two runs fit by fit and exits with 1 when the
+second run:
+
+- gets a fit wrong that the first doesn't;
+- refuses a fit that the first gets right, unless only a limit, and no finite rate, is the minimum;
+- ends a fit that both get wrong further from the minimum by more than the rule allows.
+
+It also fails when the comparison is not valid:
+
+- a fit is in only one run;
+- a fit's data differ between the runs;
+- a run didn't finish;
+- either run has an `invalid` fit.
+
+Run both with the same options on the same platform and toolchain: the data use the C library's `exp`, `log`, `sin`
+and `cos`.
+
 ## Binding for slice I4
 
 - **User fits.** Compile the Fit Builder expression with K1 over the variables `{x, parameters…}` (after

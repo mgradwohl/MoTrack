@@ -1,0 +1,31 @@
+{
+    "archiveMember": null,
+    "bindingsKeptForExport": false,
+    "extensions": {
+    },
+    "movie": false,
+    "staleBindings": {
+        "trackOrdinals": [
+            {
+                "kind": "pointMass",
+                "sourceIndex": 0,
+                "trackId": "1"
+            },
+            {
+                "kind": "vector",
+                "sourceIndex": 2,
+                "trackId": "2"
+            },
+            {
+                "kind": "pointMass",
+                "sourceIndex": 3,
+                "trackId": "3"
+            }
+        ]
+    },
+    "trackerBindingsReset": false,
+    "trackerReading": 0,
+    "trackerReadingMigrated": false,
+    "trackerReadingOutdated": true,
+    "trackerSourceRefusal": ""
+}

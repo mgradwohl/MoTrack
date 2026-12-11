@@ -158,6 +158,7 @@ enum class CommandErrorCode : std::uint8_t
     InvalidObject,   ///< An inserted object of the wrong state, class, role or binding, or a duplicate singleton.
     InvalidPosition, ///< An insertion position past the end, or a track position given or missing wrongly.
     NotRemovable,    ///< The panel, or a singleton bound to the baseline.
+    Withheld,        ///< The target, or the inserted object, is withheld (`UnknownState::withheld`). Undo and redo too.
     TimingInvariant, ///< The clip's constant timing or its timing-provider guard would not hold.
     NameInUse,       ///< Another live track already has the name a new command gives a track (`trackLabelInUse`).
     GraphRefused,    ///< The dependency graph refused a change, for example a new edge that closes a cycle.

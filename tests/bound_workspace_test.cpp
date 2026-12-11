@@ -1,3 +1,4 @@
+#include "inspector_input.hpp"
 #include "main_window.hpp"
 #include "reduced_documents.hpp"
 #include "template_tracker.hpp"
@@ -111,35 +112,7 @@ motrack::WorkspaceSession::OpenedSource addTrackingExperiment(motrack::Workspace
 
 bool editMass(motrack::MainWindow& view, double mass)
 {
-    auto* action = view.findChild<QAction*>("setPointMassValue");
-    if (!action || !action->isEnabled())
-        return false;
-    bool accepted = false;
-    QTimer watchdog;
-    watchdog.setSingleShot(true);
-    QObject::connect(&watchdog,
-                     &QTimer::timeout,
-                     &view,
-                     []
-                     {
-                         if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
-                             dialog->reject();
-                     });
-    watchdog.start(2000);
-    QTimer::singleShot(0,
-                       &view,
-                       [&]
-                       {
-                           if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
-                           {
-                               if (auto* field = dialog->findChild<QLineEdit*>("numberInput"))
-                                   field->setText(QLocale().toString(mass));
-                               accepted = true;
-                               dialog->accept();
-                           }
-                       });
-    action->trigger();
-    return accepted;
+    return motrack::test::editMass(view, mass);
 }
 
 TEST(BoundWorkspace, IndependentViewsKeepPlayheadsHistoriesAndSaveDestinations)

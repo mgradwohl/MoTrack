@@ -1,5 +1,6 @@
 #pragma once
 
+#include "missing_data.hpp"
 #include "tracker_tabset.hpp"
 #include "workspace_input.hpp"
 #include "workspace_services.hpp"
@@ -51,7 +52,9 @@ class WorkspaceContext final : public QObject
     void inputOpened(QUuid request, QUuid source, QList<QUuid> documents, QList<motrack::UnreadableProject> unreadableProjects);
     /// A Tracker tabset owns no source; observers open its resolved items in order.
     void tabsetOpened(QUuid request, QString tabset, const std::vector<motrack::TabsetItem>& items);
-    void inputFailed(QUuid request, QString diagnostic);
+    /// `missing` lists what a native project lost that it cannot be opened without (MissingDataError); it is empty for
+    /// every other failure, whose diagnostic is then the only explanation.
+    void inputFailed(QUuid request, QString diagnostic, const std::vector<motrack::MissingData>& missing);
     void inputCancelled(QUuid request);
 
   private:

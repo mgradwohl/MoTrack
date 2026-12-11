@@ -77,8 +77,8 @@ TEST(WorkspaceStorage, OpensTheDeepestJsonOnASmallStackAndRefusesDeeper)
     // Qt parses nested JSON recursively, which can overflow a worker's stack before Qt's own limit (#441).
     QTemporaryDir temporary;
     const auto path = temporary.filePath("deep.motrack");
-    motrack::writeWorkspaceDocument(path, {});
-    QFile file(path);
+    // An earlier version, whose reader ignores unknown keys. Version 7 refuses them; NativeDocument's test covers it.
+    QFile file(QString::fromUtf8(MOTRACK_FIXTURES) + "/native/v5-plain.motrack");
     ASSERT_TRUE(file.open(QIODevice::ReadOnly));
     const auto saved = file.readAll();
     file.close();

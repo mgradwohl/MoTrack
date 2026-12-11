@@ -117,13 +117,15 @@ std::vector<TrackRow> trackRows(const TrackerDocument& document)
     for (const auto& [place, object] : tracks)
     {
         const auto family = object->family();
+        const auto* unknown = std::get_if<UnknownState>(object->value.get());
         rows.push_back({.id = object->id,
                         .family = family,
                         .className = object->className,
                         .label = graphLabel(*object).value_or(std::string()),
                         .kind = family == Family::Unknown ? TrackRowKind::Preserved : TrackRowKind::Typed,
                         .group = trackRowGroup(object->className),
-                        .danglingReference = danglingReference(document.graph(), object->id)});
+                        .danglingReference = danglingReference(document.graph(), object->id),
+                        .withheld = unknown != nullptr && unknown->withheld});
     }
     // The groups in the enumeration's order: user tracks, tools, unlisted.
     std::ranges::stable_sort(rows, {}, &TrackRow::group);

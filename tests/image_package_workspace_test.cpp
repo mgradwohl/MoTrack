@@ -1,4 +1,5 @@
 #include "image_sequence.hpp"
+#include "inspector_input.hpp"
 #include "main_window.hpp"
 #include "paired_save.hpp"
 #include "reduced_documents.hpp"
@@ -54,35 +55,7 @@ void put(const QString& path, const QByteArray& data)
 
 bool editMass(motrack::MainWindow& window, double value)
 {
-    auto* action = window.findChild<QAction*>("setPointMassValue");
-    if (!action || !action->isEnabled())
-        return false;
-    QTimer watchdog;
-    watchdog.setSingleShot(true);
-    QObject::connect(&watchdog,
-                     &QTimer::timeout,
-                     &window,
-                     []
-                     {
-                         if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
-                             dialog->reject();
-                     });
-    watchdog.start(2000);
-    bool accepted = false;
-    QTimer::singleShot(0,
-                       &window,
-                       [&]
-                       {
-                           if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
-                           {
-                               if (auto* field = dialog->findChild<QLineEdit*>("numberInput"))
-                                   field->setText(QLocale().toString(value));
-                               accepted = true;
-                               dialog->accept();
-                           }
-                       });
-    action->trigger();
-    return accepted;
+    return motrack::test::editMass(window, value);
 }
 
 TEST(ImagePackageWorkspace, ExportsIndexedMovWithoutChangingSaveStateAndReopensWithoutOriginalMedia)

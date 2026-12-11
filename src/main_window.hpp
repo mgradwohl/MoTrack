@@ -2,7 +2,9 @@
 
 #include "document_session.hpp"
 #include "image_sequence.hpp"
+#include "inspector/field_editors.hpp"
 #include "legacy_project.hpp"
+#include "missing_data.hpp"
 #include "template_tracker.hpp"
 #include "track_edits.hpp"
 #include "track_list_model.hpp"
@@ -26,11 +28,14 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
+#include <vector>
 
 class QLabel;
 class QAction;
 class QCloseEvent;
 class QCheckBox;
+class QDockWidget;
 class QComboBox;
 class QListView;
 class QPoint;
@@ -44,6 +49,7 @@ namespace motrack
 
 class VideoCanvas;
 class PositionPlot;
+class InspectorPanel;
 
 class MainWindow final : public QMainWindow
 {
@@ -62,6 +68,8 @@ class MainWindow final : public QMainWindow
     bool saveWorkspace(const QString& path);
     /// Normal Save action, including whole-source paired saving and recovery prompts in a workspace.
     bool saveCurrentWorkspace();
+    /// Commits text typed in the inspector that shows no problem, before a command that reads the document.
+    void commitTypedInput();
     bool saveTrackerProject(const QString& path, bool recoverPending = false);
     bool exportTrackerArchive(const QString& path);
     /// Shared services outlive every borrowing view; default construction creates one workspace owner.
@@ -90,6 +98,8 @@ class MainWindow final : public QMainWindow
     [[nodiscard]] const model::ObjectSlot* requireTrack(const std::optional<TrackKey>& key, bool TrackActions::* action);
     /// Why a command was refused, for the user. Never the command's own text, which is not translated.
     [[nodiscard]] static QString refusalText(const model::CommandError& error);
+    /// Why a track may not be renamed to @p name, naming the rule it breaks (#401).
+    [[nodiscard]] static QString trackNameRefusalText(std::string_view name);
     /// What the status bar says when an action's document, track or value has changed since the action started.
     [[nodiscard]] static QString staleText();
     [[nodiscard]] bool viewModified() const;
@@ -107,6 +117,12 @@ class MainWindow final : public QMainWindow
     [[nodiscard]] static PreparedProject prepareProject(const QString& path, const std::atomic_bool* cancelled);
     bool applyProject(const QString& path, PreparedProject prepared, const std::atomic_bool* cancelled);
     void cancelProjectOpen();
+    /// Reports a project that lost data it cannot be opened without, and what it lost (MissingDataError).
+    void refuseLostData(const std::vector<MissingData>& missing);
+    /// Explains the open project's damage (LostDataText::summary), built when it is asked for.
+    void showLostData();
+    /// Whether every Tracker export of the open project is refused because of lost data (LostDataText::notice).
+    [[nodiscard]] bool trackerExportRefused() const;
     /// Defer owned open results during a save. Each completion must recheck its cancellation flag.
     void completeAfterSave(std::function<void()> completion);
     void displayStep(int step);
@@ -114,6 +130,8 @@ class MainWindow final : public QMainWindow
     void displayFrame(const ImageFrame& frame, const QString& failureMessage, bool advanceTracking = true);
     void requestMovieFrame(int frame);
     void scheduleMovieIndex(const QString& path, bool standalone);
+    /// Shows or hides the note that the open movie's file seems cut short (MovieIndex::cut).
+    void showMovieCut(const std::optional<MovieCut>& cut);
     void setPlaying(bool playing);
     void schedulePlayback();
     void startAutoTracking();
@@ -133,7 +151,8 @@ class MainWindow final : public QMainWindow
     bool chooseArchivePath();
     bool saveTrackerWithRecoveryPrompt(const QString& path);
     void finishSaving();
-    bool saveCsv(const QString& path, const std::string& csv);
+    /// `withheld`: tracks with lost data that the file leaves out, which only the window can report.
+    bool saveCsv(const QString& path, const std::string& csv, int withheld = 0);
     /// Brings every view to the live document. After an undo or redo, `replayed` is what the step affected, so that a
     /// track it restored becomes the selected one.
     void refreshEditViews(std::span<const model::AffectedObject> replayed = {});
@@ -146,10 +165,20 @@ class MainWindow final : public QMainWindow
     /// Gives a track's frame the mark or sample `after`, or none, when it still holds `before`. False, with the reason in
     /// the status bar and nothing changed, when the edit is refused. True without an edit when it holds `after` already.
     bool writeFrame(const TrackKey& key, int frame, const model::CommandValue& before, const model::CommandValue& after);
-    // Each takes its key by value: the menu or dialog that asks for it can be gone before it returns.
+    // Each takes its key by value: the menu that asks for it can be gone before it returns.
+    /// Selects the track and puts the keyboard focus in the inspector's editor of `field`, when it allows `action`.
+    void focusTrackField(std::optional<TrackKey> key, std::string_view field, bool TrackActions::* action);
     void renameTrack(std::optional<TrackKey> key);
     void setTrackMass(std::optional<TrackKey> key);
     void removeTrack(std::optional<TrackKey> key);
+    /// Applies an inspector edit to the track that `key` names: the empty text, or why it was refused.
+    [[nodiscard]] QString commitField(const TrackKey& key, const model::SetField& command);
+    /// Shows the selected track and the displayed frame in the inspector.
+    void updateInspector();
+    /// The panel's unit labels.
+    [[nodiscard]] UnitLabels unitLabels() const;
+    /// Names Undo and Redo after the step each would take.
+    void nameUndoActions();
     /// Opens the menu of the list's row at a position in the list. Its actions keep the key of that row's track.
     void showTrackMenu(const QPoint& position);
     void removeCurrentMark();
@@ -198,10 +227,14 @@ class MainWindow final : public QMainWindow
     QAction* m_MeasureAngle;
     TrackSelection* m_Tracks; ///< The rows and the selected track, shown by the list and the toolbar's track box.
     QListView* m_TrackList;
+    InspectorPanel* m_Inspector;
+    QDockWidget* m_InspectorDock;
     QComboBox* m_PlotQuantity;
     QCheckBox* m_FitLine;
     QLabel* m_FitSummary;
+    QToolButton* m_ShowLostData = nullptr;
     QLabel* m_SourceNotice; ///< Persistent note about the open document's Tracker source.
+    QLabel* m_MovieNotice;  ///< Persistent note that the open movie's file seems cut short (#415).
     PositionPlot* m_Plot;
     DocumentSession m_Session;
     std::shared_ptr<WorkspaceContext> m_Workspace;

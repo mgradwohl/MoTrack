@@ -57,12 +57,13 @@ std::optional<QUuid> WorkspaceContext::beginOpen(std::function<PreparedWorkspace
     const auto request = QUuid::createUuid();
     const auto cancelled = std::make_shared<std::atomic_bool>(false);
     const auto input = std::make_shared<PreparedWorkspaceInput>();
+    const auto missing = std::make_shared<std::vector<MissingData>>(); // Written by the worker, read after it finished.
     auto* watcher = new QFutureWatcher<QString>(this);
     m_Opening.insert(request, cancelled);
     connect(watcher,
             &QFutureWatcher<QString>::finished,
             this,
-            [this, watcher, request, cancelled, activation, input]
+            [this, watcher, request, cancelled, activation, input, missing]
             {
                 auto diagnostic = watcher->result();
                 watcher->deleteLater();
@@ -99,17 +100,22 @@ std::optional<QUuid> WorkspaceContext::beginOpen(std::function<PreparedWorkspace
                     Q_EMIT inputOpened(request, opened->source, documents, unreadable);
                 }
                 else
-                    Q_EMIT inputFailed(request, diagnostic);
+                    Q_EMIT inputFailed(request, diagnostic, *missing);
             });
     try
     {
         watcher->setFuture(QtConcurrent::run(&m_Services->analysisPool(),
-                                             [prepare = std::move(prepare), cancelled, input]
+                                             [prepare = std::move(prepare), cancelled, input, missing]
                                              {
                                                  try
                                                  {
                                                      *input = prepare(cancelled.get());
                                                      return QString{};
+                                                 }
+                                                 catch (const MissingDataError& error)
+                                                 {
+                                                     *missing = error.missing();
+                                                     return QString::fromUtf8(error.what());
                                                  }
                                                  catch (const std::exception& error)
                                                  {

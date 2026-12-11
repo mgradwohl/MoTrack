@@ -6,6 +6,8 @@
 #include "workspace_document.hpp"
 
 #include <QHash>
+#include <QJsonObject>
+#include <QJsonValue>
 #include <QString>
 
 #include <cstdint>
@@ -152,6 +154,9 @@ struct ReducedWorkspaceDocument
     bool trackerReadingMigrated = false;
     std::string trackerSourceRefusal = {};
     std::shared_ptr<const MovieTimeline> movieTimeline = {};
+    /// Native version 7's stale bindings and extension data, carried so that a round trip through this shape keeps them.
+    QJsonValue staleBindings = QJsonValue::Null;
+    QJsonObject nativeExtensions = {};
 
     // NOLINTNEXTLINE(google-explicit-constructor,hicpp-explicit-conversions): the application takes it as its own type.
     [[nodiscard]] operator WorkspaceDocument() const
@@ -171,6 +176,8 @@ struct ReducedWorkspaceDocument
         document.trackerReadingMigrated = trackerReadingMigrated;
         document.trackerSourceRefusal = trackerSourceRefusal;
         document.movieTimeline = movieTimeline;
+        document.staleBindings = staleBindings;
+        document.nativeExtensions = nativeExtensions;
         return workspaceDocument(project, trackerSource, std::move(document), trackerBindingsReset);
     }
 };
@@ -194,7 +201,9 @@ struct ReducedWorkspaceDocument
             .trackerReadingOutdated = document.trackerReadingOutdated,
             .trackerReadingMigrated = document.trackerReadingMigrated,
             .trackerSourceRefusal = document.trackerSourceRefusal,
-            .movieTimeline = document.movieTimeline};
+            .movieTimeline = document.movieTimeline,
+            .staleBindings = document.staleBindings,
+            .nativeExtensions = document.nativeExtensions};
 }
 
 /// Where a state that must not be saved is refused since B2.4a.

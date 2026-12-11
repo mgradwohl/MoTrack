@@ -58,6 +58,8 @@ struct TrackActions
 /// The enablement table: what each family allows. Nothing for a preserved track or tool. A slice that types another
 /// family adds its line here.
 [[nodiscard]] TrackActions trackActions(model::Family family) noexcept;
+/// Whether a track is withheld because part of its data was lost (`model::UnknownState::withheld`). It has no actions.
+[[nodiscard]] bool isWithheld(const model::ObjectSlot& track) noexcept;
 
 /// The rows the track list shows: `model::trackRows` without the unlisted ones. Tracker's Select menu never lists a
 /// perspective track either.
@@ -98,8 +100,8 @@ class TrackListModel final : public QAbstractListModel
     /// The row that shows a track now, or -1; always -1 for a key of another document or assignment.
     [[nodiscard]] int rowOf(const TrackKey& key) const;
 
-    /// What the list and the status bar say about a track that no command edits.
-    [[nodiscard]] static QString readOnlyReason();
+    /// What the list and the status bar say about a track that no command edits; a withheld track has its own reason.
+    [[nodiscard]] static QString readOnlyReason(bool withheld = false);
 
   private:
     [[nodiscard]] static QString text(const model::TrackRow& row);

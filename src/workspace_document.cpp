@@ -6,6 +6,7 @@
 #include "measurements.hpp"
 #include "model/commands.hpp"
 #include "model/tracker_loaders.hpp"
+#include "native_document.hpp"
 #include "track_identity.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_import.hpp"
@@ -38,7 +39,8 @@ namespace motrack
 namespace
 {
 
-constexpr int DOCUMENT_VERSION = 5;
+/// The last version that stores the reduced model. Version 7 stores the typed document (native_document.hpp).
+constexpr int LAST_REDUCED_VERSION = 5;
 
 void require(bool valid)
 {
@@ -97,16 +99,6 @@ std::vector<std::string> strings(const QJsonValue& value)
     return result;
 }
 
-QJsonArray writeStrings(const std::vector<std::string>& values)
-{
-    QJsonArray result;
-    for (const auto& value : values)
-    {
-        result.append(QString::fromStdString(value));
-    }
-    return result;
-}
-
 std::optional<std::vector<TrackSourceBinding>> readBindings(const QJsonValue& value)
 {
     if (value.isNull())
@@ -123,23 +115,6 @@ std::optional<std::vector<TrackSourceBinding>> readBindings(const QJsonValue& va
         result.push_back({.trackId = identity(binding.value("trackId")),
                           .sourceIndex = static_cast<std::size_t>(integer(binding.value("sourceIndex"), 0)),
                           .kind = kind == "pointMass" ? TrackKind::PointMass : TrackKind::Vector});
-    }
-    return result;
-}
-
-QJsonValue writeBindings(const std::optional<std::vector<TrackSourceBinding>>& bindings)
-{
-    if (!bindings)
-    {
-        return QJsonValue::Null;
-    }
-    QJsonArray result;
-    for (const auto& binding : *bindings)
-    {
-        require(std::in_range<int>(binding.sourceIndex));
-        result.append(QJsonObject{{"trackId", QString::fromStdString(std::to_string(binding.trackId))},
-                                  {"sourceIndex", static_cast<int>(binding.sourceIndex)},
-                                  {"kind", binding.kind == TrackKind::PointMass ? "pointMass" : "vector"}});
     }
     return result;
 }
@@ -173,34 +148,6 @@ std::optional<TrackerSource> readTrackerSource(const QJsonValue& value, int vers
     return result;
 }
 
-QJsonValue writeTrackerSource(const std::optional<TrackerSource>& source, const LegacyProject& project)
-{
-    if (!source)
-    {
-        return QJsonValue::Null;
-    }
-    validateTrackerSource(*source, project);
-    const auto bytes = QByteArray::fromRawData(source->xml.data(), static_cast<qsizetype>(source->xml.size()));
-    return QJsonObject{{"xmlBase64", QString::fromLatin1(bytes.toBase64())}, {"bindings", writeBindings(source->bindings)}};
-}
-
-QJsonValue writeCalibration(const std::optional<Calibration>& calibration)
-{
-    if (!calibration)
-    {
-        return QJsonValue::Null;
-    }
-    QJsonArray keys;
-    for (const auto& key : calibration->keyframes)
-    {
-        keys.append(QJsonArray{key.frame, key.originX, key.originY, key.angleDegrees, key.scaleX, key.scaleY});
-    }
-    return QJsonObject{{"fixedOrigin", calibration->fixedOrigin},
-                       {"fixedAngle", calibration->fixedAngle},
-                       {"fixedScale", calibration->fixedScale},
-                       {"keys", keys}};
-}
-
 std::optional<Calibration> readCalibration(const QJsonValue& value)
 {
     if (value.isNull())
@@ -224,24 +171,6 @@ std::optional<Calibration> readCalibration(const QJsonValue& value)
                                     .angleDegrees = number(key.at(3)),
                                     .scaleX = number(key.at(4)),
                                     .scaleY = number(key.at(5))});
-    }
-    return result;
-}
-
-QJsonArray writeTracks(const std::vector<PointMass>& tracks)
-{
-    QJsonArray result;
-    for (const auto& track : tracks)
-    {
-        QJsonArray marks;
-        for (const auto& mark : track.marks)
-        {
-            marks.append(QJsonArray{mark.frame, mark.x, mark.y});
-        }
-        result.append(QJsonObject{{"name", QString::fromStdString(track.name)},
-                                  {"marks", marks},
-                                  {"mass", track.mass},
-                                  {"id", QString::fromStdString(std::to_string(track.id))}});
     }
     return result;
 }
@@ -276,22 +205,6 @@ std::vector<PointMass> readTracks(const QJsonValue& value, int version)
             mass.marks.push_back({.frame = frame, .x = number(mark.at(1)), .y = number(mark.at(2))});
         }
         result.push_back(std::move(mass));
-    }
-    return result;
-}
-
-QJsonArray writeVectors(const std::vector<VectorTrack>& tracks)
-{
-    QJsonArray result;
-    for (const auto& track : tracks)
-    {
-        QJsonArray samples;
-        for (const auto& sample : track.samples)
-        {
-            samples.append(QJsonArray{sample.frame, sample.tailX, sample.tailY, sample.componentX, sample.componentY});
-        }
-        result.append(QJsonObject{
-            {"name", QString::fromStdString(track.name)}, {"samples", samples}, {"id", QString::fromStdString(std::to_string(track.id))}});
     }
     return result;
 }
@@ -507,7 +420,9 @@ void migrateTrackerReading(Reduced& reduced, const detail::ImportedTracker& curr
     document.trackerReading = CURRENT_TRACKER_READING;
 }
 
-void validateArchive(const WorkspaceDocument& document)
+} // namespace
+
+void detail::validateDocumentArchive(const WorkspaceDocument& document)
 {
     require(!document.archivePayload || document.archiveReference.empty());
     if (!document.archiveMember)
@@ -525,8 +440,6 @@ void validateArchive(const WorkspaceDocument& document)
         require(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())) == baseline->bytes());
     }
 }
-
-} // namespace
 
 void retainWorkspaceMediaLocations(WorkspaceDocument& document, const QString& sourcePath)
 {
@@ -571,6 +484,10 @@ WorkspaceDocument workspaceDocument(const LegacyProject& project,
     {
         fields.trackerBindingsKept = source->bindings;
     }
+    if (fields.project.associations() != model::Associations::Stale || fields.trackerBindingsKept)
+    {
+        fields.staleBindings = QJsonValue::Null; // Only stale associations keep earlier bindings, in one place.
+    }
     return fields;
 }
 
@@ -603,6 +520,19 @@ std::optional<std::int32_t> indexedMediaExtent(const model::TrackerDocument& pro
     return clip.sourceFrameCount == extent ? std::nullopt : std::optional<std::int32_t>(extent);
 }
 
+bool hasDamage(const WorkspaceDocument& document)
+{
+    return !document.missingData.empty() || document.verification != Verification::Verified;
+}
+
+void requireUndamaged(const WorkspaceDocument& document)
+{
+    if (hasDamage(document))
+    {
+        throw DamagedProjectExportError();
+    }
+}
+
 WorkspaceDocument importTrackerDocument(const QString& path)
 {
     // One bounded snapshot of the file, typed with B1's import policy and its refusals.
@@ -611,23 +541,54 @@ WorkspaceDocument importTrackerDocument(const QString& path)
 
 WorkspaceDocument readWorkspaceDocument(const QString& path, const std::atomic_bool* cancelled)
 {
-    auto storage = readWorkspaceStorage(path, cancelled);
-    return detail::decodeWorkspaceDocument(parseWorkspaceJson(storage.json), std::move(storage.archive));
+    const auto storage = readWorkspaceStorage(path, cancelled);
+    const auto contents = detail::parseNativeStorage(storage, cancelled);
+    auto document = detail::decodeWorkspaceDocument(contents.object, storage.archive, contents.checksum);
+    detail::protectDamagedOriginal(document, path, storage, cancelled);
+    return document;
 }
 
-WorkspaceDocument detail::decodeWorkspaceDocument(const QJsonObject& input, std::shared_ptr<const TrackerArchive> payload)
+void detail::protectDamagedOriginal(WorkspaceDocument& document,
+                                    const QString& path,
+                                    const WorkspaceStorage& storage,
+                                    const std::atomic_bool* cancelled)
 {
+    if (foundDamage(document))
+    {
+        document.protectedOriginal = protectWorkspaceStorage(path, storage, cancelled);
+    }
+}
+
+WorkspaceDocument
+detail::decodeWorkspaceDocument(const QJsonObject& input, std::shared_ptr<const TrackerArchive> payload, ChecksumResult checksum)
+{
+    // A file's own checksum is not part of `input`, and the members of a group have none.
+    require(!input.contains("checksum"));
+    if (input.value("format") == "MoTrack" && !input.contains("kind"))
+    {
+        const auto version = input.value("version").toInt();
+        if (version > NATIVE_DOCUMENT_VERSION)
+        {
+            // Refused before anything is read, so nothing of a newer format is misread or changed.
+            throw ProjectError("This project was saved by a newer MoTrack (format version " + std::to_string(version) +
+                               "). Open it with that version.");
+        }
+        if (version == NATIVE_DOCUMENT_VERSION)
+        {
+            return decodeNativeDocument(input, std::move(payload), checksum);
+        }
+    }
     auto reduced = decodeReducedDocument(input, std::move(payload));
     // Every version opens into a typed document (docs/tracker-document.md, "Reading versions 1-6").
     auto result = workspaceDocument(reduced.project, reduced.source, std::move(reduced.document), reduced.associationsDropped);
-    validateArchive(result);
+    validateDocumentArchive(result);
     return result;
 }
 
 detail::ReducedDocument detail::decodeReducedDocument(const QJsonObject& input, std::shared_ptr<const TrackerArchive> payload)
 {
     const auto version = input.value("version").toInt();
-    require(input.value("format") == "MoTrack" && version >= 1 && version <= DOCUMENT_VERSION && !input.contains("kind"));
+    require(input.value("format") == "MoTrack" && version >= 1 && version <= LAST_REDUCED_VERSION && !input.contains("kind"));
     ReducedDocument reduced;
     auto& result = reduced.document;
     if (version >= 5)
@@ -656,6 +617,9 @@ detail::ReducedDocument detail::decodeReducedDocument(const QJsonObject& input, 
         // Version 1 did not preserve source XML. Never imply its lost content can be recovered.
         require(!input.contains("trackerSource"));
     }
+    // The bindings as recorded. Where opening drops them, they stay with the document, ignored, and native version 7
+    // stores them verbatim as `staleBindings` (#317).
+    const auto recorded = source ? source->bindings : std::nullopt;
     // Files written before the reading revision was recorded hold values of revision 0, the reader before #313/#314.
     if (const auto reading = input.value("trackerReading"); !reading.isUndefined())
     {
@@ -850,6 +814,10 @@ detail::ReducedDocument detail::decodeReducedDocument(const QJsonObject& input, 
     }
     // A refused source keeps the reading its stored values follow: this reader cannot check or migrate them.
     reduced.associationsDropped = reduced.associationsDropped || result.trackerReadingOutdated || !result.trackerSourceRefusal.empty();
+    if (recorded && reduced.associationsDropped)
+    {
+        result.staleBindings = staleTrackOrdinals(*recorded);
+    }
     return reduced;
 }
 
@@ -909,61 +877,39 @@ void writeWorkspaceDocument(const QString& path, const WorkspaceDocument& docume
 {
     if (cancelled && *cancelled)
         throw ProjectError("Project save canceled.");
-    const auto bytes = QJsonDocument(detail::encodeWorkspaceDocument(document)).toJson(QJsonDocument::Compact);
-    writeWorkspaceStorage(path, bytes, document.archivePayload, cancelled);
+    writeWorkspaceStorage(path, detail::encodeWorkspaceFile(document, cancelled), document.archivePayload, cancelled);
+}
+
+namespace
+{
+
+QByteArray checkedFile(const QJsonObject& body, const WorkspaceDocument& document, const std::atomic_bool* cancelled)
+{
+    // The writer reads its output back before a file is replaced: bytes that would not reopen as the document they were
+    // written from are never stored. The JSON objects in memory are not enough, because parsing can change or refuse
+    // what they hold. These are the exact bytes that are stored, with their checksum.
+    auto bytes = detail::sealNativeJson(detail::nativeJson(body), document.archivePayload.get(), cancelled);
+    const auto contents = detail::parseNativeStorage({.json = bytes, .archive = document.archivePayload}, cancelled);
+    if (contents.checksum != detail::ChecksumResult::Matches || contents.object.isEmpty() ||
+        !detail::sameNativeDocument(detail::decodeNativeDocument(contents.object, document.archivePayload, contents.checksum), document))
+    {
+        throw ProjectError("This project cannot be saved: its native document would not reopen with the same content.");
+    }
+    return bytes;
+}
+
+} // namespace
+
+QByteArray detail::encodeWorkspaceFile(const WorkspaceDocument& document, const std::atomic_bool* cancelled)
+{
+    return checkedFile(encodeNativeDocument(document), document, cancelled);
 }
 
 QJsonObject detail::encodeWorkspaceDocument(const WorkspaceDocument& document)
 {
-    // Native versions 5 and 6 store the reduced model, serialized from the legacy view until version 7 (B2.5).
-    const auto project = legacyProject(document.project);
-    validateTrackIdentities(project);
-    validateArchive(document);
-    const auto& clip = project.clip;
-    if (clip.frameDurationMs)
-        require(std::isfinite(*clip.frameDurationMs) && *clip.frameDurationMs > 0.0);
-    QJsonArray frameTimes;
-    for (const auto time : document.movieFrameTimes)
-    {
-        frameTimes.append(time);
-    }
-    // The time base describes the frame times, so it is written only with them, and the precision only with it.
-    const auto& timeBase = document.movieTimeBase;
-    const bool writeTimeBase = timeBase.known() && !document.movieFrameTimes.empty();
-    const bool writePrecision = writeTimeBase && timeBase.precisionKnown();
-    const QJsonObject clipObject{{"firstFrame", clip.firstFrame},
-                                 {"stepSize", clip.stepSize},
-                                 {"stepCount", clip.stepCount ? QJsonValue(*clip.stepCount) : QJsonValue::Null},
-                                 {"media", writeStrings(clip.mediaReferences)},
-                                 {"frameDurationMs", clip.frameDurationMs ? QJsonValue(*clip.frameDurationMs) : QJsonValue::Null},
-                                 {"sourceFrameCount", clip.sourceFrameCount ? QJsonValue(*clip.sourceFrameCount) : QJsonValue::Null},
-                                 {"startTimeMs", clip.startTimeMs}};
-    return QJsonObject{
-        {"format", "MoTrack"},
-        {"version", DOCUMENT_VERSION},
-        {"nextTrackId", QString::fromStdString(std::to_string(project.nextTrackId))},
-        {"trackerSource", writeTrackerSource(trackerSourceView(document), project)},
-        {"trackerReading", static_cast<int>(document.trackerReading)},
-        {"trackerVersion", QString::fromStdString(project.version)},
-        {"description", QString::fromStdString(project.description)},
-        {"lengthUnit", QString::fromStdString(project.lengthUnit)},
-        {"massUnit", QString::fromStdString(project.massUnit)},
-        {"timeUnit", QString::fromStdString(project.timeUnit)},
-        {"unsupportedTrackTypes", writeStrings(project.unsupportedTrackTypes)},
-        {"calibration", writeCalibration(project.calibration)},
-        {"pointMasses", writeTracks(project.pointMasses)},
-        {"vectors", writeVectors(project.vectors)},
-        {"movie", document.movie},
-        {"displayOrientation", document.useDisplayOrientation},
-        {"alignMovieToClip", document.alignMovieToClip},
-        {"archive", QString::fromStdString(document.archiveReference)},
-        {"embeddedArchive", static_cast<bool>(document.archivePayload)},
-        {"archiveMember", document.archiveMember ? QJsonValue(QString::fromStdString(*document.archiveMember)) : QJsonValue::Null},
-        {"movieFrameTimes", frameTimes},
-        {"movieTimeBase", writeTimeBase ? QJsonValue(QJsonArray{timeBase.numerator, timeBase.denominator}) : QJsonValue::Null},
-        {"movieTimestampPrecision",
-         writePrecision ? QJsonValue(QJsonArray{timeBase.precisionNumerator, timeBase.precisionDenominator}) : QJsonValue::Null},
-        {"clip", clipObject}};
+    auto body = encodeNativeDocument(document);
+    static_cast<void>(checkedFile(body, document, nullptr));
+    return body;
 }
 
 } // namespace motrack

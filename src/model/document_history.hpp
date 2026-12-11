@@ -81,6 +81,10 @@ class DocumentHistory
     /// within batches included. Empty when there is no such step or it changes nothing (`recordUnchanged`). It describes
     /// the stored command and does not check that the step would be accepted.
     [[nodiscard]] std::vector<AffectedObject> affectedObjects(HistoryStep step) const;
+    /// The command that the next undo or redo applies: the inverse of the entry it undoes, or the command it redoes. Null
+    /// when there is no such step or it changes nothing (`recordUnchanged`). It describes the stored command, as
+    /// `affectedObjects` does, and does not check that the step would be accepted. Valid until the history changes.
+    [[nodiscard]] const Command* stepCommand(HistoryStep step) const noexcept;
     /// `storedValues` of every entry: a size proxy for tests and the benchmark.
     [[nodiscard]] std::size_t storedValues() const noexcept;
 
