@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QHostAddress>
 #include <QHostInfo>
 #include <QMetaEnum>
@@ -416,6 +417,10 @@ class QtTransport::Worker final : public QObject
         int lookup = -1;
         /// Ends the connect phase: the lookup and every address tried.
         QDeadlineTimer deadline{};
+        /// Times the connection to the address in use.
+        QElapsedTimer attempt{};
+        /// How each address before the one in use ended, for the error's detail: "[::1]: ConnectionRefusedError (2 ms)".
+        std::string attempts{};
         bool requestSent = false;
         bool headSent = false;
         bool cancelled = false;
@@ -625,6 +630,7 @@ class QtTransport::Worker final : public QObject
         networkRequest.setSslConfiguration(tls);
 
         auto* reply = m_Manager.get(networkRequest);
+        active.attempt.start();
         active.reply = reply;
         active.requestSent = false;
         active.timedOut = false;
@@ -818,6 +824,7 @@ class QtTransport::Worker final : public QObject
         if (triesNextAddress(found->second))
         {
             auto& active = found->second;
+            noteAttempt(active);
             active.timer->stop();
             active.reply->disconnect(this);
             active.reply->deleteLater();
@@ -829,15 +836,48 @@ class QtTransport::Worker final : public QObject
         }
         auto active = std::move(found->second);
         m_Active.erase(found);
+        if (!active.attempts.empty())
+        {
+            noteAttempt(active);
+        }
         const auto error = result(active);
         release(active);
         active.receiver->finished(error);
     }
 
+    /// Records how the connection to the address in use ended, once more than one address is tried.
+    static void noteAttempt(Active& active)
+    {
+        if (active.address >= active.addresses.size())
+        {
+            return;
+        }
+        const auto& address = active.addresses.at(active.address);
+        const auto text = address.toString().toStdString();
+        const auto shown = address.protocol() == QAbstractSocket::IPv6Protocol ? "[" + text + "]" : text;
+        std::string how = "ended";
+        if (active.timedOut)
+        {
+            how = "timed out";
+        }
+        else if (active.reply != nullptr)
+        {
+            how = networkErrorName(active.reply->error());
+        }
+        active.attempts += (active.attempts.empty() ? "" : "; ") + shown + ": " + how + " (" +
+                           std::to_string(active.attempt.isValid() ? active.attempt.elapsed() : 0) + " ms" +
+                           (active.requestSent ? ", request sent" : "") + ")";
+    }
+
     [[nodiscard]] static std::optional<LibraryError> result(const Active& active)
     {
+        // A failure after more than one address says how each ended.
         const auto error = [&active](ErrorCode code, std::string detail = {})
         {
+            if (!active.attempts.empty())
+            {
+                detail += (detail.empty() ? "" : "; ") + std::string("addresses tried: ") + active.attempts;
+            }
             return LibraryError{.code = code, .host = active.host, .detail = std::move(detail)};
         };
         if (active.offline)

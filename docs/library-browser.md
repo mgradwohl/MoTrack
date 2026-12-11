@@ -495,7 +495,8 @@ server speaks it.
   request then goes to the first checked address, with the name in `Host`, in the certificate check
   (`setPeerVerifyName`) and, measured with Schannel, in server name indication: a certificate for `pinned.test` was
   accepted at 127.0.0.1 for that name and refused for another name at the same address. When a connection fails before
-  the request is sent, the next address is tried. The response's fetch-time class is the class of the address
+  the request is sent, the next address is tried; an error after more than one address lists each address, how it
+  ended and when ("addresses tried: [::1]: ConnectionRefusedError (2 ms); 127.0.0.1: timed out (7500 ms)"). The response's fetch-time class is the class of the address
   connected to. Two limits: a pinned request does not use HTTP/2, because its `:authority` would name the address
   and no test server speaks HTTP/2; and when a proxy applies to the URL, the proxy resolves the name, MoTrack
   resolves nothing, and the class comes from the host's spelling, as before. Only an HTTP or SOCKS5 proxy counts. The

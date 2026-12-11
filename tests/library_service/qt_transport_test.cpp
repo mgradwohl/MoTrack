@@ -740,14 +740,18 @@ TEST(LibraryQtTransport, TriesTheNextAddressOfANameWhenAConnectionFails)
     Consents consents;
     consents.grant(ConsentKind::PlainHttp, "pinned.test");
     consents.grant(ConsentKind::PlainHttp, "nowhere.test");
+    QElapsedTimer clock;
+    clock.start();
     const auto second = fetch(transport, local(server, "/a", "http", "pinned.test"), BodyUse::Document, MAX_BYTES, consents);
     ASSERT_TRUE(waitFor(second));
+    const auto secondMs = clock.restart();
     EXPECT_EQ(second->result(), std::nullopt) << describe(second->result()) << "; the server had " << server.connections()
-                                              << " connections and " << server.requests().size() << " requests";
+                                              << " connections and " << server.requests().size() << " requests in " << secondMs << " ms";
     EXPECT_EQ(second->body(), "reached");
     const auto none = fetch(transport, local(server, "/a", "http", "nowhere.test"), BodyUse::Document, MAX_BYTES, consents);
     ASSERT_TRUE(waitFor(none));
-    EXPECT_TRUE(none->code() == ErrorCode::Connection || none->code() == ErrorCode::Timeout) << describe(none->result());
+    EXPECT_TRUE(none->code() == ErrorCode::Connection || none->code() == ErrorCode::Timeout)
+        << describe(none->result()) << " in " << clock.elapsed() << " ms";
     EXPECT_EQ(server.requests().size(), 1U);
 }
 
@@ -769,6 +773,10 @@ TEST(LibraryQtTransport, OneConnectDeadlineCoversEveryAddress)
     EXPECT_EQ(recorder->code(), ErrorCode::Timeout) << describe(recorder->result());
     EXPECT_EQ(server.connections(), 2) << "each address gets a share";
     EXPECT_LT(elapsed.elapsed(), 3500) << "not a full connect timeout per address";
+    // The error says how each address ended.
+    const auto detail = recorder->result() ? recorder->result()->detail : std::string();
+    EXPECT_NE(detail.find("addresses tried: 127.0.0.1: timed out ("), std::string::npos) << detail;
+    EXPECT_NE(detail.find("; 127.0.0.1: timed out ("), std::string::npos) << detail;
 }
 
 TEST(LibraryQtTransport, ATransferStillQueuedWhenTheTransportIsDestroyedIsCancelled)
