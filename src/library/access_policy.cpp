@@ -1677,4 +1677,67 @@ Decision decideAccess(const Origin& origin, const TargetReference& reference, Pu
                                             : decideLocalPath(origin, std::move(checked), purpose);
 }
 
+std::optional<AddressClass> addressClass(std::string_view address)
+{
+    if (address.contains(':'))
+    {
+        // An IPv6 address, as Qt writes one: without brackets, its zone after a plain '%'.
+        const auto groups = parseIpv6(address.substr(0, address.find('%')));
+        if (!groups)
+        {
+            return std::nullopt;
+        }
+        return isPrivateIpv6(*groups) ? AddressClass::Private : AddressClass::Public;
+    }
+    if (address.empty() || !std::ranges::all_of(address, [](char c) { return (c >= '0' && c <= '9') || c == '.'; }))
+    {
+        return std::nullopt;
+    }
+    const auto ipv4 = parseIpv4(address);
+    if (!ipv4)
+    {
+        return std::nullopt;
+    }
+    return isPrivateIpv4(*ipv4) ? AddressClass::Private : AddressClass::Public;
+}
+
+Decision decideResolvedAddress(const Origin& origin, const CheckedTarget& target, AddressClass resolved, const Consents& consents)
+{
+    if (target.kind() != TargetKind::Web)
+    {
+        return refuse(RefusalReason::UnsupportedScheme);
+    }
+    // A public address, or a host that is private as it is spelled and was decided as one.
+    if (resolved == AddressClass::Public || target.literalHostClass() == AddressClass::Private)
+    {
+        return Allowed{.target = target};
+    }
+    // Row "Private host", for a name that is public as spelled.
+    const auto& host = target.host();
+    switch (origin.kind())
+    {
+    case OriginKind::User:
+        return Allowed{.target = target};
+    case OriginKind::LocalDocument:
+        if (!consents.has(ConsentKind::PrivateHost, host))
+        {
+            return ConsentNeeded{.kind = ConsentKind::PrivateHost, .host = host};
+        }
+        return Allowed{.target = target};
+    case OriginKind::RemoteDocument:
+    case OriginKind::Redirect:
+        break;
+    }
+    // Only content that itself came from a private address, and then only its own host.
+    if (origin.fetchedFrom() != AddressClass::Private || origin.host() != host)
+    {
+        return refuse(RefusalReason::PrivateHost);
+    }
+    if (target.scheme() == WebScheme::Http && origin.scheme() == WebScheme::Https)
+    {
+        return refuse(RefusalReason::InsecureDowngrade);
+    }
+    return Allowed{.target = target};
+}
+
 } // namespace motrack::library

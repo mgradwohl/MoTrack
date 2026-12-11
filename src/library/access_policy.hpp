@@ -467,4 +467,17 @@ using Decision = std::variant<Allowed, ConsentNeeded, ConfirmationNeeded, Refuse
 /// Deciding again on an allowed target's `text()` gives the same target.
 [[nodiscard]] Decision decideAccess(const Origin& origin, const TargetReference& reference, Purpose purpose, const Consents& consents);
 
+/// The class of an IP address as Qt writes one ("192.168.1.2", "::1", "fe80::1%eth0"), by the same list as a host's
+/// spelling; none when `address` is not an address.
+[[nodiscard]] std::optional<AddressClass> addressClass(std::string_view address);
+
+/// Whether content of `origin` may connect to an address of class `resolved` that the host of `target`, a web target
+/// it was allowed, resolved to (§4 "Private hosts", slice I6.5b). A public address is allowed, and so is any address
+/// of a host that is private as spelled, which `decideAccess` judged already. A private address of a name that is
+/// public as spelled is judged by the row "Private host": allowed for the user, after the user's consent for the host
+/// for a local document, and for a remote document or a redirect only when that content itself came from a private
+/// address and names its own host. Gives `Allowed` with `target` itself, `ConsentNeeded` or `Refused`.
+[[nodiscard]] Decision
+decideResolvedAddress(const Origin& origin, const CheckedTarget& target, AddressClass resolved, const Consents& consents);
+
 } // namespace motrack::library
