@@ -439,7 +439,8 @@ build/study/motrack_fit_study --out main.tsv      # options: --study users|edge|
   reach count: exp(B·x) may not overflow a double at any x, and A must be a finite double that has not underflowed.
   Where the binary128 minimum lies beyond that, as for almost level lines far from x = 0, the reference is the best
   point on that boundary, so both runs may get such fits wrong, and only the rule against ending further from the
-  minimum compares them. The tool first checks that it reproduces two minima computed with 60 digits, an exact fit
+  minimum compares them. If a point beyond the boundary is lower by more than the rule below allows, the reference is
+  marked `unstorable`: no double fit is at a minimum there, as for a limit. The tool first checks that it reproduces two minima computed with 60 digits, an exact fit
   with A, B and C free, and a fast-decay limit.
 - **Wrong** means reported as `Fitted` while the sum of squares exceeds the minimum's by more than both of these:
   1 % of the residual variance at the minimum, SS<sub>min</sub>/(n − free parameters), and an amount whose root mean
@@ -450,7 +451,8 @@ build/study/motrack_fit_study --out main.tsv      # options: --study users|edge|
 second run:
 
 - gets a fit wrong that the first doesn't;
-- refuses a fit that the first gets right, unless only a limit, and no finite rate, is the minimum;
+- refuses a fit that the first gets right, unless only a limit, and no finite rate, is the minimum, or the reference
+  is `unstorable`;
 - ends a fit that both get wrong further from the minimum by more than the rule allows.
 
 It also fails when the comparison is not valid:

@@ -110,6 +110,9 @@ struct Reference
     bool found = false;
     /// The lowest value is a limit of infinitely fast growth or decay, not a minimum at a finite rate.
     bool limit = false;
+    /// The best reachable point is no minimum: a lower sum of squares, by more than the rule allows, needs an A or C that
+    /// no double can store, or an exp(B x) that overflows. No double fit is at a minimum then.
+    bool unstorable = false;
 };
 
 Quad sumOfSquares(const Case& c, const std::array<Quad, 3>& p)
@@ -204,7 +207,7 @@ bool reachable(const Case& c, Quad b, Quad a)
 
 /// `solve` at rate `b`. A free A is solved with the basis exp(b (x - x0)) so that large x do not overflow, then
 /// rescaled. Null where double parameters cannot reach the result (`reachable`).
-std::optional<std::pair<Quad, std::array<Quad, 3>>> profile(const Case& c, Quad b)
+std::optional<std::pair<Quad, std::array<Quad, 3>>> profile(const Case& c, Quad b, bool onlyReachable = true)
 {
     const Quad x0 = static_cast<Quad>(*std::ranges::min_element(c.x));
     std::vector<Quad> e;
@@ -216,7 +219,7 @@ std::optional<std::pair<Quad, std::array<Quad, 3>>> profile(const Case& c, Quad 
     {
         result->second[0] *= c.fixed[0] ? 1 : expq(-b * x0);
         result->second[1] = b;
-        if (!reachable(c, b, result->second[0]))
+        if (onlyReachable && !reachable(c, b, result->second[0]))
             return std::nullopt;
     }
     return result;
@@ -256,11 +259,18 @@ std::optional<std::pair<Quad, std::array<Quad, 3>>> fastLimit(const Case& c, int
 Reference reference(const Case& c)
 {
     Reference best;
+    // The lowest sum of squares at a rate where only binary128 reaches the best A and C (see `Reference::unstorable`).
+    Quad unreachable = std::numeric_limits<Quad>::infinity();
     const auto consider = [&](Quad b)
     {
-        const auto p = profile(c, b);
+        const auto p = profile(c, b, false);
+        if (p && !reachable(c, b, p->second[0]))
+        {
+            unreachable = fminq(unreachable, p->first);
+            return std::numeric_limits<Quad>::infinity();
+        }
         if (p && (!best.found || p->first < best.ss))
-            best = {.ss = p->first, .parameters = p->second, .found = true, .limit = false};
+            best = {.ss = p->first, .parameters = p->second, .found = true, .limit = false, .unstorable = false};
         return p ? p->first : std::numeric_limits<Quad>::infinity();
     };
     if (c.fixed[1])
@@ -275,7 +285,7 @@ Reference reference(const Case& c)
     // The infimum can be a limit of infinitely fast growth or decay, outside every searched rate.
     for (const int sign : {-1, 1})
         if (const auto limit = fastLimit(c, sign); limit && (!best.found || limit->first < best.ss))
-            best = {.ss = limit->first, .parameters = limit->second, .found = true, .limit = true};
+            best = {.ss = limit->first, .parameters = limit->second, .found = true, .limit = true, .unstorable = false};
     // A log grid of |B|·range from 1e-11 to 1e4 on both sides (the posted rate rule searched to 100), then golden-section
     // refinement around each local minimum of the grid.
     constexpr int PER_SIDE = 700;
@@ -321,6 +331,17 @@ Reference reference(const Case& c)
                 f2 = consider(b2);
             }
         }
+    }
+    // Lower than the reachable best by more than the rule allows: that best is only the edge of what doubles can store
+    // (edge/level+10000/31 of #426: at x near 1e4, the sum of squares falls until B near 3, where A is near 1e-13037).
+    if (best.found && !best.limit && finiteq(unreachable))
+    {
+        const auto n = static_cast<Quad>(c.x.size());
+        const auto free = static_cast<Quad>(std::ranges::count(c.fixed, false));
+        const auto [ylo, yhi] = std::ranges::minmax(c.y);
+        const Quad curveLimit = 1e-6Q * static_cast<Quad>(yhi - ylo);
+        const Quad allowed = fmaxq(n > free ? 0.01Q * best.ss / (n - free) : 0, n * curveLimit * curveLimit);
+        best.unstorable = unreachable < best.ss - allowed;
     }
     return best;
 }
@@ -423,7 +444,10 @@ Verdict run(const Case& c, std::ostream& out, const std::optional<FitStatus>& sk
     for (const double p : result.parameters)
         out << number(p) << ' ';
     out << '\t' << number(ss) << '\t' << (ref.found ? number(ref.ss) : std::string("none")) << '\t' << number(excess) << '\t'
-        << (ref.limit ? "limit" : "rate") << '\t' << number(allowed) << '\n';
+        << (ref.limit        ? "limit"
+            : ref.unstorable ? "unstorable"
+                             : "rate")
+        << '\t' << number(allowed) << '\n';
     return verdict;
 }
 

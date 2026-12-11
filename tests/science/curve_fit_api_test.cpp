@@ -3920,6 +3920,47 @@ TEST(CurveFit, CorrectedExponentialCallsOnlyAJumpWithinRoundingExact)
     }
 }
 
+TEST(CurveFit, CorrectedExponentialRefitOfAFittedResultStaysFitted)
+{
+    // A start that is already at the minimum cannot be improved, but it is a fit like any other (#426, maintainer
+    // decision of 2026-12-11). Refitting a Fitted result from its own values must not turn it into NotImproved, also
+    // where x is far from 0 and the minimizers' steps in B cannot improve on the start.
+    for (const double unit : {1.0, 1e6})
+    {
+        for (const double start : {0.0, 20.0, 100.0})
+        {
+            for (const double perUnit : {-1.5, 0.8})
+            {
+                SCOPED_TRACE(testing::Message() << unit << ' ' << start << ' ' << perUnit);
+                auto x = grid(start, 0.1, 25);
+                for (double& value : x)
+                {
+                    value *= unit;
+                }
+                const double rate = perUnit / unit;
+                const double reference = rate > 0 ? x.back() : x.front();
+                std::vector<double> y;
+                y.reserve(x.size());
+                for (const double value : x)
+                {
+                    y.push_back((3 * std::exp(rate * (value - reference))) - 2);
+                }
+                y = wiggle(y, 0.01);
+                const FitResult first = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
+                ASSERT_EQ(first.status, FitStatus::Fitted);
+                const FitResult again =
+                    fitCurve(exponentialWith(first.parameters), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
+                EXPECT_EQ(again.status, FitStatus::Fitted);
+                ASSERT_EQ(again.parameters.size(), first.parameters.size());
+                for (std::size_t i = 0; i < first.parameters.size(); ++i)
+                {
+                    EXPECT_NEAR(again.parameters[i], first.parameters[i], 1e-6 * (std::abs(first.parameters[i]) + 1)) << i;
+                }
+            }
+        }
+    }
+}
+
 TEST(CurveFit, CorrectedExponentialNotImprovedFromALevelStartIsThatStart)
 {
     // The minimizers move to another A with the same deviation as the level start. It is worse than the line, so the
@@ -4029,10 +4070,10 @@ TEST(CurveFit, CorrectedExponentialIsComparedWithTheLineAtAnySize)
             EXPECT_TRUE(current.status == FitStatus::NotImproved || current.status == FitStatus::NotConverged);
 
             // From scratch the curve is the same at every size, and better than the line. For large x the minimizers'
-            // absolute steps in B cannot improve on the guess, so the result is NotImproved, but the guess is the best
-            // curve.
+            // absolute steps in B cannot improve on the guess, but the guess is already the best curve, so it is Fitted
+            // like any other result at the minimum (#426, maintainer decision of 2026-12-11).
             const FitResult scratch = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
-            EXPECT_EQ(scratch.status, ofX && unit > 1 ? FitStatus::NotImproved : FitStatus::Fitted);
+            EXPECT_EQ(scratch.status, FitStatus::Fitted);
             // Compared in units of the data, so that this check cannot vanish or overflow either.
             std::vector<double> scaledX;
             std::vector<double> scaledY;
