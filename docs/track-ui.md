@@ -9,7 +9,7 @@ list, the selection and every track command use identities. B3.3 is implemented 
 inspector shows and edits the selected track's fields. The rest is design only. B3 follows B2 ([design](tracker-document.md)): B2.1, B2.2 (commands and history) and B2.3 (export
 composition) and B2.4a (the type switch) have landed ([PR #337](https://github.com/mgradwohl/MoTrack/pull/337),
 [#354](https://github.com/mgradwohl/MoTrack/pull/354), [#355](https://github.com/mgradwohl/MoTrack/pull/355),
-[#409](https://github.com/mgradwohl/MoTrack/pull/409)), and so has B2.4b ([#437](https://github.com/mgradwohl/MoTrack/pull/437)); B2.5 is not merged. Names this document takes
+[#409](https://github.com/mgradwohl/MoTrack/pull/409)), and so have B2.4b ([#437](https://github.com/mgradwohl/MoTrack/pull/437)) and B2.5 ([#499](https://github.com/mgradwohl/MoTrack/pull/499)). Names this document takes
 from the B2 design, such as `SetField`, `Batch`, `DocumentHistory` and the document revision, mean what that design
 says. Wave 2 lands each family's interface PR after B3 (the plan in
 [#172](https://github.com/mgradwohl/MoTrack/issues/172)), so the inspector must take any family's descriptors

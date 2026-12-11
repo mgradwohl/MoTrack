@@ -1,6 +1,7 @@
 #include "local_media_path.hpp"
 #include "model/commands.hpp"
 #include "paired_save.hpp"
+#include "protected_originals.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
 #include "utf8_thread_locale.hpp"
@@ -169,6 +170,7 @@ void writeTrackerMediaPackage(
     const QString& path, const WorkspaceDocument& document, const QString& mediaProjectPath, bool movie, const std::atomic_bool* cancelled)
 {
     checkCancelled(cancelled);
+    requireUndamaged(document); // Before the media are copied.
     require(path.endsWith(".trz", Qt::CaseInsensitive) && !QFileInfo(path).isSymbolicLink());
     const auto& references = document.project.media().references;
     require(document.project.baseline() && !document.archivePayload && !document.archiveMember && document.archiveReference.empty() &&
@@ -273,6 +275,7 @@ void writeTrackerMediaPackage(
     QSaveFile finalOutput(destination);
     require(finalOutput.open(QIODevice::WriteOnly));
     static_cast<void>(copyFile(staged, finalOutput, MAX_TRACKER_ARCHIVE_BYTES, cancelled));
+    const ReplacementPermit permit(destination, cancelled);
     checkCancelled(cancelled);
     require(finalOutput.commit());
 }

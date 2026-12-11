@@ -1,4 +1,5 @@
 #include "paired_save.hpp"
+#include "protected_originals.hpp"
 #include "reduced_documents.hpp"
 #include "track_edits.hpp"
 #include "tracker_archive.hpp"
@@ -181,6 +182,24 @@ TEST(TrackerMoviePackage, RefusesUnsupportedOrUnindexedInputsWithoutReplacingDes
         EXPECT_THROW(motrack::writeTrackerMoviePackage(target, document, fixture(), &cancelled), motrack::ProjectError);
         EXPECT_EQ(bytes(target), "existing destination");
     }
+}
+
+TEST(TrackerMoviePackage, NeverReplacesAProtectedOriginal)
+{
+    QTemporaryDir temporary;
+    const auto document = indexedDocument();
+    const auto target = temporary.filePath("damaged.trz");
+    put(target, "the original");
+    {
+        const auto original = motrack::protectOriginal(target);
+        EXPECT_THROW(motrack::writeTrackerMoviePackage(target, document, fixture()), motrack::ProtectedDestinationError);
+        EXPECT_THROW(motrack::writeTrackerMoviePackageCopy(target, document, fixture()), motrack::ProtectedDestinationError);
+        EXPECT_EQ(bytes(target), "the original");
+        // Another file can still be written.
+        motrack::writeTrackerMoviePackage(temporary.filePath("other.trz"), document, fixture());
+    }
+    motrack::writeTrackerMoviePackage(target, document, fixture());
+    EXPECT_NE(bytes(target), "the original");
 }
 
 TEST(TrackerMoviePackage, RejectsCorruptAndChangedTimingInTheStagedMovie)

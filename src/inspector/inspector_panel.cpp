@@ -308,8 +308,10 @@ void InspectorPanel::addFrameField(const model::FieldDescriptor& field,
 
 void InspectorPanel::addPreserved(const model::TrackerDocument& document, const model::ObjectSlot& track, const TrackKey& shown)
 {
-    const auto reason = TrackListModel::readOnlyReason();
-    auto* note = new QLabel(tr("Preserved from the Tracker file; MoTrack does not edit it yet."));
+    // A track withheld because part of its data was lost says so, as the list does.
+    const bool withheld = isWithheld(track);
+    const auto reason = TrackListModel::readOnlyReason(withheld);
+    auto* note = new QLabel(withheld ? reason : tr("Preserved from the Tracker file; MoTrack does not edit it yet."));
     note->setObjectName("inspectorPreserved");
     note->setWordWrap(true);
     m_TrackForm->addRow(note);

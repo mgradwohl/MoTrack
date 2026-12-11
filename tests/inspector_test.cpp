@@ -5,6 +5,8 @@
 #include "model/commands.hpp"
 #include "model/descriptors.hpp"
 #include "model/families.hpp"
+#include "model/track_rows.hpp"
+#include "track_list_model.hpp"
 #include "track_ui_bench.hpp"
 
 #include <QAction>
@@ -443,6 +445,29 @@ TEST(Inspector, APreservedTrackShowsItsClassNameAndReferences)
     EXPECT_EQ(window.findChild<QPushButton*>(a), nullptr);
     const auto again = window.findChildren<QLineEdit*>();
     EXPECT_TRUE(std::ranges::any_of(again, [](const QLineEdit* line) { return line->text() == "A (deleted)"; }));
+}
+
+TEST(Inspector, AWithheldTrackSaysThatItLostData)
+{
+    auto parts = importXml(trackerXml({massTrack("A")}, std::nullopt)).parts();
+    parts.associations = model::Associations::Stale; // A withheld track lives only in a document without associations.
+    for (auto& object : parts.objects)
+    {
+        object.binding.reset();
+    }
+    parts.objects.push_back({.role = model::Role::Track,
+                             .className = "org.opensourcephysics.cabrillo.tracker.PointMass",
+                             .value = std::make_shared<const model::TypedValue>(model::UnknownState{.label = "lost", .withheld = true})});
+    const auto document = TrackerDocument::assemble(std::move(parts));
+    ASSERT_TRUE(document.has_value()) << document.error().message;
+    const auto rows = model::trackRows(*document);
+    const auto lost = std::ranges::find(rows, true, &model::TrackRow::withheld);
+    ASSERT_NE(lost, rows.end());
+    motrack::InspectorPanel panel([](const motrack::TrackKey&, const model::SetField&) { return QString(); },
+                                  [](model::FieldRefusal, const model::CommandValue&) { return QString(); });
+    panel.showTrack(&*document, motrack::TrackKey{.track = lost->id}, document->object(lost->id), "lost", {});
+    EXPECT_EQ(child<QLabel>(panel, "inspectorPreserved").text(), motrack::TrackListModel::readOnlyReason(true));
+    EXPECT_EQ(child<QLineEdit>(panel, "inspectorClass").toolTip(), motrack::TrackListModel::readOnlyReason(true));
 }
 
 TEST(Inspector, NoTrackSelectedShowsWhatToDo)

@@ -4,15 +4,18 @@
 #include "inspector/field_presentation.hpp"
 #include "inspector/inspector_panel.hpp"
 #include "local_media_path.hpp"
+#include "lost_data_text.hpp"
 #include "measurements.hpp"
 #include "model/codecs.hpp"
 #include "model/commands.hpp"
 #include "model/descriptors.hpp"
 #include "model/families.hpp"
+#include "model/track_rows.hpp"
 #include "movie_worker.hpp"
 #include "number_input.hpp"
 #include "paired_save.hpp"
 #include "position_plot.hpp"
+#include "protected_originals.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
 #include "video_canvas.hpp"
@@ -269,7 +272,8 @@ struct MainWindow::PreparedProject
     QString member;
     QString mediaProjectPath;
     bool chooseArchiveTab = false;
-    QString failure; ///< Set instead of a document when preparing it failed off the GUI thread.
+    QString failure;                  ///< Set instead of a document when preparing it failed off the GUI thread.
+    std::vector<MissingData> missing; ///< With `failure`: what a native project lost that it cannot be opened without.
 };
 
 MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
@@ -608,6 +612,13 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
     m_SourceNotice->setTextFormat(Qt::PlainText);
     m_SourceNotice->hide();
     statusBar()->addPermanentWidget(m_SourceNotice);
+    m_ShowLostData = new QToolButton;
+    m_ShowLostData->setObjectName("showLostData");
+    m_ShowLostData->setText(tr("Show lost data…"));
+    m_ShowLostData->setAutoRaise(true);
+    m_ShowLostData->hide();
+    connect(m_ShowLostData, &QToolButton::clicked, this, &MainWindow::showLostData);
+    statusBar()->addPermanentWidget(m_ShowLostData);
     statusBar()->showMessage(tr("Ready"));
 
     displayStep(0);
@@ -903,6 +914,11 @@ bool MainWindow::loadProject(const QString& path)
     {
         return applyProject(path, prepareProject(path, nullptr), nullptr);
     }
+    catch (const MissingDataError& error)
+    {
+        refuseLostData(error.missing());
+        return false;
+    }
     catch (const ProjectError& error)
     {
         statusBar()->showMessage(tr("Could not open this project: %1").arg(QString::fromUtf8(error.what())));
@@ -989,6 +1005,11 @@ void MainWindow::openProject(const QString& path)
                             {
                                 throw ProjectError("Could not prepare project.");
                             }
+                            if (!result->missing.empty())
+                            {
+                                refuseLostData(result->missing);
+                                return;
+                            }
                             if (!result->failure.isEmpty())
                             {
                                 throw ProjectError(result->failure.toStdString());
@@ -1011,6 +1032,13 @@ void MainWindow::openProject(const QString& path)
                                              {
                                                  return std::make_shared<PreparedProject>(prepareProject(path, cancelled.get()));
                                              }
+                                             catch (const MissingDataError& error)
+                                             {
+                                                 auto failed = std::make_shared<PreparedProject>();
+                                                 failed->failure = QString::fromUtf8(error.what());
+                                                 failed->missing = error.missing();
+                                                 return failed;
+                                             }
                                              catch (const ProjectError& error)
                                              {
                                                  auto failed = std::make_shared<PreparedProject>();
@@ -1018,6 +1046,47 @@ void MainWindow::openProject(const QString& path)
                                                  return failed;
                                              }
                                          }));
+}
+
+bool MainWindow::trackerExportRefused() const
+{
+    // Damage (DamagedProjectExportError), or an undamaged member of a damaged archive, which shares its group's refusal.
+    return !LostDataText::notice(viewDocument()).isEmpty();
+}
+
+void MainWindow::showLostData()
+{
+    if (!trackerExportRefused())
+        return;
+    auto* box = findChild<QMessageBox*>("lostDataSummary");
+    if (box == nullptr)
+    {
+        // Not modal: the experiment stays usable while the summary is read.
+        box = new QMessageBox(QMessageBox::Warning, tr("Lost data"), {}, QMessageBox::Ok, this);
+        box->setTextFormat(Qt::PlainText);
+        box->setObjectName("lostDataSummary");
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setWindowModality(Qt::NonModal);
+    }
+    // An open summary may be about a project that this window showed before.
+    box->setText(LostDataText::notice(viewDocument()));
+    box->setInformativeText(LostDataText::summary(viewDocument(), viewNativeSavePath().isEmpty()).join("\n\n"));
+    box->show();
+    box->raise();
+    box->activateWindow();
+}
+
+void MainWindow::refuseLostData(const std::vector<MissingData>& missing)
+{
+    statusBar()->showMessage(tr("Could not open this project: %1").arg(LostDataText::refusedOpen()));
+    const auto lines = LostDataText::limited(LostDataText::lines(missing));
+    // Window-modal without a nested event loop, like the other reports of a failed open.
+    auto* box = new QMessageBox(QMessageBox::Warning, tr("Open project"), LostDataText::refusedOpen(), QMessageBox::Ok, this);
+    box->setTextFormat(Qt::PlainText);
+    box->setObjectName("lostDataRefusal");
+    box->setInformativeText(lines.join('\n'));
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->open();
 }
 
 void MainWindow::completeAfterSave(std::function<void()> completion)
@@ -1248,7 +1317,7 @@ void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
                             if (const auto extent = indexedMediaExtent(m_Session.document.project, index.frameCount))
                                 m_Session.updateProject(model::adoptMediaExtent(m_Session.document.project, extent));
                         }
-                        m_ExportArchive->setEnabled(isLinkedMediaDocument(viewDocument()));
+                        m_ExportArchive->setEnabled(isLinkedMediaDocument(viewDocument()) && !trackerExportRefused());
                         refreshPlot();
                         return;
                     }
@@ -1321,7 +1390,10 @@ void MainWindow::activateProject(const QString& path)
     m_NewVector->setEnabled(true);
     m_SaveAs->setEnabled(true);
     m_Save->setEnabled(true);
-    m_SaveTracker->setEnabled(viewDocument().project.baseline() != nullptr);
+    // A Tracker file of a project with damage could be incomplete or wrong (DamagedProjectExportError). An undamaged
+    // member of a damaged archive shares its protection and its group's refusal.
+    const bool damaged = trackerExportRefused();
+    m_SaveTracker->setEnabled(viewDocument().project.baseline() != nullptr && !damaged);
     const auto& sourceRefusal = viewDocument().trackerSourceRefusal;
     const bool bindingsReset = trackerBindingsReset(viewDocument());
     const bool readingOutdated = viewDocument().trackerReadingOutdated;
@@ -1341,7 +1413,14 @@ void MainWindow::activateProject(const QString& path)
                                "and mass unit. Save the project to keep them.")
                           : QString{});
     m_SourceNotice->setVisible(!sourceRefusal.empty() || bindingsReset || readingOutdated || readingMigrated);
-    m_ExportArchive->setEnabled(isLinkedMediaDocument(viewDocument()));
+    if (damaged)
+    {
+        // Damage replaces the other notes: each of them is about Tracker export, which damage rules out.
+        m_SourceNotice->setText(LostDataText::notice(viewDocument()));
+        m_SourceNotice->show();
+    }
+    m_ShowLostData->setVisible(damaged);
+    m_ExportArchive->setEnabled(isLinkedMediaDocument(viewDocument()) && !trackerExportRefused());
     refreshEditViews();
     syncClipControls();
     setWindowTitle(tr("%1[*] — MoTrack").arg(QFileInfo(path).fileName()));
@@ -1582,7 +1661,9 @@ const model::ObjectSlot* MainWindow::requireTrack(const std::optional<TrackKey>&
     {
         refreshEditViews(); // The list still shows a track that is gone.
     }
-    statusBar()->showMessage(!key ? tr("Select a track first.") : track == nullptr ? staleText() : TrackListModel::readOnlyReason());
+    statusBar()->showMessage(!key               ? tr("Select a track first.")
+                             : track == nullptr ? staleText()
+                                                : TrackListModel::readOnlyReason(isWithheld(*track)));
     return nullptr;
 }
 
@@ -1624,6 +1705,10 @@ QString MainWindow::refusalText(const model::CommandError& error)
     if (error.code == model::CommandErrorCode::NameInUse)
     {
         return tr("Another track already has this name. Choose a different name.");
+    }
+    if (error.code == model::CommandErrorCode::Withheld)
+    {
+        return tr("Some of this track's data was lost, so it cannot be changed, renamed or deleted.");
     }
     if (error.code == model::CommandErrorCode::InvalidValue && error.refusal)
     {
@@ -2004,7 +2089,7 @@ void MainWindow::showTrackMenu(const QPoint& position)
     menu->setAttribute(Qt::WA_DeleteOnClose);
     if (!actions.edit)
     {
-        menu->addAction(TrackListModel::readOnlyReason())->setEnabled(false);
+        menu->addAction(TrackListModel::readOnlyReason(isWithheld(*track)))->setEnabled(false);
     }
     const auto add = [&](const char* name, const QString& text, bool enabled, void (MainWindow::*run)(std::optional<TrackKey>))
     {
@@ -2397,6 +2482,7 @@ bool MainWindow::saveWorkspace(const QString& path)
     {
         NativeSaveResult save = {};
         std::optional<SaveDestinationConflict> conflict = std::nullopt;
+        std::optional<DestinationCheck> refusal = std::nullopt;
     };
     QFutureWatcher<SaveResult> watcher;
     connect(&watcher, &QFutureWatcher<SaveResult>::finished, &loop, &QEventLoop::quit);
@@ -2416,7 +2502,11 @@ bool MainWindow::saveWorkspace(const QString& path)
                               {
                                   return {.conflict = error.conflict()};
                               }
-                              catch (const std::exception&)
+                              catch (const ProtectedDestinationError& error)
+                              {
+                                  return {.refusal = error.reason()};
+                              }
+                              catch (const std::exception&) // Also a check cancelled with the save, which refuses nothing.
                               {
                                   return {};
                               }
@@ -2436,7 +2526,8 @@ bool MainWindow::saveWorkspace(const QString& path)
     if (outcome == SaveOutcome::Failed)
     {
         statusBar()->showMessage(
-            result.conflict == SaveDestinationConflict::PendingRecovery
+            result.refusal ? LostDataText::refusedDestination(*result.refusal, path)
+            : result.conflict == SaveDestinationConflict::PendingRecovery
                 ? tr("An interrupted paired save needs recovery. Use Save Tracker project for this destination, or save a copy elsewhere.")
             : result.conflict == SaveDestinationConflict::Busy
                 ? tr("Another save is using this destination. Wait for it to finish and retry, or save a copy elsewhere.")
@@ -2480,6 +2571,11 @@ bool MainWindow::chooseTrackerPath()
 {
     if (m_Saving)
         return false;
+    if (trackerExportRefused())
+    {
+        statusBar()->showMessage(LostDataText::damagedExport()); // Before the file dialog: nothing would be written.
+        return false;
+    }
     const auto checkpoint = viewCheckpoint();
     const bool archive = static_cast<bool>(viewDocument().archivePayload);
     const auto suffix = archive ? QStringLiteral("trz") : QStringLiteral("trk");
@@ -2497,6 +2593,12 @@ bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path)
 {
     if (m_Saving)
         return false;
+    if (trackerExportRefused())
+    {
+        // Before any question about the files: none of them would be written.
+        statusBar()->showMessage(LostDataText::damagedExport());
+        return false;
+    }
     // Ordinary Save passes a session member; the dialog's event loop can replace that session.
     const auto destination = path; // NOLINT(performance-unnecessary-copy-initialization)
     const auto checkpoint = viewCheckpoint();
@@ -2639,11 +2741,13 @@ bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending)
     }
     if (outcome == SaveOutcome::Failed)
     {
+        const auto refusal = LostDataText::pairedRefusal(saved);
         statusBar()->showMessage(saved.status == PairedSaveStatus::Cancelled
                                      ? (result.recovery && result.recovery->status == PairedSaveStatus::Saved
                                             ? tr("Interrupted save recovered. Saving the current edits was canceled.")
                                             : tr("Save canceled. Existing files were kept."))
-                                     : tr("Could not save the Tracker project: %1").arg(saved.diagnostic));
+                                 : !refusal.isEmpty() ? refusal
+                                                      : tr("Could not save the Tracker project: %1").arg(saved.diagnostic));
         return false;
     }
     setWindowTitle(tr("%1[*] — MoTrack").arg(QFileInfo(saved.standardPath).fileName()));
@@ -2660,6 +2764,11 @@ bool MainWindow::chooseArchivePath()
 {
     if (m_Saving)
         return false;
+    if (trackerExportRefused())
+    {
+        statusBar()->showMessage(LostDataText::damagedExport()); // Before the file dialog: nothing would be written.
+        return false;
+    }
     const auto checkpoint = viewCheckpoint();
     const auto path = chooseSaveFile(this, tr("Export portable archive"), {}, tr("Tracker archives (*.trz)"), "trz");
     if (!path || checkpoint.identity != viewCheckpoint().identity)
@@ -2681,6 +2790,8 @@ bool MainWindow::exportTrackerArchive(const QString& path)
         bool saved = false;
         QString diagnostic;
         std::optional<SaveDestinationConflict> conflict = std::nullopt;
+        std::optional<DestinationCheck> refusal = std::nullopt; ///< Translated on the GUI thread.
+        bool damaged = false;
     };
     const auto workspace = m_Workspace;
     auto request = workspace ? workspace->session().beginSave(m_WorkspaceDocument) : std::optional<WorkspaceSaveRequest>{};
@@ -2738,6 +2849,14 @@ bool MainWindow::exportTrackerArchive(const QString& path)
                                             {
                                                 return ExportResult{.diagnostic = {}, .conflict = error.conflict()};
                                             }
+                                            catch (const ProtectedDestinationError& error)
+                                            {
+                                                return ExportResult{.diagnostic = {}, .refusal = error.reason()};
+                                            }
+                                            catch (const DamagedProjectExportError&)
+                                            {
+                                                return ExportResult{.diagnostic = {}, .damaged = true};
+                                            }
                                             catch (const std::exception& error)
                                             {
                                                 return ExportResult{.saved = false, .diagnostic = QString::fromUtf8(error.what())};
@@ -2758,7 +2877,9 @@ bool MainWindow::exportTrackerArchive(const QString& path)
     if (!result.saved)
     {
         statusBar()->showMessage(
-            wasCancelled ? tr("Export canceled. Existing files were kept.")
+            wasCancelled     ? tr("Export canceled. Existing files were kept.")
+            : result.damaged ? LostDataText::damagedExport()
+            : result.refusal ? LostDataText::refusedDestination(*result.refusal, path)
             : result.conflict == SaveDestinationConflict::PendingRecovery
                 ? tr("An interrupted paired save needs recovery. Use Save Tracker project for this destination, or save a copy elsewhere.")
             : result.conflict == SaveDestinationConflict::Busy
@@ -2774,19 +2895,66 @@ bool MainWindow::exportTrackerArchive(const QString& path)
 
 bool MainWindow::saveMeasurements(const QString& path)
 {
-    return saveCsv(path, measurementsCsv(viewProject()));
+    // A withheld track has no measurements to export (UnknownState::withheld); the file cannot say so, so the window does.
+    const auto rows = model::trackRows(viewDocument().project);
+    return saveCsv(path, measurementsCsv(viewProject()), static_cast<int>(std::ranges::count_if(rows, &model::TrackRow::withheld)));
 }
 
-bool MainWindow::saveCsv(const QString& path, const std::string& csv)
+bool MainWindow::saveCsv(const QString& path, const std::string& csv, int withheld)
 {
-    QSaveFile file(path);
-    const auto size = static_cast<qint64>(csv.size());
-    if (!file.open(QIODevice::WriteOnly) || file.write(csv.data(), size) != size || !file.commit())
+    // Like the other saves, so that an open that finishes meanwhile waits (completeAfterSave).
+    if (m_Saving)
+        return false;
+    m_Saving = true;
+    struct Result
     {
-        statusBar()->showMessage(tr("Could not save the measurements."));
+        bool saved = false;
+        std::optional<DestinationCheck> refusal = std::nullopt;
+    };
+    // On the save worker: checking a destination can read a whole file (checkDestination).
+    bool alive = true;
+    QEventLoop loop;
+    connect(this, &QObject::destroyed, &loop, [&alive] { alive = false; });
+    QFutureWatcher<Result> watcher;
+    connect(&watcher, &QFutureWatcher<Result>::finished, &loop, &QEventLoop::quit);
+    watcher.setFuture(QtConcurrent::run(m_SavePool,
+                                        [path, csv]() -> Result
+                                        {
+                                            try
+                                            {
+                                                // Refuse before writing anything, then hold the permit while replacing.
+                                                requireUnprotectedDestination(path);
+                                                QSaveFile file(path);
+                                                const auto size = static_cast<qint64>(csv.size());
+                                                if (!file.open(QIODevice::WriteOnly) || file.write(csv.data(), size) != size)
+                                                    return {};
+                                                const ReplacementPermit permit(path);
+                                                return {.saved = file.commit()};
+                                            }
+                                            catch (const ProtectedDestinationError& error)
+                                            {
+                                                return {.refusal = error.reason()};
+                                            }
+                                            catch (const std::exception&)
+                                            {
+                                                return {};
+                                            }
+                                        }));
+    loop.exec(QEventLoop::ExcludeUserInputEvents);
+    if (!alive)
+        return false;
+    finishSaving();
+    const auto result = watcher.result();
+    if (!result.saved)
+    {
+        statusBar()->showMessage(result.refusal ? LostDataText::refusedDestination(*result.refusal, path)
+                                                : tr("Could not save the measurements."));
         return false;
     }
-    statusBar()->showMessage(tr("Measurements exported."));
+    if (withheld > 0)
+        statusBar()->showMessage(tr("Measurements exported. %n track(s) with lost data were not included.", nullptr, withheld));
+    else
+        statusBar()->showMessage(tr("Measurements exported."));
     return true;
 }
 

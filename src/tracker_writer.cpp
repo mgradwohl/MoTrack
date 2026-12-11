@@ -4,6 +4,7 @@
 #include "local_media_path.hpp"
 #include "model/commands.hpp"
 #include "model/tracker_document.hpp"
+#include "protected_originals.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_archive_writer.hpp"
 #include "tracker_compose.hpp"
@@ -113,7 +114,9 @@ void writeXml(const QString& path, const std::string& xml)
     require(path.endsWith(".trk", Qt::CaseInsensitive));
     QSaveFile output(path);
     const auto size = static_cast<qint64>(xml.size());
-    if (!output.open(QIODevice::WriteOnly) || output.write(xml.data(), size) != size || !output.commit())
+    const bool written = output.open(QIODevice::WriteOnly) && output.write(xml.data(), size) == size;
+    const ReplacementPermit permit(path);
+    if (!written || !output.commit())
     {
         throw ProjectError("Could not write Tracker project: " + output.errorString().toStdString());
     }
@@ -163,6 +166,7 @@ std::string prepareTrackerDocument(const QString& path,
                                    const QString& mediaProjectPath,
                                    const ReferenceSpelling& spelling = {})
 {
+    requireUndamaged(document);
     // The source view carries the bindings a document without known associations kept, for the refusal's wording.
     const auto sourceView = trackerSourceView(document);
     if (!sourceView)
@@ -300,6 +304,9 @@ void writeTrackerArchiveDocument(const QString& path, const WorkspaceDocument& d
 void writeTrackerArchiveDocuments(const QString& path, std::span<const WorkspaceDocument> documents, const std::atomic_bool* cancelled)
 {
     require(!cancelled || !cancelled->load());
+    // All of them are written, so one is enough to refuse the archive.
+    for (const auto& document : documents)
+        requireUndamaged(document);
     require(!documents.empty() && documents.front().archivePayload);
     const auto& source = *documents.front().archivePayload;
     require(documents.size() <= static_cast<std::size_t>(source.projects().size()));

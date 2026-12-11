@@ -427,13 +427,12 @@ std::expected<void, DocumentError> validate(const DocumentParts& parts)
     {
         return invalid("Invalid document identity counter.");
     }
-    if (parts.readerRevision > CURRENT_READER_REVISION)
-    {
-        return invalid("A newer MoTrack read this document's Tracker source.");
-    }
+    // Bindings bind typed objects to this build's reading. Values without known associations keep the revision they
+    // follow, a newer one included: native version 7 opens such a document native-only instead of refusing it.
     if (parts.associations == Associations::Known && parts.readerRevision != CURRENT_READER_REVISION)
     {
-        return invalid("Known associations follow the current reader.");
+        return invalid(parts.readerRevision > CURRENT_READER_REVISION ? "A newer MoTrack read this document's Tracker source."
+                                                                      : "Known associations follow the current reader.");
     }
     if ((parts.associations == Associations::None) == static_cast<bool>(parts.baseline))
     {
@@ -470,6 +469,17 @@ std::expected<void, DocumentError> validate(const DocumentParts& parts)
         if (object.role == Role::Panel && object.state == ObjectState::Live && family == Family::Panel)
         {
             ++panels;
+        }
+        if (const auto* unknown = std::get_if<UnknownState>(object.value.get()); unknown != nullptr && unknown->withheld)
+        {
+            if (object.role != Role::Track || object.state != ObjectState::Live || object.className.empty())
+            {
+                return invalid("Only a live track with a class can be withheld.");
+            }
+            if (object.binding || parts.associations == Associations::Known)
+            {
+                return invalid("A withheld track cannot take values from a Tracker source.");
+            }
         }
         if (object.binding)
         {

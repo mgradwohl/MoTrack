@@ -2,9 +2,13 @@
 
 #include "frame_time_base.hpp"
 #include "legacy_project.hpp"
+#include "missing_data.hpp"
 #include "model/tracker_document.hpp"
+#include "protected_originals.hpp"
 
 #include <QHash>
+#include <QJsonObject>
+#include <QJsonValue>
 #include <QString>
 
 #include <atomic>
@@ -38,7 +42,8 @@ struct NativeSaveResult
     QHash<QString, QString> mediaLocations = {}; // Original-reference bindings; never serialized.
 };
 
-struct WorkspaceDocument
+// Holds a TrackerDocument, whose implicit move constructor can throw with MSVC's STL (see there).
+struct WorkspaceDocument // NOLINT(bugprone-exception-escape)
 {
     /// The typed document: the Tracker baseline (the preserved source), whether its objects are still associated with
     /// it, the typed objects and the media extension. Index-based code reads `legacyProject(project)`, or the cached
@@ -63,6 +68,21 @@ struct WorkspaceDocument
     /// them back, as before B2.4a; native version 7 keeps them as `staleBindings` (B2.5). Never set with known
     /// associations.
     std::optional<std::vector<TrackSourceBinding>> trackerBindingsKept = std::nullopt;
+    /// Native version 7's `staleBindings`: the bindings a file recorded before its associations became stale, kept
+    /// verbatim and ignored at run time (#317). Bindings of versions 4-6 that opening dropped are
+    /// `{"trackOrdinals": [...]}`; the identity sidecar of a version-7 file whose bindings no longer hold is
+    /// `{"objects": [...]}`. Null without stale associations, and while `trackerBindingsKept` holds the bindings.
+    QJsonValue staleBindings = QJsonValue::Null;
+    /// What the project has lost, in ascending order of the identities. It is saved, no edit removes a record, and
+    /// while there is one, the document has no known associations and cannot be exported to Tracker.
+    std::vector<MissingData> missingData = {};
+    /// Whether the checksum of the file matched, now and earlier. Anything else is saved, and no edit changes it.
+    Verification verification = Verification::Verified;
+    /// Runtime: this open found damage that the file did not list, so MoTrack must not replace that file. Every
+    /// copy of the document protects it, also after the project was saved to another file. Never serialized.
+    std::shared_ptr<const ProtectedOriginal> protectedOriginal = {};
+    /// Native version 7's `extensions`: named MoTrack data this build does not know, written back unchanged.
+    QJsonObject nativeExtensions = {};
     // Runtime source locations captured when opening a desktop document. Never serialized.
     QHash<QString, QString> mediaLocations = {};
     /// The reading of the Tracker baseline that the typed values follow, serialized as `trackerReading`. A native file
@@ -90,13 +110,13 @@ struct WorkspaceDocument
                                                   const std::optional<TrackerSource>& source = std::nullopt,
                                                   WorkspaceDocument fields = {},
                                                   bool associationsDropped = false);
-/// The `TrackerSource` that B1's writers and the native writer of versions 5 and 6 take for a document: the view of its
+/// The `TrackerSource` that B1's writers take for a document: the view of its
 /// typed document, with the bindings the document keeps for them when its associations are stale.
 [[nodiscard]] std::optional<TrackerSource> trackerSourceView(const WorkspaceDocument& document);
 /// Whether opening dropped source associations that no longer name the preserved source's tracks, so standard export is
 /// unavailable until the original Tracker file is imported again: stale associations that neither an outdated reading,
-/// a refused source nor kept bindings explain. Native versions 5 and 6 do not record it, so it lasts until the next
-/// native save (#317).
+/// a refused source nor kept bindings explain. Native version 7 stores stale associations, so the note returns on
+/// every open (#317).
 [[nodiscard]] bool trackerBindingsReset(const WorkspaceDocument& document);
 
 /// The source frame count a document adopts when indexing finds `frameCount` frames in its movie: at least the count it
@@ -112,6 +132,13 @@ void retainWorkspaceMediaLocations(WorkspaceDocument& document, const QString& s
 void refreshWorkspaceMediaLocations(WorkspaceDocument& document, const QString& sourcePath);
 /// Resolves a retained reference, falling back to the supplied base for uncaptured references.
 [[nodiscard]] QString workspaceMediaPath(const WorkspaceDocument& document, const QString& sourcePath, const std::string& reference);
+
+/// Whether the project has lost data or its checksum did not match, now or earlier. Every rule for damaged projects
+/// asks this, so that none covers only one kind: no known associations, no Tracker export, and no Tracker save path.
+[[nodiscard]] bool hasDamage(const WorkspaceDocument& document);
+/// Throws DamagedProjectExportError if the project has damage. Every Tracker writer of a document calls it first, also
+/// for one that its associations would refuse anyway: one with no Tracker source has none to refuse it later.
+void requireUndamaged(const WorkspaceDocument& document);
 
 /// Imports a standalone Tracker XML file (or one already extracted archive member), retaining its source.
 [[nodiscard]] WorkspaceDocument importTrackerDocument(const QString& path);

@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
 #include <utility>
 #include <vector>
 
@@ -316,6 +317,125 @@ TEST(DocumentSession, RetainsInterruptedSavesAcrossDifferentDestinations)
     ASSERT_EQ(saved.status, motrack::PairedSaveStatus::Saved);
     EXPECT_EQ(session.completePairedSave(session.saveCheckpoint(), saved), motrack::SaveOutcome::Saved);
     EXPECT_FALSE(session.isModified());
+}
+
+TEST(DocumentSession, AnEarlierPairCannotGiveAProjectWithLostDataASavePath)
+{
+    QTemporaryDir temporary;
+    const auto source = fixturePath("../corpus/fixtures/linked-images/linked-images.trk");
+    const auto undamaged = motrack::importTrackerDocument(source);
+    for (const bool lost : {false, true})
+    {
+        SCOPED_TRACE(lost);
+        const auto name = QString(lost ? "lost" : "whole");
+        std::atomic_bool cancelled{false};
+        const auto partial =
+            motrack::writePairedDocuments(temporary.filePath(name + ".trk"),
+                                          undamaged,
+                                          source,
+                                          &cancelled,
+                                          [&cancelled](auto state) { cancelled = state == motrack::PairedSaveProgress::StandardSaved; });
+        ASSERT_EQ(partial.status, motrack::PairedSaveStatus::RecoveryRequired);
+        auto document = undamaged;
+        // The record of the earlier pair is not read for a project that has lost data.
+        auto refused = undamaged;
+        refused.missingData.push_back(
+            {.object = motrack::model::ObjectId{1}, .className = "a class", .name = {}, .withheld = false, .fields = {}, .kept = {}});
+        const auto record = [&partial]
+        {
+            QFile file(partial.recoveryPath);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        const auto recordBefore = record();
+        ASSERT_FALSE(recordBefore.isEmpty());
+        const auto pair = motrack::writePairedDocuments(temporary.filePath(name + ".trk"), refused, source);
+        EXPECT_EQ(record(), recordBefore); // It is finished below.
+        EXPECT_EQ(pair.status, motrack::PairedSaveStatus::Failed);
+        EXPECT_TRUE(pair.damaged);
+        EXPECT_TRUE(pair.recoveryPath.isEmpty());
+        EXPECT_FALSE(partial.damaged);
+        if (lost)
+            document.missingData.push_back(
+                {.object = motrack::model::ObjectId{1}, .className = "a class", .name = {}, .withheld = false, .fields = {}, .kept = {}});
+        motrack::DocumentSession session;
+        session.replace(std::move(document), temporary.filePath("media.png"), motrack::DocumentSourceKind::Media);
+        // The save finds the record of the earlier pair.
+        EXPECT_EQ(session.completePairedSave(session.saveCheckpoint(), partial), motrack::SaveOutcome::Partial);
+        EXPECT_EQ(session.requiresPairedSave(), !lost);
+        EXPECT_EQ(session.standardSavePath().isEmpty(), lost);
+        EXPECT_FALSE(session.recoveryPath().isEmpty()); // It can still be finished.
+        const auto recovered = motrack::recoverPairedDocuments(partial.recoveryPath);
+        ASSERT_EQ(recovered.status, motrack::PairedSaveStatus::Saved);
+        EXPECT_EQ(session.completePairedRecovery(session.saveCheckpoint(), session.recoveryPath(), recovered),
+                  motrack::SaveOutcome::Recovered);
+        EXPECT_EQ(session.standardSavePath().isEmpty(), lost);
+        EXPECT_EQ(session.nativeSavePath().isEmpty(), lost);
+        // A native save still gives it one.
+        const auto copy = temporary.filePath(name + "-copy.motrack");
+        EXPECT_NE(session.completeSave(session.saveCheckpoint(), copy, nativeCompletion()), motrack::SaveOutcome::Failed);
+        EXPECT_EQ(session.nativeSavePath(), copy);
+    }
+}
+
+TEST(DocumentSession, RevertKeepsAWithheldTrackAndItsRecord)
+{
+    auto document = motrack::importTrackerDocument(fixturePath("point-mass.trk"));
+    auto parts = document.project.parts();
+    parts.associations = motrack::model::Associations::Stale;
+    for (auto& object : parts.objects)
+        object.binding.reset();
+    parts.objects.push_back(
+        {.role = motrack::model::Role::Track,
+         .className = "org.opensourcephysics.cabrillo.tracker.Vector",
+         .value = std::make_shared<const motrack::model::TypedValue>(motrack::model::UnknownState{.label = "lost", .withheld = true})});
+    auto project = motrack::model::TrackerDocument::assemble(std::move(parts));
+    ASSERT_TRUE(project.has_value()) << project.error().message;
+    document.project = std::move(*project);
+    const auto id = document.project.objects().back().id;
+    document.missingData.push_back({.object = id,
+                                    .className = "org.opensourcephysics.cabrillo.tracker.Vector",
+                                    .name = "lost",
+                                    .withheld = true,
+                                    .fields = {{.id = {}, .kind = motrack::MissingKind::WholeObject, .foundNow = false}},
+                                    .kept = {}});
+    motrack::DocumentSession session;
+    session.replace(document, "damaged.motrack");
+    const auto missing = session.document.missingData;
+    const auto same = [&]
+    {
+        const auto* object = session.document.project.object(id);
+        return object != nullptr && *object->value == *document.project.object(id)->value && session.document.missingData == missing;
+    };
+    auto& live = session.document.project;
+    ASSERT_TRUE(session.history.setPointMassValue(live, 0, 7));
+    ASSERT_TRUE(session.history.createPointMass(live, "new"));
+    EXPECT_TRUE(same());
+    ASSERT_TRUE(session.history.undo(live));
+    EXPECT_TRUE(same());
+    ASSERT_TRUE(session.history.redo(live));
+    EXPECT_TRUE(same());
+    ASSERT_TRUE(session.restoreSavedProject());
+    EXPECT_TRUE(same());
+    EXPECT_FALSE(session.isModified());
+}
+
+TEST(DocumentSession, AProtectedSourceIsNotASavePath)
+{
+    QTemporaryDir temporary;
+    const auto path = temporary.filePath("damaged.motrack");
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    file.close();
+    motrack::WorkspaceDocument document;
+    document.protectedOriginal = motrack::protectOriginal(path);
+    motrack::DocumentSession session;
+    session.replace(std::move(document), path);
+    EXPECT_EQ(session.sourcePath(), path);
+    EXPECT_TRUE(session.nativeSavePath().isEmpty());
+    EXPECT_FALSE(session.isModified());
+    // A copy that was opened again lists its loss and is not protected.
+    session.replace({}, path);
+    EXPECT_EQ(session.nativeSavePath(), path);
 }
 
 TEST(DocumentSession, RecoveryPreservesANativeOnlySaveAsTarget)

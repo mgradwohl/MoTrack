@@ -20,6 +20,11 @@ namespace motrack
 /// document has: tracks bound to the baseline in baseline order, then the unbound ones in ascending identity.
 [[nodiscard]] LegacyProject legacyProject(const model::TrackerDocument& document);
 
+/// The panel an unbound document holds to show the unit labels a bound `panel` shows: a bound panel shows Tracker's
+/// reading of its saved labels (an empty time unit as "s", an unreadable label empty), an unbound one shows its labels
+/// as stored. Native version 7 uses it when a document's bindings no longer hold, so its view does not change.
+[[nodiscard]] model::PanelState nativeOnlyPanel(const model::PanelState& panel);
+
 /// The `TrackerSource` that writer code still takes: the baseline bytes and, with known associations, a binding for
 /// every bound point mass and vector (live or removed) by its `tracks` ordinal. Nothing without a baseline.
 [[nodiscard]] std::optional<TrackerSource> trackerSourceView(const model::TrackerDocument& document);

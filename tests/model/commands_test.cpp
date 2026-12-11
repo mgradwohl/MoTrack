@@ -354,6 +354,119 @@ TEST(Commands, RefusesInvalidCommandsWithoutChangingTheDocumentHistoryRevisionsO
     EXPECT_FALSE(history.isModified(motrack::model::SaveTarget::Tracker));
 }
 
+TEST(Commands, NoCommandChangesAWithheldTrack)
+{
+    using motrack::model::UnknownState;
+    // Two withheld tracks, one with a known name, between ordinary ones.
+    const auto withheld = [](std::string_view type, std::optional<std::string> label)
+    {
+        return ObjectSlot{
+            .role = Role::Track,
+            .className = cls(type),
+            .value = std::make_shared<const motrack::model::TypedValue>(UnknownState{.label = std::move(label), .withheld = true})};
+    };
+    auto parts = TrackerDocument().parts();
+    parts.objects.push_back(withheld("PointMass", "lost"));
+    parts.objects.push_back(withheld("Vector", std::nullopt));
+    auto assembled = TrackerDocument::assemble(std::move(parts));
+    ASSERT_TRUE(assembled) << assembled.error().message;
+    auto document = *std::move(assembled);
+    std::vector<ObjectId> lost;
+    for (const auto& object : document.objects())
+    {
+        if (const auto* unknown = std::get_if<UnknownState>(object.value.get()); unknown != nullptr && unknown->withheld)
+        {
+            lost.push_back(object.id);
+        }
+    }
+    ASSERT_EQ(lost.size(), 2u);
+    const auto original = document;
+    const auto same = [&]
+    {
+        return std::ranges::all_of(
+            lost, [&](ObjectId id) { return document.object(id) != nullptr && *document.object(id) == *original.object(id); });
+    };
+
+    DocumentHistory history;
+    const auto create = required(motrack::model::createTrack(document, Family::PointMass, "A"));
+    const auto a = create.object.id;
+    ASSERT_TRUE(history.apply(document, create));
+    ASSERT_TRUE(history.apply(document, SetField{.object = a, .field = "name", .before = std::string("A"), .after = std::string("B")}));
+    ASSERT_TRUE(history.undo(document)); // A redo entry must survive every refusal too.
+    const SetField rename{.object = a, .field = "name", .before = std::string("A"), .after = std::string("C")};
+    for (const auto id : lost)
+    {
+        const auto& slot = *document.object(id);
+        SCOPED_TRACE(slot.className);
+        // The same object with values, as an unfinished repair could make it.
+        auto repaired = slot;
+        repaired.value = std::make_shared<const motrack::model::TypedValue>(motrack::model::PointMassState{});
+        repaired.className = cls("PointMass");
+        // Another withheld track, with an identity that no track has had.
+        auto added = slot;
+        added.id = required(motrack::model::freshIdentity(document, AllocationRange::Counter));
+        ASSERT_NE(added.id, id);
+        const std::vector<Command> commands{
+            SetField{.object = id, .field = "name", .before = std::string("lost"), .after = std::string("x")},
+            SetField{.object = id, .field = "mass", .before = motrack::osp::DecodeError::Missing, .after = 2.0},
+            SetField{.object = id, .field = "framedata", .frame = 0, .before = {}, .after = element({.x = 1, .y = 2})},
+            SetField{.object = id, .field = "no such field", .before = {}, .after = {}},
+            Remove{.object = id},
+            Remove{.object = id, .restoreAt = motrack::model::Placement{.position = 0}},
+            Insert{.object = repaired, .position = 0},
+            Insert{.object = added, .position = 0},
+            // A removed withheld track cannot exist, so no undo or redo may bring one back, by its own or a new identity.
+            Insert{.object = slot, .restores = motrack::model::RemovedObject{.id = id}},
+            Insert{.object = added, .restores = motrack::model::RemovedObject{.id = added.id}},
+        };
+        for (std::size_t index = 0; index < commands.size(); ++index)
+        {
+            SCOPED_TRACE(index);
+            EXPECT_EQ(refusal(document, history, commands[index]), CommandErrorCode::Withheld);
+            // A batch that changes something else first commits nothing, however deep the member is.
+            EXPECT_EQ(refusal(document, history, Batch{.commands = {rename, Batch{.commands = {commands[index]}}}}),
+                      CommandErrorCode::Withheld);
+            for (const auto mode : {ApplyMode::Undo, ApplyMode::Redo})
+            {
+                const auto replayed = motrack::model::prepare(document, commands[index], {.mode = mode});
+                ASSERT_FALSE(replayed);
+                EXPECT_EQ(replayed.error().code, CommandErrorCode::Withheld);
+                EXPECT_FALSE(replayed.error().message.empty());
+            }
+        }
+    }
+    EXPECT_TRUE(same());
+    EXPECT_EQ(motrack::model::commandErrorName(CommandErrorCode::Withheld), "withheld");
+
+    // Other tracks can be edited, removed and restored around them, and their identities are never given out again.
+    ASSERT_TRUE(history.redo(document));
+    EXPECT_TRUE(same());
+    for (const auto* name : {"D", "E"})
+    {
+        const auto next = required(motrack::model::createTrack(document, Family::Vector, name));
+        EXPECT_FALSE(std::ranges::contains(lost, next.object.id));
+        ASSERT_TRUE(history.apply(document, next));
+    }
+    ASSERT_TRUE(history.apply(document, Remove{.object = a}));
+    EXPECT_TRUE(same());
+    while (history.canUndo())
+    {
+        ASSERT_TRUE(history.undo(document));
+        EXPECT_TRUE(same());
+    }
+    while (history.canRedo())
+    {
+        ASSERT_TRUE(history.redo(document));
+        EXPECT_TRUE(same());
+    }
+
+    // A known name of a withheld track is taken. One that was lost takes no name.
+    EXPECT_TRUE(motrack::model::trackLabelInUse(document, "lost"));
+    EXPECT_FALSE(motrack::model::trackLabelInUse(document, ""));
+    EXPECT_EQ(refusal(document, history, required(motrack::model::createTrack(document, Family::PointMass, "lost"))),
+              CommandErrorCode::NameInUse);
+}
+
 TEST(Commands, InsertionTakesFreshIdentitiesAndUndoNeverRewindsTheAllocators)
 {
     const auto original = import(experiment(false));

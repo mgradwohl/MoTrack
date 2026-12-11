@@ -373,6 +373,19 @@ std::unexpected<CommandError> refuseName()
     return refuse(CommandErrorCode::NameInUse, "Another track of the document already has this name.");
 }
 
+/// Whether the object is a track whose data was partly lost. No command may change, remove, replace or add one, in any
+/// mode: what is left of it is kept apart from the document and would be lost or used as if it were complete.
+bool isWithheld(const ObjectSlot& object)
+{
+    const auto* unknown = object.value ? std::get_if<UnknownState>(object.value.get()) : nullptr;
+    return unknown != nullptr && unknown->withheld;
+}
+
+std::unexpected<CommandError> refuseWithheld()
+{
+    return refuse(CommandErrorCode::Withheld, "Part of this track's data was lost, so no command can change it.");
+}
+
 std::vector<std::string> unknownTrackClasses(std::span<const ObjectSlot> objects)
 {
     std::vector<std::string> classes;
@@ -508,6 +521,10 @@ std::expected<Command, CommandError> applySet(Working& working, const SetField& 
     {
         return refuse(CommandErrorCode::UnknownObject, "The command's object is not a live object of the document.");
     }
+    if (isWithheld(*object))
+    {
+        return refuseWithheld();
+    }
     const auto family = object->family();
     const auto* field = findField(family, set.field);
     if (field == nullptr || !field->commandEdits)
@@ -594,6 +611,10 @@ std::expected<Command, CommandError> applyRemove(Working& working, const Remove&
     }
     auto& objects = working.parts.objects;
     const auto& object = objects[*index];
+    if (isWithheld(object))
+    {
+        return refuseWithheld();
+    }
     if (object.role == Role::Panel || (object.role != Role::Track && object.binding))
     {
         return refuse(CommandErrorCode::NotRemovable, "Only tracks and singletons MoTrack inserted can be removed.");
@@ -793,7 +814,12 @@ std::expected<Command, CommandError> applyInsert(Working& working, const Insert&
     {
         return refuse(CommandErrorCode::InvalidObject, "An inserted object is a live object of its role other than the panel.");
     }
-    if (working.live(object.id) != nullptr)
+    const auto* existing = working.live(object.id);
+    if (isWithheld(object) || (existing != nullptr && isWithheld(*existing)))
+    {
+        return refuseWithheld();
+    }
+    if (existing != nullptr)
     {
         return refuse(CommandErrorCode::InvalidIdentity, "The inserted identity is already live.");
     }
@@ -976,6 +1002,8 @@ std::string_view commandErrorName(CommandErrorCode code) noexcept
         return "invalid-position";
     case CommandErrorCode::NotRemovable:
         return "not-removable";
+    case CommandErrorCode::Withheld:
+        return "withheld";
     case CommandErrorCode::TimingInvariant:
         return "timing-invariant";
     case CommandErrorCode::NameInUse:

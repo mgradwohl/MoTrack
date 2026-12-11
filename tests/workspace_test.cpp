@@ -3,6 +3,7 @@
 #include "image_sequence.hpp"
 #include "inspector_input.hpp"
 #include "main_window.hpp"
+#include "native_version5.hpp"
 #include "reduced_documents.hpp"
 #include "track_identity.hpp"
 #include "video_canvas.hpp"
@@ -223,7 +224,7 @@ TEST(Workspace, MigratesAnExternalArchiveWithoutInventingASelectedTab)
     ASSERT_TRUE(QFile::copy(fixturePath("archive.trz"), original));
     auto document = motrack::importTrackerDocument(fixturePath("image-sequence.trk"));
     document.archiveReference = "archive.trz";
-    motrack::writeWorkspaceDocument(native, document);
+    motrack::test::writeVersion5Document(native, document);
     QFile input(native);
     ASSERT_TRUE(input.open(QIODevice::ReadOnly));
     auto old = QJsonDocument::fromJson(input.readAll()).object();

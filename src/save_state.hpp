@@ -19,6 +19,17 @@ enum class DocumentSourceKind : std::uint8_t
     Media
 };
 
+/// What a project that has lost data must not save to.
+struct SaveLimits
+{
+    /// The source file is protected, so it is not a save path.
+    bool protectedSource = false;
+    /// The project cannot be exported to Tracker. It never needs a paired save and has no Tracker save path, also if it
+    /// was saved as a pair before: otherwise, every later save would be an export, which is always refused. Recovery
+    /// gives it no save path.
+    bool damaged = false;
+};
+
 enum class SaveOutcome : std::uint8_t
 {
     Saved,
@@ -69,7 +80,11 @@ class SaveState
         std::uint64_t trackerInvalidation = 0;
     };
 
-    void reset(const QString& source, DocumentSourceKind kind = DocumentSourceKind::Project);
+    void reset(const QString& source, DocumentSourceKind kind = DocumentSourceKind::Project, SaveLimits limits = {});
+    /// A project that has lost data joined the group that this state saves. Its native path does not change. A pair
+    /// that was already being saved can still set it: that file is complete, and holds the group as it was before.
+    void limitToNative() noexcept;
+    [[nodiscard]] bool isNativeOnly() const noexcept;
     [[nodiscard]] const QString& sourcePath() const;
     [[nodiscard]] const QString& nativeSavePath() const;
     [[nodiscard]] const QString& standardSavePath() const;
@@ -102,6 +117,7 @@ class SaveState
     void forgetRecovery(const QString& path, const QString& transaction, std::uint64_t observation, bool cleared);
     // Tokens retain the identity object, preventing reuse after replacement or destruction, even across sessions.
     std::shared_ptr<const Identity> m_Identity = std::make_shared<const Identity>();
+    bool m_Damaged = false;
     QString m_SourcePath;
     QString m_NativeSavePath;
     QString m_StandardSavePath;

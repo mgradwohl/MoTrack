@@ -169,8 +169,10 @@ std::expected<void, CommandError> DocumentHistory::apply(TrackerDocument& live, 
     record(std::move(entry));
     if (allocates)
     {
-        // Undo removes the object, but the advanced identity counter must still be saved. (The countdown low-water
-        // mark is not saved before native version 7.)
+        // Undo removes the object, but the advanced identity counter must still be saved. The countdown low-water mark,
+        // which native version 7 stores, deliberately does not do the same: an insertion from the countdown that is
+        // undone leaves the document as saved, and the identity it held is one nothing in a saved file refers to, so a
+        // later session may hand it out again. Within a session the mark never rises, and a save stores it as it is.
         m_SavedHeads.fill(std::nullopt);
     }
     return {};

@@ -8,6 +8,7 @@
 #include "model/track_rows.hpp"
 #include "model/tracker_document.hpp"
 #include "osp/render.hpp"
+#include "osp/source.hpp"
 #include "osp/value.hpp"
 #include "video_canvas.hpp"
 #include "workspace_context.hpp"
@@ -92,6 +93,21 @@ inline std::string trackerXml(std::vector<osp::PropertyValue> tracks,
         throw std::runtime_error(xml.error().message);
     }
     return *std::move(xml);
+}
+
+inline TrackerDocument importXml(std::string xml)
+{
+    auto source = osp::parse(std::move(xml));
+    if (!source)
+    {
+        throw std::runtime_error(source.error().message);
+    }
+    auto document = TrackerDocument::importBaseline(*std::move(source));
+    if (!document)
+    {
+        throw std::runtime_error(document.error().message);
+    }
+    return *std::move(document);
 }
 
 inline ObjectId idOf(const TrackerDocument& document, std::string_view label)
@@ -200,7 +216,7 @@ inline QString writeExperiment(const QTemporaryDir& folder,
     return file.fileName();
 }
 
-template <typename T> T& child(const motrack::MainWindow& window, const char* name)
+template <typename T> T& child(const QWidget& window, const char* name)
 {
     auto* found = window.findChild<T*>(name);
     if (found == nullptr)
