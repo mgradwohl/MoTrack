@@ -15,7 +15,7 @@ is the index-based façade over the commands, sessions and archive members hold 
 revisions, and index-based consumers read the cached legacy view; export and native files keep their bytes
 ([as built](#as-built-in-b24a)). B2.4a's follow-up is implemented ([PR #428](https://github.com/mgradwohl/MoTrack/pull/428)): a document stores no track order, and
 the track list follows the export order ([as built](#implementation-slices-follow-up)). B2.4b is implemented ([PR #437](https://github.com/mgradwohl/MoTrack/pull/437)): production export is the descriptor composition, and B1's composition is only the required comparison
-([as built](#implementation-slices-b24b)). B2.5 is implemented (PR TBD): every native save writes version 7
+([as built](#implementation-slices-b24b)). B2.5 is implemented ([PR #499](https://github.com/mgradwohl/MoTrack/pull/499)): every native save writes version 7
 ([`native_document.hpp`](../src/native_document.hpp), [format](native-format.md#version-7)), versions 1–6 open as
 before, and the corpus round trip checks the native route ([as built](#as-built-in-b25)). The sections below describe
 the intended behavior
@@ -765,7 +765,7 @@ B2.4b and B2.5)
   for the native route; `docs/native-format.md`, `docs/workspace-sessions.md`.
 - Exit: every native fixture passes; the native O5 route passes for every corpus case; the paired-save journal
   tests pass with v7 companions.
-- As built (PR TBD): [above](#as-built-in-b25). Files: `src/native_document.*` (the body's codec), `src/workspace_document.*`,
+- As built ([PR #499](https://github.com/mgradwohl/MoTrack/pull/499)): [above](#as-built-in-b25). Files: `src/native_document.*` (the body's codec), `src/workspace_document.*`,
   `src/workspace_document_codec.hpp`, `src/archive_group.*`, `src/legacy_view.*` (`nativeOnlyPanel`),
   `src/model/tracker_document.*` (the reader revision of documents without known associations); tests
   `tests/native_document_test.cpp`, `tests/native_version5.hpp`, the version-7 fixtures and their generator in
