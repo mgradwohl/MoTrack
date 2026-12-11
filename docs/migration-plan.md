@@ -162,7 +162,7 @@ open follow-ups (#465, #514, #516, #517) wait for the Data Tool (I4).
    version 7 (implemented, [PR #499](https://github.com/mgradwohl/MoTrack/pull/499)): every native save writes version 7, versions 1–6 still open, and the corpus round
    trip checks the native route ([as built](tracker-document.md#as-built-in-b25)).
 4. **B3**, the ID-based track list, selection and inspector, which deletes `LegacyProject` and the legacy
-   writer ([design](track-ui.md); B3.1, B3.2 ([PR #454](https://github.com/mgradwohl/MoTrack/pull/454)) and B3.3 ([as built](track-ui.md#b33-as-built)) are merged; B3.4a ([as built](track-ui.md#b34a-as-built)) too, and B3.4b–d follow), then **B4**, which makes the
+   writer ([design](track-ui.md); B3.1, B3.2 ([PR #454](https://github.com/mgradwohl/MoTrack/pull/454)) and B3.3 ([as built](track-ui.md#b33-as-built)) are merged; B3.4a ([as built](track-ui.md#b34a-as-built)) and B3.4c ([as built](track-ui.md#b34c-as-built)) too, and B3.4b and B3.4d follow), then **B4**, which makes the
    reading and loaded-state oracles required CI gates and checks native saves for every class (#473 sorts O3–O8).
 
 **Side work that does not touch the critical path's files** may run in parallel, one PR each: the open

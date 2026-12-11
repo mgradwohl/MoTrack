@@ -8,9 +8,11 @@
 #include "model/track_rows.hpp"
 #include "track_list_model.hpp"
 #include "track_ui_bench.hpp"
+#include "video_canvas.hpp"
 
 #include <QAction>
 #include <QApplication>
+#include <QDialog>
 #include <QDockWidget>
 #include <QFile>
 #include <QGroupBox>
@@ -22,6 +24,8 @@
 #include <QMenuBar>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QSlider>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -181,6 +185,84 @@ TEST(Inspector, FrameShowsTheElementAtTheDisplayedFrameReadOnly)
     slider.setValue(0);
     ASSERT_TRUE(QTest::qWaitFor([&] { return input(window, Family::Vector, "framedata.xtail").text() == "10"; }));
     EXPECT_EQ(input(window, Family::Vector, "framedata.ycomponent").text(), "6");
+}
+
+/// Sets axes with the origin at (10, 20) pixels and x to the right, and 10 pixels along x to 2 cm, at frame 0.
+void calibrate(const motrack::MainWindow& window)
+{
+    // VideoCanvas has no Q_OBJECT, so it is found as a widget.
+    auto* video = dynamic_cast<motrack::VideoCanvas*>(window.findChild<QWidget*>("videoCanvas"));
+    ASSERT_TRUE(video != nullptr);
+    auto* axes = window.findChild<QAction*>("setCoordinateAxes");
+    auto* stick = window.findChild<QAction*>("calibrationStick");
+    ASSERT_TRUE(axes != nullptr && stick != nullptr);
+    axes->trigger();
+    ASSERT_TRUE(video->pick({10, 20}, false));
+    ASSERT_TRUE(video->pick({20, 20}, false));
+    stick->trigger();
+    ASSERT_TRUE(video->pick({10, 20}, false));
+    QTimer::singleShot(0,
+                       &window,
+                       []
+                       {
+                           if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
+                           {
+                               dialog->findChild<QLineEdit*>("knownDistance")->setText("2");
+                               dialog->findChild<QLineEdit*>("lengthUnit")->setText("cm");
+                               dialog->accept();
+                           }
+                       });
+    ASSERT_TRUE(video->pick({20, 20}, false));
+}
+
+TEST(Inspector, FrameShowsMarksAndVectorsInWorldUnitsOnceTheDocumentIsCalibrated)
+{
+    const QTemporaryDir folder;
+    const Bench bench(writeExperiment(folder, "world.trk", {massTrack("A", {{1, {.x = 3.5, .y = 4}}}), vectorTrack("v")}, "A"));
+    auto& window = *bench.window;
+    auto& slider = child<QSlider>(window, "stepSlider");
+    const auto world = [&](Family family, std::string_view field) -> QLineEdit&
+    {
+        return child<QLineEdit>(window, (editorName(family, field) + ".world").toUtf8().constData());
+    };
+    ASSERT_TRUE(QTest::qWaitFor([&] { return child<QGroupBox>(window, "inspectorFrame").title() == "Frame 0"; }));
+    // Without a coordinate system there are only image pixels.
+    EXPECT_TRUE(world(Family::PointMass, "framedata.x").isHidden());
+    ASSERT_NO_FATAL_FAILURE(calibrate(window));
+    slider.setValue(1);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return child<QGroupBox>(window, "inspectorFrame").title() == "Frame 1"; }));
+    auto& x = world(Family::PointMass, "framedata.x");
+    EXPECT_FALSE(x.isHidden());
+    // (3.5, 4) px is 6.5 px left of the origin and 16 px above it: (-1.3, 3.2) cm, with y upwards.
+    EXPECT_EQ(x.text(), "-1.3");
+    EXPECT_EQ(world(Family::PointMass, "framedata.y").text(), "3.2");
+    EXPECT_TRUE(x.isReadOnly());
+    EXPECT_TRUE(x.accessibleName().contains("cm")) << x.accessibleName().toStdString();
+    EXPECT_EQ(input(window, Family::PointMass, "framedata.x").text(), "3.5") << "the pixels stay";
+    // The marks table converts with the same calibration, which the window keeps until the coordinate system changes.
+    const auto& marks = child<QTableWidget>(window, "marksTable");
+    const auto worldX = [&marks]
+    {
+        const auto* item = marks.rowCount() > 0 ? marks.item(0, 4) : nullptr;
+        return item != nullptr ? item->text() : QString();
+    };
+    EXPECT_EQ(worldX(), "-1.3");
+
+    // A vector's tail is a position and its components a displacement: (5, 6) px down and right is (1, -1.2) cm.
+    choose(window, "v (vector)");
+    slider.setValue(0);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return world(Family::Vector, "framedata.xtail").text() == "0"; }));
+    EXPECT_EQ(world(Family::Vector, "framedata.ytail").text(), "1.6");
+    EXPECT_EQ(world(Family::Vector, "framedata.xcomponent").text(), "1");
+    EXPECT_EQ(world(Family::Vector, "framedata.ycomponent").text(), "-1.2");
+
+    // Undoing the calibration takes the world rows away again.
+    auto* undo = window.findChild<QAction*>("undoEdit");
+    ASSERT_TRUE(undo != nullptr);
+    undo->trigger();
+    undo->trigger();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return world(Family::Vector, "framedata.xtail").isHidden(); }));
+    EXPECT_TRUE(worldX().isEmpty()) << worldX().toStdString();
 }
 
 TEST(Inspector, UndoAndRedoAreNamedAfterTheStepTheyTake)
