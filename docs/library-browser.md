@@ -463,9 +463,10 @@ they are not decisions of the maintainer. The [guide](library-collections.md#acc
 Further rules:
 
 - **Private hosts** are `localhost` and `*.localhost`, `*.local`, a trailing-dot form of any of these, IPv4 in
-  `127/8`, `10/8`, `172.16/12`, `192.168/16`, `169.254/16` and `0.0.0.0` in every notation the connection layer
-  accepts (dotted, decimal, hexadecimal, octal, shortened), and IPv6 `::1`, `fe80::/10`, `fc00::/7` and
-  IPv4-mapped forms of the IPv4 ranges. I6.1 tests these literal forms. "Its own host" is decided by the address
+  `127/8`, `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `100.64/10` (carrier-grade NAT) and `0.0.0.0` in every
+  notation the connection layer accepts (dotted, decimal, hexadecimal, octal, shortened), and IPv6 `::/96` (`::1`,
+  `::` and the deprecated IPv4-compatible `::a.b.c.d`), `fe80::/10`, `fec0::/10`, `fc00::/7`, NAT64's `64:ff9b::/96`
+  and `64:ff9b:1::/48` whatever address they embed, and IPv4-mapped forms of the IPv4 ranges. I6.1 tests these literal forms. "Its own host" is decided by the address
   the document was fetched from, not by its name: a host that answered from a public address and later resolves
   to a private one does not qualify, which matters for a plain-`http:` host the user consented to. A public name
   that *resolves* to a private address is the other half: I6.5b resolves names itself, applies the rule to every

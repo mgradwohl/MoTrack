@@ -1532,6 +1532,32 @@ TEST(LibraryAccessPolicy, PrivateHostsInEveryLiteralForm)
         {.written = "[fe80::1%25eth0]", .canonical = "[fe80::1%25eth0]"},
         {.written = "[fe80::1%25Wi-Fi_2.4~x]", .canonical = "[fe80::1%25Wi-Fi_2.4~x]"},
         {.written = "[febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff]", .canonical = "[febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff]"},
+        // 100.64/10, carrier-grade NAT.
+        {.written = "100.64.0.0", .canonical = "100.64.0.0"},
+        {.written = "100.64.0.1", .canonical = "100.64.0.1"},
+        {.written = "100.127.255.255", .canonical = "100.127.255.255"},
+        {.written = "0x64400001", .canonical = "100.64.0.1"},
+        {.written = "1681915905", .canonical = "100.64.0.1"},
+        {.written = "100.4194305", .canonical = "100.64.0.1"},
+        {.written = "0144.0100.0.1", .canonical = "100.64.0.1"},
+        {.written = "[::ffff:100.64.0.1]", .canonical = "[::ffff:100.64.0.1]"},
+        // ::/96: also the deprecated IPv4-compatible addresses, whatever IPv4 address they hold.
+        {.written = "[::2]", .canonical = "[::2]"},
+        {.written = "[::1:0]", .canonical = "[::1:0]"},
+        {.written = "[::127.0.0.1]", .canonical = "[::7f00:1]"},
+        {.written = "[::10.0.0.1]", .canonical = "[::a00:1]"},
+        {.written = "[::8.8.8.8]", .canonical = "[::808:808]"},
+        {.written = "[0:0:0:0:0:0:ffff:ffff]", .canonical = "[::ffff:ffff]"},
+        // fec0::/10, site-local.
+        {.written = "[fec0::1]", .canonical = "[fec0::1]"},
+        {.written = "[FEFF:FFFF::1]", .canonical = "[feff:ffff::1]"},
+        // NAT64: 64:ff9b::/96 and the local-use 64:ff9b:1::/48, whatever IPv4 address they hold.
+        {.written = "[64:ff9b::7f00:1]", .canonical = "[64:ff9b::7f00:1]"},
+        {.written = "[64:ff9b::192.168.0.1]", .canonical = "[64:ff9b::c0a8:1]"},
+        {.written = "[64:ff9b::8.8.8.8]", .canonical = "[64:ff9b::808:808]"},
+        {.written = "[64:FF9B::]", .canonical = "[64:ff9b::]"},
+        {.written = "[64:ff9b:1::a00:1]", .canonical = "[64:ff9b:1::a00:1]"},
+        {.written = "[64:ff9b:1:ffff:ffff:ffff:ffff:ffff]", .canonical = "[64:ff9b:1:ffff:ffff:ffff:ffff:ffff]"},
         // fc00::/7.
         {.written = "[fc00::1]", .canonical = "[fc00::1]"},
         {.written = "[fd12:3456:789a::1]", .canonical = "[fd12:3456:789a::1]"},
@@ -1588,8 +1614,17 @@ TEST(LibraryAccessPolicy, PrivateHostsInEveryLiteralForm)
         {.written = "255.255.255.255", .canonical = "255.255.255.255"},
         {.written = "4294967295", .canonical = "255.255.255.255"},
         {.written = "1.2.3.0x", .canonical = "1.2.3.0"},
-        {.written = "[::2]", .canonical = "[::2]"},
-        {.written = "[::1:0]", .canonical = "[::1:0]"},
+        {.written = "100.63.255.255", .canonical = "100.63.255.255"},
+        {.written = "100.128.0.0", .canonical = "100.128.0.0"},
+        {.written = "[::1:0:0]", .canonical = "[::1:0:0]"},
+        {.written = "[::1:0:0:0]", .canonical = "[::1:0:0:0]"},
+        {.written = "[::fffe:0:0]", .canonical = "[::fffe:0:0]"},
+        {.written = "[fe7f:ffff::1]", .canonical = "[fe7f:ffff::1]"},
+        {.written = "[ff00::1]", .canonical = "[ff00::1]"},
+        {.written = "[64:ff9a::1]", .canonical = "[64:ff9a::1]"},
+        {.written = "[64:ff9b:0:0:1::1]", .canonical = "[64:ff9b::1:0:0:1]"},
+        {.written = "[64:ff9b:2::1]", .canonical = "[64:ff9b:2::1]"},
+        {.written = "[65:ff9b::1]", .canonical = "[65:ff9b::1]"},
         {.written = "[1::]", .canonical = "[1::]"},
         {.written = "[2001:db8::1]", .canonical = "[2001:db8::1]"},
         {.written = "[2001:DB8:0:0:1:0:0:1]", .canonical = "[2001:db8::1:0:0:1]"},
@@ -1599,7 +1634,6 @@ TEST(LibraryAccessPolicy, PrivateHostsInEveryLiteralForm)
         {.written = "[1:2:3:4:5:6:1.2.3.4]", .canonical = "[1:2:3:4:5:6:102:304]"},
         {.written = "[2001:db8::127.0.0.1]", .canonical = "[2001:db8::7f00:1]"},
         {.written = "[fe7f::1]", .canonical = "[fe7f::1]"},
-        {.written = "[fec0::1]", .canonical = "[fec0::1]"},
         {.written = "[fbff::1]", .canonical = "[fbff::1]"},
         {.written = "[fe00::1]", .canonical = "[fe00::1]"},
         {.written = "[::ffff:8.8.8.8]", .canonical = "[::ffff:8.8.8.8]"},
@@ -1698,20 +1732,16 @@ TEST(LibraryAccessPolicy, AddressesOutsideTheDesignsListArePublic)
 {
     // Section 4 lists the private forms, and these special ranges and names are not among them. They are recorded
     // here, not endorsed: whether the list should grow is a question for the design, and these rows change with it.
+    // 100.64/10, ::/96, fec0::/10 and NAT64's ranges left this list when the design added them (maintainer decision).
     const std::vector<HostCase> hosts = {
         {.written = "0.1.2.3", .canonical = "0.1.2.3"},                             // the rest of 0/8, "this network"
-        {.written = "100.64.0.1", .canonical = "100.64.0.1"},                       // 100.64/10, shared address space
         {.written = "192.0.0.1", .canonical = "192.0.0.1"},                         // 192.0.0/24, protocol assignments
         {.written = "198.18.0.1", .canonical = "198.18.0.1"},                       // 198.18/15, benchmarking
         {.written = "224.0.0.1", .canonical = "224.0.0.1"},                         // 224/4, multicast
         {.written = "240.0.0.1", .canonical = "240.0.0.1"},                         // 240/4, reserved
         {.written = "255.255.255.255", .canonical = "255.255.255.255"},             // limited broadcast
-        {.written = "[::127.0.0.1]", .canonical = "[::7f00:1]"},                    // IPv4-compatible
         {.written = "[::ffff:0:127.0.0.1]", .canonical = "[::ffff:0:7f00:1]"},      // IPv4-translated
-        {.written = "[64:ff9b::127.0.0.1]", .canonical = "[64:ff9b::7f00:1]"},      // NAT64
-        {.written = "[64:ff9b:1::10.0.0.1]", .canonical = "[64:ff9b:1::a00:1]"},    // local-use NAT64
         {.written = "[2002:7f00:1::1]", .canonical = "[2002:7f00:1::1]"},           // 2002::/16, 6to4
-        {.written = "[fec0::1]", .canonical = "[fec0::1]"},                         // fec0::/10, site-local
         {.written = "[ff02::1]", .canonical = "[ff02::1]"},                         // ff00::/8, multicast
         {.written = "localhost.localdomain", .canonical = "localhost.localdomain"}, // names some systems define
         {.written = "ip6-localhost", .canonical = "ip6-localhost"},

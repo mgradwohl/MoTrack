@@ -197,11 +197,11 @@ struct Host
     AddressClass addressClass = AddressClass::Public;
 };
 
-/// 127/8, 10/8, 172.16/12, 192.168/16, 169.254/16 and 0.0.0.0.
+/// 127/8, 10/8, 172.16/12, 192.168/16, 169.254/16, 100.64/10 (carrier-grade NAT, RFC 6598) and 0.0.0.0.
 constexpr bool isPrivateIpv4(std::uint32_t address) noexcept
 {
     return address == 0 || (address >> 24U) == 127 || (address >> 24U) == 10 || (address >> 20U) == 0xAC1 || (address >> 16U) == 0xC0A8 ||
-           (address >> 16U) == 0xA9FE;
+           (address >> 16U) == 0xA9FE || (address >> 22U) == 0x191;
 }
 
 /// One part of an IPv4 host as the URL Standard's parser reads it: decimal, octal after a leading 0, hexadecimal
@@ -424,16 +424,26 @@ constexpr std::uint32_t embeddedIpv4(const Ipv6& groups) noexcept
     return (std::uint32_t{groups[6]} << 16U) | groups[7];
 }
 
-/// ::1, fe80::/10, fc00::/7, the IPv4-mapped forms of the private IPv4 ranges, and the unspecified address "::"
-/// (the IPv6 spelling of 0.0.0.0).
+/// fe80::/10, fec0::/10 (site-local, deprecated but still routed by some networks), fc00::/7, the IPv4-mapped forms of
+/// the private IPv4 ranges, and all of these whole ranges, whatever IPv4 address they embed: ::/96, which holds ::1,
+/// the unspecified address "::" (the IPv6 spelling of 0.0.0.0) and the deprecated IPv4-compatible ::a.b.c.d (RFC
+/// 4291), and NAT64's 64:ff9b::/96 (RFC 6052) and local-use 64:ff9b:1::/48 (RFC 8215), which a network's NAT64
+/// gateway may forward to its own private addresses.
 bool isPrivateIpv6(const Ipv6& groups) noexcept
 {
     if (isIpv4Mapped(groups))
     {
         return isPrivateIpv4(embeddedIpv4(groups));
     }
-    const bool upperZero = std::ranges::all_of(groups.begin(), groups.end() - 1, [](std::uint16_t group) { return group == 0; });
-    return (upperZero && groups[7] <= 1) || (groups[0] & 0xFFC0U) == 0xFE80U || (groups[0] & 0xFE00U) == 0xFC00U;
+    const auto zeroFrom = [&groups](std::size_t first, std::size_t end)
+    {
+        return std::all_of(groups.begin() + static_cast<std::ptrdiff_t>(first),
+                           groups.begin() + static_cast<std::ptrdiff_t>(end),
+                           [](std::uint16_t group) { return group == 0; });
+    };
+    const bool nat64 = groups[0] == 0x64U && groups[1] == 0xFF9BU && (groups[2] == 1 || zeroFrom(2, 6));
+    return zeroFrom(0, 6) || nat64 || (groups[0] & 0xFFC0U) == 0xFE80U || (groups[0] & 0xFFC0U) == 0xFEC0U ||
+           (groups[0] & 0xFE00U) == 0xFC00U;
 }
 
 /// RFC 5952: lower-case groups without leading zeros, the first longest run of two or more zero groups as "::",
