@@ -5,10 +5,11 @@ This is the design and implementation plan for slice B3 of wave 1 in the
 descriptor-driven inspector; delete `LegacyProject` and the QDom writer." **Status:** B3.1 is implemented
 ([PR #408](https://github.com/mgradwohl/MoTrack/pull/408), [as built](#b31-as-built)): the field semantics,
 `validateField` and `trackRows` exist in `motrack_model`. B3.2 is implemented ([PR #454](https://github.com/mgradwohl/MoTrack/pull/454), [as built](#b32-as-built)): the track
-list, the selection and every track command use identities. The rest is design only. B3 follows B2 ([design](tracker-document.md)): B2.1, B2.2 (commands and history) and B2.3 (export
+list, the selection and every track command use identities. B3.3 is implemented ([as built](#b33-as-built)): the
+inspector shows and edits the selected track's fields. The rest is design only. B3 follows B2 ([design](tracker-document.md)): B2.1, B2.2 (commands and history) and B2.3 (export
 composition) and B2.4a (the type switch) have landed ([PR #337](https://github.com/mgradwohl/MoTrack/pull/337),
 [#354](https://github.com/mgradwohl/MoTrack/pull/354), [#355](https://github.com/mgradwohl/MoTrack/pull/355),
-[#409](https://github.com/mgradwohl/MoTrack/pull/409)), and so has B2.4b ([#437](https://github.com/mgradwohl/MoTrack/pull/437)); B2.5 is not merged. Names this document takes
+[#409](https://github.com/mgradwohl/MoTrack/pull/409)), and so have B2.4b ([#437](https://github.com/mgradwohl/MoTrack/pull/437)) and B2.5 ([#499](https://github.com/mgradwohl/MoTrack/pull/499)). Names this document takes
 from the B2 design, such as `SetField`, `Batch`, `DocumentHistory` and the document revision, mean what that design
 says. Wave 2 lands each family's interface PR after B3 (the plan in
 [#172](https://github.com/mgradwohl/MoTrack/issues/172)), so the inspector must take any family's descriptors
@@ -229,6 +230,9 @@ every frame-keyed field a command edits. PointMass `keyFrames` is not a separate
 - A field the file does not save shows the loader default marked "(default)" and stays absent on export until
   edited; showing a value never creates an edit.
 - A saved value the loader cannot read shows "Unreadable in the file"; replacing an editable one is one edit.
+- A saved value that Tracker loads differently shows the loaded one, which the analysis uses, marked with what the file
+  saves: a mass of −2 shows 2 "(the file saves -2)", and 0 shows 1E-30 (`model::loadedMass`). Showing it creates no
+  edit.
 - A preserved track shows "Preserved from the Tracker file; MoTrack does not edit it yet", its class and label,
   and each reference slot of its reference-only descriptors with the target's label, marked when the target was
   deleted (which blocks standard export). Each target can be selected from there.
@@ -524,6 +528,47 @@ Decisions where the design left a choice, or the code differs from what it assum
   `src/main_window.*`, `CMakeLists.txt`, `translations/*.ts`, `README.md`.
 - Exit: the generic inspector test passes for every presented field, one history entry per commit, and the
   dialog tests are converted.
+
+#### B3.3 as built
+
+Decisions where the design left a choice, or the code differs from what it assumed:
+
+- **Editors built so far.** One `FieldEditor`, a `QLineEdit` with its unit, edits the two domain kinds that B2's
+  edited fields have: names and numbers. Check boxes, colours, choices, references and records come with the first
+  field that needs each (open question 7). The completeness test requires an editor of a built kind for every field
+  of the **Track** section, an entry for every typed field of a presented family, and a fixture with samples.
+- **Checks.** While typing, the editor reads the number (regional format, then the classic one, without a trailing
+  unit of the field's own) and calls `validateField`; a refusal shows under the editor, in its accessible description
+  and in the status bar. A name's refusal names the rule it breaks, as the dialog's did, so the window gives the
+  editor its refusal texts. What only the command can tell (the name in use, a stale `before`) appears after the
+  commit, and the editor keeps the text that was refused.
+- **Commits.** Enter or losing the focus commits; a value that equals the document's, also when written differently
+  ("2.50" for 2.5, or the name with spaces added at its ends), issues nothing. The editor's
+  command goes to the track it was built for. Selecting another track or another document builds new editors and drops
+  uncommitted text; when the user clicks elsewhere, the focus leaves first, so the text is committed to its own track.
+  Some actions leave the focus in the editor: a toolbar button, a shortcut such as Ctrl+S, closing the window. While an
+  editor holds text it watches the application and commits first, unless the text shows a problem. macOS's menu bar
+  chooses an item without an event that the editor sees, so opening any menu commits the text, and Save, the exports
+  and Save all commit it before they read the document. A preserved track's view is built again with every change, so
+  its references stay current; a reference names its target as typed (no mnemonic), and only a deleted target, not
+  one the file never resolved, says that it blocks saving a Tracker file.
+  The command's `before` is the value that the field held when the user began to type: a change meanwhile, such as an
+  undo, refreshes the panel without replacing the text, and the commit is refused with the stale message. A commit
+  whose track is gone is refused with the stale message in the status bar too.
+- **Undo names.** `DocumentHistory::stepCommand` gives the command of the next undo or redo. A `SetField`, or a batch's
+  first member that has a presentation label, is named "*Label* of *track*" (a mark: "Mark of A", not its key frame);
+  removing or inserting a track is "New *track*" or "Delete *track*". Any other step keeps the plain Undo or Redo.
+- **Row menu.** Its items come from the presentation entries (`menuText`): Rename track… and Set mass… keep their
+  translations. An item selects the row's track and focuses its editor; a preserved track's menu has only the reason
+  and Delete track, disabled.
+- **Sections.** **Frame *n*** shows each component in a read-only field in image pixels, or "None at this frame".
+  Deleting the element stays Tracks ▸ Delete mark on this frame; the section has no button of its own until C2 adds
+  step selection. No typed field of a point mass or vector is read-only, so **Details** stays hidden; **Appearance**
+  waits for C2. A preserved track shows its class, name and reference slots in the **Track** section, each live target
+  as a button that selects it, a deleted one marked "(deleted)" and an unresolved name "(not found)".
+- **The dock** sits below the track list and, like it, does not float. View ▸ Inspector shows or hides it.
+- **Not done here:** the name-dialog case of §3 is not reproduced against the pinned JAR; the user guide does not cite
+  it.
 
 **B3.4 — Typed reads everywhere else**, four PRs (after B2.4b, B2.5 and B3.2):
 - **a** the clip and calibration views and measurements, CSV and plots by `ObjectId` (`src/model/clip_view.*`,

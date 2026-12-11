@@ -1,6 +1,7 @@
 #include "app_locale.hpp"
 #include "archive_fixture.hpp"
 #include "image_sequence.hpp"
+#include "inspector_input.hpp"
 #include "main_window.hpp"
 #include "native_version5.hpp"
 #include "reduced_documents.hpp"
@@ -19,7 +20,6 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QInputDialog>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
@@ -2223,17 +2223,8 @@ TEST(Workspace, RenamesAndRemovesPointMassDataWithUndo)
     EXPECT_FALSE(rename->isEnabled());
     ASSERT_TRUE(window.loadProject(fixturePath("image-sequence.trk")));
     ASSERT_TRUE(rename->isEnabled());
-    QTimer::singleShot(0,
-                       &window,
-                       []
-                       {
-                           if (auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget()))
-                           {
-                               dialog->setTextValue("Cart");
-                               dialog->accept();
-                           }
-                       });
     rename->trigger();
+    ASSERT_TRUE(motrack::test::commitInspector(window, "inspector.point-mass.name", "Cart"));
     ASSERT_EQ(marks->rowCount(), 2);
     EXPECT_EQ(marks->item(0, 0)->text(), "Cart");
     ASSERT_TRUE(removeMark->isEnabled());
@@ -2267,18 +2258,8 @@ TEST(Workspace, EditsAndSavesTheSelectedMass)
     ASSERT_TRUE(window.loadProject(imported));
     auto* action = window.findChild<QAction*>("setPointMassValue");
     ASSERT_TRUE(action && action->isEnabled());
-    QTimer::singleShot(0,
-                       &window,
-                       []
-                       {
-                           if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
-                           {
-                               if (auto* field = dialog->findChild<QLineEdit*>("numberInput"))
-                                   field->setText(QLocale().toString(250.25));
-                               dialog->accept();
-                           }
-                       });
     action->trigger();
+    ASSERT_TRUE(motrack::test::commitInspector(window, "inspector.point-mass.mass", QLocale().toString(250.25)));
     const auto path = temporary.filePath("mass.motrack");
     ASSERT_TRUE(window.saveWorkspace(path));
     const auto saved = motrack::readWorkspaceDocument(path);
@@ -2365,17 +2346,8 @@ TEST(Workspace, CreatesEditsRepeatsAndReopensVectorTracks)
     remove->trigger();
     EXPECT_FALSE(remove->isEnabled());
     undo->trigger();
-    QTimer::singleShot(0,
-                       &window,
-                       []
-                       {
-                           if (auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget()))
-                           {
-                               dialog->setTextValue("Force");
-                               dialog->accept();
-                           }
-                       });
     window.findChild<QAction*>("renamePointMass")->trigger();
+    ASSERT_TRUE(motrack::test::commitInspector(window, "inspector.vector.name", "Force"));
     EXPECT_EQ(picker->currentText(), "Force (vector)");
     window.findChild<QAction*>("removePointMass")->trigger();
     EXPECT_EQ(picker->count(), 1);

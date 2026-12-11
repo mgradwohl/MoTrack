@@ -1434,6 +1434,37 @@ TEST(DocumentHistory, AffectedObjectsAreWhatUndoAndRedoReallyChange)
     EXPECT_EQ(crossed, 3 * edits.size());
 }
 
+TEST(DocumentHistory, StepCommandIsWhatTheNextUndoOrRedoApplies)
+{
+    auto document = import(experiment(false));
+    DocumentHistory history;
+    EXPECT_EQ(history.stepCommand(HistoryStep::Undo), nullptr);
+    EXPECT_EQ(history.stepCommand(HistoryStep::Redo), nullptr);
+
+    const SetField mass{.object = A, .field = "mass", .before = 2.0, .after = 3.0};
+    ASSERT_TRUE(history.apply(document, mass));
+    const auto* undo = history.stepCommand(HistoryStep::Undo);
+    ASSERT_NE(undo, nullptr);
+    const Command undone = SetField{.object = A, .field = "mass", .before = 3.0, .after = 2.0};
+    EXPECT_EQ(*undo, undone);
+    EXPECT_EQ(history.stepCommand(HistoryStep::Redo), nullptr);
+
+    ASSERT_TRUE(history.undo(document));
+    EXPECT_EQ(history.stepCommand(HistoryStep::Undo), nullptr);
+    const auto* redo = history.stepCommand(HistoryStep::Redo);
+    ASSERT_NE(redo, nullptr);
+    const Command redone = mass;
+    EXPECT_EQ(*redo, redone);
+
+    // A step that changes nothing has no command to name.
+    ASSERT_TRUE(history.redo(document));
+    ASSERT_TRUE(history.recordUnchanged(document));
+    EXPECT_EQ(history.stepCommand(HistoryStep::Undo), nullptr);
+    ASSERT_TRUE(history.undo(document));
+    EXPECT_EQ(history.stepCommand(HistoryStep::Redo), nullptr);
+    EXPECT_NE(history.stepCommand(HistoryStep::Undo), nullptr);
+}
+
 TEST(DocumentHistory, AffectedObjectsListEachObjectOnceInTheOrderTheStepReachesIt)
 {
     auto document = import(experiment(false));
