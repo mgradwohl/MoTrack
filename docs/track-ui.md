@@ -304,8 +304,9 @@ in use by any track; number fields that commit on Enter or focus-out.
 **Reproduced against the pinned JAR** ([#507](https://github.com/mgradwohl/MoTrack/issues/507), upstream
 [tracker#111](https://github.com/OpenSourcePhysics/tracker/issues/111)): Tracker's static name dialog renames through
 the panel of the first track that opened it. Once that track is deleted, a rename throws and the modal dialog cannot be
-closed. In another tab, it checks the new name against the first tab's tracks, so it accepts a duplicate. MoTrack
-renames by identity and checks names only in the document being edited.
+closed. Once it has been opened in one tab, a rename in another tab checks the name against the first tab's tracks: it
+accepts a duplicate and rejects a name used only in the first tab. MoTrack renames by identity and checks names only in
+the document being edited.
 
 **Code-reading observations**, not reproduced, with no matching MoTrack or upstream issue on 2026-11-22: menus, undo
 and the Notes dialog look tracks up by name; step undo entries go stale once a deletion is undone. Identities rule these
