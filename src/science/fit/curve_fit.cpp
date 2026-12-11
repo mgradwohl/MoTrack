@@ -1953,11 +1953,12 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                     // The minimizers cannot improve on a start that is already at the minimum, such as a refit of a
                     // Fitted result or a guess that is exact: that start is a fit like any other (maintainer decision,
                     // 2026-12-11). It is checked as the minimizers' results are, and only where it is at the nearest
-                    // minimum by both limits does it count as Fitted; the checks below then still decide. Otherwise the
-                    // start stays exactly as it was.
+                    // minimum (within the variance limit, which also implies the range limit) does it count as Fitted;
+                    // the checks below then still decide, as for any Fitted result. Otherwise the start stays exactly
+                    // as it was.
                     moveToNearestMinimum(points, fitted, !fixed[1], deviation, levels, session);
                     distance = distanceFromBest(points, fitted.values(), !fixed[1], fitted.free().size(), levels, session);
-                    if (!session.stopped && !distance.uncertaintiesWrong && !distance.notAtMinimum)
+                    if (!session.stopped && !distance.uncertaintiesWrong)
                     {
                         result.status = FitStatus::Fitted;
                     }

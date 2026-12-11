@@ -110,8 +110,9 @@ struct Reference
     bool found = false;
     /// The lowest value is a limit of infinitely fast growth or decay, not a minimum at a finite rate.
     bool limit = false;
-    /// The best reachable point is no minimum: a lower sum of squares, by more than the rule allows, needs an A or C that
-    /// no double can store, or an exp(B x) that overflows. No double fit is at a minimum then.
+    /// The best reachable point is only the edge of what doubles can store, and no minimum: just beyond its rate the best
+    /// A or C cannot be stored as a double, or exp(B x) overflows, and a lower sum of squares, by more than the rule
+    /// allows, lies beyond the edge. No double fit is at a minimum then.
     bool unstorable = false;
 };
 
@@ -341,7 +342,15 @@ Reference reference(const Case& c)
         const auto [ylo, yhi] = std::ranges::minmax(c.y);
         const Quad curveLimit = 1e-6Q * static_cast<Quad>(yhi - ylo);
         const Quad allowed = fmaxq(n > free ? 0.01Q * best.ss / (n - free) : 0, n * curveLimit * curveLimit);
-        best.unstorable = unreachable < best.ss - allowed;
+        // Only where the best is at the edge: just beyond its rate, doubles cannot store the best A and C. An interior
+        // minimum that doubles can store is a real one, even if a lower one lies beyond the edge elsewhere.
+        const Quad b = best.parameters[1];
+        const auto atEdge = [&](Quad factor)
+        {
+            const auto p = profile(c, b * factor, false);
+            return p && !reachable(c, b * factor, p->second[0]);
+        };
+        best.unstorable = unreachable < best.ss - allowed && b != 0 && (atEdge(1 + 1e-9Q) || atEdge(1 - 1e-9Q));
     }
     return best;
 }

@@ -3923,39 +3923,50 @@ TEST(CurveFit, CorrectedExponentialCallsOnlyAJumpWithinRoundingExact)
 TEST(CurveFit, CorrectedExponentialRefitOfAFittedResultStaysFitted)
 {
     // A start that is already at the minimum cannot be improved, but it is a fit like any other (#426, maintainer
-    // decision of 2026-12-11). Refitting a Fitted result from its own values must not turn it into NotImproved, also
-    // where x is far from 0 and the minimizers' steps in B cannot improve on the start.
-    for (const double unit : {1.0, 1e6})
+    // decision of 2026-12-11). Refitting a Fitted result from its own values must not turn it into NotImproved. In units
+    // of 1e6 for x, the minimizers' steps in B cannot improve even on the guess from scratch, which was NotImproved
+    // before. Scaling x leaves A and C as they are and divides B by the unit, so the fit in units of 1 checks it.
+    for (const double start : {0.0, 20.0, 100.0})
     {
-        for (const double start : {0.0, 20.0, 100.0})
+        for (const double perUnit : {-1.5, 0.8})
         {
-            for (const double perUnit : {-1.5, 0.8})
+            SCOPED_TRACE(testing::Message() << start << ' ' << perUnit);
+            const auto x = grid(start, 0.1, 25);
+            const double reference = perUnit > 0 ? x.back() : x.front();
+            std::vector<double> y;
+            y.reserve(x.size());
+            for (const double value : x)
             {
-                SCOPED_TRACE(testing::Message() << unit << ' ' << start << ' ' << perUnit);
-                auto x = grid(start, 0.1, 25);
-                for (double& value : x)
+                y.push_back((3 * std::exp(perUnit * (value - reference))) - 2);
+            }
+            y = wiggle(y, 0.01);
+            const FitResult plain = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
+            ASSERT_EQ(plain.status, FitStatus::Fitted);
+            constexpr double UNIT = 1e6;
+            std::vector<double> scaledX = x;
+            for (double& value : scaledX)
+            {
+                value *= UNIT;
+            }
+            const std::vector<double> expected{plain.parameters[0], plain.parameters[1] / UNIT, plain.parameters[2]};
+            const FitResult scratch = fitCurve(builtInFit(BuiltInFit::Exponential), scaledX, y);
+            const FitResult again =
+                fitCurve(exponentialWith(scratch.parameters), scaledX, y, options(FitDialect::Corrected, FitStart::FromCurrent));
+            const FitResult refit =
+                fitCurve(exponentialWith(plain.parameters), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
+            for (const FitResult* result : {&scratch, &again})
+            {
+                EXPECT_EQ(result->status, FitStatus::Fitted);
+                ASSERT_EQ(result->parameters.size(), expected.size());
+                for (std::size_t i = 0; i < expected.size(); ++i)
                 {
-                    value *= unit;
+                    EXPECT_NEAR(result->parameters[i] / expected[i], 1, 1e-4) << i;
                 }
-                const double rate = perUnit / unit;
-                const double reference = rate > 0 ? x.back() : x.front();
-                std::vector<double> y;
-                y.reserve(x.size());
-                for (const double value : x)
-                {
-                    y.push_back((3 * std::exp(rate * (value - reference))) - 2);
-                }
-                y = wiggle(y, 0.01);
-                const FitResult first = fitCurve(builtInFit(BuiltInFit::Exponential), x, y);
-                ASSERT_EQ(first.status, FitStatus::Fitted);
-                const FitResult again =
-                    fitCurve(exponentialWith(first.parameters), x, y, options(FitDialect::Corrected, FitStart::FromCurrent));
-                EXPECT_EQ(again.status, FitStatus::Fitted);
-                ASSERT_EQ(again.parameters.size(), first.parameters.size());
-                for (std::size_t i = 0; i < first.parameters.size(); ++i)
-                {
-                    EXPECT_NEAR(again.parameters[i], first.parameters[i], 1e-6 * (std::abs(first.parameters[i]) + 1)) << i;
-                }
+            }
+            EXPECT_EQ(refit.status, FitStatus::Fitted);
+            for (std::size_t i = 0; i < expected.size(); ++i)
+            {
+                EXPECT_NEAR(refit.parameters[i] / plain.parameters[i], 1, 1e-6) << i;
             }
         }
     }

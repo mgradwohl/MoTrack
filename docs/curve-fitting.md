@@ -153,7 +153,9 @@ Corrected minimizes in four steps:
 
 Otherwise Corrected keeps the start (`FitStatus::NotImproved`), or the lower values reached without
 convergence (`FitStatus::NotConverged`, such as a Gaussian fitted to a valley, whose best width is
-unbounded). In both cases it estimates no uncertainty. The finite-difference derivatives (steps
+unbounded). In both cases it estimates no uncertainty. An Exponential whose start the minimizers cannot improve is
+checked like their results: if the start is already at the nearest minimum, such as a refit of a `Fitted` result or an
+exact guess, and passes the checks below, it is `Fitted` (#426, maintainer decision of 2026-12-11). The finite-difference derivatives (steps
 (|p|+1)/1e5) still limit both dialects in valleys whose curvatures differ by more than about 10⁸.
 
 **An Exponential with nothing fixed must also be better than the best straight line,** whatever the start. As B
@@ -268,11 +270,11 @@ Known limits of the fit:
   above its uncertainty in 1 of them (2.7 times), with noise of 1e-5. Before the search started with smaller steps,
   it was above in 45 of 269, by up to 17 times.
 - **A large range of x, from scratch:** the steps for the derivatives are at least 1e-5, and B is small where x
-  covers a large range. In a test of noisy curves with 31 points on an earlier version of this code (152d9bc), all
-  fits were `NotImproved` at a range of 300,000 for y around 1, and at 3,000,000 for the other units of y that were
-  tried (1e-9 to 1e9). The guess was right in those that were looked at. The steps are the likely cause
-  ([#406](https://github.com/mgradwohl/MoTrack/issues/406)), but this has not been confirmed. **Use a larger unit for
-  x, such as seconds instead of milliseconds.**
+  covers a large range, so the minimizers cannot improve on the guess
+  ([#406](https://github.com/mgradwohl/MoTrack/issues/406)). Before 2026-12-11 such fits were `NotImproved` even where
+  the guess was right. Now a guess at the minimum is `Fitted`, as in the tests with x over a range of 2.4 million or in
+  units up to 1e300. A guess that is not at the minimum still stays `NotImproved`. **Use a larger unit for x, such as seconds
+  instead of milliseconds.**
 - **A flat valley, from the user's values:** the rms may be up to 1e-6 above its lowest value nearby, and the search
   can miss a lower value. Of 9,899 `Fitted` results from starts towards a jump, 12 were found away from their
   minimum, and B was 1.3 to 2.1 times as large as there in 5 of them. (The check cannot see a result that is less
@@ -280,9 +282,10 @@ Known limits of the fit:
   C, 7 show none, and in the other 5 it is 0.96 to 0.99 of the uncertainty at the minimum.
 - **With A or C fixed,** a user's real minimum is refused if a jump fits better, because there is no search for nearby
   rates.
-- **Exact data with y in the millions or above** can be `NotImproved`, although the guess is right to within
-  rounding. This was seen with fast-growing curves, and not in 2,000 sets with noise
-  ([#406](https://github.com/mgradwohl/MoTrack/issues/406)).
+- **Exact data with y in the millions or above** were `NotImproved` before 2026-12-11, although the guess was right
+  to within rounding. This was seen with fast-growing curves, and not in 2,000 sets with noise
+  ([#406](https://github.com/mgradwohl/MoTrack/issues/406)). Such a guess is now `Fitted` if it is at the minimum; these
+  data have not been tested again.
 - **A fit can be a local minimum.** Neither check proves that a fit is the best one.
 
 ### Exponential uncertainties
@@ -439,9 +442,10 @@ build/study/motrack_fit_study --out main.tsv      # options: --study users|edge|
   reach count: exp(B·x) may not overflow a double at any x, and A must be a finite double that has not underflowed.
   Where the binary128 minimum lies beyond that, as for almost level lines far from x = 0, the reference is the best
   point on that boundary, so both runs may get such fits wrong, and only the rule against ending further from the
-  minimum compares them. If a point beyond the boundary is lower by more than the rule below allows, the reference is
-  marked `unstorable`: no double fit is at a minimum there, as for a limit. The tool first checks that it reproduces two minima computed with 60 digits, an exact fit
-  with A, B and C free, and a fast-decay limit.
+  minimum compares them. If the best point is on that edge, and a point beyond it is lower by more than the rule
+  below allows, the reference is marked `unstorable`: no double fit is at a minimum there, as for a limit. The tool
+  first checks that it reproduces two minima computed with 60 digits, an exact fit with A, B and C free, and a
+  fast-decay limit.
 - **Wrong** means reported as `Fitted` while the sum of squares exceeds the minimum's by more than both of these:
   1 % of the residual variance at the minimum, SS<sub>min</sub>/(n − free parameters), and an amount whose root mean
   square is 10⁻⁶ of the range of y. A `Fitted` curve that isn't finite is wrong too. A fit that the tool can't judge,
