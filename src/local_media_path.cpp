@@ -183,11 +183,11 @@ std::optional<QString> localFileIdentity(const QString& path)
 #endif
 }
 
-bool sameLocalFile(const QString& first, const QString& second)
+namespace
 {
-    // One identity for every comparison: Tracker tabsets key their files by it too.
-    if (const auto left = localFileIdentity(first), right = localFileIdentity(second); left && right)
-        return *left == *right;
+/// What std::filesystem::equivalent says, or nothing for an error, as for a missing file.
+std::optional<bool> fileSystemEquivalent(const QString& first, const QString& second)
+{
     std::error_code error;
     bool equivalent = std::filesystem::equivalent(toFilesystemPath(first), toFilesystemPath(second), error);
 #ifdef Q_OS_WIN
@@ -214,8 +214,32 @@ bool sameLocalFile(const QString& first, const QString& second)
         }
     }
 #endif
-    if (!error)
-        return equivalent;
+    return error ? std::nullopt : std::optional(equivalent);
+}
+} // namespace
+
+std::optional<bool>
+equivalentFiles(const std::optional<QString>& first, const std::optional<QString>& second, std::optional<bool> fileSystem)
+{
+    const bool identities = first && second;
+    const bool match = identities && *first == *second;
+    if (match || (identities && fileSystem == std::optional(true)))
+        return true;
+    return fileSystem == std::optional(false) ? fileSystem : std::nullopt;
+}
+
+std::optional<bool> equivalentLocalFiles(const QString& first, const QString& second)
+{
+    return equivalentFiles(localFileIdentity(first), localFileIdentity(second), fileSystemEquivalent(first, second));
+}
+
+bool sameLocalFile(const QString& first, const QString& second)
+{
+    // One identity for every comparison: Tracker tabsets key their files by it too.
+    if (const auto left = localFileIdentity(first), right = localFileIdentity(second); left && right)
+        return *left == *right;
+    if (const auto equivalent = fileSystemEquivalent(first, second))
+        return *equivalent;
     return QFileInfo(first).absoluteFilePath() == QFileInfo(second).absoluteFilePath();
 }
 } // namespace motrack

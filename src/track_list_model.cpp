@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <iterator>
 #include <utility>
+#include <variant>
 
 namespace motrack
 {
@@ -137,6 +138,12 @@ TrackActions trackActions(model::Family family) noexcept
     return {};
 }
 
+bool isWithheld(const model::ObjectSlot& track) noexcept
+{
+    const auto* unknown = std::get_if<model::UnknownState>(track.value.get());
+    return unknown != nullptr && unknown->withheld;
+}
+
 std::string_view shortClassName(std::string_view className) noexcept
 {
     const auto package = className.rfind('.');
@@ -192,13 +199,20 @@ QVariant TrackListModel::data(const QModelIndex& index, int role) const
     }
 }
 
-QString TrackListModel::readOnlyReason()
+QString TrackListModel::readOnlyReason(bool withheld)
 {
-    return tr("MoTrack does not edit this kind of track yet.");
+    // Never say that lost data can be recovered: only the protected original or a Tracker file may still hold it.
+    return withheld ? tr("Some of this track's data was lost, so it is hidden. Its remaining data stays in the file.")
+                    : tr("MoTrack does not edit this kind of track yet.");
 }
 
 QString TrackListModel::text(const model::TrackRow& row)
 {
+    if (row.withheld)
+    {
+        // The label is the saved name, and empty when that was lost too.
+        return row.label.empty() ? tr("Track with lost data") : tr("%1 (data lost)").arg(QString::fromStdString(row.label));
+    }
     if (row.label.empty())
     {
         const auto name = shortClassName(row.className);
@@ -213,7 +227,7 @@ QString TrackListModel::accessibleText(const model::TrackRow& row)
 {
     const auto name = shortClassName(row.className);
     const auto className = QString::fromUtf8(name.data(), static_cast<qsizetype>(name.size()));
-    if (row.label.empty())
+    if (row.label.empty() || row.withheld)
     {
         return text(row);
     }
@@ -230,7 +244,7 @@ QString TrackListModel::description(const model::TrackRow& row)
     QStringList lines{tr("Tracker class: %1").arg(QString::fromUtf8(name.data(), static_cast<qsizetype>(name.size())))};
     if (row.kind == model::TrackRowKind::Preserved)
     {
-        lines.push_back(readOnlyReason());
+        lines.push_back(readOnlyReason(row.withheld));
     }
     if (row.danglingReference)
     {

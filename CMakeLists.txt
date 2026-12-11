@@ -66,7 +66,7 @@ add_library(motrack_model STATIC src/model/codecs.cpp src/model/commands.cpp src
 target_include_directories(motrack_model PUBLIC src)
 target_link_libraries(motrack_model PUBLIC motrack_osp motrack_dependencies PRIVATE Qt6::Core)
 
-add_library(motrack_project STATIC src/archive_group.cpp src/archive_group_session.cpp src/document_session.cpp src/legacy_project.cpp src/legacy_view.cpp src/local_media_path.cpp src/paired_save.cpp src/save_state.cpp src/save_observation.cpp src/measurements.cpp src/track_edits.cpp src/track_identity.cpp
+add_library(motrack_project STATIC src/archive_group.cpp src/archive_group_session.cpp src/document_session.cpp src/legacy_project.cpp src/legacy_view.cpp src/local_media_path.cpp src/protected_originals.cpp src/paired_save.cpp src/save_state.cpp src/save_observation.cpp src/lost_data_text.cpp src/measurements.cpp src/missing_data.cpp src/native_checksum.cpp src/native_document.cpp src/track_edits.cpp src/track_identity.cpp
     src/tracker_archive.cpp src/tracker_archive_writer.cpp src/tracker_compose.cpp src/tracker_references.cpp src/tracker_rename.cpp src/tracker_tabset.cpp src/tracker_writer.cpp src/workspace_document.cpp src/workspace_session.cpp src/workspace_storage.cpp)
 target_include_directories(motrack_project PUBLIC src)
 # Tracker import/export reads and patches XML through motrack_osp only; QtXml is a test diagnostic dependency.
@@ -171,7 +171,7 @@ target_link_libraries(motrack_filters PRIVATE motrack_java_math)
 add_library(motrack_capture STATIC src/camera_source.cpp src/capture_dialog.cpp src/capture_pipeline.cpp)
 set_target_properties(motrack_capture PROPERTIES AUTOMOC ON)
 target_include_directories(motrack_capture PUBLIC src)
-target_link_libraries(motrack_capture PUBLIC Qt6::Widgets Qt6::Multimedia PRIVATE motrack_media Qt6::Concurrent)
+target_link_libraries(motrack_capture PUBLIC Qt6::Widgets Qt6::Multimedia PRIVATE motrack_media motrack_project Qt6::Concurrent)
 target_link_libraries(motrack_workspace PUBLIC motrack_project motrack_input motrack_capture Qt6::Widgets PRIVATE motrack_media motrack_image_package Qt6::Concurrent)
 target_link_libraries(motrack PRIVATE motrack_workspace motrack_locale)
 # One catalog per non-English locale in Tracker.getLocales(); tools/translations.py check verifies the list.
@@ -203,7 +203,7 @@ function(motrack_add_translations)
         PLURALS_TS_FILE translations/motrack_en.ts
         SOURCES src/main_window.cpp src/bound_workspace.cpp src/workspace_window.cpp src/number_input.cpp src/position_plot.cpp src/tracker_image_package.cpp
                 src/tracker_archive.cpp src/workspace_input.cpp src/legacy_project.cpp
-                src/camera_source.cpp src/capture_dialog.cpp src/capture_pipeline.cpp src/track_list_model.cpp
+                src/camera_source.cpp src/capture_dialog.cpp src/capture_pipeline.cpp src/track_list_model.cpp src/lost_data_text.cpp
         RESOURCE_PREFIX "/i18n"
     )
 endfunction()
@@ -329,7 +329,7 @@ if(BUILD_TESTING)
     )
     FetchContent_MakeAvailable(googletest)
 
-    add_executable(motrack_tests tests/workspace_session_test.cpp tests/archive_group_session_test.cpp tests/archive_group_save_test.cpp tests/archive_group_test.cpp tests/paired_save_test.cpp tests/workspace_storage_test.cpp tests/legacy_project_test.cpp tests/measurements_test.cpp tests/track_edits_test.cpp tests/typed_session_test.cpp
+    add_executable(motrack_tests tests/workspace_session_test.cpp tests/archive_group_session_test.cpp tests/archive_group_save_test.cpp tests/archive_group_test.cpp tests/paired_save_test.cpp tests/protected_originals_test.cpp tests/protected_writers_test.cpp tests/workspace_storage_test.cpp tests/legacy_project_test.cpp tests/measurements_test.cpp tests/native_checksum_test.cpp tests/native_document_test.cpp tests/track_edits_test.cpp tests/typed_session_test.cpp
         tests/tracker_archive_test.cpp tests/tracker_archive_writer_test.cpp tests/tracker_compose_test.cpp tests/tracker_image_package_test.cpp tests/tracker_movie_package_test.cpp tests/tracker_references_test.cpp tests/tracker_tabset_test.cpp tests/tracker_writer_test.cpp
         tests/science/decimal_conversion_test.cpp tests/science/expression_reference_test.cpp tests/science/expression_test.cpp tests/science/java_math_test.cpp
         tests/osp_java_text_test.cpp tests/osp_source_test.cpp tests/source_edits_test.cpp tests/osp_render_test.cpp tests/osp_corpus_test.cpp
@@ -372,7 +372,8 @@ if(BUILD_TESTING)
         "project_corpus|TrackerCompose.*:CommandSequences.*:OspCorpus.*:LegacyViewParity.*"
         "archive_sessions|ArchiveGroupSession.*:ArchiveGroupSave.*"
         "paired_sessions|WorkspaceSession.*:PairedSave.*"
-        "curve_fit|CurveFit.*:CurveFitReference.*")
+        "curve_fit|CurveFit.*:CurveFitReference.*"
+        "native_checksum|NativeChecksum.*")
     set(motrack_grouped_suites "")
     foreach(group IN LISTS motrack_test_groups)
         string(REPLACE "|" ";" group "${group}")
@@ -413,6 +414,7 @@ if(BUILD_TESTING)
         tests/paired_workspace_test.cpp
         tests/workspace_test.cpp
         tests/track_ui_test.cpp
+        tests/damaged_project_test.cpp
         tests/workspace_document_test.cpp
         tests/document_session_test.cpp
         tests/ui_translations_test.cpp

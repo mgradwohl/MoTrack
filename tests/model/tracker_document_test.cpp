@@ -641,6 +641,88 @@ TEST(TrackerDocument, CopiesShareValuesAndEqualityComparesBaselineBytesNotTheGra
     EXPECT_NE(TrackerDocument::assemble(parts).value(), first);
 }
 
+TEST(TrackerDocument, OnlyAnUnboundLiveTrackCanBeWithheld)
+{
+    using motrack::model::UnknownState;
+    const auto value = [](UnknownState state)
+    {
+        return std::make_shared<const motrack::model::TypedValue>(std::move(state));
+    };
+    const auto withTrack = [&](DocumentParts parts)
+    {
+        parts.objects.push_back({.role = Role::Track, .className = cls("PointMass"), .value = value({.label = "ball", .withheld = true})});
+        return parts;
+    };
+    // A document with no Tracker source, and one with a source that its values no longer follow.
+    const auto created = withTrack(TrackerDocument().parts());
+    EXPECT_EQ(assembleError(created), "accepted");
+    auto stale = sampleParts();
+    stale.associations = Associations::Stale;
+    for (auto& object : stale.objects)
+    {
+        object.binding.reset();
+    }
+    EXPECT_EQ(assembleError(withTrack(stale)), "accepted");
+    stale.associations = Associations::Unknown;
+    EXPECT_EQ(assembleError(withTrack(stale)), "accepted");
+
+    // Never where a baseline value could take the place of lost data, bound or not.
+    EXPECT_EQ(assembleError(withTrack(sampleParts())), "A withheld track cannot take values from a Tracker source.");
+    auto bound = sampleParts();
+    const auto unsupported =
+        std::ranges::find_if(bound.objects, [](const auto& object) { return object.className == cls("CenterOfMass"); });
+    ASSERT_NE(unsupported, bound.objects.end());
+    unsupported->value = value({.label = "cm", .withheld = true});
+    EXPECT_EQ(assembleError(bound), "A withheld track cannot take values from a Tracker source.");
+
+    auto parts = created;
+    parts.objects.back().state = motrack::model::ObjectState::Removed;
+    EXPECT_EQ(assembleError(parts), "Only a live track with a class can be withheld.");
+    parts = created;
+    parts.objects.back().className.clear();
+    EXPECT_EQ(assembleError(parts), "Only a live track with a class can be withheld.");
+    parts = created;
+    parts.objects.back().role = Role::Coordinates;
+    EXPECT_EQ(assembleError(parts), "Only a live track with a class can be withheld.");
+
+    // It is part of the state: copies keep it, the parts give it back, and equality sees it.
+    const auto document = TrackerDocument::assemble(created);
+    ASSERT_TRUE(document.has_value()) << document.error().message;
+    const auto& copy = *document; // NOLINT(performance-unnecessary-copy-initialization)
+    const auto again = TrackerDocument::assemble(copy.parts());
+    ASSERT_TRUE(again.has_value()) << again.error().message;
+    EXPECT_EQ(*again, *document);
+    auto visible = document->parts();
+    visible.objects.back().value = value({.label = "ball"});
+    const auto other = TrackerDocument::assemble(std::move(visible));
+    ASSERT_TRUE(other.has_value()) << other.error().message;
+    EXPECT_NE(*other, *document);
+}
+
+TEST(TrackerDocument, ImportingNeverWithholdsATrack)
+{
+    // Unsupported classes, and typed classes that the import cannot present.
+    const auto document = import(panel(
+        "<property name='tracks' type='collection' class='java.util.ArrayList'>" + track("PointMass", "A", marks(mark(0, "1.0", "1.0"))) +
+        track("CenterOfMass", "cm", collection("masses", text("item", "A"))) + track("FutureTrack", "f", "") +
+        track("Vector",
+              "broken",
+              "<property name='framedata' type='array' class='[L" + cls("Vector$FrameData") + ";'>" + vectorFrame(0, "NaN") +
+                  "</property>") +
+        "</property>"));
+    std::size_t unknown = 0;
+    for (const auto& object : document.objects())
+    {
+        if (const auto* state = std::get_if<motrack::model::UnknownState>(object.value.get()))
+        {
+            ++unknown;
+            EXPECT_FALSE(state->withheld) << object.className;
+        }
+    }
+    EXPECT_EQ(named(document, cls("Vector")).family(), Family::Unknown);
+    EXPECT_EQ(unknown, 3u);
+}
+
 TEST(TrackerDocument, FrameSeriesCopiesOneChunkPerEdit)
 {
     FrameSeries<Mark> series;

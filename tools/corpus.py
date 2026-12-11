@@ -2977,6 +2977,48 @@ def read_composition_report(path, label, *, required=True):
     return comparisons
 
 
+NATIVE_ROUTE_REPORT = "MOTRACK_NATIVE_ROUTE_REPORT"
+
+
+@contextmanager
+def native_route_report(path):
+    """While active, the probe appends one line to `path` for every export whose native route it checked (O5, native
+    route; docs/tracker-document.md): the export equals the export of the same document saved as native version 7 and
+    reopened. The probe makes that check with or without this report and fails the export on a difference."""
+    if path is None:
+        yield
+        return
+    path.unlink(missing_ok=True)
+    previous = os.environ.get(NATIVE_ROUTE_REPORT)
+    os.environ[NATIVE_ROUTE_REPORT] = str(path)
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(NATIVE_ROUTE_REPORT, None)
+        else:
+            os.environ[NATIVE_ROUTE_REPORT] = previous
+
+
+def read_native_route_report(path, label, *, required=True):
+    """The native routes a probe reported. A route that differed fails its probe command, so every line reports an
+    equal export or an equal refusal; a line that says otherwise, or no line where routes are `required`, fails."""
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    routes = [json.loads(line) for line in lines if line.strip()]
+    if not routes:
+        if required:
+            raise ValueError(f"{label}: the probe reported no native routes")
+        return routes
+    different = [item for item in routes if item.get("equal") is not True]
+    if different:
+        raise ValueError(f"{label}: the export after a native version-7 reopen differs in {len(different)} of {len(routes)} exports: "
+                         + ", ".join(str(item.get("command")) for item in different[:10]))
+    exported = sum(1 for item in routes if item.get("exported"))
+    print(f"{label}: the native route (save as version 7, reopen, export again) gives the export before closing in all "
+          f"{len(routes)} exports ({exported} exported with equal bytes, {len(routes) - exported} refused alike)")
+    return routes
+
+
 def roundtrip_export(probe, manifest, cache, case, mode, output):
     """The round trip's MoTrack export of one case and mode, without Tracker: the same input and probe command."""
     output.mkdir(parents=True)
@@ -3133,9 +3175,11 @@ def check_sessions(manifest, cache, java, probe=None, *, abstract_socket=False):
     reports = cache / "reports"
     reports.mkdir(parents=True, exist_ok=True)
     compositions = reports / "roundtrip-compositions.jsonl"
+    native_routes = reports / "roundtrip-native-routes.jsonl"
     with (tempfile.TemporaryDirectory(prefix="session-", dir=cache) as temporary,
           private_display(abstract_socket=abstract_socket) as display,
-          composition_report(compositions if probe else None)):
+          composition_report(compositions if probe else None),
+          native_route_report(native_routes if probe else None)):
         root = Path(temporary)
         classes = root / "classes"
         classes.mkdir()
@@ -3439,6 +3483,7 @@ def check_sessions(manifest, cache, java, probe=None, *, abstract_socket=False):
                 json.dumps(saved_report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if probe:
         read_composition_report(compositions, "roundtrip", required=False)
+        read_native_route_report(native_routes, "roundtrip", required=False)
 
 
 # Loaded-state oracle (O3/O4) and the known-defect registry. The schema, comparison rules, gap baseline

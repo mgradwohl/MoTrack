@@ -1,5 +1,6 @@
 #pragma once
 
+#include "protected_originals.hpp"
 #include "workspace_document.hpp"
 
 #include <QHash>
@@ -64,6 +65,12 @@ struct PairedSaveResult
     std::shared_ptr<const QString> recoveryIdentity; // Process-local filesystem slot identity; never serialized.
     QString transactionId;                           // Persistent UUID identifies this journal instance, independent of its reusable path.
     QString diagnostic;
+    /// Set when an output was refused because it is, or could be, the original of a damaged project that is open.
+    /// Nothing is replaced, unless the file became protected after the first output was. A recovery record stays.
+    std::optional<DestinationCheck> refusal;
+    QString refusedPath;
+    /// Set when the project, or a member of the group, is damaged (`hasDamage`). Nothing is written, and no record is read.
+    bool damaged = false;
     bool standardCurrent = false;
     bool nativeCurrent = false;
     // Process-local order shared with native writes, assigned before releasing the journal lock; never persisted.

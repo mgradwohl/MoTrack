@@ -15,7 +15,10 @@ is the index-based façade over the commands, sessions and archive members hold 
 revisions, and index-based consumers read the cached legacy view; export and native files keep their bytes
 ([as built](#as-built-in-b24a)). B2.4a's follow-up is implemented ([PR #428](https://github.com/mgradwohl/MoTrack/pull/428)): a document stores no track order, and
 the track list follows the export order ([as built](#implementation-slices-follow-up)). B2.4b is implemented ([PR #437](https://github.com/mgradwohl/MoTrack/pull/437)): production export is the descriptor composition, and B1's composition is only the required comparison
-([as built](#implementation-slices-b24b)). B2.5 is not implemented. The sections below describe the intended behavior
+([as built](#implementation-slices-b24b)). B2.5 is implemented ([PR #499](https://github.com/mgradwohl/MoTrack/pull/499)): every native save writes version 7
+([`native_document.hpp`](../src/native_document.hpp), [format](native-format.md#version-7)), versions 1–6 open as
+before, and the corpus round trip checks the native route ([as built](#as-built-in-b25)). The sections below describe
+the intended behavior
 and name the existing code each part replaces. B3
 then moves the track list, selection and inspector to identities and deletes
 `LegacyProject` and the legacy writer; B4 makes O3–O8 required checks. Wave 2 families build on this model and
@@ -152,7 +155,8 @@ The counter, the parity tests and native v5/v6 output therefore concern counter 
 countdown identities are derived again on each open and nothing persistent refers to them; they change only if
 a file's counter identities reach the top of the range, which only crafted files do. From B2.5 the sidecar
 stores them and the envelope stores the low-water mark, so an inserted coordinate system never reuses a value
-after undo or reopen. Until B3, `TrackId` remains the legacy view's alias for the value.
+after undo or reopen (as built: a value that only an undone, unsaved insertion held may be handed out again in a later
+session, [below](#as-built-in-b25)). Until B3, `TrackId` remains the legacy view's alias for the value.
 
 ### Source bindings and preserved content
 
@@ -235,7 +239,10 @@ a discovered movie extent survive restoration.
   and a native resave writes them back, as before; they are what version 7 stores as `staleBindings`.
 - Revert's "matching baselines" compares what the saved files hold (source, associations and legacy view), not typed
   equality, which would also compare the countdown low-water mark, countdown identities and frame nodes that no
-  version 5 or 6 file stores; B2.5 revisits it for version 7. Typed equality is used everywhere else.
+  version 5 or 6 file stores. B2.5 revisited it for version 7 and kept it ([as built](#as-built-in-b25)). Typed
+  equality is used everywhere else.
+  **B3 must revisit this before it edits typed state that the legacy view does not show:** two different saves could
+  then look equal, and Revert would treat them as matching.
 - B2.4a kept `DocumentParts::trackOrder`; [its follow-up](#implementation-slices-follow-up) removed it.
 
 ### What `LegacyProject` keeps until B3
@@ -276,13 +283,16 @@ reading of a point mass is taken once per document (`baselineReading`), not for 
 undone by restoring that list as a whole. `DocumentHistory` keeps `TrackEdits`' per-output save heads,
 `isModified` and `invalidateSaved`; `SaveState` checkpoints keep using the history revision. A command that advances
 the counter leaves every saved output stale, as creation does today; the countdown low-water mark is not saved before
-native v7.
+native v7, and lowering it alone leaves the saved outputs current after it ([as built](#as-built-in-b25)).
 
 ### Validation and atomicity
 
 A command is validated completely before anything changes:
 
 - the target is live and of the descriptor's family, a command edits the field, and the element key is in range;
+- neither the target nor an inserted object is **withheld** (a track that lost part of its data). A `SetField`,
+  `Remove` or `Insert` of one, or an `Insert` with its identity, is refused with `Withheld`, also in undo and redo
+  (`Commands.NoCommandChangesAWithheldTrack`). There is no command that moves a track;
 - `before` equals the current value, so a command built from stale state is refused;
 - the value passes the descriptor's domain check: finite numbers, Tracker's frame bounds, the unit and name
   codecs, and strings that OSP can represent ([#194](https://github.com/mgradwohl/MoTrack/issues/194));
@@ -517,6 +527,64 @@ replaces the document, clears them.
   types another class lists it in `requires`.
 - Standalone and group readers refuse each other's envelopes, as now.
 
+### As built in B2.5 <a id="as-built-in-b25"></a>
+
+The [format guide](native-format.md#version-7) is the reference for the bytes. Where the implementation settles
+something the sections above leave open, or differs from them:
+
+- **Sidecar and state.** An entry also stores the object's `role`, which an unbound object needs, and an unbound
+  Unknown object's `label` if it has one. Placeholders are sidecar entries without a baseline path or state, so `state`
+  holds no separate class list. `state` also holds removed typed objects, without readings, so that a reopened document
+  equals the saved one; another reader revision gives a removed object the current reading. Each frame element stores
+  whether it still sits on the baseline node of its frame; an element that lost its node (a mark removed and placed
+  again) is listed among the field's readings, so no reader binds it again silently.
+- **What fails and what turns stale.** A file that contradicts itself is refused: identities out of range or used
+  twice, a counter identity on a singleton, an unknown key, family or field, values of the wrong type, a family that
+  does not fit its role. Bindings that do not hold with the reader (a path, class or role that no longer matches, an
+  addressable object without an entry, a bound element without a frame, a refused baseline, a reader conflict) never
+  fail: every stored value opens native-only with stale associations. A baseline the reader cannot parse still fails
+  to open, since the typed document needs a parsed baseline.
+- **Stale bindings (#317).** `staleBindings` holds the earlier bindings in the form they had: version 4's records as
+  `trackOrdinals`, or the sidecar entries of a version-7 file as `objects`. The reader of versions 4–6 keeps the
+  bindings it drops (`WorkspaceDocument::staleBindings`) for the next save. Bindings that still name the source's
+  tracks while the typed import cannot hold the stored model (`trackerBindingsKept`) are written the same way and are
+  recognized again on open, so B1's writers keep receiving them.
+- **Reader revisions.** The rules are implemented as written, for older and newer files alike. A document without
+  known associations may follow a newer revision than the build's, which `TrackerDocument::assemble` now accepts for
+  that case only; a conflict keeps the file's revision. A field the state does not store (written before its family
+  typed it) is not an edit: a bound object takes the current reading, so a family can gain fields without a format
+  change. The test-only loader variant is `detail::NativeReader`: a revision and an import function, which the
+  application never replaces.
+- **No silent loss on open.** Each object entry says whether the object is typed, and a typed object must have state
+  with every field of the first version-7 writer. Otherwise the file has lost data: it is refused, or opens and lists
+  what it lost ([missing data](native-format.md#missing-data)). A test removes every key of the objects and their
+  state in turn. Each file must be refused, open as exactly the document that was saved, or list only the object that
+  changed. Then every other stored value must be the same as in two other damaged files, each without the one field
+  that it has lost.
+- **Fields that depend on each other.** Each field is compared with another reader's reading on its own. That is not
+  enough for `startframe` with `frameshift`, or for marks with `keyFrames`: an edited field could be combined with
+  another reading of its partner, with no conflict reported. No reader revision changes these readings today. **Before
+  one does, each pair must be merged as one unit.**
+- **No silent loss on save.** Every writer parses and decodes the exact bytes it will store (for a group, the whole
+  envelope) and refuses to replace a file unless the result
+  equals the document (typed state with `NaN` equal to itself, media fields, stale bindings, extensions).
+- **Earlier builds.** A build before B2.5 refuses version 7 before reading anything but the version, with "Invalid
+  MoTrack workspace." or "Invalid MoTrack archive group."; from version 7 on a higher version or a `requires` entry
+  is refused with a message naming a newer MoTrack.
+- **Revert.** The comparison of saved baselines stays the one of B2.4a (source, associations, legacy view). The
+  baselines are snapshots of this session's saves, so the native version of the files does not matter, and one output
+  of a pair, the Tracker file, stores only what the legacy view shows. Typed equality would refuse Revert between two
+  saves of the same content that differ in the low-water mark or in a frame's baseline node, where it is offered today.
+- **Low-water mark.** A command that lowers only the countdown low-water mark (placing axes and undoing) does not
+  leave the saved outputs stale, unlike one that advances the counter: nothing a file stores refers to the identity,
+  and making the document modified would change what the user sees. A save stores the mark as it is.
+- **Writer checks.** The version-5 writer's checks that no typed document can trigger (track identities, a frame
+  duration that is not positive, a source that does not parse, a binding ordinal out of range) left the application
+  with that writer, which the tests keep to build inputs of versions 1–6 (`tests/native_version5.hpp`). The check of
+  bindings kept for B1's writers is still reachable and stays in the version-7 writer.
+- **Native route.** The corpus probe checks it at every export, with or without Java: export, save as version 7 beside
+  the native file, reopen, require the same typed state, export again and compare the bytes or the refusal.
+
 ## 4. Threading
 
 | Work | Thread | Cancellation and staleness |
@@ -697,6 +765,12 @@ B2.4b and B2.5)
   for the native route; `docs/native-format.md`, `docs/workspace-sessions.md`.
 - Exit: every native fixture passes; the native O5 route passes for every corpus case; the paired-save journal
   tests pass with v7 companions.
+- As built ([PR #499](https://github.com/mgradwohl/MoTrack/pull/499)): [above](#as-built-in-b25). Files: `src/native_document.*` (the body's codec), `src/workspace_document.*`,
+  `src/workspace_document_codec.hpp`, `src/archive_group.*`, `src/legacy_view.*` (`nativeOnlyPanel`),
+  `src/model/tracker_document.*` (the reader revision of documents without known associations); tests
+  `tests/native_document_test.cpp`, `tests/native_version5.hpp`, the version-7 fixtures and their generator in
+  `tests/model/legacy_view_parity_test.cpp`, `tests/corpus_probe.cpp`; `tools/corpus.py` (the round trip's summary of
+  the native route).
 
 ### Other pull requests
 
@@ -714,8 +788,8 @@ B2.4b and B2.5)
    succeed while standard export is refused (dangling references, stale associations, native-only objects), and
    re-rendered XML cannot represent that state. It would also drop the original names through which unknown
    content still refers to removed objects, and a value edited and later restored would not get its original text
-   back. The current XML is a deterministic render of baseline and state. The table row is marked proposed;
-   B2.5 updates it.
+   back. The current XML is a deterministic render of baseline and state. Decided so by the maintainer on 2026-11-28
+   and implemented in B2.5.
 2. **Where do #313–#315 land?** Decided: #330 landed #313, #314 and #315's track slots with the v≤6 migrations
    before B2.1, so B2.1's parity baseline includes the fixes and no migration turns an old misreading into an edit.
    B2.1 then landed before #315's remaining parts (the empty `mass_unit` as revision 3 and the refusals), which landed

@@ -29,10 +29,12 @@ query cannot otherwise inspect. Canonicalization precedes the prefix so dot/pare
 not changed by Win32's extended-path rules. Long existing-media aliases and long missing-media names
 are covered alongside case and Unicode variants; both failure and success leave no probe artifacts.
 
-MoTrack saves bounded JSON metadata with `format: "MoTrack"`. The standalone document writer emits version 5;
-the reader accepts versions 1 through 5 and rejects unknown versions. Archive-backed documents use
-the native ZIP container described below; other documents remain plain JSON. Existing measurement, calibration,
-clip, media-reference and movie-time fields retain their version-1 meanings.
+MoTrack saves bounded JSON metadata with `format: "MoTrack"`. Every save writes [version 7](#version-7), which
+stores the typed document; the reader accepts versions 1 through 5 and 7 as standalone documents, version-6 and
+version-7 archive groups, and refuses any other version. Archive-backed documents use the native ZIP container
+described below; other documents remain plain JSON. The sections up to [Version 7](#version-7) describe the reduced
+model that versions 1–5 store and that the reader still opens: its measurement, calibration, clip, media-reference
+and movie-time fields retain their version-1 meanings.
 
 An engaged frame duration must be finite and strictly positive before the shared encoder creates JSON.
 Explicit absence remains valid and is different from an invalid numeric duration. NaN, either infinity,
@@ -337,9 +339,10 @@ reader disables libarchive's macOS-only `__MACOSX` handling, so every platform s
 
 ## Version-1 migration and remaining work
 
-Version 1 did not retain source XML. Reading it produces no source envelope; saving it emits version 5
-with `trackerSource: null`. Migration preserves its editable data but cannot recover content previously
-discarded. Earlier MoTrack builds that only accept versions 1 through 4 cannot open version-5 documents.
+Version 1 did not retain source XML. Reading it produces no source envelope; saving it emits version 7
+with `baseline: null`. Migration preserves its editable data but cannot recover content previously
+discarded. Earlier MoTrack builds cannot open the version a later build saves: builds that accept versions 1
+through 4 refuse version 5, and builds before version 7 refuse version 7 ([compatibility](#compatibility)).
 
 Only the selected archive tab is editable today. Multi-document controllers, multi-tab editing,
 and standard-file writers remain unfinished. An unknown object retained in this
@@ -1161,14 +1164,14 @@ freshly reopen and reimport with independent expectations. No new UI strings wer
 
 ## Shared archive-group snapshots
 
-The new `ArchiveGroup` persistence API uses a version-6 envelope with `kind: "archive-group"`.
-Standalone document writers remain at version 5; standalone readers accept versions 1–5 and reject
-group envelopes instead of selecting the first experiment. Desktop dispatch for groups arrived with workspace
+The `ArchiveGroup` persistence API uses an envelope with `kind: "archive-group"`: version 6 around version-5
+bodies, and since B2.5 [version 7](#version-7) around version-7 bodies, which is what it writes. Standalone readers
+reject group envelopes instead of selecting the first experiment. Desktop dispatch for groups arrived with workspace
 input preparation ([#163](https://github.com/mgradwohl/MoTrack/pull/163)).
 
 A group stores a canonical non-null UUID, the SHA-256 of its original archive, and ordered member
-records containing their own canonical UUID, exact original archive member key and complete version-5
-document metadata. The container still has exactly `project.json` and `tracker/source.trz`: every
+records containing their own canonical UUID, exact original archive member key and complete document
+metadata of the envelope's body version (5 in version 6, 7 in version 7). The container still has exactly `project.json` and `tracker/source.trz`: every
 record shares one immutable archive owner. Unknown experiments, media and opaque members remain in
 that original payload. Member records are independent of visible tabs; undo histories and live
 session identities are not serialized.
@@ -1293,3 +1296,399 @@ at `c72b6de` passed all six checks and review in
 coverage (9537/9927) and all 237 edited actual-Tracker cases. The three known defects remained
 unaccepted. This is not desktop-tab or full-port acceptance. The next
 [workspace routing layer](workspace-sessions.md) owns these groups and their view identities.
+
+## Version 7
+
+Since slice B2.5 every native save writes version 7 ([design](tracker-document.md#3-native-version-7),
+[`native_document.hpp`](../src/native_document.hpp)). It stores the typed document itself instead of the reduced
+model of versions 1–5: the import baseline, the identity of every object and its binding to a baseline node, every
+typed field with the writer's reading of each edited one, both identity allocators, the media fields and MoTrack-only
+extension data. It stores no re-rendered Tracker XML, no dependency graph, no undo history and no order of the tracks
+(the list follows the export order). The sections above describe versions 1–6, which still open, and the Tracker
+writers, which version 7 does not change.
+
+### Containers
+
+The containers are version 5's: plain JSON, or the ZIP with exactly `project.json` and `tracker/source.trz` for an
+archive-backed document, with the same limits (128 MiB metadata, 544 MiB payload, 32 MiB baseline XML) and the same
+atomic replacement and cancellation points. A standalone document is one body. An archive group is the group envelope
+of version 6 with `version: 7`, whose `members[].document` is the same body for each member; an envelope holds bodies
+of its own version only.
+
+### Body
+
+| Key | Content |
+| --- | --- |
+| `format`, `version` | `"MoTrack"`, `7` |
+| `requires` | Names of features a reader must implement. This build implements none and writes `[]`; any entry is refused by name. |
+| `readerRevision` | The [reading revision](#tracker-reading-revisions) the typed values follow: the writer's for known associations, otherwise the revision the document kept. A non-negative integer; a revision newer than the reader's is accepted (below). |
+| `nextObjectId`, `countdownLowWater` | The counter and the countdown low-water mark, as canonical positive decimal strings. |
+| `baseline` | `null`; `{"xmlBase64": …}`, the canonical Base64 of the original XML bytes as in version 2; or `{"archiveMember": name}` when the bytes are that project member of `tracker/source.trz`, so an archive-backed document and every group member store them once. The member form needs the payload and must name the document's own `media.archiveMember`; a known member's baseline is never stored as `xmlBase64`. |
+| `associations` | `"none"` (no baseline), `"known"`, `"unknown"` (a baseline that was never indexed: versions 2 and 3) or `"stale"`. |
+| `staleBindings` | Present exactly with `"stale"`: `null`, or an object holding the earlier bindings verbatim, which nothing uses at run time ([#317](https://github.com/mgradwohl/MoTrack/issues/317)). `{"trackOrdinals": […]}` holds version 4's records (`trackId`, `sourceIndex`, `kind`); `{"objects": […]}` holds the sidecar entries of a version-7 file whose bindings stopped holding. |
+| `objects` | The identity sidecar: one entry per object, in document order. |
+| `state` | The typed state: an object keyed by identity for every typed object, live or removed. |
+| `media` | The media extension and the document's media fields. |
+| `checksum` | In the file's own JSON object, always first: the [checksum](#checksum). A group's members have none. |
+| `unverified` | Only `true`, and only when a checksum did not match, now or earlier ([checksum](#checksum)). |
+| `missing` | Only in a file that has lost data: what it has lost ([missing data](#missing-data)). Never an empty list. |
+| `extensions` | Optional object of named MoTrack data. A reader that does not know an entry writes it back unchanged; this build knows none. Data that holds identities or depends on typed state must be named in `requires` instead. |
+
+A key the table does not list is refused at every level, because a reader that ignored it would drop it on the next
+save.
+
+**`objects` entries.** `id` (decimal string), `range` (`"counter"` or `"countdown"`, the allocator the identity came
+from, whatever its class becomes), `role` (`"panel"`, `"videoclip"`, `"video"`, `"clipcontrol"`, `"coords"` or
+`"track"`), `class` (the exact Tracker class), `path`, `state` (`"live"` or `"removed"`) and, for an unbound object
+without typed state, an optional `label`. `path` is `null` for an object MoTrack created or one without associations;
+otherwise it lists the steps from the root object to the object's node, each `[ordinal, name]`: the child ordinal
+under the parent node and the property name there (`""` for an object node). It generalizes version 4's `sourceIndex`.
+An object without an entry in `state` is preserved, not modeled: bound, it is the baseline node as it is; unbound, it
+is the class-only placeholder of an unsupported track.
+
+`typed` (a boolean) says whether the object has typed state. An object with `typed: false` and a `state` entry is
+refused. One with `typed: true` and no `state` entry has lost it ([missing data](#missing-data)). The class cannot
+decide this, because an object that the import cannot present, such as a vector with unreadable samples, has no
+typed state whatever its class.
+
+**`state` entries.** `family` (`"panel"`, `"clip"`, `"video"`, `"clip-control"`, `"coordinates"`, `"point-mass"` or
+`"vector"`) and `fields`, keyed by the [field descriptor's](tracker-document.md#field-descriptors) id. The writer
+stores every field of the family. A scalar field is `{"value": v}`; a frame-keyed field (`framedata`) is
+`{"elements": [[frame, bound, numbers…], …]}` in ascending frame order, where `bound` says whether the element still
+sits on the baseline node of its frame and the numbers are the family's (a mark `x, y`; a vector sample `xtail, ytail,
+xcomponent, ycomponent`; a calibration key `xorigin, yorigin, angle, xscale, yscale`), in image pixels and degrees at
+Tracker's loaded frame numbers.
+
+**Values.** A boolean is a JSON boolean, a 32-bit integer a JSON integer, a string a JSON string, and a list an array
+of strings (an image sequence's `paths`) or integers (`keyFrames`). A double is a JSON number, which Qt writes with
+the shortest digits that read back to the same value; negative zero is `"-0"`, and the accessor results JSON has no
+number for are `"NaN"`, `"Infinity"` and `"-Infinity"`. A property the file does not save, or saves unreadably, is
+`{"unread": reason}` with `missing`, `wrong-type`, `malformed`, `out-of-range` or `unsupported`, so the difference
+between "not saved" and "unreadable" survives. Frame element numbers are finite.
+
+**Edited fields.** For an object bound to the baseline, a field whose value differs from the writer's reading of the
+baseline also stores that reading as `base`: `{"value": v, "base": r}` for a scalar. A frame-keyed field stores
+`"base": [[frame, reading], …]` for every element that differs: a changed element with its earlier numbers, an
+inserted one with `null`, an element that lost its baseline node with its numbers, and a deleted one as a tombstone
+(a reading at a frame the elements no longer hold). A field without `base` is unedited. Unbound and removed objects
+record no readings.
+
+**`media`.** `references` (current spellings, relative to the document or archive-root-relative) and
+`sourceFrameCount` are the typed document's media extension; `movie`, `displayOrientation`, `alignMovieToClip`,
+`archive`, `embeddedArchive`, `archiveMember`, `movieFrameTimes`, `movieTimeBase` and `movieTimestampPrecision` have
+version 5's meanings and rules.
+
+An abridged body, with one edited point mass:
+
+```json
+{
+  "format": "MoTrack", "version": 7, "requires": [], "readerRevision": 3,
+  "nextObjectId": "5", "countdownLowWater": "18446744073709551611",
+  "baseline": {"xmlBase64": "PD94bWwg…"},
+  "associations": "known",
+  "objects": [
+    {"id": "18446744073709551615", "range": "countdown", "role": "panel",
+     "class": "org.opensourcephysics.cabrillo.tracker.TrackerPanel", "path": [], "state": "live"},
+    {"id": "1", "range": "counter", "role": "track", "class": "org.opensourcephysics.cabrillo.tracker.PointMass",
+     "path": [[5, "tracks"], [0, "item"], [0, ""]], "state": "live"},
+    {"id": "4", "range": "counter", "role": "track", "class": "org.opensourcephysics.cabrillo.tracker.PointMass",
+     "path": null, "state": "live"}
+  ],
+  "state": {
+    "1": {"family": "point-mass", "fields": {
+      "mass": {"value": 3, "base": 2},
+      "name": {"value": "renamed A", "base": "mass A"},
+      "framedata": {"elements": [[0, true, 100, 80], [1, true, 110, 78.5], [2, false, 120, 79]],
+                    "base": [[2, null], [3, [130, 77.25]]]},
+      "keyFrames": {"value": [0, 1, 2], "base": [0, 1, 3]}}}
+  },
+  "media": {"references": [], "sourceFrameCount": null, "movie": false, "displayOrientation": false,
+            "alignMovieToClip": false, "archive": "", "embeddedArchive": false, "archiveMember": null,
+            "movieFrameTimes": [], "movieTimeBase": null, "movieTimestampPrecision": null}
+}
+```
+
+### Opening
+
+The reader refuses, with a message that says what is wrong and without changing the file, anything that contradicts
+the file itself:
+
+- an identity that is zero, not a canonical decimal string, used twice, or outside its range (a counter identity at
+  or above `nextObjectId`, a countdown identity below `countdownLowWater`); a counter identity on anything but a
+  track; a removed object without a baseline path; a document without exactly one panel; an object whose family does
+  not fit its role;
+- a `state` entry that names no object, an unknown family or field id, a value of another type than its field, an
+  integer that is fractional or out of range, a string that is not valid UTF-16 (a lone surrogate has no UTF-8 form),
+  frame elements out of order, with a negative frame, the wrong number of values or a value that is not a finite
+  number, a reading that names no element, readings or bound elements on an object without a baseline path, and a
+  clip the import never builds (a step size below 1, a negative step count);
+- a baseline that is not canonical Base64, exceeds 32 MiB, names an archive member other than the document's, or
+  that the reader cannot parse (the typed document needs a parsed baseline, as before); associations that do not
+  match the baseline; a baseline path on an object without known associations; `staleBindings` without stale
+  associations; media fields that break version 5's rules (frame times from zero and increasing, a time base only
+  with frame times, a precision between the tick and max(tick, 1 ms), a clip beyond the source frame count, an
+  archive flag that disagrees with the container);
+- an unknown key, a `requires` entry, or a higher `version`.
+
+Sizes and depths stay bounded. As in every version, the metadata is read only below 128 MiB, and its objects and
+arrays are nested at most 128 deep. In version 7, a baseline path has at most 256 steps (OSP's nesting limit).
+Everything the reader allocates is proportional to the metadata it has already read.
+
+The depth is checked before Qt writes the text too, because Qt also writes recursively and has no limit of its own. Only
+`extensions`, which is kept as data and never interpreted, can come near the limit.
+
+Bindings are different: whether they hold depends on the reader, not only on the file. Where a path names no node, a
+node of another class or role, two entries name one node, an addressable baseline object has no entry, a bound
+element has no frame in the baseline, or the reader refuses to import the baseline, the document opens with **every
+stored value, native-only, and stale associations**: typed objects keep all their fields (a panel as the unit labels
+it showed while bound), Unknown tracks become class-only placeholders, and removed objects, which exist only as
+baseline nodes, leave the document. The sidecar entries that had paths are kept verbatim as
+`staleBindings.objects`, standard export refuses, and the window's note returns on every open, because it is derived
+from the saved state. Only importing the original Tracker file again gives known associations.
+
+**Another reader revision.** With the writer's `readerRevision` the state applies as written. With any other
+revision, older or newer:
+
+- a field without `base` takes this reader's reading, so a loader fix reaches every unedited value, and the window
+  says once that measurements changed;
+- an edited field keeps its stored values, tombstones included, when every recorded reading and every element the
+  readings do not list equal this reader's reading; any other difference is a conflict;
+- a conflict keeps every stored value of the document (all of one field in one frame space, never an edit beside
+  another reader's reading of the next frame), makes the associations stale and keeps the file's `readerRevision`, so
+  every open explains it;
+- an object that its writer did not type (`typed: false`) and this reader types takes the reading and keeps its identity, countdown range
+  included; typed, unedited state of a class this reader does not type follows the reader the same way;
+- a field that a later build adds may be missing from a file saved before that: a bound object takes this reader's
+  reading of it, at any revision. **Every field that the first version-7 writer stores is required**
+  (`detail::isFirstVersion7Field`, a fixed list). In a file without one, the value was lost, at any revision
+  ([missing data](#missing-data)). The baseline's value never replaces it, because that could undo an edit without a
+  message.
+
+Values without known associations keep the revision they follow, a newer one included.
+
+**Stale bindings of versions 4–6.** Opening a version 4–6 file whose bindings no longer name the source's tracks,
+whose values follow an earlier reading that cannot be migrated, or whose source the reader refuses, drops the
+bindings as before. Version 5 then wrote `bindings: null`, so the note lasted one session. Version 7 writes them
+back verbatim as `staleBindings.trackOrdinals` with stale associations, and the note returns on every open (#317).
+Bindings that still name the source's tracks although the typed import cannot hold the stored model stay available
+to B1's writers after a version-7 reopen, as after a version-5 one.
+
+### Checksum
+
+Every version-7 file has a checksum, so that MoTrack can warn about damage that nothing else shows. **It finds
+accidental changes. It is not a signature:** anyone who changes a file can write a new one. It cannot say what
+changed, and cannot repair it.
+
+**The form.** Let `B` be the exact bytes of the JSON object without its checksum. The file's JSON is
+`{"checksum":"<64 lowercase hexadecimal digits>",` and then `B` without its first character, `{`. That is 78 bytes
+more than `B`, and the 128 MiB limit applies to the result. The checksum is the SHA-256 of these bytes:
+
+1. `MoTrack native checksum 1` and a line feed;
+2. `none`, or, for a file with `tracker/source.trz`, the 64 lowercase hexadecimal digits of that member's SHA-256; and
+   a line feed;
+3. `B`.
+
+The second part has one of two fixed forms without a line feed, so two different pairs of an archive and `B` never
+give the same input. **It covers bytes and not values,** so it does not depend on how a JSON library reads or writes
+numbers and text. Any other start, such as spaces, uppercase digits or another key first, is not a valid checksum. A
+second `checksum` key with another value is refused, also when the checksum covers it.
+
+**What it covers:** everything in the JSON, with the baseline, and the embedded archive. A group has one for its
+envelope, its members and their order. It does not cover media files, an external archive that the project only
+names, or the rest of a bundle's ZIP data, such as times. Their own checks are unchanged.
+
+**When it does not match,** or a version-7 file has no valid one, the project still opens, unless something else
+refuses it. **Its values are used as they are, so results can be wrong,** and the window must say so each time the
+project opens. No track is hidden only for this. Lost data is still found and listed. Files that were edited outside
+MoTrack, and files from development builds before the checksum, get this warning too. As for
+[missing data](#missing-data):
+- Known associations become stale, so no changed value can be taken for an edit of the Tracker source. Other
+  associations do not change. To export to Tracker, the Tracker file has to be imported again, without the edits.
+- No Tracker file can be exported (`DamagedProjectExportError`), and the same rules for save paths apply.
+- **The original is protected** when the open finds the mismatch.
+
+A saved copy has its own right checksum, and `"unverified": true` in each document. In a group, that is every member,
+because the checksum cannot say which one changed. **No edit, undo or Revert removes the record,** and a member keeps
+it when it leaves its group. A file with the record is protected only if its checksum does not match again. Any other
+value of `unverified`, or the record with known associations, is refused.
+
+**Versions 1–6 have no checksum, are never checked and never get this warning.** One that has a `checksum` key is
+refused. Otherwise, damage to the `version` of a version-7 file could have it read as an older one without a check. A
+higher version is refused first, as newer, whatever its checksum is.
+
+The check runs on the worker that reads or writes the file, and a cancelled one has no result. An archive's SHA-256
+is already known. For JSON of 128 MiB, the checksum added about 1.2 s to opening and 1.1–1.3 s to sealing, in a
+debug build on one Linux PC. **In the same setup, whole saves were not measurably slower than before the checksum,**
+probably because the JSON is now turned into text only once (this cause was not tested): the medians of two runs for
+a 24 MiB project were 0.86 and 0.99 s, and 0.94 and 1.00 s before. That project was mostly numbers in `extensions`,
+and not tracks.
+
+**Before it writes the project's JSON, the writer checks those exact bytes, with the checksum, in memory:** it opens
+them as a reader would and compares the result with the document. It then checks that each write worked, and that
+the file was replaced. **It does not read the written file back from the disk.** The system could answer from its
+own cache, so a match would not prove what the disk holds. If the disk damages the file and the system reports no
+error, the damage is only found at the next open. The checksum can then detect it, but cannot bring back the file
+that was replaced.
+
+### Missing data
+
+Two kinds of damage do not always stop a file from opening: an object with `typed: true` and no `state` entry, and a
+`state` entry without a required field. All other damage is refused, as above. MoTrack looks for both before it uses
+any value. **It never replaces lost data with a default or with the baseline's value.**
+
+| What is missing | What happens |
+| --- | --- |
+| A live track's `name`; the panel's `description`, `selectedtrack` or `semantic_version`; the clip control's `rate`, `frame` or `looping` | The object opens with no value there. |
+| Any field of a live point mass or vector except `name`, with or without its name; or its whole `state` entry | The track is **withheld**: it stays in the list of tracks and cannot be shown. The rest of its state is kept as it was read and is not used. |
+| Any required field of a removed point mass or vector, also only its name, or its whole `state` entry | The track stays removed and is listed. Nothing of its state is kept. |
+| Any other field, or the whole `state` entry, of the panel, clip, video, clip control or axes | The file is refused. |
+| Anything of another removed object, or of a track whose class and state family do not match | The file is refused. |
+
+A refused file gives a `MissingDataError` that lists everything that stops it from opening. If nothing does, the
+document opens native-only, so no value can come from the baseline. Known associations become stale, and the sidecar
+entries that had paths stay in `staleBindings`. As for any document that becomes stale, removed objects leave it, so
+a saved copy does not have them. Other associations do not change. **No Tracker file can be exported while anything
+is listed** (`DamagedProjectExportError`), also from a project that has no baseline. One such project in an archive is
+enough to refuse the whole archive.
+
+**Edits.** No command can change, remove, replace or add a withheld track, also not inside a batch, undo or redo. Its
+identity is never given to another track. A new track cannot take its name if that is still known.
+
+**Results.** Nothing may use what is left of a withheld track. **A result that depends on a withheld track must be
+unavailable,** for example a center of mass that has it as a member, and must not be calculated without it. No result
+depends on another track yet: each plot, table row and CSV row uses the marks of one track and the project's shared
+values. A withheld track has no rows in a CSV file. The file does not say so, but after **Export measurements** the
+status bar says how many tracks with lost data were not included.
+
+**What is not listed.** If an object has lost both its sidecar entry and its state, MoTrack does not list it, does not
+warn about it, and does not protect the file. In a file with known associations, an object of the baseline without an
+entry still makes the associations stale, and the window says that they were reset. **The object does not come back
+from the baseline,** removed or not. Another reader revision can also find objects without entries, so this alone
+does not prove that data was lost. For shared data that MoTrack made, or without known associations, nothing in the
+file shows the loss, and it can change results:
+- If the clip control is gone in a project without a video object, Tracker's default frame time is used.
+- If the axes are gone, the project has no calibration.
+
+**The list.** `missing` holds one record per object, in ascending order of identity: `object` (its identity), `class`
+and exactly one of:
+
+- `fields`: the lost field ids, in ascending order. The object is shown without them. While such a field still has no
+  value, its entry in `state` is `{"lost": true}`. A required field that is absent is always new damage, even when it
+  is listed.
+- `withheld`, for a track whose sidecar entry is live and unbound, with `typed: false` and no label. It is
+  `{"all": true}`, or holds `fields` as above and `kept`, the remaining `state` entry. If `kept` is absent, all of the
+  track's state is now lost. A required field that is in neither place is new damage and is added to `fields`. The
+  track's name comes only from `kept`.
+
+- `removed`, for a point mass or vector that had been removed when its damage was found. It is `{"all": true}` or holds
+  `fields` as above. No object may have its identity, which must have been issued, and the associations must be stale.
+  The record has no name and nothing of the track's state. Only the protected original still has the rest of it.
+
+A file with known associations must not have `missing`. Two records cannot have the same identity.
+
+The list says what was lost, not what is missing now. Setting a listed field or deleting its track keeps the record.
+A record never goes away, but a field can leave it when the track is damaged again. If the track had a new name and
+now loses its marks, the new name is in `kept` and is no longer listed, because no field can be in both places. If
+`kept` is lost, the record becomes `{"all": true}`.
+Contradictions are refused, such as a field that is both listed and kept, another class, an unlisted `{"lost": true}`
+or a record that names no object. The only record that can outlive its object is one for a deleted track that had
+lost its name.
+
+```json
+"missing": [
+  {"object": "1", "class": "org.opensourcephysics.cabrillo.tracker.PointMass", "fields": ["name"]},
+  {"object": "2", "class": "org.opensourcephysics.cabrillo.tracker.Vector",
+   "withheld": {"fields": ["framedata"], "kept": {"family": "vector", "fields": {"name": {"value": "v"}}}}}
+]
+```
+
+**The original file.** If opening a file finds damage that it does not list, MoTrack protects that file from its own
+saves while any copy of the document is open, including after a save to another file. It protects the file first and
+then reads it again. If the contents differ from what it opened, opening fails and nothing stays protected. For a
+group, every member holds the protection. A protected file is not the project's save path, so Save asks for a new
+file. While anything is listed, the project never needs a paired save and has no Tracker save path, even if it was
+saved as a pair before. A paired save is refused before anything is written, and recovery gives the project no save
+path. If a damaged project joins a group while a pair of that group is being saved, that save can still set the
+group's native path. That file holds the group from before the damaged project joined it. A file that lists all of
+its damage is not protected, so a saved copy can be saved again. A file with no missing data has no `missing` key,
+and its bytes are unchanged.
+
+A group keeps these limits after its damaged member is replaced with a whole one, until the group is opened again.
+
+**Limits of the protection.**
+
+- **Only this MoTrack process knows which files are protected.** Other programs, such as a sync client, and other
+  running copies of MoTrack can still replace or delete the file. After that, its old place stays protected, but the
+  data is gone unless there is another copy.
+- **It ends when the project is closed,** or MoTrack exits, because nothing about it is saved. Opening the damaged
+  file again protects it again.
+- **A recovery that was refused can be finished later.** It keeps its record and prepared files. If neither output
+  was replaced before, the refused recovery replaces neither. After the damaged project is closed, the same recovery
+  can be run again, and it can then replace the damaged file. To keep that file, copy it to another folder first.
+- **Windows has other ways to write a path.** Tests there cover short names, a dot or a space at the end, `::$DATA`,
+  junctions, `\\?\`, backslashes and upper case. These are refused while a file is in the original's place, also
+  after another program replaced it. Once the file is gone, the tests expect only junctions and the `\\?\`,
+  backslash and upper-case paths to be recognized as its place. Then there is no original left to replace. A hard
+  link to the original is also refused on every platform with hard links, whether it was made before or after the
+  file was protected, and also after another program replaced or deleted the original. `subst` drives and network
+  shares were not tested. If MoTrack cannot tell that an existing file is different, it refuses to replace it, which
+  can also refuse a file that is not the original.
+
+**A related limit of paired saves, also for undamaged projects:** before MoTrack replaces a `.motrack` companion
+that nobody chose, it asks. It looks for the companion when the user chooses the Tracker file, and the save records
+both files a little later. A companion that another program creates between these two steps is replaced without a
+question, unless it is protected. If one appears after both files were recorded and before the save replaces
+anything, the save stops.
+
+**Time and space.** Protecting a file reads it three more times: to hash it, to compare it, and to hash it again. It
+extracts nothing, so it needs no temporary space. These times are for one project with a 500 MiB archive, close to
+the 512 MiB limit for extracted members. It ran in a debug build on one Linux PC with an SSD, and most of the file
+was probably already in memory. Other computers will differ.
+
+| Step | Time | Temporary space |
+| --- | --- | --- |
+| Open it undamaged | 9.4–9.6 s | 1500 MiB |
+| Open it damaged, and protect it | 23.4–23.7 s | 1500 MiB |
+| Check a destination that is another file of the same size, with a permit or without | 4.6–4.7 s | none |
+| Take a permit for a destination of another size | less than 0.01 s | none |
+| Take a permit while nothing is protected | 0.2 µs | none |
+
+A destination is hashed only when its size is the same as the original's. This happens while the permit is held, and
+a thread that protects another file waits for the permit. A writer that asks for a permit waits only while a file is
+added to or updated in the list. Opening, protecting and checking should run on worker threads.
+
+### Writing
+
+A save encodes the body and decodes it again before any file is replaced; a body that would not reopen as the
+document it was written from is refused, and the existing file stays. The writer also refuses a frame element bound
+to another frame's node, a frame time that is not finite, an archive member that no longer matches the baseline, and
+bindings kept for B1's writers that contradict the document. Paired saving and the group writer
+use the same body, so companions are version 7. The final bytes have the [checksum](#checksum). Recovery journals are
+not native files, and have none.
+
+The check parses and decodes the exact bytes that will be stored, because parsing can change or refuse what the JSON
+objects in memory hold. A group is checked as a whole: its envelope adds nesting levels, so a document that reopens
+on its own can be too deep inside a group. Such a save is refused and the existing file is kept.
+
+Strings are exact. A U+FEFF (a byte order mark, which imported text can contain) is always written as the escape
+`\ufeff`: Qt's JSON parser drops one that begins an unescaped string. Version 5 dropped it from the start of names
+when saving.
+
+### Compatibility
+
+| File | This build | Builds before version 7 |
+| --- | --- | --- |
+| Versions 1–5, version-6 groups | Open as before, into the same typed documents ([reading versions 1–6](tracker-document.md#reading-versions-16)); the next save writes version 7 | Open |
+| Version 7 | Opens | Refused: "Invalid MoTrack workspace." for a document, "Invalid MoTrack archive group." for a group |
+| A higher version, or a `requires` entry | Refused: "This project was saved by a newer MoTrack…" | Refused |
+
+A build before version 7 checks the version before it reads anything else: its document reader accepts `version` 1
+to 5 without a `kind`, its group reader exactly 6, and both refuse everything else, as builds before version 5 refuse
+version 5. Its message does not name the newer MoTrack; from version 7 on, a higher version or required feature does.
+A version-7 body holds none of the keys the reduced reader requires (`trackerSource`, `pointMasses`, `clip`, …), so
+it cannot be taken for a reduced model even by a reader that ignored the version. Version 7 files are therefore not
+readable by earlier builds; keep the Tracker file of a pair, which every build and Tracker open.
+
+Golden files under [`tests/fixtures/native`](../tests/fixtures/README.md) pin how versions 1–7 open, and
+`NativeDocument.*`, `LegacyViewParity.Native*` and the corpus round trip's native route (every export equals the
+export after a version-7 save and reopen) cover the rules above.

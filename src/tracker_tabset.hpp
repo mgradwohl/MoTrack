@@ -1,6 +1,7 @@
 #pragma once
 
 #include "osp/source.hpp"
+#include "protected_originals.hpp"
 
 #include <QString>
 
@@ -219,6 +220,8 @@ struct TabsetSave
     };
     Status status = Status::Failed;
     std::string diagnostic{};
+    /// With Failed: the destination is, or could be, the original of a damaged project that is open.
+    std::optional<DestinationCheck> refusal{};
     TabsetChanges changes{}; ///< See tabsetEntries; empty unless saved.
 };
 /// The file work of Save tabset as…, safe to run off the GUI thread: read the tabset at `path` (bounded) when it
@@ -228,7 +231,8 @@ struct TabsetSave
                                                 const QString& workingDirectory,
                                                 std::span<const TabsetFileKeys> closed = {});
 /// Write a tabset atomically: `existing` (read from `path`) edited by renderTrackerTabset, or a new document.
-/// Existing destinations are only replaced after the complete file is staged.
+/// Existing destinations are only replaced after the complete file is staged. Throws ProtectedDestinationError for a
+/// destination that could be the original of a damaged project (see ReplacementPermit).
 [[nodiscard]] std::expected<void, std::string>
 saveTrackerTabset(const QString& path, std::span<const TabsetEntry> entries, const TrackerTabset* existing = nullptr);
 

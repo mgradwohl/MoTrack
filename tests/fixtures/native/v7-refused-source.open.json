@@ -1,0 +1,31 @@
+{
+    "archiveMember": null,
+    "bindingsKeptForExport": false,
+    "extensions": {
+    },
+    "movie": false,
+    "staleBindings": {
+        "trackOrdinals": [
+            {
+                "kind": "pointMass",
+                "sourceIndex": 0,
+                "trackId": "1"
+            },
+            {
+                "kind": "vector",
+                "sourceIndex": 2,
+                "trackId": "2"
+            },
+            {
+                "kind": "pointMass",
+                "sourceIndex": 3,
+                "trackId": "3"
+            }
+        ]
+    },
+    "trackerBindingsReset": false,
+    "trackerReading": 2,
+    "trackerReadingMigrated": false,
+    "trackerReadingOutdated": false,
+    "trackerSourceRefusal": "Tracker cannot load the tracks of this file: the \"framedata\" array of track \"mass A\" has an element whose index is unreadable or beyond the last element's. Tracker opens the file without any of its tracks."
+}

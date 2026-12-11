@@ -1,0 +1,21 @@
+{
+    "archiveMember": null,
+    "bindingsKeptForExport": false,
+    "extensions": {
+        "org.example.notes": {
+            "text": "kept",
+            "values": [
+                1,
+                2.5,
+                null
+            ]
+        }
+    },
+    "movie": false,
+    "staleBindings": null,
+    "trackerBindingsReset": false,
+    "trackerReading": 3,
+    "trackerReadingMigrated": false,
+    "trackerReadingOutdated": false,
+    "trackerSourceRefusal": ""
+}

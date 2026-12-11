@@ -1,0 +1,379 @@
+#include "protected_originals.hpp"
+
+#include "local_media_path.hpp"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+
+#include <algorithm>
+#include <array>
+#include <mutex>
+#include <utility>
+#include <vector>
+
+namespace motrack
+{
+namespace
+{
+
+struct Registry
+{
+    std::mutex mutex;
+    std::vector<std::weak_ptr<const ProtectedOriginal>> originals;
+};
+
+Registry& registry()
+{
+    // Never destroyed: a worker can still end its last copy, or check a path, while the program exits.
+    [[clang::no_destroy]] static Registry instance;
+    return instance;
+}
+
+/// Shared by writers from their last check until they have replaced the file, and exclusive while a file is listed.
+std::shared_mutex& replacements()
+{
+    [[clang::no_destroy]] static std::shared_mutex instance;
+    return instance;
+}
+
+std::atomic<detail::ProtectionObserver>& observer()
+{
+    static std::atomic<detail::ProtectionObserver> instance{nullptr};
+    return instance;
+}
+
+void observe(detail::ProtectionStep step, const QString& path)
+{
+    if (const auto report = observer().load())
+    {
+        report(step, path);
+    }
+}
+
+/// Adds a file to the list. The list holds no copy of its own.
+void list(const std::shared_ptr<const ProtectedOriginal>& original)
+{
+    auto& [mutex, originals] = registry();
+    const std::scoped_lock lock(mutex);
+    std::erase_if(originals, [](const auto& known) { return known.expired(); });
+    originals.push_back(original);
+}
+
+/// The files that are protected now. The copies keep them protected while the caller looks at the file system, which
+/// happens without the lock because a network drive can take long to answer.
+std::vector<std::shared_ptr<const ProtectedOriginal>> protectedNow()
+{
+    auto& [mutex, originals] = registry();
+    const std::scoped_lock lock(mutex);
+    std::erase_if(originals, [](const auto& original) { return original.expired(); });
+    std::vector<std::shared_ptr<const ProtectedOriginal>> result;
+    result.reserve(originals.size());
+    for (const auto& original : originals)
+    {
+        if (auto held = original.lock())
+        {
+            result.push_back(std::move(held));
+        }
+    }
+    return result;
+}
+
+bool isCancelled(const std::atomic_bool* cancelled)
+{
+    return cancelled != nullptr && cancelled->load();
+}
+
+bool present(const QString& path)
+{
+    const QFileInfo info(path);
+    return info.exists() || info.isSymLink();
+}
+
+/// Whether two names of files that do not exist could be one place. The file system cannot be asked about them, so a
+/// difference in case only counts as the same name.
+bool couldBeOnePlace(const QString& first, const QString& second)
+{
+    return first.normalized(QString::NormalizationForm_C).compare(second.normalized(QString::NormalizationForm_C), Qt::CaseInsensitive) ==
+           0;
+}
+
+/// A destination and what is known about it, for all protected files. Its contents are read at most once.
+class Destination
+{
+  public:
+    Destination(QString path, const std::atomic_bool* cancelled)
+        : m_Path(std::move(path)), m_Cancelled(cancelled), m_Exists(present(m_Path)),
+          m_Identity(m_Exists ? localFileIdentity(m_Path) : std::nullopt)
+    {}
+
+    [[nodiscard]] DestinationCheck check(const ProtectedOriginal& original)
+    {
+        detail::DestinationFacts facts{.samePlace = m_Path == original.physicalPath,
+                                       .exists = m_Exists,
+                                       .originalInPlace = present(original.physicalPath),
+                                       .couldBeSamePlace = couldBeOnePlace(m_Path, original.physicalPath),
+                                       .sameIdentity = m_Identity && m_Identity == original.identity,
+                                       .reading = !original.contents};
+        // Ask for nothing that cannot change the answer: each question can be slow.
+        if (!facts.samePlace && m_Exists && !facts.sameIdentity)
+        {
+            if (facts.originalInPlace)
+            {
+                facts.sameAsInPlace = isFile(original.physicalPath);
+            }
+            if (facts.sameAsInPlace != std::optional(true))
+            {
+                facts.sameContents = original.contents ? holds(*original.contents) : std::nullopt;
+            }
+        }
+        return detail::checkDestination(facts);
+    }
+
+  private:
+    /// Whether the destination is the file at `path` now. Where the file system cannot say, different contents can.
+    [[nodiscard]] std::optional<bool> isFile(const QString& path)
+    {
+        if (const auto same = equivalentLocalFiles(m_Path, path))
+        {
+            return same;
+        }
+        const QFileInfo here(m_Path);
+        const QFileInfo there(path);
+        if (!here.isFile() || !there.isFile())
+        {
+            return std::nullopt;
+        }
+        if (here.size() != there.size())
+        {
+            return false;
+        }
+        const auto other = readFileContents(path, m_Cancelled);
+        const auto& own = contents();
+        return own && other && *own != *other ? std::optional(false) : std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<bool> holds(const FileContents& expected)
+    {
+        const QFileInfo info(m_Path);
+        if (!info.isFile() || isCancelled(m_Cancelled))
+        {
+            return std::nullopt;
+        }
+        if (info.size() != expected.size)
+        {
+            return false;
+        }
+        const auto& own = contents();
+        return own ? std::optional(*own == expected) : std::nullopt;
+    }
+
+    [[nodiscard]] const std::optional<FileContents>& contents()
+    {
+        if (!m_Read)
+        {
+            m_Contents = readFileContents(m_Path, m_Cancelled);
+            m_Read = true;
+        }
+        return m_Contents;
+    }
+
+    QString m_Path;
+    const std::atomic_bool* m_Cancelled;
+    bool m_Exists;
+    std::optional<QString> m_Identity;
+    std::optional<FileContents> m_Contents;
+    bool m_Read = false;
+};
+
+const char* refusal(DestinationCheck reason)
+{
+    switch (reason)
+    {
+    case DestinationCheck::Protected:
+        return "This file is the original of a damaged project that is open. Choose another name or folder.";
+    case DestinationCheck::SameContents:
+        return "This file has the same contents as the original of a damaged project that is open. Choose another name or folder.";
+    case DestinationCheck::Reading:
+        return "MoTrack is still reading a damaged project. Try again in a moment.";
+    case DestinationCheck::Unknown:
+    case DestinationCheck::Different:
+        break;
+    }
+    return "This file could be the original of a damaged project that is open. Choose another name or folder.";
+}
+
+} // namespace
+
+std::optional<FileContents> readFileContents(const QString& path, const std::atomic_bool* cancelled)
+{
+    constexpr qsizetype BLOCK_BYTES = qsizetype{64} * 1024;
+    QFile input(path);
+    // A folder or a device is no project, and reading one could never end.
+    if (!QFileInfo(path).isFile() || !input.open(QIODevice::ReadOnly))
+    {
+        return std::nullopt;
+    }
+    const auto size = input.size();
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    std::vector<char> buffer(static_cast<std::size_t>(BLOCK_BYTES));
+    qint64 total = 0;
+    while (!isCancelled(cancelled))
+    {
+        const auto count = input.read(buffer.data(), BLOCK_BYTES);
+        if (count < 0 || count > size - total)
+        {
+            return std::nullopt;
+        }
+        if (count == 0)
+        {
+            return total == size ? std::optional(FileContents{.size = size, .sha256 = hash.result()}) : std::nullopt;
+        }
+        hash.addData(QByteArrayView(buffer.data(), count));
+        total += count;
+    }
+    return std::nullopt;
+}
+
+QString detail::filePlace(const QString& path)
+{
+    return QDir::fromNativeSeparators(physicalLocalFilePath(path));
+}
+
+std::shared_ptr<const ProtectedOriginal> protectOriginal(const QString& path, const std::atomic_bool* cancelled)
+{
+    const auto physical = detail::filePlace(path);
+    if (physical.isEmpty() || !QFileInfo(physical).isFile())
+    {
+        throw ProjectError("The damaged project file could not be read again.");
+    }
+    // Listed before it is read. Both entries are listed when the first one ends, and it also ends with any error.
+    const auto claim = std::make_shared<const ProtectedOriginal>(
+        ProtectedOriginal{.physicalPath = physical, .contents = std::nullopt, .identity = localFileIdentity(physical)});
+    {
+        const std::unique_lock waitForReplacements(replacements());
+        list(claim);
+    }
+    observe(detail::ProtectionStep::Listed, physical);
+    auto contents = readFileContents(physical, cancelled);
+    if (isCancelled(cancelled))
+    {
+        throw DestinationCheckCancelled();
+    }
+    // Another program can replace the file at any time, and its identity then usually changes.
+    if (!contents || localFileIdentity(physical) != claim->identity)
+    {
+        throw ProjectError("The damaged project file could not be read again.");
+    }
+    auto original = std::make_shared<const ProtectedOriginal>(
+        ProtectedOriginal{.physicalPath = physical, .contents = std::move(contents), .identity = claim->identity});
+    list(original);
+    return original;
+}
+
+DestinationCheck detail::checkDestination(const DestinationFacts& facts) noexcept
+{
+    if (facts.samePlace)
+    {
+        return DestinationCheck::Protected;
+    }
+    if (!facts.exists)
+    {
+        // Nothing is replaced, but the original's own place stays free for it.
+        return !facts.originalInPlace && facts.couldBeSamePlace ? DestinationCheck::Protected : DestinationCheck::Different;
+    }
+    if (facts.sameIdentity || facts.sameAsInPlace == std::optional(true))
+    {
+        return DestinationCheck::Protected;
+    }
+    if (facts.sameContents == std::optional(true))
+    {
+        return DestinationCheck::SameContents;
+    }
+    // Only other contents prove that this is not the original. Another file can be in the original's place by now, with
+    // other contents too, so this must not be that file either.
+    const bool notOriginal = facts.sameContents == std::optional(false);
+    const bool notInPlace = !facts.originalInPlace || facts.sameAsInPlace == std::optional(false);
+    if (!notInPlace)
+    {
+        return DestinationCheck::Unknown;
+    }
+    if (notOriginal)
+    {
+        return DestinationCheck::Different;
+    }
+    return facts.reading ? DestinationCheck::Reading : DestinationCheck::Unknown;
+}
+
+DestinationCheck checkDestination(const QString& path, const std::atomic_bool* cancelled)
+{
+    const auto originals = protectedNow();
+    if (originals.empty())
+    {
+        return DestinationCheck::Different; // The usual case asks the file system nothing.
+    }
+    if (isCancelled(cancelled))
+    {
+        return DestinationCheck::Unknown;
+    }
+    const auto physical = detail::filePlace(path);
+    if (physical.isEmpty())
+    {
+        return DestinationCheck::Unknown;
+    }
+    Destination destination(physical, cancelled);
+    auto result = DestinationCheck::Different;
+    for (const auto& original : originals)
+    {
+        result = std::max(result, destination.check(*original)); // The values are in order of importance.
+    }
+    return result;
+}
+
+DestinationCheckCancelled::DestinationCheckCancelled() : ProjectError("Checking the destination was cancelled.")
+{}
+
+ProtectedDestinationError::ProtectedDestinationError(DestinationCheck reason) : ProjectError(refusal(reason)), m_Reason(reason)
+{}
+
+namespace
+{
+void requireDifferent(const QString& path, const std::atomic_bool* cancelled)
+{
+    const auto check = checkDestination(path, cancelled);
+    if (isCancelled(cancelled))
+    {
+        throw DestinationCheckCancelled();
+    }
+    if (check != DestinationCheck::Different)
+    {
+        throw ProtectedDestinationError(check);
+    }
+}
+
+/// Reports the check first: an observer may call `protectOriginal`, which waits for permits.
+std::shared_mutex& replacementsAfterReport(const QString& path)
+{
+    observe(detail::ProtectionStep::Checking, path);
+    return replacements();
+}
+} // namespace
+
+void requireUnprotectedDestination(const QString& path, const std::atomic_bool* cancelled)
+{
+    observe(detail::ProtectionStep::Checking, path);
+    requireDifferent(path, cancelled);
+}
+
+ReplacementPermit::ReplacementPermit(const QString& path, const std::atomic_bool* cancelled) : m_Lock(replacementsAfterReport(path))
+{
+    requireDifferent(path, cancelled);
+}
+
+void detail::setProtectionObserver(ProtectionObserver report) noexcept
+{
+    observer().store(report);
+}
+
+} // namespace motrack
