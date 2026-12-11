@@ -243,13 +243,6 @@
     <message><source>%1·%2²/%3²</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1·%2²/%3²</translation></message>
     <message><source>%1 (%2)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (%2)</translation></message>
     <message><source>Shift-click the vector tip. Escape cancels.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Shift キーを押しながらベクトルの先端をクリックします。Esc キーでキャンセルします。</translation></message>
-    <message><source>Rename track</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">トラックの名前を変更</translation></message>
-    <message><source>Track name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">トラック名</translation></message>
-    <message><source>Choose a unique, nonempty track name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">空でない、重複しないトラック名を指定してください。</translation></message>
-    <message><source>Mass</source><translatorcomment>Tracker normalized: tracker_ja.properties PointMass.Description.Mass</translatorcomment><translation type="unfinished">質量</translation></message>
-    <message><source>Mass (%1)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">質量 (%1)</translation></message>
-    <message><source>Set point-mass value</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">質点の質量を設定</translation></message>
-    <message><source>Enter a finite, positive mass.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">有限の正の質量を入力してください。</translation></message>
     <message><source>Click a point along the positive x axis.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">正の x 軸上の点をクリックしてください。</translation></message>
     <message><source>Choose a different point for the positive x axis.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">正の x 軸には別の点を選択してください。</translation></message>
     <message><source>Coordinate axes updated.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">座標軸を更新しました。</translation></message>
@@ -362,6 +355,12 @@
     <message><source>Its last frame could not be decoded completely. The file may end early, or that frame is damaged.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">動画の最後のフレームを完全にデコードできませんでした。ファイルが途中で終わっているか、そのフレームが破損している可能性があります。</translation></message>
     <message><source>A frame before its last one is missing. The file may end early, or that frame was lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">最後のフレームより前のフレームが欠落しています。ファイルが途中で終わっているか、そのフレームが失われた可能性があります。</translation></message>
     <message numerus="yes"><source>%n frame(s) at the end were left out.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>末尾の %n フレームが省略されました。</numerusform></translation></message>
+    <message><source>Inspector</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">インスペクター</translation></message>
+    <message><source>%1 of %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%2 の%1</translation></message>
+    <message><source>New %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 の作成</translation></message>
+    <message><source>Delete %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 の削除</translation></message>
+    <message><source>&amp;Undo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 を元に戻す(&amp;U)</translation></message>
+    <message><source>&amp;Redo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 をやり直し(&amp;R)</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
@@ -523,5 +522,52 @@
     <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">このプロジェクトの元のファイルにある別の実験でデータが失われたため、MoTrack はそのファイルを変更せずに保持します。Tracker エクスポートは利用できません。</translation></message>
     <message><source>MoTrack keeps the original file, %1, unchanged, so that nothing more of it is lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">これ以上何も失われないよう、MoTrack は元のファイル %1 を変更せずに保持します。</translation></message>
     <message><source>Save asks for a new name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">保存時に新しい名前を尋ねます。</translation></message>
+  </context>
+  <context>
+    <name>Vector</name>
+    <message><source>&amp;Name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">名前(&amp;N)</translation></message>
+    <message><source>The track's name. No other track can have it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">トラックの名前。ほかのトラックと同じ名前は使えません。</translation></message>
+    <message><source>Vector</source><translation type="unfinished"></translation></message>
+    <message><source>The vector at this frame, in image pixels from the top left.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">このフレームのベクトル (画像の左上からのピクセル単位)。</translation></message>
+    <message><source>Tail x</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">始点 x</translation></message>
+    <message><source>Tail y</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">始点 y</translation></message>
+    <message><source>Component x</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">成分 x</translation></message>
+    <message><source>Component y</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">成分 y</translation></message>
+  </context>
+  <context>
+    <name>PointMass</name>
+    <message><source>&amp;Name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">名前(&amp;N)</translation></message>
+    <message><source>The track's name. No other track can have it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">トラックの名前。ほかのトラックと同じ名前は使えません。</translation></message>
+    <message><source>&amp;Mass</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">質量(&amp;M)</translation></message>
+    <message><source>The mass of the point mass, which momentum and energy use.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">質点の質量。運動量とエネルギーの計算に使われます。</translation></message>
+    <message><source>Mark</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">マーク</translation></message>
+    <message><source>The mark at this frame, in image pixels from the top left.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">このフレームのマーク (画像の左上からのピクセル単位)。</translation></message>
+    <message><source>x</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">x</translation></message>
+    <message><source>y</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">y</translation></message>
+  </context>
+  <context>
+    <name>motrack::InspectorPanel</name>
+    <message><source>Track</source><translation type="unfinished"></translation></message>
+    <message><source>Select a track to see its properties.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">プロパティを表示するトラックを選択してください。</translation></message>
+    <message><source>Details</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">詳細</translation></message>
+    <message><source>Marks and vectors are read-only here. Edit them on the video.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">マークとベクトルはここでは読み取り専用です。動画上で編集してください。</translation></message>
+    <message><source>None at this frame</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">このフレームにはありません</translation></message>
+    <message><source>Preserved from the Tracker file; MoTrack does not edit it yet.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tracker ファイルから保持されています。MoTrack ではまだ編集できません。</translation></message>
+    <message><source>Class</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">クラス</translation></message>
+    <message><source>Name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">名前</translation></message>
+    <message><source>Reference</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">参照</translation></message>
+    <message><source>Select this track.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">このトラックを選択します。</translation></message>
+    <message><source>%1 (deleted)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (削除済み)</translation></message>
+    <message><source>%1 (not found)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (見つかりません)</translation></message>
+    <message><source>Tracker files cannot be saved until the deleted track is restored.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">削除したトラックを元に戻すまで、Tracker ファイルは保存できません。</translation></message>
+    <message><source>Frame %1</source><translation type="unfinished"></translation></message>
+    <message><source>No frame shown</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">表示中のフレームはありません</translation></message>
+  </context>
+  <context>
+    <name>FieldText</name>
+    <message><source>(default)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">(既定)</translation></message>
+    <message><source>Unreadable in the file</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ファイル内で読み取れません</translation></message>
+    <message><source>px</source><translation type="unfinished"></translation></message>
+    <message><source>(the file saves %1)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">(ファイルの保存値: %1)</translation></message>
   </context>
 </TS>

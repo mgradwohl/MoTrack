@@ -243,13 +243,6 @@
     <message><source>%1·%2²/%3²</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1·%2²/%3²</translation></message>
     <message><source>%1 (%2)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (%2)</translation></message>
     <message><source>Shift-click the vector tip. Escape cancels.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Klikněte se Shiftem na hrot vektoru. Klávesa Esc akci zruší.</translation></message>
-    <message><source>Rename track</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Přejmenovat stopu</translation></message>
-    <message><source>Track name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Název stopy</translation></message>
-    <message><source>Choose a unique, nonempty track name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Zvolte jedinečný, neprázdný název stopy.</translation></message>
-    <message><source>Mass</source><translatorcomment>Tracker normalized: tracker_cs.properties PointMass.Description.Mass</translatorcomment><translation type="unfinished">Hmotnost</translation></message>
-    <message><source>Mass (%1)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Hmotnost (%1)</translation></message>
-    <message><source>Set point-mass value</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Nastavit hmotnost hmotného bodu</translation></message>
-    <message><source>Enter a finite, positive mass.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Zadejte konečnou kladnou hmotnost.</translation></message>
     <message><source>Click a point along the positive x axis.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Klikněte na bod na kladné poloose x.</translation></message>
     <message><source>Choose a different point for the positive x axis.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Zvolte jiný bod pro kladnou poloosu x.</translation></message>
     <message><source>Coordinate axes updated.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Souřadnicové osy byly aktualizovány.</translation></message>
@@ -362,6 +355,12 @@
     <message><source>Its last frame could not be decoded completely. The file may end early, or that frame is damaged.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Poslední snímek videa nelze zcela dekódovat. Soubor možná končí předčasně, nebo je tento snímek poškozený.</translation></message>
     <message><source>A frame before its last one is missing. The file may end early, or that frame was lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Chybí snímek před posledním snímkem. Soubor možná končí předčasně, nebo se tento snímek ztratil.</translation></message>
     <message numerus="yes"><source>%n frame(s) at the end were left out.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>%n snímek na konci byl vynechán.</numerusform><numerusform>%n snímky na konci byly vynechány.</numerusform><numerusform>%n snímků na konci bylo vynecháno.</numerusform></translation></message>
+    <message><source>Inspector</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Inspektor</translation></message>
+    <message><source>%1 of %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 stopy „%2“</translation></message>
+    <message><source>New %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Vytvořit %1</translation></message>
+    <message><source>Delete %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Smazat %1</translation></message>
+    <message><source>&amp;Undo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;Zpět: %1</translation></message>
+    <message><source>&amp;Redo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Z&amp;novu: %1</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
@@ -523,5 +522,52 @@
     <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">V jiném experimentu v původním souboru tohoto projektu se ztratila data, proto MoTrack tento soubor ponechává beze změny. Export do Trackeru není k dispozici.</translation></message>
     <message><source>MoTrack keeps the original file, %1, unchanged, so that nothing more of it is lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack ponechává původní soubor %1 beze změny, aby se z něj neztratilo nic dalšího.</translation></message>
     <message><source>Save asks for a new name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Při ukládání budete požádáni o nový název.</translation></message>
+  </context>
+  <context>
+    <name>Vector</name>
+    <message><source>&amp;Name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;Název</translation></message>
+    <message><source>The track's name. No other track can have it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Název stopy. Žádná jiná stopa ho nesmí mít.</translation></message>
+    <message><source>Vector</source><translation type="unfinished"></translation></message>
+    <message><source>The vector at this frame, in image pixels from the top left.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Vektor na tomto snímku v pixelech obrázku od levého horního rohu.</translation></message>
+    <message><source>Tail x</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Počátek x</translation></message>
+    <message><source>Tail y</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Počátek y</translation></message>
+    <message><source>Component x</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Složka x</translation></message>
+    <message><source>Component y</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Složka y</translation></message>
+  </context>
+  <context>
+    <name>PointMass</name>
+    <message><source>&amp;Name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;Název</translation></message>
+    <message><source>The track's name. No other track can have it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Název stopy. Žádná jiná stopa ho nesmí mít.</translation></message>
+    <message><source>&amp;Mass</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;Hmotnost</translation></message>
+    <message><source>The mass of the point mass, which momentum and energy use.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Hmotnost hmotného bodu, kterou používá hybnost a energie.</translation></message>
+    <message><source>Mark</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Značka</translation></message>
+    <message><source>The mark at this frame, in image pixels from the top left.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Značka na tomto snímku v pixelech obrázku od levého horního rohu.</translation></message>
+    <message><source>x</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">x</translation></message>
+    <message><source>y</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">y</translation></message>
+  </context>
+  <context>
+    <name>motrack::InspectorPanel</name>
+    <message><source>Track</source><translation type="unfinished"></translation></message>
+    <message><source>Select a track to see its properties.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Vyberte stopu, abyste viděli její vlastnosti.</translation></message>
+    <message><source>Details</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Podrobnosti</translation></message>
+    <message><source>Marks and vectors are read-only here. Edit them on the video.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Značky a vektory jsou zde jen pro čtení. Upravte je ve videu.</translation></message>
+    <message><source>None at this frame</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Na tomto snímku žádná</translation></message>
+    <message><source>Preserved from the Tracker file; MoTrack does not edit it yet.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Zachováno ze souboru Trackeru; MoTrack to zatím neupravuje.</translation></message>
+    <message><source>Class</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Třída</translation></message>
+    <message><source>Name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Název</translation></message>
+    <message><source>Reference</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Odkaz</translation></message>
+    <message><source>Select this track.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Vybrat tuto stopu.</translation></message>
+    <message><source>%1 (deleted)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (smazáno)</translation></message>
+    <message><source>%1 (not found)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (nenalezeno)</translation></message>
+    <message><source>Tracker files cannot be saved until the deleted track is restored.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Soubory Trackeru nelze uložit, dokud nebude smazaná stopa obnovena.</translation></message>
+    <message><source>Frame %1</source><translation type="unfinished"></translation></message>
+    <message><source>No frame shown</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Není zobrazen žádný snímek</translation></message>
+  </context>
+  <context>
+    <name>FieldText</name>
+    <message><source>(default)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">(výchozí)</translation></message>
+    <message><source>Unreadable in the file</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">V souboru nečitelné</translation></message>
+    <message><source>px</source><translation type="unfinished"></translation></message>
+    <message><source>(the file saves %1)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">(soubor ukládá %1)</translation></message>
   </context>
 </TS>

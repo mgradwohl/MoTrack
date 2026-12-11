@@ -387,7 +387,6 @@ use an unsupported movie, convert it to H.264 in MP4 with another program.
 
 | Issue | What happens |
 | --- | --- |
-| [#415](https://github.com/mgradwohl/MoTrack/issues/415) | The workspace gives no warning when a movie file was [cut short](#files-that-were-cut-short). The reader keeps only the whole frames and reports the cut. |
 | [#416](https://github.com/mgradwohl/MoTrack/issues/416) | The message for a movie that cannot be opened does not say why. |
 
 ## What the pinned build contains

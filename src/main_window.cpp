@@ -1,6 +1,8 @@
 #include "main_window.hpp"
 
 #include "display_locale.hpp"
+#include "inspector/field_presentation.hpp"
+#include "inspector/inspector_panel.hpp"
 #include "local_media_path.hpp"
 #include "lost_data_text.hpp"
 #include "measurements.hpp"
@@ -48,6 +50,7 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
@@ -440,6 +443,64 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
     addListKey("renameListedTrack", {QKeySequence(Qt::Key_F2)}, &MainWindow::renameTrack);
     addListKey("removeListedTrack", QKeySequence::keyBindings(QKeySequence::Delete), &MainWindow::removeTrack);
 
+    // The inspector shows the selected track below the list. It does not float either, for the same reason.
+    m_Inspector = new InspectorPanel(
+        [this](const TrackKey& key, const model::SetField& command) { return commitField(key, command); },
+        [](model::FieldRefusal refusal, const model::CommandValue& value)
+        {
+            const auto* name = std::get_if<std::string>(&value);
+            return refusal == model::FieldRefusal::InvalidName && name != nullptr
+                       ? trackNameRefusalText(*name)
+                       : refusalText(model::CommandError{.code = model::CommandErrorCode::InvalidValue, .refusal = refusal});
+        });
+    m_InspectorDock = new QDockWidget(tr("Inspector"), this);
+    m_InspectorDock->setObjectName("inspectorDock");
+    m_InspectorDock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
+    auto* inspectorScroll = new QScrollArea;
+    inspectorScroll->setWidgetResizable(true);
+    inspectorScroll->setWidget(m_Inspector);
+    m_InspectorDock->setWidget(inspectorScroll);
+    addDockWidget(Qt::LeftDockWidgetArea, m_InspectorDock);
+    splitDockWidget(trackDock, m_InspectorDock, Qt::Vertical);
+    m_InspectorDock->toggleViewAction()->setObjectName("showInspector");
+    // Text typed in the inspector is committed before a command that reads the document. A shortcut, a toolbar button
+    // and a click elsewhere commit it from the editor; macOS's menu bar chooses an item without an event that the editor
+    // sees, so opening a menu commits it too, and these actions commit it first in any case: their slots run in the
+    // order of connection, and their own handlers are connected below.
+    for (const auto& action : menuBar()->actions())
+    {
+        if (auto* menu = action->menu())
+        {
+            connect(menu, &QMenu::aboutToShow, m_Inspector, &InspectorPanel::commitHeld);
+        }
+    }
+    for (auto* action : {m_Save, m_SaveAs, m_SaveTracker, m_ExportArchive, m_Export, m_ExportPlot})
+    {
+        connect(action, &QAction::triggered, m_Inspector, &InspectorPanel::commitHeld);
+    }
+    viewMenu->addAction(m_InspectorDock->toggleViewAction());
+    connect(m_Inspector,
+            &InspectorPanel::problemChanged,
+            this,
+            [this](const QString& problem)
+            {
+                if (!problem.isEmpty())
+                {
+                    statusBar()->showMessage(problem);
+                }
+            });
+    connect(m_Inspector,
+            &InspectorPanel::selectRequested,
+            this,
+            [this](const TrackKey& key)
+            {
+                if (!m_Tracks->select(key))
+                {
+                    refreshEditViews();
+                    statusBar()->showMessage(staleText());
+                }
+            });
+
     auto* workspace = new QSplitter;
     auto* videoPane = new QWidget;
     auto* layout = new QVBoxLayout(videoPane);
@@ -829,6 +890,7 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
                 cancelVectorMark();
                 stopAutoTracking();
                 updatePointMassActions();
+                updateInspector();
                 refreshPlot();
             });
     connect(m_PlotQuantity, &QComboBox::currentIndexChanged, this, &MainWindow::refreshPlot);
@@ -1736,8 +1798,10 @@ void MainWindow::refreshEditViews(std::span<const model::AffectedObject> replaye
     cancelVectorMark();
     m_Tracks->refreshAfterReplay(
         viewDocument().project, viewHistory().stamp(), viewHistory().documentHistory().assignmentCount(), replayed);
+    updateInspector();
     m_Undo->setEnabled(viewHistory().canUndo());
     m_Redo->setEnabled(viewHistory().canRedo());
+    nameUndoActions();
     setWindowModified(viewModified());
     displayMarks();
     refreshPlot();
@@ -1922,51 +1986,25 @@ void MainWindow::markVectorAt(const TrackKey& key, const QPointF& position)
     }
 }
 
-void MainWindow::renameTrack(std::optional<TrackKey> key)
+void MainWindow::focusTrackField(std::optional<TrackKey> key, std::string_view field, bool TrackActions::* action)
 {
-    const auto* track = requireTrack(key, &TrackActions::edit);
-    if (track == nullptr || !key)
+    if (requireTrack(key, action) == nullptr || !key)
     {
         return;
     }
-    stopAutoTracking();
-    setPlaying(false);
-    const auto before = model::fieldValue(*track->value, "name").value_or(model::CommandValue{});
-    const auto current = QString::fromStdString(model::graphLabel(*track).value_or(std::string()));
-    auto typed = current;
-    QString problem;
-    while (true)
+    if (m_Tracks->current() != key && !m_Tracks->select(*key))
     {
-        bool accepted = false;
-        const auto label = problem.isEmpty() ? tr("Track name") : problem + '\n' + tr("Track name");
-        typed = QInputDialog::getText(this, tr("Rename track"), label, QLineEdit::Normal, typed, &accepted);
-        const auto name = typed.trimmed();
-        // Not accepted also means that this window is gone, if it was destroyed while the dialog was open. A name from a
-        // file can have spaces at its ends, so accepting it as it is must not trim it.
-        if (!accepted || typed == current || name == current)
-        {
-            return;
-        }
-        std::expected<void, model::CommandError> renamed =
-            std::unexpected(model::CommandError{.code = model::CommandErrorCode::UnknownObject});
-        if (trackOf(*key) != nullptr)
-        {
-            renamed = viewHistory().apply(
-                liveProject(), model::SetField{.object = key->track, .field = "name", .before = before, .after = name.toStdString()});
-        }
-        if (renamed || isStale(renamed.error().code))
-        {
-            refreshEditViews();
-            if (!renamed)
-            {
-                statusBar()->showMessage(refusalText(renamed.error()));
-            }
-            return;
-        }
-        // The dialog opens again with the typed name and why it was refused.
-        problem = renamed.error().refusal == model::FieldRefusal::InvalidName ? trackNameRefusalText(name.toStdString())
-                                                                              : refusalText(renamed.error());
+        statusBar()->showMessage(staleText());
+        return;
     }
+    m_InspectorDock->show();
+    m_InspectorDock->raise();
+    m_Inspector->focusField(field);
+}
+
+void MainWindow::renameTrack(std::optional<TrackKey> key)
+{
+    focusTrackField(key, "name", &TrackActions::edit);
 }
 
 void MainWindow::removeTrack(std::optional<TrackKey> key)
@@ -1987,55 +2025,107 @@ void MainWindow::removeTrack(std::optional<TrackKey> key)
 
 void MainWindow::setTrackMass(std::optional<TrackKey> key)
 {
-    const auto* track = requireTrack(key, &TrackActions::mass);
-    const auto* state = track != nullptr ? std::get_if<model::PointMassState>(track->value.get()) : nullptr;
-    if (state == nullptr || !key)
+    focusTrackField(key, "mass", &TrackActions::mass);
+}
+
+QString MainWindow::commitField(const TrackKey& key, const model::SetField& command)
+{
+    // The status bar says why, also when the track and its editor are gone by then.
+    const auto refuse = [this](const QString& problem)
     {
-        return;
+        statusBar()->showMessage(problem);
+        return problem;
+    };
+    if (trackOf(key) == nullptr)
+    {
+        refreshEditViews();
+        return refuse(staleText());
     }
     stopAutoTracking();
     setPlaying(false);
-    const auto before = model::fieldValue(*track->value, "mass").value_or(model::CommandValue{});
-    const auto current = model::loadedMass(*state);
-    const auto massUnit = QString::fromStdString(viewProject().massUnit);
-    const auto label = massUnit.isEmpty() ? tr("Mass") : tr("Mass (%1)").arg(massUnit);
-    auto shown = current;
-    QString problem;
-    while (true)
+    const auto applied = viewHistory().apply(liveProject(), command);
+    refreshEditViews();
+    if (applied)
     {
-        // The dialog keeps ambiguous or invalid text open for correction; its OK button accepts only a positive mass.
-        const auto heading = (problem.isEmpty() ? QString{} : problem.toHtmlEscaped() + "<br>") + label.toHtmlEscaped();
-        const auto mass = askNumber(this,
-                                    tr("Set point-mass value"),
-                                    "<qt>" + heading + "</qt>",
-                                    shown,
-                                    std::numeric_limits<double>::denorm_min(),
-                                    std::numeric_limits<double>::max(),
-                                    tr("Enter a finite, positive mass."));
-        // No number also means that this window is gone, if it was destroyed while the dialog was open.
-        if (!mass || *mass == current)
-        {
-            return;
-        }
-        std::expected<void, model::CommandError> changed =
-            std::unexpected(model::CommandError{.code = model::CommandErrorCode::UnknownObject});
-        if (trackOf(*key) != nullptr)
-        {
-            changed = viewHistory().apply(liveProject(),
-                                          model::SetField{.object = key->track, .field = "mass", .before = before, .after = *mass});
-        }
-        if (changed || isStale(changed.error().code))
-        {
-            refreshEditViews();
-            if (!changed)
-            {
-                statusBar()->showMessage(refusalText(changed.error()));
-            }
-            return;
-        }
-        problem = refusalText(changed.error()); // The dialog opens again with the typed mass and why it was refused.
-        shown = *mass;
+        return {};
     }
+    const auto* name = std::get_if<std::string>(&command.after);
+    return refuse(applied.error().refusal == model::FieldRefusal::InvalidName && name != nullptr ? trackNameRefusalText(*name)
+                                                                                                 : refusalText(applied.error()));
+}
+
+void MainWindow::updateInspector()
+{
+    const auto key = m_Tracks->current();
+    const auto* track = key ? trackOf(*key) : nullptr;
+    const auto row = key ? m_Tracks->tracks().rowOf(*key) : -1;
+    const auto title = row >= 0 ? m_Tracks->tracks().index(row).data().toString() : QString();
+    m_Inspector->showTrack(track != nullptr ? &viewDocument().project : nullptr, key, track, title, unitLabels());
+    m_Inspector->showFrame(m_DisplayedFrame ? std::optional<std::int32_t>(m_DisplayedFrame->number) : std::nullopt);
+}
+
+UnitLabels MainWindow::unitLabels() const
+{
+    const auto& project = viewProject();
+    return {.length = QString::fromStdString(project.lengthUnit),
+            .mass = QString::fromStdString(project.massUnit),
+            .time = QString::fromStdString(project.timeUnit)};
+}
+
+void MainWindow::nameUndoActions()
+{
+    const auto& document = viewDocument().project;
+    // A name from a file can hold "&", which a menu would take for a mnemonic.
+    const auto label = [](const model::ObjectSlot& object)
+    {
+        return QString::fromStdString(model::graphLabel(object).value_or(std::string())).replace('&', QStringLiteral("&&"));
+    };
+    const auto name = [&](model::HistoryStep step) -> QString
+    {
+        const auto* command = viewHistory().documentHistory().stepCommand(step);
+        // A batch is named after its first member that has a name: a mark, not the key frame that records it.
+        if (const auto* batch = command != nullptr ? std::get_if<model::Batch>(command) : nullptr)
+        {
+            const auto named = std::ranges::find_if(batch->commands,
+                                                    [&](const model::Command& member)
+                                                    {
+                                                        const auto* set = std::get_if<model::SetField>(&member);
+                                                        const auto* object = set != nullptr ? document.object(set->object) : nullptr;
+                                                        const auto* entry =
+                                                            object != nullptr ? findPresentation(object->family(), set->field) : nullptr;
+                                                        return entry != nullptr && entry->label != nullptr;
+                                                    });
+            command = named != batch->commands.end() ? &*named : nullptr;
+        }
+        const bool undo = step == model::HistoryStep::Undo;
+        if (const auto* set = command != nullptr ? std::get_if<model::SetField>(command) : nullptr)
+        {
+            const auto* object = document.object(set->object);
+            const auto* entry = object != nullptr ? findPresentation(object->family(), set->field) : nullptr;
+            return entry != nullptr && entry->label != nullptr
+                       ? tr("%1 of %2").arg(plainLabel(fieldLabel(*entry)).replace('&', QStringLiteral("&&")), label(*object))
+                       : QString();
+        }
+        // Undoing a creation removes the track, and so does redoing a deletion; the other two insert it.
+        if (const auto* removed = command != nullptr ? std::get_if<model::Remove>(command) : nullptr)
+        {
+            const auto* object = document.object(removed->object);
+            if (object != nullptr && object->role == model::Role::Track)
+            {
+                return undo ? tr("New %1").arg(label(*object)) : tr("Delete %1").arg(label(*object));
+            }
+        }
+        else if (const auto* inserted = command != nullptr ? std::get_if<model::Insert>(command) : nullptr;
+                 inserted != nullptr && inserted->object.role == model::Role::Track)
+        {
+            return undo ? tr("Delete %1").arg(label(inserted->object)) : tr("New %1").arg(label(inserted->object));
+        }
+        return {};
+    };
+    const auto undo = name(model::HistoryStep::Undo);
+    const auto redo = name(model::HistoryStep::Redo);
+    m_Undo->setText(undo.isEmpty() ? tr("&Undo") : tr("&Undo %1").arg(undo));
+    m_Redo->setText(redo.isEmpty() ? tr("&Redo") : tr("&Redo %1").arg(redo));
 }
 
 void MainWindow::showTrackMenu(const QPoint& position)
@@ -2068,10 +2158,17 @@ void MainWindow::showTrackMenu(const QPoint& position)
         // The row's track when the menu opened, whatever is selected or listed there when an item is chosen.
         connect(action, &QAction::triggered, this, [this, key, run] { (this->*run)(key); });
     };
-    add("renameRowTrack", tr("&Rename track…"), actions.edit, &MainWindow::renameTrack);
-    if (actions.mass)
+    // The track's fields, from their presentation: each item selects the track and focuses its editor.
+    for (const auto& entry : fieldPresentations())
     {
-        add("setRowMass", tr("Set &mass…"), true, &MainWindow::setTrackMass);
+        if (entry.family != track->family() || entry.menuText == nullptr)
+        {
+            continue;
+        }
+        auto* item = menu->addAction(QCoreApplication::translate("MainWindow", entry.menuText));
+        item->setObjectName(entry.menuObject);
+        item->setEnabled(actions.edit);
+        connect(item, &QAction::triggered, this, [this, key, field = entry.field] { focusTrackField(key, field, &TrackActions::edit); });
     }
     add("removeRowTrack", tr("&Delete track"), actions.edit, &MainWindow::removeTrack);
     menu->popup(m_TrackList->viewport()->mapToGlobal(position));
@@ -2399,6 +2496,11 @@ bool MainWindow::chooseWorkspacePath()
     if (!path || checkpoint.identity != viewCheckpoint().identity)
         return false;
     return saveWorkspace(*path);
+}
+
+void MainWindow::commitTypedInput()
+{
+    m_Inspector->commitHeld();
 }
 
 bool MainWindow::saveCurrentWorkspace()
@@ -2993,6 +3095,7 @@ void MainWindow::displayFrame(const ImageFrame& frame, const QString& failureMes
         m_EditAxes->setChecked(false);
     }
     m_DisplayedFrame = frame;
+    m_Inspector->showFrame(frame.number);
     m_Calibrate->setEnabled(!frame.image.isNull());
     m_EditAxes->setEnabled(!frame.image.isNull());
     m_MeasureDistance->setEnabled(!frame.image.isNull());

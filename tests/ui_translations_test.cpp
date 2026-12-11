@@ -1,5 +1,6 @@
 #include "ui_translations.hpp"
 
+#include "inspector/inspector_panel.hpp"
 #include "workspace_window.hpp"
 
 #include <QAction>
@@ -171,6 +172,16 @@ TEST(UiTranslations, ShowsUnfinishedMachineTranslationsAtRuntime)
                 << entry.source.toStdString();
         }
     }
+}
+
+TEST(UiTranslations, ANamespacedClassFindsItsMessagesUnderItsOwnName)
+{
+    // tr() of a QObject looks up its class name with the namespace, so lupdate must file its messages under it.
+    const motrack::UiTranslations translations(QLocale(QStringLiteral("de")), catalogs());
+    const auto* source = "Select a track to see its properties.";
+    const auto translated = motrack::InspectorPanel::tr(source);
+    EXPECT_NE(translated, QString::fromUtf8(source));
+    EXPECT_EQ(translated, translate(motrack::InspectorPanel::staticMetaObject.className(), source));
 }
 
 TEST(UiTranslations, KeepsTrackerTerminologyForSeededStrings)

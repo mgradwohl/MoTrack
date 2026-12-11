@@ -1940,6 +1940,9 @@ bool WorkspaceWindow::saveAll()
 {
     if (m_Busy)
         return false;
+    // Text typed in an inspector belongs to its document's changes, before anything decides what to save.
+    for (auto* view : std::as_const(m_Views))
+        view->commitTypedInput();
     setBusy(true);
     refreshLabels();
     bool alive = true;

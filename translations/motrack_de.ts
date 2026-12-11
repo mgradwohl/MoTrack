@@ -55,7 +55,6 @@
     <message><source>Shift-click the vector tail, then its tip. Escape cancels.</source><translation>Mit Umschalt-Klick den Vektoranfang, dann die Spitze markieren. Escape bricht ab.</translation></message>
     <message><source>%1 (vector)</source><translation>%1 (Vektor)</translation></message>
     <message><source>Shift-click the vector tip. Escape cancels.</source><translation>Mit Umschalt-Klick die Vektorspitze markieren. Escape bricht ab.</translation></message>
-    <message><source>Rename track</source><translation>Spur umbenennen</translation></message>
     <message><source>Export &amp;plot data…</source><translation>&amp;Diagrammdaten exportieren…</translation></message>
     <message><source>Export plot data</source><translation>Diagrammdaten exportieren</translation></message>
     <message><source>Zoom &amp;in</source><translation>Heran&amp;zoomen</translation></message>
@@ -76,10 +75,6 @@
     <message><source>x momentum</source><translation>x-Impuls</translation></message>
     <message><source>y momentum</source><translation>y-Impuls</translation></message>
     <message><source>kinetic energy</source><translation>kinetische Energie</translation></message>
-    <message><source>Mass</source><translation>Masse</translation></message>
-    <message><source>Mass (%1)</source><translation>Masse (%1)</translation></message>
-    <message><source>Set point-mass value</source><translation>Wert der Punktmasse festlegen</translation></message>
-    <message><source>Enter a finite, positive mass.</source><translation>Geben Sie eine endliche, positive Masse ein.</translation></message>
     <message><source>%1·%2/%3</source><translation>%1·%2/%3</translation></message>
     <message><source>%1·%2²/%3²</source><translation>%1·%2²/%3²</translation></message>
     <message><source>Linear fit</source><translation>Lineare Anpassung</translation></message>
@@ -189,8 +184,6 @@
     <message><source>Calibration updated.</source><translation>Kalibrierung aktualisiert.</translation></message>
     <message><source>Could not apply this calibration.</source><translation>Diese Kalibrierung konnte nicht angewendet werden.</translation></message>
     <message><source>Delete mark on this &amp;frame</source><translation>Markierung in diesem &amp;Bild löschen</translation></message>
-    <message><source>Track name</source><translation>Trackname</translation></message>
-    <message><source>Choose a unique, nonempty track name.</source><translation>Wählen Sie einen eindeutigen, nicht leeren Tracknamen.</translation></message>
     <message numerus="yes"><source>The Tracker archive omits %n duplicate member(s) with unsafe names.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform></translation></message>
     <message numerus="yes"><source>The Tracker archive keeps %n unextracted member(s) whose names may show the author's folder or user names.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform></translation></message>
     <message><source>Tracker export unavailable: this MoTrack cannot read the copy of the original Tracker file kept in this project (%1) Its saved measurements are shown unchanged.</source><translation type="unfinished"></translation></message>
@@ -227,6 +220,12 @@
     <message><source>Its last frame could not be decoded completely. The file may end early, or that frame is damaged.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Das letzte Bild des Videos konnte nicht vollständig dekodiert werden. Die Datei endet möglicherweise vorzeitig, oder dieses Bild ist beschädigt.</translation></message>
     <message><source>A frame before its last one is missing. The file may end early, or that frame was lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Ein Bild vor dem letzten fehlt. Die Datei endet möglicherweise vorzeitig, oder dieses Bild ging verloren.</translation></message>
     <message numerus="yes"><source>%n frame(s) at the end were left out.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished"><numerusform>%n Bild am Ende wurde ausgelassen.</numerusform><numerusform>%n Bilder am Ende wurden ausgelassen.</numerusform></translation></message>
+    <message><source>Inspector</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Inspektor</translation></message>
+    <message><source>%1 of %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 von %2</translation></message>
+    <message><source>New %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 erstellen</translation></message>
+    <message><source>Delete %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 löschen</translation></message>
+    <message><source>&amp;Undo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;Rückgängig: %1</translation></message>
+    <message><source>&amp;Redo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;Wiederholen: %1</translation></message>
   </context>
   <context>
     <name>PositionPlot</name>
@@ -1188,5 +1187,52 @@
     <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">In einem anderen Experiment der Originaldatei dieses Projekts gingen Daten verloren, daher lässt MoTrack diese Datei unverändert. Der Tracker-Export ist nicht verfügbar.</translation></message>
     <message><source>MoTrack keeps the original file, %1, unchanged, so that nothing more of it is lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack lässt die Originaldatei %1 unverändert, damit nicht noch mehr davon verloren geht.</translation></message>
     <message><source>Save asks for a new name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Beim Speichern wird nach einem neuen Namen gefragt.</translation></message>
+  </context>
+  <context>
+    <name>Vector</name>
+    <message><source>&amp;Name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;Name</translation></message>
+    <message><source>The track's name. No other track can have it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Der Name der Spur. Keine andere Spur darf ihn haben.</translation></message>
+    <message><source>Vector</source><translation type="unfinished"></translation></message>
+    <message><source>The vector at this frame, in image pixels from the top left.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Der Vektor in diesem Bild, in Bildpixeln von oben links.</translation></message>
+    <message><source>Tail x</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Anfang x</translation></message>
+    <message><source>Tail y</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Anfang y</translation></message>
+    <message><source>Component x</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Komponente x</translation></message>
+    <message><source>Component y</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Komponente y</translation></message>
+  </context>
+  <context>
+    <name>PointMass</name>
+    <message><source>&amp;Name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;Name</translation></message>
+    <message><source>The track's name. No other track can have it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Der Name der Spur. Keine andere Spur darf ihn haben.</translation></message>
+    <message><source>&amp;Mass</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;Masse</translation></message>
+    <message><source>The mass of the point mass, which momentum and energy use.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Die Masse der Punktmasse, die für Impuls und Energie verwendet wird.</translation></message>
+    <message><source>Mark</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Markierung</translation></message>
+    <message><source>The mark at this frame, in image pixels from the top left.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Die Markierung in diesem Bild, in Bildpixeln von oben links.</translation></message>
+    <message><source>x</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">x</translation></message>
+    <message><source>y</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">y</translation></message>
+  </context>
+  <context>
+    <name>motrack::InspectorPanel</name>
+    <message><source>Track</source><translation type="unfinished"></translation></message>
+    <message><source>Select a track to see its properties.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Wählen Sie eine Spur aus, um ihre Eigenschaften zu sehen.</translation></message>
+    <message><source>Details</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Details</translation></message>
+    <message><source>Marks and vectors are read-only here. Edit them on the video.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Markierungen und Vektoren sind hier schreibgeschützt. Bearbeiten Sie sie im Video.</translation></message>
+    <message><source>None at this frame</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Keine in diesem Bild</translation></message>
+    <message><source>Preserved from the Tracker file; MoTrack does not edit it yet.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Aus der Tracker-Datei übernommen; MoTrack bearbeitet dies noch nicht.</translation></message>
+    <message><source>Class</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Klasse</translation></message>
+    <message><source>Name</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Name</translation></message>
+    <message><source>Reference</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Referenz</translation></message>
+    <message><source>Select this track.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Diese Spur auswählen.</translation></message>
+    <message><source>%1 (deleted)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (gelöscht)</translation></message>
+    <message><source>%1 (not found)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (nicht gefunden)</translation></message>
+    <message><source>Tracker files cannot be saved until the deleted track is restored.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tracker-Dateien können erst gespeichert werden, wenn die gelöschte Spur wiederhergestellt ist.</translation></message>
+    <message><source>Frame %1</source><translation type="unfinished"></translation></message>
+    <message><source>No frame shown</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Kein Bild angezeigt</translation></message>
+  </context>
+  <context>
+    <name>FieldText</name>
+    <message><source>(default)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">(Standard)</translation></message>
+    <message><source>Unreadable in the file</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">In der Datei nicht lesbar</translation></message>
+    <message><source>px</source><translation type="unfinished"></translation></message>
+    <message><source>(the file saves %1)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">(die Datei speichert %1)</translation></message>
   </context>
 </TS>

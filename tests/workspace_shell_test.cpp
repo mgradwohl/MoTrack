@@ -1,4 +1,5 @@
 #include "archive_fixture.hpp"
+#include "inspector_input.hpp"
 #include "main_window.hpp"
 #include "reduced_documents.hpp"
 #include "track_identity.hpp"
@@ -83,35 +84,7 @@ motrack::MainWindow* editor(motrack::WorkspaceWindow& window)
 bool editMass(motrack::WorkspaceWindow& window, double mass)
 {
     auto* view = editor(window);
-    auto* action = view->findChild<QAction*>("setPointMassValue");
-    if (!action || !action->isEnabled())
-        return false;
-    bool accepted = false;
-    QTimer watchdog;
-    watchdog.setSingleShot(true);
-    QObject::connect(&watchdog,
-                     &QTimer::timeout,
-                     &window,
-                     []
-                     {
-                         if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
-                             dialog->reject();
-                     });
-    watchdog.start(2000);
-    QTimer::singleShot(0,
-                       &window,
-                       [&]
-                       {
-                           if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
-                           {
-                               if (auto* field = dialog->findChild<QLineEdit*>("numberInput"))
-                                   field->setText(QLocale().toString(mass));
-                               accepted = true;
-                               dialog->accept();
-                           }
-                       });
-    action->trigger();
-    return accepted;
+    return view != nullptr && motrack::test::editMass(*view, mass);
 }
 
 // Respond to real modal controls; keep a bounded fallback if an unexpected dialog is shown.
