@@ -74,8 +74,11 @@ public final class TrackerReference {
                 if (dropped < 0 || frame < dropped) continue;
                 frame -= dropped;
                 if (mass) {
+                    // getDouble reads a missing or unreadable coordinate as NaN, and PointMass.refreshData removes a
+                    // step with a NaN coordinate, so that frame has no mark (MoTrack #229). It keeps infinite ones.
                     double x = sample.getDouble("x");
                     double y = sample.getDouble("y");
+                    if (Double.isNaN(x) || Double.isNaN(y)) continue;
                     samples.add(map("frame", frame, "image", List.of(x, y), "world", world(coords, frame, x, y)));
                 } else {
                     samples.add(map("frame", frame,
@@ -169,7 +172,10 @@ public final class TrackerReference {
         if (value == null) return "null";
         if (value instanceof Boolean b) return b.toString();
         if (value instanceof Number n) {
-            if (!Double.isFinite(n.doubleValue())) throw new IllegalArgumentException("Nonfinite reference value");
+            // JSON has no IEEE specials; write them as the strings the other oracles use.
+            double d = n.doubleValue();
+            if (Double.isNaN(d)) return "\"NaN\"";
+            if (Double.isInfinite(d)) return d > 0 ? "\"Infinity\"" : "\"-Infinity\"";
             return n.toString();
         }
         if (value instanceof Map<?, ?> m) {
