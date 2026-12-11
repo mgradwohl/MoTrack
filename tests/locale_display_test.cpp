@@ -161,43 +161,38 @@ bool submit(QWidget& dialog, const char* name, const QString& text, QString* hin
     return accepted;
 }
 
-/// Sets the selected point mass's value through Track > Set point-mass value, typing @p text. Returns whether the
-/// dialog accepted it; @p hint is as for submit().
+/// Sets the selected point mass's value in the inspector, typing @p text and pressing Enter, after Tracks > Set mass…
+/// focused it. Returns whether the editor took it; @p hint receives the problem it shows instead, which Escape then
+/// clears.
 bool typeMass(motrack::MainWindow& window, const QString& text, QString* hint = nullptr)
 {
     auto* action = window.findChild<QAction*>("setPointMassValue");
-    if (!action || !action->isEnabled())
+    auto* field = window.findChild<QLineEdit*>("inspector.point-mass.mass");
+    auto* problem = window.findChild<QLabel*>("inspector.point-mass.mass.problem");
+    if (!action || !action->isEnabled() || !field || !problem)
     {
         return false;
     }
-    bool accepted = false;
-    answerDialog(window, [&](QWidget& dialog) { accepted = submit(dialog, "numberInput", text, hint); });
     action->trigger();
-    return accepted;
+    type(*field, text);
+    QTest::keyClick(field, Qt::Key_Return);
+    const bool refused = !problem->isHidden();
+    if (hint)
+    {
+        *hint = refused ? problem->text() : QString{};
+    }
+    if (refused)
+    {
+        QTest::keyClick(field, Qt::Key_Escape);
+    }
+    return !refused;
 }
 
-/// What the point-mass dialog shows for the selected track's value before any edit.
+/// What the inspector shows for the selected point mass's value.
 QString shownMass(motrack::MainWindow& window)
 {
-    auto* action = window.findChild<QAction*>("setPointMassValue");
-    if (!action || !action->isEnabled())
-    {
-        return {};
-    }
-    QString shown;
-    answerDialog(window,
-                 [&shown](QWidget& dialog)
-                 {
-                     auto* field = dialog.findChild<QLineEdit*>("numberInput");
-                     auto* cancel = dialogButton(dialog, QDialogButtonBox::Cancel);
-                     if (field && cancel)
-                     {
-                         shown = field->text();
-                         cancel->click();
-                     }
-                 });
-    action->trigger();
-    return shown;
+    auto* field = window.findChild<QLineEdit*>("inspector.point-mass.mass");
+    return field ? field->text() : QString{};
 }
 /// Calibrates the current frame with the calibration stick from image (0, 1) to (2, 1), typing @p distance and the
 /// unit cm. With a scale of (2, 4) px per m, as both fixtures have, a known length of 2.5 gives (0.8, 1.6).
@@ -698,10 +693,10 @@ TEST(WorkspaceLocale, RefusesAnAmbiguousMassOrCalibration)
         auto* marks = window.findChild<QTableWidget*>("marksTable");
         ASSERT_TRUE(undo && marks);
         QString hint;
-        EXPECT_FALSE(typeMass(window, QString::fromUtf8(expected.ambiguous), &hint)) << "OK stays disabled";
+        EXPECT_FALSE(typeMass(window, QString::fromUtf8(expected.ambiguous), &hint)) << "The editor keeps it";
         EXPECT_EQ(hint, motrack::ambiguousNumberMessage());
         EXPECT_FALSE(typeMass(window, "0", &hint));
-        EXPECT_EQ(hint, "Enter a finite, positive mass.");
+        EXPECT_TRUE(hint.startsWith("Enter a mass of at least")) << hint.toStdString();
         EXPECT_EQ(shownMass(window), "1");
         EXPECT_FALSE(typeCalibration(window, QString::fromUtf8(expected.ambiguous), &hint));
         EXPECT_EQ(hint, motrack::ambiguousNumberMessage());

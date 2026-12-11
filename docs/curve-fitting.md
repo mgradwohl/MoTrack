@@ -98,12 +98,21 @@ LU decomposition never fails for doubles; a singular system yields infinities or
 **rms deviation and R².** "rms dev" is √(Σ deviation² / N), NaN without points or when Autofit is on with more
 parameters than points. The status bar's "Correlation coefficient (R-squared)" is the squared Pearson
 correlation of the data themselves, whatever the fit, and is undefined below three points or when x or y is
-found constant. As in Tracker, that test uses a rounded mean, so it can miss a constant such as 0.1. R² is then
-near zero instead of undefined, and the uncertainties are kept. The position plot shows no R² for a constant
-quantity. R² comes from K5's `linearCorrelation`, the `doLinearRegression` port that every R² in MoTrack uses
-([#268](https://github.com/mgradwohl/MoTrack/issues/268)). The fitter calls it rather than `squaredCorrelation`:
-it uses exactly the points the fit used, and it reports a constant x or y, which discards the uncertainties.
-`squaredCorrelation` drops NaN y itself and answers "undefined" for both fewer than three points and a constant.
+constant. A constant x or y also discards the uncertainties. Both come from K5, for exactly the points the fit used:
+- **Tracker** uses `linearCorrelation`, the port of `doLinearRegression`, bit for bit. Its test for a constant uses a
+  rounded mean, so it can miss one such as 0.1: R² is then near zero instead of undefined, and the uncertainties are
+  kept. Its squares underflow for very small data, so it can also call data constant that varies (near 1e-170, for
+  example), and overflow for very large data (near 1e170), which leaves R² undefined. Far from zero, its rounded mean
+  costs digits: with both x and y near 1e12, the six digits that are shown can be wrong.
+- **Corrected** uses `correctedLinearCorrelation` ([how it works](data-analysis-kernels.md#corrected-correlation),
+  [#426](https://github.com/mgradwohl/MoTrack/issues/426)), as does the position plot. It finds x or y constant only
+  when all its values are equal, with no tolerance. For ordinary data, it shows the same six digits as Tracker.
+  **A Corrected fit also discards its uncertainties where only Tracker's test finds the data constant**, although R² is
+  defined there, because they cannot be trusted for such data yet (#426, item 1). Data that differs only in its last
+  bit can therefore show an R² but no uncertainties.
+
+The fitter does not use `squaredCorrelation`, the Data Tool's status-bar value: that drops NaN y itself and answers
+"undefined" for both fewer than three points and a constant ([#268](https://github.com/mgradwohl/MoTrack/issues/268)).
 
 **Uncertainties.** χ² is calibrated so that its minimum equals N − free parameters (σ_y² = Σ deviation² /
 (N − free)). For each free parameter, Tracker fixes it at p ± δ, refits the others from the best fit, and
@@ -251,6 +260,56 @@ Independent expectations use 1e−6 relative (1e−7 absolute) for synthetic par
 squares, 1e−4 for linear standard errors and 5 % for nonlinear ones, which the curvature method estimates at a
 finite δ rather than by linearization. Chaotic cases carry no expectation, nor do the damped-sine outlier and
 fixed-offset fits, which do not converge from Tracker's own initial guess.
+
+## Exponential studies
+
+The oracle covers a few cases of each fit. Changes to how the Corrected dialect fits `A*exp(B*x)+C`
+([#426](https://github.com/mgradwohl/MoTrack/issues/426)) are also checked on thousands of seeded data sets by
+[`tools/fit_study/fit_study.cpp`](../tools/fit_study/fit_study.cpp), a development tool outside the default
+build and coverage. It fits through the public `fitCurve` and needs GCC's libquadmath:
+
+```bash
+cmake --preset release -B build/study -DMOTRACK_BUILD_FIT_STUDY=ON
+cmake --build build/study --target motrack_fit_study
+build/study/motrack_fit_study --out main.tsv      # options: --study users|edge|fixed|all, --seed N, --limit N
+```
+
+- **Studies** (seed 426 by default):
+  - *users* (2,160 fits): users' values over y offsets up to 10⁹, rates, amplitudes, sizes, noise and missing
+    rows.
+  - *edge* (1,120): almost level lines with three decimals at x offsets up to 10⁵, and curves at x offsets from
+    −300 to 1000, each fitted from scratch and refitted from that result.
+  - *fixed* (3,600): every mask of fixed parameters with right and wrong fixed values, from scratch and from a
+    user's start, x from 0 or 15, in three units.
+- **Reference.** Each fit is compared with its own minimum in binary128. For each rate the free A and C have a closed
+  form. The rate is searched on a logarithmic grid of |B|·range from 10⁻¹¹ to 10⁴ on both sides, refined by golden
+  section, and the limits of infinitely fast growth or decay are included. Only points that double parameters can
+  reach count: exp(B·x) may not overflow a double at any x, and A must be a finite double that has not underflowed.
+  Where the binary128 minimum lies beyond that, as for almost level lines far from x = 0, the reference is the best
+  point on that boundary, so both runs may get such fits wrong, and only the rule against ending further from the
+  minimum compares them. The tool first checks that it reproduces two minima computed with 60 digits, an exact fit
+  with A, B and C free, and a fast-decay limit.
+- **Wrong** means reported as `Fitted` while the sum of squares exceeds the minimum's by more than both of these:
+  1 % of the residual variance at the minimum, SS<sub>min</sub>/(n − free parameters), and an amount whose root mean
+  square is 10⁻⁶ of the range of y. A `Fitted` curve that isn't finite is wrong too. A fit that the tool can't judge,
+  because of data that isn't finite or no finite minimum, is `invalid`.
+
+[`tools/fit_study/compare.py`](../tools/fit_study/compare.py) matches two runs fit by fit and exits with 1 when the
+second run:
+
+- gets a fit wrong that the first doesn't;
+- refuses a fit that the first gets right, unless only a limit, and no finite rate, is the minimum;
+- ends a fit that both get wrong further from the minimum by more than the rule allows.
+
+It also fails when the comparison is not valid:
+
+- a fit is in only one run;
+- a fit's data differ between the runs;
+- a run didn't finish;
+- either run has an `invalid` fit.
+
+Run both with the same options on the same platform and toolchain: the data use the C library's `exp`, `log`, `sin`
+and `cos`.
 
 ## Binding for slice I4
 

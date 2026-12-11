@@ -13,6 +13,12 @@
 namespace motrack
 {
 
+/// What a session with this document must not save to.
+[[nodiscard]] inline SaveLimits saveLimits(const WorkspaceDocument& document)
+{
+    return {.protectedSource = document.protectedOriginal != nullptr, .damaged = hasDamage(document)};
+}
+
 /// One live document, its undo history and per-output save checkpoints. GUI-thread owned; workers receive copies.
 /// The session is the live owner of `document.project`: its history holds the revisions, and nothing but the history's
 /// commands, `replace`, `restoreSavedProject` and `updateProject` changes the typed document.

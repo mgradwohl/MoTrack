@@ -30,6 +30,18 @@ namespace motrack
 /// some network redirectors answer id 0 for every file, and a zero serial does not tell their shares apart, so such
 /// files compare by name rather than all as one file.
 [[nodiscard]] std::optional<QString> fileIdentityKey(std::uint64_t volume, std::uint64_t high, std::uint64_t low);
+/// Whether the file system says that two paths name one file now. Empty where it cannot tell, as for a missing or
+/// unreadable file. It never compares the spelling of the paths. Both files must exist at the time, so this is no
+/// comparison with a file as it was earlier.
+[[nodiscard]] std::optional<bool> equivalentLocalFiles(const QString& first, const QString& second);
+/// The decision of equivalentLocalFiles, from both identities and what std::filesystem::equivalent says. Identities
+/// that match, or a "same" of the file system where both exist, mean the same file: each identity was read with only
+/// its own file open, and the file system can compare both while they are open, which is when Windows guarantees them.
+/// So identities that differ are no proof. Without both, a "same" of the file system is no answer either: some network
+/// drives give id 0 for every file, and MSVC's equivalent compares the ids as they are. Only a "different" of the file
+/// system, without identities that match, means different files.
+[[nodiscard]] std::optional<bool>
+equivalentFiles(const std::optional<QString>& first, const std::optional<QString>& second, std::optional<bool> fileSystem);
 /// Compare existing file identities using the actual filesystem, preserving distinct case/Unicode spellings.
 /// Missing paths compare by their absolute spelling; callers resolve directory aliases first.
 [[nodiscard]] bool sameLocalFile(const QString& first, const QString& second);

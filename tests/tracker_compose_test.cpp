@@ -11,10 +11,13 @@
 #include "legacy_view.hpp"
 #include "model/commands.hpp"
 #include "model/tracker_loaders.hpp"
+#include "native_document.hpp"
+#include "native_files.hpp"
 #include "reduced_documents.hpp"
 #include "track_edits.hpp"
 #include "tracker_writer.hpp"
 #include "workspace_document.hpp"
+#include "workspace_storage.hpp"
 
 #include <QFile>
 #include <QString>
@@ -828,6 +831,32 @@ std::vector<std::pair<std::string, std::string>> sourceVariants(const std::strin
     return variants;
 }
 
+/// The source variants and the edits that write what they omit (or clamp). An explicit default is what such a return
+/// leaves behind, so these must export, alone and with another edit.
+const std::set<std::pair<std::string, std::string>>& returnsOfOmittedValues()
+{
+    static const std::set<std::pair<std::string, std::string>> pairs{{"without mass", "mass"},
+                                                                     {"without mass_unit", "mass unit"},
+                                                                     {"without time_unit", "time unit"},
+                                                                     {"without length_unit", "length unit"},
+                                                                     {"without startframe", "clip range"},
+                                                                     {"without stepsize", "clip range"},
+                                                                     {std::string(CLAMPED_START), "clip range"},
+                                                                     {"without starttime", "clip timing"},
+                                                                     {"without keyFrames", "moved mark"},
+                                                                     {"without keyFrames", "added mark"}};
+    return pairs;
+}
+
+/// Pairs that have nothing to return to, so the edit never applies: no façade edit returns to an unsaved step count,
+/// and a saved clip control without `delta_t` loads no frame duration. They must stay unused.
+const std::set<std::pair<std::string, std::string>>& inapplicableReturns()
+{
+    static const std::set<std::pair<std::string, std::string>> pairs{{"without stepcount", "clip range"},
+                                                                     {"without delta_t", "clip timing"}};
+    return pairs;
+}
+
 } // namespace
 
 TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
@@ -842,11 +871,15 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
     };
     constexpr std::size_t COMPARISONS_PER_CASE = 4;
     const bool everyRun = qEnvironmentVariableIsSet("MOTRACK_ALL_LIVE_EDITS");
-    std::map<std::tuple<std::string, std::string, motrack::LinkedMedia>, Sample> samples;
+    std::map<std::tuple<std::string, std::string, motrack::LinkedMedia, bool>, Sample> samples;
     std::map<motrack::LinkedMedia, std::size_t> exportedRoutes;
     std::map<std::string, std::size_t> exportedVariants;
-    std::map<std::pair<std::string, std::string>, std::size_t> exportedCases;
+    std::map<std::tuple<std::string, std::string, bool>, std::size_t> exportedCases;
+    std::map<std::pair<std::string, std::string>, std::size_t> comparedCases;
     std::size_t differences = 0;
+    std::size_t nativeDifferences = 0;
+    std::size_t reopenedRuns = 0;
+    std::map<motrack::LinkedMedia, std::size_t> reopenedRoutes;
     for (const auto& item : motrack::test::corpusDocuments())
     {
         for (const auto& [variant, xml] : sourceVariants(item.bytes))
@@ -868,11 +901,13 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
                 for (const bool alsoRenamesUnit : {false, true})
                 {
                     // Every saved file runs. A modified copy runs only until its edit, variant and route have exported
-                    // once or been compared a few times, and without the second edit, because all of them take about
-                    // 110 s on Windows. MOTRACK_ALL_LIVE_EDITS runs them all.
-                    auto& sampled = samples[{name, variant, route.kind}];
+                    // once or been compared a few times, because all of them take about 110 s on Windows. The second
+                    // edit runs there too where the first one writes the value that the copy omits.
+                    // MOTRACK_ALL_LIVE_EDITS runs them all.
+                    auto& sampled = samples[{name, variant, route.kind, alsoRenamesUnit}];
                     if (!everyRun && variant != "as saved" &&
-                        (alsoRenamesUnit || sampled.exported > 0 || sampled.compared >= COMPARISONS_PER_CASE))
+                        ((alsoRenamesUnit && !returnsOfOmittedValues().contains({variant, name})) || sampled.exported > 0 ||
+                         sampled.compared >= COMPARISONS_PER_CASE))
                     {
                         continue;
                     }
@@ -883,6 +918,7 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
                         continue;
                     }
                     ++sampled.compared;
+                    ++comparedCases[{variant, name}];
                     const auto kept = live;
                     const auto source = motrack::trackerSourceView(live).value_or(TrackerSource{});
                     const auto view = motrack::legacyProject(live);
@@ -900,13 +936,38 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
                         ++sampled.exported;
                         ++exportedRoutes[route.kind];
                         ++exportedVariants[variant];
-                        ++exportedCases[{variant, name}];
+                        ++exportedCases[{variant, name, alsoRenamesUnit}];
+                    }
+                    // Version 7 stores the typed values, explicit defaults included: a save and reopen must keep both
+                    // them and the export (O5, native route). The returned value alone is enough, and refusals write
+                    // nothing, so the other runs are skipped to bound the file writes.
+                    if (alsoRenamesUnit || !std::holds_alternative<std::string>(comparison.legacy))
+                    {
+                        continue;
+                    }
+                    motrack::WorkspaceDocument saved;
+                    saved.project = live;
+                    // The bytes a save stores, parsed as opening does, without a file for each case.
+                    const auto bytes = motrack::test::sealedFile(motrack::detail::encodeNativeDocument(saved));
+                    const auto contents = motrack::detail::parseNativeStorage({.json = bytes, .archive = {}});
+                    const auto reopened = motrack::detail::decodeNativeDocument(contents.object, {}, contents.checksum);
+                    ++reopenedRuns;
+                    ++reopenedRoutes[route.kind];
+                    if ((!motrack::detail::sameTypedState(reopened.project, live) ||
+                         composed(reopened.project, route) != comparison.descriptor) &&
+                        ++nativeDifferences <= 20)
+                    {
+                        ADD_FAILURE() << item.label << ", " << variant << ", " << name << (alsoRenamesUnit ? " with an edit" : "")
+                                      << ": a version-7 save and reopen changed the document or its export";
                     }
                 }
             }
         }
     }
     EXPECT_EQ(differences, 0u);
+    EXPECT_EQ(nativeDifferences, 0u);
+    EXPECT_GT(reopenedRuns, 500u);
+    std::cout << "version-7 reopens compared: " << reopenedRuns << '\n';
     // A variant that is never built or never exported would compare no bytes without failing.
     std::vector<std::string> variants{"as saved", std::string(CLAMPED_START)};
     std::ranges::transform(
@@ -916,13 +977,23 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
         EXPECT_GT(exportedVariants[variant], 0u) << "No export compared " << variant;
         std::cout << variant << ": " << exportedVariants[variant] << " exports compared\n";
     }
-    for (const auto* const edit : {"moved mark", "added mark"})
+    const auto& writers = returnsOfOmittedValues();
+    for (const auto& [variant, edit] : writers)
     {
-        EXPECT_GT((exportedCases[{"without keyFrames", edit}]), 0u) << edit;
-        std::cout << "without keyFrames, " << edit << ": " << exportedCases[{"without keyFrames", edit}] << " exports compared\n";
+        for (const bool second : {false, true})
+        {
+            const auto count = exportedCases[{variant, edit, second}];
+            EXPECT_GT(count, 0u) << variant << ", " << edit << (second ? " with an edit" : "");
+            std::cout << variant << ", " << edit << (second ? " with an edit" : "") << ": " << count << " exports compared\n";
+        }
+    }
+    for (const auto& pair : inapplicableReturns())
+    {
+        EXPECT_EQ(comparedCases[pair], 0u) << pair.first << ", " << pair.second << " now applies: require its export instead";
     }
     for (const auto kind : {motrack::LinkedMedia::None, motrack::LinkedMedia::Images, motrack::LinkedMedia::Movie})
     {
+        EXPECT_GT(reopenedRoutes[kind], 0u) << "No version-7 reopen compared for media route " << static_cast<int>(kind);
         EXPECT_GT(exportedRoutes[kind], 0u) << "No export compared for media route " << static_cast<int>(kind);
         std::cout << "media route " << static_cast<int>(kind) << ": " << exportedRoutes[kind] << " exports compared\n";
     }

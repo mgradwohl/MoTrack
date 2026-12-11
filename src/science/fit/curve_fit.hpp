@@ -214,8 +214,9 @@ struct FitResult
     /// sqrt(sum of squared deviations / points), Tracker's "rms dev"; NaN without points or when autofit
     /// has more parameters than points.
     double rmsDeviation = std::numeric_limits<double>::quiet_NaN();
-    /// Square of the Pearson correlation of the valid data, whatever the fit: Tracker's status-bar
-    /// "Correlation coefficient (R-squared)". NaN for fewer than three points or constant x or y.
+    /// Square of the Pearson correlation of the valid data, whatever the fit: Tracker's status-bar "Correlation
+    /// coefficient (R-squared)". NaN for fewer than three points or constant x or y. Tracker's test for a constant can
+    /// be wrong, and its value can overflow; Corrected compares the values themselves (docs/curve-fitting.md, #426).
     double correlation = std::numeric_limits<double>::quiet_NaN();
     /// Valid points used: Tracker drops NaN y (and, through `Dataset.append`, NaN or infinite x and
     /// infinite y while repeating its last points); Corrected drops every point with a non-finite value.

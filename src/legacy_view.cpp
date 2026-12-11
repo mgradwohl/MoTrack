@@ -541,7 +541,7 @@ model::DocumentParts boundObjects(const LegacyProject& project, const std::strin
                 Role::Track, tracker::VECTOR_CLASS, createdVector(*track), model::AllocationRange::Counter, model::ObjectId{track->id}));
         }
     }
-    // Countdown identities are derived again on each open until native v7 stores them (B2.5).
+    // Versions 4-6 store no countdown identities: they are derived on each open, and native version 7 then keeps them.
     for (auto& object : parts.objects)
     {
         if (object.range == model::AllocationRange::Countdown)
@@ -631,6 +631,16 @@ LegacyProject legacyProject(const model::TrackerDocument& document)
         }
     }
     return project;
+}
+
+model::PanelState nativeOnlyPanel(const model::PanelState& panel)
+{
+    auto labels = unitLabels(panel, true);
+    auto result = panel;
+    result.lengthUnit = std::move(labels.length);
+    result.massUnit = std::move(labels.mass);
+    result.timeUnit = std::move(labels.time);
+    return result;
 }
 
 std::optional<TrackerSource> trackerSourceView(const model::TrackerDocument& document)

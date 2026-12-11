@@ -198,75 +198,67 @@
     "native": {
       "linux": {
         "open": {
-          "opened": 445,
-          "rejected": 47
+          "opened": 489,
+          "rejected": 3
         },
         "rejections": {
-          "Choose a Tracker or MoTrack project file.": 33,
-          "Invalid or unsupported Tracker archive.": 6,
-          "Invalid Tracker XML.": 4,
-          "Expected a TrackerPanel project.": 2,
-          "Invalid Tracker numeric property.": 2
+          "Invalid Tracker XML at line 10: No OSP root object in the first 10 lines.": 1,
+          "No Tracker project in this archive could be read. CM_Breaklookang_analysis_CM_Breaklookang.trk: Invalid Tracker XML at line 753: The document is not valid UTF-8. It reads as Windows-1252 text, which Tracker's File > Export > Tracker file writes on some systems. Convert the file to UTF-8, for example": 1,
+          "No file listed in this Tracker tabset could be opened (Bungeemodelenergy.trz!/Bungeemodelenergy.trk: not found).": 1
         },
         "unsupported_tracks": {
-          "CoordAxes": 444,
-          "TapeMeasure": 408,
-          "DynamicParticle": 191,
-          "AnalyticParticle": 74,
+          "CoordAxes": 488,
+          "TapeMeasure": 452,
+          "DynamicParticle": 202,
+          "AnalyticParticle": 75,
+          "Calibration": 39,
+          "LineProfile": 34,
           "Protractor": 28,
-          "Calibration": 23,
-          "DynamicParticlePolar": 23,
-          "LineProfile": 18,
-          "CenterOfMass": 9,
+          "DynamicParticlePolar": 24,
+          "CenterOfMass": 11,
           "PerspectiveTrack": 5,
           "CircleFitter": 3,
           "OffsetOrigin": 2,
           "DynamicSystem": 1,
           "ParticleDataTrack": 1,
-          "RGBRegion": 1
-        },
-        "zip_as_trz": {
-          "opened": 33
+          "RGBRegion": 1,
+          "VectorSum": 1
         }
       },
       "windows": {
         "open": {
-          "opened": 445,
-          "rejected": 47
+          "opened": 489,
+          "rejected": 3
         },
         "rejections": {
-          "Choose a Tracker or MoTrack project file.": 33,
-          "Invalid or unsupported Tracker archive.": 6,
-          "Invalid Tracker XML.": 4,
-          "Expected a TrackerPanel project.": 2,
-          "Invalid Tracker numeric property.": 2
+          "Invalid Tracker XML at line 10: No OSP root object in the first 10 lines.": 1,
+          "No Tracker project in this archive could be read. CM_Breaklookang_analysis_CM_Breaklookang.trk: Invalid Tracker XML at line 753: The document is not valid UTF-8. It reads as Windows-1252 text, which Tracker's File > Export > Tracker file writes on some systems. Convert the file to UTF-8, for example": 1,
+          "No file listed in this Tracker tabset could be opened (Bungeemodelenergy.trz!/Bungeemodelenergy.trk: not found).": 1
         },
         "unsupported_tracks": {
-          "CoordAxes": 444,
-          "TapeMeasure": 408,
-          "DynamicParticle": 191,
-          "AnalyticParticle": 74,
+          "CoordAxes": 488,
+          "TapeMeasure": 452,
+          "DynamicParticle": 202,
+          "AnalyticParticle": 75,
+          "Calibration": 39,
+          "LineProfile": 34,
           "Protractor": 28,
-          "Calibration": 23,
-          "DynamicParticlePolar": 23,
-          "LineProfile": 18,
-          "CenterOfMass": 9,
+          "DynamicParticlePolar": 24,
+          "CenterOfMass": 11,
           "PerspectiveTrack": 5,
           "CircleFitter": 3,
           "OffsetOrigin": 2,
           "DynamicSystem": 1,
           "ParticleDataTrack": 1,
-          "RGBRegion": 1
-        },
-        "zip_as_trz": {
-          "opened": 33
+          "RGBRegion": 1,
+          "VectorSum": 1
         }
       }
     },
     "reference": {
-      "match": 491,
+      "match": 493,
       "differs": 14,
-      "both_rejected": 4,
+      "both_rejected": 2,
       "native_rejected": 1
     }
   },
@@ -765,29 +757,21 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 0,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 0,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 0,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 0,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -2799,12 +2783,22 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Invalid or unsupported Tracker archive."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 0,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
+          }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Invalid or unsupported Tracker archive."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 0,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
+          }
         }
       },
       "tabs": 1
@@ -2848,12 +2842,22 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Invalid or unsupported Tracker archive."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 0,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
+          }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Invalid or unsupported Tracker archive."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 0,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
+          }
         }
       },
       "tabs": 1
@@ -4645,12 +4649,22 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Invalid or unsupported Tracker archive."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
+          }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Invalid or unsupported Tracker archive."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
+          }
         }
       },
       "tabs": 1
@@ -4694,12 +4708,22 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Invalid or unsupported Tracker archive."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
+          }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Invalid or unsupported Tracker archive."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
+          }
         }
       },
       "tabs": 1
@@ -4743,12 +4767,22 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Invalid or unsupported Tracker archive."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
+          }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Invalid or unsupported Tracker archive."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
+          }
         }
       },
       "tabs": 1
@@ -4850,12 +4884,22 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Invalid or unsupported Tracker archive."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
+          }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Invalid or unsupported Tracker archive."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
+          }
         }
       },
       "tabs": 1
@@ -4955,33 +4999,25 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -5026,31 +5062,23 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticle": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticle": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -5092,29 +5120,21 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -5220,31 +5240,23 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticle": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticle": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -5290,31 +5302,23 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticle": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticle": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -5357,33 +5361,25 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 2,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 2,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 2,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 2,
+            "TapeMeasure": 1
           }
         }
       },
@@ -5426,33 +5422,25 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 2,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 2,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 2,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 2,
+            "TapeMeasure": 1
           }
         }
       },
@@ -5494,29 +5482,21 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -5560,31 +5540,23 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticle": 2,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 2,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticle": 2,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 2,
+            "TapeMeasure": 1
           }
         }
       },
@@ -5628,31 +5600,23 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticle": 3,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 3,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticle": 3,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 3,
+            "TapeMeasure": 1
           }
         }
       },
@@ -5696,31 +5660,23 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticle": 3,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 3,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticle": 3,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 3,
+            "TapeMeasure": 1
           }
         }
       },
@@ -5763,33 +5719,25 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -5832,33 +5780,25 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -5901,33 +5841,25 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -5970,33 +5902,25 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -6039,33 +5963,25 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -6110,33 +6026,25 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -6179,33 +6087,25 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -6248,33 +6148,25 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -6317,29 +6209,21 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -6386,31 +6270,23 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticle": 2,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 2,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticle": 2,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 2,
+            "TapeMeasure": 1
           }
         }
       },
@@ -6454,31 +6330,23 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticlePolar": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticlePolar": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticlePolar": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticlePolar": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -6522,31 +6390,23 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "TapeMeasure": 1,
-              "VectorSum": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1,
+            "VectorSum": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "TapeMeasure": 1,
-              "VectorSum": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 1,
+            "VectorSum": 1
           }
         }
       },
@@ -6590,31 +6450,23 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticle": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticle": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -6657,31 +6509,23 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CenterOfMass": 1,
-              "CoordAxes": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CenterOfMass": 1,
+            "CoordAxes": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CenterOfMass": 1,
-              "CoordAxes": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CenterOfMass": 1,
+            "CoordAxes": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -6728,31 +6572,23 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticle": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CoordAxes": 1,
-              "DynamicParticle": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -6795,33 +6631,25 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -6981,33 +6809,25 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -7050,33 +6870,25 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -7119,33 +6931,25 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -8212,33 +8016,25 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 2,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 2,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "Calibration": 1,
-              "CoordAxes": 1,
-              "LineProfile": 2,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "Calibration": 1,
+            "CoordAxes": 1,
+            "LineProfile": 2,
+            "TapeMeasure": 1
           }
         }
       },
@@ -8281,31 +8077,23 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CenterOfMass": 1,
-              "CoordAxes": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CenterOfMass": 1,
+            "CoordAxes": 1,
+            "TapeMeasure": 1
           }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Choose a Tracker or MoTrack project file.",
-          "as_trz": {
-            "status": "opened",
-            "experiments": 1,
-            "movies": 1,
-            "unsupported_tracks": {
-              "CenterOfMass": 1,
-              "CoordAxes": 1,
-              "TapeMeasure": 1
-            }
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CenterOfMass": 1,
+            "CoordAxes": 1,
+            "TapeMeasure": 1
           }
         }
       },
@@ -10341,12 +10129,24 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Invalid Tracker XML."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 2,
+            "TapeMeasure": 1
+          }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Invalid Tracker XML."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 2,
+            "TapeMeasure": 1
+          }
         }
       },
       "tabs": 1
@@ -16080,18 +15880,18 @@
           "custom_views": false,
           "reference": {
             "status": "both_rejected",
-            "native": "Expected a TrackerPanel project."
+            "native": "Invalid Tracker XML at line 10: No OSP root object in the first 10 lines."
           }
         }
       ],
       "native": {
         "linux": {
           "status": "rejected",
-          "message": "Expected a TrackerPanel project."
+          "message": "Invalid Tracker XML at line 10: No OSP root object in the first 10 lines."
         },
         "windows": {
           "status": "rejected",
-          "message": "Expected a TrackerPanel project."
+          "message": "Invalid Tracker XML at line 10: No OSP root object in the first 10 lines."
         }
       },
       "tabs": 0
@@ -21299,11 +21099,11 @@
       "native": {
         "linux": {
           "status": "rejected",
-          "message": "Expected a TrackerPanel project."
+          "message": "No file listed in this Tracker tabset could be opened (Bungeemodelenergy.trz!/Bungeemodelenergy.trk: not found)."
         },
         "windows": {
           "status": "rejected",
-          "message": "Expected a TrackerPanel project."
+          "message": "No file listed in this Tracker tabset could be opened (Bungeemodelenergy.trz!/Bungeemodelenergy.trk: not found)."
         }
       },
       "tabs": 1
@@ -21817,18 +21617,18 @@
           "xml_error": "not well-formed (invalid token): line 753, column 56",
           "reference": {
             "status": "native_rejected",
-            "native": "Invalid Tracker XML."
+            "native": "Invalid Tracker XML at line 753: The document is not valid UTF-8. It reads as Windows-1252 text, which Tracker's File > Export > Tracker file writes on some systems. Convert the file to UTF-8, for example in a text editor, and open it again."
           }
         }
       ],
       "native": {
         "linux": {
           "status": "rejected",
-          "message": "Invalid Tracker XML."
+          "message": "No Tracker project in this archive could be read. CM_Breaklookang_analysis_CM_Breaklookang.trk: Invalid Tracker XML at line 753: The document is not valid UTF-8. It reads as Windows-1252 text, which Tracker's File > Export > Tracker file writes on some systems. Convert the file to UTF-8, for example"
         },
         "windows": {
           "status": "rejected",
-          "message": "Invalid Tracker XML."
+          "message": "No Tracker project in this archive could be read. CM_Breaklookang_analysis_CM_Breaklookang.trk: Invalid Tracker XML at line 753: The document is not valid UTF-8. It reads as Windows-1252 text, which Tracker's File > Export > Tracker file writes on some systems. Convert the file to UTF-8, for example"
         }
       },
       "tabs": 1
@@ -25714,12 +25514,24 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Invalid Tracker XML."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 1,
+            "TapeMeasure": 1
+          }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Invalid Tracker XML."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "DynamicParticle": 1,
+            "TapeMeasure": 1
+          }
         }
       },
       "tabs": 1
@@ -26584,19 +26396,28 @@
           "datatool_tabs": 1,
           "custom_views": false,
           "reference": {
-            "status": "both_rejected",
-            "native": "Invalid Tracker numeric property."
+            "status": "match"
           }
         }
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Invalid Tracker numeric property."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 2
+          }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Invalid Tracker numeric property."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 2
+          }
         }
       },
       "tabs": 1
@@ -26630,19 +26451,28 @@
           "datatool_tabs": 1,
           "custom_views": false,
           "reference": {
-            "status": "both_rejected",
-            "native": "Invalid Tracker numeric property."
+            "status": "match"
           }
         }
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Invalid Tracker numeric property."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 0,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 2
+          }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Invalid Tracker numeric property."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 0,
+          "unsupported_tracks": {
+            "CoordAxes": 1,
+            "TapeMeasure": 2
+          }
         }
       },
       "tabs": 1
@@ -26691,12 +26521,24 @@
       ],
       "native": {
         "linux": {
-          "status": "rejected",
-          "message": "Invalid Tracker XML."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "AnalyticParticle": 2,
+            "CoordAxes": 1,
+            "TapeMeasure": 2
+          }
         },
         "windows": {
-          "status": "rejected",
-          "message": "Invalid Tracker XML."
+          "status": "opened",
+          "experiments": 1,
+          "movies": 1,
+          "unsupported_tracks": {
+            "AnalyticParticle": 2,
+            "CoordAxes": 1,
+            "TapeMeasure": 2
+          }
         }
       },
       "tabs": 1

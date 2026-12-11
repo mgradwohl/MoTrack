@@ -5,6 +5,7 @@
 
 #include <QCache>
 
+#include <functional>
 #include <list>
 
 namespace motrack
@@ -30,10 +31,18 @@ struct MovieFrameResult
 
 /// Confined to one background thread. Two LRU decoders share a single cache, capped at 32 MiB.
 /// Requests own their cancellation flags and source payload; no GUI/session objects are borrowed.
+///
+/// A frame that was requested with a timestamp is only returned if the reader gives it exactly that timestamp, however
+/// it was reached (#477). Without a timestamp, frames are only counted from the start of the file. After a failed
+/// read, there is no image and the decoder is dropped; the next request opens the file again.
 class MovieWorker
 {
   public:
-    explicit MovieWorker(qsizetype cacheBytes = qsizetype{32} * 1024 * 1024);
+    /// Opens a movie. Throws VideoError if that fails.
+    using OpenReader = std::function<std::unique_ptr<VideoReader>(const QString& path, VideoOrientation orientation)>;
+
+    /// Without openReader, files are opened by their path.
+    explicit MovieWorker(qsizetype cacheBytes = qsizetype{32} * 1024 * 1024, OpenReader openReader = {});
     [[nodiscard]] MovieFrameResult readFrame(MovieFrameRequest request);
     void clear(QUuid document);
     void clearAll();
@@ -63,12 +72,18 @@ class MovieWorker
         std::shared_ptr<const TrackerArchive> archive;
         std::unique_ptr<VideoReader> reader;
         std::uint64_t nextFrame = 0;
+        /// The reader has been positioned by a seek, so it did not count its frames from the start of the file.
+        bool sought = false;
     };
     [[nodiscard]] Decoder& decoder(const MovieFrameRequest& request);
+    void openReader(Decoder& decoder, const MovieFrameRequest& request) const;
     [[nodiscard]] QImage decodeFrame(Decoder& decoder, const MovieFrameRequest& request);
+    /// Reads on to the requested frame. Nothing if the movie ends, the frame has another time or the request is cancelled.
+    [[nodiscard]] QImage readForward(Decoder& decoder, const MovieFrameRequest& request);
     [[nodiscard]] QImage seekFrame(Decoder& decoder, const MovieFrameRequest& request, std::chrono::nanoseconds timestamp);
     void clearCache(QUuid document);
 
+    OpenReader m_OpenReader;
     QCache<FrameKey, QImage> m_Cache;
     std::list<Decoder> m_Decoders;
 };

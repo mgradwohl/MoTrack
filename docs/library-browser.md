@@ -2,11 +2,12 @@
 
 This is the design and implementation plan for slice I6 of wave 3 in the
 [full-port plan](migration-plan.md#implementation-order-and-exit-gates): "Library Browser network, search and cache
-(L1)", requirement R24. **Status:** design ([PR #410](https://github.com/mgradwohl/MoTrack/pull/410)); of its slices
-only I6.1, the access policy of §4, is implemented ([PR #432](https://github.com/mgradwohl/MoTrack/pull/432)), and
-nothing calls it yet. The maintainer accepted every recommendation of §11. MoTrack has the Qt-free collection
+(L1)", requirement R24. **Status:** designed ([PR #410](https://github.com/mgradwohl/MoTrack/pull/410)). Two of its
+slices are implemented: the access policy of §4 (I6.1, [PR #432](https://github.com/mgradwohl/MoTrack/pull/432)) and
+the search grammar (I6.3); nothing in the application uses either yet. The maintainer accepted
+every recommendation of §11. MoTrack has the Qt-free collection
 model of slice L1 ([library collections](library-collections.md), `src/library/`, merged) and no network code, no
-cache, no search and no browser window. Sections 2 to 10 describe the intended design in the present tense; names
+cache, no search service and no browser window. Sections 2 to 10 describe the intended design in the present tense; names
 of new types, files and CMake targets are proposals. §10 says which existing files each slice edits.
 
 The reference is the source of Tracker 6.3.5: OSP
@@ -864,7 +865,7 @@ Pure rules, in `motrack_library` (Qt-free; tests in `motrack_tests`):
 | --- | --- | --- | --- | --- |
 | **I6.1** Access policy. Implemented: [PR #432](https://github.com/mgradwohl/MoTrack/pull/432), [guide](library-collections.md#access-policy) | Origins with their kind, host and fetch-time address class, `decideAccess` with its reason codes, `CheckedTarget`, the private-host forms, the limits (`src/library/access_policy.*`, `limits.hpp`) | `docs/library-collections.md` | — | Every cell of §4's table, the redirect column included, every canonical-form fixture and literal host form, and every fixture of #301 has a test. |
 | **I6.2** HTML sanitizer | `sanitizeHtml` with its bounds; the title, meta and redirect readers (`src/library/html.*`) | — | — | Allowlist and bounds tested; fuzz seeds; no input makes it exceed its bounds. |
-| **I6.3** Search grammar | The tip's grammar and its evaluation over a text predicate; each matching record listed and counted once ([#418](https://github.com/mgradwohl/MoTrack/issues/418)) (`src/library/search.*`) | — | — | Tests for the tip's grammar, syntax errors with positions, the 6.3.5 differences and #418's case. |
+| **I6.3** Search grammar. Implemented ([PR #430](https://github.com/mgradwohl/MoTrack/pull/430)) | The tip's grammar and its evaluation over a text predicate; each matching record listed and counted once ([#418](https://github.com/mgradwohl/MoTrack/issues/418)) (`src/library/search.*`) | — | — | Tests for the tip's grammar, syntax errors with positions, the 6.3.5 differences and #418's case. |
 | **I6.4** Content kinds and names | Content sniffing, the structural file-name rule and extension list, ComPADRE parameter encoding applied when a request's query is composed (`src/library/content_kind.*`, `file_names.*`) | `src/library/compadre.*` | — | Every supported kind and each hostile name class tested; valid ComPADRE queries unchanged byte for byte; the targets `loadComPadreTree` stores are unchanged, so the library oracle and its known differences in `tools/corpus.py` are untouched. |
 | **I6.17a** Editing operations | Add, remove, move, paste, set a field, the type or metadata on a collection tree; the clipboard text format with Tracker's `base_path` rule (`src/library/edit_operations.*`, `clipboard_text.*`) | — | — | Each operation reloads equal through L1; committed Tracker-written clipboard text parses. |
 

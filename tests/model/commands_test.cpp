@@ -27,6 +27,7 @@
 namespace
 {
 
+using motrack::model::AffectedObject;
 using motrack::model::AllocationRange;
 using motrack::model::ApplyMode;
 using motrack::model::Batch;
@@ -38,8 +39,10 @@ using motrack::model::DocumentHistory;
 using motrack::model::Facet;
 using motrack::model::Family;
 using motrack::model::FrameElement;
+using motrack::model::HistoryStep;
 using motrack::model::Insert;
 using motrack::model::Mark;
+using motrack::model::ObjectChange;
 using motrack::model::ObjectId;
 using motrack::model::ObjectSlot;
 using motrack::model::ObjectState;
@@ -349,6 +352,119 @@ TEST(Commands, RefusesInvalidCommandsWithoutChangingTheDocumentHistoryRevisionsO
     EXPECT_TRUE(history.isModified(motrack::model::SaveTarget::Tracker));
     ASSERT_TRUE(history.redo(document));
     EXPECT_FALSE(history.isModified(motrack::model::SaveTarget::Tracker));
+}
+
+TEST(Commands, NoCommandChangesAWithheldTrack)
+{
+    using motrack::model::UnknownState;
+    // Two withheld tracks, one with a known name, between ordinary ones.
+    const auto withheld = [](std::string_view type, std::optional<std::string> label)
+    {
+        return ObjectSlot{
+            .role = Role::Track,
+            .className = cls(type),
+            .value = std::make_shared<const motrack::model::TypedValue>(UnknownState{.label = std::move(label), .withheld = true})};
+    };
+    auto parts = TrackerDocument().parts();
+    parts.objects.push_back(withheld("PointMass", "lost"));
+    parts.objects.push_back(withheld("Vector", std::nullopt));
+    auto assembled = TrackerDocument::assemble(std::move(parts));
+    ASSERT_TRUE(assembled) << assembled.error().message;
+    auto document = *std::move(assembled);
+    std::vector<ObjectId> lost;
+    for (const auto& object : document.objects())
+    {
+        if (const auto* unknown = std::get_if<UnknownState>(object.value.get()); unknown != nullptr && unknown->withheld)
+        {
+            lost.push_back(object.id);
+        }
+    }
+    ASSERT_EQ(lost.size(), 2u);
+    const auto original = document;
+    const auto same = [&]
+    {
+        return std::ranges::all_of(
+            lost, [&](ObjectId id) { return document.object(id) != nullptr && *document.object(id) == *original.object(id); });
+    };
+
+    DocumentHistory history;
+    const auto create = required(motrack::model::createTrack(document, Family::PointMass, "A"));
+    const auto a = create.object.id;
+    ASSERT_TRUE(history.apply(document, create));
+    ASSERT_TRUE(history.apply(document, SetField{.object = a, .field = "name", .before = std::string("A"), .after = std::string("B")}));
+    ASSERT_TRUE(history.undo(document)); // A redo entry must survive every refusal too.
+    const SetField rename{.object = a, .field = "name", .before = std::string("A"), .after = std::string("C")};
+    for (const auto id : lost)
+    {
+        const auto& slot = *document.object(id);
+        SCOPED_TRACE(slot.className);
+        // The same object with values, as an unfinished repair could make it.
+        auto repaired = slot;
+        repaired.value = std::make_shared<const motrack::model::TypedValue>(motrack::model::PointMassState{});
+        repaired.className = cls("PointMass");
+        // Another withheld track, with an identity that no track has had.
+        auto added = slot;
+        added.id = required(motrack::model::freshIdentity(document, AllocationRange::Counter));
+        ASSERT_NE(added.id, id);
+        const std::vector<Command> commands{
+            SetField{.object = id, .field = "name", .before = std::string("lost"), .after = std::string("x")},
+            SetField{.object = id, .field = "mass", .before = motrack::osp::DecodeError::Missing, .after = 2.0},
+            SetField{.object = id, .field = "framedata", .frame = 0, .before = {}, .after = element({.x = 1, .y = 2})},
+            SetField{.object = id, .field = "no such field", .before = {}, .after = {}},
+            Remove{.object = id},
+            Remove{.object = id, .restoreAt = motrack::model::Placement{.position = 0}},
+            Insert{.object = repaired, .position = 0},
+            Insert{.object = added, .position = 0},
+            // A removed withheld track cannot exist, so no undo or redo may bring one back, by its own or a new identity.
+            Insert{.object = slot, .restores = motrack::model::RemovedObject{.id = id}},
+            Insert{.object = added, .restores = motrack::model::RemovedObject{.id = added.id}},
+        };
+        for (std::size_t index = 0; index < commands.size(); ++index)
+        {
+            SCOPED_TRACE(index);
+            EXPECT_EQ(refusal(document, history, commands[index]), CommandErrorCode::Withheld);
+            // A batch that changes something else first commits nothing, however deep the member is.
+            EXPECT_EQ(refusal(document, history, Batch{.commands = {rename, Batch{.commands = {commands[index]}}}}),
+                      CommandErrorCode::Withheld);
+            for (const auto mode : {ApplyMode::Undo, ApplyMode::Redo})
+            {
+                const auto replayed = motrack::model::prepare(document, commands[index], {.mode = mode});
+                ASSERT_FALSE(replayed);
+                EXPECT_EQ(replayed.error().code, CommandErrorCode::Withheld);
+                EXPECT_FALSE(replayed.error().message.empty());
+            }
+        }
+    }
+    EXPECT_TRUE(same());
+    EXPECT_EQ(motrack::model::commandErrorName(CommandErrorCode::Withheld), "withheld");
+
+    // Other tracks can be edited, removed and restored around them, and their identities are never given out again.
+    ASSERT_TRUE(history.redo(document));
+    EXPECT_TRUE(same());
+    for (const auto* name : {"D", "E"})
+    {
+        const auto next = required(motrack::model::createTrack(document, Family::Vector, name));
+        EXPECT_FALSE(std::ranges::contains(lost, next.object.id));
+        ASSERT_TRUE(history.apply(document, next));
+    }
+    ASSERT_TRUE(history.apply(document, Remove{.object = a}));
+    EXPECT_TRUE(same());
+    while (history.canUndo())
+    {
+        ASSERT_TRUE(history.undo(document));
+        EXPECT_TRUE(same());
+    }
+    while (history.canRedo())
+    {
+        ASSERT_TRUE(history.redo(document));
+        EXPECT_TRUE(same());
+    }
+
+    // A known name of a withheld track is taken. One that was lost takes no name.
+    EXPECT_TRUE(motrack::model::trackLabelInUse(document, "lost"));
+    EXPECT_FALSE(motrack::model::trackLabelInUse(document, ""));
+    EXPECT_EQ(refusal(document, history, required(motrack::model::createTrack(document, Family::PointMass, "lost"))),
+              CommandErrorCode::NameInUse);
 }
 
 TEST(Commands, InsertionTakesFreshIdentitiesAndUndoNeverRewindsTheAllocators)
@@ -694,8 +810,16 @@ TEST(Commands, LabelChangesAndCreationsRenderEveryReferenceAgain)
     ASSERT_TRUE(history.apply(document, SetField{.object = A, .field = "name", .before = std::string("A"), .after = std::string("Z")}));
     EXPECT_EQ(status("member-of 0 -> 1 "), faithful);
     EXPECT_TRUE(status("booster-of").contains(faithful));
-    // A label another point mass has makes a reload ambiguous.
-    ASSERT_TRUE(history.apply(document, SetField{.object = A, .field = "name", .before = std::string("Z"), .after = std::string("B")}));
+    // A label another point mass has makes a reload ambiguous. A new command refuses to make one, but a document can hold
+    // one: here an update outside history gives B the label that A has now, and the undo of A's rename ends the ambiguity.
+    EXPECT_EQ(refusal(document, history, SetField{.object = A, .field = "name", .before = std::string("Z"), .after = std::string("B")}),
+              CommandErrorCode::NameInUse);
+    auto parts = document.parts();
+    auto& slot = *std::ranges::find(parts.objects, B, &ObjectSlot::id);
+    auto state = std::get<motrack::model::PointMassState>(*slot.value);
+    state.name = std::string("Z");
+    slot.value = std::make_shared<const motrack::model::TypedValue>(state);
+    history.update(document, *TrackerDocument::assemble(parts));
     EXPECT_EQ(status("member-of 0 -> 1 "), std::to_string(static_cast<int>(motrack::model::RenderStatus::Ambiguous)));
     ASSERT_TRUE(history.undo(document));
     EXPECT_EQ(status("member-of 0 -> 1 "), faithful);
@@ -705,6 +829,178 @@ TEST(Commands, LabelChangesAndCreationsRenderEveryReferenceAgain)
     EXPECT_EQ(status("'missing' binding"), std::to_string(static_cast<int>(motrack::model::RenderStatus::Rebinds)));
     ASSERT_TRUE(history.undo(document));
     EXPECT_EQ(status("'missing' binding"), faithful);
+}
+
+SetField renaming(ObjectId id, std::string_view before, std::string_view after)
+{
+    return {.object = id, .field = "name", .before = std::string(before), .after = std::string(after)};
+}
+
+std::vector<std::string> trackLabels(const TrackerDocument& document)
+{
+    std::vector<std::string> labels;
+    for (const auto& object : document.objects())
+    {
+        if (object.role == Role::Track && object.state == ObjectState::Live)
+        {
+            labels.push_back(motrack::model::graphLabel(object).value_or("(none)"));
+        }
+    }
+    return labels;
+}
+
+TEST(Commands, ANewNameMustBeFreeInTheWholeDocument)
+{
+    auto document = import(experiment());
+    DocumentHistory history;
+    const std::vector<std::string> labels{"A", "B", "v", "cm", "tape", "model", "bad"};
+    ASSERT_EQ(trackLabels(document), labels);
+    // The name of any other track: a point mass, a vector, a preserved track or a tool, for a rename and for either
+    // kind of creation. The value itself is valid, so no field refusal comes with it.
+    for (const auto& name : labels)
+    {
+        SCOPED_TRACE(name);
+        for (const auto& [id, own] : std::map<ObjectId, std::string>{{A, "A"}, {B, "B"}, {V, "v"}})
+        {
+            EXPECT_EQ(motrack::model::trackLabelInUse(document, name, id), name != own);
+            const auto refused = history.apply(document, renaming(id, own, name));
+            ASSERT_FALSE(refused);
+            EXPECT_EQ(refused.error().code, name == own ? CommandErrorCode::NoChange : CommandErrorCode::NameInUse);
+            EXPECT_EQ(refused.error().refusal, std::nullopt);
+        }
+        EXPECT_TRUE(motrack::model::trackLabelInUse(document, name));
+        for (const auto family : {Family::PointMass, Family::Vector})
+        {
+            EXPECT_EQ(refusal(document, history, required(motrack::model::createTrack(document, family, name))),
+                      CommandErrorCode::NameInUse);
+        }
+    }
+    EXPECT_FALSE(history.canUndo());
+
+    // Names are compared exactly: another case or another Unicode form of the same text is another name. A name that
+    // fails its own check is refused for that.
+    const std::string composed = "\xC3\xA9";
+    const std::string decomposed = "e\xCC\x81";
+    for (const auto& [before, after] : std::vector<std::pair<std::string, std::string>>{{"A", "b"}, {"b", "V"}, {"V", composed}})
+    {
+        EXPECT_FALSE(motrack::model::trackLabelInUse(document, after));
+        ASSERT_TRUE(history.apply(document, renaming(A, before, after))) << after;
+    }
+    ASSERT_TRUE(history.apply(document, renaming(B, "B", decomposed)));
+    EXPECT_EQ(refusal(document, history, renaming(V, "v", composed)), CommandErrorCode::NameInUse);
+    EXPECT_EQ(refusal(document, history, renaming(V, "v", "")), CommandErrorCode::InvalidValue);
+    EXPECT_FALSE(motrack::model::trackLabelInUse(document, ""));
+
+    // A name is free again once its track is renamed or removed, and taken again once the step is undone.
+    ASSERT_TRUE(history.apply(document, required(motrack::model::createTrack(document, Family::Vector, "A"))));
+    EXPECT_EQ(refusal(document, history, renaming(A, composed, "A")), CommandErrorCode::NameInUse);
+    ASSERT_TRUE(history.undo(document));
+    ASSERT_TRUE(history.apply(document, Remove{.object = named(document, cls("TapeMeasure")).id}));
+    EXPECT_FALSE(motrack::model::trackLabelInUse(document, "tape"));
+    ASSERT_TRUE(history.apply(document, renaming(V, "v", "tape")));
+    ASSERT_TRUE(history.undo(document));
+    ASSERT_TRUE(history.undo(document));
+    EXPECT_TRUE(motrack::model::trackLabelInUse(document, "tape"));
+    EXPECT_EQ(refusal(document, history, renaming(V, "v", "tape")), CommandErrorCode::NameInUse);
+    EXPECT_TRUE(motrack::test::graphMatchesRebuild(document));
+}
+
+TEST(Commands, ABatchComparesEachNameWithThoseOfTheMembersBeforeIt)
+{
+    const auto original = import(experiment());
+    auto document = original;
+    DocumentHistory history;
+    const auto created = required(motrack::model::createTrack(document, Family::PointMass, "new"));
+    auto second = created;
+    second.object.id.value += 1;
+    second.position += 1;
+    const std::vector<Batch> refused{
+        // Exchanging two names directly: the first rename still meets the second track's name.
+        {.commands = {renaming(A, "A", "B"), renaming(B, "B", "A")}},
+        {.commands = {renaming(A, "A", "X"), renaming(B, "B", "X")}},
+        {.commands = {created, renaming(A, "A", "new")}},
+        {.commands = {renaming(A, "A", "new"), created}},
+        {.commands = {created, second}},
+        // The name is free only after the removal or rename, not before it, however the members are nested.
+        {.commands = {renaming(A, "A", "B"), Remove{.object = B}}},
+        {.commands = {Batch{.commands = {renaming(A, "A", "X")}}, Batch{.commands = {renaming(V, "v", "X")}}}},
+    };
+    for (std::size_t index = 0; index < refused.size(); ++index)
+    {
+        SCOPED_TRACE(index);
+        EXPECT_EQ(refusal(document, history, refused[index]), CommandErrorCode::NameInUse);
+    }
+
+    // With a third name in between, two tracks exchange names in one step, which undo and redo cross as a whole.
+    ASSERT_TRUE(
+        history.apply(document, Batch{.commands = {renaming(A, "A", "temporary"), renaming(B, "B", "A"), renaming(A, "temporary", "B")}}));
+    const std::vector<std::string> exchanged{"B", "A", "v", "cm", "tape", "model", "bad"};
+    EXPECT_EQ(trackLabels(document), exchanged);
+    ASSERT_TRUE(history.undo(document));
+    EXPECT_EQ(document, original);
+    ASSERT_TRUE(history.redo(document));
+    EXPECT_EQ(trackLabels(document), exchanged);
+    ASSERT_TRUE(history.undo(document));
+
+    // A name that an earlier member frees can be used by a later one.
+    ASSERT_TRUE(history.apply(document, Batch{.commands = {Remove{.object = B}, renaming(A, "A", "B")}}));
+    EXPECT_EQ(trackLabels(document), (std::vector<std::string>{"B", "v", "cm", "tape", "model", "bad"}));
+    ASSERT_TRUE(history.undo(document));
+    ASSERT_TRUE(history.apply(
+        document, Batch{.commands = {renaming(A, "A", "Z"), required(motrack::model::createTrack(document, Family::PointMass, "A"))}}));
+    ASSERT_TRUE(history.undo(document));
+    EXPECT_EQ(trackLabels(document), trackLabels(original));
+    EXPECT_TRUE(motrack::test::graphMatchesRebuild(document));
+}
+
+TEST(Commands, DocumentsThatAlreadyHoldDuplicateNamesOpenAndKeepTheirHistory)
+{
+    const auto original =
+        import(panel("<property name='tracks' type='collection' class='java.util.ArrayList'>" + track("PointMass", "same") +
+                     track("PointMass", "same") + track("Vector", "same") + track("CoordAxes", "same") + "</property>"));
+    auto document = original;
+    DocumentHistory history;
+    const std::vector<std::string> same(4, "same");
+    ASSERT_EQ(trackLabels(document), same);
+    const auto missing = motrack::osp::DecodeError::Missing;
+
+    // Every edit other than taking the name works, and a track keeps its own name without a name refusal.
+    ASSERT_TRUE(history.apply(document, SetField{.object = A, .field = "mass", .before = missing, .after = 3.0}));
+    ASSERT_TRUE(history.apply(document, motrack::model::setMark(document, B, 2, Mark{.x = 1, .y = 2}).value()));
+    EXPECT_EQ(refusal(document, history, renaming(A, "same", "same")), CommandErrorCode::NoChange);
+    EXPECT_EQ(refusal(document, history, required(motrack::model::createTrack(document, Family::Vector, "same"))),
+              CommandErrorCode::NameInUse);
+
+    // A rename leaves the duplicates and cannot be repeated backwards as a new edit, but its undo returns to them.
+    ASSERT_TRUE(history.apply(document, renaming(B, "same", "other")));
+    EXPECT_EQ(refusal(document, history, renaming(B, "other", "same")), CommandErrorCode::NameInUse);
+    ASSERT_TRUE(history.apply(document, Remove{.object = A}));
+    ASSERT_TRUE(history.apply(document, Remove{.object = V}));
+    const std::vector<std::string> left{"other", "same"};
+    EXPECT_EQ(trackLabels(document), left);
+    while (history.canUndo())
+    {
+        ASSERT_TRUE(history.undo(document));
+        EXPECT_TRUE(motrack::test::graphMatchesRebuild(document));
+    }
+    EXPECT_EQ(document, original);
+    while (history.canRedo())
+    {
+        ASSERT_TRUE(history.redo(document));
+        EXPECT_TRUE(motrack::test::graphMatchesRebuild(document));
+    }
+    EXPECT_EQ(trackLabels(document), left);
+
+    // Undo restores a track even when its name has been given to another one outside the history.
+    auto parts = document.parts();
+    auto& slot = *std::ranges::find(parts.objects, B, &ObjectSlot::id);
+    auto state = std::get<motrack::model::PointMassState>(*slot.value);
+    state.name = std::string("same");
+    slot.value = std::make_shared<const motrack::model::TypedValue>(state);
+    history.update(document, *TrackerDocument::assemble(parts));
+    ASSERT_TRUE(history.undo(document));
+    ASSERT_TRUE(history.undo(document));
+    EXPECT_EQ(trackLabels(document), same);
 }
 
 /// A media-free, timed experiment with one point mass and no other time provider.
@@ -987,6 +1283,236 @@ TEST(DocumentHistory, BelongsToTheLiveDocumentItWasFirstGiven)
     EXPECT_TRUE(history.canUndo());
     EXPECT_EQ(stateOf<motrack::model::PointMassState>(other, A).mass, motrack::model::Read<double>(2.0));
     ASSERT_TRUE(history.undo(document));
+}
+
+TEST(DocumentHistory, CountsOnlyAssignmentsThatInstalledAValue)
+{
+    auto document = import(experiment(false));
+    const auto original = document;
+    DocumentHistory history;
+    EXPECT_EQ(history.assignmentCount(), 0u);
+
+    // Nothing that keeps the live document counts: commands, refusals, undo, redo, steps that change nothing, saves,
+    // updates outside history and clearing the history.
+    ASSERT_TRUE(history.apply(document, SetField{.object = A, .field = "mass", .before = 2.0, .after = 3.0}));
+    ASSERT_FALSE(history.apply(document, SetField{.object = A, .field = "mass", .before = 2.0, .after = 4.0}));
+    ASSERT_TRUE(history.recordUnchanged(document));
+    ASSERT_TRUE(history.undo(document));
+    ASSERT_TRUE(history.undo(document));
+    ASSERT_TRUE(history.redo(document));
+    history.markSaved();
+    history.invalidateSaved();
+    history.update(document, motrack::model::adoptMediaExtent(document, 100));
+    history.clear();
+    EXPECT_EQ(history.assignmentCount(), 0u);
+
+    // Revert and replacement each count once, an equal value included.
+    history.assign(document, original);
+    EXPECT_EQ(history.assignmentCount(), 1u);
+    history.replace(document, original);
+    EXPECT_EQ(history.assignmentCount(), 2u);
+    history.replace(document, document);
+    EXPECT_EQ(history.assignmentCount(), 3u);
+
+    // A refused foreign document installs nothing, so it counts nothing.
+    auto other = original;
+    EXPECT_THROW(history.assign(other, original), std::logic_error);
+    EXPECT_THROW(history.replace(other, original), std::logic_error);
+    EXPECT_THROW(history.update(other, original), std::logic_error);
+    EXPECT_FALSE(history.apply(other, SetField{.object = A, .field = "mass", .before = 2.0, .after = 3.0}));
+    EXPECT_EQ(history.assignmentCount(), 3u);
+}
+
+/// The objects that differ between two documents, found without the history: those live in only one of them and those
+/// live in both with another value.
+std::map<ObjectId, ObjectChange> realChanges(const TrackerDocument& before, const TrackerDocument& after)
+{
+    const auto live = [](const TrackerDocument& document)
+    {
+        std::map<ObjectId, const ObjectSlot*> objects;
+        for (const auto& object : document.objects())
+        {
+            if (object.state == ObjectState::Live)
+            {
+                objects.emplace(object.id, &object);
+            }
+        }
+        return objects;
+    };
+    const auto first = live(before);
+    const auto second = live(after);
+    std::map<ObjectId, ObjectChange> changes;
+    for (const auto& [id, object] : first)
+    {
+        const auto found = second.find(id);
+        if (found == second.end())
+        {
+            changes.emplace(id, ObjectChange::Removed);
+        }
+        else if (*object->value != *found->second->value)
+        {
+            changes.emplace(id, ObjectChange::Edited);
+        }
+    }
+    for (const auto& [id, object] : second)
+    {
+        if (!first.contains(id))
+        {
+            changes.emplace(id, ObjectChange::Restored);
+        }
+    }
+    return changes;
+}
+
+std::map<ObjectId, ObjectChange> asMap(const std::vector<AffectedObject>& affected)
+{
+    std::map<ObjectId, ObjectChange> result;
+    for (const auto& [object, change] : affected)
+    {
+        EXPECT_TRUE(result.emplace(object, change).second) << "listed twice: " << object.value;
+    }
+    return result;
+}
+
+TEST(DocumentHistory, AffectedObjectsAreWhatUndoAndRedoReallyChange)
+{
+    auto document = import(experiment(false));
+    DocumentHistory history;
+    EXPECT_TRUE(history.affectedObjects(HistoryStep::Undo).empty());
+    EXPECT_TRUE(history.affectedObjects(HistoryStep::Redo).empty());
+
+    const auto panelId = document.singleton(Role::Panel)->id;
+    const auto tape = named(document, cls("TapeMeasure")).id;
+    const std::vector<std::function<Command()>> edits{
+        [] { return SetField{.object = A, .field = "mass", .before = 2.0, .after = 3.0}; },
+        [] { return SetField{.object = B, .field = "name", .before = std::string("B"), .after = std::string("Ball")}; },
+        // A mark and its key frame: two commands on one object.
+        [&] { return motrack::model::setMark(document, A, 5, Mark{.x = 5, .y = 6}).value(); },
+        // A created track, then its removal; a bound typed track; a preserved track; a singleton.
+        [&] { return required(motrack::model::createTrack(document, Family::Vector, "w")); },
+        [&] { return Remove{.object = ObjectId{document.nextObjectId() - 1}}; },
+        [] { return Remove{.object = V}; },
+        [&] { return Remove{.object = tape}; },
+        [&] { return required(motrack::model::createSingleton(document, Role::Coordinates, motrack::model::CoordinatesState{})); },
+        // Batches within batches: an object inserted and edited, one edited and removed, one edited at two depths.
+        [&]
+        {
+            const auto created = required(motrack::model::createTrack(document, Family::PointMass, "C"));
+            const SetField unit{.object = panelId, .field = "mass_unit", .before = std::string("g"), .after = std::string("kg")};
+            const SetField createdMass{.object = created.object.id, .field = "mass", .before = 1.0, .after = 8.0};
+            return Batch{
+                .commands = {Batch{.commands = {unit, Batch{.commands = {created, createdMass}}}},
+                             SetField{.object = B, .field = "name", .before = std::string("Ball"), .after = std::string("Cart")},
+                             Batch{.commands = {Batch{.commands = {SetField{.object = A, .field = "mass", .before = 3.0, .after = 4.0}}},
+                                                Remove{.object = B}}},
+                             SetField{.object = A, .field = "name", .before = std::string("A"), .after = std::string("Z")}}};
+        },
+    };
+    for (std::size_t index = 0; index < edits.size(); ++index)
+    {
+        ASSERT_TRUE(history.apply(document, edits[index]())) << index;
+        EXPECT_TRUE(history.affectedObjects(HistoryStep::Redo).empty()) << index;
+    }
+
+    // Down to the opened document, back up and down again: each step lists exactly what differs between the documents
+    // around it.
+    std::size_t crossed = 0;
+    for (const auto step : {HistoryStep::Undo, HistoryStep::Redo, HistoryStep::Undo})
+    {
+        while (step == HistoryStep::Undo ? history.canUndo() : history.canRedo())
+        {
+            SCOPED_TRACE(crossed);
+            const auto before = document;
+            const auto affected = history.affectedObjects(step);
+            ASSERT_TRUE(step == HistoryStep::Undo ? history.undo(document) : history.redo(document));
+            EXPECT_FALSE(affected.empty());
+            EXPECT_EQ(asMap(affected), realChanges(before, document));
+            ++crossed;
+        }
+        EXPECT_TRUE(history.affectedObjects(step).empty());
+    }
+    EXPECT_EQ(crossed, 3 * edits.size());
+}
+
+TEST(DocumentHistory, StepCommandIsWhatTheNextUndoOrRedoApplies)
+{
+    auto document = import(experiment(false));
+    DocumentHistory history;
+    EXPECT_EQ(history.stepCommand(HistoryStep::Undo), nullptr);
+    EXPECT_EQ(history.stepCommand(HistoryStep::Redo), nullptr);
+
+    const SetField mass{.object = A, .field = "mass", .before = 2.0, .after = 3.0};
+    ASSERT_TRUE(history.apply(document, mass));
+    const auto* undo = history.stepCommand(HistoryStep::Undo);
+    ASSERT_NE(undo, nullptr);
+    const Command undone = SetField{.object = A, .field = "mass", .before = 3.0, .after = 2.0};
+    EXPECT_EQ(*undo, undone);
+    EXPECT_EQ(history.stepCommand(HistoryStep::Redo), nullptr);
+
+    ASSERT_TRUE(history.undo(document));
+    EXPECT_EQ(history.stepCommand(HistoryStep::Undo), nullptr);
+    const auto* redo = history.stepCommand(HistoryStep::Redo);
+    ASSERT_NE(redo, nullptr);
+    const Command redone = mass;
+    EXPECT_EQ(*redo, redone);
+
+    // A step that changes nothing has no command to name.
+    ASSERT_TRUE(history.redo(document));
+    ASSERT_TRUE(history.recordUnchanged(document));
+    EXPECT_EQ(history.stepCommand(HistoryStep::Undo), nullptr);
+    ASSERT_TRUE(history.undo(document));
+    EXPECT_EQ(history.stepCommand(HistoryStep::Redo), nullptr);
+    EXPECT_NE(history.stepCommand(HistoryStep::Undo), nullptr);
+}
+
+TEST(DocumentHistory, AffectedObjectsListEachObjectOnceInTheOrderTheStepReachesIt)
+{
+    auto document = import(experiment(false));
+    DocumentHistory history;
+    const auto created = required(motrack::model::createTrack(document, Family::PointMass, "C"));
+    const auto id = created.object.id;
+    const SetField createdMass{.object = id, .field = "mass", .before = 1.0, .after = 8.0};
+    ASSERT_TRUE(history.apply(document,
+                              Batch{.commands = {SetField{.object = A, .field = "mass", .before = 2.0, .after = 3.0},
+                                                 Batch{.commands = {created, createdMass}},
+                                                 Remove{.object = B},
+                                                 SetField{.object = A, .field = "mass", .before = 3.0, .after = 4.0}}}));
+    // Undo applies the inverses in reverse order.
+    EXPECT_EQ(history.affectedObjects(HistoryStep::Undo),
+              (std::vector<AffectedObject>{{.object = A, .change = ObjectChange::Edited},
+                                           {.object = B, .change = ObjectChange::Restored},
+                                           {.object = id, .change = ObjectChange::Removed}}));
+    ASSERT_TRUE(history.undo(document));
+    EXPECT_TRUE(history.affectedObjects(HistoryStep::Undo).empty());
+    EXPECT_EQ(history.affectedObjects(HistoryStep::Redo),
+              (std::vector<AffectedObject>{{.object = A, .change = ObjectChange::Edited},
+                                           {.object = id, .change = ObjectChange::Restored},
+                                           {.object = B, .change = ObjectChange::Removed}}));
+
+    // Asking changes nothing.
+    const auto before = snapshot(document, history);
+    static_cast<void>(history.affectedObjects(HistoryStep::Redo));
+    EXPECT_EQ(snapshot(document, history), before);
+
+    // An object that one batch creates and removes is addressed in both directions and live after neither.
+    const auto passing = required(motrack::model::createTrack(document, Family::Vector, "passing"));
+    ASSERT_TRUE(history.apply(document, Batch{.commands = {passing, Remove{.object = passing.object.id}}}));
+    const std::vector<AffectedObject> removed{{.object = passing.object.id, .change = ObjectChange::Removed}};
+    EXPECT_EQ(history.affectedObjects(HistoryStep::Undo), removed);
+    ASSERT_TRUE(history.undo(document));
+    EXPECT_EQ(history.affectedObjects(HistoryStep::Redo), removed);
+    EXPECT_EQ(document.object(passing.object.id), nullptr);
+
+    // A step that changes nothing addresses nothing, and neither does a history that was cleared.
+    ASSERT_TRUE(history.recordUnchanged(document));
+    EXPECT_TRUE(history.canUndo());
+    EXPECT_TRUE(history.affectedObjects(HistoryStep::Undo).empty());
+    ASSERT_TRUE(history.undo(document));
+    EXPECT_TRUE(history.canRedo());
+    EXPECT_TRUE(history.affectedObjects(HistoryStep::Redo).empty());
+    ASSERT_TRUE(history.apply(document, SetField{.object = A, .field = "mass", .before = 2.0, .after = 3.0}));
+    history.clear();
+    EXPECT_TRUE(history.affectedObjects(HistoryStep::Undo).empty());
 }
 
 TEST(DocumentHistory, AnUnboundRestorationTakesTheEndOfAListThatShrank)

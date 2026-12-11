@@ -714,11 +714,15 @@ TEST(HistoryParity, RejectsMissingAndRestoredTargetsWithoutAdvancingHistory)
 
 TEST(HistoryParity, KeepsDistinctIdentitiesAcrossRenameDeleteUndoRedoAndNewHistory)
 {
-    Twin twin;
-    ASSERT_TRUE(twin.createPointMass("same"));
-    ASSERT_TRUE(twin.createPointMass("same"));
-    ASSERT_TRUE(twin.createVector("same"));
-    const auto vector = twin.project().vectors.at(0).id;
+    // Three tracks share a name, so only identities tell them apart. A file can hold them; a new command cannot make them
+    // (`CommandErrorCode::NameInUse`), so the document opens with them and the created vector has another name.
+    LegacyProject project;
+    project.pointMasses = {{.name = "same", .id = motrack::allocateTrackId(project)},
+                           {.name = "same", .id = motrack::allocateTrackId(project)}};
+    project.vectors = {{.name = "same", .id = motrack::allocateTrackId(project)}};
+    Twin twin(project);
+    ASSERT_TRUE(twin.createVector("created"));
+    const auto vector = twin.project().vectors.at(1).id;
     ASSERT_TRUE(twin.renamePointMass(1, "renamed"));
     ASSERT_TRUE(twin.removePointMass(0));
     ASSERT_TRUE(twin.undo());
@@ -728,11 +732,14 @@ TEST(HistoryParity, KeepsDistinctIdentitiesAcrossRenameDeleteUndoRedoAndNewHisto
     ASSERT_TRUE(twin.undo());
     const auto counter = twin.project().nextTrackId;
     ASSERT_TRUE(twin.redo());
-    EXPECT_EQ(twin.project().vectors.front().id, vector);
+    EXPECT_EQ(twin.project().vectors.back().id, vector);
     EXPECT_EQ(twin.project().nextTrackId, counter);
     ASSERT_TRUE(twin.undo());
+    EXPECT_EQ(twin.project().pointMasses.at(0).name, "same");
+    EXPECT_EQ(twin.project().pointMasses.at(1).name, "same");
+    EXPECT_EQ(twin.project().vectors.at(0).name, "same");
     ASSERT_TRUE(twin.createVector("replacement"));
-    EXPECT_GT(twin.project().vectors.front().id, vector);
+    EXPECT_GT(twin.project().vectors.back().id, vector);
     EXPECT_FALSE(twin.canRedo());
     twin.clear();
     EXPECT_NO_THROW(motrack::validateTrackIdentities(twin.project()));

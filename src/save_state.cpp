@@ -8,11 +8,13 @@
 namespace motrack
 {
 
-void SaveState::reset(const QString& source, DocumentSourceKind kind)
+void SaveState::reset(const QString& source, DocumentSourceKind kind, SaveLimits limits)
 {
     auto identity = std::make_shared<const Identity>();
     const auto path = QFileInfo(source).absoluteFilePath();
-    const auto native = kind == DocumentSourceKind::Project && source.endsWith(".motrack", Qt::CaseInsensitive) ? path : QString{};
+    const auto native = kind == DocumentSourceKind::Project && !limits.protectedSource && source.endsWith(".motrack", Qt::CaseInsensitive)
+                            ? path
+                            : QString{};
     m_Identity = std::move(identity);
     m_SourcePath = path;
     m_NativeSavePath = native;
@@ -30,10 +32,21 @@ void SaveState::reset(const QString& source, DocumentSourceKind kind)
     m_NativeInvalidation = 0;
     m_TrackerInvalidation = 0;
     m_PairedSaving = false;
+    m_Damaged = limits.damaged;
     m_MediaObservation = 0;
     m_NativeDestinationObservation = 0;
     m_StandardDestinationObservation = 0;
     m_SnapshotInvalidationObservation = 0;
+}
+
+void SaveState::limitToNative() noexcept
+{
+    m_Damaged = true;
+}
+
+bool SaveState::isNativeOnly() const noexcept
+{
+    return m_Damaged;
 }
 
 const QString& SaveState::sourcePath() const
@@ -48,7 +61,8 @@ const QString& SaveState::nativeSavePath() const
 
 const QString& SaveState::standardSavePath() const
 {
-    return m_StandardSavePath;
+    static const QString none;
+    return m_Damaged ? none : m_StandardSavePath;
 }
 
 const QString& SaveState::recoveryPath() const
@@ -59,7 +73,7 @@ const QString& SaveState::recoveryPath() const
 
 bool SaveState::requiresPairedSave() const
 {
-    return m_PairedSaving;
+    return m_PairedSaving && !m_Damaged;
 }
 
 SaveState::Checkpoint SaveState::saveCheckpoint(std::uint64_t revision) const
@@ -296,7 +310,7 @@ SaveState::completePairedRecovery(const Checkpoint& checkpoint, const QString& r
         return finish(SaveOutcome::Partial);
     if (!absent && !transaction.isEmpty() && result.transactionId != transaction)
         return finish(SaveOutcome::Stale);
-    if (!absent && !newerObservation)
+    if (!absent && !newerObservation && !m_Damaged)
     {
         const auto recoveredStandard = QFileInfo(result.standardPath).absoluteFilePath();
         if (m_StandardSavePath.isEmpty())

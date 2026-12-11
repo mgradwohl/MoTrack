@@ -191,6 +191,86 @@ template <typename Sample> void writeSample(std::vector<Sample>& samples, int fr
     }
 }
 
+/// A mark or vector sample that the legacy view shows.
+struct ViewedFrame
+{
+    model::ObjectId track{};
+    int frame = 0;
+};
+
+/// The marks and samples that an applied command edited, when nothing else the legacy view shows can have changed; its
+/// key frames are not shown. Nothing for any other command: a view with part of its changes would be wrong, so it is
+/// rebuilt. Walks nested batches without recursion.
+std::optional<std::vector<ViewedFrame>> viewedFrames(const model::TrackerDocument& document, const model::Command& command)
+{
+    std::vector<ViewedFrame> frames;
+    std::vector<const model::Command*> pending{&command};
+    while (!pending.empty())
+    {
+        const auto* next = pending.back();
+        pending.pop_back();
+        if (const auto* batch = std::get_if<model::Batch>(next))
+        {
+            for (const auto& member : batch->commands)
+            {
+                pending.push_back(&member);
+            }
+            continue;
+        }
+        const auto* set = std::get_if<model::SetField>(next);
+        const auto* object = set != nullptr ? document.object(set->object) : nullptr;
+        const auto family = object != nullptr ? object->family() : model::Family::Unknown;
+        if ((family == model::Family::PointMass || family == model::Family::Vector) && set->field == "framedata" && set->frame)
+        {
+            frames.push_back({.track = set->object, .frame = *set->frame});
+        }
+        else if (family != model::Family::PointMass || set->field != "keyFrames")
+        {
+            return std::nullopt;
+        }
+    }
+    return frames;
+}
+
+/// Gives the view the document's mark or sample at each frame, or takes it away where the document has none, whatever
+/// the order of the edits was. False when the view does not list one of the tracks.
+bool patchFrames(LegacyProject& view, const model::TrackerDocument& document, const std::vector<ViewedFrame>& frames)
+{
+    return std::ranges::all_of(
+        frames,
+        [&](const ViewedFrame& edited)
+        {
+            const auto& value = *document.object(edited.track)->value;
+            if (const auto* mass = std::get_if<model::PointMassState>(&value))
+            {
+                const auto found = std::ranges::find(view.pointMasses, edited.track.value, &PointMass::id);
+                const auto* mark = mass->marks.find(edited.frame);
+                if (found != view.pointMasses.end())
+                {
+                    writeSample(found->marks,
+                                edited.frame,
+                                mark != nullptr ? std::optional(Mark{.frame = edited.frame, .x = mark->value.x, .y = mark->value.y})
+                                                : std::nullopt);
+                }
+                return found != view.pointMasses.end();
+            }
+            const auto found = std::ranges::find(view.vectors, edited.track.value, &VectorTrack::id);
+            const auto* sample = std::get<model::VectorState>(value).samples.find(edited.frame);
+            if (found != view.vectors.end())
+            {
+                writeSample(found->samples,
+                            edited.frame,
+                            sample != nullptr ? std::optional(VectorSample{.frame = edited.frame,
+                                                                           .tailX = sample->value.xTail,
+                                                                           .tailY = sample->value.yTail,
+                                                                           .componentX = sample->value.xComponent,
+                                                                           .componentY = sample->value.yComponent})
+                                              : std::nullopt);
+            }
+            return found != view.vectors.end();
+        });
+}
+
 } // namespace
 
 ClipRange clipRange(const Clip& clip)
@@ -259,7 +339,31 @@ void TrackEdits::update(model::TrackerDocument& document, model::TrackerDocument
     m_History.update(document, std::move(next));
 }
 
-bool TrackEdits::apply(model::TrackerDocument& document, const model::Command& command)
+std::expected<void, model::CommandError> TrackEdits::apply(model::TrackerDocument& document, const model::Command& command)
+{
+    const auto before = stamp();
+    auto applied = m_History.apply(document, command);
+    if (applied && m_Viewed == &document)
+    {
+        if (const auto frames = viewedFrames(document, command))
+        {
+            bool complete = true;
+            m_Views.patch(before, stamp(), [&](LegacyProject& view) { complete = patchFrames(view, document, *frames); });
+            if (!complete)
+            {
+                m_Views.clear(); // Never serve a view that lacks part of an edit; the next request rebuilds it.
+            }
+        }
+    }
+    return applied;
+}
+
+const model::DocumentHistory& TrackEdits::documentHistory() const noexcept
+{
+    return m_History;
+}
+
+bool TrackEdits::record(model::TrackerDocument& document, const model::Command& command)
 {
     return m_History.apply(document, command).has_value();
 }
@@ -267,7 +371,7 @@ bool TrackEdits::apply(model::TrackerDocument& document, const model::Command& c
 bool TrackEdits::set(model::TrackerDocument& document, model::ObjectId object, std::string field, model::CommandValue after)
 {
     const auto command = setCommand(document, object, std::move(field), std::move(after));
-    return command && apply(document, *command);
+    return command && record(document, *command);
 }
 
 bool TrackEdits::applyFrameEdit(model::TrackerDocument& document,
@@ -275,7 +379,7 @@ bool TrackEdits::applyFrameEdit(model::TrackerDocument& document,
                                 const std::function<void(LegacyProject&)>& patch)
 {
     const auto before = stamp();
-    if (!apply(document, command))
+    if (!record(document, command))
     {
         return false;
     }
@@ -291,7 +395,7 @@ bool TrackEdits::applyFrameEdit(model::TrackerDocument& document,
 bool TrackEdits::createPointMass(model::TrackerDocument& document, std::string name)
 {
     const auto insert = model::createTrack(document, model::Family::PointMass, std::move(name));
-    return insert && apply(document, *insert);
+    return insert && record(document, *insert);
 }
 
 bool TrackEdits::renamePointMass(model::TrackerDocument& document, std::size_t track, std::string name)
@@ -308,7 +412,7 @@ bool TrackEdits::renamePointMass(model::TrackerDocument& document, std::size_t t
 bool TrackEdits::removePointMass(model::TrackerDocument& document, std::size_t track)
 {
     const auto project = view(document);
-    return track < project->pointMasses.size() && apply(document, model::Remove{.object = identity(project->pointMasses[track].id)});
+    return track < project->pointMasses.size() && record(document, model::Remove{.object = identity(project->pointMasses[track].id)});
 }
 
 bool TrackEdits::setPointMassValue(model::TrackerDocument& document, std::size_t track, double mass)
@@ -402,7 +506,7 @@ bool TrackEdits::createVector(model::TrackerDocument& document, std::string name
         return false;
     }
     const auto insert = model::createTrack(document, model::Family::Vector, std::move(name));
-    return insert && apply(document, *insert);
+    return insert && record(document, *insert);
 }
 
 bool TrackEdits::renameVector(model::TrackerDocument& document, std::size_t track, std::string name)
@@ -419,7 +523,7 @@ bool TrackEdits::renameVector(model::TrackerDocument& document, std::size_t trac
 bool TrackEdits::removeVector(model::TrackerDocument& document, std::size_t track)
 {
     const auto project = view(document);
-    return track < project->vectors.size() && apply(document, model::Remove{.object = identity(project->vectors[track].id)});
+    return track < project->vectors.size() && record(document, model::Remove{.object = identity(project->vectors[track].id)});
 }
 
 bool TrackEdits::writeVectorSample(model::TrackerDocument& document, TrackId id, int frame, const std::optional<VectorSample>& sample)
@@ -560,7 +664,7 @@ bool TrackEdits::calibrate(model::TrackerDocument& document, const Calibration& 
         // atomicity").
         return m_History.recordUnchanged(document).has_value();
     }
-    return apply(document, batch);
+    return record(document, batch);
 }
 
 bool TrackEdits::calibrateDistance(model::TrackerDocument& document, CalibrationDistance distance)
@@ -600,7 +704,7 @@ bool TrackEdits::setClipRange(model::TrackerDocument& document, int firstFrame, 
             document,
             Role::Clip,
             model::ClipState{.startFrame = firstFrame, .stepSize = stepSize, .stepCount = static_cast<std::int32_t>(count)});
-        return insert && apply(document, *insert);
+        return insert && record(document, *insert);
     }
     const auto& state = std::get<model::ClipState>(*slot->value);
     model::Batch batch;
@@ -631,7 +735,7 @@ bool TrackEdits::setClipRange(model::TrackerDocument& document, int firstFrame, 
     {
         return false;
     }
-    return apply(document, batch);
+    return record(document, batch);
 }
 
 bool TrackEdits::canRedo() const
@@ -682,7 +786,7 @@ bool TrackEdits::setClipTiming(model::TrackerDocument& document, double frameDur
         }
         batch.commands.emplace_back(*std::move(command));
     }
-    return apply(document, batch);
+    return record(document, batch);
 }
 
 bool TrackEdits::undo(model::TrackerDocument& document)

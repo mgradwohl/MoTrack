@@ -3,6 +3,7 @@
 #include "archive_group.hpp"
 #include "legacy_view.hpp"
 #include "local_media_path.hpp"
+#include "protected_originals.hpp"
 #include "save_observation.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
@@ -67,6 +68,44 @@ void checkCancelled(const std::atomic_bool* cancelled)
 {
     if (cancelled && cancelled->load())
         throw Cancelled{};
+}
+
+/// Runs a protection check, with this file's own way to report that a save was cancelled.
+template <typename Check> auto checkProtection(const Check& check)
+{
+    try
+    {
+        return check();
+    }
+    catch (const DestinationCheckCancelled&)
+    {
+        throw Cancelled{};
+    }
+}
+
+/// The same for an output of a pair, so that the result says which one was refused.
+template <typename Check> auto checkOutput(const QString& path, PairedSaveResult& result, const Check& check)
+{
+    try
+    {
+        return checkProtection(check);
+    }
+    catch (const ProtectedDestinationError& error)
+    {
+        result.refusal = error.reason();
+        result.refusedPath = path;
+        throw;
+    }
+}
+
+void requireUnprotected(const QString& path, PairedSaveResult& result, const std::atomic_bool* cancelled)
+{
+    checkOutput(path, result, [&] { requireUnprotectedDestination(path, cancelled); });
+}
+
+ReplacementPermit permitReplacement(const QString& path, PairedSaveResult& result, const std::atomic_bool* cancelled)
+{
+    return checkOutput(path, result, [&] { return ReplacementPermit(path, cancelled); });
 }
 
 void notify(const PairedSaveObserver& observer, PairedSaveProgress progress)
@@ -437,6 +476,7 @@ void copyAtomic(const Record& record,
     require(copied == entry.after.size && hash.result() == entry.after.digest, "Prepared paired-save content changed while copying.");
     validateStages(record, committed, cancelled);
     validateDestinations(record, committed, result, cancelled);
+    const auto permit = permitReplacement(directory.filePath(entry.name), result, cancelled);
     checkCancelled(cancelled);
     require(output.commit(), "Could not replace a paired-save destination.");
 }
@@ -453,6 +493,12 @@ void commitPair(const Record& record, PairedSaveResult& result, const std::atomi
         require(current[i] || actual[i] == output.before, "A destination changed since paired saving; no further replacement is allowed.");
     }
     validateStages(record, current, cancelled);
+    // Before the first replacement, so that a refused output does not leave half of a pair.
+    for (std::size_t i = 0; i < record.outputs.size(); ++i)
+    {
+        if (!current[i])
+            requireUnprotected(directory.filePath(record.outputs[i].name), result, cancelled);
+    }
     for (std::size_t i = 0; i < record.outputs.size(); ++i)
     {
         checkCancelled(cancelled);
@@ -581,6 +627,7 @@ void withSaveDestinationLock(const QString& path, const std::atomic_bool* cancel
     const DestinationLock lock(recovery);
     if (present(recovery) || present(otherRecordPath(recovery)))
         throw SaveDestinationError(SaveDestinationConflict::PendingRecovery);
+    checkProtection([&] { requireUnprotectedDestination(physical, cancelled); });
     checkCancelled(cancelled);
     write(physical);
 }
@@ -653,6 +700,18 @@ void writePairNative(const QString& path, const ArchiveGroup& snapshot, const QS
     }
 }
 
+void requireComplete(const WorkspaceDocument& document, PairedSaveResult& result)
+{
+    result.damaged = result.damaged || hasDamage(document);
+    requireUndamaged(document);
+}
+
+void requireComplete(const ArchiveGroup& group, PairedSaveResult& result)
+{
+    for (const auto& member : group.members)
+        requireComplete(member.document, result);
+}
+
 template <typename Snapshot>
 PairedSaveResult writePairedSnapshot(const QString& standardPath,
                                      const Snapshot& document,
@@ -664,6 +723,7 @@ PairedSaveResult writePairedSnapshot(const QString& standardPath,
     try
     {
         checkCancelled(cancelled);
+        requireComplete(document, result);
         const QFileInfo target(standardPath);
         require(!target.isSymLink(), "Paired saving cannot replace file aliases.");
         const auto parent = QFileInfo(target.absolutePath()).canonicalFilePath();
@@ -694,6 +754,9 @@ PairedSaveResult writePairedSnapshot(const QString& standardPath,
             result.transactionId = readRecord(recoveryPath, parent).transactionId;
             throw ProjectError("Resolve the previous paired save before replacing either output.");
         }
+        // The companion too: nobody chose its name.
+        requireUnprotected(result.standardPath, result, cancelled);
+        requireUnprotected(result.nativePath, result, cancelled);
         // Only standalone documents need a private copy for media rebasing; groups stay immutable.
         using PreparedSnapshot = std::conditional_t<std::is_same_v<Snapshot, WorkspaceDocument>, Snapshot, const Snapshot&>;
         PreparedSnapshot snapshot = document;
@@ -740,6 +803,9 @@ PairedSaveResult writePairedSnapshot(const QString& standardPath,
             require(fingerprint(directory.filePath(output.name), parent, cancelled) == output.before,
                     "A destination changed during paired-save preparation.");
         }
+        // Again before there is a record, which a later refusal would leave.
+        requireUnprotected(result.standardPath, result, cancelled);
+        requireUnprotected(result.nativePath, result, cancelled);
         checkCancelled(cancelled);
         writeRecord(record);
         retainStages = true;

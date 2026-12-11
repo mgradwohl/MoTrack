@@ -17,7 +17,9 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <expected>
 #include <limits>
+#include <map>
 #include <optional>
 #include <random>
 #include <string>
@@ -281,6 +283,51 @@ Revisions revisions(const TrackerDocument& document, const DocumentHistory& hist
     return {.history = history.revision(), .document = history.documentRevision(), .graph = document.graph().revision().value};
 }
 
+bool live(const TrackerDocument& document, ObjectId id)
+{
+    const auto* object = document.object(id);
+    return object != nullptr && object->state == model::ObjectState::Live;
+}
+
+/// Undoes or redoes one entry and checks that `affectedObjects` listed every object the step changed, once, with what
+/// happened to it. It may also list an object that a batch changed and changed back.
+std::expected<void, model::CommandError> replay(TrackerDocument& document, DocumentHistory& history, model::HistoryStep step)
+{
+    const auto affected = history.affectedObjects(step);
+    const auto before = document;
+    const auto result = step == model::HistoryStep::Undo ? history.undo(document) : history.redo(document);
+    if (!result)
+    {
+        return result;
+    }
+    std::map<ObjectId, model::ObjectChange> listed;
+    for (const auto& [object, change] : affected)
+    {
+        EXPECT_TRUE(listed.emplace(object, change).second) << "listed twice: " << object.value;
+        EXPECT_EQ(live(document, object), change != model::ObjectChange::Removed) << object.value;
+        EXPECT_FALSE(live(before, object) && change == model::ObjectChange::Restored) << object.value;
+    }
+    const auto check = [&](const TrackerDocument& side)
+    {
+        for (const auto& object : side.objects())
+        {
+            const bool was = live(before, object.id);
+            const bool is = live(document, object.id);
+            if (was != is || (was && *before.object(object.id)->value != *document.object(object.id)->value))
+            {
+                const auto expected = !is   ? model::ObjectChange::Removed
+                                      : was ? model::ObjectChange::Edited
+                                            : model::ObjectChange::Restored;
+                const auto found = listed.find(object.id);
+                EXPECT_TRUE(found != listed.end() && found->second == expected) << object.id.value;
+            }
+        }
+    };
+    check(before);
+    check(document);
+    return result;
+}
+
 /// One seeded sequence on a document, with every check after every step.
 void runSequence(const TrackerDocument& original, std::uint32_t seed, int steps)
 {
@@ -297,11 +344,11 @@ void runSequence(const TrackerDocument& original, std::uint32_t seed, int steps)
         const auto choice = generator.pick(10);
         if (choice < 2 && history.canUndo())
         {
-            result = history.undo(document);
+            result = replay(document, history, model::HistoryStep::Undo);
         }
         else if (choice < 3 && history.canRedo())
         {
-            result = history.redo(document);
+            result = replay(document, history, model::HistoryStep::Redo);
         }
         else
         {
@@ -337,7 +384,7 @@ void runSequence(const TrackerDocument& original, std::uint32_t seed, int steps)
     const auto graphRevision = document.graph().revision();
     while (history.canUndo())
     {
-        ASSERT_TRUE(history.undo(document));
+        ASSERT_TRUE(replay(document, history, model::HistoryStep::Undo));
     }
     EXPECT_EQ(motrack::test::documentDumpText(document),
               dumpWithAllocators(original, document.nextObjectId(), document.countdownLowWater()));
@@ -346,7 +393,7 @@ void runSequence(const TrackerDocument& original, std::uint32_t seed, int steps)
     // Redoing everything returns to where the sequence ended, unless its last steps were undos.
     while (history.canRedo())
     {
-        ASSERT_TRUE(history.redo(document));
+        ASSERT_TRUE(replay(document, history, model::HistoryStep::Redo));
     }
     if (atTop)
     {
