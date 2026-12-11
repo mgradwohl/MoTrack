@@ -14,7 +14,8 @@ concurrency:
 jobs:
   build:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # Linux takes 23-34 minutes on a typical runner and once reached 45 on a slow one (#502).
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
