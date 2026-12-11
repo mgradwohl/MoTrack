@@ -74,8 +74,9 @@ public final class TrackerReference {
                 if (dropped < 0 || frame < dropped) continue;
                 frame -= dropped;
                 if (mass) {
-                    // getDouble reads a missing or unreadable coordinate as NaN, and PointMass.refreshData removes a
-                    // step with a NaN coordinate, so that frame has no mark (MoTrack #229). It keeps infinite ones.
+                    // getDouble reads a missing or unreadable coordinate as NaN, and PointMass.refreshData removes a step
+                    // whose world position is NaN, which a NaN image coordinate always gives, so that frame has no mark
+                    // (MoTrack #229). It keeps an infinite one unless the axes turn it into NaN; no library file has one.
                     double x = sample.getDouble("x");
                     double y = sample.getDouble("y");
                     if (Double.isNaN(x) || Double.isNaN(y)) continue;

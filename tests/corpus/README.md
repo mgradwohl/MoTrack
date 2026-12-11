@@ -226,10 +226,9 @@ Findings from the first census:
   `Source Code` TRZ attachments (OSP reference defect).
 - [#224](https://github.com/mgradwohl/MoTrack/issues/224): `.zip` experiments open in Tracker but were rejected
   by extension. Renamed to `.trz`, all 33 opened. MoTrack now opens a `.zip` like a `.trz`, and the census
-  probes each `.zip` directly instead of retrying it under a `.trz` name. The committed census predates that
-  change; [#321](https://github.com/mgradwohl/MoTrack/issues/321) regenerates it, after which the
-  "ZIP experiments renamed .trz" rows disappear.
-- [#229](https://github.com/mgradwohl/MoTrack/issues/229): a Tracker 4.88 step saved as `NaN` rejects the whole experiment.
+  probes each `.zip` directly instead of retrying it under a `.trz` name.
+- [#229](https://github.com/mgradwohl/MoTrack/issues/229): a Tracker 4.88 step saved as `NaN` rejected the whole
+  experiment. A point-mass step is now ignored, as in Tracker (fixed by #495); a vector step is still refused.
 - [#196](https://github.com/mgradwohl/MoTrack/issues/196): a track name with control characters that XML
   forbids is accepted by OSP's line reader but rejected by MoTrack's QDom importer.
 - [#150](https://github.com/mgradwohl/MoTrack/issues/150): one published `.trk` is a `TFrame` tabset. MoTrack now reads it, but its only entry names an archive member (`Bungeemodelenergy.trz!/Bungeemodelenergy.trk`, [#325](https://github.com/mgradwohl/MoTrack/issues/325)), and the census cache does not keep the archive beside it.
@@ -253,7 +252,8 @@ Linux glibc aborted on four (`double free or corruption`) and opened the rest.
 The `windows` rows were regenerated on 2026-12-10 and the `linux` rows on 2026-12-11, both after #229's fix for steps
 without a position (#495, #321), which opens both `RVhimnokkinematics01` experiments. The platforms now agree. The Java
 reference drops a point-mass step whose x or y is NaN or missing, as Tracker's `PointMass.refreshData` does, so both
-experiments match it too.
+experiments match it too. An infinite coordinate would show as `differs`: Tracker keeps that step, and MoTrack
+deliberately ignores it.
 
 <!-- library-census:start -->
 
