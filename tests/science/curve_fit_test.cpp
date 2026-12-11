@@ -809,6 +809,13 @@ TEST(CurveFitReference, CorrectedBandRefitsTheOtherParameters)
         SCOPED_TRACE(id);
         const FitResult result = runCase(c, FitDialect::Corrected, text(c[QStringLiteral("fit")]));
         const auto intended = band(java[QStringLiteral("intended_band")]);
+        if (id == "exponential/exact")
+        {
+            // Corrected shows no uncertainties and no band here: the rms (5e-16) is only rounding, so it does not
+            // measure noise. The maintainer chose this on 2026-11-30 (#426). Java's values stay as they are.
+            EXPECT_TRUE(result.uncertaintyBand.empty());
+            continue;
+        }
         ASSERT_EQ(intended.size(), result.uncertaintyBand.size());
         for (std::size_t i = 0; i < intended.size(); ++i)
         {

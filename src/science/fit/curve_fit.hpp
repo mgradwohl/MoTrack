@@ -150,10 +150,17 @@ enum class FitStatus : std::uint8_t
     /// The starting values were kept. Tracker: the last vector the minimizers evaluated was worse than the
     /// start. Corrected: no defined vector lowered the deviation and the start is not a minimum; there is
     /// then no uncertainty estimate.
+    /// Corrected: also an Exponential that did not improve on the start, and that one of the checks for `NotConverged`
+    /// refuses, as where doubles cannot hold the A and C of a better one, or where the start already is a second minimum
+    /// that is worse than the line.
     NotImproved,
     /// Corrected only: the minimizers lowered the deviation, but stopped (after up to 100 restarts of
     /// Levenberg-Marquardt) without reaching their tolerance. The values are an improvement, not a
     /// minimum, so no uncertainty is estimated. Tracker reports such a fit as Fitted or restores the start.
+    /// Also an Exponential that improved on the start, but is not better than the limit of infinitely fast growth or
+    /// decay, or with nothing fixed, fits worse than the best straight line or clearly worse than another rate that
+    /// was compared. The minimizers can have reached their tolerance. Such values can be a real local minimum, as from
+    /// a user's start near a second minimum. Passing these checks does not show that a fit is the best one.
     NotConverged,
     /// Autofit is off: the given parameters were evaluated.
     Manual,
@@ -166,6 +173,10 @@ enum class FitStatus : std::uint8_t
     UndefinedAtStart,
     /// A polynomial without a unique fit. Corrected: fewer distinct x values than coefficients (the values
     /// are unchanged). Tracker: the normal equations were singular, keeping or giving non-finite values.
+    /// Also Corrected's Exponential with nothing fixed, for data on a straight line apart from rounding, or with fewer
+    /// than three different x and y that is not constant: the data does not determine an exponential, so the values are
+    /// unchanged and have no uncertainties. So are they where the limit of infinitely fast growth or decay fits every
+    /// point apart from rounding, also with A or C fixed: no rate is the best one.
     DegenerateData,
     Cancelled,
     /// The arguments are inconsistent (lengths, missing model); nothing was computed.

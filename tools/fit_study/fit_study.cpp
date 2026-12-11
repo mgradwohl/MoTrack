@@ -110,6 +110,10 @@ struct Reference
     bool found = false;
     /// The lowest value is a limit of infinitely fast growth or decay, not a minimum at a finite rate.
     bool limit = false;
+    /// The best reachable point is only the edge of what doubles can store, and no minimum: just beyond its rate the best
+    /// A or C cannot be stored as a double, or exp(B x) overflows, and a lower sum of squares, by more than the rule
+    /// allows, lies beyond the edge. No double fit is at a minimum then.
+    bool unstorable = false;
 };
 
 Quad sumOfSquares(const Case& c, const std::array<Quad, 3>& p)
@@ -190,8 +194,9 @@ std::optional<std::pair<Quad, std::array<Quad, 3>>> solve(const Case& c, const s
 }
 
 /// Whether double parameters can reach this point: exp(b x) must not overflow a double at any x (MoTrack evaluates
-/// A*exp(B*x) in double), and A must be a finite double that has not underflowed. A lower sum of squares that only
-/// binary128 can reach would mark fits wrong that no double fit can improve.
+/// A*exp(B*x) in double), and A must be a finite double that does not round to 0. Subnormal A count, because MoTrack
+/// stores them too (#512 review). A lower sum of squares that only binary128 can reach would mark fits wrong that no
+/// double fit can improve.
 bool reachable(const Case& c, Quad b, Quad a)
 {
     constexpr Quad LOG_MAX = 709.78Q; // just below log(DBL_MAX)
@@ -199,12 +204,12 @@ bool reachable(const Case& c, Quad b, Quad a)
         if (b * static_cast<Quad>(x) > LOG_MAX)
             return false;
     return a == 0 || (fabsq(a) <= static_cast<Quad>(std::numeric_limits<double>::max()) &&
-                      fabsq(a) >= static_cast<Quad>(std::numeric_limits<double>::min()));
+                      fabsq(a) >= static_cast<Quad>(std::numeric_limits<double>::denorm_min()));
 }
 
 /// `solve` at rate `b`. A free A is solved with the basis exp(b (x - x0)) so that large x do not overflow, then
 /// rescaled. Null where double parameters cannot reach the result (`reachable`).
-std::optional<std::pair<Quad, std::array<Quad, 3>>> profile(const Case& c, Quad b)
+std::optional<std::pair<Quad, std::array<Quad, 3>>> profile(const Case& c, Quad b, bool onlyReachable = true)
 {
     const Quad x0 = static_cast<Quad>(*std::ranges::min_element(c.x));
     std::vector<Quad> e;
@@ -216,7 +221,7 @@ std::optional<std::pair<Quad, std::array<Quad, 3>>> profile(const Case& c, Quad 
     {
         result->second[0] *= c.fixed[0] ? 1 : expq(-b * x0);
         result->second[1] = b;
-        if (!reachable(c, b, result->second[0]))
+        if (onlyReachable && !reachable(c, b, result->second[0]))
             return std::nullopt;
     }
     return result;
@@ -256,11 +261,18 @@ std::optional<std::pair<Quad, std::array<Quad, 3>>> fastLimit(const Case& c, int
 Reference reference(const Case& c)
 {
     Reference best;
+    // The lowest sum of squares at a rate where only binary128 reaches the best A and C (see `Reference::unstorable`).
+    Quad unreachable = std::numeric_limits<Quad>::infinity();
     const auto consider = [&](Quad b)
     {
-        const auto p = profile(c, b);
+        const auto p = profile(c, b, false);
+        if (p && !reachable(c, b, p->second[0]))
+        {
+            unreachable = fminq(unreachable, p->first);
+            return std::numeric_limits<Quad>::infinity();
+        }
         if (p && (!best.found || p->first < best.ss))
-            best = {.ss = p->first, .parameters = p->second, .found = true, .limit = false};
+            best = {.ss = p->first, .parameters = p->second, .found = true, .limit = false, .unstorable = false};
         return p ? p->first : std::numeric_limits<Quad>::infinity();
     };
     if (c.fixed[1])
@@ -275,7 +287,7 @@ Reference reference(const Case& c)
     // The infimum can be a limit of infinitely fast growth or decay, outside every searched rate.
     for (const int sign : {-1, 1})
         if (const auto limit = fastLimit(c, sign); limit && (!best.found || limit->first < best.ss))
-            best = {.ss = limit->first, .parameters = limit->second, .found = true, .limit = true};
+            best = {.ss = limit->first, .parameters = limit->second, .found = true, .limit = true, .unstorable = false};
     // A log grid of |B|·range from 1e-11 to 1e4 on both sides (the posted rate rule searched to 100), then golden-section
     // refinement around each local minimum of the grid.
     constexpr int PER_SIDE = 700;
@@ -321,6 +333,25 @@ Reference reference(const Case& c)
                 f2 = consider(b2);
             }
         }
+    }
+    // Lower than the reachable best by more than the rule allows: that best is only the edge of what doubles can store
+    // (edge/level+10000/31 of #426: at x near 1e4, the sum of squares falls until B near 3, where A is near 1e-13037).
+    if (best.found && !best.limit && finiteq(unreachable))
+    {
+        const auto n = static_cast<Quad>(c.x.size());
+        const auto free = static_cast<Quad>(std::ranges::count(c.fixed, false));
+        const auto [ylo, yhi] = std::ranges::minmax(c.y);
+        const Quad curveLimit = 1e-6Q * static_cast<Quad>(yhi - ylo);
+        const Quad allowed = fmaxq(n > free ? 0.01Q * best.ss / (n - free) : 0, n * curveLimit * curveLimit);
+        // Only where the best is at the edge: just beyond its rate, doubles cannot store the best A and C. An interior
+        // minimum that doubles can store is a real one, even if a lower one lies beyond the edge elsewhere.
+        const Quad b = best.parameters[1];
+        const auto atEdge = [&](Quad factor)
+        {
+            const auto p = profile(c, b * factor, false);
+            return p && !reachable(c, b * factor, p->second[0]);
+        };
+        best.unstorable = unreachable < best.ss - allowed && b != 0 && (atEdge(1 + 1e-9Q) || atEdge(1 - 1e-9Q));
     }
     return best;
 }
@@ -423,7 +454,10 @@ Verdict run(const Case& c, std::ostream& out, const std::optional<FitStatus>& sk
     for (const double p : result.parameters)
         out << number(p) << ' ';
     out << '\t' << number(ss) << '\t' << (ref.found ? number(ref.ss) : std::string("none")) << '\t' << number(excess) << '\t'
-        << (ref.limit ? "limit" : "rate") << '\t' << number(allowed) << '\n';
+        << (ref.limit        ? "limit"
+            : ref.unstorable ? "unstorable"
+                             : "rate")
+        << '\t' << number(allowed) << '\n';
     return verdict;
 }
 
@@ -628,6 +662,18 @@ int checkReference(std::ostream& out)
         mismatches += ok ? 0 : 1;
         out << "# check exact A, B and C free: B " << number(gotRate) << ", SS " << number(ref.ss) << ' ' << (ok ? "ok" : "MISMATCH")
             << '\n';
+    }
+    // A subnormal A is reachable (#512 review): exact data of 1e-310 exp(0.7 x) + 1 for x from 1000 to 1010 have their
+    // minimum at B = 0.7, where A is subnormal and A exp(B x) is about 1e-6 to 1e-3. It is a rate, not the edge.
+    {
+        Case c;
+        c.x = linspace(1000, 1010, 11);
+        c.y = curve(c.x, 1e-310, 0.7, 1);
+        const auto ref = reference(c);
+        const auto gotRate = static_cast<double>(ref.parameters[1]);
+        const bool ok = ref.found && !ref.limit && !ref.unstorable && std::abs(gotRate - 0.7) <= 1e-6 && ref.ss <= 1e-24Q;
+        mismatches += ok ? 0 : 1;
+        out << "# check subnormal A: B " << number(gotRate) << ", SS " << number(ref.ss) << ' ' << (ok ? "ok" : "MISMATCH") << '\n';
     }
     // A limit: a single step at x = 0 is fitted exactly only by infinitely fast decay, which every finite rate misses.
     {

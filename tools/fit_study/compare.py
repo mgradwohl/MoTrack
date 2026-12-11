@@ -6,7 +6,8 @@
 
 - gets no fit wrong that BASE does not get wrong;
 - refuses no fit that BASE gets right (`Fitted`, not wrong), except where no finite rate is a minimum (the reference
-  is a limit of infinitely fast growth or decay), which is counted separately;
+  is a limit of infinitely fast growth or decay, or `unstorable`: lower sums of squares need values no double can
+  store), which is counted separately;
 - ends no fit that both get wrong further from the minimum than BASE by more than the rule's own allowance.
 
 Both runs must come from the same study options on the same platform and toolchain (the data use the C library's
@@ -93,8 +94,9 @@ def main(base_path, head_path):
             # A NaN excess (a `Fitted` curve that is not finite) is furthest: as HEAD's it fails, as BASE's it passes.
             counter["wrong and further"] += 1
             regressions.append((fit_id, "wrong in both, further from the minimum", b, h))
-        elif base_right and h["status"] != "Fitted" and h["reference"] == "limit":
-            # No finite rate is a minimum: refusing is right, and BASE's `Fitted` is only near the limit.
+        elif base_right and h["status"] != "Fitted" and h["reference"] in ("limit", "unstorable"):
+            # No finite rate that doubles can store is a minimum: refusing is right, and BASE's `Fitted` is only near
+            # the limit or the edge of what doubles can store.
             counter["refused, no finite minimum"] += 1
         elif base_right and h["status"] != "Fitted":
             counter["right Fitted refused"] += 1
