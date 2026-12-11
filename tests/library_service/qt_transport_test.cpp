@@ -16,6 +16,7 @@
 #include <QSslKey>
 #include <QSysInfo>
 #include <QTcpServer>
+#include <QTcpSocket>
 #include <QTest>
 #include <gtest/gtest.h>
 
@@ -736,6 +737,24 @@ TEST(LibraryQtTransport, TriesTheNextAddressOfANameWhenAConnectionFails)
         const bool free = probe.listen(QHostAddress::LocalHostIPv6, server.port());
         EXPECT_TRUE(free || probe.serverError() != QAbstractSocket::AddressInUseError) << "[::1]:" << server.port() << " is in use";
     }
+    // What a plain socket meets at ::1 on the server's port, for the failure message.
+    std::string atIpv6;
+    {
+        QTcpSocket socket;
+        QElapsedTimer probing;
+        probing.start();
+        socket.connectToHost(QHostAddress::LocalHostIPv6, server.port());
+        const bool connected = socket.waitForConnected(2000);
+        atIpv6 = std::string(connected ? "connected to " + socket.peerAddress().toString().toStdString() : "not connected") + " (" +
+                 socket.errorString().toStdString() + ", state " + std::to_string(static_cast<int>(socket.state())) + ", " +
+                 std::to_string(probing.elapsed()) + " ms)";
+        if (connected)
+        {
+            socket.write("GET / HTTP/1.0\r\n\r\n");
+            socket.waitForReadyRead(1000);
+            atIpv6 += " answered " + std::to_string(socket.bytesAvailable()) + " bytes";
+        }
+    }
     QtTransport transport(options);
     Consents consents;
     consents.grant(ConsentKind::PlainHttp, "pinned.test");
@@ -746,7 +765,8 @@ TEST(LibraryQtTransport, TriesTheNextAddressOfANameWhenAConnectionFails)
     ASSERT_TRUE(waitFor(second));
     const auto secondMs = clock.restart();
     EXPECT_EQ(second->result(), std::nullopt) << describe(second->result()) << "; the server had " << server.connections()
-                                              << " connections and " << server.requests().size() << " requests in " << secondMs << " ms";
+                                              << " connections and " << server.requests().size() << " requests in " << secondMs
+                                              << " ms; a socket to [::1] was " << atIpv6;
     EXPECT_EQ(second->body(), "reached");
     const auto none = fetch(transport, local(server, "/a", "http", "nowhere.test"), BodyUse::Document, MAX_BYTES, consents);
     ASSERT_TRUE(waitFor(none));
