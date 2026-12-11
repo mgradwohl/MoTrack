@@ -1,5 +1,7 @@
 #include "image_sequence.hpp"
 
+#include "measurements.hpp"
+
 #include <QFileInfo>
 #include <QImageReader>
 
@@ -9,16 +11,18 @@
 namespace motrack
 {
 
-std::optional<ImageSequence>
-ImageSequence::open(const QString& projectPath, const Clip& clip, const QHash<QString, QString>& mediaLocations)
+std::optional<ImageSequence> ImageSequence::open(const QString& projectPath,
+                                                 const model::ClipTimeline& clip,
+                                                 std::span<const std::string> references,
+                                                 const QHash<QString, QString>& mediaLocations)
 {
-    if (clip.firstFrame < 0 || clip.stepSize < 1 || clip.mediaReferences.empty() ||
-        clip.mediaReferences.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+    if (clip.firstFrame < 0 || clip.stepSize < 1 || references.empty() ||
+        references.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
     {
         return std::nullopt;
     }
 
-    const auto count = static_cast<int>(clip.mediaReferences.size());
+    const auto count = static_cast<int>(references.size());
     if (clip.firstFrame >= count || clip.stepCount.value_or(1) <= 0)
     {
         return std::nullopt;
@@ -29,16 +33,15 @@ ImageSequence::open(const QString& projectPath, const Clip& clip, const QHash<QS
         const auto retained = mediaLocations.constFind(QString::fromStdString(reference));
         return retained == mediaLocations.cend() ? resolveLocalMediaPath(projectPath, reference) : retained.value();
     };
-    const auto firstPath = QString::fromStdString(clip.mediaReferences.front());
+    const auto firstPath = QString::fromStdString(references.front());
     const auto suffix = QFileInfo(firstPath).suffix().toLatin1().toLower();
-    if (count == 1 && !QImageReader::supportedImageFormats().contains(suffix) &&
-        !QImageReader(mediaPath(clip.mediaReferences.front())).canRead())
+    if (count == 1 && !QImageReader::supportedImageFormats().contains(suffix) && !QImageReader(mediaPath(references.front())).canRead())
     {
         return std::nullopt;
     }
 
     ImageSequence sequence;
-    for (const auto& reference : clip.mediaReferences)
+    for (const auto& reference : references)
     {
         sequence.m_Paths.append(mediaPath(reference));
     }
@@ -47,6 +50,12 @@ ImageSequence::open(const QString& projectPath, const Clip& clip, const QHash<QS
     const int available = 1 + (count - 1 - clip.firstFrame) / clip.stepSize;
     sequence.m_StepCount = std::min(available, clip.stepCount.value_or(available));
     return sequence;
+}
+
+std::optional<ImageSequence>
+ImageSequence::open(const QString& projectPath, const Clip& clip, const QHash<QString, QString>& mediaLocations)
+{
+    return open(projectPath, clipTimeline(clip), clip.mediaReferences, mediaLocations);
 }
 
 int ImageSequence::stepCount() const

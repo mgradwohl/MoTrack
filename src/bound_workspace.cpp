@@ -84,19 +84,20 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceContext> workspace, QUuid docume
                     setPlaying(false);
             });
     m_MediaProjectPath = m_Workspace->session().mediaProjectPath(document);
-    const auto& model = viewDocument();
-    const auto& clip = viewProject().clip;
-    m_Sequence = model.movie ? std::nullopt : ImageSequence::open(m_MediaProjectPath, clip, model.mediaLocations);
-    if (!m_Sequence && clip.mediaReferences.size() == 1 && clip.stepCount.value_or(0) > 0)
+    const auto& current = viewDocument();
+    const auto clip = model::clipTimeline(current.project);
+    const auto& references = current.project.media().references;
+    m_Sequence = current.movie ? std::nullopt : ImageSequence::open(m_MediaProjectPath, clip, references, current.mediaLocations);
+    if (!m_Sequence && references.size() == 1 && clip.stepCount.value_or(0) > 0)
     {
-        const auto path = workspaceMediaPath(model, m_MediaProjectPath, clip.mediaReferences.front());
+        const auto path = workspaceMediaPath(current, m_MediaProjectPath, references.front());
         if (QFileInfo(path).isFile())
             m_MoviePath = path;
     }
-    if (model.movieTimeline && matchesMovieTimeline(*model.movieTimeline,
-                                                    m_MoviePath,
-                                                    model.useDisplayOrientation ? VideoOrientation::Display : VideoOrientation::Encoded))
-        m_MovieTimeline = model.movieTimeline;
+    if (current.movieTimeline &&
+        matchesMovieTimeline(
+            *current.movieTimeline, m_MoviePath, current.useDisplayOrientation ? VideoOrientation::Display : VideoOrientation::Encoded))
+        m_MovieTimeline = current.movieTimeline;
     activateProject(viewSourcePath());
     if (!m_MoviePath.isEmpty() && !m_MovieTimeline)
         scheduleMovieIndex(m_MoviePath, false);

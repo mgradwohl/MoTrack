@@ -1177,7 +1177,10 @@ bool MainWindow::applyProject(const QString& path, PreparedProject prepared, con
     document.alignMovieToClip = document.alignMovieToClip || !path.endsWith(".motrack", Qt::CaseInsensitive);
     m_Session.replace(std::move(document), path);
     m_Sequence = m_Session.document.movie ? std::nullopt
-                                          : ImageSequence::open(m_MediaProjectPath, viewProject().clip, m_Session.document.mediaLocations);
+                                          : ImageSequence::open(m_MediaProjectPath,
+                                                                model::clipTimeline(m_Session.document.project),
+                                                                m_Session.document.project.media().references,
+                                                                m_Session.document.mediaLocations);
     m_MoviePath.clear();
     m_MoviePresentationTimes.clear();
     const auto clip = viewProject().clip;
@@ -1493,7 +1496,10 @@ void MainWindow::refreshImageMediaLocations()
     {
         // Keep a known image reader if a temporarily missing, unusually named image cannot
         // be identified. A later successful save also retries when no reader was available.
-        auto sequence = ImageSequence::open(m_MediaProjectPath, viewProject().clip, viewDocument().mediaLocations);
+        auto sequence = ImageSequence::open(m_MediaProjectPath,
+                                            model::clipTimeline(viewDocument().project),
+                                            viewDocument().project.media().references,
+                                            viewDocument().mediaLocations);
         if (sequence)
             m_Sequence = std::move(sequence);
         if (m_Sequence)
@@ -1523,7 +1529,10 @@ void MainWindow::syncClipControls()
     setPlaying(false);
     if (m_Sequence)
     {
-        m_Sequence = ImageSequence::open(m_MediaProjectPath, viewProject().clip, viewDocument().mediaLocations);
+        m_Sequence = ImageSequence::open(m_MediaProjectPath,
+                                         model::clipTimeline(viewDocument().project),
+                                         viewDocument().project.media().references,
+                                         viewDocument().mediaLocations);
     }
     const int stepCount = m_Sequence ? m_Sequence->stepCount() : (m_MoviePath.isEmpty() ? 0 : viewProject().clip.stepCount.value_or(0));
     m_ClipSettings->setEnabled(stepCount > 0);
@@ -1823,25 +1832,23 @@ void MainWindow::refreshPlot()
     m_PlotQuantity->setEnabled(available);
     m_FitLine->setEnabled(available);
     const auto quantity = static_cast<PlotQuantity>(m_PlotQuantity->currentData().toInt());
-    // The plot still reads the legacy view (B3.4a), where the track is found by its identity.
-    const auto& masses = viewProject().pointMasses;
-    const auto plotted = m_PlottedTrack ? std::ranges::find(masses, m_PlottedTrack->track.value, &PointMass::id) : masses.end();
+    const auto& document = viewDocument().project;
     // Tracker stretches a movie's times by its saved frame duration (#483): start time + scale * (t - t[first]).
-    const auto timing = moviePlotTiming(model::savedMovieFrameDuration(viewDocument().project),
-                                        viewProject().clip,
+    const auto timing = moviePlotTiming(model::savedMovieFrameDuration(document),
+                                        model::clipTimeline(document),
                                         viewDocument().movieFrameTimes,
                                         viewDocument().alignMovieToClip);
-    auto series = plotted != masses.end() ? measurementPlot(viewProject(),
-                                                            static_cast<std::size_t>(plotted - masses.begin()),
-                                                            quantity,
-                                                            viewDocument().movieFrameTimes,
-                                                            timing.offsetSeconds,
-                                                            viewDocument().movieTimeBase,
-                                                            timing.scale)
-                                          : PlotSeries{};
+    auto series = m_PlottedTrack ? measurementPlot(document,
+                                                   m_PlottedTrack->track,
+                                                   quantity,
+                                                   viewDocument().movieFrameTimes,
+                                                   timing.offsetSeconds,
+                                                   viewDocument().movieTimeBase,
+                                                   timing.scale)
+                                 : PlotSeries{};
     const auto timeUnit = QString::fromStdString(series.timeUnit);
     const auto horizontal = series.timed ? tr("Time (%1)").arg(timeUnit) : tr("Frame");
-    auto unit = series.calibrated ? QString::fromStdString(viewProject().lengthUnit) : tr("px");
+    auto unit = series.calibrated ? QString::fromStdString(model::unitLabels(document).length) : tr("px");
     if (!unit.isEmpty())
     {
         switch (quantity)
@@ -2963,7 +2970,8 @@ bool MainWindow::saveMeasurements(const QString& path)
 {
     // A withheld track has no measurements to export (UnknownState::withheld); the file cannot say so, so the window does.
     const auto rows = model::trackRows(viewDocument().project);
-    return saveCsv(path, measurementsCsv(viewProject()), static_cast<int>(std::ranges::count_if(rows, &model::TrackRow::withheld)));
+    return saveCsv(
+        path, measurementsCsv(viewDocument().project), static_cast<int>(std::ranges::count_if(rows, &model::TrackRow::withheld)));
 }
 
 bool MainWindow::saveCsv(const QString& path, const std::string& csv, int withheld)

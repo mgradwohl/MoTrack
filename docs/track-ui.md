@@ -6,7 +6,8 @@ descriptor-driven inspector; delete `LegacyProject` and the QDom writer." **Stat
 ([PR #408](https://github.com/mgradwohl/MoTrack/pull/408), [as built](#b31-as-built)): the field semantics,
 `validateField` and `trackRows` exist in `motrack_model`. B3.2 is implemented ([PR #454](https://github.com/mgradwohl/MoTrack/pull/454), [as built](#b32-as-built)): the track
 list, the selection and every track command use identities. B3.3 is implemented ([as built](#b33-as-built)): the
-inspector shows and edits the selected track's fields. The rest is design only. B3 follows B2 ([design](tracker-document.md)): B2.1, B2.2 (commands and history) and B2.3 (export
+inspector shows and edits the selected track's fields. B3.4a is implemented ([as built](#b34a-as-built)): measurements,
+CSV and plots read the typed document. The rest is design only. B3 follows B2 ([design](tracker-document.md)): B2.1, B2.2 (commands and history) and B2.3 (export
 composition) and B2.4a (the type switch) have landed ([PR #337](https://github.com/mgradwohl/MoTrack/pull/337),
 [#354](https://github.com/mgradwohl/MoTrack/pull/354), [#355](https://github.com/mgradwohl/MoTrack/pull/355),
 [#409](https://github.com/mgradwohl/MoTrack/pull/409)), and so have B2.4b ([#437](https://github.com/mgradwohl/MoTrack/pull/437)) and B2.5 ([#499](https://github.com/mgradwohl/MoTrack/pull/499)). Names this document takes
@@ -574,6 +575,27 @@ Decisions where the design left a choice, or the code differs from what it assum
 - **The dock** sits below the track list and, like it, does not float. View ▸ Inspector shows or hides it.
 - **Name dialog:** the name-dialog case of §3 is reproduced against the pinned JAR after B3.3
   ([#507](https://github.com/mgradwohl/MoTrack/issues/507)).
+
+#### B3.4a as built
+
+- **The views.** `model/clip_view.*` maps original frames to clip steps and times on the existing `ClipTimeline`
+  (`clipTimeline(document)`). `model/calibration_view.*` holds `CalibrationView`, the effective calibration of the
+  `CoordinatesState` with its fixed fields, and `world`, the image-to-world transform. The unit labels that the legacy
+  view computed moved there too (`unitLabels`); the legacy view now calls them, so the rule exists once.
+- **Measurements by identity.** `measurementsCsv(document)`, `measurementPlot(document, ObjectId, …)`,
+  `supportsConstantClipTimingEdits(document)`, `movieTimeScale` and `moviePlotTiming` on a `ClipTimeline`, and
+  `ImageSequence::open` with the document's media references. The plot, the CSV export and every image-sequence opening of
+  the window use them. The point masses are in `trackRows`' export order, as the legacy view listed them.
+- **One implementation.** Each computation has one core; the legacy entry points (`Clip`, `Calibration`,
+  `LegacyProject`) are adapters to it, kept for the code that still reads the legacy view (`track_edits.cpp`,
+  `tracker_compose.cpp`, the v1–6 reader, main_window's image import, and the canvas and table for B3.4c) and their
+  tests. B3.5b removes them.
+- **Evidence.** `TypedMeasurements.EveryCorpusFileExportsAndPlotsAsTheLegacyViewDid` compares the CSV, the timing guard
+  and all ten plotted quantities of every point mass between the two paths on the 57 corpus documents that import (106
+  calibrated, timed series). Both paths share the cores, so it shows that the typed reads, the conversion and the order
+  agree; the unchanged legacy measurement tests check the cores' values, and the views have their own tests with values
+  computed by hand. The corpus holds only Tracker imports: the order of created point masses follows from `trackRows`,
+  whose own test covers it.
 
 **B3.4 — Typed reads everywhere else**, four PRs (after B2.4b, B2.5 and B3.2):
 - **a** the clip and calibration views and measurements, CSV and plots by `ObjectId` (`src/model/clip_view.*`,
