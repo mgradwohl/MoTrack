@@ -22,6 +22,8 @@
     <message numerus="yes"><source>The Tracker archive omits %n duplicate member(s) with unsafe names.</source><translation><numerusform>The Tracker archive omits %n duplicate member with an unsafe name.</numerusform><numerusform>The Tracker archive omits %n duplicate members with unsafe names.</numerusform></translation></message>
     <message numerus="yes"><source>The Tracker archive keeps %n unextracted member(s) whose names may show the author's folder or user names.</source><translation><numerusform>The Tracker archive keeps %n unextracted member whose name may show the author's folder or user name.</numerusform><numerusform>The Tracker archive keeps %n unextracted members whose names may show the author's folder or user names.</numerusform></translation></message>
     <message numerus="yes"><source>Measurements exported. %n track(s) with lost data were not included.</source><translation><numerusform>Measurements exported. %n track with lost data was not included.</numerusform><numerusform>Measurements exported. %n tracks with lost data were not included.</numerusform></translation></message>
+    <message numerus="yes"><source>This video seems to be cut short: MoTrack shows its %n complete frame(s).</source><translation><numerusform>This video seems to be cut short: MoTrack shows its %n complete frame.</numerusform><numerusform>This video seems to be cut short: MoTrack shows its %n complete frames.</numerusform></translation></message>
+    <message numerus="yes"><source>%n frame(s) at the end were left out.</source><translation><numerusform>%n frame at the end was left out.</numerusform><numerusform>%n frames at the end were left out.</numerusform></translation></message>
   </context>
   <context>
     <name>motrack::CaptureDialog</name>

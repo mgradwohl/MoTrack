@@ -627,6 +627,11 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
     m_SourceNotice->setTextFormat(Qt::PlainText);
     m_SourceNotice->hide();
     statusBar()->addPermanentWidget(m_SourceNotice);
+    m_MovieNotice = new QLabel;
+    m_MovieNotice->setObjectName("movieCutNotice");
+    m_MovieNotice->setTextFormat(Qt::PlainText);
+    m_MovieNotice->hide();
+    statusBar()->addPermanentWidget(m_MovieNotice);
     m_ShowLostData = new QToolButton;
     m_ShowLostData->setObjectName("showLostData");
     m_ShowLostData->setText(tr("Show lost data…"));
@@ -1284,6 +1289,41 @@ void MainWindow::openMovie(const QString& path)
     scheduleMovieIndex(physicalSourcePath(path), true);
 }
 
+void MainWindow::showMovieCut(const std::optional<MovieCut>& cut)
+{
+    if (!cut)
+    {
+        m_MovieNotice->clear();
+        m_MovieNotice->setToolTip({});
+        m_MovieNotice->hide();
+        return;
+    }
+    const auto text = tr("This video seems to be cut short: MoTrack shows its %n complete frame(s).", nullptr, cut->framesKept);
+    QString why;
+    switch (cut->reason)
+    {
+    case MovieCutReason::FileEndsEarly:
+        why = tr("The file ends inside its last frame or before the end that its format promises. A copy or download may have "
+                 "been interrupted, or the recording stopped early.");
+        break;
+    case MovieCutReason::LastFrameDamaged:
+        why = tr("Its last frame could not be decoded completely. The file may end early, or that frame is damaged.");
+        break;
+    case MovieCutReason::FrameMissing:
+        why = tr("A frame before its last one is missing. The file may end early, or that frame was lost.");
+        break;
+    }
+    if (cut->framesDropped > 0)
+    {
+        why += '\n' + tr("%n frame(s) at the end were left out.", nullptr, cut->framesDropped);
+    }
+    m_MovieNotice->setText(text);
+    m_MovieNotice->setToolTip(why);
+    m_MovieNotice->setAccessibleName(text);
+    m_MovieNotice->setAccessibleDescription(why);
+    m_MovieNotice->show();
+}
+
 void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
 {
     cancelMovieOpen();
@@ -1309,6 +1349,7 @@ void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
                     {
                         return;
                     }
+                    const auto cut = index.cut;
                     if (!standalone)
                     {
                         if (!m_Workspace)
@@ -1334,6 +1375,7 @@ void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
                         }
                         m_ExportArchive->setEnabled(isLinkedMediaDocument(viewDocument()) && !trackerExportRefused());
                         refreshPlot();
+                        showMovieCut(index.frameCount > 0 ? cut : std::nullopt);
                         return;
                     }
                     if (index.frameCount == 0)
@@ -1370,6 +1412,7 @@ void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
                     m_Session.document.movieFrameTimes = std::move(index.frameTimes);
                     m_Session.document.movieTimeBase = index.timeBase;
                     activateProject(path);
+                    showMovieCut(cut);
                     statusBar()->showMessage(tr("Opened video with %1 frames.").arg(index.frameCount));
                 });
         });
@@ -1386,6 +1429,9 @@ void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
 
 void MainWindow::activateProject(const QString& path)
 {
+    // A view of a workspace document adopts its movie's index, cut included; any other window shows the note when its
+    // own index is done.
+    showMovieCut(m_MovieTimeline && m_MovieTimeline->frameCount > 0 ? m_MovieTimeline->cut : std::nullopt);
     stopAutoTracking();
     cancelMeasurement();
     setPlaying(false);

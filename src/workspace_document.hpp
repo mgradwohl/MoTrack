@@ -4,6 +4,7 @@
 #include "legacy_project.hpp"
 #include "missing_data.hpp"
 #include "model/tracker_document.hpp"
+#include "movie_cut.hpp"
 #include "protected_originals.hpp"
 
 #include <QHash>
@@ -15,6 +16,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace motrack
@@ -33,6 +35,8 @@ struct MovieTimeline
     bool displayOrientation = false;
     int frameCount = 0;
     std::vector<std::chrono::nanoseconds> presentationTimes;
+    /// Why the movie seems to be cut short, from its index (#415). Never saved: indexing the file again tells it.
+    std::optional<MovieCut> cut;
 };
 
 struct NativeSaveResult

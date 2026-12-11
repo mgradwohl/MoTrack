@@ -136,6 +136,123 @@ flushed ([Tracker #77](https://github.com/OpenSourcePhysics/tracker/issues/77)),
 constant-rate clips here both give the same intervals. This is read from Tracker's source; Tracker was not run
 on the clips.
 
+## Files that were cut short
+
+A movie file can stop early: a copy or download was interrupted, or a camera lost power. FFmpeg reads most such
+files as shorter movies. Its decoders can also repeat an earlier picture, return a damaged one, or return a frame
+whose predecessor is missing. MoTrack opens the file and keeps only frames that are whole and directly follow one
+another ([#415](https://github.com/mgradwohl/MoTrack/issues/415)). `MovieIndex::cut` then says why the movie counts
+as cut short, how many frames were kept, and how many more FFmpeg passed on. The window then shows a note in its status
+bar, "This video seems to be cut short", with the reason and the number of frames left out in its tooltip. It never
+refuses the movie for this and never shows a frame it left out (the maintainer's decision of 2026-12-10).
+
+**Frames are never compared.** A recording of a still scene has equal frames, and all of them are kept. Damage
+before the end changes nothing.
+
+### How the end is read
+
+- **The last packet waits.** Each video packet is decoded only once a later one has been read. At the end of the
+  file, the last one is not decoded at all when it is incomplete, or when it cannot be shown to be whole. It
+  cannot then affect another frame. No frame is decoded twice, and the container checks below read only the
+  container's structure. A reader checks it once, when it first reaches the end.
+- **Where the container checks start.** MP4, AVI and ASF are checked from the start of the file, and MPEG streams
+  only in their last 256 KB. The checks read the file up to where a read found its end, also if it has grown since
+  ([#482](https://github.com/mgradwohl/MoTrack/issues/482)). Matroska and Flash Video are checked from the last key frame on. Every reader reads
+  that frame on its way to the end, so the index and every other reader start at the same place. FFmpeg's index of
+  a file can have later places, but not in every reader: it reads a Matroska file's own index only when it first
+  seeks. If a reader reaches the end without reading the last key frame, as when a seek leads to no frame, it
+  returns no frames, and checks again when it next reaches the end after reading that frame.
+- **The container checks have a limit.** Nothing can cancel them, so each stops after 262,144 reads of the file,
+  about one for each part it follows. It then shows nothing, as when the file cannot be read, so **a cut in a file
+  with more parts than that may not be reported**. Nor does it show that the last frame is not whole, so one that
+  FFmpeg does not mark can be shown. The limit covers 36 hours of fragmented MP4 with one-second fragments of two
+  boxes, but only 72 minutes when each of 30 frames a second is a fragment of its own. `FileBytes` in
+  `src/video_reader_detail.hpp` gives more examples, worked out and not measured. The check of a program stream
+  reads its last 256 KB at once, and looks at each place in them at most once. The limit does not cover the check
+  of an MP4's index, which reads nothing more from the file: it looks once at each entry that FFmpeg has loaded.
+- **An incomplete packet is marked by FFmpeg** (`AV_PKT_FLAG_CORRUPT`) when the file ends before the data it asked
+  for. FFmpeg splits MPEG-1 video in QuickTime into pictures itself, and so marks the picture before the incomplete
+  one; MoTrack then leaves out the last one. In a transport stream, FFmpeg also marks a packet where data was lost.
+  If that is the last packet, it is incomplete in the same way and is left out. Marks before the end change nothing.
+- **Frames held back for reordering.** With B-frames, a frame can be stored before frames that are shown before it.
+  The decoder returns it only at the end of the file, and frames before it may be missing. In a cut movie it is kept
+  only if its own timestamp is exactly where the frame before it ends. So **up to as many good frames as the decoder
+  holds back can be left out** (one for MPEG-1, MPEG-2 and MPEG-4 Part 2): when they have no timestamp of their own,
+  as in AVI and in many program streams, or when their times do not follow exactly, as where Matroska rounds them
+  to milliseconds, or after a frame with repeated fields whose duration leaves them out or is rounded down. If that
+  leaves no frame, the movie is refused.
+- **A decoder's error report** (`decode_error_flags`, `AV_FRAME_FLAG_CORRUPT`) counts only for the last packet of a
+  transport or program stream, where the container does not give the size of a frame. The frame before it must be
+  undamaged: some streams make FFmpeg report errors in every frame. A last packet that the decoder rejects there is
+  left out too. Before #415, the whole movie was refused.
+- **No error report does not prove that a frame is whole.** Cinepak reported nothing for a cut frame. In program
+  stream clips cut inside a picture, some MPEG-1 and MPEG-2 pictures were decoded wrong with no error. In FFmpeg's
+  source, the HEVC decoder marks a frame only for missing references, and the H.264 decoder may read up to four
+  bytes past the end of its data before it reports an error. So where the file is known to be cut, the container
+  must show that the last frame is whole.
+
+### What each container shows
+
+| Container | What shows that the file was cut short | What is not shown |
+| --- | --- | --- |
+| MP4, MOV, 3GP with the index first | The index gives a frame's place beyond the end of the file | |
+| Fragmented MP4 | The same for the frames of a fragment that was started. Also, the file ends inside `moof`, `styp`, `sidx`, `prft` or `emsg`, which start a fragment | A cut between two fragments, or in the first four bytes of the next one. FFmpeg refuses some cuts inside `moof` |
+| Matroska, WebM | The segment's size, or an element beyond the end of the file. An index, tags or seek head between clusters is passed over; the file counts as complete only when it ends in or right after one that follows the last cluster. FFmpeg passes on no part of an incomplete frame | If neither the segment nor its last cluster has a size: a cut between two blocks. With a size, a cut directly after the last cluster or in the first bytes after it is reported, although no frame may be missing |
+| AVI (and OpenDML) | The size of a list of frames, or an incomplete frame. The file counts as complete if it has exactly as many frames as its header promises | Without sizes (they are 0, or 2 GB or more), a cut between two frames. Between two OpenDML lists |
+| ASF, Windows Media | The size of the data object. A live broadcast gives none; there, a data packet at the end of the file that starts normally but is incomplete. **FFmpeg shortens the last frame without marking it**, so it is left out unless the file ends between two data packets | In a live broadcast, a cut between two data packets |
+| Flash Video | An incomplete frame. The file ends inside a tag, whose stream ID must be 0, or inside the length after it. A header that is itself cut must have at least two bytes, a type of 8, 9 or 18, a length below 1 MiB and no other stream ID | A cut between a tag's data and the length after it, after that length, or one byte later. A cut in the header of a tag that is encrypted or has 1 MiB or more |
+| Transport stream (packets of 188, 192 or 204 bytes) | The file ends inside a packet, or the last picture is shorter than its PES header says. **The last frame is kept** only if its picture is known to be whole: its PES packet gave its length and all of it is there, or the packet that the file ends in starts the video's next PES packet. Padding at the end of a packet proves nothing, because it can also come in the middle of a picture, so a last frame that was probably whole can be left out | A cut between two packets, unless the picture gives its length, the decoder reports damage in it, or (MPEG-1 and MPEG-2) a frame is missing, as below |
+| Program stream (`.mpg`, `.vob`) | The file ends inside a pack, a system header or a packet. A picture can go on in the next packet, so **the last picture is left out** even if it happens to be whole | A cut between two packets, with the same exceptions, except that a picture gives no length |
+| Ogg, RealMedia, MXF, YUV4MPEG | Only an incomplete frame that FFmpeg marks. Not tested | Anything else |
+
+- **A missing frame at a fixed frame rate.** This applies only to MPEG-1 and MPEG-2 in transport and program
+  streams. They show frames at a fixed rate. If a frame was stored after a held-back frame but is shown before it,
+  and leaves room for at least one more of its own duration between them, a frame is missing there. This also finds
+  a cut between two packets, with no other sign of it. It is not found if the file stops directly after a frame
+  that was stored before its B-frames, because nothing stored later is left to compare with. Other codecs allow any
+  interval, so a gap means nothing for them.
+  - **MPEG-2 can repeat a frame's fields** to show it for longer, as films often do. In these streams, FFmpeg works
+    out a frame's duration from the video itself and includes the repeats, unless the stream gives no valid frame
+    rate. Other containers give the duration themselves, and it may leave them out (in Matroska and MP4, for
+    example), so a gap there does not show that a frame is missing.
+  - After a frame with repeated fields, the reader allows for them twice, in case its duration leaves them out. So
+    only a longer gap counts there, and a missing frame may not be found.
+- **Cuts that lose no frames.** A cut in what follows the frames loses none of them and is not reported: an AVI's
+  index, a Matroska file's index or tags, an ASF file's index, or a fragmented MP4's `mfra` box.
+- **Other data after a complete movie** is not taken for part of it, unless it starts like the next part of the
+  container. One or two bytes can be enough for that, such as 9 and 0 after a Flash movie. FFmpeg does not check a
+  Flash tag's stream ID, so it can return such data as an incomplete last frame. It can also do that with the end of
+  a tag's header that lacks only its last byte. Unless the header is whole and its stream ID is 0, the reader
+  ignores such a frame, and only the check in the table above decides whether the file was cut short.
+- **What can still be wrong.** A file that is cut where nothing shows it, as the last column of the table says, is
+  read as a complete movie, with no report:
+  - In a transport or program stream, its last frame can still be damaged if the decoder reports nothing.
+  - With B-frames, the last frames can still be out of place: frames before them are missing, so their frame
+    numbers are wrong. A frame with its own timestamp has the right time. One without, as in AVI, has a
+    [derived time](#frames-without-a-timestamp) that is wrong too. For MPEG-1 and MPEG-2 in a transport or program
+    stream, this can only happen if the file stops directly after a frame stored before its B-frames, if the
+    timestamps that show the gap are missing, or if the gap follows a frame with repeated fields.
+- **After a seek** to the last frame of a cut movie, the reader may not return it, because nothing then shows what
+  comes before it. The movie worker then reads from the first frame.
+- **When two readers agree.** A frame that the index has is also returned when it is read after the frame before
+  it. Every reader decides from the same last packets, the same container check and the frame directly before. They
+  can differ only in these cases. A reader that differs may end before such a frame, or return one that the index
+  does not have:
+  - The file changes, or only one of them fails to read it. A check whose read fails is a failed read of the reader
+    ([below](#when-a-movies-file-cannot-be-read)); one that stops at its limit shows nothing.
+  - A frame has no timestamp or duration in the file. FFmpeg then works them out from the frames that it has read,
+    so they can be different after a seek.
+
+Tests: `DecideEnd.*` for the rules on their own; `ContainerParts.*` and `ProgramStreamTail.*` for the work that a
+container check may do and for a Flash file's last bytes; `MediaMatrix.KeepsOnlyTheWholeFrames*`, `FindsACut*`,
+`LeavesOut*`, `OpensA*`, `ReportsNoCut*`, `ReportsNoMissingFrame*`, `ReportsTheCut*`, `TakesNoOtherData*`,
+`ChecksTheEnd*`, `KeepsIdenticalFrames*` and `NeverShowsAWrongFrame*` for movies. The tests that expect a certain
+number of frames from a cut movie read it in order, without converting its pictures, by the index, and after a seek
+to each frame of the whole movie. `NeverShowsAWrongFrame*` cuts every clip at 16 lengths and reads it in order and
+by the index. In both, every frame must be equal to the same frame of the whole movie. No program stream with
+repeated fields is tested. Only `DecideEnd.*` tests the longer gap after a frame with repeated fields: in a
+transport stream, its duration already includes them.
+
 ## When a movie's file cannot be read
 
 A read can fail while a movie is played, for example on a failing drive, a USB stick that loses its connection or a
@@ -256,10 +373,8 @@ supported.
 | Playlists and network locations | The reader opens one local file and nothing it refers to | `VideoReader.DoesNotOpenSecondaryInputsFromAPlaylist` |
 | An MP4, QuickTime or 3GP file cut short, when its index is at the end of the file, as cameras and FFmpeg write it | The index is lost | `MediaMatrix.RefusesAnMp4OrQuickTimeMovieCutShort`: six clips, each cut to 50%, 75% and 90%. Every possible length of `h264-mp4-ntsc.mp4`, `mpeg4-mp4-bframes.mp4` and `mjpeg-mov-capture.mov` was also tried once by hand: none opened as a shorter movie |
 
-A file with its index first ("fast start", as files prepared for the web have it) is different. Cut short,
-it keeps its index, and MoTrack can open it as a shorter movie
-([#415](https://github.com/mgradwohl/MoTrack/issues/415)): an H.264 clip did so only when cut exactly between
-two frames and was refused otherwise, and a Motion JPEG clip did so over wide ranges of lengths.
+A file with its index first ("fast start", as files prepared for the web have it) is different. Cut short, it
+keeps its index and opens with [its whole frames](#files-that-were-cut-short).
 `MediaMatrix.OpensAnMp4WithItsIndexBeforeItsFrames` makes such files from two clips.
 
 **What the user sees.** Whatever the reason, the workspace reports `Could not open: The movie could not be
@@ -272,7 +387,6 @@ use an unsupported movie, convert it to H.264 in MP4 with another program.
 
 | Issue | What happens |
 | --- | --- |
-| [#415](https://github.com/mgradwohl/MoTrack/issues/415) | A file cut short in Matroska, MPEG-TS, Flash Video, AVI, fragmented MP4, or MP4 and QuickTime with the index first can open as a shorter movie with no warning. Its last frame can repeat an earlier picture (Flash Video, AVI, H.264 in MPEG-TS), and an MPEG-2 transport stream lost a frame from the middle. |
 | [#416](https://github.com/mgradwohl/MoTrack/issues/416) | The message for a movie that cannot be opened does not say why. |
 
 ## What the pinned build contains

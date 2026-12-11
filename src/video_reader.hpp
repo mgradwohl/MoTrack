@@ -1,6 +1,7 @@
 #pragma once
 
 #include "frame_time_base.hpp"
+#include "movie_cut.hpp"
 
 #include <QImage>
 
@@ -119,12 +120,21 @@ struct MovieIndex
     std::vector<int> untimedFrames;
     /// One entry for every frame, nothing for an untimed one; empty unless there are untimed frames.
     std::vector<std::optional<std::chrono::nanoseconds>> knownTimes;
+    /// Set when the end of the movie is not whole (#415), usually because the file was cut short. If it is not
+    /// set, the file can still have been cut short: some cuts leave no trace (docs/media-formats.md).
+    std::optional<MovieCut> cut;
 };
 
 /// Decodes a local movie in presentation order. Each reader belongs to a single thread.
 ///
 /// After a failed read or seek of the file, or an end before the size it had when it was opened, every call throws
 /// VideoReadError, also after a seek and when the file could be read again (#477). Only a new reader can continue.
+/// Where the reader finds that the end of the movie is not whole (MovieCut), it does not return a frame there
+/// that is incomplete or damaged, that cannot be shown to be whole, or that may follow a missing frame, whether
+/// it is reached in order or after a seek (#415). It never compares frames with each other, so a movie of a
+/// still scene keeps all of its frames. Damage before the end changes nothing.
+/// After a seek, the last frame may also be withheld when it would be the first one returned, because nothing then
+/// shows what comes before it. Reading from the start of the movie returns it.
 class VideoReader
 {
   public:
@@ -145,6 +155,9 @@ class VideoReader
     /// The video stream's time base (seconds per timestamp tick), or unknown when the container reports none. The
     /// timestamps' precision is inferred only by buildMovieIndex, so it is not inferred here.
     [[nodiscard]] FrameTimeBase timeBase() const noexcept;
+    /// Set if the end of the movie is not whole (#415), once readNext() or skipNext() has returned nothing. A seek
+    /// clears it.
+    [[nodiscard]] std::optional<MovieCut> cut() const noexcept;
 
   private:
     [[nodiscard]] std::optional<MovieFrame> decodeNext(bool convertPixels);

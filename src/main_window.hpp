@@ -130,6 +130,8 @@ class MainWindow final : public QMainWindow
     void displayFrame(const ImageFrame& frame, const QString& failureMessage, bool advanceTracking = true);
     void requestMovieFrame(int frame);
     void scheduleMovieIndex(const QString& path, bool standalone);
+    /// Shows or hides the note that the open movie's file seems cut short (MovieIndex::cut).
+    void showMovieCut(const std::optional<MovieCut>& cut);
     void setPlaying(bool playing);
     void schedulePlayback();
     void startAutoTracking();
@@ -232,6 +234,7 @@ class MainWindow final : public QMainWindow
     QLabel* m_FitSummary;
     QToolButton* m_ShowLostData = nullptr;
     QLabel* m_SourceNotice; ///< Persistent note about the open document's Tracker source.
+    QLabel* m_MovieNotice;  ///< Persistent note that the open movie's file seems cut short (#415).
     PositionPlot* m_Plot;
     DocumentSession m_Session;
     std::shared_ptr<WorkspaceContext> m_Workspace;
