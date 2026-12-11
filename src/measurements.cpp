@@ -1,6 +1,8 @@
 #include "measurements.hpp"
 
 #include "model/families.hpp"
+#include "model/track_rows.hpp"
+#include "model/tracker_document.hpp"
 #include "science/analysis/data_analysis.hpp"
 #include "science/motion/motion_derivatives.hpp"
 #include "science/motion/motion_types.hpp"
@@ -18,10 +20,43 @@
 #include <sstream>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace motrack
 {
+model::ClipTimeline clipTimeline(const Clip& clip)
+{
+    return {.firstFrame = clip.firstFrame,
+            .stepSize = clip.stepSize,
+            .stepCount = clip.stepCount,
+            .frameDurationMs = clip.frameDurationMs,
+            .startTimeMs = clip.startTimeMs,
+            .media = !clip.mediaReferences.empty(),
+            .sourceFrameCount = clip.sourceFrameCount};
+}
+
+model::CalibrationView calibrationView(const Calibration& calibration)
+{
+    std::vector<model::CalibrationTransform> keys;
+    keys.reserve(calibration.keyframes.size());
+    for (const auto& key : calibration.keyframes)
+    {
+        keys.push_back({.frame = key.frame,
+                        .originX = key.originX,
+                        .originY = key.originY,
+                        .angleDegrees = key.angleDegrees,
+                        .scaleX = key.scaleX,
+                        .scaleY = key.scaleY});
+    }
+    return {std::move(keys), calibration.fixedOrigin, calibration.fixedAngle, calibration.fixedScale};
+}
+
+bool supportsConstantClipTimingEdits(const model::TrackerDocument& document)
+{
+    return model::supportsConstantClipTimingEdits(document.media().references, document.unknownTrackClasses());
+}
+
 bool supportsConstantClipTimingEdits(const LegacyProject& project)
 {
     return model::supportsConstantClipTimingEdits(project.clip.mediaReferences, project.unsupportedTrackTypes);
@@ -29,60 +64,77 @@ bool supportsConstantClipTimingEdits(const LegacyProject& project)
 
 bool validConstantClipTiming(const Clip& clip)
 {
-    return model::validConstantClipTiming({.firstFrame = clip.firstFrame,
-                                           .stepSize = clip.stepSize,
-                                           .stepCount = clip.stepCount,
-                                           .frameDurationMs = clip.frameDurationMs,
-                                           .startTimeMs = clip.startTimeMs,
-                                           .media = !clip.mediaReferences.empty(),
-                                           .sourceFrameCount = clip.sourceFrameCount});
+    return model::validConstantClipTiming(clipTimeline(clip));
 }
 
 std::optional<int> clipStepOfFrame(const Clip& clip, int frame)
 {
-    if (clip.firstFrame < 0 || frame < clip.firstFrame || clip.stepSize < 1)
-    {
-        return std::nullopt;
-    }
-    const auto offset = frame - clip.firstFrame;
-    const auto step = offset / clip.stepSize;
-    if (offset % clip.stepSize != 0 || (clip.stepCount && step >= *clip.stepCount))
-    {
-        return std::nullopt;
-    }
-    return step;
+    return model::clipStepOfFrame(clipTimeline(clip), frame);
 }
 
 std::optional<int> clipFrameOfStep(const Clip& clip, int step)
 {
-    if (clip.firstFrame < 0 || clip.stepSize < 1 || step < 0 || (clip.stepCount && step >= *clip.stepCount))
-    {
-        return std::nullopt;
-    }
-    const auto frame = std::int64_t{clip.firstFrame} + std::int64_t{step} * clip.stepSize;
-    if (!std::in_range<int>(frame))
-    {
-        return std::nullopt;
-    }
-    return static_cast<int>(frame);
+    return model::clipFrameOfStep(clipTimeline(clip), step);
 }
 
 std::optional<double> clipFrameTimeMs(const Clip& clip, int frame)
 {
-    const auto duration = clip.frameDurationMs.value_or(0.0);
-    if (!(duration > 0.0))
-    {
-        return std::nullopt;
-    }
-    return clip.startTimeMs + static_cast<double>(std::int64_t{frame} - clip.firstFrame) * duration;
+    return model::clipFrameTimeMs(clipTimeline(clip), frame);
 }
 
 namespace
 {
 
-bool includesFrame(const Clip& clip, int frame)
+bool includesFrame(const model::ClipTimeline& clip, std::int32_t frame)
 {
-    return clipStepOfFrame(clip, frame).has_value();
+    return model::clipStepOfFrame(clip, frame).has_value();
+}
+
+/// A saved mark of a point mass, in image pixels at an original frame.
+struct PlotMark
+{
+    std::int32_t frame;
+    double x;
+    double y;
+};
+
+/// A point mass as the CSV and the plots read it.
+struct MassMarks
+{
+    std::string name;
+    double mass = 1.0;
+    std::vector<PlotMark> marks;
+};
+
+MassMarks massMarks(const PointMass& track)
+{
+    MassMarks result{.name = track.name, .mass = track.mass, .marks = {}};
+    result.marks.reserve(track.marks.size());
+    for (const auto& mark : track.marks)
+    {
+        result.marks.push_back({.frame = mark.frame, .x = mark.x, .y = mark.y});
+    }
+    return result;
+}
+
+MassMarks massMarks(const model::PointMassState& state)
+{
+    MassMarks result{.name = model::loadedName(state.name), .mass = model::loadedMass(state), .marks = {}};
+    result.marks.reserve(state.marks.size());
+    state.marks.forEach([&result](std::int32_t frame, const model::FrameElement<model::Mark>& mark)
+                        { result.marks.push_back({.frame = frame, .x = mark.value.x, .y = mark.value.y}); });
+    return result;
+}
+
+/// The live point mass `id`, or nullptr.
+const model::PointMassState* livePointMass(const model::TrackerDocument& document, model::ObjectId id)
+{
+    const auto* object = document.object(id);
+    if (object == nullptr || object->role != model::Role::Track || object->state != model::ObjectState::Live)
+    {
+        return nullptr;
+    }
+    return std::get_if<model::PointMassState>(object->value.get());
 }
 
 void writeCsvField(std::ostream& output, std::string_view value)
@@ -108,44 +160,22 @@ void writeCsvField(std::ostream& output, std::string_view value)
 
 std::optional<CalibrationKey> calibrationAt(const Calibration& calibration, int frame)
 {
-    const auto& keys = calibration.keyframes;
-    const auto next = std::ranges::upper_bound(keys, frame, {}, &CalibrationKey::frame);
-    if (next == keys.begin())
+    const auto key = calibrationView(calibration).at(frame);
+    if (!key)
     {
         return std::nullopt;
     }
-    const auto& active = *std::prev(next);
-    const auto& origin = calibration.fixedOrigin ? keys.back() : active;
-    const auto& rotation = calibration.fixedAngle ? keys.back() : active;
-    const auto& scale = calibration.fixedScale ? keys.front() : active;
-    return CalibrationKey{.frame = frame,
-                          .originX = origin.originX,
-                          .originY = origin.originY,
-                          .angleDegrees = rotation.angleDegrees,
-                          .scaleX = scale.scaleX,
-                          .scaleY = scale.scaleY};
+    return CalibrationKey{.frame = key->frame,
+                          .originX = key->originX,
+                          .originY = key->originY,
+                          .angleDegrees = key->angleDegrees,
+                          .scaleX = key->scaleX,
+                          .scaleY = key->scaleY};
 }
 
 std::optional<WorldPoint> worldPosition(const Calibration& calibration, const Mark& mark)
 {
-    const auto key = calibrationAt(calibration, mark.frame);
-    if (!key || key->scaleX == 0.0 || key->scaleY == 0.0)
-    {
-        return std::nullopt;
-    }
-
-    // Invert OSP's world-to-image transform, including the downward image Y axis.
-    const auto angle = key->angleDegrees * (std::numbers::pi / 180.0);
-    const auto cosAngle = std::cos(angle);
-    const auto sinAngle = std::sin(angle);
-    const auto x = (mark.x - key->originX) / key->scaleX;
-    const auto y = (mark.y - key->originY) / key->scaleY;
-    const WorldPoint point{.x = cosAngle * x - sinAngle * y, .y = -sinAngle * x - cosAngle * y};
-    if (!std::isfinite(point.x) || !std::isfinite(point.y))
-    {
-        return std::nullopt;
-    }
-    return point;
+    return calibrationView(calibration).world(mark.frame, mark.x, mark.y);
 }
 
 std::optional<double> pointDistance(WorldPoint first, WorldPoint second)
@@ -169,27 +199,33 @@ std::optional<double> interiorAngleDegrees(WorldPoint vertex, WorldPoint first, 
     return std::atan2(std::abs(ax * by - ay * bx), ax * bx + ay * by) * (180.0 / std::numbers::pi);
 }
 
-std::string measurementsCsv(const LegacyProject& project)
+namespace
+{
+
+std::string measurementsCsv(std::span<const MassMarks> masses,
+                            const model::ClipTimeline& clip,
+                            const std::optional<model::CalibrationView>& calibration,
+                            std::string_view lengthUnit)
 {
     std::ostringstream output;
     output.imbue(std::locale::classic());
     output << std::setprecision(std::numeric_limits<double>::max_digits10);
     output << "track,frame,image_x_px,image_y_px,world_x,world_y,length_unit\r\n";
-    for (const auto& track : project.pointMasses)
+    for (const auto& track : masses)
     {
         for (const auto& mark : track.marks)
         {
-            if (!includesFrame(project.clip, mark.frame))
+            if (!includesFrame(clip, mark.frame))
             {
                 continue;
             }
             writeCsvField(output, track.name);
             output << ',' << mark.frame << ',' << mark.x << ',' << mark.y << ',';
-            const auto point = project.calibration ? worldPosition(*project.calibration, mark) : std::nullopt;
+            const auto point = calibration ? calibration->world(mark.frame, mark.x, mark.y) : std::nullopt;
             if (point)
             {
                 output << point->x << ',' << point->y << ',';
-                writeCsvField(output, project.lengthUnit);
+                writeCsvField(output, lengthUnit);
             }
             else
             {
@@ -201,7 +237,36 @@ std::string measurementsCsv(const LegacyProject& project)
     return output.str();
 }
 
-double movieTimeScale(std::optional<double> savedFrameDurationMs, const Clip& clip, std::span<const double> frameTimes)
+} // namespace
+
+std::string measurementsCsv(const model::TrackerDocument& document)
+{
+    std::vector<MassMarks> masses;
+    for (const auto& row : model::trackRows(document))
+    {
+        if (const auto* mass = livePointMass(document, row.id))
+        {
+            masses.push_back(massMarks(*mass));
+        }
+    }
+    return measurementsCsv(masses, model::clipTimeline(document), model::calibrationView(document), model::unitLabels(document).length);
+}
+
+std::string measurementsCsv(const LegacyProject& project)
+{
+    std::vector<MassMarks> masses;
+    masses.reserve(project.pointMasses.size());
+    for (const auto& track : project.pointMasses)
+    {
+        masses.push_back(massMarks(track));
+    }
+    return measurementsCsv(masses,
+                           clipTimeline(project.clip),
+                           project.calibration ? std::optional(calibrationView(*project.calibration)) : std::nullopt,
+                           project.lengthUnit);
+}
+
+double movieTimeScale(std::optional<double> savedFrameDurationMs, const model::ClipTimeline& clip, std::span<const double> frameTimes)
 {
     if (!savedFrameDurationMs || !std::isfinite(*savedFrameDurationMs) || *savedFrameDurationMs <= 0.0 || frameTimes.empty() ||
         clip.firstFrame < 0 || std::cmp_greater_equal(clip.firstFrame, frameTimes.size()))
@@ -228,8 +293,15 @@ double movieTimeScale(std::optional<double> savedFrameDurationMs, const Clip& cl
     return *savedFrameDurationMs / averageMs;
 }
 
-MoviePlotTiming
-moviePlotTiming(std::optional<double> savedFrameDurationMs, const Clip& clip, std::span<const double> frameTimes, bool alignMovieToClip)
+double movieTimeScale(std::optional<double> savedFrameDurationMs, const Clip& clip, std::span<const double> frameTimes)
+{
+    return movieTimeScale(savedFrameDurationMs, clipTimeline(clip), frameTimes);
+}
+
+MoviePlotTiming moviePlotTiming(std::optional<double> savedFrameDurationMs,
+                                const model::ClipTimeline& clip,
+                                std::span<const double> frameTimes,
+                                bool alignMovieToClip)
 {
     const auto scale = movieTimeScale(savedFrameDurationMs, clip, frameTimes);
     const auto first = clip.firstFrame;
@@ -238,50 +310,58 @@ moviePlotTiming(std::optional<double> savedFrameDurationMs, const Clip& clip, st
             .offsetSeconds = aligned ? clip.startTimeMs / 1000.0 - scale * frameTimes[static_cast<std::size_t>(first)] : 0.0};
 }
 
-PlotSeries measurementPlot(const LegacyProject& project,
-                           std::size_t track,
+MoviePlotTiming
+moviePlotTiming(std::optional<double> savedFrameDurationMs, const Clip& clip, std::span<const double> frameTimes, bool alignMovieToClip)
+{
+    return moviePlotTiming(savedFrameDurationMs, clipTimeline(clip), frameTimes, alignMovieToClip);
+}
+
+namespace
+{
+
+PlotSeries measurementPlot(const MassMarks* mass,
+                           const model::ClipTimeline& clip,
+                           const std::optional<model::CalibrationView>& calibration,
+                           const std::string& timeUnit,
                            PlotQuantity quantity,
                            std::span<const double> frameTimes,
                            double presentationOffsetSeconds,
                            FrameTimeBase frameTimeBase,
                            double timeScale)
 {
-    const auto frameDurationMs = project.clip.frameDurationMs.value_or(0.0);
+    const auto frameDurationMs = clip.frameDurationMs.value_or(0.0);
     const auto displayOffset = frameTimes.empty() ? 0.0 : presentationOffsetSeconds;
-    PlotSeries series{.samples = {},
-                      .timed = !frameTimes.empty() || frameDurationMs > 0.0,
-                      .calibrated = project.calibration.has_value(),
-                      .timeUnit = project.timeUnit};
+    PlotSeries series{
+        .samples = {}, .timed = !frameTimes.empty() || frameDurationMs > 0.0, .calibrated = calibration.has_value(), .timeUnit = timeUnit};
     const bool position = quantity == PlotQuantity::PositionX || quantity == PlotQuantity::PositionY;
-    if (track >= project.pointMasses.size() || (!position && !series.timed))
+    if (mass == nullptr || (!position && !series.timed))
     {
         return series;
     }
 
     const bool vertical = quantity == PlotQuantity::PositionY || quantity == PlotQuantity::VelocityY ||
                           quantity == PlotQuantity::AccelerationY || quantity == PlotQuantity::MomentumY;
-    const auto& mass = project.pointMasses.at(track);
     // The plotted time of an original frame in seconds, before the presentation offset: the decoded frame
     // time (NaN beyond the decoded frames), the saved constant timing, or the frame number when untimed.
-    const auto frameTime = [&](int frame)
+    const auto frameTime = [&](std::int32_t frame)
     {
         if (!frameTimes.empty())
         {
             return frame >= 0 && std::cmp_less(frame, frameTimes.size()) ? timeScale * frameTimes[static_cast<std::size_t>(frame)]
                                                                          : std::numeric_limits<double>::quiet_NaN();
         }
-        const auto time = clipFrameTimeMs(project.clip, frame);
+        const auto time = model::clipFrameTimeMs(clip, frame);
         return time ? *time / 1000.0 : static_cast<double>(frame);
     };
     std::vector<science::FramePosition> marks;
-    for (const auto& mark : mass.marks)
+    for (const auto& mark : mass->marks)
     {
-        if (!includesFrame(project.clip, mark.frame))
+        if (!includesFrame(clip, mark.frame))
         {
             continue;
         }
         const auto point =
-            project.calibration ? worldPosition(*project.calibration, mark) : std::optional(WorldPoint{.x = mark.x, .y = mark.y});
+            calibration ? calibration->world(mark.frame, mark.x, mark.y) : std::optional(WorldPoint{.x = mark.x, .y = mark.y});
         const auto horizontal = frameTime(mark.frame);
         if (!point || !std::isfinite(horizontal + displayOffset) || !std::isfinite(point->x) || !std::isfinite(point->y))
         {
@@ -320,7 +400,7 @@ PlotSeries measurementPlot(const LegacyProject& project,
         }
     }
     const bool acceleration = quantity == PlotQuantity::AccelerationX || quantity == PlotQuantity::AccelerationY;
-    const auto stride = project.clip.stepSize;
+    const auto stride = clip.stepSize;
     for (auto begin = steps.begin(); begin != steps.end();)
     {
         auto end = std::next(begin);
@@ -337,7 +417,7 @@ PlotSeries measurementPlot(const LegacyProject& project,
             // operand order (StepperClipControl.getStepTime, VideoPlayer.getStepTime). Omitting the start time
             // shifts every step alike, so intervals are unchanged (bit for bit when the start is 0) and a large
             // time origin cannot distort them by rounding. Decoded frame times are used as they are.
-            const auto clipStep = (std::int64_t{mark.frame} - project.clip.firstFrame) / stride;
+            const auto clipStep = (std::int64_t{mark.frame} - clip.firstFrame) / stride;
             times.push_back(frameTimes.empty() ? static_cast<double>(clipStep) * frameDurationMs * static_cast<double>(stride) / 1000.0
                                                : frameTime(mark.frame));
         }
@@ -360,11 +440,11 @@ PlotSeries measurementPlot(const LegacyProject& project,
             auto value = speed ? std::hypot(derivative->x, derivative->y) : (vertical ? derivative->y : derivative->x);
             if (quantity == PlotQuantity::KineticEnergy)
             {
-                value = 0.5 * mass.mass * value * value;
+                value = 0.5 * mass->mass * value * value;
             }
             else if (quantity == PlotQuantity::MomentumX || quantity == PlotQuantity::MomentumY)
             {
-                value *= mass.mass;
+                value *= mass->mass;
             }
             const auto frame = lattice.frame(static_cast<int>(step));
             if (std::isfinite(value))
@@ -375,6 +455,49 @@ PlotSeries measurementPlot(const LegacyProject& project,
         begin = end;
     }
     return series;
+}
+
+} // namespace
+
+PlotSeries measurementPlot(const model::TrackerDocument& document,
+                           model::ObjectId track,
+                           PlotQuantity quantity,
+                           std::span<const double> frameTimes,
+                           double presentationOffsetSeconds,
+                           FrameTimeBase frameTimeBase,
+                           double timeScale)
+{
+    const auto* state = livePointMass(document, track);
+    const auto mass = state ? std::optional(massMarks(*state)) : std::nullopt;
+    return measurementPlot(mass ? &*mass : nullptr,
+                           model::clipTimeline(document),
+                           model::calibrationView(document),
+                           model::unitLabels(document).time,
+                           quantity,
+                           frameTimes,
+                           presentationOffsetSeconds,
+                           frameTimeBase,
+                           timeScale);
+}
+
+PlotSeries measurementPlot(const LegacyProject& project,
+                           std::size_t track,
+                           PlotQuantity quantity,
+                           std::span<const double> frameTimes,
+                           double presentationOffsetSeconds,
+                           FrameTimeBase frameTimeBase,
+                           double timeScale)
+{
+    const auto mass = track < project.pointMasses.size() ? std::optional(massMarks(project.pointMasses[track])) : std::nullopt;
+    return measurementPlot(mass ? &*mass : nullptr,
+                           clipTimeline(project.clip),
+                           project.calibration ? std::optional(calibrationView(*project.calibration)) : std::nullopt,
+                           project.timeUnit,
+                           quantity,
+                           frameTimes,
+                           presentationOffsetSeconds,
+                           frameTimeBase,
+                           timeScale);
 }
 
 std::string plotCsv(const PlotSeries& series, std::string_view quantity)

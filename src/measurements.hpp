@@ -2,6 +2,9 @@
 
 #include "frame_time_base.hpp"
 #include "legacy_project.hpp"
+#include "model/calibration_view.hpp"
+#include "model/clip_view.hpp"
+#include "model/object_id.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -13,12 +16,12 @@
 
 namespace motrack
 {
-
-struct WorldPoint
+namespace model
 {
-    double x;
-    double y;
-};
+class TrackerDocument;
+}
+
+using WorldPoint = model::WorldPoint;
 
 enum class PlotQuantity : std::uint8_t
 {
@@ -56,21 +59,24 @@ struct LinearFit
     std::optional<double> rSquared;
 };
 
-/// Clip step of an original frame (its zero-based index among the clip's frames), or nullopt when the
-/// frame is outside the clip. An unknown step count leaves the clip unbounded after its first frame.
+// Adapters of the legacy view's `Clip` and `Calibration` to the model's clip and calibration views
+// (`model/clip_view.hpp`, `model/calibration_view.hpp`), which hold the rules. Only code that still reads the legacy
+// view uses them; B3.5b removes them with it.
+
+/// The model's clip timeline of a legacy clip.
+[[nodiscard]] model::ClipTimeline clipTimeline(const Clip& clip);
+/// The model's calibration view of a legacy calibration.
+[[nodiscard]] model::CalibrationView calibrationView(const Calibration& calibration);
+
+/// `model::clipStepOfFrame` of a legacy clip.
 [[nodiscard]] std::optional<int> clipStepOfFrame(const Clip& clip, int frame);
-
-/// Original frame of a clip step, or nullopt for a step outside the clip or a frame beyond `int`.
+/// `model::clipFrameOfStep` of a legacy clip.
 [[nodiscard]] std::optional<int> clipFrameOfStep(const Clip& clip, int step);
-
-/// Time of an original frame in milliseconds under the saved constant timing (start time plus the
-/// frame offset times the frame duration), or nullopt when the clip has no positive frame duration.
+/// `model::clipFrameTimeMs` of a legacy clip.
 [[nodiscard]] std::optional<double> clipFrameTimeMs(const Clip& clip, int frame);
-
-/// Resolves the effective calibration for an original frame, including fixed fields.
+/// `model::CalibrationView::at` of a legacy calibration.
 [[nodiscard]] std::optional<CalibrationKey> calibrationAt(const Calibration& calibration, int frame);
-
-/// Transforms a saved image-pixel mark to world coordinates at its original frame.
+/// `model::CalibrationView::world` of a saved image-pixel mark, at its original frame.
 [[nodiscard]] std::optional<WorldPoint> worldPosition(const Calibration& calibration, const Mark& mark);
 [[nodiscard]] std::optional<double> pointDistance(WorldPoint first, WorldPoint second);
 [[nodiscard]] std::optional<double> interiorAngleDegrees(WorldPoint vertex, WorldPoint first, WorldPoint second);
@@ -83,13 +89,19 @@ struct LinearFit
 
 /// Timing edits/history require media-free projects with no unverified model or data time source.
 /// Point masses, independent vectors and retained axes/protractors are currently supported. The guard itself
-/// belongs to the typed model (model::supportsConstantClipTimingEdits); this applies it to the legacy view.
+/// belongs to the typed model (model::supportsConstantClipTimingEdits); this applies it to a document.
+[[nodiscard]] bool supportsConstantClipTimingEdits(const model::TrackerDocument& document);
+/// The same guard on the legacy view.
 [[nodiscard]] bool supportsConstantClipTimingEdits(const LegacyProject& project);
 
-/// Exports the saved point-mass marks that fall inside the clip. Unknown world coordinates stay blank.
+/// Exports the saved marks of the live point masses that fall inside the clip, one row per mark, the point masses in
+/// export order (`model::trackRows`). Unknown world coordinates stay blank.
+[[nodiscard]] std::string measurementsCsv(const model::TrackerDocument& document);
+/// The same export of the legacy view.
 [[nodiscard]] std::string measurementsCsv(const LegacyProject& project);
 
-/// Plots one quantity of a point mass against time (seconds, or frame numbers when untimed).
+/// Plots one quantity of a point mass against time (seconds, or frame numbers when untimed). A track that is not a live
+/// point mass gives an empty series.
 ///
 /// `frameTimes` are decoded movie times in seconds from the movie's first frame, indexed by original frame
 /// number, and `frameTimeBase` is the stream time base they were quantized to, with the precision inferred from
@@ -106,6 +118,14 @@ struct LinearFit
 /// window (three for velocity, five for acceleration); missing values stay absent, never zero. Where decoded
 /// times are not evenly spaced within the timestamps' precision, velocity is the time-aware three-point slope and
 /// acceleration the time-aware five-point least-squares fit (measuredTimeDerivatives; #87, #331, #335).
+[[nodiscard]] PlotSeries measurementPlot(const model::TrackerDocument& document,
+                                         model::ObjectId track,
+                                         PlotQuantity quantity,
+                                         std::span<const double> frameTimes = {},
+                                         double presentationOffsetSeconds = 0.0,
+                                         FrameTimeBase frameTimeBase = {},
+                                         double timeScale = 1.0);
+/// The same plot of the legacy view's point mass at `track`, an index into its list.
 [[nodiscard]] PlotSeries measurementPlot(const LegacyProject& project,
                                          std::size_t track,
                                          PlotQuantity quantity,
@@ -119,6 +139,9 @@ struct LinearFit
 /// project. `frameTimes` are the decoded times in seconds by original frame. It is 1 without a saved duration or decoded
 /// times, for a clip of one frame, and when the average is not positive. Unlike Tracker, which loses a movie's last
 /// frames when they are reordered (#209), the end frame can be any decoded frame, and the present clip is used.
+[[nodiscard]] double
+movieTimeScale(std::optional<double> savedFrameDurationMs, const model::ClipTimeline& clip, std::span<const double> frameTimes);
+/// The same factor for a legacy clip.
 [[nodiscard]] double movieTimeScale(std::optional<double> savedFrameDurationMs, const Clip& clip, std::span<const double> frameTimes);
 
 /// How MainWindow plots a movie's times: the factor, and the offset that measurementPlot adds to the stretched decoded
@@ -129,6 +152,11 @@ struct MoviePlotTiming
     double scale = 1.0;
     double offsetSeconds = 0.0;
 };
+[[nodiscard]] MoviePlotTiming moviePlotTiming(std::optional<double> savedFrameDurationMs,
+                                              const model::ClipTimeline& clip,
+                                              std::span<const double> frameTimes,
+                                              bool alignMovieToClip);
+/// The same timing for a legacy clip.
 [[nodiscard]] MoviePlotTiming
 moviePlotTiming(std::optional<double> savedFrameDurationMs, const Clip& clip, std::span<const double> frameTimes, bool alignMovieToClip);
 
