@@ -301,12 +301,16 @@ in use by any track; number fields that commit on Enter or focus-out.
 | Autotracker… | Tracks ▸ AutoTracker, basic until C6 |
 | Clicking a step on the video selects its track | With step selection in C2 (R06, [U8](upstream-delta.md)'s hit tolerance) |
 
-**Code-reading observations**, not reproduced, with no matching MoTrack or upstream issue on 2026-11-22: Tracker's
-static name dialog keeps the first track that opened it, so a later rename can act on a deleted track or check
-names in another tab; menus, undo and the Notes dialog look tracks up by name; step undo entries go stale once a
-deletion is undone. Identities rule these out in B3. B3.3 reproduces the name-dialog case against the pinned JAR
-and records it as AGENTS.md requires before the guide cites it; field commits converted with the current frame
-instead of the step's go to C2, and the tape key-frame order in `commitMagField` to C3.
+**Reproduced against the pinned JAR** ([#507](https://github.com/mgradwohl/MoTrack/issues/507), upstream
+[tracker#111](https://github.com/OpenSourcePhysics/tracker/issues/111)): Tracker's static name dialog renames through
+the panel of the first track that opened it. Once that track is deleted, a rename throws and the modal dialog cannot be
+closed. In another tab, it checks the new name against the first tab's tracks, so it accepts a duplicate. MoTrack
+renames by identity and checks names only in the document being edited.
+
+**Code-reading observations**, not reproduced, with no matching MoTrack or upstream issue on 2026-11-22: menus, undo
+and the Notes dialog look tracks up by name; step undo entries go stale once a deletion is undone. Identities rule these
+out in B3. Field commits converted with the current frame instead of the step's go to C2, and the tape key-frame order
+in `commitMagField` to C3.
 
 ## 4. Removing `LegacyProject` and the QDom writer
 
@@ -567,8 +571,8 @@ Decisions where the design left a choice, or the code differs from what it assum
   waits for C2. A preserved track shows its class, name and reference slots in the **Track** section, each live target
   as a button that selects it, a deleted one marked "(deleted)" and an unresolved name "(not found)".
 - **The dock** sits below the track list and, like it, does not float. View ▸ Inspector shows or hides it.
-- **Not done here:** the name-dialog case of §3 is not reproduced against the pinned JAR; the user guide does not cite
-  it.
+- **Name dialog:** the name-dialog case of §3 is reproduced against the pinned JAR after B3.3
+  ([#507](https://github.com/mgradwohl/MoTrack/issues/507)).
 
 **B3.4 — Typed reads everywhere else**, four PRs (after B2.4b, B2.5 and B3.2):
 - **a** the clip and calibration views and measurements, CSV and plots by `ObjectId` (`src/model/clip_view.*`,
