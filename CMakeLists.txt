@@ -35,7 +35,7 @@ if(MOTRACK_PGO_PROFILE AND NOT EXISTS "${MOTRACK_PGO_PROFILE}")
     message(FATAL_ERROR "Generate the PGO profile first: ${MOTRACK_PGO_PROFILE}")
 endif()
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets LinguistTools Concurrent Multimedia)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Widgets LinguistTools Concurrent Multimedia Network)
 include(cmake/MoTrackFFmpeg.cmake)
 include(cmake/MoTrackArchive.cmake)
 include(cmake/MoTrackTextEncoding.cmake)
@@ -61,6 +61,12 @@ target_link_libraries(motrack_library PUBLIC motrack_osp)
 # The typed Tracker document (docs/tracker-document.md): typed loaders, source edits, families, descriptors, identities,
 # ID-addressed commands and history, and the unit and name codecs. Public headers are standard-only; Qt Core is linked privately for the codecs' QChar
 # classification only.
+# The Library Browser's services (docs/library-browser.md §3): the transport over Qt Network. No Qt Gui or Widgets.
+add_library(motrack_library_service STATIC src/library_service/library_error.cpp src/library_service/qt_transport.cpp src/library_service/transport.cpp)
+target_link_libraries(motrack_library_service PUBLIC motrack_library Qt6::Core Qt6::Network)
+set_target_properties(motrack_library_service PROPERTIES AUTOMOC ON)
+target_compile_definitions(motrack_library_service PRIVATE MOTRACK_VERSION="${PROJECT_VERSION}")
+
 add_library(motrack_model STATIC src/model/codecs.cpp src/model/commands.cpp src/model/descriptors.cpp src/model/document_history.cpp
     src/model/families.cpp src/model/source_edits.cpp src/model/tracker_document.cpp src/model/tracker_loaders.cpp
     src/model/track_rows.cpp)
@@ -175,7 +181,8 @@ set_target_properties(motrack_capture PROPERTIES AUTOMOC ON)
 target_include_directories(motrack_capture PUBLIC src)
 target_link_libraries(motrack_capture PUBLIC Qt6::Widgets Qt6::Multimedia PRIVATE motrack_media motrack_project Qt6::Concurrent)
 target_link_libraries(motrack_workspace PUBLIC motrack_project motrack_input motrack_capture Qt6::Widgets PRIVATE motrack_media motrack_image_package Qt6::Concurrent)
-target_link_libraries(motrack PRIVATE motrack_workspace motrack_locale)
+# Qt Network for the Library Browser (I6); the smoke test proves a staged build loads a TLS backend.
+target_link_libraries(motrack PRIVATE motrack_workspace motrack_locale Qt6::Network)
 # One catalog per non-English locale in Tracker.getLocales(); tools/translations.py check verifies the list.
 set(motrack_ts_files
     translations/motrack_ar.ts translations/motrack_ca.ts translations/motrack_cs.ts translations/motrack_da.ts
@@ -272,7 +279,7 @@ if(MOTRACK_STAGE_DESKTOP)
     install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/motrack)
 endif()
 
-set(motrack_targets motrack_dependencies motrack_osp motrack_model motrack_library motrack_expression motrack_ode motrack_fit motrack_analysis motrack_motion motrack_project motrack_input motrack_image_package motrack_media motrack_capture motrack_workspace motrack_locale motrack motrack_java_math)
+set(motrack_targets motrack_dependencies motrack_osp motrack_model motrack_library motrack_library_service motrack_expression motrack_ode motrack_fit motrack_analysis motrack_motion motrack_project motrack_input motrack_image_package motrack_media motrack_capture motrack_workspace motrack_locale motrack motrack_java_math)
 if(MOTRACK_BUILD_FIT_STUDY)
     # Development tool for #426: not built by default, not part of coverage or the application.
     # libquadmath comes with GCC; Clang does not search GCC's own include directory.
@@ -420,6 +427,15 @@ if(BUILD_TESTING)
     add_dependencies(motrack_tests motrack_corpus_probe)
     target_compile_definitions(motrack_tests PRIVATE MOTRACK_CORPUS_PROBE="$<TARGET_FILE:motrack_corpus_probe>")
     target_link_libraries(motrack_corpus_probe PRIVATE motrack_osp motrack_library motrack_project motrack_input motrack_image_package motrack_media motrack_locale)
+    # The library services need an event loop and a loopback server: their own executable, without the Internet.
+    add_executable(motrack_library_service_tests tests/library_service/main.cpp tests/library_service/fetcher_test.cpp
+        tests/library_service/qt_transport_test.cpp)
+    target_include_directories(motrack_library_service_tests PRIVATE tests)
+    target_link_libraries(motrack_library_service_tests PRIVATE motrack_library_service motrack_locale GTest::gtest Qt6::Test)
+    target_compile_definitions(motrack_library_service_tests PRIVATE
+        MOTRACK_LIBRARY_SERVICE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/library-service")
+    add_test(NAME library_service COMMAND motrack_library_service_tests)
+    set_tests_properties(library_service PROPERTIES TIMEOUT 120)
     add_executable(motrack_workspace_tests
         tests/desktop_launch_test.cpp
         tests/workspace_shell_test.cpp

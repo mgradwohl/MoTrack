@@ -3518,3 +3518,107 @@ TEST(LibraryAccessLimits, MatchTheDesignsTable)
 }
 
 } // namespace
+
+namespace
+{
+
+CheckedTarget webTarget(const char* text)
+{
+    const auto decision = decideAccess(Origin::user(), TargetReference::userString(text), Purpose::Browse, {});
+    return std::get<Allowed>(decision).target;
+}
+
+TEST(LibraryAccessPolicy, AResolvedAddressHasTheClassOfItsSpelling)
+{
+    const std::vector<std::pair<const char*, std::optional<AddressClass>>> cases = {
+        {"93.184.216.34", AddressClass::Public},
+        {"127.0.0.1", AddressClass::Private},
+        {"10.1.2.3", AddressClass::Private},
+        {"172.16.0.1", AddressClass::Private},
+        {"172.32.0.1", AddressClass::Public},
+        {"192.168.1.1", AddressClass::Private},
+        {"169.254.1.1", AddressClass::Private},
+        {"100.64.0.1", AddressClass::Private},
+        {"100.128.0.1", AddressClass::Public},
+        {"0.0.0.0", AddressClass::Private},
+        {"2606:2800:220:1:248:1893:25c8:1946", AddressClass::Public},
+        {"::1", AddressClass::Private},
+        {"::", AddressClass::Private},
+        {"fe80::1%eth0", AddressClass::Private},
+        {"fe80::1%12", AddressClass::Private},
+        {"fd00::1", AddressClass::Private},
+        {"::ffff:192.168.1.1", AddressClass::Private},
+        {"::ffff:93.184.216.34", AddressClass::Public},
+        {"64:ff9b::10.0.0.1", AddressClass::Private},
+        {"", std::nullopt},
+        {"localhost", std::nullopt},
+        {"example.org", std::nullopt},
+        {"[::1]", std::nullopt},
+        {"1.2.3.4.5", std::nullopt},
+        {"::g", std::nullopt},
+    };
+    for (const auto& [address, expected] : cases)
+    {
+        EXPECT_EQ(library::addressClass(address), expected) << address;
+    }
+}
+
+TEST(LibraryAccessPolicy, ANameThatResolvesToAPrivateAddressIsJudgedAsAPrivateHost)
+{
+    const auto named = webTarget("https://intranet.example.org/a.xml");
+    const auto plain = webTarget("http://192.168.1.2/a.xml");
+    const auto remote = Origin::remoteDocument(webTarget("https://other.example.net/c.xml"), AddressClass::Public);
+    const auto ownPrivate = Origin::remoteDocument(webTarget("https://intranet.example.org/c.xml"), AddressClass::Private);
+    const auto ownPublic = Origin::remoteDocument(webTarget("https://intranet.example.org/c.xml"), AddressClass::Public);
+    const auto overHttps = Origin::remoteDocument(webTarget("https://intranet.example.org/c.xml"), AddressClass::Private);
+    Consents consents;
+    Consents consented;
+    consented.grant(ConsentKind::PrivateHost, "intranet.example.org");
+
+    const auto allowed = [](const Decision& decision)
+    {
+        return std::holds_alternative<Allowed>(decision);
+    };
+    // A public address is allowed for everyone; so is any address of a host that is private as spelled.
+    for (const auto& origin : {Origin::user(), Origin::localDocument(), remote, Origin::unrecordedRemoteDocument()})
+    {
+        EXPECT_TRUE(allowed(library::decideResolvedAddress(origin, named, AddressClass::Public, consents)));
+        EXPECT_TRUE(allowed(library::decideResolvedAddress(origin, plain, AddressClass::Private, consents)));
+    }
+    // A private address of a public name: the row "Private host".
+    EXPECT_TRUE(allowed(library::decideResolvedAddress(Origin::user(), named, AddressClass::Private, consents)));
+    EXPECT_EQ(library::decideResolvedAddress(Origin::localDocument(), named, AddressClass::Private, consents),
+              Decision(ConsentNeeded{.kind = ConsentKind::PrivateHost, .host = "intranet.example.org"}));
+    EXPECT_TRUE(allowed(library::decideResolvedAddress(Origin::localDocument(), named, AddressClass::Private, consented)));
+    EXPECT_EQ(library::decideResolvedAddress(remote, named, AddressClass::Private, consented),
+              Decision(Refused{.reason = RefusalReason::PrivateHost}));
+    EXPECT_EQ(library::decideResolvedAddress(Origin::unrecordedRemoteDocument(), named, AddressClass::Private, consented),
+              Decision(Refused{.reason = RefusalReason::PrivateHost}));
+    // Its own host, but only when the document itself came from a private address.
+    EXPECT_TRUE(allowed(library::decideResolvedAddress(ownPrivate, named, AddressClass::Private, consents)));
+    EXPECT_EQ(library::decideResolvedAddress(ownPublic, named, AddressClass::Private, consents),
+              Decision(Refused{.reason = RefusalReason::PrivateHost}));
+    EXPECT_EQ(library::decideResolvedAddress(Origin::redirect(webTarget("https://intranet.example.org/c.xml"), AddressClass::Public),
+                                             named,
+                                             AddressClass::Private,
+                                             consents),
+              Decision(Refused{.reason = RefusalReason::PrivateHost}));
+    EXPECT_TRUE(allowed(library::decideResolvedAddress(
+        Origin::redirect(webTarget("https://intranet.example.org/c.xml"), AddressClass::Private), named, AddressClass::Private, consents)));
+    // Never plain http: from content that came over https:.
+    Consents plainHttp;
+    plainHttp.grant(ConsentKind::PlainHttp, "intranet.example.org");
+    const auto plainNamed =
+        std::get<Allowed>(
+            decideAccess(Origin::user(), TargetReference::userString("http://intranet.example.org/a"), Purpose::Browse, plainHttp))
+            .target;
+    EXPECT_EQ(library::decideResolvedAddress(overHttps, plainNamed, AddressClass::Private, plainHttp),
+              Decision(Refused{.reason = RefusalReason::InsecureDowngrade}));
+    // Only web targets are connected to.
+    const auto localDecision = decideAccess(Origin::user(), TargetReference::userString("C:/Users/a.trk"), Purpose::Open, {});
+    ASSERT_TRUE(allowed(localDecision));
+    EXPECT_EQ(library::decideResolvedAddress(Origin::user(), std::get<Allowed>(localDecision).target, AddressClass::Public, consents),
+              Decision(Refused{.reason = RefusalReason::UnsupportedScheme}));
+}
+
+} // namespace

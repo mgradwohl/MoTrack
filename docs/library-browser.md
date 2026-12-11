@@ -2,14 +2,14 @@
 
 This is the design and implementation plan for slice I6 of wave 3 in the
 [full-port plan](migration-plan.md#implementation-order-and-exit-gates): "Library Browser network, search and cache
-(L1)", requirement R24. **Status:** designed ([PR #410](https://github.com/mgradwohl/MoTrack/pull/410)). Four of its
+(L1)", requirement R24. **Status:** designed ([PR #410](https://github.com/mgradwohl/MoTrack/pull/410)). Six of its
 slices are implemented: the access policy of §4 (I6.1, [PR #432](https://github.com/mgradwohl/MoTrack/pull/432)), the
-description HTML sanitizer and page readers (I6.2, [PR #511](https://github.com/mgradwohl/MoTrack/pull/511)), the search grammar (I6.3) and content
-kinds, file names and ComPADRE query encoding (I6.4, [PR #515](https://github.com/mgradwohl/MoTrack/pull/515)); nothing in the
-application uses them yet. The maintainer accepted
-every recommendation of §11. MoTrack has the Qt-free collection
-model of slice L1 ([library collections](library-collections.md), `src/library/`, merged) and no network code, no
-cache, no search service and no browser window. Sections 2 to 10 describe the intended design in the present tense; names
+description HTML sanitizer and page readers (I6.2, [PR #511](https://github.com/mgradwohl/MoTrack/pull/511)), the search grammar (I6.3), content
+kinds, file names and ComPADRE query encoding (I6.4, [PR #515](https://github.com/mgradwohl/MoTrack/pull/515)) and the
+transport with address pinning (I6.5a and I6.5b, [PR #519](https://github.com/mgradwohl/MoTrack/pull/519)); nothing in
+the application uses them yet. The maintainer accepted every recommendation of §11. MoTrack has the Qt-free collection
+model of slice L1 ([library collections](library-collections.md), `src/library/`, merged) and the transport of
+`motrack_library_service`, and no cache, no search service and no browser window. Sections 2 to 10 describe the intended design in the present tense; names
 of new types, files and CMake targets are proposals. §10 says which existing files each slice edits.
 
 The reference is the source of Tracker 6.3.5: OSP
@@ -461,6 +461,53 @@ they are not decisions of the maintainer. The [guide](library-collections.md#acc
 - **Documents in I6.5a.** A document's base path comes from its final URL, like its origin. The transport resolves
   a `Location` by RFC 3986 and then uses `redirectLocation`.
 
+**As implemented and measured in I6.5a and I6.5b.** Qt 6.8.3 on Windows, with Schannel, against servers on the loopback
+interface (`tests/library_service/`); CI runs the same tests on macOS and Linux. HTTP/2 was not measured: no test
+server speaks it.
+
+- **Layers.** `QtTransport` makes one request for a `CheckedTarget` on its own I/O thread; `Fetcher` wraps any
+  transport and decides redirects with `decideAccess`, the status, the size bound and the length rules. The
+  receiver sees only the last response and its `finalTarget`. Tests of everything above the adapter use the scripted
+  `tests/fake_transport.hpp`.
+- **The URL check** is `requestUrl`: the target's `location()` read by `QUrl` in strict mode, with the scheme, host,
+  port, path and query compared as the two points above require. An archive member is never part of a request.
+- **On the wire** a path reaches the server as `QUrl` writes it, with one more change: Qt's HTTP layer removes `.`
+  and `..` segments (RFC 3986 §5.2.4), also those that `QUrl` decoded from `%2E`; empty segments stay. That cannot
+  change the scheme, host or port that the policy checked, and the target recorded is the checked one. The tests
+  assert the exact request target for escapes of either case, non-ASCII bytes, and empty and dot segments.
+- **Headers.** A request carries exactly `Host`, `Connection`, `Accept-Encoding`, `Accept-Language: *` and
+  `User-Agent: MoTrack/<version>`, and `Accept-Encoding: identity` for a download. Telling Qt to skip its cache would
+  add `Cache-Control` and `Pragma`; the manager has no cache, so nothing is stored either way.
+- **Credentials.** Without `QNetworkRequest::AuthenticationReuseAttribute` set to `Manual`, Qt answered an `NTLM` or
+  `Negotiate` challenge by itself: it sent an NTLM negotiate message from the signed-in session, repeatedly (over 60
+  requests in 3 seconds against a server that kept answering 401). With it, a server or a proxy that asks with
+  `NTLM`, `Negotiate`, `Basic` or `Digest` gets one request and no `Authorization` or `Proxy-Authorization` header,
+  and the transfer ends with `Authentication` or `Proxy`. The tests fail if the attribute is removed.
+- **Redirects.** The adapter resolves a `Location` with `QUrl::resolved` and ends the transfer with `RedirectNotWeb`
+  when the result is not http(s), and with `Protocol` when the `Location` is not a URL (a UNC path); `Fetcher` then
+  decides the rest, with the redirecting response's origin and fetch-time class. A scheme the policy does not know,
+  such as `data:`, is refused as `UnsupportedScheme` before the redirect rule.
+- **Pinning (I6.5b).** For a host name, the transport resolves the name itself and judges every address with
+  `library::decideResolvedAddress`: a private address of a name that is public as spelled is the row "Private host"
+  (allowed for the user, after the user's consent for a local document, and for content from the web only from a
+  private address and for its own host). A request carries its origin for this; without one it is the strictest. A
+  refusal happens before any connection, and a local document's refusal names the consent that would allow it. The
+  request then goes to the first checked address, with the name in `Host`, in the certificate check
+  (`setPeerVerifyName`) and, measured with Schannel, in server name indication: a certificate for `pinned.test` was
+  accepted at 127.0.0.1 for that name and refused for another name at the same address. When a connection fails before
+  the request is sent, the next address is tried. The response's fetch-time class is the class of the address
+  connected to. Two limits: a pinned request does not use HTTP/2, because its `:authority` would name the address
+  and no test server speaks HTTP/2; and when a proxy applies to the URL, the proxy resolves the name, MoTrack
+  resolves nothing, and the class comes from the host's spelling, as before. An address or a listed private name is
+  not resolved for the decision, since its spelling decided already; a name such as `localhost` is resolved and
+  pinned all the same.
+- **TLS** is TLS 1.2 or later with the platform's store; no certificate error is ignored. A loopback server with a
+  committed self-signed certificate (`tests/fixtures/library-service/`) is refused, accepted when the test trusts it,
+  and refused again for another host name. The error carries the host and Qt's description of each certificate error.
+- **Time.** MoTrack's own timers, not Qt's transfer timeout: 15 s until the request is sent, which includes the TLS
+  handshake, then 30 s without a byte.
+- **Proxy.** The system's configuration, asked for each request; Qt's process-wide setting is not changed.
+
 Further rules:
 
 - **Private hosts** are `localhost` and `*.localhost`, `*.local`, a trailing-dot form of any of these, IPv4 in
@@ -472,9 +519,8 @@ Further rules:
   to a private one does not qualify, which matters for a plain-`http:` host the user consented to. A public name
   that *resolves* to a private address is the other half: I6.5b resolves names itself, applies the rule to every
   address returned, and connects to the address it checked while keeping the name for `Host` and certificate
-  verification (`QNetworkRequest::setPeerVerifyName`). Whether that works with HTTP/2 and server name
-  indication, and what can be done when a proxy resolves the name, is for I6.5b to establish; until then the
-  fetch-time class comes from the literal forms and listed names only (§12).
+  verification (`QNetworkRequest::setPeerVerifyName`); see "As implemented and measured in I6.5a and I6.5b" below for its
+  limits under HTTP/2 and behind a proxy.
 - **Redirects** are followed by MoTrack, not by the transport, at most five. A target must be `http:` or `https:`;
   every other cell of the last column is "never", including for a URL the user typed. The final URL is recorded
   and shown for a download.
@@ -908,8 +954,8 @@ Services, in the new `motrack_library_service` (Qt Core and Qt Network; tests on
 
 | Slice | Content | Edits | After | Exit |
 | --- | --- | --- | --- | --- |
-| **I6.5a** Transport | Qt Network in the build and the prerequisite probe with a TLS backend per platform; `Transport`, the Qt adapter with its scheme refusal, headers, redirects, TLS, proxy and credential rules; error values; Work offline; all requests off the GUI thread with a transfer timeout ([#420](https://github.com/mgradwohl/MoTrack/issues/420)) (`src/library_service/transport.*`, `qt_transport.*`, `library_error.*`, `tests/fake_transport.hpp`) | `tools/prereqs/*`, `.github/workflows/ci.yml` (staging), `CONTRIBUTING.md` | I6.1 | Adapter tests of §9 pass on Windows, macOS and Linux; the staged builds load a TLS backend; §12's points on TLS backends and credentials are answered in this document. |
-| **I6.5b** Address pinning | Name resolution by the transport, the private-address rule on resolved addresses, connecting to the checked address (`resolver.*`) | `src/library_service/qt_transport.*` | I6.5a | Either pinned connections are shown to work on all three platforms, with HTTP/2 and proxy behavior recorded, or the limit is recorded in §4 and §12 and the rule stays with literal forms. A negative result does not hold any other slice. |
+| **I6.5a** Transport. Implemented: [PR #519](https://github.com/mgradwohl/MoTrack/pull/519), [measurements](#access-policy) | Qt Network in the build and the prerequisite probe with a TLS backend per platform; `Transport`, the Qt adapter with its scheme refusal, headers, redirects, TLS, proxy and credential rules; error values; Work offline; all requests off the GUI thread with a transfer timeout ([#420](https://github.com/mgradwohl/MoTrack/issues/420)) (`src/library_service/transport.*`, `qt_transport.*`, `library_error.*`, `tests/fake_transport.hpp`) | `tools/prereqs/*`, `.github/workflows/ci.yml` (staging), `CONTRIBUTING.md` | I6.1 | Adapter tests of §9 pass on Windows, macOS and Linux; the staged builds load a TLS backend; §12's points on TLS backends and credentials are answered in this document. |
+| **I6.5b** Address pinning. Implemented: [PR #519](https://github.com/mgradwohl/MoTrack/pull/519), [measurements](#access-policy) | Name resolution by the transport, the private-address rule on resolved addresses, connecting to the checked address (`resolver.*`) | `src/library_service/qt_transport.*` | I6.5a | Either pinned connections are shown to work on all three platforms, with HTTP/2 and proxy behavior recorded, or the limit is recorded in §4 and §12 and the rule stays with literal forms. A negative result does not hold any other slice. |
 | **I6.6** Cache store | The content-addressed store keyed by the full normalized URL ([#419](https://github.com/mgradwohl/MoTrack/issues/419)), index, freshness, budget, two-process safety (`cache_store.*`) | — | I6.5a | Corrupt index, hash mismatch, budget and shared-folder tests pass; two URLs that differ only in the query never share an entry. |
 | **I6.7** Archive reader | `LibraryArchiveReader`: list, bounded read, verify (`archive_reader.*`) and its comparison test with `TrackerArchive` | — | I6.1 | Same verdict as `TrackerArchive` on one archive per rule taken from its source; the by-name read of an unsafe-named info page works and nothing else reads an unsafe member; nothing is written to disk; cancellable. |
 | **I6.8** Downloads | The download manager: part files, verification by content, naming, the network mark, the downloads folder and its record, kept by full URL (#419) (`download_manager.*`) | — | I6.4, I6.6, I6.7 | A cancelled or failed download leaves no destination file; every kind and every refusal is tested. |
@@ -1016,11 +1062,17 @@ before its slice is built.
   import looks in both places for that reason.
 - Qt: read from the 6.8.3 source were the headers Qt adds, the local-file, `qrc:` and `data:` handling, HTTP/2
   being allowed by default, the default redirect policy and the decompression threshold. Checked only in the
-  Windows SDK of this checkout: the module and the Schannel plugin. Not established, and the first task of I6.5a and I6.5b: the
-  macOS and Linux TLS backends and what staged builds must carry; whether Qt offers the signed-in user's
-  credentials to a server or proxy that asks for NTLM or Negotiate; whether a connection can be pinned to a
-  checked address with the right name in `Host`, server name indication and certificate verification, also under
-  HTTP/2 and behind a proxy; the exact headers under HTTP/2.
+  Windows SDK of this checkout: the module and the Schannel plugin. Established in I6.5a ([PR #519](https://github.com/mgradwohl/MoTrack/pull/519),
+  §4 "As implemented and measured in I6.5a and I6.5b"): Qt offers the signed-in user's NTLM or Negotiate credentials unless
+  the request sets `AuthenticationReuseAttribute` to `Manual`, which MoTrack does; the exact HTTP/1.1 header set;
+  that Qt removes dot segments on the wire. The TLS backends: Schannel on Windows; on Linux, Qt's OpenSSL backend,
+  which loads the system's OpenSSL 3 (`libssl3`, a deployment dependency that setup installs and `check-prereqs.sh`
+  checks); on macOS, the backend Qt's package provides. Each staged build carries Qt Network and its TLS plugins,
+  and its smoke test loads a backend and prints its name. Established in I6.5b (same PR): a connection pinned to a
+  checked address keeps the name for `Host` and certificate verification, measured with Schannel. Not established,
+  so not used: pinning under HTTP/2 (pinned requests use HTTP/1.1) and behind a proxy (the proxy resolves the name);
+  the exact headers under HTTP/2; server name indication on macOS and Linux, which CI's pinning test covers only
+  through the certificate check.
 - The existing `motrack_media` reader's interface was not read for the movie thumbnail of §8; I6.15 confirms it or
   drops movie thumbnails to a recorded difference.
 
