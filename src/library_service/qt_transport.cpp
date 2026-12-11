@@ -69,8 +69,8 @@ class SystemProxies final : public QNetworkProxyFactory
 
 bool isUnreserved(char c) noexcept
 {
-    const auto byte = static_cast<unsigned char>(c);
-    return std::isalnum(byte) != 0 || c == '-' || c == '.' || c == '_' || c == '~';
+    // ASCII only: `std::isalnum` follows the C locale, and in macOS's UTF-8 locale it takes byte 0xE9 for a letter.
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '.' || c == '_' || c == '~';
 }
 
 int hexValue(char c) noexcept

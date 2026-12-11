@@ -56,6 +56,15 @@ QByteArray fixture(const char* name)
     return file.readAll();
 }
 
+/// The committed throwaway test CA that issued the server certificates. Its key was discarded.
+QSslCertificate testCa()
+{
+    return QSslCertificate(fixture("ca-cert.pem"), QSsl::Pem);
+}
+
+/// The server certificate for `name` ("localhost" or "pinned" for pinned.test). Both are issued by the test CA as
+/// ordinary server certificates, dated from 2019-06-01: macOS refuses a self-signed server certificate, and one
+/// issued after 2019-07-01 that is valid for more than 825 days.
 QSslCertificate localhostCertificate(const std::string& name = "localhost")
 {
     return QSslCertificate(fixture((name + "-cert.pem").c_str()), QSsl::Pem);
@@ -347,7 +356,7 @@ TEST(LibraryQtTransport, RefusesACertificateItCannotVerify)
         EXPECT_EQ(recorder->body(), "");
     }
     QtTransportOptions trusting;
-    trusting.extraCertificates = {localhostCertificate()};
+    trusting.extraCertificates = {testCa()};
     // Trusted, and for this name: the server works, so the refusals above and below are the certificate's.
     {
         QtTransport transport(trusting);
@@ -537,7 +546,7 @@ TEST(LibraryQtTransport, PinsAResolvedNameAndKeepsTheNameForHostAndTheCertificat
     names.addresses = {{"pinned.test", {QHostAddress::LocalHost}}, {"wrong.test", {QHostAddress::LocalHost}}};
     QtTransportOptions options;
     options.resolve = names.resolver();
-    options.extraCertificates = {localhostCertificate("pinned")};
+    options.extraCertificates = {testCa()};
     QtTransport transport(options);
     const auto pinned = fetch(transport, local(server, "/a", "https", "pinned.test"));
     ASSERT_TRUE(waitFor(pinned));
@@ -598,19 +607,22 @@ TEST(LibraryQtTransport, TriesTheNextAddressOfANameWhenAConnectionFails)
 {
     LoopbackServer server([](const RecordedRequest&) { return plain("reached"); });
     Names names;
-    // The server listens on 127.0.0.1 only, so ::1 refuses the connection (or has no route).
+    // The server listens on 127.0.0.1 only, so ::1 refuses the connection, has no route or drops it: the first two
+    // end the attempt at once, the last at its share of the connect time.
     names.addresses = {{"pinned.test", {QHostAddress::LocalHostIPv6, QHostAddress::LocalHost}},
                        {"nowhere.test", {QHostAddress::LocalHostIPv6}}};
     QtTransportOptions options;
     options.resolve = names.resolver();
     options.connectTimeout = 3s;
+    options.idleTimeout = 5s;
     QtTransport transport(options);
     Consents consents;
     consents.grant(ConsentKind::PlainHttp, "pinned.test");
     consents.grant(ConsentKind::PlainHttp, "nowhere.test");
     const auto second = fetch(transport, local(server, "/a", "http", "pinned.test"), BodyUse::Document, MAX_BYTES, consents);
     ASSERT_TRUE(waitFor(second));
-    EXPECT_EQ(second->result(), std::nullopt) << describe(second->result());
+    EXPECT_EQ(second->result(), std::nullopt) << describe(second->result()) << "; the server had " << server.connections()
+                                              << " connections and " << server.requests().size() << " requests";
     EXPECT_EQ(second->body(), "reached");
     const auto none = fetch(transport, local(server, "/a", "http", "nowhere.test"), BodyUse::Document, MAX_BYTES, consents);
     ASSERT_TRUE(waitFor(none));
