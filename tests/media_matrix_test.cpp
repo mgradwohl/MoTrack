@@ -2402,7 +2402,9 @@ TEST(MediaMatrix, KeepsOnlyTheWholeFramesOfAMovieCutShortAndReportsTheCut)
         // 72%: inside a packet of frame 4, which the decoder filled in with frame 3.
         CutClip{.file = "h264-ts.ts", .bytes = 2707, .kept = 4, .dropped = 1},
         // 75%: inside a packet of the tables after frame 4. Frame 6 was stored before frame 4, and frame 5 is missing.
-        CutClip{.file = "mpeg2-ts-bframes.ts", .bytes = 2115, .kept = 5, .dropped = 1},
+        // Frame 4's picture has no length and nothing of the video follows it, so it is not known to be whole: its
+        // packet is filled up, but that can happen in the middle of a picture too.
+        CutClip{.file = "mpeg2-ts-bframes.ts", .bytes = 2115, .kept = 4, .dropped = 2},
         // 75%: inside the header of the second fragment.
         CutClip{.file = "h264-mp4-fragmented.mp4", .bytes = 1821, .kept = 4},
         // 90%: inside frame 6, which repeated frame 5.
@@ -2967,9 +2969,10 @@ TEST(MediaMatrix, FindsACutInEveryLayoutOfATransportStream)
             stream += QByteArray(layout.before, '\x01') + plain.sliced(at, PACKET) + QByteArray(layout.after, '\x02');
         const auto path = writeFile(temporary, QString::fromUtf8("packets-of-%1.ts").arg(length), stream);
         expectCut(path, whole, std::nullopt, 8);
-        // Inside packet 11, a table after frame 4, whose own packet is filled up, so that frame is whole.
+        // Inside packet 11, a table after frame 4. Frame 4's own packet is filled up, which does not show that its
+        // picture is whole (stuffing can come in the middle of one), so it is left out.
         ASSERT_TRUE(QFile::resize(path, (11 * length) + layout.before + 47));
-        expectCut(path, whole, cutReport(5, 1), 5);
+        expectCut(path, whole, cutReport(4, 2), 4);
         // The bytes before a packet's first byte do not show that there was to be another packet. The time of
         // frame 6 still shows that frame 5 is missing.
         ASSERT_TRUE(QFile::resize(path, (11 * length) + layout.before));
@@ -3350,6 +3353,119 @@ TEST(ContainerParts, FollowsEveryPartWithinTheLimitOfReads)
 
 // 256 KB of end codes, the smallest part there is, that lead to something else. Following them again from each one
 // would look at about two billion places.
+QByteArray hex(const char* text)
+{
+    return QByteArray::fromHex(text);
+}
+
+// Matroska can put its index, tags and seek head between clusters. A cluster cut short after them still shows the cut;
+// only the end of what follows the frames does not.
+TEST(ContainerParts, MatroskaLooksPastAnIndexBetweenClusters)
+{
+    const QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto header = hex("1a45dfa380");
+    const auto unsized = hex("1853806701ffffffffffffff");
+    const auto sized = hex("18538067010000000000ffff");         // Promises more than the file holds.
+    const auto cluster = hex("1f43b67585") + hex("e78100a380"); // A timestamp and an empty block.
+    const auto cues = hex("1c53bb6b820000");
+    const auto cutCluster = hex("1f43b6758a") + hex("e78100"); // Says 10 bytes and has 3.
+    const auto cutCues = hex("1c53bb6b8a0000");
+    struct Case
+    {
+        const char* name;
+        QByteArray bytes;
+        bool cut;
+    };
+    for (const auto& [name, bytes, cut] :
+         {Case{.name = "cluster after an index", .bytes = header + unsized + cluster + cues + cutCluster, .cut = true},
+          Case{.name = "sized, cluster after an index", .bytes = header + sized + cluster + cues + cutCluster, .cut = true},
+          Case{.name = "cut index", .bytes = header + unsized + cluster + cutCues, .cut = false},
+          Case{.name = "sized, cut index", .bytes = header + sized + cluster + cutCues, .cut = false},
+          Case{.name = "sized, whole index", .bytes = header + sized + cluster + cues, .cut = false},
+          Case{.name = "sized, clusters after an index", .bytes = header + sized + cluster + cues + cluster, .cut = true}})
+    {
+        SCOPED_TRACE(name);
+        QFile file(writeFile(temporary, "parts.mkv", bytes));
+        ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+        FileBytes check(file);
+        EXPECT_EQ(motrack::detail::partsShowCut(motrack::detail::PartsOf::Matroska, check), cut);
+        EXPECT_FALSE(check.failed());
+    }
+}
+
+namespace
+{
+/// A transport stream packet of 188 bytes, its payload filled up with zeros, after an adaptation field of `stuffing`
+/// bytes when it has one.
+QByteArray transportPacket(int id, bool startsPes, const QByteArray& payload, std::optional<int> stuffing = std::nullopt)
+{
+    QByteArray packet;
+    packet.append(char{0x47});
+    packet.append(static_cast<char>((startsPes ? 0x40 : 0) | ((id >> 8) & 0x1F)));
+    packet.append(static_cast<char>(id & 0xFF));
+    if (stuffing)
+    {
+        packet.append(char{0x30});
+        packet.append(static_cast<char>(*stuffing + 1));
+        packet.append(char{0x00});
+        packet.append(QByteArray(*stuffing, '\xFF'));
+    }
+    else
+    {
+        packet.append(char{0x10});
+    }
+    packet.append(payload.first(std::min(payload.size(), 188 - packet.size())));
+    packet.append(QByteArray(188 - packet.size(), '\0'));
+    return packet;
+}
+
+/// The start of a video PES packet that gives its length, or none.
+QByteArray pesStart(int length = 0)
+{
+    return hex("000001e0") + QByteArray(1, static_cast<char>(length >> 8)) + QByteArray(1, static_cast<char>(length & 0xFF)) +
+           hex("800000");
+}
+} // namespace
+
+// The video's last picture is whole only when its PES packet is known to be: by its length, or because the packet that
+// the file ends in starts the next one. Bytes that fill up a packet can come in the middle of a picture.
+TEST(TransportStreamTail, StuffingDoesNotShowThatThePictureIsWhole)
+{
+    constexpr int VIDEO = 0x100;
+    constexpr int AUDIO = 0x101;
+    const auto others = transportPacket(0, true, {}).repeated(3);
+    // A picture in an unsized PES packet, whose second small packet is filled up although it goes on.
+    const auto picture = transportPacket(VIDEO, true, pesStart()) + transportPacket(VIDEO, false, {}, 40);
+    const auto partial = [](int id, bool startsPes)
+    {
+        return transportPacket(id, startsPes, {}).first(20);
+    };
+    struct Case
+    {
+        const char* name;
+        QByteArray bytes;
+        bool cut;
+        bool whole;
+    };
+    for (const auto& [name, bytes, cut, whole] :
+         {Case{.name = "goes on in the cut packet", .bytes = others + picture + partial(VIDEO, false), .cut = true, .whole = false},
+          Case{.name = "the next one starts", .bytes = others + picture + partial(VIDEO, true), .cut = true, .whole = true},
+          Case{.name = "cut in another stream", .bytes = others + picture + partial(AUDIO, true), .cut = true, .whole = false},
+          Case{.name = "sized and complete",
+               .bytes = others + transportPacket(VIDEO, true, pesStart(178)) + partial(AUDIO, true),
+               .cut = true,
+               .whole = true},
+          Case{.name = "sized and short", .bytes = others + transportPacket(VIDEO, true, pesStart(400)), .cut = true, .whole = false},
+          Case{.name = "ends after a whole packet", .bytes = others + picture, .cut = false, .whole = true}})
+    {
+        SCOPED_TRACE(name);
+        const auto tail = motrack::detail::checkTransportStreamTail(bytes, VIDEO);
+        EXPECT_EQ(tail.cut, cut);
+        EXPECT_EQ(tail.lastPictureWhole, whole);
+    }
+}
+
 TEST(ProgramStreamTail, ChecksNoPlaceTwice)
 {
     constexpr qsizetype PLACES = 65'536;

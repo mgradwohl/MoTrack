@@ -424,7 +424,9 @@ std::expected<EbmlElement, EbmlError> ebmlElement(FileBytes& file, qint64 at)
 /// Matroska and WebM. The file holds one segment, whose frames are in clusters, with its index and tags before or
 /// after them. A segment normally gives its size. When the file ends before that, or when the segment or a cluster
 /// was never given a size, this reads the elements to the end of the file, from `indexed` on if a cluster is there
-/// (the one with the last key frame). Once the index or tags after the clusters have started, no frames are missing.
+/// (the one with the last key frame). The index, tags and seek head can also come between clusters, so a complete one
+/// is passed over; only when the file ends in or right after such an element that follows the clusters are no frames
+/// missing.
 bool matroskaMovieCut(FileBytes& file, std::optional<qint64> indexed)
 {
     constexpr quint32 EBML_HEADER = 0x1A45DFA3;
@@ -456,6 +458,8 @@ bool matroskaMovieCut(FileBytes& file, std::optional<qint64> indexed)
         }
     }
     bool clusters = false;
+    // The last element was one of OTHER, after clusters: if the file ends there, it is in what follows the frames.
+    bool afterFrames = false;
     while (at < file.size())
     {
         const auto element = ebmlElement(file, at);
@@ -470,11 +474,12 @@ bool matroskaMovieCut(FileBytes& file, std::optional<qint64> indexed)
                 std::ranges::any_of(WITH_FRAMES,
                                     [&start](QByteArrayView id)
                                     { return id.startsWith(QByteArrayView(start).first(std::min(id.size(), start.size()))); });
-            return promisesMore || (clusters && element.error() == EbmlError::Incomplete && startsFrames);
+            return (promisesMore && !afterFrames) || (clusters && element.error() == EbmlError::Incomplete && startsFrames);
         }
         if (element->id == CLUSTER)
         {
             clusters = true;
+            afterFrames = false;
             if (!element->end)
             {
                 at = element->content;
@@ -485,7 +490,11 @@ bool matroskaMovieCut(FileBytes& file, std::optional<qint64> indexed)
         {
             if (clusters)
             {
-                return false;
+                afterFrames = true;
+                if (!element->end || *element->end > file.size())
+                {
+                    return false; // The file ends inside what follows the frames.
+                }
             }
         }
         else if (!std::ranges::contains(IN_CLUSTER, element->id))
@@ -502,7 +511,7 @@ bool matroskaMovieCut(FileBytes& file, std::optional<qint64> indexed)
         }
         at = *element->end;
     }
-    return promisesMore;
+    return promisesMore && !afterFrames;
 }
 
 /// AVI. The frames are in a list that gives its size, and an OpenDML file has several, each in its own RIFF list.
@@ -703,102 +712,12 @@ bool programStreamCut(FileBytes& file)
     return detail::checkProgramStreamTail(tail).cut;
 }
 
-/// MPEG transport stream: packets of one size, which each start with the same byte. They carry larger (PES) packets,
-/// usually one for each picture, which can give their length. The file is cut short when it ends inside a small
-/// packet, or when the last PES packet of the video is shorter than it says. A picture is filled up to the end of
-/// its last small packet, so the last picture is known to be whole when that packet is filled up. Otherwise it may
-/// go on in the part that is missing.
+/// MPEG transport stream: its last 256 KiB decide (detail::checkTransportStreamTail).
 ContainerEnd transportStreamEnd(FileBytes& file, int videoId)
 {
-    constexpr qsizetype PACKET = 188;
-    constexpr qsizetype PACKET_HEADER = 4;
-    constexpr qsizetype PES_START = 6; // Start code, stream and length, which does not count these bytes.
-    struct Layout
-    {
-        qsizetype size = 0;
-        /// How many bytes come before the packet itself.
-        qsizetype prefix = 0;
-    };
-    // Plain packets, packets after a timestamp (Blu-ray and AVCHD), and packets followed by a checksum.
-    constexpr std::array LAYOUTS{Layout{.size = 188}, Layout{.size = 192, .prefix = 4}, Layout{.size = 204}};
-    constexpr char SYNC = 0x47;
-    constexpr int CHECKED = 5;
-    constexpr int FEWEST = 3;
     constexpr qint64 TAIL = qint64{256} * 1024;
-    const auto bytes = file.read(std::max<qint64>(0, file.size() - TAIL), TAIL);
-    const QByteArrayView view(bytes);
-    const auto packetsEndAt = [view](qsizetype end, const Layout& layout)
-    {
-        int found = 0;
-        for (auto at = end - layout.size; at >= 0 && found < CHECKED; at -= layout.size)
-        {
-            if (view.at(at + layout.prefix) != SYNC)
-            {
-                return false;
-            }
-            ++found;
-        }
-        return found >= FEWEST;
-    };
-    // Whether the packet is filled up with bytes that mean nothing, which a picture's last packet is.
-    const auto filledUp = [](QByteArrayView packet)
-    {
-        constexpr qsizetype FIELD = 5; // After the header and the adaptation field's length.
-        if ((byteAt(packet, 3) & 0x20U) == 0)
-        {
-            return false;
-        }
-        const auto length = static_cast<qsizetype>(byteAt(packet, 4));
-        if (length == 0)
-        {
-            return true;
-        }
-        const auto flags = byteAt(packet, FIELD);
-        // The flags, two clock references and a countdown. With private data or an extension, which have lengths
-        // of their own, this does not look further and takes the packet as not filled up.
-        const qsizetype used = 1 + ((flags & 0x10U) != 0 ? 6 : 0) + ((flags & 0x08U) != 0 ? 6 : 0) + ((flags & 0x04U) != 0 ? 1 : 0);
-        return (flags & 0x03U) == 0 && used < length;
-    };
-    for (const auto& layout : LAYOUTS)
-    {
-        for (qsizetype rest = 0; rest < layout.size; ++rest)
-        {
-            const auto end = view.size() - rest;
-            if (!packetsEndAt(end, layout))
-            {
-                continue;
-            }
-            // Back to where the last PES packet of the video starts, counting its bytes.
-            std::optional<bool> lastFilledUp;
-            qsizetype held = 0;
-            for (auto at = end - layout.size; at >= 0; at -= layout.size)
-            {
-                const auto packet = view.sliced(at + layout.prefix, PACKET);
-                const auto id = static_cast<int>(((byteAt(packet, 1) & 0x1FU) << 8U) | byteAt(packet, 2));
-                if (id != videoId || (byteAt(packet, 3) & 0x10U) == 0)
-                {
-                    continue; // Another stream, or no data.
-                }
-                lastFilledUp = lastFilledUp.value_or(filledUp(packet));
-                const auto skipped = (byteAt(packet, 3) & 0x20U) != 0 ? 1 + static_cast<qsizetype>(byteAt(packet, PACKET_HEADER)) : 0;
-                const auto data = packet.sliced(std::min(PACKET_HEADER + skipped, PACKET));
-                held += data.size();
-                if ((byteAt(packet, 1) & 0x40U) != 0)
-                {
-                    // A length of 0 means that none is given, as is usual for video.
-                    const auto length = data.size() < PES_START ? 0 : static_cast<qsizetype>(qFromBigEndian<quint16>(data.data() + 4));
-                    if (length > 0 && held < PES_START + length)
-                    {
-                        return {.cut = true, .lastFrameWhole = false};
-                    }
-                    break;
-                }
-            }
-            const bool startsAnother = rest > layout.prefix && view.at(end + layout.prefix) == SYNC;
-            return {.cut = startsAnother, .lastFrameWhole = lastFilledUp.value_or(false)};
-        }
-    }
-    return {};
+    const auto tail = detail::checkTransportStreamTail(file.read(std::max<qint64>(0, file.size() - TAIL), TAIL), videoId);
+    return {.cut = tail.cut, .lastFrameWhole = tail.lastPictureWhole};
 }
 
 } // namespace
@@ -868,6 +787,95 @@ bool partsShowCut(PartsOf container, FileBytes& file)
         return flashMovieCut(file, std::nullopt);
     }
     return false;
+}
+
+TransportStreamTail checkTransportStreamTail(QByteArrayView view, int videoId)
+{
+    constexpr qsizetype PACKET = 188;
+    constexpr qsizetype PACKET_HEADER = 4;
+    constexpr qsizetype PES_START = 6; // Start code, stream and length, which does not count these bytes.
+    struct Layout
+    {
+        qsizetype size = 0;
+        /// How many bytes come before the packet itself.
+        qsizetype prefix = 0;
+    };
+    // Plain packets, packets after a timestamp (Blu-ray and AVCHD), and packets followed by a checksum.
+    constexpr std::array LAYOUTS{Layout{.size = 188}, Layout{.size = 192, .prefix = 4}, Layout{.size = 204}};
+    constexpr char SYNC = 0x47;
+    constexpr int CHECKED = 5;
+    constexpr int FEWEST = 3;
+    const auto packetsEndAt = [view](qsizetype end, const Layout& layout)
+    {
+        int found = 0;
+        for (auto at = end - layout.size; at >= 0 && found < CHECKED; at -= layout.size)
+        {
+            if (view.at(at + layout.prefix) != SYNC)
+            {
+                return false;
+            }
+            ++found;
+        }
+        return found >= FEWEST;
+    };
+    const auto packetId = [](QByteArrayView packet)
+    {
+        return static_cast<int>(((byteAt(packet, 1) & 0x1FU) << 8U) | byteAt(packet, 2));
+    };
+    const auto startsPes = [](QByteArrayView packet)
+    {
+        return (byteAt(packet, 1) & 0x40U) != 0;
+    };
+    for (const auto& layout : LAYOUTS)
+    {
+        for (qsizetype rest = 0; rest < layout.size; ++rest)
+        {
+            const auto end = view.size() - rest;
+            if (!packetsEndAt(end, layout))
+            {
+                continue;
+            }
+            // Back to where the last PES packet of the video starts, counting its bytes.
+            bool pesComplete = false;
+            qsizetype held = 0;
+            for (auto at = end - layout.size; at >= 0; at -= layout.size)
+            {
+                const auto packet = view.sliced(at + layout.prefix, PACKET);
+                if (packetId(packet) != videoId || (byteAt(packet, 3) & 0x10U) == 0)
+                {
+                    continue; // Another stream, or no data.
+                }
+                const auto skipped = (byteAt(packet, 3) & 0x20U) != 0 ? 1 + static_cast<qsizetype>(byteAt(packet, PACKET_HEADER)) : 0;
+                const auto data = packet.sliced(std::min(PACKET_HEADER + skipped, PACKET));
+                held += data.size();
+                if (startsPes(packet))
+                {
+                    // A length of 0 means that none is given, as is usual for video.
+                    const auto length = data.size() < PES_START ? 0 : static_cast<qsizetype>(qFromBigEndian<quint16>(data.data() + 4));
+                    if (length > 0 && held < PES_START + length)
+                    {
+                        return {.cut = true, .lastPictureWhole = false};
+                    }
+                    pesComplete = length > 0;
+                    break;
+                }
+            }
+            // The file ends inside a packet when another starts after the last whole one.
+            const auto partial = view.sliced(end);
+            const bool startsAnother = rest > layout.prefix && view.at(end + layout.prefix) == SYNC;
+            if (!startsAnother)
+            {
+                return {};
+            }
+            // A video PES packet starts with a picture, so the last picture is whole once its PES packet is: when it
+            // gave its length and all of it is here, or when the packet that the file ends in starts the next one.
+            // Bytes that fill up a packet (stuffing) prove nothing, because they may come in the middle of a picture.
+            const auto next = partial.sliced(layout.prefix);
+            const bool nextStarts = next.size() >= 3 && packetId(next) == videoId && startsPes(next);
+            return {.cut = true, .lastPictureWhole = pesComplete || nextStarts};
+        }
+    }
+    return {};
 }
 
 ProgramStreamTail checkProgramStreamTail(QByteArrayView tail)

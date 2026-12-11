@@ -211,6 +211,19 @@ struct ProgramStreamTail
 /// parts lead to its end or beyond it decides. The start codes of these parts cannot occur in video.
 [[nodiscard]] ProgramStreamTail checkProgramStreamTail(QByteArrayView tail);
 
+struct TransportStreamTail
+{
+    /// The file ends inside a packet, or inside the video's last PES packet, whose length says so.
+    bool cut = false;
+    /// If so, the video's last picture is still known to be whole.
+    bool lastPictureWhole = true;
+};
+
+/// Whether the last bytes of an MPEG transport stream show that the file was cut short (#415), for the video in
+/// packets with this ID. Its packets have one size and each start with the same byte; they carry larger (PES) packets,
+/// one or more for each picture, which can give their length.
+[[nodiscard]] TransportStreamTail checkTransportStreamTail(QByteArrayView tail, int videoId);
+
 /// A frame at or just before the end of a movie, as far as it matters to whether the frame is shown (#415).
 struct EndFrame
 {
