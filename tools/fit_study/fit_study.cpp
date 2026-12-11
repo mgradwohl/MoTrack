@@ -194,8 +194,9 @@ std::optional<std::pair<Quad, std::array<Quad, 3>>> solve(const Case& c, const s
 }
 
 /// Whether double parameters can reach this point: exp(b x) must not overflow a double at any x (MoTrack evaluates
-/// A*exp(B*x) in double), and A must be a finite double that has not underflowed. A lower sum of squares that only
-/// binary128 can reach would mark fits wrong that no double fit can improve.
+/// A*exp(B*x) in double), and A must be a finite double that does not round to 0. Subnormal A count, because MoTrack
+/// stores them too (#512 review). A lower sum of squares that only binary128 can reach would mark fits wrong that no
+/// double fit can improve.
 bool reachable(const Case& c, Quad b, Quad a)
 {
     constexpr Quad LOG_MAX = 709.78Q; // just below log(DBL_MAX)
@@ -203,7 +204,7 @@ bool reachable(const Case& c, Quad b, Quad a)
         if (b * static_cast<Quad>(x) > LOG_MAX)
             return false;
     return a == 0 || (fabsq(a) <= static_cast<Quad>(std::numeric_limits<double>::max()) &&
-                      fabsq(a) >= static_cast<Quad>(std::numeric_limits<double>::min()));
+                      fabsq(a) >= static_cast<Quad>(std::numeric_limits<double>::denorm_min()));
 }
 
 /// `solve` at rate `b`. A free A is solved with the basis exp(b (x - x0)) so that large x do not overflow, then
@@ -661,6 +662,18 @@ int checkReference(std::ostream& out)
         mismatches += ok ? 0 : 1;
         out << "# check exact A, B and C free: B " << number(gotRate) << ", SS " << number(ref.ss) << ' ' << (ok ? "ok" : "MISMATCH")
             << '\n';
+    }
+    // A subnormal A is reachable (#512 review): exact data of 1e-310 exp(0.7 x) + 1 for x from 1000 to 1010 have their
+    // minimum at B = 0.7, where A is subnormal and A exp(B x) is about 1e-6 to 1e-3. It is a rate, not the edge.
+    {
+        Case c;
+        c.x = linspace(1000, 1010, 11);
+        c.y = curve(c.x, 1e-310, 0.7, 1);
+        const auto ref = reference(c);
+        const auto gotRate = static_cast<double>(ref.parameters[1]);
+        const bool ok = ref.found && !ref.limit && !ref.unstorable && std::abs(gotRate - 0.7) <= 1e-6 && ref.ss <= 1e-24Q;
+        mismatches += ok ? 0 : 1;
+        out << "# check subnormal A: B " << number(gotRate) << ", SS " << number(ref.ss) << ' ' << (ok ? "ok" : "MISMATCH") << '\n';
     }
     // A limit: a single step at x = 0 is fitted exactly only by infinitely fast decay, which every finite rate misses.
     {

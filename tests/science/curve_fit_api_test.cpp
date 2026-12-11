@@ -3925,7 +3925,8 @@ TEST(CurveFit, CorrectedExponentialRefitOfAFittedResultStaysFitted)
     // A start that is already at the minimum cannot be improved, but it is a fit like any other (#426, maintainer
     // decision of 2026-12-11). Refitting a Fitted result from its own values must not turn it into NotImproved. In units
     // of 1e6 for x, the minimizers' steps in B cannot improve even on the guess from scratch, which was NotImproved
-    // before. Scaling x leaves A and C as they are and divides B by the unit, so the fit in units of 1 checks it.
+    // before. Scaling x leaves A and C as they are and divides B by the unit, so the fit in units of 1 checks that it is
+    // consistent; its accuracy rests on the 50- and 60-digit references of the other tests.
     for (const double start : {0.0, 20.0, 100.0})
     {
         for (const double perUnit : {-1.5, 0.8})
@@ -4008,6 +4009,71 @@ TEST(CurveFit, CorrectedExponentialFitsTinyGapsOfXAsTheirUnitsOfOne)
                 EXPECT_NEAR(result->parameters[1] * unit / plain.parameters[1], 1, 1e-6);
                 EXPECT_NEAR(result->parameters[2] / plain.parameters[2], 1, 1e-6);
             }
+        }
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialReturnsWithAHugeFixedAOnTinyData)
+{
+    // The slowest rate the guess tries with A fixed is 0.01 of the range of y over |A|. For |A| / range of y above about
+    // 1e322 it underflowed to 0, and the search never ended without a cancellation (#512 review). No rate can make such a
+    // curve fit these data, so there is no Fitted result, but the fit must return.
+    struct Case
+    {
+        double magnitude;
+        std::vector<double> y;
+    };
+    const std::vector<Case> cases{{.magnitude = 1e300, .y = {0, 1e-25, 3e-25, 2e-25}},
+                                  {.magnitude = -1e300, .y = {0, 1e-25, 3e-25, 2e-25}},
+                                  {.magnitude = 1e100, .y = {0, 1e-300, 3e-300}}};
+    for (const Case& c : cases)
+    {
+        SCOPED_TRACE(testing::Message() << c.magnitude << ' ' << c.y.size());
+        for (const FitStart start : {FitStart::FromScratch, FitStart::FromCurrent})
+        {
+            FitOptions settings = options(FitDialect::Corrected, start);
+            settings.fixed = {true, false, false};
+            const FitResult result = fitCurve(exponentialWith({c.magnitude, -1, 0}), grid(0, 1, c.y.size()), c.y, settings);
+            EXPECT_NE(result.status, FitStatus::Fitted);
+            ASSERT_EQ(result.parameters.size(), 3U);
+            EXPECT_EQ(result.parameters[0], c.magnitude);
+        }
+    }
+}
+
+TEST(CurveFit, CorrectedExponentialWithAFixedLevelFitsAtAnySizeOfY)
+{
+    // With A or C fixed, the checks used the stored curve's sum of squares, which overflows for y near 1e160 and loses its
+    // precision far below 1: right fits were refused (#512 review). Scaling y scales A and C and leaves B, so the fit at
+    // a scale of 1 checks the others.
+    const auto x = grid(0, 0.1, 25);
+    std::vector<double> plainY;
+    plainY.reserve(x.size());
+    for (const double value : x)
+    {
+        plainY.push_back((3 * std::exp(-1.5 * value)) - 2);
+    }
+    plainY = wiggle(plainY, 0.01);
+    for (const std::size_t which : {0U, 2U})
+    {
+        FitOptions settings = options(FitDialect::Corrected, FitStart::FromScratch);
+        settings.fixed = {which == 0, false, which == 2};
+        const FitResult plain = fitCurve(exponentialWith({3, -1.2, -2}), x, plainY, settings);
+        ASSERT_EQ(plain.status, FitStatus::Fitted);
+        for (const double scale : {1e-180, 1e-160, 1e160, 1e170, 1e180})
+        {
+            SCOPED_TRACE(testing::Message() << "fixed " << which << ", scale " << scale);
+            std::vector<double> y = plainY;
+            for (double& value : y)
+            {
+                value *= scale;
+            }
+            const FitResult result = fitCurve(exponentialWith({3 * scale, -1.2, -2 * scale}), x, y, settings);
+            EXPECT_EQ(result.status, FitStatus::Fitted);
+            ASSERT_EQ(result.parameters.size(), 3U);
+            EXPECT_NEAR(result.parameters[0] / scale / plain.parameters[0], 1, 1e-6);
+            EXPECT_NEAR(result.parameters[1] / plain.parameters[1], 1, 1e-6);
+            EXPECT_NEAR(result.parameters[2] / scale / plain.parameters[2], 1, 1e-6);
         }
     }
 }

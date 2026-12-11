@@ -155,7 +155,9 @@ Otherwise Corrected keeps the start (`FitStatus::NotImproved`), or the lower val
 convergence (`FitStatus::NotConverged`, such as a Gaussian fitted to a valley, whose best width is
 unbounded). In both cases it estimates no uncertainty. An Exponential whose start the minimizers cannot improve is
 checked like their results: if the start is already at the nearest minimum, such as a refit of a `Fitted` result or an
-exact guess, and passes the checks below, it is `Fitted` (#426, maintainer decision of 2026-12-11). The finite-difference derivatives (steps
+exact guess, and passes the checks below, it is `Fitted` (#426, maintainer decision of 2026-12-11). That includes B
+fixed at 0, where the best A + C is the mean of y: it is `Fitted` without uncertainties for A and C, which only their sum
+determines. The finite-difference derivatives (steps
 (|p|+1)/1e5) still limit both dialects in valleys whose curvatures differ by more than about 10⁸.
 
 **An Exponential with nothing fixed must also be better than the best straight line,** whatever the start. As B
@@ -224,7 +226,7 @@ that level off from below, such as a speed that approaches terminal velocity, an
   before, and the rate through Tracker's three points. **It goes up to 37 divided by a gap between different x:** the
   last one for growth, and the first one for decay. At faster rates, nothing is left of the exponential at any point
   but those at that end, so the deviation stays the same in doubles. It then refines the best rate with 60
-  golden-section steps, to about 2e-13 of its value. If the best rate is at the slow end, it refines from 0 to just
+  golden-section steps, to about 3e-13 of its value. If the best rate is at the slow end, it refines from 0 to just
   beyond that end, on both sides. The units of x and y do not matter to the guess, apart from rounding. They can
   matter to the minimizers (see below).
 - **The choice:** the rates are compared by their deviations with A and C before these are rounded. Of the rates
@@ -439,7 +441,8 @@ build/study/motrack_fit_study --out main.tsv      # options: --study users|edge|
 - **Reference.** Each fit is compared with its own minimum in binary128. For each rate the free A and C have a closed
   form. The rate is searched on a logarithmic grid of |B|·range from 10⁻¹¹ to 10⁴ on both sides, refined by golden
   section, and the limits of infinitely fast growth or decay are included. Only points that double parameters can
-  reach count: exp(B·x) may not overflow a double at any x, and A must be a finite double that has not underflowed.
+  reach count: exp(B·x) may not overflow a double at any x, and A must be a finite double that does not round to 0
+  (subnormal values count).
   Where the binary128 minimum lies beyond that, as for almost level lines far from x = 0, the reference is the best
   point on that boundary, so both runs may get such fits wrong, and only the rule against ending further from the
   minimum compares them. If the best point is on that edge, and a point beyond it is lower by more than the rule

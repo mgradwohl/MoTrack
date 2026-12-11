@@ -283,6 +283,20 @@ double scaledRmsDeviation(const Curve& curve, Session& session)
     return scale * std::sqrt(scaled / static_cast<double>(session.points.size()));
 }
 
+/// The rms of a stored curve whose sum of squares is `deviation`. That sum overflows for deviations above about 1e154,
+/// and loses its precision when it is not a normal double, so there the deviations are scaled first (#512 review: with A
+/// or C fixed, y near 1e160 refused right fits). Otherwise √(deviation / n) as before, which keeps every other result.
+double storedRms(double deviation, const Curve& curve, Session& session)
+{
+    constexpr double SMALLEST = 1e-290;
+    const double mean = deviation / static_cast<double>(session.points.size());
+    if (std::isfinite(mean) && (mean == 0 || mean >= SMALLEST))
+    {
+        return std::sqrt(mean);
+    }
+    return scaledRmsDeviation(curve, session);
+}
+
 struct UserFitOutcome
 {
     double deviation = 0.0;
@@ -1662,7 +1676,8 @@ FastLimit fastLimit(const Points& points, std::span<const double> values, const 
 /// the faster, the better, or as good. Where a search happens to end means nothing. `deviation` is the sum of squares of
 /// the stored curve and is only used when something is fixed. Otherwise the rms is the exact one at its rate. A finite
 /// limit means that there are points and that y has a range.
-bool worseThanFastLimit(const Points& points, double rate, double deviation, bool anyFixed, const FastLimit& limit, Session& session)
+bool worseThanFastLimit(
+    const Points& points, const Curve& fitted, double deviation, bool anyFixed, const FastLimit& limit, Session& session)
 {
     constexpr double EPSILON = std::numeric_limits<double>::epsilon();
     if (!std::isfinite(limit.rms))
@@ -1670,9 +1685,9 @@ bool worseThanFastLimit(const Points& points, double rate, double deviation, boo
         return false;
     }
     const auto [lowY, highY] = std::ranges::minmax(points.y);
-    const double rms =
-        anyFixed ? std::sqrt(deviation / static_cast<double>(points.size())) / (highY - lowY)
-                 : fit_detail::exponentialRmsAtRate(points.x, points.y, rate, [&session](std::size_t n) { return session.poll(n); });
+    const double rms = anyFixed ? storedRms(deviation, fitted, session) / (highY - lowY)
+                                : fit_detail::exponentialRmsAtRate(
+                                      points.x, points.y, fitted.values()[1], [&session](std::size_t n) { return session.poll(n); });
     // The allowances of `worseThanAnotherRate` for rounding.
     const double rounding = EPSILON * std::max(8.0, std::max(std::abs(lowY), std::abs(highY)) / (highY - lowY));
     return !session.stopped && !(rms < limit.rms - rounding);
@@ -1709,7 +1724,7 @@ bool fitsWithinRounding(const Points& points, const Curve& fitted, double deviat
 {
     const auto [lowY, highY] = std::ranges::minmax(points.y);
     const double rangeY = highY - lowY;
-    const double rms = anyFixed ? std::sqrt(deviation / static_cast<double>(points.size())) / rangeY
+    const double rms = anyFixed ? storedRms(deviation, fitted, session) / rangeY
                                 : fit_detail::exponentialRmsAtRate(
                                       points.x, points.y, fitted.values()[1], [&session](std::size_t n) { return session.poll(n); });
     return rms <= std::numeric_limits<double>::epsilon() * (8 + (std::max(std::abs(lowY), std::abs(highY)) / rangeY));
@@ -1987,7 +2002,7 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
                           distance.notAtMinimum ||
                           (options.start == FitStart::FromCurrent && !anyFixed
                                ? leadsToFastLimit(points, fitted.values()[1], limit, session)
-                               : worseThanFastLimit(points, fitted.values()[1], deviation, anyFixed, limit, session))))
+                               : worseThanFastLimit(points, fitted, deviation, anyFixed, limit, session))))
                 {
                     // NotConverged promises an improvement on the start, and NotImproved exactly the start. The
                     // minimizers can accept other values with the same deviation (keepBetter compares with <=), as
@@ -2039,7 +2054,7 @@ FitResult fitCurve(const FitFunction& function, std::span<const double> x, std::
             {
                 const auto [low, high] = std::ranges::minmax(points.y);
                 const double rms = anyFixed
-                                       ? std::sqrt(deviation / static_cast<double>(points.size())) / (high - low)
+                                       ? storedRms(deviation, fitted, session) / (high - low)
                                        : fit_detail::exponentialRmsAtRate(
                                              points.x, points.y, fitted.values()[1], [&session](std::size_t n) { return session.poll(n); });
                 if (!session.stopped && !rateIsDetermined(rms, limit, points.size() - fitted.free().size()))

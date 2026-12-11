@@ -632,7 +632,11 @@ bool correctedExponentialGuess(const SortedData& data,
     const auto [fastestGrowth, fastestDecay] = fit_detail::fastestExponentialRates(sx);
     // Not finite: for points that are extremely close together, the fastest rate can overflow.
     // With A fixed, the curve on almost straight data only changes by |A| * size, so a large A needs slower rates.
-    const double slowest = fixedMagnitude ? std::min(SLOWEST, 0.01 * rangeY / std::abs(*fixedMagnitude)) : SLOWEST;
+    // At least the smallest normal double: for |A| / range of y above about 1e322, the quotient underflows to 0, and the
+    // steps below would never grow (#512 review). Slower rates cannot change such a curve by less than the data anyway.
+    const double slowest = fixedMagnitude
+                               ? std::max(std::min(SLOWEST, 0.01 * rangeY / std::abs(*fixedMagnitude)), std::numeric_limits<double>::min())
+                               : SLOWEST;
     double size = slowest;
     while (size <= std::max(fastestGrowth, fastestDecay) * rangeX && std::isfinite(size) && !stopped)
     {
@@ -1426,10 +1430,17 @@ bool exponentialRmsOnlyFallsToTheFastestRate(std::span<const double> x,
     };
     double lowest = own;
     double step = FIRST_STEP;
-    double current = std::abs(rate);
+    // From the smallest normal double at least: from 0 or a subnormal rate, the steps would not grow (#512 review).
+    double current = std::max(std::abs(rate), std::numeric_limits<double>::min());
     while (current < fastest && std::isfinite(current) && !stopped)
     {
-        current = std::min(current * std::exp(step), fastest);
+        const double next = std::min(current * std::exp(step), fastest);
+        if (!(next > current))
+        {
+            // No step that rounding leaves out shows that the rms only falls.
+            return false;
+        }
+        current = next;
         step = std::min(2 * step, LARGEST_STEP);
         const double rms = exponentialRmsAtRate(x, y, std::copysign(current, rate), remember, fixed);
         // Compared with the lowest one so far, so that many small rises cannot add up to a large one. Not `>`: a NaN is
