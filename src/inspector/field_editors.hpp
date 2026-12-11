@@ -85,6 +85,11 @@ class FieldEditor final : public QWidget
     [[nodiscard]] std::expected<std::optional<model::CommandValue>, QString> read(const QString& text) const;
     void edited(const QString& text);
     void commit();
+    /// Holds typed text, or not. While it does, it also watches the application, because some actions never take the
+    /// focus from it: a toolbar button, a shortcut, closing the window.
+    void hold(bool holds);
+    /// Before such an action: commits typed text that shows no problem.
+    void commitBeforeElsewhere(const QObject* watched, const QEvent& event);
     void showProblem(const QString& problem);
     void describe();
 

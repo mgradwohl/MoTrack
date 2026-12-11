@@ -21,6 +21,7 @@
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QToolBar>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -232,7 +233,9 @@ TEST(Inspector, UndoKeysGoToTheEditorOnlyWhileItHoldsText)
 
     // Nothing typed: Ctrl+Z undoes the document's last edit.
     mass.setFocus();
-    ASSERT_FALSE(bench.window->findChild<FieldEditor*>()->holdsInput());
+    const auto* editor = mass.parentWidget() != nullptr ? qobject_cast<const FieldEditor*>(mass.parentWidget()) : nullptr;
+    ASSERT_NE(editor, nullptr);
+    ASSERT_FALSE(editor->holdsInput());
     QTest::keyClick(&mass, Qt::Key_Z, Qt::ControlModifier);
     EXPECT_FALSE(bench.edits().canUndo());
 }
@@ -262,6 +265,42 @@ TEST(Inspector, TypedTextSurvivesARefreshAndAFocusOutCommitsToTheTrackItWasTyped
     };
     EXPECT_EQ(massOf("A"), 7.0);
     EXPECT_NE(massOf("B"), 7.0);
+}
+
+TEST(Inspector, TypedTextIsCommittedBeforeAnActionThatLeavesTheFocusInTheEditor)
+{
+    const QTemporaryDir folder;
+    const Bench bench(writeExperiment(folder, "elsewhere.trk", {massTrack("A")}, "A"));
+    auto& window = *bench.window;
+    activate(window);
+    const auto massOf = [&](std::string_view track)
+    {
+        return std::get<model::PointMassState>(*bench.document().object(idOf(bench.document(), track))->value).mass;
+    };
+
+    // A shortcut: the line edit keeps the focus, and the action sees the committed value.
+    auto& mass = input(window, Family::PointMass, "mass");
+    typeInto(mass, "7");
+    QTest::keyClick(&mass, Qt::Key_Plus, Qt::ControlModifier);
+    EXPECT_EQ(massOf("A"), 7.0);
+
+    // Text with a problem waits for the user.
+    typeInto(mass, "0");
+    ASSERT_FALSE(problemOf(window, Family::PointMass, "mass").isEmpty());
+    QTest::keyClick(&mass, Qt::Key_Plus, Qt::ControlModifier);
+    EXPECT_EQ(massOf("A"), 7.0);
+    QTest::keyClick(&mass, Qt::Key_Escape);
+
+    // A toolbar button takes no focus. The name goes to A, before the new track is selected.
+    auto& name = input(window, Family::PointMass, "name");
+    typeInto(name, "Ball");
+    auto* create = window.findChild<QToolBar*>() != nullptr
+                       ? window.findChild<QToolBar*>()->widgetForAction(&child<QAction>(window, "newPointMass"))
+                       : nullptr;
+    ASSERT_NE(create, nullptr);
+    QTest::mouseClick(create, Qt::LeftButton);
+    EXPECT_NO_THROW(idOf(bench.document(), "Ball"));
+    EXPECT_NE(chosen(window), "Ball");
 }
 
 TEST(Inspector, ARefusedCommitKeepsTheTextAndSaysWhy)
@@ -394,6 +433,16 @@ TEST(Inspector, APreservedTrackShowsItsClassNameAndReferences)
     EXPECT_TRUE(std::ranges::any_of(lines, [](const QLineEdit* line) { return line->text() == "A (deleted)"; }));
     child<QPushButton>(window, QStringLiteral("inspectorReference.%1").arg(idOf(bench.document(), "B").value).toUtf8().constData()).click();
     EXPECT_EQ(chosen(window), "B");
+
+    // While the preserved track stays selected, its references follow the document.
+    child<QAction>(window, "undoEdit").trigger(); // Restores and selects A.
+    choose(window, "cm");
+    ASSERT_NE(window.findChild<QPushButton*>(a), nullptr);
+    child<QAction>(window, "redoEdit").trigger(); // Deletes A again and keeps the selection.
+    EXPECT_EQ(chosen(window), "cm");
+    EXPECT_EQ(window.findChild<QPushButton*>(a), nullptr);
+    const auto again = window.findChildren<QLineEdit*>();
+    EXPECT_TRUE(std::ranges::any_of(again, [](const QLineEdit* line) { return line->text() == "A (deleted)"; }));
 }
 
 TEST(Inspector, NoTrackSelectedShowsWhatToDo)

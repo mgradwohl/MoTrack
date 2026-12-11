@@ -543,6 +543,9 @@ Decisions where the design left a choice, or the code differs from what it assum
   ("2.50" for 2.5, or the name with spaces added at its ends), issues nothing. The editor's
   command goes to the track it was built for. Selecting another track or another document builds new editors and drops
   uncommitted text; when the user clicks elsewhere, the focus leaves first, so the text is committed to its own track.
+  Some actions leave the focus in the editor: a toolbar button, a shortcut such as Ctrl+S, closing the window. While an
+  editor holds text it watches the application and commits first, unless the text shows a problem. A preserved track's
+  view is built again with every change, so its references stay current.
   A commit whose track is gone is refused with the stale message in the status bar.
 - **Undo names.** `DocumentHistory::stepCommand` gives the command of the next undo or redo. A `SetField`, or a batch's
   first member that has a presentation label, is named "*Label* of *track*" (a mark: "Mark of A", not its key frame);

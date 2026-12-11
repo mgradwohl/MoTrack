@@ -1958,8 +1958,9 @@ void MainWindow::nameUndoActions()
         {
             const auto* object = document.object(set->object);
             const auto* entry = object != nullptr ? findPresentation(object->family(), set->field) : nullptr;
-            return entry != nullptr && entry->label != nullptr ? tr("%1 of %2").arg(plainLabel(fieldLabel(*entry)), label(*object))
-                                                               : QString();
+            return entry != nullptr && entry->label != nullptr
+                       ? tr("%1 of %2").arg(plainLabel(fieldLabel(*entry)).replace('&', QStringLiteral("&&")), label(*object))
+                       : QString();
         }
         // Undoing a creation removes the track, and so does redoing a deletion; the other two insert it.
         if (const auto* removed = command != nullptr ? std::get_if<model::Remove>(command) : nullptr)

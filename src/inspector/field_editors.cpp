@@ -205,7 +205,7 @@ bool FieldEditor::holdsInput() const noexcept
 
 void FieldEditor::restore()
 {
-    m_Holds = false;
+    hold(false);
     m_Input->setText(m_Shown);
     showProblem({});
 }
@@ -213,7 +213,7 @@ void FieldEditor::restore()
 void FieldEditor::refuse(const QString& problem)
 {
     m_Input->setText(m_Committed);
-    m_Holds = true;
+    hold(true);
     showProblem(problem);
 }
 
@@ -226,6 +226,7 @@ bool FieldEditor::eventFilter(QObject* watched, QEvent* event)
 {
     if (watched != m_Input)
     {
+        commitBeforeElsewhere(watched, *event);
         return QWidget::eventFilter(watched, event);
     }
     const bool escape =
@@ -290,7 +291,7 @@ std::expected<std::optional<model::CommandValue>, QString> FieldEditor::read(con
 
 void FieldEditor::edited(const QString& text)
 {
-    m_Holds = text != m_Shown;
+    hold(text != m_Shown);
     const auto value = read(text);
     showProblem(value ? QString() : value.error());
 }
@@ -313,9 +314,66 @@ void FieldEditor::commit()
         return;
     }
     m_Committed = m_Input->text();
-    m_Holds = false;
+    hold(false);
     showProblem({});
     Q_EMIT commitRequested(**value);
+}
+
+void FieldEditor::hold(bool holds)
+{
+    if (holds == m_Holds)
+    {
+        return;
+    }
+    m_Holds = holds;
+    if (holds)
+    {
+        qApp->installEventFilter(this);
+    }
+    else
+    {
+        qApp->removeEventFilter(this);
+    }
+}
+
+void FieldEditor::commitBeforeElsewhere(const QObject* watched, const QEvent& event)
+{
+    if (!m_Holds || !problem().isEmpty())
+    {
+        return; // Text with a problem waits for the user, who sees why.
+    }
+    switch (event.type())
+    {
+    case QEvent::Shortcut: // Ctrl+S, for example: the line edit keeps the focus.
+        break;
+    case QEvent::Close:
+        // The window asks about unsaved changes only after this. Tooltips and popups close too, while the user types.
+        if (watched != m_Input->window())
+        {
+            return;
+        }
+        break;
+    case QEvent::MouseButtonPress:
+    {
+        // A press in a widget that will not take the focus, such as a toolbar button. A press on the editor, or on the
+        // menu it opened, is not elsewhere; one that is first delivered to the window is seen again at its widget.
+        if (!watched->isWidgetType())
+        {
+            return;
+        }
+        for (const auto* object = watched; object != nullptr; object = object->parent())
+        {
+            if (object == m_Input)
+            {
+                return;
+            }
+        }
+        break;
+    }
+    default:
+        return;
+    }
+    commit();
 }
 
 void FieldEditor::showProblem(const QString& problem)

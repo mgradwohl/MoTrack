@@ -60,11 +60,37 @@ const model::ReferenceDescriptor* referenceOf(std::string_view ownerClass, const
     return nullptr;
 }
 
+/// Takes an item's widgets out of the panel and deletes them later: the editor whose commit rebuilt the panel is still
+/// running then.
+void discard(QLayoutItem* item)
+{
+    if (item == nullptr)
+    {
+        return;
+    }
+    if (auto* widget = item->widget())
+    {
+        widget->hide();
+        widget->setParent(nullptr);
+        widget->deleteLater();
+    }
+    else if (auto* layout = item->layout())
+    {
+        while (auto* child = layout->takeAt(0))
+        {
+            discard(child);
+        }
+    }
+    delete item;
+}
+
 void clearForm(QFormLayout& form)
 {
     while (form.rowCount() > 0)
     {
-        form.removeRow(0);
+        const auto row = form.takeRow(0);
+        discard(row.labelItem);
+        discard(row.fieldItem);
     }
 }
 
@@ -134,7 +160,8 @@ void InspectorPanel::showTrack(const model::TrackerDocument* document,
         return;
     }
     m_Title->setText(title);
-    if (key != m_Key || track->family() != m_Family || units != m_Units)
+    // A preserved track's view has no editors, and its references can change with any edit: it is built again.
+    if (key != m_Key || track->family() != m_Family || units != m_Units || !presentsFamily(m_Family))
     {
         m_Key = key;
         m_Family = track->family();
