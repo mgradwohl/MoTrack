@@ -147,14 +147,13 @@ Corrected minimizes in four steps:
    best point while it keeps lowering the deviation without reaching its tolerance, at most 100 times. The
    damped-sine fits that Tracker abandons converge this way (`dampedsine/outlier`: deviation 0.393, where
    one run stops at 17.06).
-4. It reports `Fitted` only when the minimizer whose result it keeps reached its tolerance: either the
-   deviation decreased, or Levenberg-Marquardt's shrinking steps found nothing lower around the start (a
-   minimum already).
+4. It reports `Fitted` only for a vector that the minimizer reached within its tolerance and that it has
+   then verified as a minimum in normalized units ([below](#verified-minimum)).
 
 Otherwise Corrected keeps the start (`FitStatus::NotImproved`), or the lower values reached without
-convergence (`FitStatus::NotConverged`, such as a Gaussian fitted to a valley, whose best width is
-unbounded). In both cases it estimates no uncertainty. An Exponential whose start the minimizers cannot improve is
-checked like their results: if the start is already at the nearest minimum, such as a refit of a `Fitted` result or an
+convergence or verification (`FitStatus::NotConverged`, such as a Gaussian fitted to a valley, whose best
+width is unbounded). In both cases it estimates no uncertainty. An Exponential whose start the minimizers cannot improve
+is checked like their results: if the start is already at the nearest minimum, such as a refit of a `Fitted` result or an
 exact guess, and passes the checks below, it is `Fitted` (#426, maintainer decision of 2026-12-11). That includes B
 fixed at 0, where the best A + C is the mean of y: it is `Fitted` without uncertainties for A and C, which only their sum
 determines. The finite-difference derivatives (steps
@@ -187,7 +186,9 @@ mean, with values that came only from the start.
 | The last vector each minimizer evaluated, often a rejected one, is kept and decides whether the fit improved, so a worse vector is reported or an improvement is reverted | Each minimizer's best vector is kept, with the Levenberg-Marquardt fallback described above | [#306](https://github.com/mgradwohl/MoTrack/issues/306) |
 | An undefined model value counts as zero deviation and a NaN deviation as no worse, so a fit can end where the function is undefined on the data | A vector undefined at any valid point is rejected; a fit is never reported for an undefined function | [#307](https://github.com/mgradwohl/MoTrack/issues/307) |
 | An infinite model value (log 0, an overflowing exp) is a value: the fit runs from an infinite deviation and reports an infinite rms without the non-real-values warning | ±∞ is undefined like NaN: such a start is `UndefinedAtStart` with the warning and an undefined (NaN) rms, and the minimizers reject such vectors. | [#311](https://github.com/mgradwohl/MoTrack/issues/311) |
-| Finite model values whose squared deviations overflow (a start about 1e154 or more away from the data) sum to an infinite deviation: no vector compares as better, and the fit is reported as fitted with an infinite rms and no warning | While the plain sum overflows, deviations are divided by the largest one, which changes no comparison or minimum, so the minimizers can lower the deviation; the reported rms is computed from scaled deviations and stays finite. A fit that does not reach a minimum from so far away is `NotConverged`, without uncertainties | [#372](https://github.com/mgradwohl/MoTrack/issues/372) |
+| Finite model values whose squared deviations overflow (a start about 1e154 or more away from the data) sum to an infinite deviation: no vector compares as better, and the fit is reported as fitted with an infinite rms and no warning | While the plain sum overflows, deviations are divided by the largest one, which changes no comparison or minimum, so the minimizers can lower the deviation; the reported rms is computed from scaled deviations and stays finite (also where the squares underflow). The result is `Fitted` only as a [verified minimum](#verified-minimum), otherwise `NotConverged` without uncertainties: Line with B fixed reaches A = 2.0000 from 1e300, Exponential from (1e200, −0.3, 0.2) ends `NotConverged` | [#372](https://github.com/mgradwohl/MoTrack/issues/372), [#406](https://github.com/mgradwohl/MoTrack/issues/406) |
+| Convergence, derivative steps and damping assume parameters and deviations of order one, so the Tracker dialect reports a fit far from any minimum, sometimes with an uncertainty, for a start or data many orders of magnitude from 1 | `Fitted` only for a minimum verified in [normalized units](#verified-minimum), from which the fit otherwise continues | [#406](https://github.com/mgradwohl/MoTrack/issues/406) |
+| For polynomial data of about 1e154 or more χ² overflows: an infinite rms and no uncertainties | The closed-form standard errors sum squared residuals in units of the largest one where the plain squares overflow or underflow (the first Corrected port reported infinite ones as estimates); a standard error or band set that is still not finite is undetermined and not drawn | [#406](https://github.com/mgradwohl/MoTrack/issues/406) |
 | A singular Newton step keeps the start as the fit, and an unconverged improvement is reported as a fit; any positive χ² curvature, rounding noise included, gives an uncertainty, also around a start that was not improved | Levenberg-Marquardt continues, restarting while it improves, and an improvement without convergence is `NotConverged`; σ is undetermined below a curvature of 0.001 after ten tries and for `NotImproved` or `NotConverged` | [#307](https://github.com/mgradwohl/MoTrack/issues/307) |
 | NaN or infinite x and infinite y rows repeat the last rows; only the last 524 288 rows are fitted (a deliberate capacity limit) | Rows with any non-finite value are dropped; no row limit | [#230](https://github.com/mgradwohl/MoTrack/issues/230), [#247](https://github.com/mgradwohl/MoTrack/issues/247) |
 | The band stays drawn when constant x or y discards the uncertainties | The band is dropped with them | — |
@@ -199,6 +200,53 @@ that value explicitly (`FitOptions::scratchFallback`, default 0). The Tracker di
 Tool where state matters: Log and Power fall back to a zero Line fit, and a skipped fit returns no
 uncertainties instead of the previous fit's. Formatting returns nothing for non-finite values, where Java
 prints `NaN ± 0`.
+
+### Verified minimum
+
+The minimizers' own tests assume parameters and deviations of order one
+([#406](https://github.com/mgradwohl/MoTrack/issues/406)). A step below 1e−12 |p|² counts as converged, which
+is any step at |p| = 1e20; every step is below the absolute 1e−12 for data of 1e−20; a derivative step of
+1e−5 does not register in data of 1e13, so the start itself "converges"; and Levenberg-Marquardt's λ is
+absolute. Line with B fixed on y ≈ 2x + 1 therefore ended, as `Fitted`, at A = 2.5e12 ± 5.6e11 from A = 1e20, at
+1.16e199 from 1e200 and at the start for the same data times 1e13.
+
+Corrected therefore repeats steps 1–3 in normalized units: each free parameter divided by its scale (the
+larger of its magnitude and the distance, searched in decades from the derivative step, over which the
+deviation doubles; |p| + 1 for a parameter that never doubles it, such as a frequency) and each deviation
+divided by the largest one. Such a round is local: it moves no parameter further than 100 scale units, so a
+lower vector in a distant valley is not taken for a descent. A vector is a minimum when
+
+- its sum of squared deviations is within 1e−12 Σy², the resolution of the data (nothing is materially
+  lower), or
+- the minimization that produced it reached its step tolerance, a round started from it lowers the sum of
+  squares by no more than 1e−6 of its value (a parameter is then within 0.001 √(N − free) standard errors of
+  least squares), and the deviations are resolved: where setting a parameter to zero or doubling it raises
+  them more than 1e13 times, the model's terms cancel to within about 500 rounding errors (`A*exp(B*x)+C`
+  with B = 1e−17 and C = −A) and rounding decides every comparison.
+
+Otherwise the round's result replaces the vector and the next round judges it, at most 24 times; a linear
+parameter 300 orders of magnitude from its minimum needs 16, each gaining about 20. A start that steps 1–3
+could not improve gets the same rounds, while an improvement that stopped short of its tolerance stays
+`NotConverged`. A vector that passes the first round is returned bit for bit, so a fit that was a minimum is
+unchanged; the round costs about as much as one refit of the uncertainty estimate (4–8 % of an Exponential
+fit with its uncertainties). `Fitted` means a local minimum: from a start many orders away a fit with several
+coupled parameters can still end in another valley or at `NotConverged`. **A deviation that keeps falling towards a
+limit at infinity** can pass the test partway along, because each round lowers it by less than 1e−6: `a*exp(b*x)+c`
+entered as a user function on 2,000 almost straight points was `Fitted` with A and C near ±600,000 and a sum of
+squares 0.5 % above the limit, the line ([#516](https://github.com/mgradwohl/MoTrack/issues/516)). The built-in
+Exponential compares itself with the line instead.
+
+Each round is bounded like the fit itself (one Newton run of 20 iterations and at most 100
+Levenberg-Marquardt runs of 20, each iteration 2m² + 3m + 1 evaluations of the deviation for m free
+parameters) plus at most 630 evaluations per parameter for its scale, so the main fit can evaluate the
+deviation about 25 times as often as before in the worst case; the cancellation callback is polled throughout. Such
+a case takes seconds: 2.6 to 5.9 s for 2,000 points of a user model without a finite minimum, against 0.4 s
+before, so fits run off the GUI thread.
+
+The uncertainty estimate still takes its first step ((|p|+1)/1e5) and its refits in the minimizers' units. It
+is exact for a model that is linear in its parameters, undetermined where χ² overflows or underflows
+(deviations beyond about 1e±150), and for a nonlinear model with parameters many orders below 1 (data of
+1e−20) it can be off by a factor of a few.
 
 ### Sine and Damped Sine guess
 
