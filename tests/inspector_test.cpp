@@ -25,6 +25,7 @@
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QSlider>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -238,6 +239,14 @@ TEST(Inspector, FrameShowsMarksAndVectorsInWorldUnitsOnceTheDocumentIsCalibrated
     EXPECT_TRUE(x.isReadOnly());
     EXPECT_TRUE(x.accessibleName().contains("cm")) << x.accessibleName().toStdString();
     EXPECT_EQ(input(window, Family::PointMass, "framedata.x").text(), "3.5") << "the pixels stay";
+    // The marks table converts with the same calibration, which the window keeps until the coordinate system changes.
+    const auto& marks = child<QTableWidget>(window, "marksTable");
+    const auto worldX = [&marks]
+    {
+        const auto* item = marks.rowCount() > 0 ? marks.item(0, 4) : nullptr;
+        return item != nullptr ? item->text() : QString();
+    };
+    EXPECT_EQ(worldX(), "-1.3");
 
     // A vector's tail is a position and its components a displacement: (5, 6) px down and right is (1, -1.2) cm.
     choose(window, "v (vector)");
@@ -253,6 +262,7 @@ TEST(Inspector, FrameShowsMarksAndVectorsInWorldUnitsOnceTheDocumentIsCalibrated
     undo->trigger();
     undo->trigger();
     ASSERT_TRUE(QTest::qWaitFor([&] { return world(Family::Vector, "framedata.xtail").isHidden(); }));
+    EXPECT_TRUE(worldX().isEmpty()) << worldX().toStdString();
 }
 
 TEST(Inspector, UndoAndRedoAreNamedAfterTheStepTheyTake)

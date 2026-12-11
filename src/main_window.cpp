@@ -2307,6 +2307,19 @@ void MainWindow::clearCalibrationPoint()
     m_Video->setCalibrationPoint(std::nullopt);
 }
 
+const std::optional<model::CalibrationView>& MainWindow::calibration() const
+{
+    const auto* coordinates = viewDocument().project.singleton(model::Role::Coordinates);
+    auto source = coordinates != nullptr ? coordinates->value : nullptr;
+    if (!m_CalibrationBuilt || source != m_CalibrationSource)
+    {
+        m_Calibration = model::calibrationView(viewDocument().project);
+        m_CalibrationSource = std::move(source);
+        m_CalibrationBuilt = true;
+    }
+    return m_Calibration;
+}
+
 void MainWindow::refreshAxesOverlay()
 {
     if (!m_ShowAxes->isChecked() || !m_DisplayedFrame || m_DisplayedFrame->image.isNull())
@@ -2315,7 +2328,7 @@ void MainWindow::refreshAxesOverlay()
         return;
     }
     const auto& frame = *m_DisplayedFrame;
-    if (const auto calibration = model::calibrationView(viewDocument().project))
+    if (const auto& calibration = this->calibration())
     {
         m_Video->setAxes(calibration->at(frame.number));
         return;
@@ -2427,7 +2440,7 @@ void MainWindow::pickMeasurementPoint(const QPointF& point)
 
     std::array<model::WorldPoint, 3> pixels{};
     std::array<model::WorldPoint, 3> world{};
-    const auto calibration = model::calibrationView(document);
+    const auto& calibration = this->calibration();
     bool calibrated = calibration.has_value();
     for (qsizetype index = 0; index < required; ++index)
     {
@@ -3084,7 +3097,7 @@ bool MainWindow::saveCsv(const QString& path, const std::string& csv, int withhe
 void MainWindow::displayMarks()
 {
     const auto& document = viewDocument().project;
-    const auto calibration = model::calibrationView(document);
+    const auto& calibration = this->calibration();
     const auto locale = dataDisplayLocale();
     m_Marks->setRowCount(0);
     for (const auto* track : listedStates<model::PointMassState>(document))

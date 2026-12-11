@@ -4,6 +4,7 @@
 #include "image_sequence.hpp"
 #include "inspector/field_editors.hpp"
 #include "legacy_project.hpp"
+#include "model/calibration_view.hpp"
 #include "missing_data.hpp"
 #include "template_tracker.hpp"
 #include "track_edits.hpp"
@@ -184,6 +185,8 @@ class MainWindow final : public QMainWindow
     void pickCalibrationPoint(const QPointF& position);
     void pickAxesPoint(const QPointF& position);
     void refreshAxesOverlay();
+    /// The document's calibration, built again only when its coordinate system changes: playback asks for it each frame.
+    [[nodiscard]] const std::optional<model::CalibrationView>& calibration() const;
     void beginMeasurement(bool angle);
     void cancelMeasurement();
     void pickMeasurementPoint(const QPointF& point);
@@ -241,6 +244,11 @@ class MainWindow final : public QMainWindow
     std::optional<WorkspaceJobToken> m_PlaybackJob;
     std::optional<ImageSequence> m_Sequence;
     std::optional<ImageFrame> m_DisplayedFrame;
+    /// `calibration()`'s view and the coordinate system it was built from. Typed values are immutable and shared, so
+    /// holding the one it was built from keeps its address from being reused and identifies it.
+    mutable std::shared_ptr<const model::TypedValue> m_CalibrationSource;
+    mutable std::optional<model::CalibrationView> m_Calibration;
+    mutable bool m_CalibrationBuilt = false;
     /// What a calibration or axes tool starts from and its result replaces. The result is dropped unless all of it is
     /// still so, and while another frame is requested.
     struct CalibrationStart
