@@ -7,8 +7,8 @@
 /// Bounds of the Library Browser (slice I6). Each group names the row of the table in docs/library-browser.md,
 /// section 4, "Limits", that its values come from, or says where else they come from, and the slice that enforces
 /// them. Byte counts are binary (MiB and GiB), as in the design. The slice that enforces a
-/// bound fixes it with tests at the boundary; only the access policy's bounds are enforced by code that exists
-/// today. The download bounds and the cache budget are the values the maintainer decided (the design's open
+/// bound fixes it with tests at the boundary; only the access policy's and the HTML page's bounds are enforced by code
+/// that exists today. The download bounds and the cache budget are the values the maintainer decided (the design's open
 /// question 10) and the defaults of the settings that Preferences (I8) is to offer.
 namespace motrack::library::limits
 {
@@ -38,10 +38,15 @@ inline constexpr unsigned MAX_REDIRECTS = 5;
 inline constexpr std::uint64_t MAX_DOCUMENT_BYTES = 16 * MIB; ///< Decoded.
 inline constexpr std::size_t MAX_DOCUMENT_RESOURCES = 50'000;
 
-// Row "HTML page". Enforced by the HTML sanitizer (I6.2); element and table-cell counts are fixed in I6.14.
+// Row "HTML page". Enforced by the HTML sanitizer and the page readers (I6.2, src/library/html.*). The element and
+// table-cell counts are provisional: I6.14 fixes them from the layout time it measures on the CI runners.
 
 inline constexpr std::uint64_t MAX_HTML_BYTES = 1 * MIB; ///< Decoded.
 inline constexpr std::size_t MAX_HTML_NESTING = 64;
+inline constexpr std::size_t MAX_HTML_ELEMENTS = 20'000;
+/// Each table counts as the grid that Qt's HTML importer lays out: its rows (also those its row spans reach) times its
+/// widest row with column spans.
+inline constexpr std::size_t MAX_HTML_TABLE_CELLS = 5'000;
 
 // Row "Image or thumbnail". Enforced by the transport (I6.5a) for bytes and the description view (I6.14) for pixels.
 

@@ -1,0 +1,39 @@
+<html><head>
+<base href="https://evil.example/">
+<meta http-equiv="refresh" content="0;url=javascript:alert(1)">
+<link rel="stylesheet" href="https://evil.example/x.css">
+<script>alert("head")</script>
+<style>body { background: url("javascript:alert(1)") }</style>
+</head>
+<body onload="alert(1)">
+<p onclick="alert(1)" style="color:red" class="x" id="y">click</p>
+<img src="x.png" onerror="alert(1)">
+<img src="javascript:alert(1)" alt="script image">
+<img src="data:image/png;base64,AAAA" alt="data image">
+<a href="javascript:alert(1)">js</a>
+<a href="JaVaScRiPt:alert(1)">mixed case</a>
+<a href=" javascript:alert(1)">leading space</a>
+<a href="java&#x09;script:alert(1)">tab reference</a>
+<a href="jav&#97;script:alert(1)">decimal reference</a>
+<a href="&#106;&#97;&#118;&#97;&#115;&#99;&#114;&#105;&#112;&#116;&#58;alert(1)">all references</a>
+<a href="vbscript:msgbox(1)">vbscript</a>
+<a href="data:text/html,<script>alert(1)</script>">data</a>
+<a href="file:///C:/Windows/win.ini">file</a>
+<a href="jar:file:/C:/x.jar!/a.html">jar</a>
+<a href="https://example.org/ok" target="_blank" rel="opener">kept</a>
+<a href="pages/ok.html">relative</a>
+<iframe src="https://evil.example/"><p>inside iframe</p></iframe>
+<iframe srcdoc="<script>alert(1)</script>"></iframe>
+<object data="x.swf"><embed src="x.swf"><p>inside object</p></object>
+<svg onload="alert(1)"><script>alert(1)</script><text>inside svg</text></svg>
+<math><mtext>inside math</mtext></math>
+<form action="https://evil.example/"><input name="q" value="v"><button>go</button><select><option>o</select>form text</form>
+<noscript><p>inside noscript</p></noscript>
+<template><p>inside template</p></template>
+<scr<script>ipt>alert(1)</script>
+<!--<script>alert(1)</script>-->
+<title><script>alert(1)</script></title>
+<textarea><script>alert(1)</script></textarea>
+<xmp><script>alert(1)</script></xmp>
+<p>after</p>
+<script>unclosed
