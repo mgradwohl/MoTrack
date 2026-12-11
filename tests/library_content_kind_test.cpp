@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -55,13 +56,15 @@ std::string bmpHeader(std::uint32_t informationSize)
     return bytes;
 }
 
-std::string transportStream(std::size_t packets)
+/// Packets of `size` bytes with the sync byte after `prefix` bytes, as the movie reader's three layouts have them.
+std::string transportStream(std::size_t packets, std::size_t size = 188, std::size_t prefix = 0)
 {
     std::string bytes;
     for (std::size_t packet = 0; packet < packets; ++packet)
     {
-        std::string one(188, '\xFF');
-        one[0] = '\x47';
+        std::string one(size, '\xFF');
+        std::fill_n(one.begin(), prefix, '\0');
+        one[prefix] = '\x47';
         bytes += one;
     }
     return bytes;
@@ -128,6 +131,8 @@ TEST(LibraryContentKind, EverySignatureIsRecognizedAndItsPrefixIsNot)
         {"FLV\x01", sniffed(ContentKind::Flv, ".flv")},
         {"\0\0\x01\xBA"s, sniffed(ContentKind::MpegProgramStream, ".mpg")},
         {transportStream(3).substr(0, (2 * 188) + 1), sniffed(ContentKind::MpegTransportStream, ".ts")},
+        {transportStream(3, 192, 4).substr(0, 4 + (2 * 192) + 1), sniffed(ContentKind::MpegTransportStream, ".ts")},
+        {transportStream(3, 204).substr(0, (2 * 204) + 1), sniffed(ContentKind::MpegTransportStream, ".ts")},
         {"OggS", sniffed(ContentKind::Ogg, ".ogv")},
         {".RMF", sniffed(ContentKind::RealMedia, ".rm")},
         {mxf, sniffed(ContentKind::Mxf, ".mxf")},
@@ -146,6 +151,22 @@ TEST(LibraryContentKind, EverySignatureIsRecognizedAndItsPrefixIsNot)
     EXPECT_EQ(library::sniffContent(bmpHeader(41)).kind, ContentKind::Unknown) << "an unknown BMP header size";
     EXPECT_EQ(library::sniffContent("BM, a text").kind, ContentKind::Unknown);
     EXPECT_EQ(library::sniffContent(transportStream(2)).kind, ContentKind::Unknown) << "two packets are not enough";
+    EXPECT_EQ(library::sniffContent(transportStream(3, 192)).kind, ContentKind::Unknown) << "192-byte packets need their timestamp";
+    // The EBML header's DocType in any size encoding (RFC 8794), padded or not; any other DocType, or one after the end
+    // of the header, is Matroska.
+    const std::vector<std::pair<std::string, std::string_view>> ebml = {
+        {"\x1A\x45\xDF\xA3\x8C\x42\x86\x81\x01\x42\x82\x40\x04webm"s, ".webm"},
+        {"\x1A\x45\xDF\xA3\x40\x0B\x42\x86\x81\x01\x42\x82\x84webm"s, ".webm"},
+        {"\x1A\x45\xDF\xA3\x8A\x42\x82\x86webm\0\0\x42\x86\x81\x01"s, ".webm"},
+        {"\x1A\x45\xDF\xA3\x8F\x42\x86\x81\x01\x42\x82\x88matroska"s, ".mkv"},
+        {"\x1A\x45\xDF\xA3\x8C\x42\x86\x81\x01\x42\x82\x85webmx"s, ".mkv"},
+        {"\x1A\x45\xDF\xA3\x84\x42\x86\x81\x01\x42\x82\x84webm"s, ".mkv"},
+        {"\x1A\x45\xDF\xA3\x00"s, ".mkv"},
+    };
+    for (std::size_t index = 0; index < ebml.size(); ++index)
+    {
+        EXPECT_EQ(library::sniffContent(ebml[index].first), sniffed(ContentKind::Matroska, ebml[index].second)) << "EBML case " << index;
+    }
     auto broken = transportStream(5);
     broken[std::size_t{188} * 3] = 'x';
     EXPECT_EQ(library::sniffContent(broken).kind, ContentKind::Unknown);
@@ -179,6 +200,8 @@ TEST(LibraryContentKind, XmlControlIsClassifiedByItsRootClass)
         " \r\n\t<?xml version='1.0'?><!-- a comment --><?other x?>\n<!DOCTYPE object>\n<object class=\"" + panel + "\">",
         "<object id=\"1\" class = '" + panel + "' version=\"6\">",
         "<object\nclass=\"" + panel + "\">",
+        R"(<object name="a>b" class=")" + panel + "\">",
+        "<object name='a\">b' class=\"" + panel + "\">",
     };
     for (const auto& start : experiments)
     {

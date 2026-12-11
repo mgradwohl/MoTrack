@@ -75,9 +75,11 @@ struct SniffedContent
 ///   root it cannot reach within the bytes is Unknown.
 /// - **ZIP:** "PK\x03\x04", or "PK\x05\x06" for an empty archive.
 /// - **Movies:** an ISO box type `ftyp`, `moov`, `mdat`, `free`, `skip`, `wide` or `pnot` at offset 4 (the `ftyp`
-///   brand "qt  " is QuickTime's `.mov`, a WebM DocType is `.webm`); Matroska's EBML ID; "RIFF....AVI "; the ASF
-///   header GUID; "FLV\x01"; an MPEG pack header 00 00 01 BA; transport-stream sync bytes 0x47 every 188 bytes, at
-///   least three of them; "OggS"; ".RMF"; the MXF partition key 06 0E 2B 34 02 05 01 01 0D 01 02 01 01; "YUV4MPEG2 ".
+///   brand "qt  " is QuickTime's `.mov`); Matroska's EBML ID (the EBML header's DocType "webm", in any size
+///   encoding, is `.webm`); "RIFF....AVI "; the ASF header GUID; "FLV\x01"; an MPEG pack header 00 00 01 BA;
+///   transport-stream sync bytes 0x47 at the start of every packet, at least three of them, in the movie reader's
+///   layouts of 188, 192 (after a 4-byte timestamp) and 204 bytes; "OggS"; ".RMF"; the MXF partition key 06 0E 2B 34 02 05 01 01 0D 01 02
+///   01 01; "YUV4MPEG2 ".
 /// - **Pictures:** PNG's eight bytes, JPEG's FF D8 FF, "GIF87a" or "GIF89a", BMP's "BM" with a plausible header.
 /// - **PDF:** "%PDF-" at the start.
 /// - **HTML:** after an optional byte order mark and white space, one of the WHATWG MIME sniffing standard's HTML

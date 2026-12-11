@@ -97,8 +97,26 @@ std::optional<std::string_view> xmlRoot(std::string_view text) noexcept
 /// matches no class. Nothing when the tag does not end within the bytes.
 std::optional<std::string_view> attributeOf(std::string_view tag, std::string_view name) noexcept
 {
-    const auto close = tag.find('>');
-    if (close == std::string_view::npos)
+    // The tag ends at the first '>' outside a quoted value: a value may hold a literal '>'.
+    std::size_t close = 1;
+    char quote = 0;
+    for (; close < tag.size(); ++close)
+    {
+        const char c = tag[close];
+        if (quote != 0)
+        {
+            quote = c == quote ? 0 : quote;
+        }
+        else if (c == '"' || c == '\'')
+        {
+            quote = c;
+        }
+        else if (c == '>')
+        {
+            break;
+        }
+    }
+    if (close >= tag.size())
     {
         return std::nullopt;
     }
@@ -227,21 +245,107 @@ bool isBmp(std::string_view start) noexcept
     return std::ranges::contains(HEADERS, littleEndian32(start.substr(14, 4)));
 }
 
+/// The movie reader's three layouts (src/video_reader.cpp): plain 188-byte packets, packets after a 4-byte timestamp
+/// (192 bytes, Blu-ray and AVCHD) and packets followed by a checksum (204 bytes). The sync byte must start every
+/// packet within the bytes, and there must be at least three.
 bool isTransportStream(std::string_view start) noexcept
 {
-    constexpr std::size_t PACKET = 188;
-    if (start.size() < (2 * PACKET) + 1)
+    struct Layout
+    {
+        std::size_t size;
+        std::size_t prefix;
+    };
+    constexpr std::array LAYOUTS{Layout{.size = 188, .prefix = 0}, Layout{.size = 192, .prefix = 4}, Layout{.size = 204, .prefix = 0}};
+    return std::ranges::any_of(LAYOUTS,
+                               [start](const Layout& layout)
+                               {
+                                   if (start.size() <= layout.prefix + (2 * layout.size))
+                                   {
+                                       return false;
+                                   }
+                                   for (auto at = layout.prefix; at < start.size(); at += layout.size)
+                                   {
+                                       if (start[at] != '\x47')
+                                       {
+                                           return false;
+                                       }
+                                   }
+                                   return true;
+                               });
+}
+
+/// An EBML variable-length number at the front of `bytes` (RFC 8794 §4): its length from the leading zero bits of the
+/// first byte, at most `longest` bytes, and its value with the length marker kept (an element ID) or removed (a data
+/// size). Nothing when the bytes end first or the length is too long.
+struct Vint
+{
+    std::uint64_t value;
+    std::size_t length;
+};
+
+std::optional<Vint> ebmlVint(std::string_view bytes, std::size_t longest, bool keepMarker) noexcept
+{
+    if (bytes.empty())
+    {
+        return std::nullopt;
+    }
+    const auto first = static_cast<unsigned char>(bytes[0]);
+    std::size_t length = 1;
+    while (length <= 8 && (first & (0x80U >> (length - 1))) == 0)
+    {
+        ++length;
+    }
+    if (length > longest || length > bytes.size())
+    {
+        return std::nullopt;
+    }
+    std::uint64_t value = keepMarker ? first : (first & (0xFFU >> length));
+    for (std::size_t index = 1; index < length; ++index)
+    {
+        value = (value << 8U) | static_cast<unsigned char>(bytes[index]);
+    }
+    return Vint{.value = value, .length = length};
+}
+
+/// Whether the EBML header at the front of a Matroska file names the DocType "webm". The header's children are read
+/// in order within the bytes; any size encoding is accepted.
+bool isWebm(std::string_view start) noexcept
+{
+    constexpr std::size_t EBML_ID = 4;
+    constexpr std::uint64_t DOC_TYPE = 0x4282;
+    const auto headerSize = ebmlVint(start.substr(EBML_ID), 8, false);
+    if (!headerSize)
     {
         return false;
     }
-    for (std::size_t at = 0; at < start.size(); at += PACKET)
+    auto header = start.substr(EBML_ID + headerSize->length);
+    header = header.substr(0, static_cast<std::size_t>(std::min<std::uint64_t>(headerSize->value, header.size())));
+    while (!header.empty())
     {
-        if (start[at] != '\x47')
+        const auto id = ebmlVint(header, 4, true);
+        if (!id)
         {
             return false;
         }
+        const auto size = ebmlVint(header.substr(id->length), 8, false);
+        if (!size)
+        {
+            return false;
+        }
+        header.remove_prefix(id->length + size->length);
+        if (size->value > header.size())
+        {
+            return false;
+        }
+        const auto value = header.substr(0, static_cast<std::size_t>(size->value));
+        if (id->value == DOC_TYPE)
+        {
+            // A string element may be padded with NUL bytes.
+            return value.substr(0, value.find('\0')) == "webm";
+        }
+        header.remove_prefix(value.size());
     }
-    return true;
+    return false;
 }
 
 std::optional<SniffedContent> movie(std::string_view start) noexcept
@@ -259,8 +363,7 @@ std::optional<SniffedContent> movie(std::string_view start) noexcept
     if (start.starts_with("\x1A\x45\xDF\xA3"))
     {
         // The EBML header's DocType: "webm" for WebM, otherwise Matroska.
-        const bool webm = start.substr(0, 64).contains("\x42\x82\x84webm"sv);
-        return SniffedContent{.kind = ContentKind::Matroska, .extension = webm ? ".webm" : ".mkv"};
+        return SniffedContent{.kind = ContentKind::Matroska, .extension = isWebm(start) ? ".webm" : ".mkv"};
     }
     if (start.size() >= 12 && start.starts_with("RIFF") && start.substr(8, 4) == "AVI ")
     {
