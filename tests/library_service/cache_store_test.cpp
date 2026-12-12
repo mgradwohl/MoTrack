@@ -1,5 +1,6 @@
 #include "library_service/cache_store.hpp"
 
+#include "filesystem_path.hpp"
 #include "test_support.hpp"
 
 #include <QCoreApplication>
@@ -19,10 +20,12 @@
 #include <gtest/gtest.h>
 
 #include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <new>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -613,15 +616,16 @@ bool allowListing(const QString& folder, bool allowed)
 #endif
 }
 
+bool canList(const QString& folder)
+{
+    std::error_code error;
+    const std::filesystem::directory_iterator entry(motrack::toFilesystemPath(folder), error);
+    return !error;
+}
+
 /// A folder that cannot be listed is not an empty one.
 TEST(LibraryCacheStore, ClearingSaysWhenAFolderCannotBeListed)
 {
-#ifndef _WIN32
-    if (geteuid() == 0)
-    {
-        GTEST_SKIP() << "root lists every folder";
-    }
-#endif
     Cache cache;
     auto store = cache.open();
     for (const auto& folder : {QFileInfo(cache.object("one")).absolutePath(), cache.path() + "/objects", cache.path()})
@@ -629,6 +633,12 @@ TEST(LibraryCacheStore, ClearingSaysWhenAFolderCannotBeListed)
         SCOPED_TRACE(folder.toStdString());
         ASSERT_EQ(put(store, "https://example.org/1", "one"), CacheWrite::Done);
         ASSERT_TRUE(allowListing(folder, false));
+        if (canList(folder))
+        {
+            // Root, and administrators on CI's Windows runner: then there is nothing to report.
+            ASSERT_TRUE(allowListing(folder, true));
+            GTEST_SKIP() << "this user lists every folder";
+        }
         EXPECT_EQ(store.clear(), CacheWrite::Failed);
         ASSERT_TRUE(allowListing(folder, true));
         EXPECT_EQ(store.clearHost("example.org"), CacheWrite::Done);
