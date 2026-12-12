@@ -560,6 +560,39 @@ with the other experiments, and save that tab as the archive. `corpus.py check` 
 its archive (copied under their published names from the library cache, or skipped with a note when it is not cached)
 and saves it back byte for byte.
 
+## Several experiments in one .motrack (design)
+
+**Not implemented.** This is how the window uses a [version-8 file](native-format.md#version-8-design-not-implemented)
+with more than one source ([#468](https://github.com/mgradwohl/MoTrack/issues/468)). It replaces **Save tabset as…**
+in [#469](https://github.com/mgradwohl/MoTrack/issues/469). Opening Tracker tabsets stays as it is.
+
+**Saving.** One command writes every open source into one `.motrack`: each experiment, archive groups with their
+hidden members, and raw movies and images. It asks for nothing to be saved first, because it stores the present state
+of each one, also with unsaved edits. **The experiments are copies,** and their own files do not change. While a
+source is opening, or one has damage that stops a copy, the command names it and writes nothing. Each experiment keeps
+its way of storing media: linked stays linked, and stored media stays stored. The student can also choose a portable
+file, with all media inside, which is refused if any is missing.
+
+*Proposed, for #469's poll:* as with a portable copy, the window keeps working on the experiments' own files, and
+their unsaved marks stay. To work in the combined file, the student opens it. If the window is closed with such marks,
+the question says that the combined file already has that work.
+
+**Opening.** All sources open in one step, in the stored order, with the stored tabs shown and selected. The project
+data and archives are read off the GUI thread, and the media only when it is shown. A source that cannot be opened is
+named in the summary, and the others open ([damaged sources](native-format.md#damaged-sources)). A missing linked
+video affects only its experiment.
+
+**Working in it.** This needs a new owner above `WorkspaceSession::Source`, which holds one document or one group with
+its own checkpoint. The sources of one file form a **set**, as the members of an archive group do today. Each
+experiment keeps its own history. **Save** in any of them writes the whole file, and the file is current only when
+every source is. A completed save uses each source's checkpoint and the set's membership revision, so an edit during
+the save stays unsaved. Closing a tab hides the experiment and does not remove it. Removing one from the set is a
+separate command that asks, and the file changes only with the next save. Closing the last view of the set asks once
+about all unsaved changes. An experiment that is opened from another file does not join the set by itself. **Save As**
+writes the whole set to a new file, and the window moves there. *Proposed, for #469's poll:* **Save this experiment as
+a copy…** writes only one experiment, or its archive group, to another file. The set and the window stay as they are,
+and a message says so.
+
 ## Remaining integration
 
 The registry/routing foundation merged in [#160](https://github.com/mgradwohl/MoTrack/pull/160);
