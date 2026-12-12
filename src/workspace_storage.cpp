@@ -1,6 +1,8 @@
 #include "workspace_storage.hpp"
 
+#include "legacy_project.hpp"
 #include "local_media_path.hpp"
+#include "native_document.hpp"
 #include "protected_originals.hpp"
 #include "tracker_archive.hpp"
 #include "utf8_thread_locale.hpp"
@@ -17,7 +19,12 @@
 #include <QTemporaryDir>
 
 #include <array>
+#include <cstdio>
+#include <limits>
 #include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -148,6 +155,150 @@ BundleContents readBundleMembers(const QString& path, const QString& archivePath
     return result;
 }
 
+/// Bounds for `newerBundleError`, which looks at files that this build cannot read. They leave room for newer versions.
+constexpr int MAX_NEWER_ENTRIES = 65536;
+constexpr qint64 MAX_NEWER_DIRECTORY_BYTES = qint64{16} * 1024 * 1024;
+/// Compressed data can be longer than its content, without end: deflate allows any number of empty blocks.
+constexpr qint64 MAX_NEWER_JSON_INPUT_BYTES = MAX_WORKSPACE_JSON_BYTES + (qint64{16} * 1024 * 1024);
+
+/// A file for libarchive, which loads a ZIP's whole directory into memory before it returns the first entry. `remaining`
+/// bounds what it can read until then, and so the memory, and later what it can read for project.json.
+struct BoundedInput
+{
+    QFile file;
+    std::optional<qint64> remaining;
+    const std::atomic_bool* cancelled = nullptr;
+    std::array<char, 4096> buffer{};
+};
+
+la_ssize_t readBounded(archive*, void* context, const void** data)
+{
+    auto& input = *static_cast<BoundedInput*>(context);
+    const auto count = input.file.read(input.buffer.data(), static_cast<qint64>(input.buffer.size()));
+    if (count < 0 || (input.cancelled && *input.cancelled))
+    {
+        return -1;
+    }
+    if (input.remaining)
+    {
+        *input.remaining -= count;
+        if (*input.remaining < 0)
+        {
+            return -1;
+        }
+    }
+    *data = input.buffer.data();
+    return static_cast<la_ssize_t>(count);
+}
+
+la_int64_t seekBounded(archive*, void* context, la_int64_t offset, int whence)
+{
+    auto& input = *static_cast<BoundedInput*>(context);
+    const auto base = whence == SEEK_SET ? qint64{0} : whence == SEEK_CUR ? input.file.pos() : input.file.size();
+    if (offset > (std::numeric_limits<qint64>::max)() - base || base + offset < 0 || !input.file.seek(base + offset))
+    {
+        return ARCHIVE_FATAL;
+    }
+    return base + offset;
+}
+
+/// The bytes of the only project.json of a ZIP, whatever its other entries are. Those are not read, only their names.
+std::optional<QByteArray> projectJsonOf(const QString& path, const std::atomic_bool* cancelled)
+{
+    const ScopedUtf8ThreadLocale utf8Names;
+    BoundedInput input{.file = QFile(path), .remaining = MAX_NEWER_DIRECTORY_BYTES, .cancelled = cancelled};
+    const std::unique_ptr<archive, decltype(&archive_read_free)> reader(archive_read_new(), &archive_read_free);
+    if (!input.file.open(QIODevice::ReadOnly) || !reader || archive_read_support_format_zip_seekable(reader.get()) != ARCHIVE_OK ||
+        // By default on macOS, libarchive would unpack Finder metadata for each entry, without any of the limits here.
+        archive_read_set_options(reader.get(), "zip:!mac-ext,zip:hdrcharset=UTF-8") != ARCHIVE_OK ||
+        archive_read_set_seek_callback(reader.get(), &seekBounded) != ARCHIVE_OK ||
+        archive_read_open(reader.get(), &input, nullptr, &readBounded, nullptr) != ARCHIVE_OK)
+    {
+        return std::nullopt;
+    }
+    std::optional<QByteArray> json;
+    archive_entry* entry = nullptr;
+    for (int count = 0;; ++count)
+    {
+        const auto status = archive_read_next_header(reader.get(), &entry);
+        input.remaining.reset();
+        if (status == ARCHIVE_EOF)
+        {
+            return json;
+        }
+        const auto* name = status == ARCHIVE_OK ? archive_entry_pathname_utf8(entry) : nullptr;
+        if (name == nullptr || count >= MAX_NEWER_ENTRIES || (cancelled && *cancelled))
+        {
+            return std::nullopt;
+        }
+        if (std::string_view(name) != "project.json")
+        {
+            continue;
+        }
+        const auto size = archive_entry_size(entry);
+        if (json || archive_entry_filetype(entry) != AE_IFREG || archive_entry_is_encrypted(entry) != 0 || archive_entry_hardlink(entry) ||
+            archive_entry_symlink(entry) || size < 0 || size > MAX_WORKSPACE_JSON_BYTES)
+        {
+            return std::nullopt;
+        }
+        json.emplace();
+        input.remaining = MAX_NEWER_JSON_INPUT_BYTES;
+        std::array<char, BLOCK_BYTES> buffer{};
+        for (;;)
+        {
+            const auto read = archive_read_data(reader.get(), buffer.data(), buffer.size());
+            if (read < 0 || read > size - json->size() || (cancelled && *cancelled))
+            {
+                return std::nullopt;
+            }
+            if (read == 0)
+            {
+                break;
+            }
+            json->append(buffer.data(), static_cast<qsizetype>(read));
+        }
+        if (json->size() != size)
+        {
+            return std::nullopt;
+        }
+    }
+}
+
+/// For a ZIP that was refused: the refusal that names a newer MoTrack, if its project.json says that one saved it (#481).
+/// Damage can look like that too. So this only chooses the message, and nothing of the file is used or changed.
+std::optional<ProjectError> newerBundleError(const QString& path, const std::atomic_bool* cancelled)
+{
+    const auto json = projectJsonOf(path, cancelled);
+    if (!json || (cancelled && *cancelled))
+    {
+        return std::nullopt;
+    }
+    QJsonObject object;
+    try
+    {
+        object = parseWorkspaceJson(*json);
+    }
+    catch (const ProjectError&)
+    {
+        return std::nullopt; // Nested too deeply, so its version cannot be read.
+    }
+    if (object.value("format") != "MoTrack")
+    {
+        return std::nullopt;
+    }
+    const auto version = object.value("version").toInt();
+    if (version > detail::NATIVE_DOCUMENT_VERSION)
+    {
+        return newerVersionError(version);
+    }
+    const auto feature = object.value("requires").toArray().first();
+    if (version == detail::NATIVE_DOCUMENT_VERSION && feature.isString())
+    {
+        return missingFeatureError(feature.toString().toStdString());
+    }
+    return std::nullopt;
+}
+
 WorkspaceStorage readBundle(const QString& path, const std::atomic_bool* cancelled)
 {
     QTemporaryDir payload;
@@ -220,6 +371,19 @@ void writeMember(archive* writer,
 
 } // namespace
 
+ProjectError newerVersionError(int version)
+{
+    ProjectError error("This project was saved by a newer MoTrack (format version " + std::to_string(version) +
+                       "). Open it with that version.");
+    return error;
+}
+
+ProjectError missingFeatureError(const std::string& feature)
+{
+    ProjectError error("This project needs a newer MoTrack: it requires the feature \"" + feature + "\". Open it with that version.");
+    return error;
+}
+
 QJsonObject parseWorkspaceJson(const QByteArray& json)
 {
     int depth = 0;
@@ -283,11 +447,24 @@ WorkspaceStorage readWorkspaceStorage(const QString& path, const std::atomic_boo
 {
     require(!cancelled || !*cancelled);
     QFile input(path);
-    require(input.open(QIODevice::ReadOnly) && input.size() <= MAX_BUNDLE_BYTES);
+    require(input.open(QIODevice::ReadOnly));
     if (input.peek(2) == "PK")
     {
+        const auto size = input.size();
         input.close();
-        return readBundle(path, cancelled);
+        try
+        {
+            require(size <= MAX_BUNDLE_BYTES);
+            return readBundle(path, cancelled);
+        }
+        catch (const ProjectError&)
+        {
+            if (const auto newer = newerBundleError(path, cancelled))
+            {
+                throw ProjectError(*newer);
+            }
+            throw;
+        }
     }
     require(input.size() <= MAX_WORKSPACE_JSON_BYTES);
     auto json = input.read(MAX_WORKSPACE_JSON_BYTES + 1);

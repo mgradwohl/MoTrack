@@ -8,10 +8,12 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 
 namespace motrack
 {
 
+class ProjectError;
 class TrackerArchive;
 struct ProtectedOriginal;
 inline constexpr qint64 MAX_WORKSPACE_JSON_BYTES = qint64{128} * 1024 * 1024;
@@ -31,7 +33,12 @@ struct WorkspaceStorage
 [[nodiscard]] QJsonObject parseWorkspaceJson(const QByteArray& json);
 /// Throws ProjectError when an object is nested too deeply to be written. Call it before turning it into text.
 void requireWorkspaceJsonDepth(const QJsonObject& object);
-/// Read legacy/plain JSON or a bounded native ZIP with exactly project.json and tracker/source.trz.
+/// The refusal of a native file whose version this build does not know.
+[[nodiscard]] ProjectError newerVersionError(int version);
+/// The refusal of a native file that requires a feature this build does not have.
+[[nodiscard]] ProjectError missingFeatureError(const std::string& feature);
+/// Read legacy/plain JSON or a bounded native ZIP with exactly project.json and tracker/source.trz. Any other ZIP is
+/// refused. If its project.json says that a newer MoTrack saved it, the refusal says so; nothing else of it is used.
 [[nodiscard]] WorkspaceStorage readWorkspaceStorage(const QString& path, const std::atomic_bool* cancelled);
 /// Protects a file in which `storage` was found to be damaged, until the last copy of the result is gone. It protects
 /// the file first, and then reads it again, so it fails if the file is no longer the one that was read: then the
