@@ -150,6 +150,24 @@ std::optional<CacheEntry> fromJson(const QJsonObject& object)
                       .sha256 = sha256.toStdString()};
 }
 
+/// The path of an existing folder for std::filesystem; empty when it cannot be resolved. On Windows it has the prefix that
+/// reaches names beyond MAX_PATH, as Qt adds it: without it, a long path looks like a missing one.
+std::filesystem::path listablePath(const QString& folder)
+{
+    const auto canonical = QFileInfo(folder).canonicalFilePath();
+#ifdef Q_OS_WIN
+    // Canonicalization comes first, because the prefix turns off the normalization of the rest.
+    auto native = QDir::toNativeSeparators(canonical);
+    if (!native.isEmpty() && !native.startsWith(R"(\\?\)"))
+    {
+        native = native.startsWith(R"(\\)") ? R"(\\?\UNC\)" + native.mid(2) : R"(\\?\)" + native;
+    }
+    return toFilesystemPath(native);
+#else
+    return toFilesystemPath(canonical);
+#endif
+}
+
 /// Calls `work` with the path and name of each entry of `type` in `folder`, never through a link. False when the folder
 /// exists and could not be listed in full, which `QDir` would not tell from an empty one.
 bool forEachOfType(const std::filesystem::path& folder,
@@ -576,7 +594,11 @@ bool CacheStore::sweep() const
         std::filesystem::remove(path, error);
         complete = !error && complete;
     };
-    const auto folder = toFilesystemPath(m_Directory);
+    const auto folder = listablePath(m_Directory);
+    if (folder.empty())
+    {
+        return false;
+    }
     // QSaveFile names its temporary files "<name>.<random>".
     complete = forEachOfType(folder,
                              std::filesystem::file_type::regular,

@@ -636,6 +636,28 @@ TEST(LibraryCacheStore, ClearingSaysWhenAFolderCannotBeListed)
     }
 }
 
+TEST(LibraryCacheStore, ClearsACacheInALongPath)
+{
+    const Cache cache;
+    // Windows needs a prefix for more than 260 characters: first for the bodies only, then also for the folder.
+    for (const int length : {200, 300})
+    {
+        SCOPED_TRACE(length);
+        auto path = cache.path();
+        while (path.size() < length)
+        {
+            path += "/" + QString(40, u'a');
+        }
+        CacheStore store(path);
+        ASSERT_EQ(put(store, "https://example.org/1", "one"), CacheWrite::Done);
+        const auto hash = hashText("one");
+        const auto object = path + "/objects/" + hash.left(2) + "/" + hash;
+        ASSERT_TRUE(QFile::exists(object));
+        EXPECT_EQ(store.clear(), CacheWrite::Done);
+        EXPECT_FALSE(QFile::exists(object));
+    }
+}
+
 TEST(LibraryCacheStore, KeepsOnlyAPlainContentType)
 {
     Cache cache;
