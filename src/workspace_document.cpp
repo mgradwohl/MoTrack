@@ -570,8 +570,7 @@ detail::decodeWorkspaceDocument(const QJsonObject& input, std::shared_ptr<const 
         if (version > NATIVE_DOCUMENT_VERSION)
         {
             // Refused before anything is read, so nothing of a newer format is misread or changed.
-            throw ProjectError("This project was saved by a newer MoTrack (format version " + std::to_string(version) +
-                               "). Open it with that version.");
+            throw newerVersionError(version);
         }
         if (version == NATIVE_DOCUMENT_VERSION)
         {

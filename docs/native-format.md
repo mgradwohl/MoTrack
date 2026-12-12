@@ -1682,6 +1682,14 @@ when saving.
 | Version 7 | Opens | Refused: "Invalid MoTrack workspace." for a document, "Invalid MoTrack archive group." for a group |
 | A higher version, or a `requires` entry | Refused: "This project was saved by a newer MoTrack…" | Refused |
 
+**A ZIP that this build cannot read** can come from a newer version with other entries or larger files
+([#481](https://github.com/mgradwohl/MoTrack/issues/481)). After the refusal, MoTrack looks for one `project.json` among
+up to 65,536 entries, with a ZIP directory of up to 16 MiB. If that says that it is a MoTrack project with a higher
+version, or version 7 with a `requires` entry, the message names the newer MoTrack. In every other case, the ordinary
+error stays. Nothing else of the file is read, and it never changes. **A damaged file can also look newer,** so the
+message does not say that the file is intact. For this to work, a later version must keep `project.json` in this form,
+with `format` and a higher `version` at the top level. In a group, only the envelope is looked at.
+
 A build before version 7 checks the version before it reads anything else: its document reader accepts `version` 1
 to 5 without a `kind`, its group reader exactly 6, and both refuse everything else, as builds before version 5 refuse
 version 5. Its message does not name the newer MoTrack; from version 7 on, a higher version or required feature does.

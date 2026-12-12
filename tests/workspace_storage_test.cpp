@@ -1,10 +1,12 @@
 #include "workspace_storage.hpp"
 
+#include "archive_fixture.hpp"
 #include "archive_group.hpp"
 #include "reduced_documents.hpp"
 #include "tracker_archive.hpp"
 #include "workspace_document.hpp"
 
+#include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -12,10 +14,12 @@
 #include <QThread>
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <exception>
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace
 {
@@ -122,6 +126,147 @@ TEST(WorkspaceStorage, CountsJsonDepthOutsideStrings)
     EXPECT_EQ(motrack::parseWorkspaceJson(siblings + "[]]}").value("a").toArray().size(), 1'001);
     EXPECT_TRUE(motrack::parseWorkspaceJson("[1]").isEmpty());
     EXPECT_TRUE(motrack::parseWorkspaceJson(R"({"a":)").isEmpty());
+}
+
+/// Text for a project.json that only says what it is.
+QByteArray claim(const QByteArray& version, const QByteArray& more = {})
+{
+    return R"({"format":"MoTrack","version":)" + version + more + "}";
+}
+
+constexpr auto NEWER = "This project was saved by a newer MoTrack (format version 8). Open it with that version.";
+constexpr auto INVALID = "Invalid or unavailable MoTrack project storage.";
+
+/// How a ZIP of exactly these bytes is refused. The file must not change.
+std::string bundleRefusal(const QByteArray& bytes)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("project.motrack");
+    put(path, bytes);
+    const auto document = refusal([&] { static_cast<void>(motrack::readWorkspaceDocument(path)); });
+    EXPECT_EQ(refusal([&] { static_cast<void>(motrack::readArchiveGroup(path)); }), document);
+    QFile after(path);
+    EXPECT_TRUE(after.open(QIODevice::ReadOnly) && after.readAll() == bytes);
+    EXPECT_EQ(QDir(directory.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).size(), 1);
+    return document;
+}
+
+std::string bundleRefusal(const std::vector<motrack::test::ArchiveEntry>& entries)
+{
+    return bundleRefusal(motrack::test::storedArchiveBytes(entries));
+}
+
+TEST(WorkspaceStorage, NamesANewerMoTrackForABundleWithUnknownEntries)
+{
+    const auto newer = claim("8");
+    EXPECT_EQ(bundleRefusal({{"project.json", newer}, {"media/0", "video"}}), NEWER);
+    EXPECT_EQ(bundleRefusal({{"save", "id"}, {"media/0", "video"}, {"project.json", newer}}), NEWER);
+    EXPECT_EQ(bundleRefusal({{"project.json", newer}, {"tracker/source.trz", "archive"}, {"media/0", "video"}}), NEWER);
+    EXPECT_EQ(bundleRefusal({{"project.json", newer}}), NEWER);
+    EXPECT_EQ(bundleRefusal({{"media/0", "video"}, {"project.json", claim("8", R"(,"kind":"archive-group")")}}), NEWER);
+    // An archive that this version cannot open does not hide the version either.
+    EXPECT_EQ(bundleRefusal({{"project.json", newer}, {"tracker/source.trz", "not an archive"}}), NEWER);
+    EXPECT_EQ(bundleRefusal({{"project.json", claim("7", R"(,"requires":["later"])")}, {"media/0", "video"}}),
+              "This project needs a newer MoTrack: it requires the feature \"later\". Open it with that version.");
+}
+
+TEST(WorkspaceStorage, KeepsTheErrorOfABundleThatIsNotNewer)
+{
+    const auto newer = claim("8");
+    const auto with = [](const QByteArray& json)
+    {
+        return bundleRefusal({{"project.json", json}, {"media/0", "video"}});
+    };
+    for (const auto* version : {"7", "1", "0", "-8", "7.5", "\"8\"", "null", "99999999999"})
+    {
+        EXPECT_EQ(with(claim(version)), INVALID) << version;
+    }
+    EXPECT_EQ(with(claim("7", R"(,"requires":[])")), INVALID);
+    EXPECT_EQ(with(claim("7", R"(,"requires":[1])")), INVALID);
+    EXPECT_EQ(with(claim("6", R"(,"requires":["later"])")), INVALID); // Only version 7 has features.
+    EXPECT_EQ(with("text"), INVALID);
+    EXPECT_EQ(with({}), INVALID);
+    EXPECT_EQ(with(newer.chopped(1)), INVALID);
+    EXPECT_EQ(with(R"({"format":"Other","version":8})"), INVALID);
+    EXPECT_EQ(with(claim("8", R"(,"deep":)" + QByteArray(200, '[') + QByteArray(200, ']'))), INVALID);
+    EXPECT_EQ(bundleRefusal({{"media/0", "video"}}), INVALID);
+    EXPECT_EQ(bundleRefusal({{"folder/project.json", newer}, {"media/0", "video"}}), INVALID);
+    EXPECT_EQ(bundleRefusal({{"project.json", newer}, {"media/0", "video"}, {"project.json", newer}}), INVALID);
+    EXPECT_EQ(bundleRefusal("PK"), INVALID);
+
+    // Changes to the only entry: cut short, with other content than its CRC-32, and encrypted.
+    const auto valid = motrack::test::storedArchiveBytes({{"project.json", newer}});
+    EXPECT_EQ(bundleRefusal(valid), NEWER);
+    EXPECT_EQ(bundleRefusal(valid.chopped(30)), INVALID);
+    auto changed = valid;
+    changed.replace("\"version\":8", "\"version\":9");
+    EXPECT_EQ(bundleRefusal(changed), INVALID);
+    auto encrypted = valid;
+    const auto central = encrypted.lastIndexOf(QByteArray("PK\x01\x02", 4));
+    ASSERT_GT(central, 0);
+    encrypted[6] = static_cast<char>(encrypted[6] | 1);
+    encrypted[central + 8] = static_cast<char>(encrypted[central + 8] | 1);
+    EXPECT_EQ(bundleRefusal(encrypted), INVALID);
+
+    const QTemporaryDir directory;
+    const auto link = directory.filePath("link.motrack");
+    ASSERT_TRUE(motrack::test::writeArchive(link, {{"project.json", {}, true}, {"media/0", "video"}}));
+    EXPECT_EQ(refusal([&] { static_cast<void>(motrack::readWorkspaceDocument(link)); }), INVALID);
+}
+
+TEST(WorkspaceStorage, BoundsTheSearchForANewerVersion)
+{
+    // The number of entries. project.json is the last one.
+    std::vector<motrack::test::ArchiveEntry> entries(65535, {.name = "media/0", .bytes = {}});
+    entries.push_back({.name = "project.json", .bytes = claim("8")});
+    EXPECT_EQ(bundleRefusal(entries), NEWER);
+    entries.insert(entries.begin(), {.name = "media/0", .bytes = {}});
+    EXPECT_EQ(bundleRefusal(entries), INVALID);
+
+    // The size of the directory: entries with an unknown extra field of 60,000 bytes, below and above 16 MiB in all.
+    const QByteArray field = QByteArray::fromHex("999960ea") + QByteArray(60000, 'x');
+    const auto wide = [&](std::size_t count)
+    {
+        std::vector<motrack::test::ArchiveEntry> result(count, {.name = "media/0", .bytes = {}, .extra = field});
+        result.push_back({.name = "project.json", .bytes = claim("8")});
+        return bundleRefusal(result);
+    };
+    EXPECT_EQ(wide(270), NEWER);
+    EXPECT_EQ(wide(290), INVALID);
+}
+
+TEST(WorkspaceStorage, NamesANewerMoTrackForABundleLargerThanThisVersionReads)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("large.motrack");
+    const auto write = [&](const QByteArray& json, const char* other)
+    {
+        // A hole before the ZIP. Readers of ZIP files accept bytes before the first entry.
+        QFile file(path);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly) && file.write("PK") == 2 && file.seek(qint64{700} * 1024 * 1024));
+        const auto zip = motrack::test::storedArchiveBytes({{"project.json", json}, {other, "data"}});
+        ASSERT_EQ(file.write(zip), zip.size());
+    };
+    const auto read = [&]
+    {
+        return refusal([&] { static_cast<void>(motrack::readWorkspaceDocument(path)); });
+    };
+    write(claim("8"), "media/0");
+    EXPECT_EQ(read(), NEWER);
+    write(claim("7"), "media/0");
+    EXPECT_EQ(read(), INVALID);
+    // With the entries that this version knows, only the size refuses it.
+    write(claim("7"), "tracker/source.trz");
+    EXPECT_EQ(read(), INVALID);
+}
+
+TEST(WorkspaceStorage, DoesNotNameANewerMoTrackAfterCancelling)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("project.motrack");
+    put(path, motrack::test::storedArchiveBytes({{"project.json", claim("8")}, {"media/0", "video"}}));
+    const std::atomic_bool cancelled = true;
+    EXPECT_EQ(refusal([&] { static_cast<void>(motrack::readWorkspaceDocument(path, &cancelled)); }), INVALID);
 }
 
 } // namespace
