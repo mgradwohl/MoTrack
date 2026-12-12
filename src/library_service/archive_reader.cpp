@@ -112,6 +112,8 @@ using Next = std::expected<std::optional<std::uint64_t>, ArchiveProblem>;
 std::optional<ArchiveProblem> walk(const QString& path, const std::atomic_bool* cancelled, const std::function<Next(const Visit&)>& visit)
 try
 {
+    if (cancelled != nullptr && *cancelled)
+        return ArchiveProblem::Cancelled;
     const QFileInfo info(path);
     if (!info.isFile() || info.size() <= 0)
         return ArchiveProblem::NotAnArchive;

@@ -380,6 +380,8 @@ TEST_F(LibraryArchiveReaderTest, StopsWhenCancelledAndWritesNothing)
     EXPECT_EQ(reader().read("a_info.html", PAGE_BYTES, &cancelled).error(), ArchiveProblem::Cancelled);
     EXPECT_EQ(reader().readDescriptionFile("a_info.html", PAGE_BYTES, &cancelled).error(), ArchiveProblem::Cancelled);
     EXPECT_EQ(reader().verify(&cancelled).error(), ArchiveProblem::Cancelled);
+    EXPECT_EQ(LibraryArchiveReader(m_Folder.filePath("missing.trz")).list(&cancelled).error(), ArchiveProblem::Cancelled)
+        << "the file is not even looked for";
     const std::atomic_bool running{false};
     EXPECT_TRUE(reader().verify(&running).has_value());
     EXPECT_TRUE(reader().readDescriptionFile("a_info.html", PAGE_BYTES, &running).has_value());
