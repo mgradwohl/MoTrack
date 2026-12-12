@@ -326,8 +326,8 @@ What remains after B2.5:
 | Index-based track list, actions, selection and AutoTracker; counter capacity; the name generators | `main_window.*` (`m_TrackPicker`, `selectedVector`, `refreshEditViews`, rename, mass, delete, mark, repeat, `AutoTrackSession`), `track_identity.*` | `TrackListModel`, `TrackSelection`, commands by `ObjectId`, `TrackerDocument::hasCounterCapacity`, document-wide default names | B3.2 |
 | Rename and mass dialogs | `main_window.cpp` | Inspector editors | B3.3 |
 | Measurements, CSV and plots by track index; clip and calibration value types | `measurements.*` (`measurementPlot`, `measurementsCsv`, the legacy `supportsConstantClipTimingEdits`), `image_sequence.*` (`Clip`) | Two derived Qt-free views in `motrack_model` (clip frames and timing; the effective calibration from `CoordinatesState`) and a mark series by `ObjectId`; O4 still compares them until C2 | B3.4a |
-| Admission checks and the reference index | `tracker_writer.cpp` (table columns, coordinates, coordinate updates, shifted samples, vectors, mass frames), `tracker_rename.cpp` (membership, selection fallback), `tracker_references.*` | The same checks over the typed document; the reference index reads bindings and slots from it | B3.4b |
-| Admission of each `.trz` member replacement | `tracker_archive_writer.cpp` (`parseLegacyProject(replacement.xml)`) | `TrackerDocument::importBaseline` of each member, with the same refusal | B3.4b |
+| Admission checks and the reference index | `tracker_writer.cpp` (table columns, coordinates, coordinate updates, shifted samples, vectors, mass frames), `tracker_rename.cpp` (membership, selection fallback), `tracker_references.*` | The same checks over the typed document; the reference index reads bindings and slots from it. **Not done:** deleted with the export in #470 | ~~B3.4b~~ |
+| Admission of each `.trz` member replacement | `tracker_archive_writer.cpp` (`parseLegacyProject(replacement.xml)`) | `TrackerDocument::importBaseline` of each member, with the same refusal. **Not done:** deleted with the export in #470 | ~~B3.4b~~ |
 | Marks table, canvas marks and arrows, axes overlay, transient measurements, calibration and clip dialogs; world units in the inspector | `main_window.cpp`, `video_canvas.*` (`CalibrationKey`) | Typed reads and B3.4a's views | B3.4c |
 | Corpus probe edit scenarios and snapshots; test helpers that edit through `TrackEdits` | `tests/corpus_probe.cpp`, `tools/corpus.py`, `tests/media_vectors.hpp`, `tests/movie_authoring.hpp` | B2.2's `--apply` command files and typed reads. The case that reverses the reduced model's list after creating a point mass has nothing to reverse once rows follow export order; it keeps its create, undo, redo, delete and undo steps and checks the export order | B3.4d |
 | Reading native versions 1–6 | `workspace_document.cpp` JSON readers, `typedDocumentFromReduced` and its run-time check that the converted document's legacy view equals the stored model, `keepsRecordedAssociations` | A private reduced-model struct with exactly the v1–6 schema, converted directly, with the same projection-and-compare at run time: golden fixtures cannot cover users' files. `keepsRecordedAssociations` moves with it | B3.5a |
@@ -621,15 +621,17 @@ Decisions where the design left a choice, or the code differs from what it assum
   `src/model/calibration_view.*`, `src/measurements.*`, `src/image_sequence.*`); parallel with B3.3.
 - **b** admission checks, the reference index and `.trz` member admission on typed state (`tracker_writer.cpp`,
   `tracker_rename.cpp`, `tracker_references.*`, `tracker_archive_writer.cpp`); parallel with B3.3 and **a**.
+  **Dropped (maintainer decision of 2026-12-12):** only the Tracker export uses this code, and
+  [#470](https://github.com/mgradwohl/MoTrack/issues/470) deletes it. Until then, the export reads the legacy view.
 - **c** canvas, marks table, dialogs and the inspector's world units (`main_window.cpp`, `video_canvas.*`), after
   B3.3 and **a**.
 - **d** the corpus probe and test helpers on commands (`tests/corpus_probe.cpp`, `tools/corpus.py`, the helpers
   and their tests); parallel with the others.
-- Exit, for the last of them: only the legacy view's parity tests, B1's comparison and the v1–6 reader read
-  `LegacyProject`; the 237 cases, the comparison and O4 pass on all three platforms; old and new corpus edit
+- Exit, for the last of them: only the legacy view's parity tests, the Tracker export, B1's comparison and the v1–6
+  reader read `LegacyProject`; the 237 cases, the comparison and O4 pass on all three platforms; old and new corpus edit
   paths give equal documents.
 
-**B3.5 — Remove the legacy model**, two PRs (after B3.3 and B3.4):
+**B3.5 — Remove the legacy model**, two PRs (after B3.3 and B3.4; **b** also after #470):
 - **a** the private reduced-model reader for native versions 1–6 with its run-time projection-and-compare
   (`src/workspace_document*`, `src/legacy_view.*` for the moved conversion, `tests/workspace_document_test.cpp`).
   Exit: every native fixture opens to its recorded document without `LegacyProject`.

@@ -162,7 +162,7 @@ open follow-ups (#465, #514, #516, #517) wait for the Data Tool (I4).
    version 7 (implemented, [PR #499](https://github.com/mgradwohl/MoTrack/pull/499)): every native save writes version 7, versions 1–6 still open, and the corpus round
    trip checks the native route ([as built](tracker-document.md#as-built-in-b25)).
 4. **B3**, the ID-based track list, selection and inspector, which deletes `LegacyProject` and the legacy
-   writer ([design](track-ui.md); B3.1, B3.2 ([PR #454](https://github.com/mgradwohl/MoTrack/pull/454)) and B3.3 ([as built](track-ui.md#b33-as-built)) are merged; B3.4a ([as built](track-ui.md#b34a-as-built)) and B3.4c ([as built](track-ui.md#b34c-as-built)) too, and B3.4b and B3.4d follow), then **B4**, which makes the
+   writer ([design](track-ui.md); B3.1, B3.2 ([PR #454](https://github.com/mgradwohl/MoTrack/pull/454)) and B3.3 ([as built](track-ui.md#b33-as-built)) are merged; B3.4a ([as built](track-ui.md#b34a-as-built)) and B3.4c ([as built](track-ui.md#b34c-as-built)) too, B3.4d follows, and B3.4b was dropped on 2026-12-12, so B3.5b waits for [#470](https://github.com/mgradwohl/MoTrack/issues/470)), then **B4**, which makes the
    reading and loaded-state oracles required CI gates and checks native saves for every class (#473 sorts O3–O8).
 
 **Side work that does not touch the critical path's files** may run in parallel, one PR each: the open
@@ -531,14 +531,15 @@ Labels on the issues show the agent. Order matters, because **students must not 
 | Step | Issue | Agent | After |
 | --- | --- | --- | --- |
 | 1 | B2.5, native version 7 | both | — |
-| 2 | [#467](https://github.com/mgradwohl/MoTrack/issues/467): one portable `.motrack` with its media | motrackLinux | 1 (the design can start now) |
-| 3 | [#468](https://github.com/mgradwohl/MoTrack/issues/468): several experiments in one `.motrack` | motrackLinux | 1, with 2 |
+| 2 | [#467](https://github.com/mgradwohl/MoTrack/issues/467): one portable `.motrack` with its media ([design](native-format.md#version-8-design-not-implemented)) | motrackLinux | 1 |
+| 3 | [#468](https://github.com/mgradwohl/MoTrack/issues/468): several experiments in one `.motrack` ([design](workspace-sessions.md#several-experiments-in-one-motrack-design)) | motrackLinux | 1, with 2 |
 | 4 | [#469](https://github.com/mgradwohl/MoTrack/issues/469): save commands write only `.motrack`. **Its first part includes the check for a newer `.motrack` next to a Tracker file** | motrackWindows | 1 for Save and Save As, 2 and 3 for the portable export and tabsets |
 | 5 | [#471](https://github.com/mgradwohl/MoTrack/issues/471): simple, safe saves, recovery of old paired saves, and the rest of the rules for old pairs | motrackLinux | 1 and 4 |
 | 6 | [#470](https://github.com/mgradwohl/MoTrack/issues/470): remove the Tracker writers, planned with B3.5, and [#473](https://github.com/mgradwohl/MoTrack/issues/473): remove only the checks of Tracker output | motrackLinux | 2–4, and native save tests for what those checks proved |
 | 7 | [#472](https://github.com/mgradwohl/MoTrack/issues/472): allow edits that were refused only because of Tracker | motrackLinux | 6 |
 
-B3.3 and B3.4 continue as planned. **The seven required CI checks, their names and the 90% coverage gate do not change.**
+B3.3 and B3.4 continue as planned, except that B3.4b was dropped (maintainer decision of 2026-12-12): the export's save
+checks are not converted to the typed document, because step 6 deletes them. **The seven required CI checks, their names and the 90% coverage gate do not change.**
 What students can choose, such as copied or linked media by default, is decided by the maintainer in the designs of
 steps 2 and 3.
 
