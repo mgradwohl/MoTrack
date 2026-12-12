@@ -445,7 +445,7 @@ if(BUILD_TESTING)
     add_executable(motrack_workspace_tests
         tests/desktop_launch_test.cpp
         tests/workspace_shell_test.cpp
-        tests/save_conflict_test.cpp
+        tests/save_conflict_test.cpp tests/save_question_test.cpp
         tests/workspace_tabset_test.cpp
         tests/workspace_input_test.cpp
         tests/bound_workspace_test.cpp

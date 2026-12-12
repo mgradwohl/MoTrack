@@ -1650,14 +1650,17 @@ class AgreeToSave
   public:
     AgreeToSave()
     {
-        QObject::connect(
-            &m_Timer,
-            &QTimer::timeout,
-            []
-            {
-                if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
-                    dialog->button(dialog->objectName() == "workspaceCloseQuestion" ? QMessageBox::Save : QMessageBox::Yes)->click();
-            });
+        QObject::connect(&m_Timer,
+                         &QTimer::timeout,
+                         []
+                         {
+                             if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                                 dialog
+                                     ->button(dialog->objectName() == "workspaceCloseQuestion" ? QMessageBox::Save
+                                              : dialog->objectName() == "changedFileQuestion"  ? QMessageBox::Cancel
+                                                                                               : QMessageBox::Yes)
+                                     ->click();
+                         });
         m_Timer.start(1);
     }
 
@@ -1781,29 +1784,37 @@ class AnswerRecovery
   public:
     explicit AnswerRecovery(bool agree)
     {
-        QObject::connect(&m_Timer,
-                         &QTimer::timeout,
-                         [this, agree]
-                         {
-                             auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-                             if (!dialog)
-                                 return;
-                             const bool recovery = dialog->windowTitle() == "Finish interrupted save?";
-                             if (recovery)
-                             {
-                                 text = dialog->text();
-                                 standard = dialog->standardButton(dialog->defaultButton());
-                                 if (whileOpen)
-                                     std::exchange(whileOpen, nullptr)();
-                             }
-                             dialog->button(recovery && !agree ? QMessageBox::Cancel : QMessageBox::Yes)->click();
-                         });
+        QObject::connect(
+            &m_Timer,
+            &QTimer::timeout,
+            [this, agree]
+            {
+                auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                if (!dialog)
+                    return;
+                const bool recovery = dialog->windowTitle() == "Finish interrupted save?";
+                if (recovery)
+                {
+                    text = dialog->text();
+                    standard = dialog->standardButton(dialog->defaultButton());
+                    if (whileOpen)
+                        std::exchange(whileOpen, nullptr)();
+                }
+                const bool changed = dialog->objectName() == "changedFileQuestion";
+                dialog->button((recovery && !agree) || (changed && !replace) ? QMessageBox::Cancel : QMessageBox::Yes)->click();
+                if (changed)
+                    ++changedQuestions;
+                if (changedQuestions >= 3) // A consent that has no effect would be asked for without end.
+                    replace = false;
+            });
         m_Timer.start(1);
     }
 
     QString text;
     QMessageBox::StandardButton standard = QMessageBox::NoButton;
     std::function<void()> whileOpen;
+    bool replace = false; ///< The answer to the question about a changed file.
+    int changedQuestions = 0;
 
   private:
     QTimer m_Timer;
@@ -2063,8 +2074,15 @@ TEST_F(SaveConflictRecovery, TheAnswerAboutAnInterruptedSaveDoesNotCoverNewerWor
             EXPECT_TRUE(answer.text.contains("Another window or an earlier session")) << answer.text.toStdString();
             EXPECT_DOUBLE_EQ(mass(path(name + ".motrack")), meanwhile ? 12 : 5);
             EXPECT_EQ(view->isWindowModified(), meanwhile);
-            if (meanwhile)
-                EXPECT_TRUE(view->statusBar()->currentMessage().contains(name + ".trk has changed since"));
+            if (!meanwhile)
+                continue;
+            EXPECT_TRUE(view->statusBar()->currentMessage().contains(name + ".trk has changed since"));
+            // Now the user knows, and may replace the newer work.
+            answer.replace = true;
+            answer.changedQuestions = 0;
+            EXPECT_TRUE(view->saveCurrentWorkspace()) << view->statusBar()->currentMessage().toStdString();
+            EXPECT_EQ(answer.changedQuestions, 1);
+            EXPECT_DOUBLE_EQ(mass(path(name + ".motrack")), 5);
         }
     }
 }

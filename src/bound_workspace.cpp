@@ -238,7 +238,7 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
             return false;
     }
     const auto workspace = m_Workspace;
-    auto pending = workspace->session().beginSave(m_WorkspaceDocument);
+    auto pending = workspace->session().beginSave(m_WorkspaceDocument, std::exchange(m_SaveConsent, {}));
     if (!pending)
     {
         statusBar()->showMessage(tr("The workspace already has two pending saves. Wait for one to finish."));
@@ -312,6 +312,7 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
     }
     if (outcome == SaveOutcome::Failed || outcome == SaveOutcome::Replaced || outcome == SaveOutcome::Superseded)
     {
+        m_RefusedTargets = paired ? result.pair.conflicts : result.native.conflicts;
         const auto refusal =
             result.refusal ? LostDataText::refusedDestination(*result.refusal, path) : LostDataText::pairedRefusal(result.pair);
         statusBar()->showMessage(

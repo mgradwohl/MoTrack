@@ -150,10 +150,17 @@ class MainWindow final : public QMainWindow
     bool chooseTrackerPath();
     bool chooseArchivePath();
     bool saveTrackerWithRecoveryPrompt(const QString& path, bool nameChosen = false);
+    /// Runs `save`. When it was refused because a file is not as this session knows it, asks what to do, and repeats it
+    /// with the user's consent or saves under another name. `paired`: what that other name is for.
+    bool saveOrAsk(bool paired, const std::function<bool()>& save);
     void finishSaving();
     /// Why a save was refused that would have replaced files changed by somebody else (#255), and how to keep the work;
     /// empty without one. A pair must be saved as a pair again: a copy of its native file alone leaves it unsaved.
     [[nodiscard]] static QString changedTargets(const std::vector<TargetConflict>& conflicts, bool paired);
+    /// Why the last save was refused, until `saveOrAsk` asks about it.
+    std::vector<TargetConflict> m_RefusedTargets;
+    /// What the user agreed to replace. The next save uses it up.
+    std::vector<TargetConflict> m_SaveConsent;
     /// `withheld`: tracks with lost data that the file leaves out, which only the window can report.
     bool saveCsv(const QString& path, const std::string& csv, int withheld = 0);
     /// Brings every view to the live document. After an undo or redo, `replayed` is what the step affected, so that a
