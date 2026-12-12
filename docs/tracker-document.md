@@ -363,8 +363,8 @@ The last row is deliberately broad. Creating a track named like an unresolved sa
 Unknown center of mass holds "C", makes Tracker bind that name on reload; `renderName` reports `Rebinds` and
 export refuses, which today only B1's unique-name schema guard achieves. Export order is B1's: bound objects in
 baseline order, then created point masses, then created vectors, each in ascending identity. The track list
-follows the export order, and no separate presentation order is stored; B3.5b switches both to ascending identity
-across families ([track UI design](track-ui.md#rows)).
+follows the export order, and no separate presentation order is stored; B3.5b switches the list to ascending
+identity across families ([track UI design](track-ui.md#rows)), after #470 has removed the export.
 
 The patch functions in `tracker_writer.cpp` currently combine edits and checks. B2.3 separates them: the
 descriptors compose, and the checks that encode Tracker's behavior become admission checks on the composed
