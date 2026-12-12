@@ -13,6 +13,7 @@
 
 #ifndef _WIN32
 #include <clocale>
+#include <initializer_list>
 
 #include <locale.h> // NOLINT(modernize-deprecated-headers) - newlocale/uselocale/freelocale are POSIX, not in <clocale>
 #ifdef __APPLE__
