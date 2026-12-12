@@ -19,7 +19,7 @@ without a widget written for that family.
 The wave-1 exit gate holds after every slice: the 237 edited actual-Tracker cases, all native migrations, paired
 save and recovery, and the workspace tests pass. B3's user-visible changes are the track list panel, the
 inspector, read-only rows for tracks MoTrack preserves but does not edit, and the selection rules below. Export
-bytes change only once, in B3.5, as §1 describes.
+bytes do not change: #470 removes the export before B3.5b changes the order of the rows.
 
 ## Requirements
 
@@ -650,7 +650,7 @@ The review of [PR #351](https://github.com/mgradwohl/MoTrack/pull/351) adopted t
    enablement table of §1. Tracker lists every track, and the plan asks MoTrack to show what it preserves.
 2. **Rows follow the export order**, with no separately stored presentation order: B2.4a's follow-up removed
    `DocumentParts::trackOrder`, and B1's created-track order stays until B3.5b, which switches rows to
-   ascending identity as a documented byte change (§1).
+   ascending identity (§1).
 3. **Undo and redo select a track only when they restore it**; otherwise the selection stays and the status bar
    names the changed track. Tracker's panel keeps its selection on undo; the difference is listed in §3.
 4. **The selection is not saved in B3**; export keeps B1's audited `selectedtrack` cleanup, and persistence belongs
