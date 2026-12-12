@@ -152,6 +152,18 @@ check_libpulse() {
     add_row fail libpulse '' installed '(not found)' 'Qt Multimedia needs the PulseAudio client library: sudo apt-get install libpulse0.'
 }
 
+# Linux: Qt Network's TLS backend loads OpenSSL 3 at run time; the Library Browser and its tests need it.
+check_openssl() {
+    local dir
+    for dir in /usr/lib/x86_64-linux-gnu /usr/lib64 /usr/lib; do
+        if [[ -e "$dir/libssl.so.3" ]]; then
+            add_row ok OpenSSL 3 installed "$dir/libssl.so.3" ''
+            return
+        fi
+    done
+    add_row fail OpenSSL '' installed '(not found)' 'Qt Network needs OpenSSL 3 for TLS: sudo apt-get install libssl3.'
+}
+
 # The Qt prefix CMake finds first and its version, tab-separated, or nothing.
 find_qt() {
     local candidate qtpaths prefixes candidates=()
@@ -232,7 +244,7 @@ main() {
         "python3 tools/dev_sdk.py install puts Qt $MOTRACK_QT_VERSION in .dev-tools; or add a Qt $MOTRACK_QT_MIN+ prefix to CMAKE_PREFIX_PATH." \
         "$($tools_only && echo optional || true)"
     check_qt_multimedia "${qt%%$'\t'*}" "${qt#*$'\t'}" "$($tools_only && echo optional || true)"
-    if [[ "$(uname -s)" == Linux ]]; then check_libpulse; fi
+    if [[ "$(uname -s)" == Linux ]]; then check_libpulse; check_openssl; fi
     if [[ "$(uname -s)" == Linux ]] && ! command -v bsdtar >/dev/null 2>&1; then
         add_row warn bsdtar '' '' '(not found)' "Only needed when aqtinstall is unreachable and Qt comes from download.qt.io: sudo apt-get install libarchive-tools."
     fi

@@ -127,7 +127,7 @@ jobs:
           "${apt[@]}" update
           "${apt[@]}" install -y ccache "clang-$MOTRACK_LLVM_MAJOR" "clang-format-$MOTRACK_LLVM_MAJOR" "clang-tidy-$MOTRACK_LLVM_MAJOR" \
             "llvm-$MOTRACK_LLVM_MAJOR" "libclang-rt-$MOTRACK_LLVM_MAJOR-dev" "g++-$MOTRACK_GCC_MAJOR" libgl1-mesa-dev libxkbcommon-dev \
-            libpulse0 libegl1 libxrandr2
+            libpulse0 libegl1 libxrandr2 libssl3
           "${apt[@]}" install -y build-essential pkg-config autoconf automake libtool nasm patchelf libxcb-cursor0
           llvm="/usr/lib/llvm-$MOTRACK_LLVM_MAJOR/bin"
           echo "$llvm" >> "$GITHUB_PATH"
@@ -315,7 +315,8 @@ jobs:
         shell: pwsh
         run: |
           # Camera capture: Qt Multimedia, its FFmpeg backend plugin and the FFmpeg DLLs Qt bundles for it.
-          foreach ($file in 'bin/Qt6Multimedia.dll', 'plugins/multimedia/ffmpegmediaplugin.dll') {
+          # The Library Browser's TLS: Qt Network and its Schannel backend. The smoke test loads it.
+          foreach ($file in 'bin/Qt6Multimedia.dll', 'plugins/multimedia/ffmpegmediaplugin.dll', 'bin/Qt6Network.dll', 'plugins/tls/qschannelbackend.dll') {
             if (-not (Test-Path "build/stage/installed/$file")) { throw "$file was not staged" }
           }
           # MoTrack's FFmpeg and the different major Qt's backend links sit side by side.
@@ -337,6 +338,8 @@ jobs:
             # Camera capture: Qt Multimedia, its FFmpeg backend and the camera usage string.
             test -f "$bundle/Frameworks/QtMultimedia.framework/QtMultimedia"
             test -f "$bundle/PlugIns/multimedia/libffmpegmediaplugin.dylib"
+            # The Library Browser's TLS: a Qt TLS backend plugin, which the smoke test loads.
+            ls "$bundle"/PlugIns/tls/*backend*.dylib
             usage="$(/usr/libexec/PlistBuddy -c "Print :NSCameraUsageDescription" "$bundle/Info.plist")"
             if [[ -z "$usage" || "$usage" == *@* ]]; then echo "Unsubstituted NSCameraUsageDescription: $usage"; exit 1; fi
             app="$bundle/MacOS/motrack"
@@ -347,6 +350,10 @@ jobs:
             test -f "$plugin"
             # Every library the camera backend links must resolve from the staged lib directory or the system.
             if ldd "$plugin" | grep "not found"; then exit 1; fi
+            # The Library Browser's TLS: Qt's OpenSSL backend, which loads the system's OpenSSL 3 when the smoke test asks.
+            tls=build/stage/installed/plugins/tls/libqopensslbackend.so
+            test -f "$tls"
+            if ldd "$tls" | grep "not found"; then exit 1; fi
             export QT_QPA_PLATFORM=offscreen
           fi
           PATH=/usr/bin:/bin "$app" --smoke-test tests/fixtures/image-sequence.trk

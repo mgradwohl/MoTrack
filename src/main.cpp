@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QLocale>
+#include <QSslSocket>
 #include <QTimer>
 
 #include <cstdio>
@@ -41,6 +42,14 @@ try
     window.show();
     if (launch.smokeTest)
     {
+        // The Library Browser needs a TLS backend: a staged build must carry Qt's plugin for it (and, on Linux, find
+        // the system's OpenSSL), so the smoke test loads one (docs/library-browser.md §12).
+        if (!QSslSocket::supportsSsl())
+        {
+            writeLine(stderr, "MoTrack: no TLS backend loads; available: " + QSslSocket::availableBackends().join(", "));
+            return EXIT_FAILURE;
+        }
+        writeLine(stdout, "tls\t" + QSslSocket::activeBackend());
         // Report each opened source in tab order so callers can check paths across the process boundary.
         QObject::connect(&window,
                          &motrack::WorkspaceWindow::filesOpened,

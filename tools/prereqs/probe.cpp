@@ -1,5 +1,6 @@
 #include <QApplication>
 #include <QDomDocument>
+#include <QSslSocket>
 #include <QVideoFrameFormat>
 
 #include <version>
@@ -25,5 +26,8 @@ int main(int argc, char** argv)
     const QDomDocument xml;
     // Qt Multimedia links (camera capture) without loading a media backend.
     const QVideoFrameFormat format;
+    // Qt Network links for the Library Browser. Whether a TLS backend loads at run time is shown by the staged smoke
+    // test and the adapter tests (docs/library-browser.md §12), not here.
+    [[maybe_unused]] const auto backends = QSslSocket::availableBackends();
     return xml.isNull() && !format.isValid() && avformat_version() > 0 && archive_version_number() > 0 ? 0 : 1;
 }
