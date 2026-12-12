@@ -91,6 +91,22 @@ ArchiveEntry named(const QByteArray& name, const QByteArray& bytes = "x")
     return {.name = "", .bytes = bytes, .storedName = name};
 }
 
+/// Writes a size into the record field at `at`.
+void declare(QByteArray& bytes, qsizetype at, std::uint64_t size)
+{
+    for (qsizetype i = 0; i < 4; ++i)
+        bytes[at + i] = static_cast<char>((size >> (8 * i)) & 0xffU);
+}
+
+/// A ZIP of `members` whose last one declares `size` bytes and keeps the data it has.
+QByteArray declaring(const std::vector<ArchiveEntry>& members, std::uint64_t size)
+{
+    auto bytes = test::storedArchiveBytes(members);
+    declare(bytes, bytes.lastIndexOf(QByteArray("PK\x03\x04", 4)) + 22, size);
+    declare(bytes, bytes.lastIndexOf(QByteArray("PK\x01\x02", 4)) + 24, size);
+    return bytes;
+}
+
 ArchiveEntry experiment()
 {
     return named("experiment.trk", "<object/>");
@@ -206,6 +222,11 @@ TEST_F(LibraryArchiveReaderTest, AgreesWithTheWorkspaceOnArchivesThatAreRefused)
         refused(ArchiveProblem::Unsupported, {experiment(), named("a"), named("a/b.mp4")});
         refused(ArchiveProblem::Unsupported, {experiment(), named("a/b.mp4"), named("a")});
         refused(ArchiveProblem::Unsupported, {experiment(), named("a/b/c.mp4"), named("a/b")});
+        // '-' sorts before '/', so "a-c" is between "a" and "a/b" when the names are sorted as they are.
+        refused(ArchiveProblem::Unsupported, {experiment(), named("a"), named("a-c"), named("a/b.mp4")});
+        // Folders, and names that only begin like a file's.
+        write({experiment(), named("a/", ""), named("a/b.mp4"), named("a/b.mp4-c/d.mp4"), named("experiment.trk-a/b.mp4")});
+        EXPECT_EQ(verdict(), std::nullopt);
     }
     {
         SCOPED_TRACE("names that are not UTF-8");
@@ -256,11 +277,12 @@ TEST_F(LibraryArchiveReaderTest, AgreesWithTheWorkspaceOnStoredNamesThatLibarchi
 
 TEST_F(LibraryArchiveReaderTest, AgreesWithTheWorkspaceOnEachBound)
 {
+    // The added names are unsafe, so that the workspace does not write thousands of files before it refuses.
     const auto members = [](std::size_t count)
     {
         std::vector<ArchiveEntry> entries{experiment()};
         while (entries.size() < count)
-            entries.push_back(named("m" + QByteArray::number(static_cast<qulonglong>(entries.size())), ""));
+            entries.push_back(named("/m" + QByteArray::number(static_cast<qulonglong>(entries.size())), ""));
         return entries;
     };
     write(members(library::limits::MAX_ARCHIVE_MEMBERS + 1));
@@ -268,27 +290,39 @@ TEST_F(LibraryArchiveReaderTest, AgreesWithTheWorkspaceOnEachBound)
     EXPECT_EQ(reader().list().error(), ArchiveProblem::TooLarge);
     write(members(library::limits::MAX_ARCHIVE_MEMBERS));
     EXPECT_EQ(reader().list()->size(), library::limits::MAX_ARCHIVE_MEMBERS);
+    EXPECT_EQ(verdict(), std::nullopt);
 
     // Declared, but not there: the bound is checked before the data.
-    auto bytes = test::storedArchiveBytes({experiment(), named("a.mp4")});
-    const auto declare = [&bytes](qsizetype record, qsizetype field, std::uint64_t size)
-    {
-        for (qsizetype i = 0; i < 4; ++i)
-            bytes[record + field + i] = static_cast<char>((size >> (8 * i)) & 0xffU);
-    };
-    const auto local = bytes.lastIndexOf(QByteArray("PK\x03\x04", 4));
-    const auto central = bytes.lastIndexOf(QByteArray("PK\x01\x02", 4));
-    declare(local, 22, library::limits::MAX_ARCHIVE_EXPANDED_BYTES);
-    declare(central, 24, library::limits::MAX_ARCHIVE_EXPANDED_BYTES);
-    writeBytes(bytes);
+    constexpr auto EXPANDED = library::limits::MAX_ARCHIVE_EXPANDED_BYTES;
+    writeBytes(declaring({experiment(), named("a.mp4")}, EXPANDED));
     EXPECT_EQ(reader().list().error(), ArchiveProblem::TooLarge) << "the experiment's 9 bytes count too";
-    EXPECT_TRUE(verdict().has_value());
+    EXPECT_EQ(verdict(), ArchiveProblem::TooLarge);
+    writeBytes(declaring({experiment(), named("a.mp4")}, EXPANDED - 9));
+    EXPECT_EQ(reader().list()->size(), 2U);
+    EXPECT_EQ(verdict(), ArchiveProblem::Damaged);
+    // The workspace counts what it extracts, so a member without data takes nothing, whatever it declares.
+    writeBytes(declaring({experiment(), named("a.mp4", "")}, EXPANDED - 9));
+    EXPECT_EQ(verdict(), std::nullopt);
+    EXPECT_EQ(reader().read("a.mp4", EXPANDED).error(), ArchiveProblem::Damaged) << "it does not have the size it declares";
+    writeBytes(declaring({experiment(), named("a.mp4", "")}, EXPANDED - 8));
+    EXPECT_EQ(verdict(), ArchiveProblem::TooLarge);
+    auto twice = declaring({named("a.mp4", ""), named("b.mp4", "")}, EXPANDED);
+    const auto firstLocal = twice.indexOf(QByteArray("PK\x03\x04", 4));
+    const auto firstCentral = twice.indexOf(QByteArray("PK\x01\x02", 4));
+    declare(twice, firstLocal + 22, EXPANDED);
+    declare(twice, firstCentral + 24, EXPANDED);
+    writeBytes(twice);
+    EXPECT_EQ(reader().list().error(), ArchiveProblem::TooLarge) << "a listing has only what is declared";
+    EXPECT_EQ(verdict(), ArchiveProblem::NoProject);
 
-    // A sparse file beyond the size of an archive.
+    // Files of the largest size of an archive, and beyond it. Neither is an archive.
     QFile file(path());
     ASSERT_TRUE(file.open(QIODevice::ReadWrite));
     if (!file.resize(static_cast<qint64>(library::limits::MAX_ARCHIVE_BYTES) + 1))
         GTEST_SKIP() << "The drive has no room for the file";
+    ASSERT_TRUE(file.resize(static_cast<qint64>(library::limits::MAX_ARCHIVE_BYTES)));
+    EXPECT_EQ(reader().list().error(), ArchiveProblem::NotAnArchive);
+    ASSERT_TRUE(file.resize(static_cast<qint64>(library::limits::MAX_ARCHIVE_BYTES) + 1));
     file.close();
     EXPECT_EQ(verdict(), ArchiveProblem::TooLarge);
 }
@@ -302,7 +336,7 @@ TEST_F(LibraryArchiveReaderTest, ReadsOneMemberWithinItsBound)
     EXPECT_EQ(reader().read(QString::fromUtf8("html/m\xc3\xa9_info.html"), 4999).error(), ArchiveProblem::MemberTooLarge);
     EXPECT_EQ(reader().read("html/other.html", 5000).error(), ArchiveProblem::NoSuchMember);
     EXPECT_EQ(reader().read("", 5000).error(), ArchiveProblem::NoSuchMember);
-    // A compressed member that expands beyond the bound.
+    // A compressed member: its expanded size counts.
     ASSERT_TRUE(test::writeArchive(path(), {{.name = "a_info.html", .bytes = QByteArray(100'000, 'p')}}, "zip:compression=deflate"));
     EXPECT_EQ(reader().read("a_info.html", 99'999).error(), ArchiveProblem::MemberTooLarge);
     EXPECT_EQ(reader().read("a_info.html", 100'000)->size(), 100'000);

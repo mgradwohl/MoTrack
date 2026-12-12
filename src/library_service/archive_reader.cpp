@@ -71,28 +71,26 @@ std::optional<ArchiveProblem> readData(archive* reader,
 class ExtractedNames
 {
   public:
-    /// False when `name`, a safe one, clashes with an earlier name.
-    [[nodiscard]] bool add(const QString& name, bool folder)
+    void add(const QString& name, bool folder)
     {
-        for (auto slash = name.indexOf('/'); slash >= 0; slash = name.indexOf('/', slash + 1))
-        {
-            const auto parent = name.first(slash);
-            if (m_Files.contains(parent))
-                return false;
-            m_Folders.insert(parent);
-        }
-        if (folder)
-        {
-            m_Folders.insert(name);
-            return !m_Files.contains(name);
-        }
-        m_Files.insert(name);
-        return !m_Folders.contains(name);
+        m_Names.push_back({.path = name + '/', .folder = folder});
+    }
+    [[nodiscard]] bool clash()
+    {
+        // With the '/' at its end, a name comes directly before every name inside it.
+        std::ranges::sort(m_Names, {}, &Name::path);
+        return std::ranges::adjacent_find(m_Names,
+                                          [](const Name& name, const Name& next)
+                                          { return !name.folder && next.path.startsWith(name.path); }) != m_Names.end();
     }
 
   private:
-    QSet<QString> m_Files;
-    QSet<QString> m_Folders;
+    struct Name
+    {
+        QString path;
+        bool folder = false;
+    };
+    std::vector<Name> m_Names;
 };
 
 /// The current member of a walk. Its data can be read once, through `reader`.
@@ -101,13 +99,16 @@ struct Visit
     archive* reader = nullptr;
     const ArchiveMember& member;
     std::size_t index = 0;
+    /// What is left of the bound on the expanded size.
+    std::uint64_t remaining = 0;
 };
 
-/// Whether the walk goes on, or why it fails.
-using Next = std::expected<bool, ArchiveProblem>;
+/// What the member takes from the bound on the expanded size, none to end the walk, or why the walk fails.
+using Next = std::expected<std::optional<std::uint64_t>, ArchiveProblem>;
 
 /// Visits the regular members in the archive's order, after the checks that `TrackerArchive::open` makes on every header:
-/// one that fails ends the walk. Bounds the declared sizes; a visitor that reads data bounds what it reads.
+/// one that fails ends the walk. Refuses a member that declares more than is left of the bound
+/// on the expanded size.
 std::optional<ArchiveProblem> walk(const QString& path, const std::atomic_bool* cancelled, const std::function<Next(const Visit&)>& visit)
 try
 {
@@ -154,8 +155,8 @@ try
             return ArchiveProblem::Unsupported;
         seen.insert(key);
         const bool safe = archive_members::safeMember(name);
-        if (safe && !extracted.add(name, type == AE_IFDIR))
-            return ArchiveProblem::Unsupported;
+        if (safe)
+            extracted.add(name, type == AE_IFDIR);
         if (type == AE_IFDIR)
             continue;
         if (!safe && isProjectName(name))
@@ -163,18 +164,18 @@ try
         const auto size = archive_entry_size(entry);
         if (size < 0 || std::cmp_greater(size, remaining))
             return ArchiveProblem::TooLarge;
-        remaining -= static_cast<std::uint64_t>(size);
         const ArchiveMember member{.name = name,
                                    .size = static_cast<std::uint64_t>(size),
                                    .safe = safe,
                                    .project = isProjectName(name) && !archive_members::appleDouble(name, {})};
-        const auto next = visit({.reader = reader.get(), .member = member, .index = index});
+        const auto next = visit({.reader = reader.get(), .member = member, .index = index, .remaining = remaining});
         if (!next)
             return next.error();
         if (!*next)
             return std::nullopt;
+        remaining -= **next;
     }
-    return std::nullopt;
+    return extracted.clash() ? std::optional(ArchiveProblem::Unsupported) : std::nullopt;
 }
 catch (const archive_members::NonUtf8MemberName&)
 {
@@ -198,7 +199,7 @@ readAt(const QString& path, const ArchiveMember& chosen, std::size_t index, std:
                               [&](const Visit& visit) -> Next
                               {
                                   if (visit.index != index)
-                                      return true;
+                                      return visit.member.size;
                                   // Another file may have taken the path since.
                                   if (visit.member != chosen)
                                       return std::unexpected(ArchiveProblem::NoSuchMember);
@@ -209,8 +210,11 @@ readAt(const QString& path, const ArchiveMember& chosen, std::size_t index, std:
                                                                    cancelled,
                                                                    [&data](QByteArrayView block) { data.append(block); }))
                                       return std::unexpected(*failed);
+                                  // libarchive does not notice a member without data that declares a size.
+                                  if (std::cmp_not_equal(data.size(), chosen.size))
+                                      return std::unexpected(ArchiveProblem::Damaged);
                                   bytes = std::move(data);
-                                  return false;
+                                  return std::nullopt;
                               });
     if (problem)
         return std::unexpected(*problem);
@@ -266,7 +270,7 @@ std::expected<std::vector<ArchiveMember>, ArchiveProblem> LibraryArchiveReader::
                               [&members](const Visit& visit) -> Next
                               {
                                   members.push_back(visit.member);
-                                  return true;
+                                  return visit.member.size;
                               });
     if (problem)
         return std::unexpected(*problem);
@@ -284,7 +288,7 @@ LibraryArchiveReader::read(const QString& name, std::uint64_t maxBytes, const st
                               {
                                   if (visit.member.safe && visit.member.name == wanted)
                                       choice = Choice{.member = visit.member, .index = visit.index};
-                                  return true;
+                                  return visit.member.size;
                               });
     if (problem)
         return std::unexpected(*problem);
@@ -310,7 +314,7 @@ LibraryArchiveReader::readDescriptionFile(const QString& name, std::uint64_t max
                                       safe = Choice{.member = visit.member, .index = visit.index};
                                   else if (!visit.member.safe && !unsafe && archive_members::fileName(visit.member.name) == wantedFile)
                                       unsafe = Choice{.member = visit.member, .index = visit.index};
-                                  return true;
+                                  return visit.member.size;
                               });
     if (problem)
         return std::unexpected(*problem);
@@ -323,28 +327,29 @@ LibraryArchiveReader::readDescriptionFile(const QString& name, std::uint64_t max
 std::expected<std::vector<QString>, ArchiveProblem> LibraryArchiveReader::verify(const std::atomic_bool* cancelled) const
 {
     std::vector<QString> projects;
-    std::uint64_t remaining = library::limits::MAX_ARCHIVE_EXPANDED_BYTES;
     const auto problem =
         walk(m_Path,
              cancelled,
              [&](const Visit& visit) -> Next
              {
                  QByteArray head;
+                 std::uint64_t used = 0;
                  // Every member is read, because a damaged one refuses the archive in the workspace too.
                  if (const auto failed = readData(visit.reader,
-                                                  remaining,
+                                                  visit.remaining,
                                                   ArchiveProblem::TooLarge,
                                                   cancelled,
                                                   [&](QByteArrayView block)
                                                   {
-                                                      remaining -= static_cast<std::uint64_t>(block.size());
+                                                      used += static_cast<std::uint64_t>(block.size());
                                                       if (head.size() < 4)
                                                           head.append(block.first(std::min<qsizetype>(4 - head.size(), block.size())));
                                                   }))
                      return std::unexpected(*failed);
                  if (visit.member.project && !archive_members::appleDouble(visit.member.name, head))
                      projects.push_back(visit.member.name);
-                 return true;
+                 // As the workspace, which counts what it extracted and not what was declared.
+                 return used;
              });
     if (problem)
         return std::unexpected(*problem);

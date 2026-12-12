@@ -65,7 +65,8 @@ class LibraryArchiveReader
   public:
     explicit LibraryArchiveReader(QString path);
 
-    /// The regular members in the archive's order. Reads headers only, so it does not notice damaged data.
+    /// The regular members in the archive's order. Reads headers only, so it does not notice damaged data, and it bounds the
+    /// expanded size by what the members declare.
     [[nodiscard]] std::expected<std::vector<ArchiveMember>, ArchiveProblem> list(const std::atomic_bool* cancelled = nullptr) const;
 
     /// The bytes of the safe member `name`, at most `maxBytes`, with its checksum checked.
