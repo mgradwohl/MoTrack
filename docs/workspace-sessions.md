@@ -575,11 +575,12 @@ portable file, with all media inside.
 *Proposed, for #469's poll:* as with a portable copy, the window keeps working on the experiments' own files, and their
 unsaved marks stay. To work in the combined file, the student opens it.
 
-**Opening.** All sources open in one step, in the stored order, with the stored tabs shown and selected. The whole file is
-read once, off the GUI thread. A source that cannot be opened is named in the summary, and the others open
+**Opening.** All sources open in one step, in the stored order, with the stored tabs shown and selected. The project
+data and archives are read off the GUI thread, and the media only when it is shown. A source that cannot be opened is named in the summary, and the others open
 ([damaged sources](native-format.md#damaged-sources)). A missing linked video affects only its experiment.
 
-**Working in it.** The sources of one file form a **set**, as the members of an archive group do today. Each experiment
+**Working in it.** This needs a new owner above `WorkspaceSession::Source`, which holds one document or one group with
+its own checkpoint. The sources of one file form a **set**, as the members of an archive group do today. Each experiment
 keeps its own history. **Save** in any of them writes the whole file, and the file is current only when every source is.
 A completed save uses each source's checkpoint and the set's membership revision, so an edit during the save stays
 unsaved. Closing a tab hides the experiment and does not remove it. Removing one from the set is a separate command that
