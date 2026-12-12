@@ -98,5 +98,10 @@ inline constexpr std::size_t MAX_SEARCH_RESULTS_SHOWN = 5'000;
 // each write.
 
 inline constexpr std::uint64_t BROWSE_CACHE_BUDGET_BYTES = 1 * GIB;
+/// Section 5, "Freshness": a cached document younger than this is used without a request.
+inline constexpr std::chrono::hours CACHE_FRESHNESS{24};
+/// The most URLs in the cache's index, and the most bytes of their text: every operation reads the index.
+inline constexpr std::size_t MAX_CACHE_ENTRIES = 20'000;
+inline constexpr std::uint64_t MAX_CACHE_INDEX_TEXT_BYTES = 16 * MIB;
 
 } // namespace motrack::library::limits
