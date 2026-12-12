@@ -1781,8 +1781,8 @@ sources with equal archives store both, because equal bytes do not make them one
 
 `requires` and `readerRevision` stay in each document. `tracker/source.trz` in the version-7 text means the source's own
 archive. **A document has all of its media inside or none of it,** but the documents of one file can differ. A file is
-portable if no document links to media. So portable and linked experiments can be combined without silently changing
-either, and the window shows which ones are linked.
+portable if no document links to media and no media record has `missing`. So portable and linked experiments can be
+combined without silently changing either, and the window shows which ones are linked.
 
 A **media record** is:
 
@@ -1917,14 +1917,16 @@ file. Remote media is never downloaded for a copy. It counts as missing.
    `project.json` and the directory. New media is read once, and its checksums come from the bytes that are written.
    **Linked media that is copied into the file must still be the one that this session opened.** (A save that only links
    checks nothing here, and keeps references to missing media as today.) The session records the size, time and file
-   identity of each reference when the project opens, also for hidden experiments. They must still be the same, and a
-   movie must also match its saved times and its timeline (`matchesMovieTimeline`). A movie without a timeline is
-   indexed first. If something differs, the save stops, and the window says that the file changed. If it cannot be
-   checked, the save stops too and says that instead. A copy must not seal another video as the one that was measured.
-   **This is no proof:** a linked project has no checksum of its media, so a file that was replaced before the project
-   opened, or by one with the same size, time, identity and frame times, is not noticed. If the size or time changes
-   during the copy, the save stops too. Stored media is copied block by block, and each block is checked first. **A
-   damaged block stops the save. MoTrack never makes a new checksum for damaged data.**
+   identity of each reference when the project opens, also for hidden experiments. Size and time must be known and still
+   the same, and a movie must also match its saved times and its timeline (`matchesMovieTimeline`). The identity counts
+   only if the file system gave one both times, because some have none, and it may not be stable on FAT and exFAT. If
+   only the identity differs, the save stops and asks the student to confirm the file, and does not say that it changed.
+   A movie without a timeline is indexed first. If something differs, the save stops, and the window says that the file
+   changed. If it cannot be checked, the save stops too and says that instead. A copy must not seal another video as the
+   one that was measured. **This is no proof:** a linked project has no checksum of its media, so a file that was
+   replaced before the project opened, or by one with the same size, time, identity and frame times, is not noticed. If
+   the size or time changes during the copy, the save stops too. Stored media is copied block by block, and each block
+   is checked first. **A damaged block stops the save. MoTrack never makes a new checksum for damaged data.**
 3. **Sync the file and check it through the same handle:** the structure, sizes and positions, and that `project.json`
    opens as the state that is saved. On Windows, closing the handle would delete the file. Whether the media is also
    read back in full is decided with measurements of the time; a read from the system's cache does not prove what is on
@@ -2095,7 +2097,8 @@ depend on the drive run on ext4, NTFS and APFS, and not only on `tmpfs`.
 10. **Damaged media:** one wrong digit in a digest and in a block table, and a wrong local header; saving without it,
     also with only one experiment; opening that file; and adding the same media and another one.
 11. **Targets:** a new one appears directly before the replacement, in each way; a read-only one; and each feature that
-    step 1 checks is missing. A linked movie is replaced before the copy by another one with the same frame times.
+    step 1 checks is missing. Linked media on FAT and exFAT, and on a drive without file identities. A linked movie is
+    replaced before the copy by another one with the same frame times.
 12. **Temporary space:** archives just below and above the total, and a drive without enough room.
 
 ### Not decided or not measured
