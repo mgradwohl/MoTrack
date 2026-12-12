@@ -334,16 +334,15 @@ page, at most 1 MiB, or the thumbnail, at most 4 MiB); and verification of a dow
   512 MiB bound, and reports whether a safe `.trk` member exists; an unsafe `.trk` name rejects the archive, and
   an AppleDouble `.trk` is not a project, as in the workspace.
 
-This duplicates the member-name predicate and the three bounds of `src/tracker_archive.cpp`, deliberately: using
-`TrackerArchive` would make the library service link the project library and a header that B3 deletes, and would
-extract a 500 MiB download to disk once to check it and again when the workspace opens it. The duplication is
-guarded and temporary. A test takes its classes from `src/tracker_archive.cpp` itself, not from the summary
-above: it builds one archive per rejected-name class, per archive-rejecting condition and per bound, and requires
-the same verdict from `LibraryArchiveReader` and from `TrackerArchive::open`, so the reader cannot refuse a download
-that the workspace would open. The workspace still applies its own rules when it opens the file, so the reader is
-an early refusal, never the only check. After B3 has removed `legacy_project.hpp` from
-`tracker_archive.hpp`, one follow-up PR, agreed with the model lane first, moves the predicate and bounds into a
-shared target that both readers use (I6.20). No I6 slice edits `src/tracker_archive.*`.
+The rules are one shared definition, `motrack_archive_members` ([`archive_members.hpp`](../src/archive_members.hpp)),
+which `TrackerArchive` uses too: the member-name predicate, the form in which names are compared, the stored names that
+Tracker reads ([#378](https://github.com/mgradwohl/MoTrack/issues/378)), the reader's settings and the bounds. It needs
+only Qt Core and libarchive, so the library service does not link the project library. The first plan was to copy the
+rules and to share them after B3 (I6.20). Since #378 they are too many to copy safely, so I6.20 came before I6.7.
+Extracting a 500 MiB download to disk only to check it is still avoided. I6.7 adds a test that requires the same verdict from
+`LibraryArchiveReader` and from `TrackerArchive::open` for one archive per rejected-name class, per archive-rejecting
+condition and per bound. The workspace still applies its own rules when it opens the file, so the reader is an early
+refusal, never the only check.
 
 **Networking through Qt Network.** `QNetworkAccessManager` sits behind a small `Transport` interface (start a
 request for a checked `http(s)` target, receive headers, body chunks and a result; abort). Reasons:
@@ -960,7 +959,7 @@ merge.
 `src/document_session.*`, `tests/corpus_probe.cpp`, `tools/corpus.py` or `tools/reference/*`. They do not depend on
 B2.4a and can start now. Three slices are different and are marked: I6.18 edits `src/workspace_window.*`; its
 precondition, B2.4a, has merged (PR #409), and it has to be claimed and ordered against B3.2 and B3.3, which
-change the window code. I6.20 edits `src/tracker_archive.*` and waits for B3. I6.21 edits `tools/corpus.py`,
+change the window code. I6.20 edits `src/tracker_archive.*` and came before I6.7. I6.21 edits `tools/corpus.py`,
 `tools/reference/*` and `tests/corpus_probe.cpp` and needs the Linux-only Java harness, so it belongs to the
 reference lane.
 
@@ -981,7 +980,7 @@ Services, in the new `motrack_library_service` (Qt Core and Qt Network; tests on
 | **I6.5a** Transport. Implemented: [PR #519](https://github.com/mgradwohl/MoTrack/pull/519), [measurements](#access-policy) | Qt Network in the build and the prerequisite probe with a TLS backend per platform; `Transport`, the Qt adapter with its scheme refusal, headers, redirects, TLS, proxy and credential rules; error values; Work offline; all requests off the GUI thread with a transfer timeout ([#420](https://github.com/mgradwohl/MoTrack/issues/420)) (`src/library_service/transport.*`, `qt_transport.*`, `library_error.*`, `tests/fake_transport.hpp`) | `tools/prereqs/*`, `.github/workflows/ci.yml` (staging), `CONTRIBUTING.md` | I6.1 | Adapter tests of §9 pass on Windows, macOS and Linux; the staged builds load a TLS backend; §12's points on TLS backends and credentials are answered in this document. |
 | **I6.5b** Address pinning. Implemented: [PR #519](https://github.com/mgradwohl/MoTrack/pull/519), [measurements](#access-policy) | Name resolution by the transport, the private-address rule on resolved addresses, connecting to the checked address (`resolver.*`) | `src/library_service/qt_transport.*` | I6.5a | Either pinned connections are shown to work on all three platforms, with HTTP/2 and proxy behavior recorded, or the limit is recorded in §4 and §12 and the rule stays with literal forms. A negative result does not hold any other slice. |
 | **I6.6** Cache store. Implemented: [PR #524](https://github.com/mgradwohl/MoTrack/pull/524) | The content-addressed store keyed by the full normalized URL ([#419](https://github.com/mgradwohl/MoTrack/issues/419)), index, freshness, budget, two-process safety (`cache_store.*`) | — | I6.5a | Corrupt index, hash mismatch, budget and shared-folder tests pass; two URLs that differ only in the query never share an entry. |
-| **I6.7** Archive reader | `LibraryArchiveReader`: list, bounded read, verify (`archive_reader.*`) and its comparison test with `TrackerArchive` | — | I6.1 | Same verdict as `TrackerArchive` on one archive per rule taken from its source; the by-name read of an unsafe-named info page works and nothing else reads an unsafe member; nothing is written to disk; cancellable. |
+| **I6.7** Archive reader | `LibraryArchiveReader`: list, bounded read, verify (`archive_reader.*`) and its comparison test with `TrackerArchive` | — | I6.1, I6.20 | Same verdict as `TrackerArchive` on one archive per rule taken from its source; the by-name read of an unsafe-named info page works and nothing else reads an unsafe member; nothing is written to disk; cancellable. |
 | **I6.8** Downloads | The download manager: part files, verification by content, naming, the network mark, the downloads folder and its record, kept by full URL (#419) (`download_manager.*`) | — | I6.4, I6.6, I6.7 | A cancelled or failed download leaves no destination file; every kind and every refusal is tested. |
 | **I6.9** Loaders | Loading a URL or file into a model tree; libraries with sub-libraries and imports under a visited set (#300); the `<url>/<name>.xml` rule; XML with a document type declaration stays refused ([#421](https://github.com/mgradwohl/MoTrack/issues/421)) (`collection_loader.*`, `library_service.*`) | — | I6.2, I6.6 | Every L1 fixture loads off the GUI thread; cycles are reported; stale and cancelled results are dropped. |
 | **I6.10** ComPADRE client | The tree, lazy record loading, the subject toggle (#213, #266, encoded parameters) (`compadre_client.*`) | — | I6.9 | The L1 samples load through the service; a failed subject leaves the tree usable. |
@@ -1005,7 +1004,7 @@ Marked slices:
 | --- | --- | --- | --- | --- |
 | **I6.18** Workspace integration | File ▸ Library Browser…; `openRequested` connected to `WorkspaceWindow::openFiles`; collection and library files routed from the open queue to the browser; opened local archives added to Recent; Quit asking about unsaved collections first, as Tracker does ([`Tracker.java`][TRK950]); the service owned by the application; the user guide's text for the browser: the command map, the differences list, and making and sharing a collection | `src/workspace_window.*` (the action is inserted there, where the window already adds its own actions to each experiment's File menu; `src/main_window.*` is not edited), `src/desktop_launch.*`, `src/main.cpp`, `README.md`, `docs/workspace-sessions.md`, `docs/tracker-commands.md` if B3.3 has created it, workspace tests | B2.4a (merged) and I6.15; a claim ordered with B3.2 and B3.3 | A library resource opens as a tab from the menu in an offscreen test; the application starts and quits without any request when the browser was never opened (#86's library part). |
 | **I6.19** Acceptance | The manual checks and parity evidence of §9, the R24 row, and the closing evidence for #92, #213 (browser part), #300, #301 and #418 to #422 | `docs/migration-plan.md` | I6.17b, I6.18 | The former phase-11 gate holds with recorded evidence on Windows, macOS and Linux; open differences from Tracker are listed, not hidden. |
-| **I6.20** One archive rule | The member-name predicate and bounds moved to a target shared by `TrackerArchive` and `LibraryArchiveReader` | `src/tracker_archive.*`, `src/library_service/archive_reader.*` | B3 (which removes `legacy_project.hpp`); agreed with the model lane | One definition; the comparison test of I6.7 becomes a test of the shared rule. Not required to close R24. |
+| **I6.20** One archive rule. Implemented: [PR #528](https://github.com/mgradwohl/MoTrack/pull/528) | The member-name rules, the ZIP reader's settings and the bounds moved to `motrack_archive_members`, for `TrackerArchive` and I6.7's `LibraryArchiveReader` | `src/tracker_archive.*` | Agreed with the model lane | One definition; no change in behavior: the archive tests pass unchanged. |
 | **I6.21** Reference cases | The Java oracle cases of §9 and MoTrack's side of each comparison | `tools/corpus.py`, `tools/reference/*`, `tests/corpus_probe.cpp` | I6.11, I6.17a; done in the reference lane, on Linux | The cases run on Linux CI; MoTrack's fixtures are replaced by, or checked against, the oracle's values. |
 
 ## 11. Open questions
