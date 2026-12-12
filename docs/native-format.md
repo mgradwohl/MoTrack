@@ -1713,12 +1713,14 @@ it are in #467. "Measured" means only the platform, drive and case of that resul
 
 ### When a file is version 8
 
-A save writes version 8 only if the file has media inside, a media record with `missing`, or more than one source. A
-**source** is one standalone experiment, or one archive group with all its members. Every other save still writes
-[version 7](#version-7), so older builds can read as many files as possible. **A version-7 file never has the new
-entries.**
+A save writes version 8 only if the file has media inside, a media record with `missing`, or more than one source. **A
+project from a version-8 file also stays version 8,** so that nothing that only this version stores, such as the tab
+order of a set, is lost when its other sources are removed. A **source** is one standalone experiment, or one archive
+group with all its members. Every other save still writes [version 7](#version-7), so older builds can read as many
+files as possible. **A version-7 file never has the new entries.**
 
-An archive group whose media is all in its `.trz` is already portable. Its portable copy is a version-7 file.
+An archive group whose media is all in its `.trz` is already portable. Its portable copy is a version-7 file, unless the
+group comes from a version-8 one.
 
 **[#481](https://github.com/mgradwohl/MoTrack/issues/481) has to be fixed first.** Today's reader refuses a ZIP with
 unknown entries before it looks at the version, and then says that the file is invalid instead of that a newer MoTrack
@@ -1778,8 +1780,9 @@ sources with equal archives store both, because equal bytes do not make them one
   for each entry of `references`, in order.
 
 `requires` and `readerRevision` stay in each document. `tracker/source.trz` in the version-7 text means the source's own
-archive. **In this version, a file has all of its media inside or none of it:** if one document has `stored`, every
-document whose media is not in its archive has it too. A document without media is allowed in both.
+archive. **A document has all of its media inside or none of it,** but the documents of one file can differ. A file is
+portable if no document links to media. So portable and linked experiments can be combined without silently changing
+either, and the window shows which ones are linked.
 
 A **media record** is:
 
@@ -1794,7 +1797,8 @@ A **media record** is:
 `digest` needs only one pass over the file, and opening a project checks it against `blocks` without reading the media.
 If they do not match, or `blocks` has a wrong length, only this media is damaged.
 
-The original name stays in each document's `references` and is only a file name, without a folder. It is the hint for
+For stored media, the document's `references` hold only the original file names, without a folder. Linked references and
+those into an archive keep version 7's paths and rules, and a save rebases links as today. The name is the hint for
 FFmpeg and Qt's image readers, and the suggestion for **Save the media as a file…**. Two references with the same size
 and digest share one record, also from different experiments, and keep their own names. A record that no document uses
 is refused, but only if every document could be read.
@@ -1902,17 +1906,25 @@ whole video is included, also the parts outside the clip, and its file name.** T
 file. Remote media is never downloaded for a copy. It counts as missing.
 
 1. **Take the target's lock** (the one that saves use today), and refuse a [protected](#missing-data) target, as every
-   writer does. On Windows, open the target for reading, shared for reading and deleting. It stays open until after the
-   replacement. If it cannot be opened, the save stops with the reason.
+   writer does. **If there is no target,** record that: step 5 then only checks that there is still none, step 6 uses
+   the calls for a new target, and step 7 has no old file to check. Otherwise, refuse a read-only target with its own
+   message: on Windows, its replacement fails with the same error as for an open file (measured). On Windows, also open
+   the target for reading, shared for reading and deleting. It stays open until after the replacement. If it exists and
+   cannot be opened, the save stops with the reason. **Before any media is written,** small files in the same folder
+   show whether the drive supports deletion on close, turning it off again, and the renames of step 6. If not, the
+   [other ways](#drives-without-these-calls) are used from the start.
 2. **Write a temporary file next to the target,** through one handle: `save`, the archives, the media, and then
    `project.json` and the directory. New media is read once, and its checksums come from the bytes that are written.
-   **Linked media must still be the file that this session opened.** The session records the size and time of each
-   reference when the project opens, also for hidden experiments. They must still be the same, and a movie must also
-   match its saved times and its timeline (`matchesMovieTimeline`). A movie without a timeline is indexed first. If
-   something differs, the save stops, and the window says that the file changed. If it cannot be checked, the save stops
-   too and says that instead. A copy must not seal another video as the one that was measured. If the size or time
-   changes during the copy, the save stops too. Stored media is copied block by block, and each block is checked first.
-   **A damaged block stops the save. MoTrack never makes a new checksum for damaged data.**
+   **Linked media that is copied into the file must still be the one that this session opened.** (A save that only links
+   checks nothing here, and keeps references to missing media as today.) The session records the size, time and file
+   identity of each reference when the project opens, also for hidden experiments. They must still be the same, and a
+   movie must also match its saved times and its timeline (`matchesMovieTimeline`). A movie without a timeline is
+   indexed first. If something differs, the save stops, and the window says that the file changed. If it cannot be
+   checked, the save stops too and says that instead. A copy must not seal another video as the one that was measured.
+   **This is no proof:** a linked project has no checksum of its media, so a file that was replaced before the project
+   opened, or by one with the same size, time, identity and frame times, is not noticed. If the size or time changes
+   during the copy, the save stops too. Stored media is copied block by block, and each block is checked first. **A
+   damaged block stops the save. MoTrack never makes a new checksum for damaged data.**
 3. **Sync the file and check it through the same handle:** the structure, sizes and positions, and that `project.json`
    opens as the state that is saved. On Windows, closing the handle would delete the file. Whether the media is also
    read back in full is decided with measurements of the time; a read from the system's cache does not prove what is on
@@ -1921,18 +1933,19 @@ file. Remote media is never downloaded for a copy. It counts as missing.
 5. **Check that the target is still the file that this project was opened from or last saved to**
    ([#255](https://github.com/mgradwohl/MoTrack/issues/255)): the same checksum, save ID and media records. If it is
    not, or that is uncertain, the save stops and asks: replace it, save elsewhere or cancel. "Replace" starts the checks
-   again. Directly before the next step, the path must still lead to the checked file. The process holds its
-   `ReplacementPermit` from here to step 7.
+   again. The permit is never held while the window waits for an answer. Directly before the next step, the path must
+   still lead to the checked file. The process holds its `ReplacementPermit` from here to step 7.
 6. **Replace the target, in one function.** On Windows, it first turns off the deletion on close and then renames.
    Nothing else can call either step, because **the other order can lose both files** (measured).
 
-   | | Existing target | New target: **never overwrites a file that has appeared** |
+   | | Existing target | New target: refuses one that has appeared |
    | --- | --- | --- |
    | Linux | `rename` | `renameat2` with `RENAME_NOREPLACE` |
    | macOS | `rename` | `renamex_np` with `RENAME_EXCL` |
    | Windows | POSIX rename | The same call without the flag to replace |
 
-   Only the Windows calls are measured, on local NTFS.
+   Only the Windows calls are measured, on local NTFS. There, the call without the flag refused a target that had
+   appeared (error 183), and both files stayed complete.
 7. **Check that the target is the written file and the temporary name is gone,** and on Windows that the old file's
    number of links is one less than before. `rename` can report success and do nothing if both names are the same file
    (measured on Linux). If the result is unexpected, nothing is deleted, and the window says that another program may
@@ -1942,18 +1955,29 @@ file. Remote media is never downloaded for a copy. It counts as missing.
 The first error is kept with its cause when it happens. Measured on Linux: after a failed write, `QSaveFile` only said
 "Unknown error" at the end.
 
-**Drives that do not support these calls.** USB sticks with exFAT or FAT are a main use of a portable copy, and nothing
-is measured there yet. **The writer must work on them, and step 5 does not merge before that was tested:**
+#### Drives without these calls
 
-- Without deletion on close, MoTrack uses an ordinary temporary file, with the rules for [leftovers](#leftovers).
-- Without the POSIX rename, MoTrack uses `MoveFileEx`. That fails while any handle has the target open, also MoTrack's
-  own from step 1 (measured). So, in this order: turn off the deletion on close, if it is used; give back the permit;
-  close the readers and wait for them; take the permit again and repeat step 5; close the temporary file and the target;
-  call `MoveFileEx`; and do step 7 by opening the file again. The number of links cannot be checked then, and the gap
-  below is larger. The window shows the same frame afterwards.
-- Without a rename that refuses to overwrite, MoTrack creates the target's name itself as an empty file, which fails if
-  one exists, and then replaces that file. If the second step fails, that file is removed, but only if it is still the
-  same empty one. A crash between the two leaves an empty file and a leftover.
+USB sticks with exFAT or FAT are a main use of a portable copy, and nothing is measured there yet. **The writer must
+work on them, and step 5 of the work does not merge before that was tested.** The check in step 1 of a save decides
+which of these ways is used:
+
+- Without deletion on close, or where it cannot be turned off again, MoTrack uses an ordinary temporary file, with the
+  rules for [leftovers](#leftovers). Otherwise, closing the handle could delete the complete new file.
+- Without the POSIX rename on Windows, no handle may have the target open, also not MoTrack's own from step 1
+  (measured). So, in this order: turn off the deletion on close, if it is used; give back the permit; close the readers
+  and wait for them; take the permit again and repeat step 5; close the target's handle; and replace it with the plain
+  rename by handle (`FileRenameInfo`). The temporary file's handle stays open, so nobody can change the checked file.
+  The number of links cannot be checked then, and the gap below is larger. The window shows the same frame afterwards.
+- If that does not work either, MoTrack also closes the temporary file and calls `MoveFileEx`. Now the temporary file
+  can be changed in the gap too, so step 7 opens the new file and checks its content again, with every block of its
+  media.
+- A new target needs no more than that on Windows: the plain rename and `MoveFileEx`, both without their flag to
+  replace, refuse a target that has appeared (measured on NTFS).
+- Where Linux or macOS has no rename that refuses to overwrite, MoTrack creates the target's name itself as an empty
+  file, which fails if one exists, and replaces it after a check that it is still that empty file. **This is the one way
+  in which a new target has the same gap as an existing one,** because another program could replace the empty file
+  after the check. If the second step fails, the file is removed, but only if it is still the same empty one. A crash
+  between the two leaves an empty file and a leftover.
 
 "Not supported" never leads to the order that can lose both files. **If a reader blocks the replacement,** MoTrack
 closes its own and tries once more. **It never waits for readers while it holds the permit,** because a reader that is
@@ -2065,12 +2089,13 @@ depend on the drive run on ext4, NTFS and APFS, and not only on `tmpfs`.
    record or a file alone.
 8. **Moving:** only the `.motrack` file goes to another folder, without the originals. All results are the same, with
    image sequences, archives, Unicode names, U+FEFF and experiments that share media.
-9. **Several experiments:** mixed sources, the order and hidden ones, the same group twice, and one source that is
-   refused for each reason, also the only one that uses a media file.
+9. **Several experiments:** mixed sources, portable and linked ones together, two linked videos with the same name in
+   different folders, a set reduced to one source, the order and hidden ones, the same group twice, and one source that
+   is refused for each reason, also the only one that uses a media file.
 10. **Damaged media:** one wrong digit in a digest and in a block table, and a wrong local header; saving without it,
     also with only one experiment; opening that file; and adding the same media and another one.
-11. **New targets:** one appears directly before the replacement, also where the rename cannot refuse it. A linked movie
-    is replaced before the copy by another one with the same frame times.
+11. **Targets:** a new one appears directly before the replacement, in each way; a read-only one; and each feature that
+    step 1 checks is missing. A linked movie is replaced before the copy by another one with the same frame times.
 12. **Temporary space:** archives just below and above the total, and a drive without enough room.
 
 ### Not decided or not measured
