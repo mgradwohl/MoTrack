@@ -279,6 +279,7 @@ QString trackerName(const QString& libarchiveName, unsigned type, const StoredMe
 
 ArchiveReader openZipReader(const QString& path)
 {
+    // text-api: allowed (the caller holds the ScopedUtf8ThreadLocale, because names are read after this returns)
     ArchiveReader reader(archive_read_new(), &archive_read_free);
     // Tracker reads archives with java.util.zip, which decodes every member name as UTF-8 whether or not the
     // name's UTF-8 flag (general-purpose bit 11) is set, and refuses a name that is not UTF-8. libarchive would

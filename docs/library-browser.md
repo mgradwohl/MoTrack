@@ -339,7 +339,7 @@ which `TrackerArchive` uses too: the member-name predicate, the form in which na
 Tracker reads ([#378](https://github.com/mgradwohl/MoTrack/issues/378)), the reader's settings and the bounds. It needs
 only Qt Core and libarchive, so the library service does not link the project library. The first plan was to copy the
 rules and to share them after B3 (I6.20). Since #378 they are too many to copy safely, so I6.20 came before I6.7.
-Extracting a 500 MiB download to disk only to check it is still avoided. A test requires the same verdict from
+Extracting a 500 MiB download to disk only to check it is still avoided. I6.7 adds a test that requires the same verdict from
 `LibraryArchiveReader` and from `TrackerArchive::open` for one archive per rejected-name class, per archive-rejecting
 condition and per bound. The workspace still applies its own rules when it opens the file, so the reader is an early
 refusal, never the only check.
@@ -1004,7 +1004,7 @@ Marked slices:
 | --- | --- | --- | --- | --- |
 | **I6.18** Workspace integration | File ▸ Library Browser…; `openRequested` connected to `WorkspaceWindow::openFiles`; collection and library files routed from the open queue to the browser; opened local archives added to Recent; Quit asking about unsaved collections first, as Tracker does ([`Tracker.java`][TRK950]); the service owned by the application; the user guide's text for the browser: the command map, the differences list, and making and sharing a collection | `src/workspace_window.*` (the action is inserted there, where the window already adds its own actions to each experiment's File menu; `src/main_window.*` is not edited), `src/desktop_launch.*`, `src/main.cpp`, `README.md`, `docs/workspace-sessions.md`, `docs/tracker-commands.md` if B3.3 has created it, workspace tests | B2.4a (merged) and I6.15; a claim ordered with B3.2 and B3.3 | A library resource opens as a tab from the menu in an offscreen test; the application starts and quits without any request when the browser was never opened (#86's library part). |
 | **I6.19** Acceptance | The manual checks and parity evidence of §9, the R24 row, and the closing evidence for #92, #213 (browser part), #300, #301 and #418 to #422 | `docs/migration-plan.md` | I6.17b, I6.18 | The former phase-11 gate holds with recorded evidence on Windows, macOS and Linux; open differences from Tracker are listed, not hidden. |
-| **I6.20** One archive rule. Implemented: [PR #527](https://github.com/mgradwohl/MoTrack/pull/527) | The member-name rules, the ZIP reader's settings and the bounds moved to `motrack_archive_members`, shared by `TrackerArchive` and `LibraryArchiveReader` | `src/tracker_archive.*` | Agreed with the model lane | One definition; no change in behavior: the archive tests pass unchanged. |
+| **I6.20** One archive rule. Implemented: [PR #527](https://github.com/mgradwohl/MoTrack/pull/527) | The member-name rules, the ZIP reader's settings and the bounds moved to `motrack_archive_members`, for `TrackerArchive` and I6.7's `LibraryArchiveReader` | `src/tracker_archive.*` | Agreed with the model lane | One definition; no change in behavior: the archive tests pass unchanged. |
 | **I6.21** Reference cases | The Java oracle cases of §9 and MoTrack's side of each comparison | `tools/corpus.py`, `tools/reference/*`, `tests/corpus_probe.cpp` | I6.11, I6.17a; done in the reference lane, on Linux | The cases run on Linux CI; MoTrack's fixtures are replaced by, or checked against, the oracle's values. |
 
 ## 11. Open questions

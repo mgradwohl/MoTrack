@@ -48,6 +48,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ALLOW = "text-api: allowed"
 MODEL_LIBRARIES = (
     "motrack_analysis",
+    "motrack_archive_members",
     "motrack_dependencies",
     "motrack_expression",
     "motrack_filters",
