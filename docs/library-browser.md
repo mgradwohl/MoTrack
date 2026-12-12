@@ -319,16 +319,16 @@ page, at most 1 MiB, or the thumbnail, at most 4 MiB); and verification of a dow
 
 - `list` reads headers only, with the workspace reader's settings (a seekable ZIP, UTF-8 header names, no
   `__MACOSX` handling), and applies its rules: the archive size, member count and declared expanded size; names
-  that are not UTF-8, encrypted members, links and other non-regular entries, and names that collide after
-  normalization reject the archive; a member whose name fails the predicate of `safeMember` is reported as
+  that are not UTF-8, encrypted members, links and other non-regular entries, names that collide after
+  normalization, and a name that is both a file and a folder reject the archive; a member whose name fails the predicate of `safeMember` is reported as
   unsafe and not used. The predicate refuses a name over 512 characters, a control or replacement character,
   any of `\ : * ? " < > |`, an empty segment, a segment ending in a dot or a space, and a reserved device name.
 - `read` returns one safe member's bytes up to a caller's bound, reading to the member's end so its checksum is
-  checked. One narrow exception keeps a Tracker behavior: three ComPADRE archives hold their `_info.html` only
+  checked. `readDescriptionFile` adds one narrow exception, which keeps a Tracker behavior: three ComPADRE archives hold their `_info.html` only
   under an absolute member name, which Tracker's browser finds by file name
   ([format guide](native-format.md#unsafe-and-non-project-archive-members)). When no safe member matches,
-  `read` may return an unsafe-named member chosen by its file name alone, for the description's info page and
-  thumbnail and nothing else. The name is never used as a path, the bytes stay in memory under the same bounds,
+  it returns the first unsafe-named member with that file name, and only for HTML files and pictures: the
+  description's info page and thumbnail. The name is never used as a path, the bytes stay in memory under the same bounds,
   and the page goes through the sanitizer like any other.
 - `verify` streams every member to its end without writing anything, counting real expanded bytes against the
   512 MiB bound, and reports whether a safe `.trk` member exists; an unsafe `.trk` name rejects the archive, and
@@ -339,7 +339,7 @@ which `TrackerArchive` uses too: the member-name predicate, the form in which na
 Tracker reads ([#378](https://github.com/mgradwohl/MoTrack/issues/378)), the reader's settings and the bounds. It needs
 only Qt Core and libarchive, so the library service does not link the project library. The first plan was to copy the
 rules and to share them after B3 (I6.20). Since #378 they are too many to copy safely, so I6.20 came before I6.7.
-Extracting a 500 MiB download to disk only to check it is still avoided. I6.7 adds a test that requires the same verdict from
+Extracting a 500 MiB download to disk only to check it is still avoided. A test requires the same verdict from
 `LibraryArchiveReader` and from `TrackerArchive::open` for one archive per rejected-name class, per archive-rejecting
 condition and per bound. The workspace still applies its own rules when it opens the file, so the reader is an early
 refusal, never the only check.
@@ -980,7 +980,7 @@ Services, in the new `motrack_library_service` (Qt Core and Qt Network; tests on
 | **I6.5a** Transport. Implemented: [PR #519](https://github.com/mgradwohl/MoTrack/pull/519), [measurements](#access-policy) | Qt Network in the build and the prerequisite probe with a TLS backend per platform; `Transport`, the Qt adapter with its scheme refusal, headers, redirects, TLS, proxy and credential rules; error values; Work offline; all requests off the GUI thread with a transfer timeout ([#420](https://github.com/mgradwohl/MoTrack/issues/420)) (`src/library_service/transport.*`, `qt_transport.*`, `library_error.*`, `tests/fake_transport.hpp`) | `tools/prereqs/*`, `.github/workflows/ci.yml` (staging), `CONTRIBUTING.md` | I6.1 | Adapter tests of §9 pass on Windows, macOS and Linux; the staged builds load a TLS backend; §12's points on TLS backends and credentials are answered in this document. |
 | **I6.5b** Address pinning. Implemented: [PR #519](https://github.com/mgradwohl/MoTrack/pull/519), [measurements](#access-policy) | Name resolution by the transport, the private-address rule on resolved addresses, connecting to the checked address (`resolver.*`) | `src/library_service/qt_transport.*` | I6.5a | Either pinned connections are shown to work on all three platforms, with HTTP/2 and proxy behavior recorded, or the limit is recorded in §4 and §12 and the rule stays with literal forms. A negative result does not hold any other slice. |
 | **I6.6** Cache store. Implemented: [PR #524](https://github.com/mgradwohl/MoTrack/pull/524) | The content-addressed store keyed by the full normalized URL ([#419](https://github.com/mgradwohl/MoTrack/issues/419)), index, freshness, budget, two-process safety (`cache_store.*`) | — | I6.5a | Corrupt index, hash mismatch, budget and shared-folder tests pass; two URLs that differ only in the query never share an entry. |
-| **I6.7** Archive reader | `LibraryArchiveReader`: list, bounded read, verify (`archive_reader.*`) and its comparison test with `TrackerArchive` | — | I6.1, I6.20 | Same verdict as `TrackerArchive` on one archive per rule taken from its source; the by-name read of an unsafe-named info page works and nothing else reads an unsafe member; nothing is written to disk; cancellable. |
+| **I6.7** Archive reader. Implemented: PR pending | `LibraryArchiveReader`: list, bounded read, verify (`archive_reader.*`) and its comparison test with `TrackerArchive` | — | I6.1, I6.20 | Same verdict as `TrackerArchive` on one archive per rule taken from its source; the by-name read of an unsafe-named info page works and nothing else reads an unsafe member; nothing is written to disk; cancellable. |
 | **I6.8** Downloads | The download manager: part files, verification by content, naming, the network mark, the downloads folder and its record, kept by full URL (#419) (`download_manager.*`) | — | I6.4, I6.6, I6.7 | A cancelled or failed download leaves no destination file; every kind and every refusal is tested. |
 | **I6.9** Loaders | Loading a URL or file into a model tree; libraries with sub-libraries and imports under a visited set (#300); the `<url>/<name>.xml` rule; XML with a document type declaration stays refused ([#421](https://github.com/mgradwohl/MoTrack/issues/421)) (`collection_loader.*`, `library_service.*`) | — | I6.2, I6.6 | Every L1 fixture loads off the GUI thread; cycles are reported; stale and cancelled results are dropped. |
 | **I6.10** ComPADRE client | The tree, lazy record loading, the subject toggle (#213, #266, encoded parameters) (`compadre_client.*`) | — | I6.9 | The L1 samples load through the service; a failed subject leaves the tree usable. |
@@ -1004,7 +1004,7 @@ Marked slices:
 | --- | --- | --- | --- | --- |
 | **I6.18** Workspace integration | File ▸ Library Browser…; `openRequested` connected to `WorkspaceWindow::openFiles`; collection and library files routed from the open queue to the browser; opened local archives added to Recent; Quit asking about unsaved collections first, as Tracker does ([`Tracker.java`][TRK950]); the service owned by the application; the user guide's text for the browser: the command map, the differences list, and making and sharing a collection | `src/workspace_window.*` (the action is inserted there, where the window already adds its own actions to each experiment's File menu; `src/main_window.*` is not edited), `src/desktop_launch.*`, `src/main.cpp`, `README.md`, `docs/workspace-sessions.md`, `docs/tracker-commands.md` if B3.3 has created it, workspace tests | B2.4a (merged) and I6.15; a claim ordered with B3.2 and B3.3 | A library resource opens as a tab from the menu in an offscreen test; the application starts and quits without any request when the browser was never opened (#86's library part). |
 | **I6.19** Acceptance | The manual checks and parity evidence of §9, the R24 row, and the closing evidence for #92, #213 (browser part), #300, #301 and #418 to #422 | `docs/migration-plan.md` | I6.17b, I6.18 | The former phase-11 gate holds with recorded evidence on Windows, macOS and Linux; open differences from Tracker are listed, not hidden. |
-| **I6.20** One archive rule. Implemented: [PR #528](https://github.com/mgradwohl/MoTrack/pull/528) | The member-name rules, the ZIP reader's settings and the bounds moved to `motrack_archive_members`, for `TrackerArchive` and I6.7's `LibraryArchiveReader` | `src/tracker_archive.*` | Agreed with the model lane | One definition; no change in behavior: the archive tests pass unchanged. |
+| **I6.20** One archive rule. Implemented: [PR #527](https://github.com/mgradwohl/MoTrack/pull/527) | The member-name rules, the ZIP reader's settings and the bounds moved to `motrack_archive_members`, for `TrackerArchive` and `LibraryArchiveReader` | `src/tracker_archive.*` | Agreed with the model lane | One definition; no change in behavior: the archive tests pass unchanged. |
 | **I6.21** Reference cases | The Java oracle cases of §9 and MoTrack's side of each comparison | `tools/corpus.py`, `tools/reference/*`, `tests/corpus_probe.cpp` | I6.11, I6.17a; done in the reference lane, on Linux | The cases run on Linux CI; MoTrack's fixtures are replaced by, or checked against, the oracle's values. |
 
 ## 11. Open questions
