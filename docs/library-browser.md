@@ -6,10 +6,10 @@ This is the design and implementation plan for slice I6 of wave 3 in the
 slices are implemented: the access policy of §4 (I6.1, [PR #432](https://github.com/mgradwohl/MoTrack/pull/432)), the
 description HTML sanitizer and page readers (I6.2, [PR #511](https://github.com/mgradwohl/MoTrack/pull/511)), the search grammar (I6.3), content
 kinds, file names and ComPADRE query encoding (I6.4, [PR #515](https://github.com/mgradwohl/MoTrack/pull/515)) and the
-transport with address pinning (I6.5a and I6.5b, [PR #519](https://github.com/mgradwohl/MoTrack/pull/519)); nothing in
-the application uses them yet. The maintainer accepted every recommendation of §11. MoTrack has the Qt-free collection
-model of slice L1 ([library collections](library-collections.md), `src/library/`, merged) and the transport of
-`motrack_library_service`, and no cache, no search service and no browser window. Sections 2 to 10 describe the intended design in the present tense; names
+transport with address pinning (I6.5a and I6.5b, [PR #519](https://github.com/mgradwohl/MoTrack/pull/519)) and the cache
+store (I6.6, [PR #522](https://github.com/mgradwohl/MoTrack/pull/522)); nothing in the application uses them yet. The maintainer accepted every recommendation of §11. MoTrack has the Qt-free collection
+model of slice L1 ([library collections](library-collections.md), `src/library/`, merged) and the transport and
+cache store of `motrack_library_service`, and no downloads, no search service and no browser window. Sections 2 to 10 describe the intended design in the present tense; names
 of new types, files and CMake targets are proposals. §10 says which existing files each slice edits.
 
 The reference is the source of Tracker 6.3.5: OSP
@@ -741,13 +741,19 @@ name and renamed. `index.json` maps each normalized URL to its final URL, fetch 
 use; it is rewritten atomically (`QSaveFile`) under a `QLockFile`, so two MoTrack processes can share the cache.
 The normalized URL is the scheme, ASCII host, port when it is not the default, path and query; the fragment is
 dropped and user information never reaches it. No file name in the cache comes from the network. A missing or
-corrupt index empties the cache; a body whose hash does not match is dropped.
+corrupt index empties the cache; a body whose hash does not match is dropped. The index also records the class of
+the address that answered, so cached content keeps its remote origin (§4). Every operation takes the lock and reads
+the index again; when another process holds the lock too long, the cache is not used for that request. A lock is
+stale only when its process is gone. The body is written before the index and unused bodies are deleted after it, so
+an interrupted write leaves at most an unused file, which the next start removes.
 
 **Freshness.** A cached document younger than a day is used without a request. An older one is fetched again when
 online; if the request fails, the cached copy is shown with the date it was saved. Refresh fetches now. Offline,
 cached documents open and a banner says the browser is offline, with Retry; there is no modal connection dialog.
 
 **Budget.** The browse cache has a size budget (1 GiB by default) enforced by least-recent use after each write.
+It counts each body once. The last use is recorded to the minute, and the entry just written always stays; a body
+larger than the whole budget is not cached.
 
 **Opening a resource** (open question 3): a local file opens where it is. A remote resource is downloaded into the
 downloads folder under a collision-free name, verified, recorded in the index with its hash and source URL, and
@@ -970,7 +976,7 @@ Services, in the new `motrack_library_service` (Qt Core and Qt Network; tests on
 | --- | --- | --- | --- | --- |
 | **I6.5a** Transport. Implemented: [PR #519](https://github.com/mgradwohl/MoTrack/pull/519), [measurements](#access-policy) | Qt Network in the build and the prerequisite probe with a TLS backend per platform; `Transport`, the Qt adapter with its scheme refusal, headers, redirects, TLS, proxy and credential rules; error values; Work offline; all requests off the GUI thread with a transfer timeout ([#420](https://github.com/mgradwohl/MoTrack/issues/420)) (`src/library_service/transport.*`, `qt_transport.*`, `library_error.*`, `tests/fake_transport.hpp`) | `tools/prereqs/*`, `.github/workflows/ci.yml` (staging), `CONTRIBUTING.md` | I6.1 | Adapter tests of §9 pass on Windows, macOS and Linux; the staged builds load a TLS backend; §12's points on TLS backends and credentials are answered in this document. |
 | **I6.5b** Address pinning. Implemented: [PR #519](https://github.com/mgradwohl/MoTrack/pull/519), [measurements](#access-policy) | Name resolution by the transport, the private-address rule on resolved addresses, connecting to the checked address (`resolver.*`) | `src/library_service/qt_transport.*` | I6.5a | Either pinned connections are shown to work on all three platforms, with HTTP/2 and proxy behavior recorded, or the limit is recorded in §4 and §12 and the rule stays with literal forms. A negative result does not hold any other slice. |
-| **I6.6** Cache store | The content-addressed store keyed by the full normalized URL ([#419](https://github.com/mgradwohl/MoTrack/issues/419)), index, freshness, budget, two-process safety (`cache_store.*`) | — | I6.5a | Corrupt index, hash mismatch, budget and shared-folder tests pass; two URLs that differ only in the query never share an entry. |
+| **I6.6** Cache store. Implemented: [PR #522](https://github.com/mgradwohl/MoTrack/pull/522) | The content-addressed store keyed by the full normalized URL ([#419](https://github.com/mgradwohl/MoTrack/issues/419)), index, freshness, budget, two-process safety (`cache_store.*`) | — | I6.5a | Corrupt index, hash mismatch, budget and shared-folder tests pass; two URLs that differ only in the query never share an entry. |
 | **I6.7** Archive reader | `LibraryArchiveReader`: list, bounded read, verify (`archive_reader.*`) and its comparison test with `TrackerArchive` | — | I6.1 | Same verdict as `TrackerArchive` on one archive per rule taken from its source; the by-name read of an unsafe-named info page works and nothing else reads an unsafe member; nothing is written to disk; cancellable. |
 | **I6.8** Downloads | The download manager: part files, verification by content, naming, the network mark, the downloads folder and its record, kept by full URL (#419) (`download_manager.*`) | — | I6.4, I6.6, I6.7 | A cancelled or failed download leaves no destination file; every kind and every refusal is tested. |
 | **I6.9** Loaders | Loading a URL or file into a model tree; libraries with sub-libraries and imports under a visited set (#300); the `<url>/<name>.xml` rule; XML with a document type declaration stays refused ([#421](https://github.com/mgradwohl/MoTrack/issues/421)) (`collection_loader.*`, `library_service.*`) | — | I6.2, I6.6 | Every L1 fixture loads off the GUI thread; cycles are reported; stale and cancelled results are dropped. |
