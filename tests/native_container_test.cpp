@@ -1131,7 +1131,7 @@ TEST(NativeContainer, RefusesALongSaveIdBeforeReadingIt)
     EXPECT_NE(refusal(seal(zip)).find("save ID is not valid"), std::string::npos);
 }
 
-TEST(NativeContainer, ChecksTheCrcOfSaveAndProject)
+TEST(NativeContainer, ChecksTheCrcOfTheSaveIdOnly)
 {
     auto zip = sample();
     zip.members[SAVE].content.back() = 'f'; // Still a valid ID.
@@ -1139,11 +1139,11 @@ TEST(NativeContainer, ChecksTheCrcOfSaveAndProject)
 
     zip = sample();
     zip.members[PROJECT_JSON].content.back() = ' ';
-    // So do wrong bytes of a movie, but nothing here reads them.
+    // The checksum of the envelope finds this. Nothing here reads the movie.
     zip.members[MEDIA].content.back() = ' ';
     const auto device = write(seal(zip));
     const auto directory = motrack::readContainerDirectory(*device);
-    EXPECT_THROW(static_cast<void>(motrack::readContainerProject(*device, directory)), motrack::ProjectError);
+    EXPECT_EQ(motrack::readContainerProject(*device, directory), QByteArray(PROJECT).chopped(1) + ' ');
 
     // The file changes after it was opened.
     const auto changed = write(seal(sample()));

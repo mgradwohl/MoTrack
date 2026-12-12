@@ -474,11 +474,7 @@ QByteArray readContent(QIODevice& input, const ContainerEntry& entry, const std:
     {
         refuse(DAMAGED_PROJECT);
     }
-    auto bytes = readNeeded(input, static_cast<quint64>(*entry.dataPosition), static_cast<qsizetype>(entry.size), cancelled);
-    const auto crc = crc32(bytes);
-    requireRunning(cancelled); // The CRC-32 of 128 MiB takes a moment.
-    require(crc == entry.crc32, DAMAGED_PROJECT);
-    return bytes;
+    return readNeeded(input, static_cast<quint64>(*entry.dataPosition), static_cast<qsizetype>(entry.size), cancelled);
 }
 
 } // namespace
@@ -486,6 +482,7 @@ QByteArray readContent(QIODevice& input, const ContainerEntry& entry, const std:
 QUuid readContainerSaveId(QIODevice& input, const ContainerDirectory& directory, const std::atomic_bool* cancelled)
 {
     const auto text = readContent(input, directory.save, cancelled);
+    require(crc32(text) == directory.save.crc32, DAMAGED_PROJECT);
     const auto id = QUuid::fromString(QLatin1StringView(text));
     require(!id.isNull() && id.toByteArray(QUuid::WithoutBraces) == text, "its save ID is not valid");
     return id;

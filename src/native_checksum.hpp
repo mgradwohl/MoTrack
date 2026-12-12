@@ -25,7 +25,7 @@ struct NativeContents
     ChecksumResult checksum = ChecksumResult::DoesNotMatch;
 };
 
-/// How many bytes `sealNativeJson` adds.
+/// How many bytes `sealNativeJson` and `sealEnvelopeJson` add.
 inline constexpr qint64 NATIVE_CHECKSUM_BYTES = 78;
 
 /// Adds the checksum to the JSON object of a version-7 file. It covers these exact bytes and the archive they are
@@ -37,5 +37,13 @@ inline constexpr qint64 NATIVE_CHECKSUM_BYTES = 78;
 /// them. Throws ProjectError for text nested too deeply, for a checksum in a file of version 1-6, for a second
 /// checksum that differs, and when cancelled. A cancelled check has no result.
 [[nodiscard]] NativeContents parseNativeStorage(const WorkspaceStorage& storage, const std::atomic_bool* cancelled = nullptr);
+
+/// The same as `sealNativeJson` for the envelope of a version-8 file. The archives need no argument, because the
+/// envelope has their digests.
+[[nodiscard]] QByteArray sealEnvelopeJson(const QByteArray& json, const std::atomic_bool* cancelled = nullptr);
+
+/// Checks the checksum of a version-8 file. `json` has the file's exact bytes, and `object` was parsed from them. Removes
+/// the checksum from `object`. Throws ProjectError for a second checksum that differs, and when cancelled.
+[[nodiscard]] ChecksumResult takeEnvelopeChecksum(const QByteArray& json, QJsonObject& object, const std::atomic_bool* cancelled = nullptr);
 
 } // namespace motrack::detail

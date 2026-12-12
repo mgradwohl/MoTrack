@@ -1703,7 +1703,8 @@ export after a version-7 save and reopen) cover the rules above.
 
 ## Version 8 (design, not implemented)
 
-**Only a reader of the [container](#container) exists (`src/native_container.hpp`), and nothing uses it yet.**
+**Only a reader of the [container](#container) exists (`src/native_container.hpp`), and the code that reads and makes the
+JSON of the [envelope](#envelope) (`src/native_envelope.hpp`). Nothing uses them yet.**
 No build writes version 8, and this one refuses it. It is the design for one
 portable `.motrack` with its media ([#467](https://github.com/mgradwohl/MoTrack/issues/467)) and for several experiments
 in one `.motrack` ([#468](https://github.com/mgradwohl/MoTrack/issues/468)). The measurements and the discussion behind
@@ -1771,7 +1772,7 @@ zeros after it, so the writer must call `archive_write_set_bytes_in_last_block(w
 | `checksum` | First, as in version 7, with the input below. |
 | `format`, `version`, `requires` | `"MoTrack"`, `8`, and as in version 7. |
 | `saveId` | A new random UUID for each save, the same as in `save`. **It can show that a file changed. It never proves that two files are the same,** because a copy has the same one. |
-| `archives` | One `{"size", "sha256"}` for each `tracker/<n>.trz`, in order. |
+| `archives` | One `{"size", "sha256"}` for each `tracker/<n>.trz`, in order. `size` is a decimal string, as for media. |
 | `media` | One record for each `media/<n>`, in order (below). |
 | `sources` | At least one source, in the order in which their first experiment was shown, then those with none shown. |
 | `view` | `{"shown": [experiment ids in tab order], "selected": id or null}`. An experiment that is not shown stays in the file, as hidden archive members do today. No other view state is stored. |
@@ -1805,7 +1806,7 @@ A **media record** is:
 | `blockSize` | `262144` in this version. |
 | `digest` | The file's identity: the SHA-256 of `MoTrack media 1`, a line feed, `size`, a line feed, and the 32 bytes of each block's SHA-256, in order. 64 lowercase hexadecimal digits. |
 | `blocks` | One string with the SHA-256 of each block, in order, 64 digits each. The last block can be shorter. Absent with `missing`. |
-| `missing` | Only `true`, for [media that was left out](#damaged-media) because it was damaged. There is then no `media/<n>`, and `n` is not used again in this file. |
+| `missing` | Only `true`, for [media that was left out](#damaged-media) because it was damaged. There is then no `media/<n>`, and `n` is not used again in this file. `digest` is `null` if it is unknown, because the damage was in it. |
 
 `digest` needs only one pass over the file, and opening a project checks it against `blocks` without reading the media.
 If they do not match, or `blocks` has a wrong length, only this media is damaged.
@@ -1814,12 +1815,14 @@ For stored media, the document's `references` hold only the original file names,
 those into an archive keep version 7's paths and rules, and a save rebases links as today. The name is the hint for
 FFmpeg and Qt's image readers, and the suggestion for **Save the media as a file…**. Two references with the same size
 and digest share one record, also from different experiments, and keep their own names. A record that no document uses
-is refused, but only if every document could be read.
+refuses the file, but only if the checksum matches and every document could be read. Otherwise one wrong index would do
+the same, so the file opens unverified, and a save to another file leaves the unused media out.
 
 **Checksum.** The form is version 7's, with `MoTrack native checksum 2` and a line feed, and then `B`. `B` has the size
 and SHA-256 of every archive, and the size, digest and block table of every media file, so nothing else is needed. It
-does not prove that the media is unchanged: reading gigabytes before a project opens would take too long. **The media is
-checked block by block when it is read.**
+does not prove that the media is unchanged: reading gigabytes before a project opens would take too long. The CRC-32 of
+`project.json` in the ZIP is not checked, because this checksum says more, and a wrong one does not refuse the file.
+**The media is checked block by block when it is read.**
 
 ### Limits
 
@@ -1881,22 +1884,28 @@ reused across saves, and between experiments with the same media and decoder set
 - **The damaged file is protected from the moment the damage is found,** when it opens, is read or is saved, until the
   project is closed. So a repaired project, and one without the damaged media, is saved to another file.
 - **The student can choose a file to replace the damaged media** only if its size and digest are the same. Any other
-  file is refused. The next save stores it again.
+  file is refused. The next save stores it again. If the digest and the block table do not match, one of them is wrong.
+  The stored media is then still right if it matches either one completely, and so is a replacement.
 - **New work can always be saved.** A normal save stops at a damaged block. The window then also offers to save without
-  the damaged media, to another file. The whole media file is left out, its record stays with `missing`, and all marks,
-  times and results are kept. The window says this clearly, and each time that such a file opens. Later saves keep the
-  record. The same media can be added again later, as above. **Save a portable copy…** is refused until then, as for any
-  missing media. If sources with and without the media are saved together, the stored media is used for both.
+  the damaged media, to another file. The whole media file is left out, its record stays with `missing`, without its
+  digest if that could be the wrong part, and all marks, times and results are kept. If the digest is unknown, the same
+  media can be added again only with a question, because nothing can prove that it is the same. The window says this
+  clearly, and each time that such a file opens. Later saves keep the record. The same media can be added again later,
+  as above. **Save a portable copy…** is refused until then, as for any missing media. If sources with and without the
+  media are saved together, the stored media is used for both.
 
 ### Damaged sources
 
 The envelope's own keys, `archives`, `media`, `view` and the list of sources with their kinds, ids and archive indexes
-must have the right types, counts and indexes, or the file is refused. So is one with a damaged ZIP directory. A wrong
-digest or block table damages only its media. Inside the list, each source opens on its own:
+must have the right types, counts and indexes, or the file is refused. So is one with a damaged ZIP directory, with a
+media record that has another `blockSize` or a missing key, with an empty group, with sources in another order than
+`shown`, or with two undamaged records of the same media. A wrong digest or block table, also one that is not
+hexadecimal, damages only its media, and a wrong SHA-256 of an archive only its source. Inside the list, each source
+opens on its own:
 
 - A document that version 7 would refuse, also for a `requires` entry, one whose `stored` has a wrong count or index, or
-  an archive that cannot be read, stops only its source. The others open, and the window names the one that did not, and
-  why.
+  an archive that cannot be read, stops only its source. So does an unknown key in a source or member, or a wrong or
+  repeated member name. The others open, and the window names the one that did not, and why.
 - If the checksum does not match, every document is treated as [unverified](#checksum), because the checksum cannot say
   what changed. An archive whose SHA-256 differs from its record marks only its source.
 - **While a source did not open, the file is protected like any [damaged original](#missing-data) and cannot be saved
@@ -2077,7 +2086,7 @@ the student.
 | Step | Content | After |
 | --- | --- | --- |
 | 1 | #481: name the newer version for unknown entries (done) | — |
-| 2 | Version 8's envelope and container, with all checks, and protection. No command writes it. The container's reader is done (2a) | 1 |
+| 2 | Version 8's envelope and container, with all checks, and protection. No command writes it. The container's reader (2a) and the envelope (2b) are done | 1 |
 | 3 | The media source for movies and images, with block checks and damaged media | 2 |
 | 4 | #255's check for today's saves | — |
 | 5 | The writer, with the replacement on each kind of drive, confirmation and leftovers. No command uses it | 2, 3, 4 |
