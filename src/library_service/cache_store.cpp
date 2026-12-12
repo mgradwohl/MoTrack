@@ -1,5 +1,7 @@
 #include "library_service/cache_store.hpp"
 
+#include "filesystem_path.hpp"
+
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -13,7 +15,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
 #include <map>
+#include <system_error>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -144,6 +148,43 @@ std::optional<CacheEntry> fromJson(const QJsonObject& object)
                       .lastUsed = CacheTime(std::chrono::milliseconds(*lastUsed)),
                       .length = static_cast<std::uint64_t>(*length),
                       .sha256 = sha256.toStdString()};
+}
+
+/// Calls `work` with the path and name of each entry of `type` in `folder`, never through a link. False when the folder
+/// exists and could not be listed in full, which `QDir` would not tell from an empty one.
+bool forEachOfType(const std::filesystem::path& folder,
+                   std::filesystem::file_type type,
+                   const std::function<void(const std::filesystem::path&, const QString&)>& work)
+{
+    std::error_code error;
+    std::filesystem::directory_iterator entry(folder, error);
+    if (error == std::errc::no_such_file_or_directory)
+    {
+        return true;
+    }
+    bool complete = !error;
+    // Collected first, because `work` deletes entries.
+    std::vector<std::filesystem::path> paths;
+    while (!error && entry != std::filesystem::directory_iterator())
+    {
+        std::error_code unknown;
+        const auto status = entry->symlink_status(unknown);
+        if (unknown)
+        {
+            complete = false;
+        }
+        else if (status.type() == type)
+        {
+            paths.push_back(entry->path());
+        }
+        entry.increment(error);
+        complete = !error && complete;
+    }
+    for (const auto& path : paths)
+    {
+        work(path, fromFilesystemPath(path.filename()));
+    }
+    return complete;
 }
 
 bool writeWhole(const QString& path, const QByteArray& bytes)
@@ -529,30 +570,42 @@ bool CacheStore::sweep() const
         used.insert(entry.sha256);
     }
     bool complete = true;
+    const auto remove = [&complete](const std::filesystem::path& path)
+    {
+        std::error_code error;
+        std::filesystem::remove(path, error);
+        complete = !error && complete;
+    };
+    const auto folder = toFilesystemPath(m_Directory);
     // QSaveFile names its temporary files "<name>.<random>".
-    const auto leftovers = QDir(m_Directory).entryList({QStringLiteral("index.json.*")}, QDir::Files | QDir::NoSymLinks);
-    for (const auto& name : leftovers)
+    complete = forEachOfType(folder,
+                             std::filesystem::file_type::regular,
+                             [&remove](const std::filesystem::path& path, const QString& name)
+                             {
+                                 if (name.startsWith(QStringLiteral("index.json.")))
+                                 {
+                                     remove(path);
+                                 }
+                             }) &&
+               complete;
+    const auto removeUnused = [&used, &remove](const std::filesystem::path& path, const QString& name)
     {
-        complete = QFile::remove(m_Directory + u'/' + name) && complete;
-    }
-    const auto folders = QDir(m_Directory + QStringLiteral("/objects")).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
-    for (const auto& folder : folders)
-    {
-        if (folder.fileName().size() != 2)
+        const bool ours = isHash(QStringView(name).left(HASH_DIGITS)) && (name.size() == HASH_DIGITS || name.at(HASH_DIGITS) == u'.');
+        if (ours && !used.contains(name.toStdString()))
         {
-            continue;
+            remove(path);
         }
-        const auto files = QDir(folder.filePath()).entryInfoList(QDir::Files | QDir::NoSymLinks);
-        for (const auto& file : files)
-        {
-            const auto name = file.fileName();
-            const bool ours = isHash(QStringView(name).left(HASH_DIGITS)) && (name.size() == HASH_DIGITS || name.at(HASH_DIGITS) == u'.');
-            if (ours && !used.contains(name.toStdString()))
-            {
-                complete = QFile::remove(file.filePath()) && complete;
-            }
-        }
-    }
+    };
+    complete = forEachOfType(folder / "objects",
+                             std::filesystem::file_type::directory,
+                             [&removeUnused, &complete](const std::filesystem::path& path, const QString& name)
+                             {
+                                 if (name.size() == 2)
+                                 {
+                                     complete = forEachOfType(path, std::filesystem::file_type::regular, removeUnused) && complete;
+                                 }
+                             }) &&
+               complete;
     return complete;
 }
 

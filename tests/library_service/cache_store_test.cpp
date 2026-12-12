@@ -600,6 +600,42 @@ TEST(LibraryCacheStore, ClearingSaysWhenAFileStays)
     EXPECT_EQ(cache.objects(), 0);
 }
 
+/// Allows or forbids listing a folder; its files can still be opened and deleted by name.
+bool allowListing(const QString& folder, bool allowed)
+{
+#ifdef _WIN32
+    // The rights of Windows folders are not those of QFile::setPermissions. S-1-1-0 is everyone.
+    const QStringList change = allowed ? QStringList{"/remove:d", "*S-1-1-0"} : QStringList{"/deny", "*S-1-1-0:(RD)"};
+    return QProcess::execute("icacls", QStringList{QDir::toNativeSeparators(folder)} + change + QStringList{"/q"}) == 0;
+#else
+    const auto writeAndEnter = QFileDevice::WriteOwner | QFileDevice::ExeOwner;
+    return QFile::setPermissions(folder, allowed ? writeAndEnter | QFileDevice::ReadOwner : writeAndEnter);
+#endif
+}
+
+/// A folder that cannot be listed is not an empty one.
+TEST(LibraryCacheStore, ClearingSaysWhenAFolderCannotBeListed)
+{
+#ifndef _WIN32
+    if (geteuid() == 0)
+    {
+        GTEST_SKIP() << "root lists every folder";
+    }
+#endif
+    Cache cache;
+    auto store = cache.open();
+    for (const auto& folder : {QFileInfo(cache.object("one")).absolutePath(), cache.path() + "/objects", cache.path()})
+    {
+        SCOPED_TRACE(folder.toStdString());
+        ASSERT_EQ(put(store, "https://example.org/1", "one"), CacheWrite::Done);
+        ASSERT_TRUE(allowListing(folder, false));
+        EXPECT_EQ(store.clear(), CacheWrite::Failed);
+        ASSERT_TRUE(allowListing(folder, true));
+        EXPECT_EQ(store.clearHost("example.org"), CacheWrite::Done);
+        EXPECT_EQ(cache.objects(), 0);
+    }
+}
+
 TEST(LibraryCacheStore, KeepsOnlyAPlainContentType)
 {
     Cache cache;
