@@ -143,8 +143,7 @@ ArchiveGroup detail::decodeArchiveGroup(const QJsonObject& input,
     if (version > GROUP_VERSION)
     {
         // Refused before anything is read, so nothing of a newer format is misread or changed.
-        throw ProjectError("This project was saved by a newer MoTrack (format version " + std::to_string(version) +
-                           "). Open it with that version.");
+        throw newerVersionError(version);
     }
     require((version == GROUP_VERSION || version == REDUCED_GROUP_VERSION) && archive);
     // Each envelope holds bodies of one version only: version 6 the reduced model, version 7 the typed document.

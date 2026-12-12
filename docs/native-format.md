@@ -1682,6 +1682,14 @@ when saving.
 | Version 7 | Opens | Refused: "Invalid MoTrack workspace." for a document, "Invalid MoTrack archive group." for a group |
 | A higher version, or a `requires` entry | Refused: "This project was saved by a newer MoTrack…" | Refused |
 
+**A ZIP that this build cannot read** can come from a newer version with other entries or larger files
+([#481](https://github.com/mgradwohl/MoTrack/issues/481)). After the refusal, MoTrack looks for one `project.json` among
+up to 65,536 entries, with a ZIP directory of up to 16 MiB. If that says that it is a MoTrack project with a higher
+version, or version 7 with a `requires` entry, the message names the newer MoTrack. In every other case, the ordinary
+error stays. Nothing else of the file is used, and it never changes. **A damaged file can also look newer,** so the
+message does not say that the file is intact. For this to work, a later version must keep `project.json` in this form,
+with `format` and a higher `version` at the top level. In a group, only the envelope is looked at.
+
 A build before version 7 checks the version before it reads anything else: its document reader accepts `version` 1
 to 5 without a `kind`, its group reader exactly 6, and both refuse everything else, as builds before version 5 refuse
 version 5. Its message does not name the newer MoTrack; from version 7 on, a higher version or required feature does.
@@ -1695,7 +1703,8 @@ export after a version-7 save and reopen) cover the rules above.
 
 ## Version 8 (design, not implemented)
 
-**Nothing in this section exists yet.** No build writes version 8, and this one refuses it. It is the design for one
+**Only a reader of the [container](#container) exists (`src/native_container.hpp`), and nothing uses it yet.**
+No build writes version 8, and this one refuses it. It is the design for one
 portable `.motrack` with its media ([#467](https://github.com/mgradwohl/MoTrack/issues/467)) and for several experiments
 in one `.motrack` ([#468](https://github.com/mgradwohl/MoTrack/issues/468)). The measurements and the discussion behind
 it are in #467. "Measured" means only the platform, drive and case of that result.
@@ -1722,9 +1731,8 @@ files as possible. **A version-7 file never has the new entries.**
 An archive group whose media is all in its `.trz` is already portable. Its portable copy is a version-7 file, unless the
 group comes from a version-8 one.
 
-**[#481](https://github.com/mgradwohl/MoTrack/issues/481) has to be fixed first.** Today's reader refuses a ZIP with
-unknown entries before it looks at the version, and then says that the file is invalid instead of that a newer MoTrack
-saved it.
+Builds without the fix of [#481](https://github.com/mgradwohl/MoTrack/issues/481) refuse a ZIP with unknown entries before
+they look at the version. They say that the file is invalid instead of that a newer MoTrack saved it.
 
 ### Container
 
@@ -1748,8 +1756,13 @@ and its name and extra lengths say where the data starts. libarchive writes entr
 so their local sizes and CRC-32 are 0, and the real values follow the data (measured on Linux with the pinned version).
 With that flag, the descriptor must match the directory; without it, the local header must. A local header or descriptor
 that does not match damages only its entry: a media file is then [damaged](#damaged-media), an archive stops its source,
-and `save` or `project.json` refuses the file. Between the entries there may be only these descriptors. The same
-libarchive wrote and read a 4.55 GB file with an entry that starts after 4 GiB.
+and `save` or `project.json` refuses the file. Between the entries there may be only these descriptors. Up to 65,535
+other bytes after an entry also damage only that entry, because one wrong bit in its header can look the same. More than
+that refuses the file, as does anything that the directory alone shows to be wrong. The same libarchive wrote and read a
+4.55 GB file with an entry that starts after 4 GiB.
+
+The ZIP has no comments and ends with its end record. By default, libarchive fills the last block of 10,240 bytes with
+zeros after it, so the writer must call `archive_write_set_bytes_in_last_block(writer, 1)`.
 
 ### Envelope
 
@@ -1822,7 +1835,7 @@ measurements of time and memory:
 | Sources; experiments | 256; 4,096 | A tabset's 256 files; an archive's 4,096 members. |
 | Media files | 20,000 | New. An image sequence has one for each picture. |
 | Each archive | 544 MiB, 512 MiB extracted | As today. |
-| All archives | 2 GiB, and 2 GiB extracted | New. They are extracted to temporary space when the file opens. The free space is checked first. |
+| All archives | 2 GiB, and 2 GiB extracted | New. Larger ones refuse the file. They are extracted to temporary space when the file opens. The free space is checked first. |
 | A media file, and the whole file | None of their own | The disk and checked 64-bit positions limit them, and the block table in `project.json`: less than 512 GiB of media. |
 
 ### Reading media
@@ -2063,8 +2076,8 @@ the student.
 
 | Step | Content | After |
 | --- | --- | --- |
-| 1 | #481: name the newer version for unknown entries | — |
-| 2 | Version 8's envelope and container, with all checks, and protection. No command writes it | 1 |
+| 1 | #481: name the newer version for unknown entries (done) | — |
+| 2 | Version 8's envelope and container, with all checks, and protection. No command writes it. The container's reader is done (2a) | 1 |
 | 3 | The media source for movies and images, with block checks and damaged media | 2 |
 | 4 | #255's check for today's saves | — |
 | 5 | The writer, with the replacement on each kind of drive, confirmation and leftovers. No command uses it | 2, 3, 4 |
