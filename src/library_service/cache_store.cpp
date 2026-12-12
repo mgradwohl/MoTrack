@@ -36,6 +36,9 @@ constexpr std::size_t MAX_CONTENT_TYPE_BYTES = 256;
 /// Operations take seconds at most. An older lock is abandoned, also when its file does not say by whom (it was cut
 /// short by a crash, or names another computer that shares the folder). Taking it wrongly costs cache entries only.
 constexpr std::chrono::minutes STALE_LOCK{5};
+/// A last use that lies further in the future was recorded with a wrong clock. Less is a clock that was corrected, or
+/// another computer's.
+constexpr std::chrono::hours CLOCK_TOLERANCE{24};
 constexpr qsizetype HASH_DIGITS = 64;
 /// The last use is recorded to this precision, so that reading the cache does not rewrite the index each time.
 constexpr std::chrono::minutes USE_PRECISION{1};
@@ -223,11 +226,11 @@ void enforceLimits(std::vector<CacheEntry>& entries, std::uint64_t budget, const
     {
         ++uses[entry.sha256];
     }
-    // The kept entry comes first. One used in the future was used while the clock was wrong, so nothing is known about
-    // its age: it goes first, instead of staying until that time comes.
+    // The kept entry comes first. One used while the clock was far ahead goes first, since nothing is known about its age:
+    // otherwise it would stay until that time comes.
     const auto rank = [&kept, time](const CacheEntry& entry)
     {
-        const auto used = entry.lastUsed > time ? CacheTime{} : entry.lastUsed;
+        const auto used = entry.lastUsed > time + CLOCK_TOLERANCE ? CacheTime{} : entry.lastUsed;
         return std::pair(entry.url == kept, used);
     };
     std::ranges::stable_sort(entries, std::ranges::greater{}, rank);
@@ -276,17 +279,14 @@ CacheWrite CacheStore::store(const library::CheckedTarget& target, CacheKind kin
     {
         return CacheWrite::TooLarge;
     }
-    const auto time = now();
-    const CacheEntry entry{.url = target.location(),
-                           .finalUrl = answered.location(),
-                           .host = target.host(),
-                           .fetchedFrom = head.peerClass,
-                           .kind = kind,
-                           .contentType = keptContentType(head.contentType),
-                           .fetched = time,
-                           .lastUsed = time,
-                           .length = length,
-                           .sha256 = hashOf(body)};
+    CacheEntry entry{.url = target.location(),
+                     .finalUrl = answered.location(),
+                     .host = target.host(),
+                     .fetchedFrom = head.peerClass,
+                     .kind = kind,
+                     .contentType = keptContentType(head.contentType),
+                     .length = length,
+                     .sha256 = hashOf(body)};
     bool written = false;
     const auto result = withIndex(
         [&](Entries& entries)
@@ -300,8 +300,10 @@ CacheWrite CacheStore::store(const library::CheckedTarget& target, CacheKind kin
                 return false;
             }
             std::erase_if(entries, [&entry](const CacheEntry& other) { return other.url == entry.url; });
+            // The time while holding the lock: an entry that another process stored meanwhile is older.
+            entry.fetched = entry.lastUsed = now();
             entries.push_back(entry);
-            enforceLimits(entries, m_Options.budgetBytes, entry.url, time);
+            enforceLimits(entries, m_Options.budgetBytes, entry.url, entry.lastUsed);
             return true;
         });
     return result == CacheWrite::Done && !written ? CacheWrite::Failed : result;
@@ -329,13 +331,15 @@ std::optional<CachedBody> CacheStore::load(const library::CheckedTarget& target)
             {
                 return false; // Unreadable for now, not damaged.
             }
-            const auto bytes = opened ? file.readAll() : QByteArray();
+            // A file of another length is damaged, and may be too large to read.
+            const bool whole = opened && std::cmp_equal(file.size(), found->length);
+            const auto bytes = whole ? file.readAll() : QByteArray();
             if (opened && file.error() != QFileDevice::NoError)
             {
                 return false; // The same.
             }
             file.close();
-            if (!opened || std::cmp_not_equal(bytes.size(), found->length) || hashOf(bytes) != found->sha256)
+            if (!whole || std::cmp_not_equal(bytes.size(), found->length) || hashOf(bytes) != found->sha256)
             {
                 // Every URL with this body is damaged.
                 const auto damaged = found->sha256;
@@ -377,7 +381,8 @@ std::optional<std::vector<CacheHostUsage>> CacheStore::usage()
                 result.push_back({.host = host, .entries = own.size(), .bytes = bodyBytes(own)});
             }
             return false;
-        });
+        },
+        Caller::User);
     return outcome == CacheWrite::Done ? std::optional(std::move(result)) : std::nullopt;
 }
 
@@ -393,7 +398,8 @@ std::optional<std::uint64_t> CacheStore::totalBytes()
         {
             result = bodyBytes(entries);
             return false;
-        });
+        },
+        Caller::User);
     return outcome == CacheWrite::Done ? std::optional(result) : std::nullopt;
 }
 
@@ -404,7 +410,8 @@ CacheWrite CacheStore::clearHost(std::string_view host)
         return CacheWrite::Done;
     }
     return cleared(withIndex([host](Entries& entries)
-                             { return std::erase_if(entries, [host](const CacheEntry& entry) { return entry.host == host; }) > 0; }));
+                             { return std::erase_if(entries, [host](const CacheEntry& entry) { return entry.host == host; }) > 0; },
+                             Caller::User));
 }
 
 CacheWrite CacheStore::clear()
@@ -418,7 +425,8 @@ CacheWrite CacheStore::clear()
         {
             entries.clear();
             return true;
-        }));
+        },
+        Caller::User));
 }
 
 CacheWrite CacheStore::cleared(CacheWrite result) const
@@ -426,7 +434,7 @@ CacheWrite CacheStore::cleared(CacheWrite result) const
     return result == CacheWrite::Done && !m_Swept ? CacheWrite::Failed : result;
 }
 
-CacheWrite CacheStore::withIndex(const std::function<bool(Entries&)>& work)
+CacheWrite CacheStore::withIndex(const std::function<bool(Entries&)>& work, Caller caller)
 {
     if (!QDir().mkpath(m_Directory))
     {
@@ -434,7 +442,7 @@ CacheWrite CacheStore::withIndex(const std::function<bool(Entries&)>& work)
     }
     QLockFile lock(m_Directory + QStringLiteral("/index.lock"));
     lock.setStaleLockTime(STALE_LOCK);
-    if (!lock.tryLock(m_Busy ? std::chrono::milliseconds(0) : m_Options.lockTime))
+    if (!lock.tryLock(m_Busy && caller == Caller::Browser ? std::chrono::milliseconds(0) : m_Options.lockTime))
     {
         m_Busy = lock.error() == QLockFile::LockFailedError;
         return m_Busy ? CacheWrite::Busy : CacheWrite::Failed;
@@ -444,17 +452,24 @@ CacheWrite CacheStore::withIndex(const std::function<bool(Entries&)>& work)
     {
         return CacheWrite::Failed;
     }
+    // Until the work is done and written, the entries may not be those of the file: after a failure or an exception,
+    // the next operation reads the file again.
+    auto text = std::exchange(m_IndexText, std::nullopt);
     const bool changed = work(m_Entries);
-    if (changed && !writeIndex())
+    if (!changed)
+    {
+        m_IndexText = std::move(text);
+    }
+    else if (!writeIndex())
     {
         // The old index still holds, so the bodies it names stay. A new body is swept later.
-        m_IndexText.reset();
-        m_Swept = false;
         return CacheWrite::Failed;
     }
-    if (changed || !m_Swept)
+    // A file that another program has open stays for now. Only changes and the user's own operations try it again.
+    if (changed || m_SweepDue || (caller == Caller::User && !m_Swept))
     {
         m_Swept = sweep();
+        m_SweepDue = false;
     }
     return CacheWrite::Done;
 }
@@ -483,7 +498,7 @@ bool CacheStore::readIndex()
         return true;
     }
     // Another process changed the index, or this is the first use: files may be left that no entry uses.
-    m_Swept = false;
+    m_SweepDue = true;
     m_Entries = parseIndex(text);
     m_IndexText = text;
     return true;

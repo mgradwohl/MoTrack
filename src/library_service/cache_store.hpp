@@ -94,7 +94,8 @@ struct CacheStoreOptions
 {
     std::uint64_t budgetBytes = library::limits::BROWSE_CACHE_BUDGET_BYTES;
     /// How long an operation waits for another process that holds the cache. After an operation that waited in vain,
-    /// the next ones do not wait, until one finds the cache free: a page with many images must not wait for each.
+    /// the next loads and stores do not wait, until one finds the cache free: a page with many images must not wait
+    /// for each.
     std::chrono::milliseconds lockTime{5000};
     /// Tests only: the current time.
     std::function<CacheTime()> now{};
@@ -131,13 +132,19 @@ class CacheStore
 
   private:
     using Entries = std::vector<CacheEntry>;
+    /// Who asked for an operation. What the user asked for waits for a busy cache each time.
+    enum class Caller : std::uint8_t
+    {
+        Browser,
+        User,
+    };
 
     [[nodiscard]] CacheTime now() const;
     [[nodiscard]] QString indexPath() const;
     [[nodiscard]] QString objectPath(const std::string& sha256) const;
     /// Runs `work` on the index while holding the lock. `work` returns whether it changed the entries; then the index
     /// is written and the bodies no entry uses are deleted.
-    [[nodiscard]] CacheWrite withIndex(const std::function<bool(Entries&)>& work);
+    [[nodiscard]] CacheWrite withIndex(const std::function<bool(Entries&)>& work, Caller caller = Caller::Browser);
     /// Brings `m_Entries` up to date with the file: none for a missing or corrupt index. False when the index exists
     /// and cannot be read.
     [[nodiscard]] bool readIndex();
@@ -153,8 +160,10 @@ class CacheStore
     /// The index as last read or written, and its entries: an unchanged file is not parsed again.
     std::optional<QByteArray> m_IndexText;
     Entries m_Entries;
-    /// Whether no unused file is left, as far as this store knows.
+    /// Whether the last sweep deleted every unused file.
     bool m_Swept = false;
+    /// Whether the index is new to this store, so that unused files may be left.
+    bool m_SweepDue = true;
     /// Whether the last operation waited in vain for the lock.
     bool m_Busy = false;
 };

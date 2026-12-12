@@ -21,9 +21,14 @@
 #include <cstdlib>
 #include <functional>
 #include <memory>
+#include <new>
 #include <string>
 #include <utility>
 #include <vector>
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 /// The browse cache (docs/library-browser.md §5, slice I6.6), on temporary folders.
 namespace
@@ -436,6 +441,10 @@ TEST(LibraryCacheStore, WaitsForABusyCacheOnlyOnce)
         ASSERT_TRUE(other.tryLock());
         EXPECT_GE(elapsed(CacheWrite::Busy), 900);
         EXPECT_LT(elapsed(CacheWrite::Busy), 900);
+        QElapsedTimer timer;
+        timer.start();
+        EXPECT_EQ(store.clear(), CacheWrite::Busy);
+        EXPECT_GE(timer.elapsed(), 900) << "the user asked, so it waits";
     }
     elapsed(CacheWrite::Done);
     QLockFile again(cache.path() + "/index.lock");
@@ -505,6 +514,59 @@ TEST(LibraryCacheStore, AnEntryUsedWhileTheClockWasAheadGoesFirst)
     EXPECT_EQ(get(store, "https://example.org/1"), "1111");
 }
 
+/// Two processes that store at once, or two computers: the newest entry must not be taken for one of a wrong clock.
+TEST(LibraryCacheStore, ASmallClockDifferenceKeepsTheOrderOfUse)
+{
+    Cache cache;
+    auto store = cache.open(10);
+    ASSERT_EQ(put(store, "https://example.org/old", "oooo"), CacheWrite::Done);
+    cache.time += 1h;
+    ASSERT_EQ(put(store, "https://example.org/new", "nnnn"), CacheWrite::Done);
+    cache.time -= 2s;
+    ASSERT_EQ(put(store, "https://example.org/third", "tttt"), CacheWrite::Done);
+    EXPECT_EQ(get(store, "https://example.org/old"), "(none)");
+    EXPECT_EQ(get(store, "https://example.org/new"), "nnnn");
+}
+
+TEST(LibraryCacheStore, TakesTheTimeWhileItHoldsTheLock)
+{
+    const Cache cache;
+    int asked = 0;
+    CacheStore store(cache.path(),
+                     {.now = [&]
+                      {
+                          ++asked;
+                          EXPECT_TRUE(QFile::exists(cache.path() + "/index.lock"));
+                          return cache.time;
+                      }});
+    ASSERT_EQ(put(store, "https://example.org/1", "one"), CacheWrite::Done);
+    EXPECT_EQ(get(store, "https://example.org/1"), "one");
+    EXPECT_GE(asked, 2);
+}
+
+/// The clock fails once, after the index was read: the store must not go on with half-changed entries.
+TEST(LibraryCacheStore, AnExceptionLeavesTheEntriesOfTheFile)
+{
+    Cache cache;
+    bool fail = false;
+    CacheStore store(cache.path(),
+                     {.now = [&]
+                      {
+                          if (fail)
+                          {
+                              throw std::bad_alloc();
+                          }
+                          return cache.time;
+                      }});
+    ASSERT_EQ(put(store, "https://example.org/1", "one"), CacheWrite::Done);
+    fail = true;
+    EXPECT_THROW(static_cast<void>(put(store, "https://example.org/1", "two")), std::bad_alloc);
+    fail = false;
+    EXPECT_EQ(get(store, "https://example.org/1"), "one");
+    ASSERT_EQ(store.clear(), CacheWrite::Done);
+    EXPECT_EQ(cache.objects(), 0);
+}
+
 TEST(LibraryCacheStore, ClearingSaysWhenAFileStays)
 {
     Cache cache;
@@ -518,6 +580,10 @@ TEST(LibraryCacheStore, ClearingSaysWhenAFileStays)
         open.close();
     };
 #else
+    if (geteuid() == 0)
+    {
+        GTEST_SKIP() << "root deletes files in a folder without write permission";
+    }
     const auto folder = QFileInfo(cache.object("one")).absolutePath();
     const auto before = QFile::permissions(folder);
     ASSERT_TRUE(QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
@@ -529,7 +595,8 @@ TEST(LibraryCacheStore, ClearingSaysWhenAFileStays)
     EXPECT_EQ(store.clear(), CacheWrite::Failed);
     EXPECT_EQ(get(store, "https://example.org/1"), "(none)");
     release();
-    EXPECT_EQ(store.clear(), CacheWrite::Done);
+    // Nothing is left to change in the index, and the file still goes.
+    EXPECT_EQ(store.clearHost("example.org"), CacheWrite::Done);
     EXPECT_EQ(cache.objects(), 0);
 }
 
