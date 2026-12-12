@@ -25,8 +25,17 @@ namespace
 {
 
 constexpr int INDEX_VERSION = 1;
-/// Larger than any index the budget's documents give; a larger file is not read.
+/// A larger file is neither read nor written. `enforceLimits` keeps the index far below it, also when every character of
+/// the URLs is escaped in JSON.
 constexpr qint64 MAX_INDEX_BYTES = 64 * static_cast<qint64>(library::limits::MIB);
+/// What an entry adds to the index besides its URLs, host and content type, rounded up.
+constexpr std::uint64_t ENTRY_OVERHEAD_BYTES = 320;
+/// Larger than any body; it keeps sums of lengths from a damaged index within 64 bits.
+constexpr std::int64_t MAX_BODY_BYTES = std::int64_t{1} << 40;
+constexpr std::size_t MAX_CONTENT_TYPE_BYTES = 256;
+/// Operations take seconds at most. An older lock is abandoned, also when its file does not say by whom (it was cut
+/// short by a crash, or names another computer that shares the folder). Taking it wrongly costs cache entries only.
+constexpr std::chrono::minutes STALE_LOCK{5};
 constexpr qsizetype HASH_DIGITS = 64;
 /// The last use is recorded to this precision, so that reading the cache does not rewrite the index each time.
 constexpr std::chrono::minutes USE_PRECISION{1};
@@ -99,6 +108,7 @@ QJsonObject toJson(const CacheEntry& entry)
             {"host", QString::fromStdString(entry.host)},
             {"private", entry.fetchedFrom == library::AddressClass::Private},
             {"kind", kindName(entry.kind)},
+            {"contentType", QString::fromStdString(entry.contentType)},
             {"fetched", static_cast<qint64>(entry.fetched.time_since_epoch().count())},
             {"lastUsed", static_cast<qint64>(entry.lastUsed.time_since_epoch().count())},
             {"length", static_cast<qint64>(entry.length)},
@@ -116,8 +126,8 @@ std::optional<CacheEntry> fromJson(const QJsonObject& object)
     const auto length = wholeNumber(object["length"]);
     const auto sha256 = object["sha256"].toString();
     // The hash becomes a file name, so it is checked here, once.
-    if (url.isEmpty() || finalUrl.isEmpty() || host.isEmpty() || !object["private"].isBool() || !kind || !fetched || !lastUsed || !length ||
-        !isHash(sha256))
+    if (url.isEmpty() || finalUrl.isEmpty() || host.isEmpty() || !object["private"].isBool() || !kind ||
+        !object["contentType"].isString() || !fetched || !lastUsed || !length || *length > MAX_BODY_BYTES || !isHash(sha256))
     {
         return std::nullopt;
     }
@@ -126,6 +136,7 @@ std::optional<CacheEntry> fromJson(const QJsonObject& object)
                       .host = host.toStdString(),
                       .fetchedFrom = object["private"].toBool() ? library::AddressClass::Private : library::AddressClass::Public,
                       .kind = *kind,
+                      .contentType = object["contentType"].toString().toStdString(),
                       .fetched = CacheTime(std::chrono::milliseconds(*fetched)),
                       .lastUsed = CacheTime(std::chrono::milliseconds(*lastUsed)),
                       .length = static_cast<std::uint64_t>(*length),
@@ -153,11 +164,57 @@ std::uint64_t bodyBytes(const std::vector<CacheEntry>& entries)
     return total;
 }
 
-/// Removes the least recently used entries, never the one for `kept`, until the bodies fit.
-void enforceBudget(std::vector<CacheEntry>& entries, std::uint64_t budget, const std::string& kept)
+/// The entries of an index, none when anything in it is not as `writeIndex` writes it.
+std::vector<CacheEntry> parseIndex(const QByteArray& text)
+{
+    const auto root = QJsonDocument::fromJson(text).object();
+    if (root["version"].toInt() != INDEX_VERSION || !root["entries"].isArray())
+    {
+        return {};
+    }
+    std::vector<CacheEntry> entries;
+    std::unordered_set<std::string> urls;
+    std::unordered_map<std::string, std::uint64_t> lengths;
+    for (const auto& value : root["entries"].toArray())
+    {
+        auto entry = fromJson(value.toObject());
+        if (!entry || !urls.insert(entry->url).second || lengths.try_emplace(entry->sha256, entry->length).first->second != entry->length)
+        {
+            return {};
+        }
+        entries.push_back(*std::move(entry));
+    }
+    return entries;
+}
+
+std::uint64_t indexTextBytes(const CacheEntry& entry)
+{
+    return ENTRY_OVERHEAD_BYTES + entry.url.size() + entry.finalUrl.size() + entry.host.size() + entry.contentType.size();
+}
+
+/// A `Content-Type` as the index keeps it: short printable ASCII, otherwise nothing.
+std::string keptContentType(const std::string& text)
+{
+    const bool plain = std::ranges::all_of(text, [](char c) { return c >= ' ' && c <= '~'; });
+    return plain && text.size() <= MAX_CONTENT_TYPE_BYTES ? text : std::string();
+}
+
+/// Removes the least recently used entries, never the one for `kept`, until the bodies fit the budget and the entries
+/// fit the index.
+void enforceLimits(std::vector<CacheEntry>& entries, std::uint64_t budget, const std::string& kept, CacheTime time)
 {
     auto total = bodyBytes(entries);
-    if (total <= budget)
+    std::uint64_t text = 0;
+    for (const auto& entry : entries)
+    {
+        text += indexTextBytes(entry);
+    }
+    const auto fits = [&]
+    {
+        return total <= budget && entries.size() <= library::limits::MAX_CACHE_ENTRIES &&
+               text <= library::limits::MAX_CACHE_INDEX_TEXT_BYTES;
+    };
+    if (fits())
     {
         return;
     }
@@ -166,37 +223,24 @@ void enforceBudget(std::vector<CacheEntry>& entries, std::uint64_t budget, const
     {
         ++uses[entry.sha256];
     }
-    // The kept entry comes first, whatever the clock said when the others were used.
-    std::ranges::stable_sort(entries,
-                             [&kept](const CacheEntry& left, const CacheEntry& right)
-                             {
-                                 const bool leftKept = left.url == kept;
-                                 const bool rightKept = right.url == kept;
-                                 return leftKept != rightKept ? leftKept : left.lastUsed > right.lastUsed;
-                             });
-    while (total > budget && entries.size() > 1)
+    // The kept entry comes first. One used in the future was used while the clock was wrong, so nothing is known about
+    // its age: it goes first, instead of staying until that time comes.
+    const auto rank = [&kept, time](const CacheEntry& entry)
     {
-        if (--uses[entries.back().sha256] == 0)
+        const auto used = entry.lastUsed > time ? CacheTime{} : entry.lastUsed;
+        return std::pair(entry.url == kept, used);
+    };
+    std::ranges::stable_sort(entries, std::ranges::greater{}, rank);
+    while (!fits() && entries.size() > 1)
+    {
+        const auto& last = entries.back();
+        text -= indexTextBytes(last);
+        if (--uses[last.sha256] == 0)
         {
-            total -= entries.back().length;
+            total -= last.length;
         }
         entries.pop_back();
     }
-}
-
-/// The bytes of the object file at `path` when they are what `entry` describes.
-std::optional<QByteArray> readBody(QFile& file, const CacheEntry& entry)
-{
-    if (std::cmp_not_equal(file.size(), entry.length))
-    {
-        return std::nullopt;
-    }
-    auto bytes = file.readAll();
-    if (std::cmp_not_equal(bytes.size(), entry.length) || hashOf(bytes) != entry.sha256)
-    {
-        return std::nullopt;
-    }
-    return bytes;
 }
 
 } // namespace
@@ -220,13 +264,10 @@ QString CacheStore::objectPath(const std::string& sha256) const
     return m_Directory + QStringLiteral("/objects/") + name.left(2) + u'/' + name;
 }
 
-CacheWrite CacheStore::store(const library::CheckedTarget& target,
-                             const library::CheckedTarget& finalTarget,
-                             library::AddressClass fetchedFrom,
-                             CacheKind kind,
-                             const QByteArray& body)
+CacheWrite CacheStore::store(const library::CheckedTarget& target, CacheKind kind, const ResponseHead& head, const QByteArray& body)
 {
-    if (target.kind() != library::TargetKind::Web || finalTarget.kind() != library::TargetKind::Web)
+    const auto& answered = head.finalTarget ? *head.finalTarget : target;
+    if (target.kind() != library::TargetKind::Web || answered.kind() != library::TargetKind::Web)
     {
         return CacheWrite::NotWeb;
     }
@@ -237,10 +278,11 @@ CacheWrite CacheStore::store(const library::CheckedTarget& target,
     }
     const auto time = now();
     const CacheEntry entry{.url = target.location(),
-                           .finalUrl = finalTarget.location(),
+                           .finalUrl = answered.location(),
                            .host = target.host(),
-                           .fetchedFrom = fetchedFrom,
+                           .fetchedFrom = head.peerClass,
                            .kind = kind,
+                           .contentType = keptContentType(head.contentType),
                            .fetched = time,
                            .lastUsed = time,
                            .length = length,
@@ -259,7 +301,7 @@ CacheWrite CacheStore::store(const library::CheckedTarget& target,
             }
             std::erase_if(entries, [&entry](const CacheEntry& other) { return other.url == entry.url; });
             entries.push_back(entry);
-            enforceBudget(entries, m_Options.budgetBytes, entry.url);
+            enforceLimits(entries, m_Options.budgetBytes, entry.url, time);
             return true;
         });
     return result == CacheWrite::Done && !written ? CacheWrite::Failed : result;
@@ -287,9 +329,13 @@ std::optional<CachedBody> CacheStore::load(const library::CheckedTarget& target)
             {
                 return false; // Unreadable for now, not damaged.
             }
-            auto bytes = opened ? readBody(file, *found) : std::nullopt;
+            const auto bytes = opened ? file.readAll() : QByteArray();
+            if (opened && file.error() != QFileDevice::NoError)
+            {
+                return false; // The same.
+            }
             file.close();
-            if (!bytes)
+            if (!opened || std::cmp_not_equal(bytes.size(), found->length) || hashOf(bytes) != found->sha256)
             {
                 // Every URL with this body is damaged.
                 const auto damaged = found->sha256;
@@ -304,7 +350,7 @@ std::optional<CachedBody> CacheStore::load(const library::CheckedTarget& target)
                 found->lastUsed = time;
             }
             result = CachedBody{.entry = *found,
-                                .bytes = *std::move(bytes),
+                                .bytes = bytes,
                                 .fresh = time >= found->fetched && time - found->fetched < library::limits::CACHE_FRESHNESS};
             return recordUse;
         }));
@@ -357,8 +403,8 @@ CacheWrite CacheStore::clearHost(std::string_view host)
     {
         return CacheWrite::Done;
     }
-    return withIndex([host](Entries& entries)
-                     { return std::erase_if(entries, [host](const CacheEntry& entry) { return entry.host == host; }) > 0; });
+    return cleared(withIndex([host](Entries& entries)
+                             { return std::erase_if(entries, [host](const CacheEntry& entry) { return entry.host == host; }) > 0; }));
 }
 
 CacheWrite CacheStore::clear()
@@ -367,12 +413,17 @@ CacheWrite CacheStore::clear()
     {
         return CacheWrite::Done;
     }
-    return withIndex(
+    return cleared(withIndex(
         [](Entries& entries)
         {
             entries.clear();
             return true;
-        });
+        }));
+}
+
+CacheWrite CacheStore::cleared(CacheWrite result) const
+{
+    return result == CacheWrite::Done && !m_Swept ? CacheWrite::Failed : result;
 }
 
 CacheWrite CacheStore::withIndex(const std::function<bool(Entries&)>& work)
@@ -382,92 +433,92 @@ CacheWrite CacheStore::withIndex(const std::function<bool(Entries&)>& work)
         return CacheWrite::Failed;
     }
     QLockFile lock(m_Directory + QStringLiteral("/index.lock"));
-    // A lock is stale only when its process is gone, never by its age: a slow disk can hold it for long.
-    lock.setStaleLockTime(std::chrono::milliseconds(0));
-    if (!lock.tryLock(m_Options.lockTime))
+    lock.setStaleLockTime(STALE_LOCK);
+    if (!lock.tryLock(m_Busy ? std::chrono::milliseconds(0) : m_Options.lockTime))
     {
-        return lock.error() == QLockFile::LockFailedError ? CacheWrite::Busy : CacheWrite::Failed;
+        m_Busy = lock.error() == QLockFile::LockFailedError;
+        return m_Busy ? CacheWrite::Busy : CacheWrite::Failed;
     }
-    auto index = readIndex();
-    if (!index)
+    m_Busy = false;
+    if (!readIndex())
     {
         return CacheWrite::Failed;
     }
-    auto& entries = *index;
-    const bool changed = work(entries);
-    if (changed && !writeIndex(entries))
+    const bool changed = work(m_Entries);
+    if (changed && !writeIndex())
     {
         // The old index still holds, so the bodies it names stay. A new body is swept later.
+        m_IndexText.reset();
         m_Swept = false;
         return CacheWrite::Failed;
     }
     if (changed || !m_Swept)
     {
-        sweep(entries);
-        m_Swept = true;
+        m_Swept = sweep();
     }
     return CacheWrite::Done;
 }
 
-std::optional<CacheStore::Entries> CacheStore::readIndex() const
+bool CacheStore::readIndex()
 {
     QFile file(indexPath());
-    if (!file.open(QIODevice::ReadOnly))
+    QByteArray text;
+    if (file.open(QIODevice::ReadOnly))
     {
-        // An index that exists and cannot be opened is not corrupt: leave the cache alone.
-        return QFileInfo::exists(indexPath()) ? std::nullopt : std::optional(Entries{});
-    }
-    if (file.size() > MAX_INDEX_BYTES)
-    {
-        return Entries{};
-    }
-    const auto text = file.readAll();
-    if (file.error() != QFileDevice::NoError)
-    {
-        return std::nullopt;
-    }
-    const auto root = QJsonDocument::fromJson(text).object();
-    if (root["version"].toInt() != INDEX_VERSION || !root["entries"].isArray())
-    {
-        return Entries{};
-    }
-    Entries entries;
-    std::unordered_set<std::string> urls;
-    for (const auto& value : root["entries"].toArray())
-    {
-        auto entry = fromJson(value.toObject());
-        if (!entry || !urls.insert(entry->url).second)
+        if (file.size() <= MAX_INDEX_BYTES)
         {
-            return Entries{};
+            text = file.readAll();
         }
-        entries.push_back(*std::move(entry));
+        if (file.error() != QFileDevice::NoError)
+        {
+            return false;
+        }
     }
-    return entries;
+    else if (QFileInfo::exists(indexPath()))
+    {
+        return false; // It exists and cannot be opened, which is not corrupt: leave the cache alone.
+    }
+    if (m_IndexText == text)
+    {
+        return true;
+    }
+    // Another process changed the index, or this is the first use: files may be left that no entry uses.
+    m_Swept = false;
+    m_Entries = parseIndex(text);
+    m_IndexText = text;
+    return true;
 }
 
-bool CacheStore::writeIndex(const Entries& entries) const
+bool CacheStore::writeIndex()
 {
     QJsonArray array;
-    for (const auto& entry : entries)
+    for (const auto& entry : m_Entries)
     {
         array.append(toJson(entry));
     }
     const QJsonObject root{{"version", INDEX_VERSION}, {"entries", array}};
-    return writeWhole(indexPath(), QJsonDocument(root).toJson(QJsonDocument::Compact));
+    auto text = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    if (text.size() > MAX_INDEX_BYTES || !writeWhole(indexPath(), text))
+    {
+        return false;
+    }
+    m_IndexText = std::move(text);
+    return true;
 }
 
-void CacheStore::sweep(const Entries& entries) const
+bool CacheStore::sweep() const
 {
     std::unordered_set<std::string> used;
-    for (const auto& entry : entries)
+    for (const auto& entry : m_Entries)
     {
         used.insert(entry.sha256);
     }
+    bool complete = true;
     // QSaveFile names its temporary files "<name>.<random>".
     const auto leftovers = QDir(m_Directory).entryList({QStringLiteral("index.json.*")}, QDir::Files | QDir::NoSymLinks);
     for (const auto& name : leftovers)
     {
-        QFile::remove(m_Directory + u'/' + name);
+        complete = QFile::remove(m_Directory + u'/' + name) && complete;
     }
     const auto folders = QDir(m_Directory + QStringLiteral("/objects")).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
     for (const auto& folder : folders)
@@ -483,10 +534,11 @@ void CacheStore::sweep(const Entries& entries) const
             const bool ours = isHash(QStringView(name).left(HASH_DIGITS)) && (name.size() == HASH_DIGITS || name.at(HASH_DIGITS) == u'.');
             if (ours && !used.contains(name.toStdString()))
             {
-                QFile::remove(file.filePath());
+                complete = QFile::remove(file.filePath()) && complete;
             }
         }
     }
+    return complete;
 }
 
 } // namespace motrack::library_service

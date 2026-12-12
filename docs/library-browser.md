@@ -742,9 +742,11 @@ use; it is rewritten atomically (`QSaveFile`) under a `QLockFile`, so two MoTrac
 The normalized URL is the scheme, ASCII host, port when it is not the default, path and query; the fragment is
 dropped and user information never reaches it. No file name in the cache comes from the network. A missing or
 corrupt index empties the cache; a body whose hash does not match is dropped. The index also records the class of
-the address that answered, so cached content keeps its remote origin (§4). Every operation takes the lock and reads
-the index again; when another process holds the lock too long, the cache is not used for that request. A lock is
-stale only when its process is gone. The body is written before the index and unused bodies are deleted after it, so
+the address that answered, so cached content keeps its remote origin (§4), and the response's `Content-Type`, which
+may be the only place that names a page's charset. Every operation takes the lock and reads
+the index again; when another process holds the lock for 5 s, the cache is not used for that request, and the next
+ones do not wait until it is free. A lock is abandoned when its process is gone, or after 5 minutes, since the file of
+a crashed process or of another computer may not tell. The body is written before the index and unused bodies are deleted after it, so
 an interrupted write leaves at most an unused file, which the next start removes.
 
 **Freshness.** A cached document younger than a day is used without a request. An older one is fetched again when
@@ -753,7 +755,8 @@ cached documents open and a banner says the browser is offline, with Retry; ther
 
 **Budget.** The browse cache has a size budget (1 GiB by default) enforced by least-recent use after each write.
 It counts each body once. The last use is recorded to the minute, and the entry just written always stays; a body
-larger than the whole budget is not cached.
+larger than the whole budget is not cached. The index is bounded too (20,000 URLs, 16 MiB of their text), in the same
+order of use, because every operation reads it. An entry whose last use lies in the future goes first.
 
 **Opening a resource** (open question 3): a local file opens where it is. A remote resource is downloaded into the
 downloads folder under a collision-free name, verified, recorded in the index with its hash and source URL, and

@@ -2,21 +2,26 @@
 
 #include "test_support.hpp"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLockFile>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <functional>
+#include <memory>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -28,6 +33,11 @@ using namespace motrack::library_service;
 using namespace std::chrono_literals;
 using motrack::library::AddressClass;
 using motrack::library_service::testing::allowedTarget;
+
+QString hashText(const QByteArray& body)
+{
+    return QString::fromLatin1(QCryptographicHash::hash(body, QCryptographicHash::Sha256).toHex());
+}
 
 /// A cache folder with its own clock.
 struct Cache
@@ -45,7 +55,7 @@ struct Cache
     }
     [[nodiscard]] QString object(const QByteArray& body) const
     {
-        const auto hash = QString::fromLatin1(QCryptographicHash::hash(body, QCryptographicHash::Sha256).toHex());
+        const auto hash = hashText(body);
         return path() + "/objects/" + hash.left(2) + "/" + hash;
     }
     [[nodiscard]] int objects() const
@@ -64,7 +74,7 @@ struct Cache
 CacheWrite put(CacheStore& store, const std::string& url, const QByteArray& body)
 {
     const auto target = allowedTarget(url);
-    return store.store(target, target, AddressClass::Public, CacheKind::Document, body);
+    return store.store(target, CacheKind::Document, {.status = 200}, body);
 }
 
 /// The stored bytes, or "(none)".
@@ -72,6 +82,14 @@ std::string get(CacheStore& store, const std::string& url)
 {
     const auto found = store.load(allowedTarget(url));
     return found ? found->bytes.toStdString() : "(none)";
+}
+
+constexpr int WRITERS = 4;
+constexpr int WRITES = 12;
+
+std::string writtenUrl(int writer, int number)
+{
+    return "https://example.org/" + std::to_string(writer) + "/" + std::to_string(number);
 }
 
 void write(const QString& path, const QByteArray& bytes)
@@ -106,7 +124,9 @@ TEST(LibraryCacheStore, ReturnsWhatWasStoredWithItsRecord)
     const auto asked = allowedTarget("https://example.org/a.xml");
     const auto answered = allowedTarget("https://cdn.example.net/b.xml?v=2");
     const QByteArray body("a\0b", 3);
-    ASSERT_EQ(store.store(asked, answered, AddressClass::Private, CacheKind::Page, body), CacheWrite::Done);
+    const ResponseHead head{
+        .status = 200, .contentType = "text/html; charset=windows-1252", .peerClass = AddressClass::Private, .finalTarget = answered};
+    ASSERT_EQ(store.store(asked, CacheKind::Page, head, body), CacheWrite::Done);
     // Another store on the folder, as after a restart.
     auto reopened = cache.open();
     const auto found = reopened.load(asked).value_or(CachedBody{});
@@ -117,6 +137,7 @@ TEST(LibraryCacheStore, ReturnsWhatWasStoredWithItsRecord)
     EXPECT_EQ(found.entry.host, "example.org");
     EXPECT_EQ(found.entry.fetchedFrom, AddressClass::Private);
     EXPECT_EQ(found.entry.kind, CacheKind::Page);
+    EXPECT_EQ(found.entry.contentType, "text/html; charset=windows-1252");
     EXPECT_EQ(found.entry.fetched, cache.time);
     // Content from the cache is still remote content of the URL that answered.
     EXPECT_EQ(found.entry.origin(), motrack::library::Origin::remoteDocument(answered, AddressClass::Private));
@@ -249,6 +270,9 @@ TEST(LibraryCacheStore, AMissingOrCorruptIndexEmptiesTheCache)
         {"a path as hash", with("sha256", "../../../outside")},
         {"upper-case hash", with("sha256", QString(64, u'A'))},
         {"negative length", with("length", -1)},
+        {"huge length", with("length", 2e15)},
+        {"one hash with two lengths", with("sha256", hashText("two!"))},
+        {"no content type", with("contentType", QJsonValue())},
         {"fractional time", with("fetched", 1.5)},
         {"huge time", with("lastUsed", 1e300)},
         {"unknown kind", with("kind", "other")},
@@ -261,7 +285,7 @@ TEST(LibraryCacheStore, AMissingOrCorruptIndexEmptiesTheCache)
         Cache cache;
         auto store = cache.open();
         ASSERT_EQ(put(store, "https://example.org/1", "one"), CacheWrite::Done);
-        ASSERT_EQ(put(store, "https://example.org/2", "two"), CacheWrite::Done);
+        ASSERT_EQ(put(store, "https://example.org/2", "two!"), CacheWrite::Done);
         const auto index = cache.path() + "/index.json";
         if (damage)
         {
@@ -341,39 +365,187 @@ TEST(LibraryCacheStore, StoresOnOneFolderSeeEachOther)
     EXPECT_EQ(get(second, "https://example.org/2"), "(none)");
 }
 
-TEST(LibraryCacheStore, ConcurrentStoresLoseNoEntry)
+TEST(LibraryCacheStore, ProcessesThatShareAFolderLoseNoEntry)
 {
     Cache cache;
-    constexpr int WRITERS = 4;
-    constexpr int EACH = 8;
-    const auto url = [](int writer, int number)
-    {
-        return "https://example.org/" + std::to_string(writer) + "/" + std::to_string(number);
-    };
-    {
-        std::vector<std::jthread> writers;
-        writers.reserve(WRITERS);
-        for (int writer = 0; writer < WRITERS; ++writer)
-        {
-            writers.emplace_back(
-                [&cache, &url, writer]
-                {
-                    CacheStore store(cache.path(), {.budgetBytes = 100'000, .lockTime = 60s, .now = {}});
-                    for (int number = 0; number < EACH; ++number)
-                    {
-                        const auto text = url(writer, number);
-                        EXPECT_EQ(put(store, text, QByteArray::fromStdString(text)), CacheWrite::Done);
-                    }
-                });
-        }
-    }
-    auto store = cache.open();
+    std::vector<std::unique_ptr<QProcess>> writers;
     for (int writer = 0; writer < WRITERS; ++writer)
     {
-        for (int number = 0; number < EACH; ++number)
+        writers.push_back(std::make_unique<QProcess>());
+        writers.back()->start(QCoreApplication::applicationFilePath(), {"--cache-writer", cache.path(), QString::number(writer)});
+    }
+    for (const auto& writer : writers)
+    {
+        ASSERT_TRUE(writer->waitForFinished(60'000));
+        EXPECT_EQ(writer->exitStatus(), QProcess::NormalExit);
+        EXPECT_EQ(writer->exitCode(), 0) << writer->readAllStandardError().toStdString();
+    }
+    auto store = cache.open(100'000);
+    for (int writer = 0; writer < WRITERS; ++writer)
+    {
+        for (int number = 0; number < WRITES; ++number)
         {
-            EXPECT_EQ(get(store, url(writer, number)), url(writer, number));
+            EXPECT_EQ(get(store, writtenUrl(writer, number)), writtenUrl(writer, number));
         }
+    }
+}
+
+/// Sets the time of the last change of a file.
+void age(const QString& path, std::chrono::seconds by)
+{
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::ReadWrite));
+    ASSERT_TRUE(file.setFileTime(QDateTime::currentDateTimeUtc().addDuration(-by), QFileDevice::FileModificationTime));
+}
+
+TEST(LibraryCacheStore, AnAbandonedLockDoesNotDisableTheCache)
+{
+    Cache cache;
+    auto store = cache.open();
+    const auto lock = cache.path() + "/index.lock";
+    // A process that ended while it held the lock.
+    ASSERT_EQ(QProcess::execute(QCoreApplication::applicationFilePath(), {"--cache-crash", cache.path()}), 0);
+    ASSERT_TRUE(QFile::exists(lock));
+    EXPECT_EQ(put(store, "https://example.org/1", "one"), CacheWrite::Done);
+    // One cut short by a crash, and one of another computer: only their age tells.
+    for (const auto& content : {QByteArray(), QByteArray("1234\nmotrack\nanother-computer\n")})
+    {
+        write(lock, content);
+        EXPECT_EQ(put(store, "https://example.org/1", "two"), CacheWrite::Busy);
+        age(lock, 4min);
+        EXPECT_EQ(put(store, "https://example.org/1", "two"), CacheWrite::Busy);
+        age(lock, 6min);
+        EXPECT_EQ(put(store, "https://example.org/1", "one"), CacheWrite::Done);
+    }
+}
+
+TEST(LibraryCacheStore, WaitsForABusyCacheOnlyOnce)
+{
+    Cache cache;
+    CacheStore store(cache.path(), {.lockTime = 1s});
+    ASSERT_EQ(put(store, "https://example.org/1", "one"), CacheWrite::Done);
+    const auto elapsed = [&store](const CacheWrite expected)
+    {
+        QElapsedTimer timer;
+        timer.start();
+        EXPECT_EQ(put(store, "https://example.org/2", "two"), expected);
+        return timer.elapsed();
+    };
+    {
+        QLockFile other(cache.path() + "/index.lock");
+        ASSERT_TRUE(other.tryLock());
+        EXPECT_GE(elapsed(CacheWrite::Busy), 900);
+        EXPECT_LT(elapsed(CacheWrite::Busy), 900);
+    }
+    elapsed(CacheWrite::Done);
+    QLockFile again(cache.path() + "/index.lock");
+    ASSERT_TRUE(again.tryLock());
+    EXPECT_GE(elapsed(CacheWrite::Busy), 900) << "it waits again once the cache was free";
+}
+
+/// Writes an index with `count` entries, all with the body "x", the first used longest ago.
+void writeLargeIndex(Cache& cache, std::size_t count, qsizetype queryBytes)
+{
+    {
+        auto store = cache.open();
+        ASSERT_EQ(put(store, "https://example.org/", "x"), CacheWrite::Done);
+    }
+    const auto path = cache.path() + "/index.json";
+    auto root = QJsonDocument::fromJson(read(path)).object();
+    auto entry = root["entries"].toArray()[0].toObject();
+    QJsonArray entries;
+    const auto used = entry["lastUsed"].toInteger();
+    const auto query = QString(queryBytes, u'q');
+    for (std::size_t number = 0; number < count; ++number)
+    {
+        entry["url"] = QStringLiteral("https://example.org/%1?%2").arg(number).arg(query);
+        entry["finalUrl"] = entry["url"];
+        entry["lastUsed"] = used - static_cast<qint64>(count - number) * 1000;
+        entries.append(entry);
+    }
+    root["entries"] = entries;
+    write(path, QJsonDocument(root).toJson(QJsonDocument::Compact));
+}
+
+/// An index that outgrows what is read must never be written: it would empty the cache.
+TEST(LibraryCacheStore, KeepsTheIndexWithinItsLimits)
+{
+    for (const auto& [count, queryBytes] :
+         {std::pair<std::size_t, qsizetype>{motrack::library::limits::MAX_CACHE_ENTRIES, 0}, {1200, 7000}})
+    {
+        SCOPED_TRACE(count);
+        Cache cache;
+        ASSERT_NO_FATAL_FAILURE(writeLargeIndex(cache, count, queryBytes));
+        auto store = cache.open();
+        const auto query = "?" + std::string(static_cast<std::size_t>(queryBytes), 'q');
+        ASSERT_EQ(put(store, "https://example.org/new", "new"), CacheWrite::Done);
+        auto reopened = cache.open();
+        const auto usage = reopened.usage().value_or(std::vector<CacheHostUsage>{});
+        ASSERT_EQ(usage.size(), 1U);
+        EXPECT_LE(usage.front().entries, motrack::library::limits::MAX_CACHE_ENTRIES);
+        EXPECT_GT(usage.front().entries, 1000U);
+        EXPECT_LE(usage.front().entries, count);
+        EXPECT_EQ(get(reopened, "https://example.org/0" + query), "(none)") << "the least recently used goes";
+        EXPECT_EQ(get(reopened, "https://example.org/" + std::to_string(count - 1) + query), "x");
+        EXPECT_EQ(get(reopened, "https://example.org/new"), "new");
+    }
+}
+
+TEST(LibraryCacheStore, AnEntryUsedWhileTheClockWasAheadGoesFirst)
+{
+    Cache cache;
+    auto store = cache.open(10);
+    cache.time += 24h * 365 * 50;
+    ASSERT_EQ(put(store, "https://example.org/future", "ffff"), CacheWrite::Done);
+    cache.time -= 24h * 365 * 50;
+    ASSERT_EQ(put(store, "https://example.org/1", "1111"), CacheWrite::Done);
+    cache.time += 1h;
+    ASSERT_EQ(put(store, "https://example.org/2", "2222"), CacheWrite::Done);
+    EXPECT_EQ(get(store, "https://example.org/future"), "(none)");
+    EXPECT_EQ(get(store, "https://example.org/1"), "1111");
+}
+
+TEST(LibraryCacheStore, ClearingSaysWhenAFileStays)
+{
+    Cache cache;
+    auto store = cache.open();
+    ASSERT_EQ(put(store, "https://example.org/1", "one"), CacheWrite::Done);
+#ifdef _WIN32
+    QFile open(cache.object("one"));
+    ASSERT_TRUE(open.open(QIODevice::ReadOnly));
+    const auto release = [&open]
+    {
+        open.close();
+    };
+#else
+    const auto folder = QFileInfo(cache.object("one")).absolutePath();
+    const auto before = QFile::permissions(folder);
+    ASSERT_TRUE(QFile::setPermissions(folder, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+    const auto release = [&]
+    {
+        QFile::setPermissions(folder, before);
+    };
+#endif
+    EXPECT_EQ(store.clear(), CacheWrite::Failed);
+    EXPECT_EQ(get(store, "https://example.org/1"), "(none)");
+    release();
+    EXPECT_EQ(store.clear(), CacheWrite::Done);
+    EXPECT_EQ(cache.objects(), 0);
+}
+
+TEST(LibraryCacheStore, KeepsOnlyAPlainContentType)
+{
+    Cache cache;
+    auto store = cache.open();
+    const auto target = allowedTarget("https://example.org/1");
+    for (const auto& [sent, kept] : std::vector<std::pair<std::string, std::string>>{{"text/html", "text/html"},
+                                                                                     {"text/\xFFhtml", ""},
+                                                                                     {"a\nb", ""},
+                                                                                     {std::string(256, 'a'), std::string(256, 'a')},
+                                                                                     {std::string(257, 'a'), ""}})
+    {
+        ASSERT_EQ(store.store(target, CacheKind::Page, {.status = 200, .contentType = sent}, "x"), CacheWrite::Done);
+        EXPECT_EQ(store.load(target).value_or(CachedBody{}).entry.contentType, kept);
     }
 }
 
@@ -397,6 +569,13 @@ TEST(LibraryCacheStore, ABusyOrUnusableFolderIsReportedAndLeftAlone)
     ASSERT_TRUE(QDir().mkpath(cache.path() + "/index.json"));
     EXPECT_EQ(put(store, "https://example.org/2", "two"), CacheWrite::Failed);
     EXPECT_TRUE(QFile::exists(cache.object("one")));
+    // A folder where a body should be: unreadable, so the entry stays.
+    ASSERT_TRUE(QDir().rmdir(cache.path() + "/index.json"));
+    ASSERT_EQ(put(store, "https://example.org/1", "one"), CacheWrite::Done);
+    ASSERT_TRUE(QFile::remove(cache.object("one")));
+    ASSERT_TRUE(QDir().mkpath(cache.object("one")));
+    EXPECT_EQ(get(store, "https://example.org/1"), "(none)");
+    EXPECT_EQ(store.totalBytes(), 3U);
     // A file where the folder should be.
     const auto file = cache.folder.filePath("file");
     write(file, "x");
@@ -414,9 +593,30 @@ TEST(LibraryCacheStore, CachesWebTargetsOnly)
 #else
     const auto local = allowedTarget("/data/a.xml");
 #endif
-    EXPECT_EQ(store.store(local, local, AddressClass::Public, CacheKind::Document, "x"), CacheWrite::NotWeb);
+    EXPECT_EQ(store.store(local, CacheKind::Document, {.status = 200}, "x"), CacheWrite::NotWeb);
     EXPECT_FALSE(store.load(local));
     EXPECT_FALSE(QFileInfo::exists(cache.path()));
 }
 
 } // namespace
+
+int motrack::library_service::testing::runCacheProcess(const QStringList& arguments)
+{
+    if (arguments.at(1) == "--cache-crash")
+    {
+        QDir().mkpath(arguments.at(2));
+        QLockFile lock(arguments.at(2) + "/index.lock");
+        std::_Exit(lock.tryLock() ? 0 : 1);
+    }
+    CacheStore store(arguments.at(2), {.budgetBytes = 100'000, .lockTime = 60s});
+    const auto writer = arguments.at(3).toInt();
+    for (int number = 0; number < WRITES; ++number)
+    {
+        const auto url = writtenUrl(writer, number);
+        if (put(store, url, QByteArray::fromStdString(url)) != CacheWrite::Done)
+        {
+            return 1;
+        }
+    }
+    return 0;
+}

@@ -2,6 +2,7 @@
 
 #include "library/access_policy.hpp"
 #include "library/limits.hpp"
+#include "library_service/transport.hpp"
 
 #include <QByteArray>
 #include <QString>
@@ -44,6 +45,9 @@ struct CacheEntry
     /// The class of the address that answered, which the content's origin needs.
     library::AddressClass fetchedFrom = library::AddressClass::Public;
     CacheKind kind = CacheKind::Document;
+    /// The response's `Content-Type`, which may be the only place that names a page's charset. Empty when there was
+    /// none, or one that is not short ASCII text.
+    std::string contentType{};
     CacheTime fetched{};
     CacheTime lastUsed{};
     std::uint64_t length = 0;
@@ -81,13 +85,16 @@ enum class CacheWrite : std::uint8_t
     NotWeb,   ///< Only web targets are cached.
     TooLarge, ///< The body alone exceeds the budget.
     Busy,     ///< Another process held the cache for longer than the lock time.
-    Failed,   ///< The folder could not be read or written, for example because the disk is full.
+    /// The folder could not be read or written, for example because the disk is full. For `clear` and `clearHost` also:
+    /// the entries are gone, but a file could not be deleted because another program has it open.
+    Failed,
 };
 
 struct CacheStoreOptions
 {
     std::uint64_t budgetBytes = library::limits::BROWSE_CACHE_BUDGET_BYTES;
-    /// How long an operation waits for another process that holds the cache.
+    /// How long an operation waits for another process that holds the cache. After an operation that waited in vain,
+    /// the next ones do not wait, until one finds the cache free: a page with many images must not wait for each.
     std::chrono::milliseconds lockTime{5000};
     /// Tests only: the current time.
     std::function<CacheTime()> now{};
@@ -108,13 +115,9 @@ class CacheStore
     /// The folder is created by the first write. It must belong to the cache alone.
     explicit CacheStore(QString directory, CacheStoreOptions options = {});
 
-    /// Stores the body that `target` gave, replacing an earlier one, then removes the least recently used entries
-    /// until the cache is within its budget. `finalTarget` is the target that answered.
-    [[nodiscard]] CacheWrite store(const library::CheckedTarget& target,
-                                   const library::CheckedTarget& finalTarget,
-                                   library::AddressClass fetchedFrom,
-                                   CacheKind kind,
-                                   const QByteArray& body);
+    /// Stores the body that `target` gave with the response `head`, replacing an earlier one, then removes the least
+    /// recently used entries until the cache is within its budget and its index within `MAX_CACHE_ENTRIES`.
+    [[nodiscard]] CacheWrite store(const library::CheckedTarget& target, CacheKind kind, const ResponseHead& head, const QByteArray& body);
     /// The body stored for `target`, checked against its hash, and marks it used. None when there is none, when it
     /// was damaged, or when the cache is busy.
     [[nodiscard]] std::optional<CachedBody> load(const library::CheckedTarget& target);
@@ -135,16 +138,25 @@ class CacheStore
     /// Runs `work` on the index while holding the lock. `work` returns whether it changed the entries; then the index
     /// is written and the bodies no entry uses are deleted.
     [[nodiscard]] CacheWrite withIndex(const std::function<bool(Entries&)>& work);
-    /// The entries, none for a missing or corrupt index. No value when the index exists and cannot be read.
-    [[nodiscard]] std::optional<Entries> readIndex() const;
-    [[nodiscard]] bool writeIndex(const Entries& entries) const;
+    /// Brings `m_Entries` up to date with the file: none for a missing or corrupt index. False when the index exists
+    /// and cannot be read.
+    [[nodiscard]] bool readIndex();
+    [[nodiscard]] bool writeIndex();
     /// Deletes the bodies and leftover temporary files that no entry uses. Only files named as the cache names them.
-    void sweep(const Entries& entries) const;
+    /// False when one could not be deleted.
+    [[nodiscard]] bool sweep() const;
+    /// The result of clearing: `Done` only when the files are gone too.
+    [[nodiscard]] CacheWrite cleared(CacheWrite result) const;
 
     QString m_Directory;
     CacheStoreOptions m_Options;
-    /// Whether this store has removed what an interrupted write may have left.
+    /// The index as last read or written, and its entries: an unchanged file is not parsed again.
+    std::optional<QByteArray> m_IndexText;
+    Entries m_Entries;
+    /// Whether no unused file is left, as far as this store knows.
     bool m_Swept = false;
+    /// Whether the last operation waited in vain for the lock.
+    bool m_Busy = false;
 };
 
 } // namespace motrack::library_service
