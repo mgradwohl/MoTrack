@@ -14,7 +14,6 @@
 #include <QThread>
 #include <gtest/gtest.h>
 
-#include <atomic>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -175,7 +174,7 @@ TEST(WorkspaceStorage, KeepsTheErrorOfABundleThatIsNotNewer)
     const auto newer = claim("8");
     const auto with = [](const QByteArray& json)
     {
-        return bundleRefusal({{"project.json", json}, {"media/0", "video"}});
+        return bundleRefusal({{.name = "project.json", .bytes = json}, {.name = "media/0", .bytes = "video"}});
     };
     for (const auto* version : {"7", "1", "0", "-8", "7.5", "\"8\"", "null", "99999999999"})
     {
@@ -195,18 +194,21 @@ TEST(WorkspaceStorage, KeepsTheErrorOfABundleThatIsNotNewer)
     EXPECT_EQ(bundleRefusal("PK"), INVALID);
 
     // Changes to the only entry: cut short, with other content than its CRC-32, and encrypted.
-    const auto valid = motrack::test::storedArchiveBytes({{"project.json", newer}});
+    const auto valid = motrack::test::storedArchiveBytes({{.name = "project.json", .bytes = newer}});
     EXPECT_EQ(bundleRefusal(valid), NEWER);
     EXPECT_EQ(bundleRefusal(valid.chopped(30)), INVALID);
     auto changed = valid;
     changed.replace("\"version\":8", "\"version\":9");
     EXPECT_EQ(bundleRefusal(changed), INVALID);
-    auto encrypted = valid;
-    const auto central = encrypted.lastIndexOf(QByteArray("PK\x01\x02", 4));
+    const auto central = valid.lastIndexOf(QByteArray("PK\x01\x02", 4));
     ASSERT_GT(central, 0);
-    encrypted[6] = static_cast<char>(encrypted[6] | 1);
-    encrypted[central + 8] = static_cast<char>(encrypted[central + 8] | 1);
-    EXPECT_EQ(bundleRefusal(encrypted), INVALID);
+    for (const int flag : {0x01, 0x40}) // Ordinary and strong encryption. With only the second, libarchive returns the data.
+    {
+        auto encrypted = valid;
+        encrypted[6] = static_cast<char>(encrypted[6] | flag);
+        encrypted[central + 8] = static_cast<char>(encrypted[central + 8] | flag);
+        EXPECT_EQ(bundleRefusal(encrypted), INVALID) << flag;
+    }
 
     const QTemporaryDir directory;
     const auto link = directory.filePath("link.motrack");
@@ -244,7 +246,7 @@ TEST(WorkspaceStorage, NamesANewerMoTrackForABundleLargerThanThisVersionReads)
         // A hole before the ZIP. Readers of ZIP files accept bytes before the first entry.
         QFile file(path);
         ASSERT_TRUE(file.open(QIODevice::WriteOnly) && file.write("PK") == 2 && file.seek(qint64{700} * 1024 * 1024));
-        const auto zip = motrack::test::storedArchiveBytes({{"project.json", json}, {other, "data"}});
+        const auto zip = motrack::test::storedArchiveBytes({{.name = "project.json", .bytes = json}, {.name = other, .bytes = "data"}});
         ASSERT_EQ(file.write(zip), zip.size());
     };
     const auto read = [&]
@@ -260,13 +262,19 @@ TEST(WorkspaceStorage, NamesANewerMoTrackForABundleLargerThanThisVersionReads)
     EXPECT_EQ(read(), INVALID);
 }
 
-TEST(WorkspaceStorage, DoesNotNameANewerMoTrackAfterCancelling)
+TEST(WorkspaceStorage, DoesNotReadAProjectJsonThatIsTooLargeForItsVersion)
 {
+    // Spaces after the object, deflated so that the file stays small. The limit applies to the JSON itself.
     const QTemporaryDir directory;
     const auto path = directory.filePath("project.motrack");
-    put(path, motrack::test::storedArchiveBytes({{"project.json", claim("8")}, {"media/0", "video"}}));
-    const std::atomic_bool cancelled = true;
-    EXPECT_EQ(refusal([&] { static_cast<void>(motrack::readWorkspaceDocument(path, &cancelled)); }), INVALID);
+    const auto read = [&](qint64 size)
+    {
+        const auto json = claim("8").leftJustified(static_cast<qsizetype>(size), ' ');
+        EXPECT_TRUE(motrack::test::writeArchive(
+            path, {{.name = "project.json", .bytes = json}, {.name = "media/0", .bytes = "video"}}, "zip:compression=deflate"));
+        return refusal([&] { static_cast<void>(motrack::readWorkspaceDocument(path)); });
+    };
+    EXPECT_EQ(read(motrack::MAX_WORKSPACE_JSON_BYTES), NEWER);
+    EXPECT_EQ(read(motrack::MAX_WORKSPACE_JSON_BYTES + 1), INVALID);
 }
-
 } // namespace

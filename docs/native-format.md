@@ -1686,7 +1686,7 @@ when saving.
 ([#481](https://github.com/mgradwohl/MoTrack/issues/481)). After the refusal, MoTrack looks for one `project.json` among
 up to 65,536 entries, with a ZIP directory of up to 16 MiB. If that says that it is a MoTrack project with a higher
 version, or version 7 with a `requires` entry, the message names the newer MoTrack. In every other case, the ordinary
-error stays. Nothing else of the file is read, and it never changes. **A damaged file can also look newer,** so the
+error stays. Nothing else of the file is used, and it never changes. **A damaged file can also look newer,** so the
 message does not say that the file is intact. For this to work, a later version must keep `project.json` in this form,
 with `format` and a higher `version` at the top level. In a group, only the envelope is looked at.
 

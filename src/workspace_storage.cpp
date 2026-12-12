@@ -172,9 +172,17 @@ la_ssize_t readBounded(archive*, void* context, const void** data)
 {
     auto& input = *static_cast<BoundedInput*>(context);
     const auto count = input.file.read(input.buffer.data(), static_cast<qint64>(input.buffer.size()));
-    if (count < 0 || (input.remaining && (*input.remaining -= count) < 0))
+    if (count < 0)
     {
         return -1;
+    }
+    if (input.remaining)
+    {
+        *input.remaining -= count;
+        if (*input.remaining < 0)
+        {
+            return -1;
+        }
     }
     *data = input.buffer.data();
     return static_cast<la_ssize_t>(count);
@@ -198,6 +206,8 @@ std::optional<QByteArray> projectJsonOf(const QString& path, const std::atomic_b
     BoundedInput input{.file = QFile(path), .remaining = MAX_NEWER_DIRECTORY_BYTES};
     const std::unique_ptr<archive, decltype(&archive_read_free)> reader(archive_read_new(), &archive_read_free);
     if (!input.file.open(QIODevice::ReadOnly) || !reader || archive_read_support_format_zip_seekable(reader.get()) != ARCHIVE_OK ||
+        // By default on macOS, libarchive would unpack Finder metadata for each entry, without any of the limits here.
+        archive_read_set_options(reader.get(), "zip:!mac-ext,zip:hdrcharset=UTF-8") != ARCHIVE_OK ||
         archive_read_set_seek_callback(reader.get(), &seekBounded) != ARCHIVE_OK ||
         archive_read_open(reader.get(), &input, nullptr, &readBounded, nullptr) != ARCHIVE_OK)
     {
@@ -255,7 +265,7 @@ std::optional<QByteArray> projectJsonOf(const QString& path, const std::atomic_b
 std::optional<ProjectError> newerBundleError(const QString& path, const std::atomic_bool* cancelled)
 {
     const auto json = projectJsonOf(path, cancelled);
-    if (!json)
+    if (!json || (cancelled && *cancelled))
     {
         return std::nullopt;
     }
@@ -359,13 +369,15 @@ void writeMember(archive* writer,
 
 ProjectError newerVersionError(int version)
 {
-    return ProjectError("This project was saved by a newer MoTrack (format version " + std::to_string(version) +
-                        "). Open it with that version.");
+    ProjectError error("This project was saved by a newer MoTrack (format version " + std::to_string(version) +
+                       "). Open it with that version.");
+    return error;
 }
 
 ProjectError missingFeatureError(const std::string& feature)
 {
-    return ProjectError("This project needs a newer MoTrack: it requires the feature \"" + feature + "\". Open it with that version.");
+    ProjectError error("This project needs a newer MoTrack: it requires the feature \"" + feature + "\". Open it with that version.");
+    return error;
 }
 
 QJsonObject parseWorkspaceJson(const QByteArray& json)
