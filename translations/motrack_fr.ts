@@ -1119,6 +1119,7 @@
     <message><source>This Tracker project refers to an archive member with an unsafe name, which MoTrack does not extract.</source><translation type="unfinished"></translation></message>
     <message><source>A member name in this Tracker archive is not valid UTF-8 text, so the archive cannot be opened. Tracker cannot open it either.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Un nom de membre de cette archive Tracker n'est pas un texte UTF-8 valide : l'archive ne peut donc pas être ouverte. Tracker ne peut pas l'ouvrir non plus.</translation></message>
     <message><source>This archive contains no Tracker project (.trk file), so it is not a Tracker experiment.</source><translation type="unfinished"></translation></message>
+    <message><source>A file name in this Tracker archive is too long for this computer, so the archive cannot be opened here.</source><translation type="unfinished"></translation></message>
   </context>
   <context>
     <name>LegacyProject</name>

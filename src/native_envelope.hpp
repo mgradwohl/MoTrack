@@ -83,7 +83,7 @@ struct SourceProblem
         Refused,   ///< The content shows it: something is damaged, or this build does not know it.
         Unreadable ///< **Not damage.** The system could not read its archive, or the header or descriptor of it, or had
                    ///< no temporary space for it. Do not protect the file or call it damaged. Opening it again can
-                   ///< succeed.
+                   ///< succeed, unless the reason says that this computer cannot store one of its names.
     };
     Kind kind = Kind::Refused;
     std::string reason;

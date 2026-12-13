@@ -1815,8 +1815,11 @@ If they do not match, or `blocks` has a wrong length, only this media is damaged
 
 For stored media, the document's `references` hold only the original file names, without a folder. A name must be one that
 every system can have, with the rules for [archive members](#unsafe-and-non-project-archive-members): for example no
-`/`, `\`, `:`, `?` or control character, no dot or space at the end, not `..` or `NUL`, and at most 512 UTF-16 units. So the
-same file opens everywhere, and **a writer must first change a name that does not fit** (`isStoredMediaName`).
+`/`, `\`, `:`, `?` or control character, no dot or space at the end, and not `..` or `NUL`. It has at most 255 bytes of
+UTF-8, and none of the characters U+007F to U+009F, or of those that change the direction of text (U+061C, U+200E, U+200F,
+U+202A to U+202E, U+2066 to U+2069), because they can hide what a file is. So the same file opens everywhere, and a
+message shows the real name. **A writer must shorten or change a name that does not fit** (`isStoredMediaName`). That loses
+nothing that MoTrack needs, because the name is only a hint.
 Linked references and those into an archive keep version 7's paths and rules, and a save rebases links as today. The name is the hint for
 FFmpeg and Qt's image readers, and the suggestion for **Save the media as a file…**. Two references with the same size
 and digest share one record, also from different experiments, and keep their own names. A record that no document uses
@@ -1843,7 +1846,8 @@ measurements of time and memory:
 | Sources; experiments | 256; 4,096 | A tabset's 256 files; an archive's 4,096 members. |
 | Media files | 20,000 | New. An image sequence has one for each picture. |
 | Each archive | 544 MiB, 512 MiB extracted | As today. |
-| All archives | 2 GiB, and 2 GiB extracted | New. Larger ones refuse the file. They are extracted to temporary space when the file opens. The free space is checked first. An archive that is damaged, or too large alone, stops only its source and does not count. |
+| All archives | 2 GiB, and 2 GiB extracted | New. Larger ones refuse the file. They are extracted to temporary space when the file opens. The free space is checked first. An archive that is refused before its extraction starts, for example because it is damaged, too large alone or has `a.trk` and `A.trk`, stops only its source and counts nothing. **Once the extraction has started, everything that it extracts counts,** also if the archive is refused later, so the work has a limit. |
+| Files and folders of all archives | 65,536, also the folders that only a longer name implies | New. More refuse the file, like the sizes. Long names can imply 32,000 folders in an archive of 513 KB, and creating and removing them is slow. They are counted before anything is extracted, and again during it. Version 7 has no such limit. |
 | A media file, and the whole file | None of their own | The disk and checked 64-bit positions limit them, and the block table in `project.json`: less than 512 GiB of media. |
 
 ### Reading media
@@ -1933,9 +1937,15 @@ opens on its own:
 - **The archives are first copied and checked, and then extracted.** Before each of the two steps, the free space must be
   enough for all of them. If it is not, or if a temporary file cannot be written or read again, the sources with an
   archive are stopped as "could not be read", as below. The file is not refused or protected, and the other sources open.
+  The same applies to an archive with a name that is too long for this computer, but there the message says that, and not
+  that another try can help.
+- **What looks like damage can be a change by another program.** Before damage is reported, the reader reads the size, the
+  time, the directory, `save` and `project.json` again through the same handle. If one is different, the whole open ends
+  with "changed while it was read", and nothing is protected. If only other bytes changed, for example in an archive, and
+  the system does not show it in the file's time, nothing can tell this from damage.
 - A document whose media is stored cannot also name an external archive. A document with an archive of its own can have
   stored media. For a document without media, `stored` can be `null` or an empty list.
-- In an archive group, one refused member stops the whole group.
+- In an archive group, one refused member stops the whole group. What the members before it have lost is still listed.
 - **An archive or media file whose local header or descriptor the system could not read is not damaged.** The reader
   reports it as "could not be read" (`SourceProblem::Kind::Unreadable`, `MediaDamage::Unreadable`). Its source or media
   stays stopped, but the file is not protected because of it. No file is written from this state, also not without that

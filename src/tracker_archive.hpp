@@ -14,6 +14,7 @@
 #include <QTemporaryDir>
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -43,11 +44,40 @@ class TemporaryFileError final : public ProjectError
     TemporaryFileError();
 };
 
+/// A member has a longer name than this computer can store, so another try does not help. This is no damage either: the
+/// archive can open on another computer.
+class ExtractedNameError final : public ProjectError
+{
+  public:
+    ExtractedNameError();
+};
+
+enum class ExtractedTotal : std::uint8_t
+{
+    Bytes,
+    Paths
+};
+
 /// Several archives together would extract more than their caller allows.
 class ExtractedTotalError final : public ProjectError
 {
   public:
-    ExtractedTotalError();
+    explicit ExtractedTotalError(ExtractedTotal total);
+    [[nodiscard]] ExtractedTotal total() const noexcept
+    {
+        return m_Total;
+    }
+
+  private:
+    ExtractedTotal m_Total;
+};
+
+/// What several archives may still extract together, or what one of them announces.
+struct ExtractionRoom
+{
+    qint64 bytes = 0;
+    /// Files and folders, also the folders above them that no member names. Nothing means that nobody counts them.
+    std::optional<qint64> paths;
 };
 
 /// The exact bytes of a Tracker archive in temporary space, of which nothing is extracted yet. The file is removed with
@@ -64,9 +94,10 @@ class TrackerArchiveCopy
     [[nodiscard]] QString path() const;
     /// SHA-256 of the bytes that were copied.
     [[nodiscard]] const QByteArray& digest() const;
-    /// How many bytes the headers of the archive's first MAX_MEMBERS files announce, without extracting anything. Only an
-    /// estimate: what cannot be read is left out, and headers can be wrong. Throws ProjectError when cancelled.
-    [[nodiscard]] qint64 announcedBytes(const std::atomic_bool* cancelled = nullptr) const;
+    /// What the archive's headers announce. It refuses all that `TrackerArchive::open` can refuse without reading a
+    /// member's data, so nothing is extracted from such an archive. `paths` stops at `mostPaths + 1`. Throws ProjectError,
+    /// also when cancelled.
+    [[nodiscard]] ExtractionRoom announced(qint64 mostPaths, const std::atomic_bool* cancelled = nullptr) const;
 
   private:
     void copy(const std::function<QByteArray()>& next, qint64 size, const std::atomic_bool* cancelled);
@@ -74,6 +105,14 @@ class TrackerArchiveCopy
     QTemporaryDir m_Directory;
     QByteArray m_Digest;
 };
+
+namespace detail
+{
+/// Only for tests: asked at each write to a temporary file of an archive, and at its end. True makes it fail, as on a
+/// full drive. Null until it is set.
+using TemporaryFileFault = bool (*)();
+void setTemporaryFileFault(TemporaryFileFault fault) noexcept;
+} // namespace detail
 
 /// Owns a temporary, validated extraction of a Tracker experiment archive.
 /// Members with unsafe names (absolute, drive-letter, UNC, '\', '.'/'..', empty-segment, control-character,
@@ -86,11 +125,10 @@ class TrackerArchive
 {
   public:
     [[nodiscard]] static TrackerArchive open(const QString& path, const std::atomic_bool* cancelled = nullptr);
-    /// The same for an archive that was copied before. `total` is how much several archives may still extract together. It
-    /// gets smaller, also if this fails. Throws ExtractedTotalError if it is not enough, TemporaryFileError, and otherwise
-    /// ProjectError.
+    /// The same for an archive that was copied before. `room` gets smaller, also if this fails. Throws
+    /// ExtractedTotalError if it is not enough, TemporaryFileError, ExtractedNameError, and otherwise ProjectError.
     [[nodiscard]] static TrackerArchive
-    open(std::shared_ptr<const TrackerArchiveCopy> copy, qint64& total, const std::atomic_bool* cancelled = nullptr);
+    open(std::shared_ptr<const TrackerArchiveCopy> copy, ExtractionRoom& room, const std::atomic_bool* cancelled = nullptr);
     /// Extracted .trk members, sorted. macOS AppleDouble files (magic 0x00051607, or "._" names under
     /// `__MACOSX/`) are not projects.
     [[nodiscard]] const QStringList& projects() const;

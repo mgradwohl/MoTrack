@@ -15,11 +15,13 @@
 #include "tracker_import.hpp"
 #include "workspace_storage.hpp"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
 
@@ -656,6 +658,23 @@ TEST(NativeSources, AMemberThatIsRefusedStopsItsGroup)
     EXPECT_EQ(lost.missing[0].archiveMember, "experiment.trk");
     EXPECT_EQ(lost.missing[1].archiveMember, "second.trk");
 
+    // It stays if another member stops the group, whatever the reason is.
+    const auto partly = read("second.trk", with(second, "later", 1), withoutMassUnit(first));
+    expectProblem(partly, Kind::Refused, "\"second.trk\": ");
+    ASSERT_EQ(partly.missing.size(), 1U);
+    EXPECT_EQ(partly.missing[0].archiveMember, "experiment.trk");
+    {
+        Project project;
+        project.addGroup(trz, {{"experiment.trk", withoutMassUnit(first)}, {"second.trk", second}});
+        const auto opened = project.read({.freeSpace = {},
+                                          .copied = {},
+                                          .extracted = [](const motrack::TrackerArchive& extracted)
+                                          { ASSERT_TRUE(QFile::resize(extracted.projectPath("second.trk"), 10)); }});
+        expectProblem(opened.sources.at(0), Kind::Unreadable, "temporary files");
+        EXPECT_EQ(opened.sources.at(0).missing.size(), 1U);
+        EXPECT_TRUE(opened.mustProtect);
+    }
+
     // More members than the archive has projects.
     Project project;
     project.addGroup(trz, {{"experiment.trk", first}, {"second.trk", second}, {"third.trk", second}});
@@ -823,8 +842,30 @@ TEST(NativeSources, StoredMediaHasANameWithoutAFolderOnEveryPlatform)
     {
         EXPECT_FALSE(motrack::isStoredMediaName(name)) << name;
     }
-    EXPECT_TRUE(motrack::isStoredMediaName(std::string(512, 'a')));
-    EXPECT_FALSE(motrack::isStoredMediaName(std::string(513, 'a')));
+    EXPECT_TRUE(motrack::isStoredMediaName(std::string(255, 'a')));
+    EXPECT_FALSE(motrack::isStoredMediaName(std::string(256, 'a')));
+    // The limit is for bytes.
+    const auto letters = [](qsizetype count)
+    {
+        return QString(count, QChar(0xdc)).toStdString();
+    };
+    EXPECT_TRUE(motrack::isStoredMediaName(letters(127)));
+    EXPECT_FALSE(motrack::isStoredMediaName(letters(128)));
+    // Control characters, also those that change the direction of text, and their neighbors.
+    const auto isValidWith = [](char16_t character)
+    {
+        return motrack::isStoredMediaName(("a" + QString(QChar(character)) + "b.png").toStdString());
+    };
+    for (const auto& [first, last] : std::vector<std::pair<char16_t, char16_t>>{
+             {0x01, 0x1f}, {0x7f, 0x9f}, {0x61c, 0x61c}, {0x200e, 0x200f}, {0x202a, 0x202e}, {0x2066, 0x2069}})
+    {
+        for (int character = first; character <= int{last}; ++character)
+        {
+            EXPECT_FALSE(isValidWith(static_cast<char16_t>(character))) << character;
+        }
+        EXPECT_TRUE(isValidWith(static_cast<char16_t>(last + 1)) || last == 0x7e) << last + 1;
+        EXPECT_TRUE(first == 0x01 || isValidWith(static_cast<char16_t>(first - 1))) << first - 1;
+    }
 
     Project project;
     project.addMedia("picture");
@@ -987,36 +1028,209 @@ TEST(NativeSources, AFailedReadIsNeverDamage)
     EXPECT_GE(stopped, 4);
 }
 
-TEST(NativeSources, AFileThatGetsShorterIsNotDamaged)
+/// What the whole open says, or "opened".
+std::string failedReadOf(QIODevice& device)
 {
-    const auto project = projectWithArchives(1);
-    const auto device = project.device();
-    const auto content = project.archives[0];
-    // The header of the archive was read before. Only its content is read as one large part from here.
-    qint64 position = 0;
-    for (const auto& [at, bytes] : device->pieces)
+    try
+    {
+        std::ignore = motrack::detail::readNativeSources(device);
+    }
+    catch (const motrack::ContainerReadError& error)
+    {
+        return error.what();
+    }
+    return "opened";
+}
+
+/// Where the content of an archive starts in the file.
+qint64 positionOf(const SparseDevice& device, const QByteArray& content)
+{
+    for (const auto& [at, bytes] : device.pieces)
     {
         if (const auto found = bytes.indexOf(content); found >= 0)
         {
-            position = at + found;
+            return at + found;
         }
     }
-    ASSERT_GT(position, 0);
-    bool json = false;
-    device->onRead = [&, raw = device.get()](int)
+    ADD_FAILURE();
+    return 0;
+}
+
+constexpr auto CHANGED = "The project file changed while it was read. Open it again.";
+
+TEST(NativeSources, AChangeWhileOpeningIsNotDamage)
+{
+    const auto project = projectWithArchives(2);
+    auto other = project;
+    other.envelope.saveId = numbered(99);
+    auto edited = project;
+    edited.sealed = [](QByteArray& bytes)
     {
-        json = json || raw->pos() > position + content.size();
-        if (raw->reads > 1 && json && raw->pos() == position)
-        {
-            raw->length = position + 10;
-        }
-        return true;
+        bytes.replace("\"selected\":null", "\"selected\":nuLL");
     };
-    const auto opened = motrack::detail::readNativeSources(*device);
-    ASSERT_EQ(device->length, position + 10);
-    expectProblem(opened.sources.at(0), Kind::Unreadable, "could not be read");
-    expectOpen(opened.sources.at(1));
-    EXPECT_FALSE(opened.mustProtect);
+    auto header = project;
+    header.zip = [](Zip& zip)
+    {
+        entryOf(zip, "tracker/1.trz").local.signature ^= 1U;
+    };
+    enum class Change : std::uint8_t
+    {
+        Shorter,
+        Longer,
+        SaveId,
+        Json,
+        Header,
+        Directory,
+        Nothing
+    };
+    for (const auto change :
+         {Change::Shorter, Change::Longer, Change::SaveId, Change::Json, Change::Header, Change::Directory, Change::Nothing})
+    {
+        SCOPED_TRACE(static_cast<int>(change));
+        const auto device = project.device();
+        const auto position = positionOf(*device, project.archives[0]);
+        bool done = false;
+        device->onRead = [&, raw = device.get()](int)
+        {
+            // The content of the first archive is read in one part, after everything but the second one.
+            if (done || raw->pos() != position)
+            {
+                return true;
+            }
+            done = true;
+            const auto replacement = change == Change::SaveId   ? other.device()
+                                     : change == Change::Json   ? edited.device()
+                                     : change == Change::Header ? header.device()
+                                                                : project.device();
+            raw->pieces = replacement->pieces;
+            EXPECT_EQ(raw->length, replacement->length);
+            raw->length += change == Change::Longer ? 1 : 0;
+            if (change == Change::Directory)
+            {
+                // The end record loses its first byte.
+                auto& end = raw->pieces.rbegin()->second;
+                end[end.size() - 22] = 'x';
+            }
+            raw->length = change == Change::Shorter ? position + 10 : raw->length;
+            for (auto& [at, bytes] : raw->pieces)
+            {
+                if (at <= position && position < at + bytes.size())
+                {
+                    bytes[position - at + 5] = static_cast<char>(bytes[position - at + 5] ^ 1);
+                }
+            }
+            return true;
+        };
+        if (change != Change::Nothing)
+        {
+            EXPECT_EQ(failedReadOf(*device), CHANGED);
+            EXPECT_TRUE(done);
+            continue;
+        }
+        // Only the content of the archive is different, and nothing says when it changed.
+        const auto opened = motrack::detail::readNativeSources(*device);
+        EXPECT_TRUE(done);
+        expectProblem(opened.sources.at(0), Kind::Refused, "damaged");
+        EXPECT_TRUE(opened.mustProtect);
+    }
+}
+
+TEST(NativeSources, AFailedReadWhileLookingForAChangeShowsNone)
+{
+    auto project = projectWithArchives(2);
+    project.zip = [](Zip& zip)
+    {
+        entryOf(zip, "tracker/0.trz").content[5] ^= 1;
+    };
+    const auto whole = project.device();
+    EXPECT_TRUE(motrack::detail::readNativeSources(*whole).mustProtect);
+    const auto right = projectWithArchives(2).device();
+    std::ignore = motrack::detail::readNativeSources(*right);
+    ASSERT_GT(whole->reads, right->reads); // The others look for a change.
+    for (int failing = right->reads + 1; failing <= whole->reads; ++failing)
+    {
+        SCOPED_TRACE(failing);
+        const auto device = project.device();
+        device->onRead = [failing](int read)
+        {
+            return read != failing;
+        };
+        const auto opened = motrack::detail::readNativeSources(*device);
+        expectProblem(opened.sources.at(0), Kind::Refused, "damaged");
+        EXPECT_TRUE(opened.mustProtect);
+    }
+}
+
+TEST(NativeSources, TheTimeOfTheFileShowsAChange)
+{
+    auto project = projectWithArchives(1);
+    project.zip = [](Zip& zip)
+    {
+        entryOf(zip, "tracker/0.trz").content[5] ^= 1;
+    };
+    const QTemporaryDir folder;
+    const auto path = folder.filePath("project.motrack");
+    {
+        QFile file(path);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly) && file.write(project.device()->readAll()) > 0);
+    }
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::ReadWrite | QIODevice::Unbuffered));
+    const auto read = [&](bool touch)
+    {
+        const SourceReading reading{
+            .freeSpace =
+                [&]
+            {
+                EXPECT_TRUE(!touch || file.setFileTime(QDateTime::fromSecsSinceEpoch(1'700'000'000), QFileDevice::FileModificationTime));
+                return std::nullopt;
+            },
+            .copied = {},
+            .extracted = {}};
+        return motrack::detail::readNativeSources(file, reading);
+    };
+    EXPECT_TRUE(read(false).mustProtect);
+    EXPECT_THROW(std::ignore = read(true), motrack::ContainerReadError);
+}
+
+TEST(NativeSources, AChangeThatRefusesTheFileIsNotDamage)
+{
+    const auto project = projectWithArchives(1);
+    const auto whole = project.device();
+    // Each piece of the file is wrong for one read only.
+    int changed = 0;
+    std::ignore = motrack::detail::readNativeSources(*whole);
+    for (int at = 1; at <= whole->reads; ++at)
+    {
+        SCOPED_TRACE(at);
+        const auto device = project.device();
+        const auto right = device->pieces;
+        device->onRead = [&, raw = device.get()](int read)
+        {
+            raw->pieces = right;
+            if (read == at)
+            {
+                for (auto& [position, bytes] : raw->pieces)
+                {
+                    bytes.fill('\x01');
+                }
+            }
+            return true;
+        };
+        try
+        {
+            // Nothing can tell that the content of the archive was right before. It is the last read.
+            const auto opened = motrack::detail::readNativeSources(*device);
+            EXPECT_EQ(at, whole->reads);
+            expectProblem(opened.sources.at(0), Kind::Refused, "damaged");
+        }
+        catch (const motrack::ContainerReadError& error)
+        {
+            EXPECT_STREQ(error.what(), CHANGED);
+            ++changed;
+        }
+    }
+    EXPECT_EQ(changed, whole->reads - 1);
 }
 
 TEST(NativeSources, TemporaryFilesThatCannotBeReadAreNotDamage)
@@ -1067,6 +1281,96 @@ TEST(NativeSources, WithoutATemporaryFolderOnlyArchivesAreStopped)
     expectProblem(opened.sources.at(1), Kind::Unreadable, "temporary folder");
     expectOpen(opened.sources.at(2));
     EXPECT_FALSE(opened.mustProtect);
+}
+
+int writesUntilFault = 0;
+
+TEST(NativeSources, AFullTemporaryDriveIsNotDamage)
+{
+    const TemporaryFolder temporary;
+    const auto project = projectWithArchives(1);
+    const auto restore = qScopeGuard([] { motrack::detail::setTemporaryFileFault(nullptr); });
+    motrack::detail::setTemporaryFileFault([] { return --writesUntilFault == 0; });
+    // The copy is written and ended. Then each of its two members is.
+    for (int failing = 1; failing <= 6; ++failing)
+    {
+        SCOPED_TRACE(failing);
+        writesUntilFault = failing;
+        const auto opened = project.read();
+        expectProblem(opened.sources.at(0), Kind::Unreadable, "could not be written to the temporary folder");
+        expectOpen(opened.sources.at(1));
+        EXPECT_FALSE(opened.mustProtect);
+        EXPECT_EQ(temporary.count(), 0);
+    }
+    writesUntilFault = 7;
+    const auto opened = project.read();
+    expectOpen(opened.sources.at(0));
+    EXPECT_EQ(writesUntilFault, 1);
+}
+
+TEST(NativeSources, ANameThatIsTooLongForThisComputerIsNotDamage)
+{
+    // Each letter needs three bytes of UTF-8 and one unit of UTF-16, so only some systems can have the first name.
+    const auto letters = QString(100, QChar(0x20ac)) + ".bin";
+    const auto longest = QString(300, 'a') + ".bin";
+    const auto with = [](const QString& name)
+    {
+        const auto bytes = name.toUtf8();
+        return storedArchiveBytes({{.name = "a.trk", .bytes = "<a/>"}, {.name = bytes.constData(), .bytes = "x"}});
+    };
+    Project project;
+    project.add(archivedBody(), {}, with(letters));
+    project.add(archivedBody(), {}, with(longest));
+    project.add(archivedBody(), {}, with("folder/" + longest + "/b.bin"));
+    const auto opened = project.read();
+    const std::string_view reason = "name in this Tracker archive is too long for this computer";
+    if (opened.sources.at(0).problem)
+    {
+        expectProblem(opened.sources.at(0), Kind::Unreadable, reason);
+    }
+    expectProblem(opened.sources.at(1), Kind::Unreadable, reason);
+    expectProblem(opened.sources.at(2), Kind::Unreadable, reason);
+    EXPECT_FALSE(opened.mustProtect);
+
+    const QTemporaryDir folder;
+    const auto path = folder.filePath("long.trz");
+    {
+        QFile file(path);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly) && file.write(with(longest)) > 0);
+    }
+    EXPECT_NE(refusalOf([&] { std::ignore = motrack::TrackerArchive::open(path); }).find(reason), std::string::npos);
+}
+
+TEST(NativeSources, MediaThatCouldNotBeReadDoesNotProtectTheFile)
+{
+    Project project;
+    project.add(bodyWithMedia({"a.png"}), std::vector{project.addMedia("picture")});
+    const auto whole = project.device();
+    std::ignore = motrack::detail::readNativeSources(*whole);
+    int unreadable = 0;
+    int thrown = 0;
+    for (int failing = 1; failing <= whole->reads; ++failing)
+    {
+        const auto device = project.device();
+        device->onRead = [failing](int read)
+        {
+            return read != failing;
+        };
+        try
+        {
+            const auto opened = motrack::detail::readNativeSources(*device);
+            EXPECT_EQ(opened.media.at(0).damage, MediaDamage::Unreadable);
+            expectOpen(opened.sources.at(0));
+            EXPECT_FALSE(opened.mustProtect);
+            ++unreadable;
+        }
+        catch (const motrack::ContainerReadError&)
+        {
+            ++thrown; // It was not the media that could not be read.
+        }
+    }
+    EXPECT_EQ(unreadable + thrown, whole->reads);
+    EXPECT_GE(unreadable, 2); // Its header and its descriptor.
 }
 
 TEST(NativeSources, ChecksTheFreeSpaceBeforeEachStep)
@@ -1139,7 +1443,9 @@ TEST(NativeSources, LimitsWhatTheArchivesExtract)
     EXPECT_NE(refusalOf(project, limited((3 * EXPERIMENT_BYTES) - 1, EXPERIMENT_BYTES)).find("too large together"), std::string::npos);
     EXPECT_EQ(extractions, 0);
     // The same if only the extraction finds it. The pinned libarchive never extracts more than an archive announces.
-    const SourceReading found{.freeSpace = {}, .copied = {}, .extracted = [](const auto&) { throw motrack::ExtractedTotalError(); }};
+    const SourceReading found{.freeSpace = {},
+                              .copied = {},
+                              .extracted = [](const auto&) { throw motrack::ExtractedTotalError(motrack::ExtractedTotal::Bytes); }};
     EXPECT_NE(refusalOf(project, found).find("too large together"), std::string::npos);
     // One that is too large stops only its source, and does not count for the others.
     auto mixed = projectWithArchives(2);
@@ -1165,21 +1471,21 @@ TEST(NativeSources, CountsWhatTheArchivesReallyExtract)
     };
     {
         const auto copy = copyOf(archiveWith(EXPERIMENT_BYTES));
-        EXPECT_EQ(copy->announcedBytes(), EXPERIMENT_BYTES);
-        auto total = EXPERIMENT_BYTES + 5;
-        std::ignore = motrack::TrackerArchive::open(copy, total);
-        EXPECT_EQ(total, 5);
-        total = EXPERIMENT_BYTES;
-        std::ignore = motrack::TrackerArchive::open(copy, total);
-        EXPECT_EQ(total, 0);
-        total = EXPERIMENT_BYTES - 1;
-        EXPECT_THROW(std::ignore = motrack::TrackerArchive::open(copy, total), motrack::ExtractedTotalError);
-        // Its second project has the name of the first one in capitals, so it is refused after a part was extracted.
-        const QByteArray large(EXPERIMENT_BYTES, 'x');
-        const auto refused = copyOf(archiveOf({{.name = "a.trk", .bytes = large}, {.name = "A.trk", .bytes = "x"}}));
-        total = EXPERIMENT_BYTES + 5;
-        EXPECT_THROW(std::ignore = motrack::TrackerArchive::open(refused, total), motrack::ProjectError);
-        EXPECT_EQ(total, 5);
+        const auto announced = copy->announced(10);
+        EXPECT_EQ(announced.bytes, EXPERIMENT_BYTES);
+        EXPECT_EQ(announced.paths, 2);
+        motrack::ExtractionRoom room{.bytes = EXPERIMENT_BYTES + 5, .paths = 3};
+        std::ignore = motrack::TrackerArchive::open(copy, room);
+        EXPECT_EQ(room.bytes, 5);
+        EXPECT_EQ(room.paths, 1);
+        room = {.bytes = EXPERIMENT_BYTES, .paths = 2};
+        std::ignore = motrack::TrackerArchive::open(copy, room);
+        EXPECT_EQ(room.bytes, 0);
+        EXPECT_EQ(room.paths, 0);
+        room = {.bytes = EXPERIMENT_BYTES - 1, .paths = 2};
+        EXPECT_THROW(std::ignore = motrack::TrackerArchive::open(copy, room), motrack::ExtractedTotalError);
+        room = {.bytes = EXPERIMENT_BYTES, .paths = 1};
+        EXPECT_THROW(std::ignore = motrack::TrackerArchive::open(copy, room), motrack::ExtractedTotalError);
     }
     EXPECT_EQ(temporary.count(), 0);
 
@@ -1192,13 +1498,97 @@ TEST(NativeSources, CountsWhatTheArchivesReallyExtract)
     put(announced, quint32{10});
     ASSERT_GE(archive.count(real), 2); // The directory, and the local header or the descriptor.
     archive.replace(real, announced);
-    EXPECT_EQ(copyOf(archive)->announcedBytes(), 14);
+    EXPECT_EQ(copyOf(archive)->announced(10).bytes, 14);
+    const auto deep = copyOf(storedArchiveBytes({{.name = "a/b/c/d/e.trk", .bytes = "<a/>"}}));
+    EXPECT_EQ(deep->announced(5).paths, 5);
+    EXPECT_EQ(deep->announced(2).paths, 3); // Enough to know that it is too many.
     Project project;
     project.add(archivedBody(), {}, archive);
     project.add(linkedBody());
     const auto opened = project.read();
     expectProblem(opened.sources.at(0), Kind::Refused, "Invalid or unsupported Tracker archive");
     expectOpen(opened.sources.at(1));
+}
+
+TEST(NativeSources, AnArchiveThatIsRefusedBeforeItsExtractionCountsNothing)
+{
+    const QByteArray large(EXPERIMENT_BYTES, 'x');
+    const std::vector<QByteArray> refused{
+        archiveOf({{.name = "a.trk", .bytes = large}, {.name = "A.trk", .bytes = "x"}}),
+        archiveOf({{.name = "a.trk", .bytes = large}, {.name = "a.trk/b.trk", .bytes = "x"}}),
+        archiveOf({{.name = "a.trk", .bytes = large}, {.name = "link", .bytes = {}, .symlink = true}}),
+        archiveOf({{.name = "a.bin", .bytes = large}}),
+        storedArchiveBytes({{.name = "a.trk", .bytes = large}, {.name = "C:/b.trk", .bytes = "x"}}),
+    };
+    for (const auto& archive : refused)
+    {
+        Project project;
+        project.add(archivedBody(), {}, archive);
+        project.add(archivedBody(), {}, archiveWith(EXPERIMENT_BYTES));
+        const auto opened =
+            project.read({.extractedBytes = EXPERIMENT_BYTES, .extractedPaths = 2, .freeSpace = {}, .copied = {}, .extracted = {}});
+        ASSERT_TRUE(opened.sources.at(0).problem);
+        EXPECT_EQ(opened.sources.at(0).problem.value_or(SourceProblem{}).kind, Kind::Refused);
+        expectOpen(opened.sources.at(1));
+    }
+    // This one is only refused by its data, so it counts.
+    auto damaged = archiveWith(EXPERIMENT_BYTES);
+    damaged[damaged.indexOf("xxxx")] = 'y';
+    Project project;
+    project.add(archivedBody(), {}, damaged);
+    project.add(archivedBody(), {}, archiveWith(EXPERIMENT_BYTES));
+    const auto opened = project.read({.extractedBytes = 2 * EXPERIMENT_BYTES, .freeSpace = {}, .copied = {}, .extracted = {}});
+    expectProblem(opened.sources.at(0), Kind::Refused, "Invalid or unsupported Tracker archive");
+    expectOpen(opened.sources.at(1));
+    EXPECT_NE(refusalOf(project, {.extractedBytes = (2 * EXPERIMENT_BYTES) - 1, .freeSpace = {}, .copied = {}, .extracted = {}})
+                  .find("too large together"),
+              std::string::npos);
+}
+
+TEST(NativeSources, LimitsTheFilesAndFoldersOfAllArchives)
+{
+    const TemporaryFolder temporary;
+    // a.trk, b, b/c, b/c/d.bin, b/e.bin, and b/f, which is in the archive itself.
+    const auto archive = storedArchiveBytes({{.name = "a.trk", .bytes = "<a/>"},
+                                             {.name = "b/c/d.bin", .bytes = "d"},
+                                             {.name = "b/e.bin", .bytes = "e"},
+                                             {.name = "b/f.bin/g", .bytes = "g"}});
+    constexpr qint64 EACH = 7;
+    Project project;
+    project.add(archivedBody(), {}, archive);
+    project.add(archivedBody(), {}, archive);
+    int extractions = 0;
+    const auto limited = [&](qint64 paths)
+    {
+        extractions = 0;
+        return SourceReading{.extractedPaths = paths, .freeSpace = {}, .copied = {}, .extracted = [&](const auto&) { ++extractions; }};
+    };
+    const auto opened = project.read(limited(2 * EACH));
+    expectOpen(opened.sources.at(0));
+    expectOpen(opened.sources.at(1));
+    for (const qint64 paths : {(2 * EACH) - 1, EACH - 1, qint64{0}})
+    {
+        EXPECT_NE(refusalOf(project, limited(paths)).find("too many files and folders together"), std::string::npos);
+        EXPECT_EQ(extractions, 0);
+    }
+    EXPECT_EQ(motrack::MAX_SOURCES_EXTRACTED_PATHS, 65'536);
+
+    // The real limit, with few members that imply many folders. Version 7 has no such limit, and nothing is extracted.
+    std::vector<QByteArray> names;
+    names.reserve(300);
+    for (int i = 0; i < 300; ++i)
+    {
+        names.push_back(QByteArray::number(i) + QByteArray("/a").repeated(240));
+    }
+    std::vector<ArchiveEntry> members{{.name = "a.trk", .bytes = "<a/>"}};
+    members.reserve(names.size() + 1);
+    for (const auto& name : names)
+    {
+        members.push_back({.name = name.constData(), .bytes = {}});
+    }
+    Project deep;
+    deep.add(archivedBody(), {}, storedArchiveBytes(members));
+    EXPECT_NE(refusalOf(deep).find("too many files and folders together"), std::string::npos);
 }
 
 TEST(NativeSources, ACopyHasExactlyItsSize)

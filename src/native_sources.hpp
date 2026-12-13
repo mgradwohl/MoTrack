@@ -27,6 +27,9 @@ namespace motrack
 /// What the archives of one file may extract together.
 inline constexpr qint64 MAX_SOURCES_EXTRACTED_BYTES = qint64{2} * 1024 * 1024 * 1024;
 
+/// How many files and folders these archives may have together, also the folders that only a longer name implies.
+inline constexpr qint64 MAX_SOURCES_EXTRACTED_PATHS = 65'536;
+
 /// One media file that an experiment uses from inside its project file. `openStoredMedia` needs the record and the name.
 struct StoredReference
 {
@@ -81,11 +84,17 @@ struct NativeSources
 /// temporary files, which their documents own. Run it on a worker.
 ///
 /// What is wrong with one source is in `NativeSource::problem`, and the others open. Throws ProjectError if the file is
-/// refused, and when cancelled, and ContainerReadError if the system could not read it. No temporary file stays then.
+/// refused, and when cancelled, and ContainerReadError if the system could not read it, or if it changed while it was
+/// read. No temporary file stays then.
+///
+/// **What looks like damage can be a change by another program.** Before damage is reported, the size, the time, the
+/// directory, `save` and `project.json` are read again through the same handle. If only other bytes changed, and the
+/// system does not show it in the file's time, nothing can tell the two apart.
 [[nodiscard]] NativeSources readNativeSources(const QString& path, const std::atomic_bool* cancelled = nullptr);
 
-/// Whether a document can have this name for stored media: a file name without a folder that every system can have. The
-/// rules are those for the members of Tracker archives, so the same file opens everywhere. A writer must check it too.
+/// Whether a document can have this name for stored media: a file name without a folder that every system can have, and
+/// that shows what it is. The rules are those for the members of Tracker archives, with at most 255 bytes of UTF-8 and
+/// without control characters, also those for the direction of text. A writer must shorten or change other names.
 [[nodiscard]] bool isStoredMediaName(std::string_view name);
 
 namespace detail
@@ -95,6 +104,7 @@ struct SourceReading
 {
     qint64 extractedBytes = MAX_SOURCES_EXTRACTED_BYTES;
     qint64 archiveExtractedBytes = MAX_TRACKER_EXTRACTED_BYTES; ///< Of each archive. A larger value has no effect.
+    qint64 extractedPaths = MAX_SOURCES_EXTRACTED_PATHS;
     /// The free bytes for temporary files, or nothing if they are unknown. Without it, the system is asked.
     std::function<std::optional<qint64>()> freeSpace;
     std::function<void(const TrackerArchiveCopy&)> copied; ///< After each archive was copied and checked.

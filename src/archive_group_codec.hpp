@@ -28,6 +28,11 @@ class ArchiveGroupDecoder
     /// `member` can be in any normalization form. Returns the document, until the next call, or null if it lost too much:
     /// `finish` then reports that for all members together.
     const WorkspaceDocument* add(const QUuid& id, std::string_view member, const QJsonObject& document);
+    /// What the members until now have lost, if it was too much.
+    [[nodiscard]] const std::vector<MissingData>& lost() const noexcept
+    {
+        return m_Refused;
+    }
     /// Checks the whole group. Throws MissingDataError if a member lost too much.
     [[nodiscard]] ArchiveGroup finish();
 

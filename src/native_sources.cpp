@@ -9,6 +9,7 @@
 #include "workspace_document_codec.hpp"
 
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
@@ -44,9 +45,43 @@ void requireRunning(const std::atomic_bool* cancelled)
     throw ProjectError(reason);
 }
 
-[[noreturn]] void refuseTotal()
+[[noreturn]] void refuseTotal(ExtractedTotal total)
 {
-    throw ProjectError("Invalid MoTrack project: its Tracker files are too large together when they are extracted.");
+    throw ProjectError(total == ExtractedTotal::Bytes
+                           ? "Invalid MoTrack project: its Tracker files are too large together when they are extracted."
+                           : "Invalid MoTrack project: its Tracker files have too many files and folders together.");
+}
+
+/// The bytes of the open file are not the ones from before. It concerns the whole file, not only one source.
+class FileChanged final : public ContainerReadError
+{
+  public:
+    FileChanged() : ContainerReadError("The project file changed while it was read. Open it again.")
+    {}
+};
+
+/// Another answer for the same entry. One that the system could not read gives no answer.
+bool sameEntry(const ContainerEntry& left, const ContainerEntry& right)
+{
+    return left.name == right.name && left.size == right.size && left.crc32 == right.crc32 &&
+           (left.unreadable || right.unreadable || left.dataPosition == right.dataPosition);
+}
+
+bool sameDirectory(const ContainerDirectory& left, const ContainerDirectory& right)
+{
+    return left.saveId == right.saveId && sameEntry(left.save, right.save) && sameEntry(left.project, right.project) &&
+           std::ranges::equal(left.archives, right.archives, sameEntry) && std::ranges::equal(left.media, right.media, sameEntry);
+}
+
+/// When the open file was last changed, if the system says it.
+QDateTime changeTime(QIODevice& input)
+{
+    const auto* const file = qobject_cast<QFileDevice*>(&input);
+    // An open QFile keeps its first answer, so another one asks the same handle.
+    QFile again;
+    return file != nullptr && again.open(file->handle(), QIODevice::ReadOnly | QIODevice::Unbuffered, QFileDevice::DontCloseHandle)
+               ? again.fileTime(QFileDevice::FileModificationTime)
+               : QDateTime();
 }
 
 QByteArray digestOf(QByteArrayView bytes, const std::atomic_bool* cancelled)
@@ -138,8 +173,23 @@ class SourceReader
 
     NativeSources read()
     {
-        m_Directory = readContainerDirectory(m_Input, m_Cancelled);
-        readEnvelope();
+        m_Size = m_Input.size();
+        m_Time = changeTime(m_Input);
+        try
+        {
+            m_Directory = readContainerDirectory(m_Input, m_Cancelled);
+            readEnvelope();
+        }
+        catch (const ContainerReadError&)
+        {
+            throw;
+        }
+        catch (const ProjectError&)
+        {
+            requireRunning(m_Cancelled);
+            requireUnchanged();
+            throw;
+        }
         openArchives();
         for (std::size_t i = 0; i < m_Envelope.sources.size(); ++i)
         {
@@ -159,11 +209,38 @@ class SourceReader
         std::shared_ptr<const TrackerArchiveCopy> copy;
     };
 
+    /// Call this before damage is reported. See `readNativeSources` for what it cannot find.
+    void requireUnchanged()
+    {
+        bool changed = m_Input.size() != m_Size || changeTime(m_Input) != m_Time;
+        try
+        {
+            // If it was refused before, every other answer than the same one is a change.
+            const auto now = changed ? ContainerDirectory() : readContainerDirectory(m_Input, m_Cancelled);
+            changed = changed || !sameDirectory(now, m_Directory) ||
+                      (!m_Result.projectDigest.isEmpty() &&
+                       digestOf(readContainerProject(m_Input, now, m_Cancelled), m_Cancelled) != m_Result.projectDigest);
+        }
+        catch (const ContainerReadError&)
+        {
+            return; // No answer, so what was found before counts.
+        }
+        catch (const ProjectError&)
+        {
+            requireRunning(m_Cancelled);
+            changed = !m_Directory.saveId.isNull(); // It was right before.
+        }
+        if (changed)
+        {
+            throw FileChanged();
+        }
+    }
+
     void readEnvelope()
     {
         const auto json = readContainerProject(m_Input, m_Directory, m_Cancelled);
-        auto contents = readNativeEnvelope(json, m_Directory, m_Cancelled);
         m_Result.projectDigest = digestOf(json, m_Cancelled);
+        auto contents = readNativeEnvelope(json, m_Directory, m_Cancelled);
         m_Checksum = contents.checksum;
         m_Envelope = std::move(contents.envelope);
         m_Result.saveId = m_Envelope.saveId;
@@ -210,9 +287,13 @@ class SourceReader
         {
             work();
         }
-        catch (const ExtractedTotalError&)
+        catch (const ExtractedTotalError& error)
         {
-            refuseTotal();
+            refuseTotal(error.total());
+        }
+        catch (const FileChanged&)
+        {
+            throw;
         }
         catch (const ContainerReadError&)
         {
@@ -221,6 +302,10 @@ class SourceReader
         catch (const TemporaryFileError&)
         {
             stop(source, Kind::Unreadable, "its Tracker file could not be written to the temporary folder.", name);
+        }
+        catch (const ExtractedNameError& error)
+        {
+            stop(source, Kind::Unreadable, error.what(), name);
         }
         catch (const ProjectError& error)
         {
@@ -278,7 +363,7 @@ class SourceReader
             if (bytes.size() != size)
             {
                 // It was long enough when its directory was read. So it changed, and this is no damage.
-                throw ContainerReadError("The project file changed while it was read.");
+                throw FileChanged();
             }
             at += size;
             return bytes;
@@ -314,55 +399,66 @@ class SourceReader
         {
             return;
         }
-        qint64 announced = 0;
+        const auto intactCopy = [this](const ArchiveWork& work)
+        {
+            if (!work.copy)
+            {
+                return true; // The refusal is of the bytes in the project file.
+            }
+            const FileContents expected{.size = m_Directory.archives[work.index].size, .sha256 = work.copy->digest()};
+            const auto now = readFileContents(work.copy->path(), m_Cancelled);
+            requireRunning(m_Cancelled);
+            return now == expected;
+        };
+        // An archive that is refused here extracts nothing, so it does not count.
+        qint64 bytes = 0;
+        qint64 paths = 0;
         for (auto& work : works)
         {
             requireRunning(m_Cancelled);
             auto& source = m_Result.sources[work.source];
-            attempt(source,
-                    onlyName(source),
-                    [&]
-                    {
-                        work.copy = copyArchive(work.index);
-                        const auto bytes = work.copy->announcedBytes(m_Cancelled);
-                        if (bytes > std::min(m_Reading.archiveExtractedBytes, MAX_TRACKER_EXTRACTED_BYTES))
-                        {
-                            refuse("its Tracker file is too large when it is extracted.");
-                        }
-                        announced += bytes;
-                    });
+            const auto copy = [&]
+            {
+                work.copy = copyArchive(work.index);
+                const auto announced = work.copy->announced(m_Reading.extractedPaths, m_Cancelled);
+                if (announced.bytes > std::min(m_Reading.archiveExtractedBytes, MAX_TRACKER_EXTRACTED_BYTES))
+                {
+                    refuse("its Tracker file is too large when it is extracted.");
+                }
+                bytes += announced.bytes;
+                paths += announced.paths.value_or(0);
+            };
+            attempt(source, onlyName(source), copy, [&] { return intactCopy(work); });
         }
         dropStopped(works);
-        if (announced > m_Reading.extractedBytes)
+        if (bytes > m_Reading.extractedBytes)
         {
-            refuseTotal();
+            refuseTotal(ExtractedTotal::Bytes);
         }
-        if (!hasSpace(works, announced))
+        if (paths > m_Reading.extractedPaths)
+        {
+            refuseTotal(ExtractedTotal::Paths);
+        }
+        if (!hasSpace(works, bytes))
         {
             return;
         }
-        auto total = m_Reading.extractedBytes;
+        // Now everything that is extracted counts, also from an archive that fails later. So the work has a limit.
+        ExtractionRoom room{.bytes = m_Reading.extractedBytes, .paths = m_Reading.extractedPaths};
         for (auto& work : works)
         {
             requireRunning(m_Cancelled);
             auto& source = m_Result.sources[work.source];
             const auto extract = [&]
             {
-                auto archive = std::make_shared<const TrackerArchive>(TrackerArchive::open(work.copy, total, m_Cancelled));
+                auto archive = std::make_shared<const TrackerArchive>(TrackerArchive::open(work.copy, room, m_Cancelled));
                 if (m_Reading.extracted)
                 {
                     m_Reading.extracted(*archive);
                 }
                 m_Archives[work.source] = std::move(archive);
             };
-            const auto intact = [&]
-            {
-                const FileContents expected{.size = m_Directory.archives[work.index].size, .sha256 = work.copy->digest()};
-                const auto now = readFileContents(work.copy->path(), m_Cancelled);
-                requireRunning(m_Cancelled);
-                return now == expected;
-            };
-            attempt(source, onlyName(source), extract, intact);
+            attempt(source, onlyName(source), extract, [&] { return intactCopy(work); });
             work.copy.reset(); // The archive keeps it. After an error, nothing does.
         }
     }
@@ -411,6 +507,7 @@ class SourceReader
                 // It refuses a reference to a member with an unsafe name, as when a version-7 file is opened.
                 std::ignore = archive->resolvedMedia(document.project.media().references, {});
             }
+            m_FoundDamage = m_FoundDamage || detail::foundDamage(document);
             result.content = std::move(document);
         };
         attempt(result, onlyName(result), decode, [&] { return intact(member); });
@@ -429,6 +526,8 @@ class SourceReader
             const auto decode = [&]
             {
                 const auto* const document = decoder->add(experiment.id, experiment.member.toStdString(), takeBody(experiment));
+                // It counts too if a later member stops the group.
+                m_FoundDamage = m_FoundDamage || document == nullptr || detail::foundDamage(*document);
                 if (document != nullptr && experiment.stored)
                 {
                     result.experiments[i].stored = storedReferences(*document, *experiment.stored);
@@ -439,6 +538,10 @@ class SourceReader
         if (!result.problem)
         {
             attempt(result, {}, [&] { result.content = decoder->finish(); });
+        }
+        else if (decoder)
+        {
+            result.missing = decoder->lost();
         }
     }
 
@@ -456,28 +559,27 @@ class SourceReader
         }
         const auto damagedSource = [](const NativeSource& source)
         {
-            if (source.problem)
-            {
-                return source.problem->kind == Kind::Refused;
-            }
-            if (const auto* const group = std::get_if<ArchiveGroup>(&source.content))
-            {
-                return std::ranges::any_of(group->members, [](const auto& member) { return detail::foundDamage(member.document); });
-            }
-            return detail::foundDamage(std::get<WorkspaceDocument>(source.content));
+            return source.problem && source.problem->kind == Kind::Refused;
         };
         const auto damagedMedia = [](const MediaRecord& record)
         {
             return record.damage == MediaDamage::Record || record.damage == MediaDamage::Entry;
         };
-        m_Result.mustProtect = !m_Result.verified || std::ranges::any_of(m_Result.sources, damagedSource) ||
+        m_Result.mustProtect = !m_Result.verified || m_FoundDamage || std::ranges::any_of(m_Result.sources, damagedSource) ||
                                std::ranges::any_of(m_Envelope.media, damagedMedia);
+        if (m_Result.mustProtect)
+        {
+            requireUnchanged();
+        }
         m_Result.media = std::move(m_Envelope.media);
     }
 
     QIODevice& m_Input;
     const detail::SourceReading& m_Reading;
     const std::atomic_bool* m_Cancelled;
+    qint64 m_Size = 0;
+    QDateTime m_Time;
+    bool m_FoundDamage = false; ///< In a document that could be read, at least in part.
     ContainerDirectory m_Directory;
     NativeEnvelope m_Envelope;
     detail::ChecksumResult m_Checksum = detail::ChecksumResult::DoesNotMatch;
@@ -490,7 +592,14 @@ class SourceReader
 bool isStoredMediaName(std::string_view name)
 {
     const auto text = QString::fromUtf8(name.data(), static_cast<qsizetype>(name.size()));
-    return !text.contains('/') && archive_members::safeMember(text);
+    constexpr std::size_t LONGEST = 255; // Bytes, as on most file systems of Linux.
+    const auto hidden = [](QChar character)
+    {
+        const auto code = character.unicode();
+        return (code >= 0x7f && code <= 0x9f) || code == 0x061c || code == 0x200e || code == 0x200f || (code >= 0x202a && code <= 0x202e) ||
+               (code >= 0x2066 && code <= 0x2069);
+    };
+    return name.size() <= LONGEST && !text.contains('/') && std::ranges::none_of(text, hidden) && archive_members::safeMember(text);
 }
 
 NativeSources detail::readNativeSources(QIODevice& input, const SourceReading& reading, const std::atomic_bool* cancelled)

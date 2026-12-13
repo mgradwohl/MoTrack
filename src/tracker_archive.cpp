@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -46,6 +47,53 @@ void require(bool valid)
                            .toStdString());
 }
 
+std::atomic<detail::TemporaryFileFault>& temporaryFileFault()
+{
+    static std::atomic<detail::TemporaryFileFault> instance{nullptr};
+    return instance;
+}
+
+void requireStored(bool stored)
+{
+    const auto fault = temporaryFileFault().load();
+    if (!stored || (fault != nullptr && fault()))
+    {
+        throw TemporaryFileError();
+    }
+}
+
+void writeTemporary(QFile& file, const char* data, qint64 size)
+{
+    requireStored(file.write(data, size) == size);
+}
+
+void flushTemporary(QFile& file)
+{
+    requireStored(file.flush());
+}
+
+/// Whether a path that could not be created has a longer name than file systems can have. The limits are those of the
+/// usual ones: 255 units for each name, and on Linux and macOS also one for the whole path.
+bool isTooLong(const QString& path)
+{
+#ifdef Q_OS_WIN
+    const auto length = [](QStringView name)
+    {
+        return name.size();
+    };
+    constexpr auto LONGEST_PATH = qsizetype{32'767};
+#else
+    const auto length = [](QStringView name)
+    {
+        return name.toUtf8().size();
+    };
+    constexpr auto LONGEST_PATH = qsizetype{PATH_MAX};
+#endif
+    constexpr qsizetype LONGEST_NAME = 255;
+    return length(path) >= LONGEST_PATH ||
+           std::ranges::any_of(path.split('/'), [&](const QString& name) { return length(name) > LONGEST_NAME; });
+}
+
 /// A path of the extraction could not be created. The archive itself is wrong if another member is in the way.
 [[noreturn]] void refuseExtractedPath(const QString& root, const QString& member)
 {
@@ -56,7 +104,159 @@ void require(bool valid)
         const QFileInfo info(path);
         require(!info.exists() || (info.isDir() && path.size() < root.size() + 1 + member.size()));
     }
+    if (isTooLong(path))
+    {
+        throw ExtractedNameError();
+    }
     throw TemporaryFileError();
+}
+
+/// The files and folders that members need, also the folders above them.
+class ExtractedPaths
+{
+  public:
+    /// Counts the new ones for this member, but no more than `most`, so that nobody keeps an endless list.
+    qint64 add(const QString& member, bool folder, qint64 most)
+    {
+        qint64 count = 0;
+        auto path = member;
+        if (!folder)
+        {
+            m_Files.insert(path);
+            ++count;
+            path = parentOf(path);
+        }
+        while (count < most && !path.isEmpty() && !m_Folders.contains(path))
+        {
+            m_Folders.insert(path);
+            ++count;
+            path = parentOf(path);
+        }
+        return count;
+    }
+    /// Whether a file has the name of a folder.
+    [[nodiscard]] bool collide() const
+    {
+        return m_Files.intersects(m_Folders);
+    }
+
+  private:
+    static QString parentOf(const QString& path)
+    {
+        return path.left((std::max)(path.lastIndexOf('/'), qsizetype{0}));
+    }
+    QSet<QString> m_Files;
+    QSet<QString> m_Folders;
+};
+
+/// Reads the headers of an archive's members, and refuses what can be refused without reading their data.
+class MemberReader
+{
+  public:
+    struct Member
+    {
+        QString name; ///< Its identity, without a '/' at the end.
+        QString key;
+        bool folder = false;
+        bool safe = false; ///< Otherwise it is never extracted.
+    };
+
+    MemberReader(const QString& path, const std::atomic_bool* cancelled) : m_Reader(openZipReader(path)), m_Cancelled(cancelled)
+    {
+        require(m_Reader != nullptr);
+        try
+        {
+            m_Stored = storedMembers(path);
+        }
+        catch (const NonUtf8MemberName&)
+        {
+            refuseNonUtf8Name();
+        }
+    }
+
+    [[nodiscard]] archive* handle() const
+    {
+        return m_Reader.get();
+    }
+    /// Of the current member.
+    [[nodiscard]] qint64 size() const
+    {
+        return archive_entry_size(m_Entry);
+    }
+
+    /// The next member, or nothing at the end.
+    std::optional<Member> next()
+    {
+        const auto status = archive_read_next_header(m_Reader.get(), &m_Entry);
+        if (status == ARCHIVE_EOF)
+        {
+            return std::nullopt;
+        }
+        if (nonUtf8Name(m_Reader.get(), status))
+        {
+            refuseNonUtf8Name();
+        }
+        if (status != ARCHIVE_OK)
+        {
+            const auto* error = archive_error_string(m_Reader.get());
+            throw ProjectError(std::string("Could not read Tracker archive member: ") + (error ? error : "unknown archive error"));
+        }
+        require((!m_Cancelled || !*m_Cancelled) && ++m_Members <= MAX_MEMBERS && m_Entry && archive_entry_is_encrypted(m_Entry) == 0 &&
+                !archive_entry_hardlink(m_Entry));
+        const auto type = archive_entry_filetype(m_Entry);
+        require(type == AE_IFREG || type == AE_IFDIR);
+        // From here on the member is known by its identity, so every platform lists, extracts and looks up the same
+        // names (#308). Names that differ only in normalization share an identity and are refused as duplicates
+        // below. A name holding U+FFFD is valid UTF-8 and unsafe: safeMember() rejects it like any other.
+        Member result{.name = trackerName(memberIdentity(m_Entry), type, stored()), .key = {}, .folder = type == AE_IFDIR};
+        if (result.folder && result.name.endsWith('/'))
+        {
+            result.name.chop(1);
+        }
+        // Every name, extracted or not, takes part in duplicate detection: an unsafe spelling of a safe
+        // member's name (such as "videos\a.mp4" or "./videos/a.mp4") would leave the archive ambiguous.
+        result.key = memberKey(result.name);
+        require(!m_Seen.contains(result.key));
+        m_Seen.insert(result.key);
+        result.safe = safeMember(result.name);
+        // Tracker would list an unsafe .trk as a tab; MoTrack refuses instead of extracting it by that name.
+        if (!result.safe && !result.folder && result.name.endsWith(".trk", Qt::CaseInsensitive))
+        {
+            throw ProjectError(
+                QCoreApplication::translate(
+                    "TrackerArchive", "This Tracker archive contains a project with an unsafe member name, which MoTrack does not extract.")
+                    .toStdString());
+        }
+        return result;
+    }
+
+  private:
+    /// The record of the member that libarchive returned, if it reads it as libarchive does.
+    const StoredMember* stored()
+    {
+        const auto* record = m_Stored && m_Next < m_Stored->size() ? &(*m_Stored)[m_Next] : nullptr;
+        ++m_Next;
+        return record && (!archive_entry_size_is_set(m_Entry) || std::cmp_equal(archive_entry_size(m_Entry), record->size)) ? record
+                                                                                                                            : nullptr;
+    }
+
+    ScopedUtf8ThreadLocale m_Utf8Names; // libarchive converts names through the thread's LC_CTYPE on POSIX.
+    ArchiveReader m_Reader;
+    const std::atomic_bool* m_Cancelled;
+    std::optional<std::vector<StoredMember>> m_Stored;
+    archive_entry* m_Entry = nullptr;
+    QSet<QString> m_Seen;
+    std::size_t m_Next = 0;
+    int m_Members = 0;
+};
+
+[[noreturn]] void refuseWithoutProject()
+{
+    // Tracker warns "Not a Tracker file" for a ZIP or TRZ without a .trk member and opens nothing (#224).
+    throw ProjectError(QCoreApplication::translate("TrackerArchive",
+                                                   "This archive contains no Tracker project (.trk file), so it is not a Tracker "
+                                                   "experiment.")
+                           .toStdString());
 }
 
 } // namespace
@@ -65,8 +265,23 @@ void require(bool valid)
 TemporaryFileError::TemporaryFileError() : ProjectError("Invalid or unsupported Tracker archive.")
 {}
 
-ExtractedTotalError::ExtractedTotalError() : ProjectError("These Tracker archives are too large together.")
+ExtractedNameError::ExtractedNameError()
+    : ProjectError(QCoreApplication::translate("TrackerArchive",
+                                               "A file name in this Tracker archive is too long for this computer, so the archive "
+                                               "cannot be opened here.")
+                       .toStdString())
 {}
+
+ExtractedTotalError::ExtractedTotalError(ExtractedTotal total)
+    : ProjectError(total == ExtractedTotal::Bytes ? "These Tracker archives are too large together."
+                                                  : "These Tracker archives have too many files and folders together."),
+      m_Total(total)
+{}
+
+void detail::setTemporaryFileFault(TemporaryFileFault fault) noexcept
+{
+    temporaryFileFault() = fault;
+}
 
 TrackerArchiveCopy::TrackerArchiveCopy(const QString& path, const std::atomic_bool* cancelled)
 {
@@ -107,18 +322,12 @@ void TrackerArchiveCopy::copy(const std::function<QByteArray()>& next, qint64 si
         {
             break;
         }
-        if (output.write(bytes) != bytes.size())
-        {
-            throw TemporaryFileError();
-        }
+        writeTemporary(output, bytes.constData(), bytes.size());
         digest.addData(bytes);
         copied += bytes.size();
     }
     require(copied == size);
-    if (!output.flush())
-    {
-        throw TemporaryFileError();
-    }
+    flushTemporary(output);
     m_Digest = digest.result();
 }
 
@@ -132,26 +341,35 @@ const QByteArray& TrackerArchiveCopy::digest() const
     return m_Digest;
 }
 
-qint64 TrackerArchiveCopy::announcedBytes(const std::atomic_bool* cancelled) const
+ExtractionRoom TrackerArchiveCopy::announced(qint64 mostPaths, const std::atomic_bool* cancelled) const
 {
-    const ScopedUtf8ThreadLocale utf8Names;
-    const auto reader = openZipReader(path());
-    qint64 total = 0;
-    archive_entry* entry = nullptr;
-    for (int members = 0; reader && members < MAX_MEMBERS; ++members)
+    MemberReader reader(path(), cancelled);
+    qint64 bytes = 0;
+    qint64 pathCount = 0;
+    ExtractedPaths paths;
+    bool hasProject = false;
+    while (const auto member = reader.next())
     {
-        require(!cancelled || !*cancelled);
-        // A name that is not valid is only a warning here. Opening the archive refuses it.
-        const auto status = archive_read_next_header(reader.get(), &entry);
-        if (status != ARCHIVE_OK && status != ARCHIVE_WARN)
+        if (!member->folder)
         {
-            break;
+            // Those that are never extracted are still read.
+            const auto size = reader.size();
+            require(size >= 0);
+            bytes += std::min(size, (std::numeric_limits<qint64>::max)() - bytes);
         }
-        // A size that is not valid is refused when the archive is opened.
-        const auto size = archive_entry_filetype(entry) == AE_IFREG ? std::max<qint64>(archive_entry_size(entry), 0) : 0;
-        total += std::min(size, (std::numeric_limits<qint64>::max)() - total);
+        if (member->safe && pathCount <= mostPaths)
+        {
+            pathCount += paths.add(member->name, member->folder, mostPaths - pathCount + 1);
+        }
+        hasProject = hasProject || (member->safe && !member->folder && member->name.endsWith(".trk", Qt::CaseInsensitive) &&
+                                    !appleDouble(member->name, {}));
     }
-    return total;
+    require(!paths.collide());
+    if (!hasProject)
+    {
+        refuseWithoutProject();
+    }
+    return {.bytes = bytes, .paths = pathCount};
 }
 
 bool isTrackerArchivePath(const QString& path)
@@ -210,11 +428,11 @@ std::optional<QSet<QString>> trackerArchiveProjectNames(const QString& path)
 
 TrackerArchive TrackerArchive::open(const QString& path, const std::atomic_bool* cancelled)
 {
-    auto total = MAX_TRACKER_EXTRACTED_BYTES;
-    return open(std::make_shared<const TrackerArchiveCopy>(path, cancelled), total, cancelled);
+    ExtractionRoom room{.bytes = MAX_TRACKER_EXTRACTED_BYTES, .paths = std::nullopt};
+    return open(std::make_shared<const TrackerArchiveCopy>(path, cancelled), room, cancelled);
 }
 
-TrackerArchive TrackerArchive::open(std::shared_ptr<const TrackerArchiveCopy> copy, qint64& total, const std::atomic_bool* cancelled)
+TrackerArchive TrackerArchive::open(std::shared_ptr<const TrackerArchiveCopy> copy, ExtractionRoom& room, const std::atomic_bool* cancelled)
 {
     TrackerArchive result;
     result.m_Source = std::move(copy);
@@ -223,61 +441,51 @@ TrackerArchive TrackerArchive::open(std::shared_ptr<const TrackerArchiveCopy> co
     {
         throw TemporaryFileError();
     }
-    // libarchive converts names through the thread's LC_CTYPE on POSIX; outlives the reader below.
-    const ScopedUtf8ThreadLocale utf8Names;
-    const auto reader = openZipReader(result.sourcePath());
-    require(reader != nullptr);
-    std::optional<std::vector<StoredMember>> stored;
-    try
-    {
-        stored = storedMembers(result.sourcePath());
-    }
-    catch (const NonUtf8MemberName&)
-    {
-        refuseNonUtf8Name();
-    }
-    std::size_t next = 0;
-    // The record of the member that libarchive returned, if it reads it as libarchive does.
-    const auto storedFor = [&](archive_entry* member) -> const StoredMember*
-    {
-        const auto* record = stored && next < stored->size() ? &(*stored)[next] : nullptr;
-        ++next;
-        return record && (!archive_entry_size_is_set(member) || std::cmp_equal(archive_entry_size(member), record->size)) ? record
-                                                                                                                          : nullptr;
-    };
+    MemberReader reader(result.sourcePath(), cancelled);
     const QDir destination(result.m_Directory.path());
-    QSet<QString> seen;
+    ExtractedPaths paths;
     std::array<char, READ_BLOCK_BYTES> buffer{};
     qint64 remaining = MAX_TRACKER_EXTRACTED_BYTES;
     const auto requireRoom = [&](qint64 size)
     {
         require(size >= 0 && size <= remaining);
-        if (size > total)
+        if (size > room.bytes)
         {
-            throw ExtractedTotalError();
+            throw ExtractedTotalError(ExtractedTotal::Bytes);
         }
     };
-    int members = 0;
-    archive_entry* entry = nullptr;
+    const auto takePaths = [&](const QString& member, bool folder)
+    {
+        if (!room.paths)
+        {
+            return;
+        }
+        const auto count = paths.add(member, folder, *room.paths + 1);
+        if (count > *room.paths)
+        {
+            throw ExtractedTotalError(ExtractedTotal::Paths);
+        }
+        *room.paths -= count;
+    };
     QByteArray head;
     // Bounded, cancellable read of the current member: SHA-256, first bytes, and an optional copy.
     const auto readMember = [&](QFile* output)
     {
-        requireRoom(archive_entry_size(entry));
+        requireRoom(reader.size());
         QCryptographicHash digest(QCryptographicHash::Sha256);
         head.clear();
         for (;;)
         {
             require(!cancelled || !*cancelled);
-            const auto read = archive_read_data(reader.get(), buffer.data(), buffer.size());
+            const auto read = archive_read_data(reader.handle(), buffer.data(), buffer.size());
             if (read == 0)
             {
                 return digest.result();
             }
             requireRoom(read);
-            if (output && output->write(buffer.data(), read) != read)
+            if (output)
             {
-                throw TemporaryFileError();
+                writeTemporary(*output, buffer.data(), read);
             }
             digest.addData(QByteArrayView(buffer.data(), read));
             if (head.size() < 4)
@@ -285,60 +493,26 @@ TrackerArchive TrackerArchive::open(std::shared_ptr<const TrackerArchiveCopy> co
                 head.append(buffer.data(), std::min<qsizetype>(4 - head.size(), read));
             }
             remaining -= read;
-            total -= read;
+            room.bytes -= read;
         }
     };
     std::vector<std::pair<QString, QByteArray>> skippedFiles;
-    for (auto status = archive_read_next_header(reader.get(), &entry); status != ARCHIVE_EOF;
-         status = archive_read_next_header(reader.get(), &entry))
+    while (const auto found = reader.next())
     {
-        if (nonUtf8Name(reader.get(), status))
+        const auto& member = found->name;
+        if (!found->safe)
         {
-            refuseNonUtf8Name();
-        }
-        if (status != ARCHIVE_OK)
-        {
-            const auto* error = archive_error_string(reader.get());
-            throw ProjectError(std::string("Could not read Tracker archive member: ") + (error ? error : "unknown archive error"));
-        }
-        require((!cancelled || !*cancelled) && ++members <= MAX_MEMBERS && entry && archive_entry_is_encrypted(entry) == 0 &&
-                !archive_entry_hardlink(entry));
-        const auto type = archive_entry_filetype(entry);
-        require(type == AE_IFREG || type == AE_IFDIR);
-        // From here on the member is known by its identity, so every platform lists, extracts and looks up the same
-        // names (#308). Names that differ only in normalization share an identity and are refused as duplicates
-        // below. A name holding U+FFFD is valid UTF-8 and unsafe: safeMember() rejects it like any other.
-        auto member = trackerName(memberIdentity(entry), type, storedFor(entry));
-        if (type == AE_IFDIR && member.endsWith('/'))
-        {
-            member.chop(1);
-        }
-        // Every name, extracted or not, takes part in duplicate detection: an unsafe spelling of a safe
-        // member's name (such as "videos\a.mp4" or "./videos/a.mp4") would leave the archive ambiguous.
-        const auto key = memberKey(member);
-        require(!seen.contains(key));
-        seen.insert(key);
-        if (!safeMember(member))
-        {
-            // Tracker would list an unsafe .trk as a tab; MoTrack refuses instead of extracting it by that name.
-            if (type == AE_IFREG && member.endsWith(".trk", Qt::CaseInsensitive))
-            {
-                throw ProjectError(
-                    QCoreApplication::translate(
-                        "TrackerArchive",
-                        "This Tracker archive contains a project with an unsafe member name, which MoTrack does not extract.")
-                        .toStdString());
-            }
             // Never extracted, opened or followed. Only its digest is read, to recognize redundant copies.
             result.m_SkippedMembers.append(member);
-            result.m_SkippedKeys.insert(key);
-            if (type == AE_IFREG)
+            result.m_SkippedKeys.insert(found->key);
+            if (!found->folder)
             {
                 skippedFiles.emplace_back(member, readMember(nullptr));
             }
             continue;
         }
-        if (type == AE_IFDIR)
+        takePaths(member, found->folder);
+        if (found->folder)
         {
             if (!destination.mkpath(member))
             {
@@ -352,10 +526,7 @@ TrackerArchive TrackerArchive::open(std::shared_ptr<const TrackerArchiveCopy> co
             refuseExtractedPath(destination.path(), member);
         }
         result.m_MemberDigests.insert(member, readMember(&file));
-        if (!file.flush())
-        {
-            throw TemporaryFileError();
-        }
+        flushTemporary(file);
         if (member.endsWith(".trk", Qt::CaseInsensitive) && !appleDouble(member, head))
         {
             result.m_Projects.append(member);
@@ -363,11 +534,7 @@ TrackerArchive TrackerArchive::open(std::shared_ptr<const TrackerArchiveCopy> co
     }
     if (result.m_Projects.isEmpty())
     {
-        // Tracker warns "Not a Tracker file" for a ZIP or TRZ without a .trk member and opens nothing (#224).
-        throw ProjectError(QCoreApplication::translate("TrackerArchive",
-                                                       "This archive contains no Tracker project (.trk file), so it is not a Tracker "
-                                                       "experiment.")
-                               .toStdString());
+        refuseWithoutProject();
     }
     // Standard saves drop only skipped members that duplicate an extracted member with the same file name
     // (the OSP JarTool absolute copies). Every other skipped member, Finder icons included, is kept.

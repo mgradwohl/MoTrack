@@ -378,6 +378,7 @@
     <message><source>This Tracker project refers to an archive member with an unsafe name, which MoTrack does not extract.</source><translation type="unfinished"></translation></message>
     <message><source>A member name in this Tracker archive is not valid UTF-8 text, so the archive cannot be opened. Tracker cannot open it either.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Název položky v tomto archivu Tracker není platný text UTF-8, takže archiv nelze otevřít. Tracker jej také nedokáže otevřít.</translation></message>
     <message><source>This archive contains no Tracker project (.trk file), so it is not a Tracker experiment.</source><translation type="unfinished"></translation></message>
+    <message><source>A file name in this Tracker archive is too long for this computer, so the archive cannot be opened here.</source><translation type="unfinished"></translation></message>
   </context>
   <context>
     <name>motrack::QtCameraSource</name>
