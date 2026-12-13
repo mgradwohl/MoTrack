@@ -72,6 +72,16 @@ const QString& DocumentSession::sourcePath() const
     return m_SaveState.sourcePath();
 }
 
+const std::vector<KnownTarget>& DocumentSession::openedFiles() const noexcept
+{
+    return m_SaveState.openedFiles();
+}
+
+void DocumentSession::addOpenedFile(KnownTarget file)
+{
+    m_SaveState.addOpenedFile(std::move(file));
+}
+
 const QString& DocumentSession::nativeSavePath() const
 {
     return m_SaveState.nativeSavePath();

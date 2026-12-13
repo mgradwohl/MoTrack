@@ -3,6 +3,7 @@
 #include <QFileInfo>
 
 #include <algorithm>
+#include <iterator>
 #include <utility>
 
 namespace motrack
@@ -25,6 +26,11 @@ void SaveState::reset(const QString& source, DocumentSourceKind kind, SaveLimits
                                  (source.endsWith(".trk", Qt::CaseInsensitive) || source.endsWith(".trz", Qt::CaseInsensitive))
                              ? path
                              : QString{};
+    std::vector<KnownTarget> files;
+    if (opened)
+        files.push_back(*opened);
+    else if (kind == DocumentSourceKind::Project)
+        files.push_back({.path = path, .place = {}});
     if (opened)
     {
         if (!m_NativeSavePath.isEmpty())
@@ -33,6 +39,7 @@ void SaveState::reset(const QString& source, DocumentSourceKind kind, SaveLimits
             targets->add(SaveTarget::Tracker, *opened);
     }
     m_Targets = std::move(targets);
+    m_Opened = std::move(files);
     m_RecoveryPaths.clear();
     m_RecoveryTransactions.clear();
     m_RecordedFiles.clear();
@@ -52,6 +59,21 @@ void SaveState::reset(const QString& source, DocumentSourceKind kind, SaveLimits
 void SaveState::adoptTargets(const SaveState& other)
 {
     m_Targets->adopt(*other.m_Targets);
+    // What the other session knows about the file that both were opened from replaces the name alone.
+    std::erase_if(m_Opened,
+                  [&](const auto& file)
+                  { return file.place.isEmpty() && std::ranges::contains(other.m_Opened, file.path, &KnownTarget::path); });
+    std::ranges::copy(other.m_Opened, std::back_inserter(m_Opened));
+}
+
+void SaveState::addOpenedFile(KnownTarget file)
+{
+    m_Opened.push_back(std::move(file));
+}
+
+const std::vector<KnownTarget>& SaveState::openedFiles() const noexcept
+{
+    return m_Opened;
 }
 
 void SaveState::limitToNative() noexcept

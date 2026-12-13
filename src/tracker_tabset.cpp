@@ -240,15 +240,23 @@ void editEntry(SourceEdits& edits, const TrackerTabset::EntryNodes& nodes, const
 class ArchiveMembers
 {
   public:
+    explicit ArchiveMembers(std::function<void(const QString&)> reading = {}) : m_Reading(std::move(reading))
+    {}
+
     [[nodiscard]] bool contains(const QString& archive, const QString& member)
     {
         auto found = m_Names.find(archive);
         if (found == m_Names.end())
+        {
+            if (m_Reading)
+                m_Reading(archive);
             found = m_Names.emplace(archive, trackerArchiveProjectNames(archive)).first;
+        }
         return found->second && found->second->contains(archiveMemberKey(member));
     }
 
   private:
+    std::function<void(const QString&)> m_Reading;
     std::map<QString, std::optional<QSet<QString>>> m_Names;
 };
 
@@ -290,8 +298,8 @@ resolveTarget(const TabsetEntry& entry, const QString& tabsetDirectory, const QS
 class Expansion
 {
   public:
-    Expansion(QString workingDirectory, const std::atomic_bool* cancelled)
-        : m_WorkingDirectory(std::move(workingDirectory)), m_Cancelled(cancelled)
+    Expansion(QString workingDirectory, const std::atomic_bool* cancelled, const TabsetFiles& files)
+        : m_WorkingDirectory(std::move(workingDirectory)), m_Cancelled(cancelled), m_Files(files), m_Members(files.reading)
     {}
 
     void expand(const QString& tabsetPath, const TrackerTabset& tabset, int depth)
@@ -338,12 +346,16 @@ class Expansion
                 append(entry, tabsetPath, TabsetItemStatus::Duplicate);
                 continue;
             }
+            if (m_Files.reading)
+                m_Files.reading(*file);
             // Only a TFrame root needs a full parse; experiments are parsed once, when they are opened.
             if (!isTrackerXmlFile(*file) || !isTrackerTabsetFile(*file))
             {
                 append(entry, tabsetPath, TabsetItemStatus::Resolved, *file);
                 continue;
             }
+            if (m_Files.tabset)
+                m_Files.tabset(*file);
             if (depth + 1 >= MAX_TABSET_DEPTH)
             {
                 append(entry, tabsetPath, TabsetItemStatus::TooDeep, *file);
@@ -394,6 +406,7 @@ class Expansion
 
     QString m_WorkingDirectory;
     const std::atomic_bool* m_Cancelled;
+    const TabsetFiles& m_Files;
     ArchiveMembers m_Members;
     std::vector<QString> m_Stack;
     std::set<QString> m_Seen;
@@ -651,7 +664,8 @@ QString tabsetBase(const TrackerTabset& tabset, const QString& tabsetPath)
     return tabset.basepath ? QString::fromStdString(*tabset.basepath) : QFileInfo(tabsetPath).absolutePath();
 }
 
-std::vector<TabsetItem> expandTrackerTabset(const QString& path, const QString& workingDirectory, const std::atomic_bool* cancelled)
+std::vector<TabsetItem>
+expandTrackerTabset(const QString& path, const QString& workingDirectory, const std::atomic_bool* cancelled, const TabsetFiles& files)
 {
     if (cancelled && cancelled->load())
         throw ProjectError("Workspace opening canceled.");
@@ -661,7 +675,7 @@ std::vector<TabsetItem> expandTrackerTabset(const QString& path, const QString& 
     auto tabset = readTrackerTabset(*physical);
     if (!tabset)
         throw ProjectError(tabset.error());
-    Expansion expansion(workingDirectory, cancelled);
+    Expansion expansion(workingDirectory, cancelled, files);
     expansion.markSeen(*physical);
     expansion.expand(*physical, *tabset, 0);
     return std::move(expansion).take();

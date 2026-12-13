@@ -1791,14 +1791,17 @@ class AgreeToSave
   public:
     AgreeToSave()
     {
-        QObject::connect(
-            &m_Timer,
-            &QTimer::timeout,
-            []
-            {
-                if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
-                    dialog->button(dialog->objectName() == "workspaceCloseQuestion" ? QMessageBox::Save : QMessageBox::Yes)->click();
-            });
+        QObject::connect(&m_Timer,
+                         &QTimer::timeout,
+                         []
+                         {
+                             if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                                 dialog
+                                     ->button(dialog->objectName() == "workspaceCloseQuestion" ? QMessageBox::Save
+                                              : dialog->objectName() == "changedFileQuestion"  ? QMessageBox::Cancel
+                                                                                               : QMessageBox::Yes)
+                                     ->click();
+                         });
         m_Timer.start(1);
     }
 
@@ -1922,31 +1925,42 @@ class AnswerRecovery
   public:
     explicit AnswerRecovery(bool agree)
     {
-        QObject::connect(&m_Timer,
-                         &QTimer::timeout,
-                         [this, agree]
-                         {
-                             auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-                             if (!dialog)
-                                 return;
-                             // By its text, because a message box has no window title on macOS.
-                             const bool recovery = dialog->text().startsWith("Recover the saved files") ||
-                                                   dialog->text().contains("left an interrupted save of");
-                             if (recovery)
-                             {
-                                 text = dialog->text();
-                                 standard = dialog->standardButton(dialog->defaultButton());
-                                 if (whileOpen)
-                                     std::exchange(whileOpen, nullptr)();
-                             }
-                             dialog->button(recovery && !agree ? QMessageBox::Cancel : QMessageBox::Yes)->click();
-                         });
+        QObject::connect(
+            &m_Timer,
+            &QTimer::timeout,
+            [this, agree]
+            {
+                auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                if (!dialog)
+                    return;
+                // By its text, because a message box has no window title on macOS.
+                const bool recovery =
+                    dialog->text().startsWith("Recover the saved files") || dialog->text().contains("left an interrupted save of");
+                if (recovery)
+                {
+                    text = dialog->text();
+                    standard = dialog->standardButton(dialog->defaultButton());
+                    if (whileOpen)
+                        std::exchange(whileOpen, nullptr)();
+                }
+                const bool changed = dialog->objectName() == "changedFileQuestion";
+                if (changed && whileChangedOpen)
+                    std::exchange(whileChangedOpen, nullptr)();
+                dialog->button((recovery && !agree) || (changed && !replace) ? QMessageBox::Cancel : QMessageBox::Yes)->click();
+                if (changed)
+                    ++changedQuestions;
+                if (changedQuestions >= 3) // A consent that has no effect would be asked for without end.
+                    replace = false;
+            });
         m_Timer.start(1);
     }
 
     QString text;
     QMessageBox::StandardButton standard = QMessageBox::NoButton;
     std::function<void()> whileOpen;
+    std::function<void()> whileChangedOpen; ///< Runs while the question about a changed file is open.
+    bool replace = false;                   ///< The answer to that question.
+    int changedQuestions = 0;
 
   private:
     QTimer m_Timer;
@@ -2206,9 +2220,65 @@ TEST_F(SaveConflictRecovery, TheAnswerAboutAnInterruptedSaveDoesNotCoverNewerWor
             EXPECT_TRUE(answer.text.contains("Another window or an earlier session")) << answer.text.toStdString();
             EXPECT_DOUBLE_EQ(mass(path(name + ".motrack")), meanwhile ? 12 : 5);
             EXPECT_EQ(view->isWindowModified(), meanwhile);
-            if (meanwhile)
-                EXPECT_TRUE(view->statusBar()->currentMessage().contains(name + ".trk has changed since"));
+            if (!meanwhile)
+                continue;
+            EXPECT_TRUE(view->statusBar()->currentMessage().contains(name + ".trk has changed since"));
+            // Now the user knows, and may replace the newer work.
+            answer.replace = true;
+            answer.changedQuestions = 0;
+            EXPECT_TRUE(view->saveCurrentWorkspace()) << view->statusBar()->currentMessage().toStdString();
+            EXPECT_EQ(answer.changedQuestions, 1);
+            EXPECT_DOUBLE_EQ(mass(path(name + ".motrack")), 5);
         }
+    }
+}
+
+TEST_F(SaveConflictRecovery, ReplaceDoesNotFinishAnotherInterruptedSave)
+{
+    for (const bool bound : {false, true})
+    {
+        SCOPED_TRACE(bound);
+        const auto name = QString("shared%1").arg(bound);
+        const auto shared = path(name + ".trk");
+        const auto second = path(QString("second%1.trk").arg(bound));
+        const auto view = edited(path("lab.trk"), bound);
+        interruptOther(path("lab.trk"), shared, 11);
+        EXPECT_FALSE(view->saveTrackerProject(shared));
+        AnswerRecovery answer(true);
+        answer.replace = true;
+        answer.whileOpen = [&] // The other window finishes its save, and saves newer work.
+        {
+            const auto records = QDir(path({})).entryList({'.' + name + ".*"}, QDir::Files | QDir::Hidden);
+            for (const auto& file : records)
+                (void)motrack::recoverPairedDocuments(path(file));
+            Session other(shared);
+            other.setMass(12);
+            ASSERT_EQ(other.pair(shared), SaveOutcome::Saved);
+        };
+        const auto secondFiles = [&]
+        {
+            QHash<QString, QByteArray> contents;
+            for (const auto& file : files().filter(QFileInfo(second).completeBaseName()))
+                contents.insert(file, bytes(path(file)));
+            return contents;
+        };
+        QHash<QString, QByteArray> interrupted;
+        answer.whileChangedOpen = [&] // Now a save of this window to other files is interrupted.
+        {
+            whileWriting(second, [] { throw std::runtime_error("Interrupted."); }, 3);
+            EXPECT_FALSE(view->saveTrackerProject(second));
+            motrack::detail::setProtectionObserver(nullptr);
+            interrupted = secondFiles();
+        };
+        // Replace agrees to the shared files. Nobody was asked about the second save.
+        EXPECT_FALSE(view->saveCurrentWorkspace());
+        EXPECT_EQ(answer.changedQuestions, 1);
+        EXPECT_FALSE(interrupted.isEmpty());
+        EXPECT_EQ(secondFiles(), interrupted);
+        EXPECT_DOUBLE_EQ(mass(path(name + ".motrack")), 12);
+        EXPECT_TRUE(view->isWindowModified());
+        EXPECT_TRUE(view->statusBar()->currentMessage().startsWith("Finish the interrupted save"))
+            << view->statusBar()->currentMessage().toStdString();
     }
 }
 

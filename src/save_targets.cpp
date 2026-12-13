@@ -59,15 +59,19 @@ TargetReading currentReading(const QString& path, TargetReading earlier, const s
 
 KnownTarget readSourceTarget(const QString& path, const QString& physical, const std::atomic_bool* cancelled)
 {
-    return {
-        .path = QFileInfo(path).absoluteFilePath(), .place = detail::filePlace(physical), .state = readTargetState(physical, cancelled)};
+    auto reading = readTarget(physical, cancelled);
+    return {.path = QFileInfo(path).absoluteFilePath(),
+            .place = detail::filePlace(physical),
+            .state = std::move(reading.state),
+            .stamp = std::move(reading.stamp)};
 }
 
 KnownTarget sourceTarget(const QString& path, const QString& physical, FileContents read)
 {
     return {.path = QFileInfo(path).absoluteFilePath(),
             .place = detail::filePlace(physical),
-            .state = {.kind = TargetState::Kind::File, .contents = std::move(read)}};
+            .state = {.kind = TargetState::Kind::File, .contents = std::move(read)},
+            .stamp = localFileStamp(physical)};
 }
 
 SaveTargets::Entries SaveTargets::entries() const
@@ -160,6 +164,22 @@ void SaveTargets::adopt(const SaveTargets& other)
                              std::back_inserter(own),
                              [&](const auto& entry) { return lastWrite(added, entry.place) >= lastWrite(before, entry.place); });
     }
+}
+
+std::vector<KnownTarget> SaveTargets::files(model::SaveTarget target) const
+{
+    return entries().at(static_cast<std::size_t>(target));
+}
+
+void SaveTargets::forget(model::SaveTarget target, const KnownTarget& file)
+{
+    const std::scoped_lock lock(m_Mutex);
+    std::erase_if(m_Entries.at(static_cast<std::size_t>(target)),
+                  [&](const auto& entry)
+                  {
+                      return entry.path == file.path || entry.place == file.place ||
+                             (entry.stamp && file.stamp && entry.stamp->identity == file.stamp->identity);
+                  });
 }
 
 std::optional<TargetConflict>

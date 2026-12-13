@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -172,8 +173,20 @@ struct TabsetItem
 /// later references are Duplicate, a tabset already being expanded is Cycle. An archive member appears once too, and
 /// not after its whole archive, which opens every member. Cancellation and an unreadable top-level file throw
 /// ProjectError; problems inside nested tabsets are reported as items instead.
-[[nodiscard]] std::vector<TabsetItem>
-expandTrackerTabset(const QString& path, const QString& workingDirectory, const std::atomic_bool* cancelled = nullptr);
+///
+/// `files` hears of the files below `path`, whatever becomes of their items.
+struct TabsetFiles
+{
+    /// Before anything of this physical file is read: a listed file, or an archive that is searched for a member. An
+    /// archive can be reported again.
+    std::function<void(const QString& file)> reading{};
+    /// The file just reported is a tabset, and its entries are read next. Also if that fails or it is nested too deep.
+    std::function<void(const QString& file)> tabset{};
+};
+[[nodiscard]] std::vector<TabsetItem> expandTrackerTabset(const QString& path,
+                                                          const QString& workingDirectory,
+                                                          const std::atomic_bool* cancelled = nullptr,
+                                                          const TabsetFiles& files = {});
 
 /// Entries for a tabset at `tabsetPath` that lists `files` (canonical, in tab order). When `existing` is the tabset
 /// that path holds now:
