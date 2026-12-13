@@ -743,7 +743,15 @@ TEST(NativeFileWriter, MediaThatWasLeftOutCanComeBack)
     const auto outAgain = saving.addMedia(motrack::MediaLeftOut{.record = known});
     const auto nobodyKnows = saving.addMedia(motrack::MediaLeftOut{.record = unknown});
     saving.addStored({{.media = out, .name = "a"}, {.media = outAgain, .name = "b"}, {.media = nobodyKnows, .name = "c"}});
+    qint64 last = 0;
+    qint64 all = 0;
+    saving.options.progress = [&](qint64 done, qint64 total)
+    {
+        last = done;
+        all = total;
+    };
     EXPECT_EQ(saving.write().media(), (std::vector{known, unknown}));
+    EXPECT_EQ(last, all); // Equal records without content are no work.
 
     // The file has the right content, so it is stored for both. Nothing shows that it is the unknown one.
     saving.addStored({{.media = saving.addFile("found.avi", bytes), .name = "d"}});
@@ -1138,6 +1146,29 @@ TEST(NativeFileWriter, AnIntactLocalFileReplacesDamagedStoredMedia)
             EXPECT_EQ(saving.write().media(), std::vector{recordOf(takeover.bytes)});
             EXPECT_EQ(saving.openMedia({{.media = 0, .name = {}}}).media.at(0)->readAll(), takeover.bytes);
         }
+    }
+}
+
+/// Two projects have the same media, and one copy is known to be damaged.
+TEST(NativeFileWriter, AnIntactStoredCopyReplacesOneThatHasFailed)
+{
+    for (const bool damagedFirst : {true, false})
+    {
+        SCOPED_TRACE(damagedFirst);
+        Takeover intact;
+        Takeover damaged;
+        damaged.saving.save.media.at(0) = {}; // On Windows, nobody can write to the file while it is open.
+        damaged.damage(1);
+        const auto failed = damaged.open();
+        std::ignore = failed->readAll();
+        ASSERT_EQ(failed->failure(), motrack::MediaFailure::Damaged);
+        Saving saving;
+        for (const auto& media : {damagedFirst ? failed : intact.open(), damagedFirst ? intact.open() : failed})
+        {
+            saving.addStored({{.media = saving.addMedia(motrack::MediaInProject{.media = media}), .name = "movie.avi"}});
+        }
+        EXPECT_EQ(saving.write().media(), std::vector{recordOf(intact.bytes)});
+        EXPECT_EQ(saving.openMedia({{.media = 0, .name = {}}}).media.at(0)->readAll(), intact.bytes);
     }
 }
 

@@ -974,14 +974,23 @@ class FileWriter
                 }
             }
         }
-        // A local file was just read completely, but stored media can turn out to be damaged. A record without any content
-        // comes last. So the order of the input does not decide whether the save works.
+        // A local file was just read completely, but stored media can turn out to be damaged. Media that is known to have
+        // failed comes after that, and a record without any content last. So the order of the input decides only which of
+        // two stored copies is read, if nobody knows yet that one of them is damaged.
         const auto rankOf = [](const Item& item)
         {
-            return item.local != nullptr ? 0 : (item.stored != nullptr ? 1 : 2);
+            if (item.local != nullptr)
+            {
+                return 0;
+            }
+            if (item.stored != nullptr)
+            {
+                return item.stored->failure() == MediaFailure::None ? 1 : 2;
+            }
+            return 3;
         };
         QHash<std::pair<qint64, QByteArray>, std::size_t> contents;
-        for (const int rank : {0, 1, 2})
+        for (const int rank : {0, 1, 2, 3})
         {
             for (std::size_t i = 0; i < m_Items.size(); ++i)
             {
