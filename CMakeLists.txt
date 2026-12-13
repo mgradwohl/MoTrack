@@ -482,7 +482,8 @@ if(BUILD_TESTING)
     # Saves over files that another window, process or program changed (#255).
     # Two groups of about the same time, because files are slow on Windows. Each test is in exactly one of them.
     add_test(NAME save_conflicts COMMAND motrack_workspace_tests --gtest_filter=SaveConflict.*)
-    add_test(NAME save_conflict_recovery COMMAND motrack_workspace_tests "--gtest_filter=SaveConflict*.*-SaveConflict.*")
+    add_test(NAME save_conflict_recovery COMMAND motrack_workspace_tests "--gtest_filter=SaveConflict*.*-SaveConflict.*:SaveConflictQuestion.*")
+    add_test(NAME save_conflict_question COMMAND motrack_workspace_tests --gtest_filter=SaveConflictQuestion.*)
     # Tabset open/save flows, which drive several files and dialogs each, in their own time budget.
     add_test(NAME workspace_tabset COMMAND motrack_workspace_tests --gtest_filter=WorkspaceTabset.*)
     add_test(NAME camera_capture COMMAND motrack_workspace_tests --gtest_filter=CameraCapture.*)
@@ -500,7 +501,7 @@ if(BUILD_TESTING)
     # Real-file journal matrices can exhaust a shared 60-second budget on slower CI storage (#137).
     add_test(NAME document_session COMMAND motrack_workspace_tests "--gtest_filter=DocumentSession.*-DocumentSession.*Journal*")
     add_test(NAME document_session_journals COMMAND motrack_workspace_tests "--gtest_filter=DocumentSession.*Journal*")
-    set_tests_properties(workspace workspace_shell save_conflicts save_conflict_recovery workspace_tabset workspace_saving workspace_document ui_translations
+    set_tests_properties(workspace workspace_shell save_conflicts save_conflict_recovery save_conflict_question workspace_tabset workspace_saving workspace_document ui_translations
         document_session document_session_journals camera_capture workspace_text desktop_launch menu_open track_ui
         PROPERTIES TIMEOUT 60)
     add_executable(motrack_media_tests tests/capture_encoder_test.cpp tests/template_tracker_test.cpp tests/video_frame_conversion_test.cpp
@@ -562,7 +563,7 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/point-mass.trk")
     add_test(NAME desktop_invalid_project COMMAND motrack --smoke-test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/missing.trk")
-    set_tests_properties(workspace workspace_shell save_conflicts save_conflict_recovery workspace_tabset workspace_saving workspace_document ui_translations
+    set_tests_properties(workspace workspace_shell save_conflicts save_conflict_recovery save_conflict_question workspace_tabset workspace_saving workspace_document ui_translations
         document_session document_session_journals camera_capture workspace_text desktop_launch menu_open track_ui desktop_smoke
         desktop_invalid_project PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     set_tests_properties(desktop_invalid_project PROPERTIES WILL_FAIL TRUE)
