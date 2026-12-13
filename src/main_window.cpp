@@ -372,7 +372,7 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
     m_SaveAs->setEnabled(false);
     m_SaveTracker = fileMenu->addAction(tr("Save &Tracker project…"));
     m_SaveTracker->setObjectName("saveTrackerProject");
-    m_SaveTracker->setToolTip(tr("Save a Tracker file and a MoTrack companion."));
+    m_SaveTracker->setToolTip(tr("Save a copy that Tracker can open. Your MoTrack project stays as it is."));
     m_SaveTracker->setEnabled(false);
     m_ExportArchive = fileMenu->addAction(tr("Export portable &archive…"));
     m_ExportArchive->setObjectName("exportTrackerArchive");
@@ -2854,8 +2854,20 @@ bool MainWindow::chooseTrackerPath()
     return saveTrackerWithRecoveryPrompt(*path, true);
 }
 
+void MainWindow::setTrackerExported(std::function<void(const ExportedTracker&)> exported)
+{
+    m_TrackerExported = std::move(exported);
+}
+
 bool MainWindow::exportTrackerFile()
 {
+    if (!m_Workspace || m_Saving)
+        return false;
+    if (trackerExportRefused())
+    {
+        statusBar()->showMessage(LostDataText::damagedExport());
+        return false;
+    }
     const QPointer<MainWindow> window(this); // Each dialog and each save runs an event loop, which can close the window.
     const auto identity = viewCheckpoint().identity;
     const auto gone = [&window, &identity]
@@ -2874,7 +2886,17 @@ bool MainWindow::exportTrackerFile()
                                          suffix);
         if (!path || gone())
             return false;
+        // Taken before the write, so an edit during it counts as a change that the file does not have.
+        const auto revisions = [this]
+        {
+            QHash<QUuid, std::uint64_t> all;
+            auto& session = m_Workspace->session();
+            for (const auto document : session.sourceDocuments(session.sourceId(m_WorkspaceDocument)))
+                all.insert(document, session.history(document).revision());
+            return all;
+        };
         std::vector<TargetConflict> consent;
+        auto written = revisions();
         auto result = writeBoundTracker(*path, {});
         bool otherName = false;
         while (result && result->status == TrackerSaveStatus::Conflict)
@@ -2886,6 +2908,7 @@ bool MainWindow::exportTrackerFile()
             if (choice != QMessageBox::Yes && choice != QMessageBox::Retry)
                 break;
             consent = choice == QMessageBox::Yes ? result->conflicts : std::vector<TargetConflict>{};
+            written = revisions();
             result = writeBoundTracker(*path, consent);
         }
         if (otherName)
@@ -2897,6 +2920,8 @@ bool MainWindow::exportTrackerFile()
         switch (result->status)
         {
         case TrackerSaveStatus::Saved:
+            if (m_TrackerExported)
+                m_TrackerExported({.path = result->path, .revisions = written});
             statusBar()->showMessage(
                 trackerSavedMessage(result->nativeBeside.isEmpty()
                                         ? tr("%1 saved for Tracker. Your MoTrack project is not changed.").arg(name)

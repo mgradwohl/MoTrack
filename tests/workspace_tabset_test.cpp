@@ -308,6 +308,7 @@ TEST(WorkspaceTabset, SavingAsksToSaveChangedProjectsAndReopensTheSameSet)
     QTemporaryDir temporary;
     ASSERT_TRUE(temporary.isValid());
     const auto archive = temporary.filePath("group.trz");
+    const auto exported = temporary.filePath("lesson group.trz");
     const auto movie = temporary.filePath("clip.mov");
     ASSERT_TRUE(QFile::copy(fixture("linked-images/multitab-images.trz"), archive));
     ASSERT_TRUE(QFile::copy(fixture("linked-mov/constant-rate.mov"), movie));
@@ -326,10 +327,27 @@ TEST(WorkspaceTabset, SavingAsksToSaveChangedProjectsAndReopensTheSameSet)
         ASSERT_TRUE(window.showDocument(session.sourceDocuments(group).back()));
         ASSERT_TRUE(editMass(window, 13));
         ASSERT_TRUE(session.isModified(group));
-        DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Yes)});
-        ASSERT_TRUE(window.saveTabset(set));
-        EXPECT_EQ(script.handled(), 1U);
+        // Saving the .motrack file does not change the Tracker file, so the question still comes (#469).
+        const auto native = temporary.filePath("group.motrack");
+        {
+            DialogScript save({chooseFile(native)});
+            ASSERT_TRUE(window.saveAll());
+        }
+        ASSERT_FALSE(session.isModified(group));
+        const auto original = readBytes(archive);
+        {
+            DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Yes), chooseFile(exported)});
+            ASSERT_TRUE(window.saveTabset(set));
+            EXPECT_EQ(script.handled(), 2U);
+        }
+        EXPECT_EQ(readBytes(archive), original);
         EXPECT_FALSE(session.isModified(group));
+        {
+            // The new Tracker file has every change, so nothing is asked now.
+            DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Cancel)});
+            ASSERT_TRUE(window.saveTabset(set));
+            EXPECT_EQ(script.handled(), 0U);
+        }
     }
     QFile file(set);
     ASSERT_TRUE(file.open(QIODevice::ReadOnly));
@@ -338,10 +356,10 @@ TEST(WorkspaceTabset, SavingAsksToSaveChangedProjectsAndReopensTheSameSet)
     ASSERT_TRUE(tabset.has_value());
     const auto& entries = tabset->entries;
     ASSERT_EQ(entries.size(), 2U);
-    EXPECT_EQ(entries[0].relative, "../group.trz");
-    EXPECT_EQ(entries[0].absolute, QDir::fromNativeSeparators(canonical(archive)).toStdString());
+    EXPECT_EQ(entries[0].relative, "../lesson group.trz");
+    EXPECT_EQ(entries[0].absolute, QDir::fromNativeSeparators(canonical(exported)).toStdString());
     EXPECT_EQ(entries[1].relative, "../clip.mov");
-    const auto saved = motrack::TrackerArchive::open(archive);
+    const auto saved = motrack::TrackerArchive::open(exported);
     EXPECT_DOUBLE_EQ(
         motrack::test::reduced(motrack::importTrackerDocument(saved.projectPath(saved.projects().back())).project).pointMasses.front().mass,
         13);
@@ -349,16 +367,16 @@ TEST(WorkspaceTabset, SavingAsksToSaveChangedProjectsAndReopensTheSameSet)
     // Relocating the whole folder keeps the set usable: relative paths win over the stale absolute ones.
     const auto relocated = temporary.filePath("relocated");
     ASSERT_TRUE(QDir().mkpath(relocated + "/sets"));
-    ASSERT_TRUE(QFile::rename(archive, relocated + "/group.trz"));
+    ASSERT_TRUE(QFile::rename(exported, relocated + "/lesson group.trz"));
     ASSERT_TRUE(QFile::rename(movie, relocated + "/clip.mov"));
     ASSERT_TRUE(QFile::rename(set, relocated + "/sets/lesson.trk"));
-    ASSERT_TRUE(QFile::remove(temporary.filePath("group.motrack")));
     motrack::WorkspaceWindow reopened;
     reopened.show();
     ASSERT_TRUE(openTabset(reopened, relocated + "/sets/lesson.trk", 3));
     auto& session = reopened.context()->session();
     ASSERT_EQ(session.sources().size(), 2U);
-    EXPECT_EQ(canonical(session.sourcePath(session.sources().front())).toStdString(), canonical(relocated + "/group.trz").toStdString());
+    EXPECT_EQ(canonical(session.sourcePath(session.sources().front())).toStdString(),
+              canonical(relocated + "/lesson group.trz").toStdString());
     EXPECT_DOUBLE_EQ(
         motrack::test::reduced(session.project(session.sourceDocuments(session.sources().front()).back())).pointMasses.front().mass, 13);
 }
@@ -397,7 +415,7 @@ TEST(WorkspaceTabset, ListsAZipExperimentAsTrackerDoesUntilItIsSavedAsATrz)
     const auto unchanged = temporary.filePath("unchanged.trk");
     ASSERT_TRUE(window.saveTabset(unchanged));
     EXPECT_EQ(relativeEntries(unchanged), std::vector<std::string>{"library.zip"});
-    // A changed .zip experiment is saved first, to the .trz chosen in the save dialog, and the set lists that.
+    // For a changed .zip experiment, a .trz is written where the save dialog says, and the set lists that.
     const auto current = window.currentDocument();
     ASSERT_TRUE(current);
     ASSERT_TRUE(editMass(window, 13));
@@ -406,7 +424,7 @@ TEST(WorkspaceTabset, ListsAZipExperimentAsTrackerDoesUntilItIsSavedAsATrz)
     const auto edited = temporary.filePath("edited.trk");
     ASSERT_TRUE(window.saveTabset(edited));
     EXPECT_EQ(script.handled(), 2U);
-    EXPECT_FALSE(session.isModified(source));
+    EXPECT_TRUE(session.isModified(source)); // Its .motrack file is not saved.
     EXPECT_EQ(relativeEntries(edited), std::vector<std::string>{"library.trz"});
     EXPECT_EQ(readBytes(zip), original);
     const auto saved = motrack::TrackerArchive::open(trz);
@@ -445,7 +463,7 @@ TEST(WorkspaceTabset, SavingRefusesCancelledSavesOpenProjectFilesAndSetsWithNoth
     }
     auto* box = problems(window);
     ASSERT_NE(box, nullptr);
-    EXPECT_TRUE(box->informativeText().contains("group.trz: listed as last saved")) << box->informativeText().toStdString();
+    EXPECT_TRUE(box->informativeText().contains("group.trz: listed without your latest changes")) << box->informativeText().toStdString();
     dismiss(window, box);
     EXPECT_TRUE(session.isModified(group));
     const auto listed = motrack::readTrackerTabset(set);
@@ -453,12 +471,12 @@ TEST(WorkspaceTabset, SavingRefusesCancelledSavesOpenProjectFilesAndSetsWithNoth
     EXPECT_EQ(listed->entries.size(), 1U);
     ASSERT_TRUE(QFile::remove(set));
     {
-        DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Yes)});
-        // The project is saved, and as in Tracker a tabset ends in .trk, so its companion is never replaced.
+        DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Yes), chooseFile(temporary.filePath("copy.trz"))});
+        // As in Tracker a tabset ends in .trk, so a .motrack file is never replaced.
         EXPECT_TRUE(window.saveTabset(temporary.filePath("group.motrack")));
-        EXPECT_EQ(script.handled(), 1U);
+        EXPECT_EQ(script.handled(), 2U);
     }
-    EXPECT_FALSE(session.isModified(group));
+    EXPECT_TRUE(session.isModified(group));
     EXPECT_TRUE(motrack::isTrackerTabsetFile(temporary.filePath("group.trk")));
     // An existing file that the .trk name points to is replaced only when chosen.
     EXPECT_FALSE(window.saveTabset(archive));

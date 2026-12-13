@@ -521,8 +521,10 @@ TEST(WorkspaceShell, CloseProjectCancelSaveAndDiscardIncludeHiddenMembers)
     EXPECT_EQ(window.context()->session().sourceDocuments(source), documents);
     {
         CloseChoices choices({QMessageBox::Save});
+        const motrack::test::AcceptOfferedNames names; // It has no .motrack file yet.
         EXPECT_TRUE(window.closeSource(source));
         EXPECT_EQ(choices.count(), 1u);
+        EXPECT_EQ(names.names, QStringList{"group.motrack"});
     }
     EXPECT_TRUE(window.context()->session().sources().empty());
     EXPECT_EQ(tabs(window)->count(), 0);

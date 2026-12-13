@@ -2,6 +2,7 @@
 
 #include "capture_dialog.hpp"
 #include "desktop_launch.hpp"
+#include "main_window.hpp"
 #include "workspace_context.hpp"
 
 #include <QFutureWatcher>
@@ -27,8 +28,6 @@ class QTabWidget;
 
 namespace motrack
 {
-
-class MainWindow;
 
 /// Desktop owner for retained experiment views. Hiding a view retains edits; closing a source
 /// explicitly resolves its entire archive group's save/discard decision, including hidden members.
@@ -120,6 +119,10 @@ class WorkspaceWindow final : public QMainWindow
     /// Returns them too, so a batch of requested files can keep them for its summary.
     [[nodiscard]] ArchiveNotices reportArchiveLimits(const QList<QUuid>& documents, const QList<UnreadableProject>& unreadable);
     bool saveSource(QUuid source);
+    /// Runs `action` in an editor of the source, a temporary one if all its experiments are hidden.
+    bool withEditor(QUuid source, const std::function<bool(MainWindow&)>& action);
+    void rememberExports(MainWindow& editor, QUuid source);
+    [[nodiscard]] QHash<QUuid, std::uint64_t> sourceRevisions(QUuid source);
     [[nodiscard]] std::optional<QUuid> requestInput(const QString& path, WorkspaceActivation activation);
     void beginQueuedTabset();
     [[nodiscard]] std::optional<QString> describeTabsetProblem(const TabsetItem& item) const;
@@ -199,6 +202,8 @@ class WorkspaceWindow final : public QMainWindow
     std::optional<OrderedOpens> m_Tabset;
     /// The last tabset opened, offered by Save tabset as… so that an edited set can be saved back over it.
     QString m_LastTabset;
+    /// Per source, the last file that Save Tracker project… wrote. The session does not know it as a save path (#469).
+    QHash<QUuid, MainWindow::ExportedTracker> m_Exported;
     /// Files the user closed, by name key, with each one's identity when it closed. Saving over a tabset drops only
     /// unopened entries whose file still has both (see tabsetEntries).
     QHash<QString, std::optional<QString>> m_ClosedFiles;

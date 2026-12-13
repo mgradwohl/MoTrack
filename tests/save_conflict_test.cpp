@@ -1811,10 +1811,9 @@ class AgreeToSave
 
 TEST_F(SaveConflictRecovery, SaveAllAndCloseKeepAWindowWhoseFileChanged)
 {
-    for (const QString name : {"lab-native.motrack", "lab.trk"})
     {
-        SCOPED_TRACE(name.toStdString());
-        const auto file = name == "lab.trk" ? path(name) : project(name);
+        const QString name = "lab-native.motrack"; // A Tracker file is never saved over (#469).
+        const auto file = project(name);
         motrack::WorkspaceWindow first;
         motrack::WorkspaceWindow second;
         first.show();
@@ -1829,8 +1828,7 @@ TEST_F(SaveConflictRecovery, SaveAllAndCloseKeepAWindowWhoseFileChanged)
         EXPECT_FALSE(second.saveAll());
         const auto message = second.statusBar()->currentMessage();
         EXPECT_TRUE(message.contains(name + " has changed since it was opened or last saved")) << message.toStdString();
-        EXPECT_TRUE(message.contains(name == "lab.trk" ? "use Save Tracker project…" : "save it under another name"))
-            << message.toStdString();
+        EXPECT_TRUE(message.contains("save it under another name")) << message.toStdString();
         const auto source = second.context()->session().sources().front();
         EXPECT_TRUE(second.context()->session().isModified(source));
         EXPECT_FALSE(second.closeSource(source));
