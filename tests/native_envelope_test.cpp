@@ -586,6 +586,19 @@ TEST(NativeEnvelope, WrongMediaDamagesOnlyItself)
     check({"media.0.blocks", table + "00"}, 0);
     check({"media.0.blocks", table + table.left(64)}, 0);
     check({"media.0.blocks", ""}, 0);
+    check({"media.0.digest", digest + "0"}, 0);
+    check({"media.0.blocks", table + "0"}, 0);
+    // These characters are as far below "a" as a digit is below 10.
+    const auto almostDigits = [](QString text)
+    {
+        for (auto& character : text)
+        {
+            character = character.isDigit() ? QChar(character.unicode() - u'0' + u'W') : character;
+        }
+        return text;
+    };
+    check({"media.0.digest", almostDigits(digest)}, 0);
+    check({"media.0.blocks", almostDigits(table)}, 0);
     check({"media.1.digest", digest.left(63)}, 1); // It was left out, and now nothing can identify it.
 
     // A digest that looks like the one of another file with the same size.
@@ -597,6 +610,11 @@ TEST(NativeEnvelope, WrongMediaDamagesOnlyItself)
         motrack::readNativeEnvelope(motrack::detail::sealEnvelopeJson(motrack::detail::nativeJson(root.toObject())), directoryOf(envelope));
     EXPECT_EQ(same.envelope.media[0].damage, MediaDamage::None);
     EXPECT_EQ(same.envelope.media[1].damage, MediaDamage::Record);
+
+    // A digest that is right for a table without any block.
+    const auto ofNothing = QString::fromLatin1(motrack::mediaDigest(300'000, {}).toHex());
+    const auto empty = readSample(sampleWith({{"media.0.digest", ofNothing}, {"media.0.blocks", ""}}));
+    EXPECT_EQ(empty.envelope.media[0].damage, MediaDamage::Record);
 
     // A wrong local header. The record is still right.
     auto directory = directoryOf(sample());
