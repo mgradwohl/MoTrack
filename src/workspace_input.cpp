@@ -148,7 +148,11 @@ prepareWorkspaceInput(const QString& path, const std::atomic_bool* cancelled, co
             detail::protectDamagedOriginal(group, physical, storage, cancelled);
             const auto mediaPath = QDir(group.archive->root()).absoluteFilePath("archive.trk");
             for (auto& member : group.members)
+            {
+                // As for one document below: a reference that names no file of the archive is never looked up on this computer.
+                group.archive->resolveMedia(member.document.project, {});
                 prepareMovieMetadata(member.document, mediaPath, cancelled);
+            }
             result.group = std::make_unique<ArchiveGroupSession>();
             result.group->replace(std::move(group), path, ArchiveGroupSource::Native, std::move(opened));
             return result;
