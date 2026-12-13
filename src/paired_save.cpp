@@ -680,16 +680,45 @@ std::array<QString, 2> pairedPaths(const QString& standardPath)
     return {folder.filePath(target.fileName()), folder.filePath(target.completeBaseName() + ".motrack")};
 }
 
-void withSaveDestinationLock(const QString& path, const std::atomic_bool* cancelled, const std::function<void(const QString&)>& write)
+namespace
 {
-    checkCancelled(cancelled);
+/// The file that a save to `path` replaces, and the recovery record whose lock it needs.
+std::pair<QString, QString> lockedDestination(const QString& path)
+{
     const auto physical = physicalLocalFilePath(path);
     require(!physical.isEmpty(), "Could not resolve the project destination.");
     const QFileInfo target(physical);
     const auto parent = QFileInfo(target.absolutePath()).canonicalFilePath();
     require(!parent.isEmpty(), "The destination directory must exist.");
     require(!target.completeBaseName().isEmpty() && safeName(target.fileName()), "Invalid project filename.");
-    const auto recovery = QDir(parent).filePath(recordName(target.completeBaseName()));
+    return {physical, QDir(parent).filePath(recordName(target.completeBaseName()))};
+}
+} // namespace
+
+void withSaveDestinationLockOnly(const QString& path, const std::function<void(const QString&)>& work)
+{
+    const auto [physical, recovery] = lockedDestination(path);
+    const DestinationLock lock(recovery);
+    work(physical);
+}
+
+QString saveDestinationLockPath(const QString& path)
+{
+    try
+    {
+        return lockPath(lockedDestination(path).second);
+    }
+    catch (const ProjectError&)
+    {
+        return {};
+    }
+}
+
+void withSaveDestinationLock(const QString& path, const std::atomic_bool* cancelled, const std::function<void(const QString&)>& write)
+{
+    checkCancelled(cancelled);
+    const auto destination = lockedDestination(path);
+    const auto& [physical, recovery] = destination;
     const DestinationLock lock(recovery);
     if (present(recovery) || present(otherRecordPath(recovery)))
         throw SaveDestinationError(SaveDestinationConflict::PendingRecovery);
