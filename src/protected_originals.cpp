@@ -1,6 +1,7 @@
 #include "protected_originals.hpp"
 
 #include "local_media_path.hpp"
+#include "native_container.hpp"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -9,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -115,25 +117,28 @@ class Destination
                                        .originalInPlace = present(original.physicalPath),
                                        .couldBeSamePlace = couldBeOnePlace(m_Path, original.physicalPath),
                                        .sameIdentity = m_Identity && m_Identity == original.identity,
-                                       .reading = !original.contents};
+                                       .reading = !original.contents && !original.native};
         // Ask for nothing that cannot change the answer: each question can be slow.
         if (!facts.samePlace && m_Exists && !facts.sameIdentity)
         {
             if (facts.originalInPlace)
             {
-                facts.sameAsInPlace = isFile(original.physicalPath);
+                facts.sameAsInPlace = isFile(original.physicalPath, original.isNative);
             }
             if (facts.sameAsInPlace != std::optional(true))
             {
-                facts.sameContents = original.contents ? holds(*original.contents) : std::nullopt;
+                facts.sameContents = original.contents ? holds(*original.contents)
+                                     : original.native ? holds(*original.native)
+                                                       : std::nullopt;
             }
         }
         return detail::checkDestination(facts);
     }
 
   private:
-    /// Whether the destination is the file at `path` now. Where the file system cannot say, different contents can.
-    [[nodiscard]] std::optional<bool> isFile(const QString& path)
+    /// Whether the destination is the file at `path` now. Where the file system cannot say, different contents can. With
+    /// `isNative`, the place belongs to a version-8 file, so the media is read only if neither file is one now.
+    [[nodiscard]] std::optional<bool> isFile(const QString& path, bool isNative)
     {
         if (const auto same = equivalentLocalFiles(m_Path, path))
         {
@@ -148,6 +153,14 @@ class Destination
         if (here.size() != there.size())
         {
             return false;
+        }
+        if (isNative)
+        {
+            const auto compared = detail::compareNative(native(), readNativeContents(path, m_Cancelled));
+            if (compared != detail::NativeComparison::NoContainer)
+            {
+                return compared == detail::NativeComparison::Different ? std::optional(false) : std::nullopt;
+            }
         }
         const auto other = readFileContents(path, m_Cancelled);
         const auto& own = contents();
@@ -169,6 +182,30 @@ class Destination
         return own ? std::optional(*own == expected) : std::nullopt;
     }
 
+    [[nodiscard]] std::optional<bool> holds(const NativeContents& expected)
+    {
+        const QFileInfo info(m_Path);
+        if (!info.isFile() || isCancelled(m_Cancelled))
+        {
+            return std::nullopt;
+        }
+        if (info.size() != expected.size)
+        {
+            return false;
+        }
+        const auto compared = detail::compareNative(expected, native());
+        return compared == detail::NativeComparison::NoAnswer ? std::nullopt : std::optional(compared == detail::NativeComparison::Same);
+    }
+
+    [[nodiscard]] const NativeReading& native()
+    {
+        if (!m_Native)
+        {
+            m_Native = readNativeContents(m_Path, m_Cancelled);
+        }
+        return *m_Native;
+    }
+
     [[nodiscard]] const std::optional<FileContents>& contents()
     {
         if (!m_Read)
@@ -185,6 +222,7 @@ class Destination
     std::optional<QString> m_Identity;
     std::optional<FileContents> m_Contents;
     bool m_Read = false;
+    std::optional<NativeReading> m_Native;
 };
 
 const char* refusal(DestinationCheck reason)
@@ -244,7 +282,11 @@ QString detail::filePlace(const QString& path)
     return QDir::fromNativeSeparators(physicalLocalFilePath(path));
 }
 
-std::shared_ptr<const ProtectedOriginal> protectOriginal(const QString& path, const std::atomic_bool* cancelled)
+namespace
+{
+/// Lists the file, and then lets `read` fill in what it holds. False means that it could not be read.
+std::shared_ptr<const ProtectedOriginal>
+protectFile(const QString& path, bool isNative, const std::atomic_bool* cancelled, const std::function<bool(ProtectedOriginal&)>& read)
 {
     const auto physical = detail::filePlace(path);
     if (physical.isEmpty() || !QFileInfo(physical).isFile())
@@ -252,27 +294,83 @@ std::shared_ptr<const ProtectedOriginal> protectOriginal(const QString& path, co
         throw ProjectError("The damaged project file could not be read again.");
     }
     // Listed before it is read. Both entries are listed when the first one ends, and it also ends with any error.
-    const auto claim = std::make_shared<const ProtectedOriginal>(
-        ProtectedOriginal{.physicalPath = physical, .contents = std::nullopt, .identity = localFileIdentity(physical)});
+    const auto claim = std::make_shared<const ProtectedOriginal>(ProtectedOriginal{.physicalPath = physical,
+                                                                                   .contents = std::nullopt,
+                                                                                   .native = std::nullopt,
+                                                                                   .isNative = isNative,
+                                                                                   .identity = localFileIdentity(physical)});
     {
         const std::unique_lock waitForReplacements(replacements());
         list(claim);
     }
     observe(detail::ProtectionStep::Listed, physical);
-    auto contents = readFileContents(physical, cancelled);
+    auto original = std::make_shared<ProtectedOriginal>(*claim);
+    const bool known = read(*original);
     if (isCancelled(cancelled))
     {
         throw DestinationCheckCancelled();
     }
     // Another program can replace the file at any time, and its identity then usually changes.
-    if (!contents || localFileIdentity(physical) != claim->identity)
+    if (!known || localFileIdentity(physical) != claim->identity)
     {
         throw ProjectError("The damaged project file could not be read again.");
     }
-    auto original = std::make_shared<const ProtectedOriginal>(
-        ProtectedOriginal{.physicalPath = physical, .contents = std::move(contents), .identity = claim->identity});
     list(original);
     return original;
+}
+} // namespace
+
+std::shared_ptr<const ProtectedOriginal> protectOriginal(const QString& path, const std::atomic_bool* cancelled)
+{
+    return protectFile(path,
+                       false,
+                       cancelled,
+                       [&](ProtectedOriginal& original)
+                       {
+                           original.contents = readFileContents(original.physicalPath, cancelled);
+                           return original.contents.has_value();
+                       });
+}
+
+std::shared_ptr<const ProtectedOriginal>
+protectNativeFile(const QString& path, const NativeContents& opened, const std::atomic_bool* cancelled)
+{
+    return protectFile(path,
+                       true,
+                       cancelled,
+                       [&](ProtectedOriginal& original)
+                       {
+                           const auto now = readNativeContents(original.physicalPath, cancelled);
+                           if (!now && now.error() == NativeContentsFailure::NoAnswer)
+                           {
+                               return false;
+                           }
+                           // An archive that was not read before says nothing. So it is no proof of a change.
+                           if (!now || matchNativeContents(opened, *now) == NativeMatch::Different)
+                           {
+                               throw ContainerReadError("This project file changed after it was opened. Open it again.");
+                           }
+                           original.native = *now;
+                           return true;
+                       });
+}
+
+detail::NativeComparison detail::compareNative(const NativeReading& first, const NativeReading& second)
+{
+    const auto unanswered = [](const NativeReading& reading)
+    {
+        return !reading && reading.error() == NativeContentsFailure::NoAnswer;
+    };
+    if (unanswered(first) || unanswered(second))
+    {
+        return NativeComparison::NoAnswer;
+    }
+    if (!first && !second)
+    {
+        return NativeComparison::NoContainer;
+    }
+    // The same bytes are always refused in the same way, so a file of another kind has other bytes.
+    return first == second ? NativeComparison::Same : NativeComparison::Different;
 }
 
 DestinationCheck detail::checkDestination(const DestinationFacts& facts) noexcept
@@ -329,7 +427,7 @@ DestinationCheck checkDestination(const QString& path, const std::atomic_bool* c
     auto result = DestinationCheck::Different;
     for (const auto& original : originals)
     {
-        result = std::max(result, destination.check(*original)); // The values are in order of importance.
+        result = (std::max)(result, destination.check(*original)); // The values are in order of importance.
     }
     return result;
 }

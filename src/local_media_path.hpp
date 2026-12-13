@@ -71,4 +71,11 @@ equivalentFiles(const std::optional<QString>& first, const std::optional<QString
 /// Compare existing file identities using the actual filesystem, preserving distinct case/Unicode spellings.
 /// Missing paths compare by their absolute spelling; callers resolve directory aliases first.
 [[nodiscard]] bool sameLocalFile(const QString& first, const QString& second);
+
+namespace detail
+{
+/// Only for tests: with true, every drive answers as a network drive that gives id 0 for each file. So no file has an
+/// identity or a stamp, and the file system takes any two existing files for the same one.
+void hideFileIdentities(bool hide) noexcept;
+} // namespace detail
 } // namespace motrack
