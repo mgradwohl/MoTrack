@@ -64,7 +64,17 @@ RequestedFileCheck checkRequestedFile(const QString& path, const QList<std::pair
     for (const auto& [source, sourcePath] : openSources)
         if (sameLocalFile(path, sourcePath))
             return {.state = RequestedFileState::AlreadyOpen, .source = source};
-    return {.state = RequestedFileState::Open};
+    return {.state = RequestedFileState::Open, .companion = nativeCompanion(path)};
+}
+
+QString nativeCompanion(const QString& path)
+{
+    const auto suffix = QStringLiteral(".motrack");
+    if (!isWorkspaceProjectPath(path) || path.endsWith(suffix, Qt::CaseInsensitive))
+        return {};
+    const QFileInfo file(path);
+    const auto companion = file.absoluteDir().filePath(file.completeBaseName() + suffix);
+    return QFileInfo(companion).isFile() ? companion : QString{};
 }
 
 QString launchFilePath(const QString& path, const QString& workingDirectory)

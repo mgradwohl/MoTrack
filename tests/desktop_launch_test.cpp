@@ -11,6 +11,7 @@
 #include "workspace_input.hpp"
 #include "workspace_window.hpp"
 
+#include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
 #include <QDialog>
@@ -30,6 +31,7 @@
 #include <QLocale>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -917,6 +919,130 @@ TEST(DesktopLaunch, AStaleCheckResultAfterTheWindowClosedOpensNothing)
     QTest::qWait(50); // Deliver the worker's late answer.
     EXPECT_TRUE(context->session().sources().empty());
     EXPECT_EQ(finished.count(), 1);
+}
+
+/// The open question about a `.motrack` next to a Tracker file; fails the test if none comes.
+QMessageBox* companionQuestion(motrack::WorkspaceWindow& window)
+{
+    QMessageBox* question = nullptr;
+    if (!QTest::qWaitFor(
+            [&]
+            {
+                question = window.findChild<QMessageBox*>("companionQuestion");
+                return question && question->isVisible();
+            },
+            20000))
+        throw std::runtime_error("No question about the MoTrack file came.");
+    return question;
+}
+
+QByteArray content(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+}
+
+TEST(DesktopLaunch, ATrackerFileWithAMoTrackFileNextToItAsksWhichOneToOpen)
+{
+    QTemporaryDir temporary;
+    const auto folder = unicodeFolder(temporary);
+    const auto tracker = copied(fixture("point-mass.trk"), folder, "Lab & more.trk");
+    const auto native = nativeCopy(folder, "Lab & more.motrack");
+    const auto last = nativeCopy(folder, "last.motrack");
+    const auto before = std::pair(content(tracker), content(native));
+    const auto run = [&](const char* button, const QStringList& opened)
+    {
+        SCOPED_TRACE(button);
+        motrack::WorkspaceWindow window;
+        window.show();
+        QSignalSpy finished(&window, &motrack::WorkspaceWindow::filesOpened);
+        window.openFiles({.files = {tracker, last}});
+        auto* question = companionQuestion(window);
+        EXPECT_EQ(question->text(),
+                  "Lab & more.motrack is next to this Tracker file and may have newer work. Which one do you want to open?");
+        ASSERT_NE(question->defaultButton(), nullptr);
+        EXPECT_EQ(question->defaultButton()->text(), "Open Lab && more.motrack");
+        EXPECT_EQ(finished.count(), 0);
+        auto* answer = question->findChild<QAbstractButton*>(button);
+        (answer ? answer : question->button(QMessageBox::Cancel))->click();
+        EXPECT_TRUE(nextBatch(finished).isEmpty());
+        EXPECT_EQ(tabSources(window), canonicalPaths(opened));
+    };
+    run("openCompanion", {native, last});
+    run("openTrackerFile", {tracker, last});
+    run("cancel", {last});
+    EXPECT_EQ(std::pair(content(tracker), content(native)), before);
+}
+
+TEST(DesktopLaunch, ChoosingAMoTrackFileThatIsOpenSelectsItAndOneThatIsGoneIsReported)
+{
+    QTemporaryDir temporary;
+    const QDir folder(temporary.path());
+    const auto tracker = copied(fixture("point-mass.trk"), folder, "lab.trk");
+    const auto native = nativeCopy(folder, "lab.motrack");
+    motrack::WorkspaceWindow window;
+    window.show();
+    QSignalSpy finished(&window, &motrack::WorkspaceWindow::filesOpened);
+    window.openFiles({.files = {native}});
+    EXPECT_TRUE(nextBatch(finished).isEmpty());
+    window.openFiles({.files = {tracker}});
+    companionQuestion(window)->findChild<QAbstractButton*>("openCompanion")->click();
+    EXPECT_TRUE(nextBatch(finished, 2).isEmpty());
+    EXPECT_EQ(tabSources(window), canonicalPaths({native}));
+
+    const auto other = copied(fixture("point-mass.trk"), folder, "other.trk");
+    const auto gone = nativeCopy(folder, "other.motrack");
+    window.openFiles({.files = {other}});
+    auto* question = companionQuestion(window);
+    ASSERT_TRUE(QFile::remove(gone));
+    question->findChild<QAbstractButton*>("openCompanion")->click();
+    const auto problems = nextBatch(finished, 3);
+    ASSERT_EQ(problems.size(), 1);
+    EXPECT_TRUE(problems.front().contains("was not found")) << problems.front().toStdString();
+    EXPECT_EQ(tabSources(window), canonicalPaths({native}));
+}
+
+TEST(DesktopLaunch, AChosenTrackerFileAsksTooAndClosingTheWindowEndsTheQuestion)
+{
+    QTemporaryDir temporary;
+    const QDir folder(temporary.path());
+    const auto tracker = copied(fixture("point-mass.trk"), folder, "lab.trk");
+    (void)nativeCopy(folder, "lab.motrack");
+    motrack::WorkspaceWindow window;
+    window.show();
+    QSignalSpy finished(&window, &motrack::WorkspaceWindow::filesOpened);
+    window.openChosenFile(tracker, motrack::LaunchFileKind::Project);
+    companionQuestion(window)->findChild<QAbstractButton*>("openTrackerFile")->click();
+    (void)nextBatch(finished);
+    EXPECT_EQ(tabSources(window), canonicalPaths({tracker}));
+
+    const auto other = copied(fixture("point-mass.trk"), folder, "other.trk");
+    (void)nativeCopy(folder, "other.motrack");
+    window.openChosenFile(other, motrack::LaunchFileKind::Project);
+    const QPointer<QMessageBox> question(companionQuestion(window));
+    EXPECT_TRUE(window.close());
+    EXPECT_TRUE(QTest::qWaitFor([&] { return question.isNull(); }));
+    (void)nextBatch(finished, 2);
+    EXPECT_TRUE(window.context()->session().sources().empty());
+}
+
+TEST(DesktopLaunch, OnlyATrackerFileHasACompanionAndNobodyIsAskedInASmokeTest)
+{
+    QTemporaryDir temporary;
+    const QDir folder(temporary.path());
+    const auto tracker = copied(fixture("point-mass.trk"), folder, "lab.trk");
+    EXPECT_EQ(motrack::nativeCompanion(tracker), QString{});
+    ASSERT_TRUE(folder.mkdir("lab.motrack"));
+    EXPECT_EQ(motrack::nativeCompanion(tracker), QString{}) << "a folder is no project";
+    ASSERT_TRUE(folder.rmdir("lab.motrack"));
+    const auto native = nativeCopy(folder, "lab.motrack");
+    for (const auto* name : {"lab.trk", "lab.TRK", "lab.trz", "lab.zip"})
+        EXPECT_EQ(canonical(motrack::nativeCompanion(folder.filePath(name))), canonical(native)) << name;
+    for (const auto* name : {"lab.motrack", "lab.mov", "lab.png", "lab.1.trk"})
+        EXPECT_EQ(motrack::nativeCompanion(folder.filePath(name)), QString{}) << name;
+    const auto result = runSmokeLaunch({tracker}, folder.path());
+    EXPECT_EQ(result.exitCode, 0) << result.errors.toStdString();
+    EXPECT_EQ(result.opened, canonicalPaths({tracker}));
 }
 
 TEST(DesktopLaunch, ARequestedTabsetOpensItsFilesInPlaceBeforeTheNextRequestedFile)

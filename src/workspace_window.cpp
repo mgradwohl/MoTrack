@@ -1301,6 +1301,16 @@ void WorkspaceWindow::cancelChosenFile(QUuid id)
             batch.started.removeOne(batch.select->second.path);
             batch.select.reset();
         }
+        if (batch.choice && matches(batch.choice->first))
+        {
+            batch.started.removeOne(batch.choice->first.path);
+            batch.choice.reset();
+            if (auto* question = m_CompanionQuestion.data())
+            {
+                m_CompanionQuestion.clear();
+                question->close();
+            }
+        }
         // The batch goes on; the worker's late answer no longer matches its check and is ignored.
         if (batch.check != 0 && matches(m_CheckedFile))
             batch.check = 0;
@@ -1329,6 +1339,19 @@ void WorkspaceWindow::continueRequestedFiles()
             batch.started.removeOne(file.path);
             batch.files.prepend(std::move(file));
         }
+        if (batch.choice && !m_CompanionQuestion)
+        {
+            auto file = std::move(batch.choice->first);
+            batch.choice.reset();
+            batch.started.removeOne(file.path);
+            batch.files.prepend(std::move(file));
+        }
+        return;
+    }
+    if (batch.choice)
+    {
+        if (!m_CompanionQuestion)
+            askAboutCompanion(batch);
         return;
     }
     if (batch.select)
@@ -1463,12 +1486,82 @@ void WorkspaceWindow::applyRequestedFileCheck(std::uint64_t check, const QueuedF
         break;
     case RequestedFileState::Open:
         batch.started.push_back(file.path);
-        batch.ready = file;
+        if (m_AskAboutCompanions && !result.companion.isEmpty() && (!file.chosen || *file.chosen == LaunchFileKind::Project))
+            batch.choice = std::pair(file, result.companion);
+        else
+            batch.ready = file;
         break;
     }
     continueRequestedFiles();
     if (m_Tabset)
         QTimer::singleShot(0, this, &WorkspaceWindow::continueTabset);
+}
+
+void WorkspaceWindow::setCompanionQuestion(bool ask)
+{
+    m_AskAboutCompanions = ask;
+}
+
+void WorkspaceWindow::askAboutCompanion(const RequestedBatch& batch)
+{
+    const auto& [file, companion] = *batch.choice;
+    const auto native = QFileInfo(companion).fileName();
+    const auto tracker = QFileInfo(file.path).fileName();
+    // Window-modal without a nested event loop, like the summary of a batch.
+    auto* question =
+        new QMessageBox(QMessageBox::Question,
+                        tr("Open project"),
+                        tr("%1 is next to this Tracker file and may have newer work. Which one do you want to open?").arg(native),
+                        QMessageBox::Cancel,
+                        this);
+    question->setObjectName("companionQuestion");
+    question->setTextFormat(Qt::PlainText);
+    question->setAttribute(Qt::WA_DeleteOnClose);
+    // An ampersand in a file name is not a shortcut.
+    const auto label = [](QString name)
+    {
+        return tr("Open %1").arg(name.replace('&', "&&"));
+    };
+    auto* openNative = question->addButton(label(native), QMessageBox::AcceptRole);
+    openNative->setObjectName("openCompanion");
+    question->addButton(label(tracker), QMessageBox::AcceptRole)->setObjectName("openTrackerFile");
+    question->setDefaultButton(openNative);
+    question->setEscapeButton(QMessageBox::Cancel);
+    connect(question, &QDialog::finished, this, [this, question] { applyCompanionAnswer(question); });
+    m_CompanionQuestion = question;
+    question->open();
+}
+
+void WorkspaceWindow::applyCompanionAnswer(QMessageBox* question)
+{
+    if (m_CompanionQuestion != question)
+        return; // Closing the window has already answered it.
+    m_CompanionQuestion.clear();
+    if (!m_Requested || !m_Requested->choice)
+        return;
+    auto& batch = *m_Requested;
+    auto [file, companion] = std::move(*batch.choice);
+    batch.choice.reset();
+    const auto* clicked = question->clickedButton();
+    const auto answer = clicked ? clicked->objectName() : QString{};
+    if (answer == "openTrackerFile")
+        batch.ready = std::move(file);
+    else
+    {
+        batch.started.removeOne(file.path); // It did not open.
+        if (answer == "openCompanion")
+        {
+            // Checked like every other file: it may be open already, or gone since the question was asked.
+            file.path = companion;
+            batch.files.prepend(std::move(file));
+        }
+        else
+        {
+            releaseChosenItem(file);
+            statusBar()->showMessage(tr("Opening canceled."));
+        }
+    }
+    QTimer::singleShot(0, this, &WorkspaceWindow::continueRequestedFiles);
 }
 
 void WorkspaceWindow::startRequestedOpen(RequestedBatch& batch, const QueuedFile& file)
@@ -1499,17 +1592,24 @@ void WorkspaceWindow::stopRequestedFiles()
     if (!m_Requested)
         return;
     auto& batch = *m_Requested;
-    const auto stopped = batch.files.size() + (batch.ready ? 1 : 0) + (batch.check != 0 ? 1 : 0);
+    const auto stopped = batch.files.size() + (batch.ready ? 1 : 0) + (batch.choice ? 1 : 0) + (batch.check != 0 ? 1 : 0);
     for (const auto& file : std::as_const(batch.files))
         releaseChosenItem(file);
     for (const auto* waiting : {batch.ready ? &*batch.ready : nullptr,
                                 batch.select ? &batch.select->second : nullptr,
+                                batch.choice ? &batch.choice->first : nullptr,
                                 batch.check != 0 ? &m_CheckedFile : nullptr})
         if (waiting)
             releaseChosenItem(*waiting);
     batch.files.clear();
     batch.ready.reset();
     batch.select.reset();
+    batch.choice.reset();
+    if (auto* question = m_CompanionQuestion.data())
+    {
+        m_CompanionQuestion.clear();
+        question->close();
+    }
     batch.check = 0;
     if (stopped > 0)
         batch.problems.push_back(tr("Closing the window stopped %n requested file(s) from opening.", nullptr, static_cast<int>(stopped)));

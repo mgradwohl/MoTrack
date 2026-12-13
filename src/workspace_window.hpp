@@ -22,6 +22,7 @@ class QLabel;
 class QListWidget;
 class QListWidgetItem;
 class QMenu;
+class QMessageBox;
 class QTabWidget;
 
 namespace motrack
@@ -70,6 +71,9 @@ class WorkspaceWindow final : public QMainWindow
     /// shows it and Cancel selected open drops it. Its problems are shown in the status bar, as for menu opens,
     /// rather than in the batch summary, and canceling it stops only this file.
     void openChosenFile(const QString& path, LaunchFileKind entry);
+    /// Whether opening a Tracker file with a `.motrack` of the same name next to it asks which one to open (#469). On by
+    /// default; off for a run that nobody watches, which opens the file it was given.
+    void setCompanionQuestion(bool ask);
 
   Q_SIGNALS:
     /// Every file of the batch has opened, failed or been skipped. Problems are files that did not open or opened
@@ -231,6 +235,7 @@ class WorkspaceWindow final : public QMainWindow
         std::uint64_t check = 0;
         std::optional<QueuedFile> ready;
         std::optional<std::pair<QUuid, QueuedFile>> select;
+        std::optional<std::pair<QueuedFile, QString>> choice; // A Tracker file, and the .motrack next to it.
         std::optional<QUuid> request;
         QString current;
         bool chosen = false; // The current file was chosen in the menu, so it reports in the status bar.
@@ -240,6 +245,11 @@ class WorkspaceWindow final : public QMainWindow
     void checkNextRequestedFile(RequestedBatch& batch);
     void applyRequestedFileCheck(std::uint64_t check, const QueuedFile& file, const RequestedFileCheck& result);
     void startRequestedOpen(RequestedBatch& batch, const QueuedFile& file);
+    /// Ask about `batch.choice` without a nested event loop. The batch waits for the answer.
+    void askAboutCompanion(const RequestedBatch& batch);
+    void applyCompanionAnswer(QMessageBox* question);
+    QPointer<QMessageBox> m_CompanionQuestion;
+    bool m_AskAboutCompanions = true;
     std::optional<RequestedBatch> m_Requested;
     std::uint64_t m_LastCheck = 0; // The check m_Checks watches; a stopped batch no longer expects it.
     QueuedFile m_CheckedFile;
