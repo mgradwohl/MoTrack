@@ -245,8 +245,9 @@ class WorkspaceWindow final : public QMainWindow
     void checkNextRequestedFile(RequestedBatch& batch);
     void applyRequestedFileCheck(std::uint64_t check, const QueuedFile& file, const RequestedFileCheck& result);
     void startRequestedOpen(RequestedBatch& batch, const QueuedFile& file);
-    /// Ask about `batch.choice` without a nested event loop. The batch waits for the answer.
-    void askAboutCompanion(const RequestedBatch& batch);
+    /// Ask about the batch's `choice`, the Tracker file `path` and the `.motrack` next to it, without a nested event loop.
+    /// The batch waits for the answer.
+    void askAboutCompanion(const QString& path, const QString& companion);
     void applyCompanionAnswer(QMessageBox* question);
     QPointer<QMessageBox> m_CompanionQuestion;
     bool m_AskAboutCompanions = true;

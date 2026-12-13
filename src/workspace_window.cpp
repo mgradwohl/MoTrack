@@ -1351,7 +1351,7 @@ void WorkspaceWindow::continueRequestedFiles()
     if (batch.choice)
     {
         if (!m_CompanionQuestion)
-            askAboutCompanion(batch);
+            askAboutCompanion(batch.choice->first.path, batch.choice->second);
         return;
     }
     if (batch.select)
@@ -1502,11 +1502,10 @@ void WorkspaceWindow::setCompanionQuestion(bool ask)
     m_AskAboutCompanions = ask;
 }
 
-void WorkspaceWindow::askAboutCompanion(const RequestedBatch& batch)
+void WorkspaceWindow::askAboutCompanion(const QString& path, const QString& companion)
 {
-    const auto& [file, companion] = *batch.choice;
     const auto native = QFileInfo(companion).fileName();
-    const auto tracker = QFileInfo(file.path).fileName();
+    const auto tracker = QFileInfo(path).fileName();
     // Window-modal without a nested event loop, like the summary of a batch.
     auto* question =
         new QMessageBox(QMessageBox::Question,
