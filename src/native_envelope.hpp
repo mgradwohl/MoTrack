@@ -42,8 +42,10 @@ struct ArchiveRecord
 enum class MediaDamage : std::uint8_t
 {
     None,
-    Record, ///< The digest and the block table do not match, so one of them is wrong. Trust neither alone.
-    Entry   ///< The record is right, but `media/<n>` has no `dataPosition`.
+    Record,    ///< The digest and the block table do not match, so one of them is wrong. Trust neither alone.
+    Entry,     ///< The record is right, but the header or descriptor of `media/<n>` is wrong.
+    Unreadable ///< **Not damage.** The record is right, but the system could not read the header or descriptor of
+               ///< `media/<n>`. Do not protect the file or call it damaged. Opening it again can succeed.
 };
 
 /// One stored media file, `media/<n>`, or one that was left out.
@@ -73,14 +75,29 @@ struct EnvelopeExperiment
     bool operator==(const EnvelopeExperiment&) const = default;
 };
 
+/// Why a source cannot be opened.
+struct SourceProblem
+{
+    enum class Kind : std::uint8_t
+    {
+        Refused,   ///< The content shows it: something is damaged, or this build does not know it.
+        Unreadable ///< **Not damage.** The system could not read the header or descriptor of its archive. Do not protect
+                   ///< the file or call it damaged. Opening it again can succeed.
+    };
+    Kind kind = Kind::Refused;
+    std::string reason;
+
+    bool operator==(const SourceProblem&) const = default;
+};
+
 /// A standalone document, or an archive group with its members.
 struct EnvelopeSource
 {
     std::optional<QUuid> groupId; ///< Nothing for a standalone document. It has one experiment, whose ID is the source's.
     std::optional<int> archive;   ///< The index of its archive. A group always has one.
     std::vector<EnvelopeExperiment> experiments;
-    /// Why this source cannot be opened. The IDs and the archive index are right even then, but do not use the rest.
-    std::optional<std::string> problem;
+    /// The IDs and the archive index are right even with a problem, but do not use the rest.
+    std::optional<SourceProblem> problem;
 
     bool operator==(const EnvelopeSource&) const = default;
 };
@@ -114,7 +131,8 @@ struct EnvelopeContents
 
 /// Reads the exact bytes of `project.json` and compares them with the directory of the same open file. Throws
 /// ProjectError if the file is refused, and when cancelled. Damage to one source or one media file does not refuse the
-/// file: see `EnvelopeSource::problem` and `MediaRecord::damage`.
+/// file: see `EnvelopeSource::problem` and `MediaRecord::damage`. Both also say if the system could not read an entry, and
+/// that is not damage.
 ///
 /// **The caller must still check:**
 /// - the SHA-256 of each archive. A difference marks only its source;
@@ -129,7 +147,8 @@ struct EnvelopeContents
 readNativeEnvelope(const QByteArray& json, const ContainerDirectory& directory, const std::atomic_bool* cancelled = nullptr);
 
 /// The bytes of `project.json`, with the checksum. It reads them back and compares the result. Throws ProjectError if a
-/// rule, a limit or the depth does not allow the envelope, if any part of it is damaged, and when cancelled. Nothing
+/// rule, a limit or the depth does not allow the envelope, if any part of it is damaged or could not be read, and when
+/// cancelled. Nothing
 /// checks here that the archives, the media and the documents' references match it.
 [[nodiscard]] QByteArray writeNativeEnvelope(const NativeEnvelope& envelope, const std::atomic_bool* cancelled = nullptr);
 
@@ -142,10 +161,12 @@ readNativeEnvelope(const QByteArray& json, const ContainerDirectory& directory, 
 /// The identity of a media file, from its size and the SHA-256 of each block. Throws ProjectError when cancelled.
 [[nodiscard]] QByteArray mediaDigest(qint64 size, QByteArrayView blocks, const std::atomic_bool* cancelled = nullptr);
 
-/// The record of the same media when a save leaves it out. Its digest is unknown if it could be the wrong part.
+/// The record of the same media when a save leaves it out. Its digest is unknown if it could be the wrong part. Media that
+/// could only not be read is not left out: its record stays the same, and `writeNativeEnvelope` refuses it.
 [[nodiscard]] MediaRecord mediaLeftOut(const MediaRecord& media);
 
-/// Whether `bytes` are the whole block with this index, from 0. Always false if the record is damaged.
+/// Whether `bytes` are the whole block with this index, from 0. Always false if the record is damaged. The
+/// record is right with `Entry` and `Unreadable`.
 [[nodiscard]] bool matchesMediaBlock(const MediaRecord& media, qint64 index, QByteArrayView bytes);
 
 } // namespace motrack
