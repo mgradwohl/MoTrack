@@ -214,8 +214,10 @@ targets depend on, but no tests. If they come close to their time limit again, u
 this runs alongside the platform build and Tracker acceptance jobs, giving each workload its own time budget as the reference corpus grows. The final
 coverage job waits for both the build and contributor-setup matrices to pass before combining reports.
 
-The workspace executable runs in thirteen complementary CTest groups. General UI cases run in
-`workspace`; `workspace_shell` runs the `WorkspaceShell.*` save/revert flows
+The workspace executable runs in complementary CTest groups. General UI cases run in
+`workspace`; `workspace_archives` runs `BoundWorkspace.*` and `WorkspaceInput.*`
+([#527](https://github.com/mgradwohl/MoTrack/issues/527)); the `save_conflict…` groups run the `SaveConflict*.*` cases
+of saving over a file that somebody else changed; `workspace_shell` runs the `WorkspaceShell.*` save/revert flows
 ([#283](https://github.com/mgradwohl/MoTrack/issues/283)); `workspace_tabset` runs the `WorkspaceTabset.*` tabset
 open/save flows, which left `workspace` too close to its budget; `workspace_saving` runs `PairedWorkspace.*` and
 `ImagePackageWorkspace.*`, `workspace_document` runs `WorkspaceDocument.*`, `ui_translations` runs
