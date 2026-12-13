@@ -195,6 +195,11 @@ const QString& StoredMedia::name() const noexcept
     return m_Name;
 }
 
+const MediaRecord& StoredMedia::record() const noexcept
+{
+    return m_Record;
+}
+
 MediaFailure StoredMedia::failure() const noexcept
 {
     return m_Failure;

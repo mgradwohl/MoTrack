@@ -71,7 +71,9 @@ QDateTime detail::changeTime(QIODevice& input)
     const auto* const file = qobject_cast<QFileDevice*>(&input);
     // An open QFile keeps its first answer, so another one asks the same handle.
     QFile again;
-    return file != nullptr && again.open(file->handle(), QIODevice::ReadOnly | QIODevice::Unbuffered, QFileDevice::DontCloseHandle)
+    // The debug library of Windows ends the program if it is asked about a file that is not open.
+    return file != nullptr && file->handle() != -1 &&
+                   again.open(file->handle(), QIODevice::ReadOnly | QIODevice::Unbuffered, QFileDevice::DontCloseHandle)
                ? again.fileTime(QFileDevice::FileModificationTime)
                : QDateTime();
 }
