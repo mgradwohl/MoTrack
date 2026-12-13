@@ -160,9 +160,7 @@ chooseSaveFile(QWidget* parent, const QString& title, const QString& initial, co
 /// readable record, these are the files of that pair.
 QStringList replacedNames(const QStringList& recorded, const QString& destination)
 {
-    const QFileInfo target(destination);
-    const QDir folder(target.absoluteDir().canonicalPath());
-    const QStringList pair{folder.filePath(target.fileName()), folder.filePath(target.completeBaseName() + ".motrack")};
+    const auto pair = pairedPaths(destination);
     const auto same = [](const QString& first, const QString& second)
     {
         if (sameLocalFile(first, second))
@@ -174,7 +172,7 @@ QStringList replacedNames(const QStringList& recorded, const QString& destinatio
                first.normalized(FORM).compare(second.normalized(FORM), Qt::CaseInsensitive) == 0;
     };
     QStringList names;
-    for (const auto& file : recorded.isEmpty() ? pair : recorded)
+    for (const auto& file : recorded.isEmpty() ? QStringList(pair.begin(), pair.end()) : recorded)
         if (std::ranges::any_of(pair, [&](const auto& own) { return same(file, own); }))
             names.append(QFileInfo(file).fileName());
     return names;
@@ -2899,18 +2897,13 @@ bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending, bo
             WorkResult result;
             if (!pending.isEmpty())
             {
-                result.recovery = recoverPairedDocuments(pending, cancelled.get(), {}, expectedTransaction);
+                result.recovery =
+                    recoverPairedDocuments(pending, cancelled.get(), {}, expectedTransaction, {.targets = targets, .standardPath = path});
                 if (result.recovery->status != PairedSaveStatus::Saved && result.recovery->status != PairedSaveStatus::RecoveryNotNeeded)
                     return result;
             }
-            result.saved = writePairedDocuments(path,
-                                                document,
-                                                sourcePath,
-                                                cancelled.get(),
-                                                {},
-                                                {.targets = targets,
-                                                 .consent = result.recovery ? result.recovery->recovered : std::vector<TargetConflict>{},
-                                                 .nameChosen = nameChosen});
+            result.saved =
+                writePairedDocuments(path, document, sourcePath, cancelled.get(), {}, {.targets = targets, .nameChosen = nameChosen});
             return result;
         }));
     // The modal progress window permits cancellation while ordinary document input stays blocked.

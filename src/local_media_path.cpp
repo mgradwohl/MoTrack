@@ -251,8 +251,15 @@ std::optional<LocalFileStamp> localFileStamp(const QFileDevice& open)
 bool isWriteError(int error)
 {
 #ifdef Q_OS_WIN
-    constexpr std::array errors{
-        ERROR_WRITE_FAULT, ERROR_IO_DEVICE, ERROR_CRC, ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL, ERROR_DISK_QUOTA_EXCEEDED};
+    constexpr std::array errors{ERROR_WRITE_FAULT,
+                                ERROR_IO_DEVICE,
+                                ERROR_CRC,
+                                ERROR_DISK_FULL,
+                                ERROR_HANDLE_DISK_FULL,
+                                ERROR_DISK_QUOTA_EXCEEDED,
+                                ERROR_LOST_WRITEBEHIND_DATA,
+                                ERROR_UNEXP_NET_ERR,
+                                ERROR_NETNAME_DELETED};
     return std::ranges::find(errors, static_cast<long>(error)) != errors.end();
 #else
     return error == EIO || error == ENOSPC || error == EDQUOT;

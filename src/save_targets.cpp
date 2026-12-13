@@ -165,9 +165,7 @@ bool consented(const std::vector<TargetConflict>& conflicts, const SaveExpectati
                                           std::ranges::any_of(expectation.consent,
                                                               [&](const auto& agreed)
                                                               {
-                                                                  return agreed.target == conflict.target &&
-                                                                         (agreed.path == conflict.path ||
-                                                                          sameLocalFile(agreed.path, conflict.path)) &&
+                                                                  return agreed.target == conflict.target && agreed.path == conflict.path &&
                                                                          agreed.found == conflict.found;
                                                               });
                                });

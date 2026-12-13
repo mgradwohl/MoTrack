@@ -71,6 +71,7 @@ struct WorkspaceRecoveryRequest
     std::variant<DocumentSession::SaveCheckpoint, ArchiveGroupSession::SaveCheckpoint> checkpoint;
     QString path;
     QString transaction;
+    QString replacing = {}; ///< The Tracker file of the save that the user agreed to after this (RecoveryConsent).
 };
 
 /// Owner-thread document registry, independent of widgets and worker pools. Views borrow records only

@@ -8,6 +8,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -75,9 +76,6 @@ struct PairedSaveResult
     /// Set when a target is not as the session knows it (SaveExpectation). Then neither file was replaced, and this save
     /// left no recovery record. It lists every such target, so one answer of the user can cover both.
     std::vector<TargetConflict> conflicts = {};
-    /// What a recovery that finished an interrupted save (status Saved) put in place, from its record. In the form of a
-    /// consent to replace exactly that (SaveExpectation). Empty in every other case.
-    std::vector<TargetConflict> recovered = {};
     /// The files of the record that was found: of an earlier save that stopped this one, or of a recovery. Empty if it
     /// could not be read, and for the record that this save itself left.
     QStringList recorded = {};
@@ -90,6 +88,16 @@ struct PairedSaveResult
     // Resolved original-reference bindings from this write's snapshot, for successful live-session adoption.
     // Runtime-only: never serialized in the recovery record or used to reconstruct a recovered snapshot.
     QHash<QString, QString> mediaLocations = {};
+};
+
+/// The two files that a pair at `standardPath` consists of, with links to folders resolved.
+[[nodiscard]] std::array<QString, 2> pairedPaths(const QString& standardPath);
+
+/// The user agreed to finish an interrupted save, and then to replace its files with a pair at `standardPath`.
+struct RecoveryConsent
+{
+    std::shared_ptr<SaveTargets> targets = {};
+    QString standardPath = {};
 };
 
 /// Worker-only progress observer; it must not access widgets or mutate the supplied document.
@@ -161,9 +169,12 @@ void withSaveDestinationLock(const QString& path, const std::atomic_bool* cancel
 /// A different transaction is returned as RecoveryRequired for explicit reconfirmation; an absent one is RecoveryNotNeeded.
 /// An explicitly supplied empty ID means unidentified: observe a valid ID without committing, requiring reconfirmation.
 /// Omitting expectedTransaction is an unrestricted explicit adapter recovery. Absence can reconcile either form.
+/// `consent`: if this call finishes the interrupted save, the session knows what that put in place, and may replace exactly
+/// this now or later. That is only for the files that the agreed save replaces.
 [[nodiscard]] PairedSaveResult recoverPairedDocuments(const QString& recoveryPath,
                                                       const std::atomic_bool* cancelled = nullptr,
                                                       const PairedSaveObserver& observer = {},
-                                                      const std::optional<QString>& expectedTransaction = std::nullopt);
+                                                      const std::optional<QString>& expectedTransaction = std::nullopt,
+                                                      const RecoveryConsent& consent = {});
 
 } // namespace motrack

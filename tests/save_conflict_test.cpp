@@ -152,14 +152,14 @@ class Session
         return model.completePairedSave(request, last);
     }
 
-    SaveOutcome recover()
+    /// The user agrees to finish the interrupted save, and then to save to `standard`, if there is one.
+    SaveOutcome recover(const QString& standard = {})
     {
-        const auto request = model.beginRecovery(document);
+        auto request = model.beginRecovery(document);
         if (!request)
             throw std::runtime_error("Expected an interrupted save.");
-        const auto result = motrack::recoverWorkspacePair(*request);
-        recovered = result.recovered;
-        return model.completeRecovery(*request, result);
+        request->replacing = standard;
+        return model.completeRecovery(*request, motrack::recoverWorkspacePair(*request));
     }
 
     /// The names of the files in the record of an interrupted save that this session did not start.
@@ -181,7 +181,6 @@ class Session
     QUuid source;
     QUuid document;
     std::vector<TargetConflict> conflicts;
-    std::vector<TargetConflict> recovered; ///< The consent from the last recovery.
     motrack::PairedSaveResult last;
 };
 
@@ -269,6 +268,10 @@ class SaveConflict : public testing::Test
   private:
     QTemporaryDir m_Directory;
 };
+
+/// The tests with interrupted saves and with windows. CTest runs them as a group of their own.
+class SaveConflictRecovery : public SaveConflict
+{};
 
 TEST_F(SaveConflict, TheLaterOfTwoSessionsIsRefusedUntilItAgreesToReplaceWhatWasFound)
 {
@@ -468,7 +471,7 @@ TEST_F(SaveConflict, BothFilesOfAPairAreComparedAfterTheLastStepBeforeAReplaceme
     }
 }
 
-TEST_F(SaveConflict, TheNewContentOfASaveIsNoChangeBySomebodyElse)
+TEST_F(SaveConflictRecovery, TheNewContentOfASaveIsNoChangeBySomebodyElse)
 {
     const auto standard = path("lab.trk");
     Session session(standard);
@@ -725,7 +728,10 @@ TEST_F(SaveConflict, AChangeWhileAPairIsPreparedLeavesNoRecordAndNoPreparedFiles
 {
     const auto standard = path("lab.trk");
     const auto native = path("lab.motrack");
-    double edited = 10;
+    Session session(standard);
+    ASSERT_EQ(session.pair(standard), SaveOutcome::Saved);
+    session.setMass(10);
+    const auto before = files();
     using enum PairedSaveProgress;
     for (const auto moment : {StandardPrepared, NativePrepared, RecoveryRecorded})
     {
@@ -736,15 +742,13 @@ TEST_F(SaveConflict, AChangeWhileAPairIsPreparedLeavesNoRecordAndNoPreparedFiles
                 SCOPED_TRACE(static_cast<int>(moment));
                 SCOPED_TRACE(target.toStdString());
                 SCOPED_TRACE(change);
-                Session session(standard);
-                ASSERT_EQ(session.pair(standard), SaveOutcome::Saved);
                 const auto kept = bytes(target);
-                session.setMass(++edited);
-                const auto before = files();
+                bool disturbed = false;
                 const auto disturb = [&](PairedSaveProgress progress)
                 {
                     if (progress != moment)
                         return;
+                    disturbed = true;
                     QFile::remove(target);
                     if (change == 1)
                         put(target, "from another program");
@@ -752,6 +756,7 @@ TEST_F(SaveConflict, AChangeWhileAPairIsPreparedLeavesNoRecordAndNoPreparedFiles
                         QDir().mkdir(target);
                 };
                 EXPECT_EQ(session.pair(standard, {}, disturb), SaveOutcome::Failed);
+                ASSERT_TRUE(disturbed); // So the save has begun: the known file of the last case was back.
                 EXPECT_EQ(session.last.status, PairedSaveStatus::Failed);
                 ASSERT_EQ(session.conflicts.size(), 1U);
                 EXPECT_EQ(session.conflicts.front().target, target == standard ? SaveTarget::Tracker : SaveTarget::Native);
@@ -768,13 +773,13 @@ TEST_F(SaveConflict, AChangeWhileAPairIsPreparedLeavesNoRecordAndNoPreparedFiles
                 if (change == 2)
                     ASSERT_TRUE(QDir().rmdir(target));
                 put(target, kept);
-                EXPECT_EQ(session.pair(standard), SaveOutcome::Saved); // The known file is back: no question is needed.
             }
         }
     }
+    EXPECT_EQ(session.pair(standard), SaveOutcome::Saved);
 }
 
-TEST_F(SaveConflict, AChangeBetweenTheTwoReplacementsStaysAnInterruptedSave)
+TEST_F(SaveConflictRecovery, AChangeBetweenTheTwoReplacementsStaysAnInterruptedSave)
 {
     const auto standard = path("lab.trk");
     const auto native = path("lab.motrack");
@@ -1072,7 +1077,7 @@ TEST_F(SaveConflict, AConsentIsForOneFile)
     EXPECT_FALSE(motrack::consented({conflict}, {.consent = {other}}));
 }
 
-TEST_F(SaveConflict, AnInterruptedSaveOfTheSessionIsNoChangeAfterItWasFinished)
+TEST_F(SaveConflictRecovery, AnInterruptedSaveOfTheSessionIsNoChangeAfterItWasFinished)
 {
     using enum PairedSaveProgress;
     const auto standard = path("lab.trk");
@@ -1108,7 +1113,7 @@ TEST_F(SaveConflict, AnInterruptedSaveOfTheSessionIsNoChangeAfterItWasFinished)
     }
 }
 
-TEST_F(SaveConflict, AnInterruptedSaveThatIsGivenUpLeavesKnownFiles)
+TEST_F(SaveConflictRecovery, AnInterruptedSaveThatIsGivenUpLeavesKnownFiles)
 {
     // Save As over a pair that the session does not know. It is interrupted, and someone removes its record.
     const auto standard = path("other.trk");
@@ -1128,7 +1133,7 @@ TEST_F(SaveConflict, AnInterruptedSaveThatIsGivenUpLeavesKnownFiles)
     EXPECT_EQ(session.pair(standard), SaveOutcome::Saved);
 }
 
-TEST_F(SaveConflict, TheOldContentOfAReplacedFileIsAChange)
+TEST_F(SaveConflictRecovery, TheOldContentOfAReplacedFileIsAChange)
 {
     const auto standard = path("lab.trk");
     const auto old = bytes(standard);
@@ -1148,7 +1153,7 @@ TEST_F(SaveConflict, TheOldContentOfAReplacedFileIsAChange)
     expectConflict(session, SaveTarget::Tracker, standard, TargetChange::Changed, fileState(standard));
 }
 
-TEST_F(SaveConflict, FinishingAnotherSessionsInterruptedSaveDoesNotMakeItsWorkReplaceable)
+TEST_F(SaveConflictRecovery, FinishingAnotherSessionsInterruptedSaveDoesNotMakeItsWorkReplaceable)
 {
     const auto standard = path("lab.trk");
     Session first(standard);
@@ -1172,7 +1177,7 @@ TEST_F(SaveConflict, FinishingAnotherSessionsInterruptedSaveDoesNotMakeItsWorkRe
     EXPECT_DOUBLE_EQ(mass(path("lab.motrack")), 11);
 }
 
-TEST_F(SaveConflict, APathTakenOverFromAnotherSessionsInterruptedSaveIsChecked)
+TEST_F(SaveConflictRecovery, APathTakenOverFromAnotherSessionsInterruptedSaveIsChecked)
 {
     for (const auto moment : {PairedSaveProgress::RecoveryRecorded, PairedSaveProgress::StandardSaved})
     {
@@ -1232,32 +1237,85 @@ void interruptOther(const QString& project,
         throw std::runtime_error("Expected an interrupted save: " + other.last.diagnostic.toStdString());
 }
 
-TEST_F(SaveConflict, TheConsentAfterARecoveryIsForExactlyWhatItPutInPlace)
+TEST_F(SaveConflictRecovery, TheConsentAfterARecoveryIsForExactlyWhatItPutInPlace)
 {
     const auto shared = path("shared.trk");
     const auto native = path("shared.motrack");
     Session session(path("lab.trk"));
     interruptOther(path("lab.trk"), shared, 11);
     ASSERT_EQ(session.pair(shared), SaveOutcome::Partial);
-    ASSERT_EQ(session.recover(), SaveOutcome::Recovered);
-    const auto consent = session.recovered;
-    ASSERT_EQ(consent.size(), 2U);
-    EXPECT_EQ(consent.front().found, fileState(shared));
-    EXPECT_EQ(consent.back().found, fileState(native));
-    EXPECT_EQ(session.pair(shared), SaveOutcome::Failed); // Without it, nobody has agreed to anything.
-    EXPECT_EQ(session.conflicts.size(), 2U);
+    ASSERT_EQ(session.recover(shared), SaveOutcome::Recovered);
     for (const auto& changed : {shared, native}) // Between the recovery and the save.
     {
         const auto before = bytes(changed);
         changeOutside(changed);
-        EXPECT_EQ(session.pair(shared, consent), SaveOutcome::Failed);
+        EXPECT_EQ(session.pair(shared), SaveOutcome::Failed);
+        EXPECT_EQ(session.conflicts.size(), 1U);
         EXPECT_EQ(bytes(changed), before + '\n');
         put(changed, before);
     }
-    EXPECT_EQ(session.pair(shared, consent), SaveOutcome::Saved);
+    EXPECT_EQ(session.pair(shared), SaveOutcome::Saved);
+
+    // The save has used it up: the recovered content would be a change by somebody else now.
+    put(native, "other");
+    EXPECT_EQ(session.pair(shared), SaveOutcome::Failed);
 }
 
-TEST_F(SaveConflict, ThereIsNoConsentIfSomebodyElseFinishedTheInterruptedSave)
+TEST_F(SaveConflictRecovery, TheConsentAfterARecoveryOutlivesASaveThatFails)
+{
+    const auto file = path("lab.trk");
+    for (const int stop : {0, 1, 2})
+    {
+        SCOPED_TRACE(stop);
+        Session session(file);
+        session.setMass(20 + stop);
+        interruptOther(file, file, 11 + stop, PairedSaveProgress::StandardSaved);
+        ASSERT_EQ(session.pair(file), SaveOutcome::Partial);
+        ASSERT_EQ(session.recover(file), SaveOutcome::Recovered);
+        auto request = session.begin();
+        *request.operation.cancelled = stop == 0; // Before the save starts.
+        const auto result = motrack::writeWorkspacePair(request,
+                                                        file,
+                                                        [&](auto progress)
+                                                        {
+                                                            if (progress != PairedSaveProgress::StandardPrepared)
+                                                                return;
+                                                            if (stop == 2)
+                                                                throw std::runtime_error("A passing failure.");
+                                                            *request.operation.cancelled = true;
+                                                        });
+        EXPECT_EQ(result.status, stop == 2 ? PairedSaveStatus::Failed : PairedSaveStatus::Cancelled);
+        EXPECT_EQ(session.model.completePairedSave(request, result), SaveOutcome::Failed);
+        EXPECT_EQ(session.pair(file), SaveOutcome::Saved);
+        EXPECT_DOUBLE_EQ(mass(path("lab.motrack")), 20 + stop);
+        ASSERT_TRUE(QFile::remove(path("lab.motrack")));
+    }
+}
+
+TEST_F(SaveConflictRecovery, ThereIsNoConsentForFilesThatTheAgreedSaveDoesNotReplace)
+{
+    const auto shared = path("shared.trk");
+    Session session(path("lab.trk"));
+    interruptOther(path("lab.trk"), shared, 11);
+    ASSERT_EQ(session.pair(shared), SaveOutcome::Partial);
+    ASSERT_EQ(session.recover(path("mine.trk")), SaveOutcome::Recovered);
+    ASSERT_EQ(session.pair(path("mine.trk")), SaveOutcome::Saved);
+    EXPECT_EQ(session.pair(shared), SaveOutcome::Failed);
+    EXPECT_EQ(session.conflicts.size(), 2U);
+    EXPECT_EQ(session.pair(shared, {}, {}, true), SaveOutcome::Failed); // Also if its name was chosen in a dialog.
+    EXPECT_EQ(session.native(path("shared.motrack")), SaveOutcome::Failed);
+    EXPECT_DOUBLE_EQ(mass(path("shared.motrack")), 11);
+
+    // Another spelling names the same files on some drives, and two other files on the rest.
+    const auto spelled = path("spelled.trk");
+    Session other(path("lab.trk"));
+    interruptOther(path("lab.trk"), spelled, 12);
+    ASSERT_EQ(other.pair(spelled), SaveOutcome::Partial);
+    ASSERT_EQ(other.recover(path("SPELLED.trk")), SaveOutcome::Recovered);
+    EXPECT_EQ(other.pair(spelled), QFile::exists(path("SPELLED.trk")) ? SaveOutcome::Saved : SaveOutcome::Failed);
+}
+
+TEST_F(SaveConflictRecovery, ThereIsNoConsentIfSomebodyElseFinishedTheInterruptedSave)
 {
     const auto shared = path("shared.trk");
     Session session(path("lab.trk"));
@@ -1267,9 +1325,8 @@ TEST_F(SaveConflict, ThereIsNoConsentIfSomebodyElseFinishedTheInterruptedSave)
     Session other(shared);
     other.setMass(12);
     ASSERT_EQ(other.pair(shared), SaveOutcome::Saved); // And went on working.
-    ASSERT_EQ(session.recover(), SaveOutcome::Recovered);
-    EXPECT_TRUE(session.recovered.empty());
-    EXPECT_EQ(session.pair(shared, session.recovered), SaveOutcome::Failed);
+    ASSERT_EQ(session.recover(shared), SaveOutcome::Recovered);
+    EXPECT_EQ(session.pair(shared), SaveOutcome::Failed);
     EXPECT_EQ(session.conflicts.size(), 2U);
     EXPECT_DOUBLE_EQ(mass(path("shared.motrack")), 12);
 }
@@ -1298,7 +1355,7 @@ TEST_F(SaveConflict, AProjectThatIsOpenedAgainDidNotStartTheInterruptedSave)
     EXPECT_TRUE(session.saveCheckpoint().othersSave);
 }
 
-TEST_F(SaveConflict, ASessionKnowsWhichInterruptedSaveIsItsOwn)
+TEST_F(SaveConflictRecovery, ASessionKnowsWhichInterruptedSaveIsItsOwn)
 {
     const auto interrupt = [](auto progress)
     {
@@ -1313,10 +1370,10 @@ TEST_F(SaveConflict, ASessionKnowsWhichInterruptedSaveIsItsOwn)
         interruptOther(path("lab.trk"), path(name + ".trk"), 11);
         ASSERT_EQ(session.pair(path(name + ".trk")), SaveOutcome::Partial);
         EXPECT_EQ(session.othersSave(), (QStringList{name + ".trk", name + ".motrack"}));
-        ASSERT_EQ(session.recover(), SaveOutcome::Recovered);
+        ASSERT_EQ(session.recover(path(name + ".trk")), SaveOutcome::Recovered);
         EXPECT_FALSE(session.othersSave());
     }
-    ASSERT_EQ(session.pair(shared, session.recovered, interrupt), SaveOutcome::Partial);
+    ASSERT_EQ(session.pair(shared, {}, interrupt), SaveOutcome::Partial);
     EXPECT_FALSE(session.othersSave());
     ASSERT_EQ(session.pair(shared), SaveOutcome::Partial); // Its next save finds that record.
     EXPECT_FALSE(session.othersSave());
@@ -1324,8 +1381,7 @@ TEST_F(SaveConflict, ASessionKnowsWhichInterruptedSaveIsItsOwn)
     // Another session finishes it, and leaves one of its own in the same place.
     ASSERT_EQ(motrack::recoverPairedDocuments(session.last.recoveryPath).status, PairedSaveStatus::Saved);
     interruptOther(shared, shared, 12);
-    EXPECT_EQ(session.recover(), SaveOutcome::Partial);
-    EXPECT_TRUE(session.recovered.empty());
+    EXPECT_EQ(session.recover(shared), SaveOutcome::Partial);
     EXPECT_EQ(session.othersSave(), (QStringList{"shared.trk", "shared.motrack"}));
 
     // Two saves of one session, and the one that was stopped by the other one ends first.
@@ -1347,42 +1403,38 @@ TEST_F(SaveConflict, ASessionKnowsWhichInterruptedSaveIsItsOwn)
 
 // The user has agreed to replace every file of the record, so it does not matter any more which of them the session
 // opened or saved. A refusal here would come again and again.
-TEST_F(SaveConflict, TheConsentAfterARecoveryAlsoCoversFilesThatTheSessionOpenedOrSaved)
+TEST_F(SaveConflictRecovery, TheConsentAfterARecoveryAlsoCoversFilesThatTheSessionOpenedOrSaved)
 {
-    const auto opened = path("lab.trk");
-    for (const auto moment : {PairedSaveProgress::RecoveryRecorded, PairedSaveProgress::StandardSaved})
+    for (const QString name : {"lab.trk", "group.trz"})
     {
-        SCOPED_TRACE(static_cast<int>(moment));
-        Session session(opened);
-        interruptOther(opened, opened, moment == PairedSaveProgress::StandardSaved ? 13 : 12, moment);
-        ASSERT_EQ(session.pair(opened), SaveOutcome::Partial);
-        EXPECT_TRUE(session.othersSave());
-        ASSERT_EQ(session.recover(), SaveOutcome::Recovered);
-        EXPECT_EQ(session.pair(opened), SaveOutcome::Failed); // Not without the consent.
-        EXPECT_EQ(session.conflicts.size(), 2U);
-        EXPECT_EQ(session.pair(opened, session.recovered), SaveOutcome::Saved);
-        ASSERT_TRUE(QFile::remove(path("lab.motrack")));
+        for (const auto moment : {PairedSaveProgress::RecoveryRecorded, PairedSaveProgress::StandardSaved})
+        {
+            SCOPED_TRACE(name.toStdString());
+            SCOPED_TRACE(static_cast<int>(moment));
+            const auto opened = path(name);
+            Session session(opened);
+            interruptOther(opened, opened, moment == PairedSaveProgress::StandardSaved ? 13 : 12, moment);
+            ASSERT_EQ(session.pair(opened), SaveOutcome::Partial);
+            EXPECT_TRUE(session.othersSave());
+            ASSERT_EQ(session.recover(opened), SaveOutcome::Recovered);
+            EXPECT_EQ(session.pair(opened), SaveOutcome::Saved);
+            ASSERT_TRUE(QFile::remove(path(QFileInfo(name).completeBaseName() + ".motrack")));
+        }
     }
 }
 
-TEST_F(SaveConflict, AConsentIsForTheFileAndNotForItsSpelling)
+TEST_F(SaveConflict, TheDocumentsOfAGroupShareWhatItsSourceKnows)
 {
-    const auto file = project();
-    Session session(file);
-    changeOutside(file);
-    ASSERT_EQ(session.native(file), SaveOutcome::Failed);
-    auto consent = session.conflicts;
-    consent.front().path = path("other-name.motrack");
-    EXPECT_EQ(session.native(file, consent), SaveOutcome::Failed);
-    // Another name of the same file, as another spelling is on some drives.
-    std::error_code error;
-    std::filesystem::create_hard_link(motrack::toFilesystemPath(file), motrack::toFilesystemPath(consent.front().path), error);
-    if (error)
-        GTEST_SKIP() << "This drive has no hard links.";
-    EXPECT_EQ(session.native(file, consent), SaveOutcome::Saved);
+    motrack::WorkspaceSession session;
+    auto input = motrack::prepareWorkspaceInput(path("group.trz"));
+    const auto opened = motrack::adoptWorkspaceInput(session, input);
+    ASSERT_GT(opened.documents.size(), 1U);
+    const auto first = session.documentCheckpoint(opened.documents.front()).targets;
+    EXPECT_EQ(session.documentCheckpoint(opened.documents.back()).targets, first);
+    EXPECT_EQ(first->known(SaveTarget::Tracker, path("group.trz"), path("group.trz")).size(), 1U);
 }
 
-TEST_F(SaveConflict, ACancelledSaveBehindAnInterruptedOneLeavesNothingUnchecked)
+TEST_F(SaveConflictRecovery, ACancelledSaveBehindAnInterruptedOneLeavesNothingUnchecked)
 {
     const auto shared = path("shared.trk");
     interruptOther(path("lab.trk"), shared, 11, PairedSaveProgress::StandardSaved);
@@ -1418,7 +1470,7 @@ TEST_F(SaveConflict, ACancelledSaveBehindAnInterruptedOneLeavesNothingUnchecked)
 TEST_F(SaveConflict, OnlyAWriteErrorOfTheSyncRefusesTheSave)
 {
 #ifdef Q_OS_WIN
-    for (const int error : {29, 1117, 23, 112, 39, 1295}) // ERROR_WRITE_FAULT, IO_DEVICE, CRC, DISK_FULL, HANDLE_DISK_FULL, QUOTA
+    for (const int error : {29, 1117, 23, 112, 39, 1295, 596, 59, 64}) // As in isWriteError, in that order.
         EXPECT_TRUE(motrack::isWriteError(error)) << error;
     for (const int error : {0, 1, 5, 6, 50}) // INVALID_FUNCTION, ACCESS_DENIED, INVALID_HANDLE, NOT_SUPPORTED
         EXPECT_FALSE(motrack::isWriteError(error)) << error;
@@ -1613,7 +1665,7 @@ class AgreeToSave
     QTimer m_Timer;
 };
 
-TEST_F(SaveConflict, SaveAllAndCloseKeepAWindowWhoseFileChanged)
+TEST_F(SaveConflictRecovery, SaveAllAndCloseKeepAWindowWhoseFileChanged)
 {
     for (const QString name : {"lab-native.motrack", "lab.trk"})
     {
@@ -1647,7 +1699,7 @@ TEST_F(SaveConflict, SaveAllAndCloseKeepAWindowWhoseFileChanged)
     }
 }
 
-TEST_F(SaveConflict, AnEditorNamesTheFileAndWhatHappenedToIt)
+TEST_F(SaveConflictRecovery, AnEditorNamesTheFileAndWhatHappenedToIt)
 {
     const auto native = project();
     motrack::MainWindow window;
@@ -1689,7 +1741,7 @@ TEST_F(SaveConflict, AnEditorNamesTheFileAndWhatHappenedToIt)
     EXPECT_TRUE(message().contains("one.trz has changed since")) << message().toStdString();
 }
 
-TEST_F(SaveConflict, TheAdviceForARefusedPairKeepsTheWork)
+TEST_F(SaveConflictRecovery, TheAdviceForARefusedPairKeepsTheWork)
 {
     const auto standard = path("lab.trk");
     motrack::WorkspaceWindow window;
@@ -1779,7 +1831,7 @@ std::unique_ptr<motrack::MainWindow> edited(const QString& source, bool bound)
     return view;
 }
 
-TEST_F(SaveConflict, TheWindowSaysWhoseInterruptedSaveWouldBeReplaced)
+TEST_F(SaveConflictRecovery, TheWindowSaysWhoseInterruptedSaveWouldBeReplaced)
 {
     for (const bool bound : {false, true})
     {
@@ -1843,7 +1895,7 @@ TEST_F(SaveConflict, TheWindowSaysWhoseInterruptedSaveWouldBeReplaced)
     }
 }
 
-TEST_F(SaveConflict, TheQuestionNamesWhatTheSaveReplacesAndTheSaveFollowsTheAnswer)
+TEST_F(SaveConflictRecovery, TheQuestionNamesWhatTheSaveReplacesAndTheSaveFollowsTheAnswer)
 {
     const auto check = [&](const QString& source, const QString& standard, bool bound, const QString& named)
     {
@@ -1885,7 +1937,58 @@ TEST_F(SaveConflict, TheQuestionNamesWhatTheSaveReplacesAndTheSaveFollowsTheAnsw
     }
 }
 
-TEST_F(SaveConflict, TheOrdinaryQuestionIsForAnInterruptedSaveOfThisWindow)
+TEST_F(SaveConflictRecovery, TheAnswerStillCountsIfTheSaveAfterTheRecoveryFails)
+{
+    for (const bool bound : {false, true})
+    {
+        for (const bool cancel : {false, true})
+        {
+            SCOPED_TRACE(bound);
+            SCOPED_TRACE(cancel);
+            const auto name = QString("again%1%2").arg(bound).arg(cancel);
+            const auto file = path(name + ".trk");
+            ASSERT_TRUE(QFile::copy(path("lab.trk"), file));
+            interruptOther(file, file, 11, PairedSaveProgress::StandardSaved);
+            const auto view = edited(file, bound);
+            EXPECT_FALSE(view->saveTrackerProject(file));
+            const auto stop = [&]
+            {
+                if (!cancel)
+                    throw std::runtime_error("A passing failure.");
+                const auto click = [&]
+                {
+                    view->findChild<QPushButton*>("cancelPairedSave")->click();
+                };
+                QMetaObject::invokeMethod(view.get(), click, Qt::BlockingQueuedConnection);
+            };
+            // The recovery still has its record during these checks, and the save has none yet.
+            beforeCheck = [&, stopped = false](const QString&) mutable
+            {
+                if (!stopped && files().filter("motrack-save.json").isEmpty() && !std::exchange(stopped, true))
+                    stop();
+            };
+            motrack::detail::setProtectionObserver(
+                [](motrack::detail::ProtectionStep step, const QString& checked)
+                {
+                    if (step == motrack::detail::ProtectionStep::Checking)
+                        beforeCheck(checked);
+                });
+            {
+                AnswerRecovery answer(true);
+                EXPECT_FALSE(view->saveCurrentWorkspace());
+                EXPECT_FALSE(answer.text.isEmpty());
+            }
+            motrack::detail::setProtectionObserver(nullptr);
+            EXPECT_DOUBLE_EQ(mass(path(name + ".motrack")), 11);
+            AnswerRecovery answer(true);
+            EXPECT_TRUE(view->saveCurrentWorkspace()) << view->statusBar()->currentMessage().toStdString();
+            EXPECT_TRUE(answer.text.isEmpty()) << answer.text.toStdString();
+            EXPECT_DOUBLE_EQ(mass(path(name + ".motrack")), 5);
+        }
+    }
+}
+
+TEST_F(SaveConflictRecovery, TheOrdinaryQuestionIsForAnInterruptedSaveOfThisWindow)
 {
     for (const bool bound : {false, true})
     {
@@ -1903,7 +2006,7 @@ TEST_F(SaveConflict, TheOrdinaryQuestionIsForAnInterruptedSaveOfThisWindow)
     }
 }
 
-TEST_F(SaveConflict, TheQuestionIsCautiousIfNobodyCanSayWhoseTheInterruptedSaveIs)
+TEST_F(SaveConflictRecovery, TheQuestionIsCautiousIfNobodyCanSayWhoseTheInterruptedSaveIs)
 {
     const auto shared = path("shared.trk");
     interruptOther(path("lab.trk"), shared, 11);
@@ -1918,7 +2021,7 @@ TEST_F(SaveConflict, TheQuestionIsCautiousIfNobodyCanSayWhoseTheInterruptedSaveI
     EXPECT_EQ(answer.standard, QMessageBox::Cancel);
 }
 
-TEST_F(SaveConflict, TheAnswerAboutAnInterruptedSaveDoesNotCoverNewerWork)
+TEST_F(SaveConflictRecovery, TheAnswerAboutAnInterruptedSaveDoesNotCoverNewerWork)
 {
     for (const bool bound : {false, true})
     {
@@ -1952,7 +2055,7 @@ TEST_F(SaveConflict, TheAnswerAboutAnInterruptedSaveDoesNotCoverNewerWork)
     }
 }
 
-TEST_F(SaveConflict, TheFileDialogsMayChooseTheNameOfADeletedFile)
+TEST_F(SaveConflictRecovery, TheFileDialogsMayChooseTheNameOfADeletedFile)
 {
     const auto check = [&](motrack::MainWindow& window, const QString& file, const char* command, bool paired)
     {
@@ -1985,7 +2088,7 @@ TEST_F(SaveConflict, TheFileDialogsMayChooseTheNameOfADeletedFile)
     }
 }
 
-TEST_F(SaveConflict, ABoundPairReportsBothFiles)
+TEST_F(SaveConflictRecovery, ABoundPairReportsBothFiles)
 {
     auto input = motrack::prepareWorkspaceInput(path("lab.trk"));
     auto workspace = std::make_shared<motrack::WorkspaceContext>();

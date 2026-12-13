@@ -245,6 +245,7 @@ DocumentSession::SaveCheckpoint WorkspaceSession::documentCheckpoint(QUuid id) c
     checkpoint.recoveryTransactions = source.recoveryTransactions;
     checkpoint.nativeInvalidation = source.nativeInvalidation;
     checkpoint.trackerInvalidation = source.trackerInvalidation;
+    checkpoint.targets = source.targets;
     checkpoint.othersSave = source.othersSave;
     return checkpoint;
 }
@@ -567,7 +568,13 @@ PairedSaveResult writeWorkspacePair(const WorkspaceSaveRequest& request, const Q
 
 PairedSaveResult recoverWorkspacePair(const WorkspaceRecoveryRequest& request, const PairedSaveObserver& observer)
 {
-    return recoverPairedDocuments(request.path, request.operation.cancelled.get(), observer, request.transaction);
+    const auto* group = std::get_if<ArchiveGroupSession::SaveCheckpoint>(&request.checkpoint);
+    const auto& targets = group ? group->group.targets : std::get<DocumentSession::SaveCheckpoint>(request.checkpoint).targets;
+    return recoverPairedDocuments(request.path,
+                                  request.operation.cancelled.get(),
+                                  observer,
+                                  request.transaction,
+                                  {.targets = targets, .standardPath = request.replacing});
 }
 
 } // namespace motrack

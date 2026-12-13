@@ -658,6 +658,13 @@ void failed(PairedSaveResult& result, const std::exception& error, bool cancelle
 }
 } // namespace
 
+std::array<QString, 2> pairedPaths(const QString& standardPath)
+{
+    const QFileInfo target(standardPath);
+    const QDir folder(target.absoluteDir().canonicalPath());
+    return {folder.filePath(target.fileName()), folder.filePath(target.completeBaseName() + ".motrack")};
+}
+
 void withSaveDestinationLock(const QString& path, const std::atomic_bool* cancelled, const std::function<void(const QString&)>& write)
 {
     checkCancelled(cancelled);
@@ -1175,7 +1182,8 @@ NativeSaveResult writeNativeArchiveGroup(const QString& path,
 PairedSaveResult recoverPairedDocuments(const QString& recoveryPath,
                                         const std::atomic_bool* cancelled,
                                         const PairedSaveObserver& observer,
-                                        const std::optional<QString>& expectedTransaction)
+                                        const std::optional<QString>& expectedTransaction,
+                                        const RecoveryConsent& consent)
 {
     PairedSaveResult result;
     result.recoveryPath = QFileInfo(recoveryPath).absoluteFilePath();
@@ -1212,15 +1220,15 @@ PairedSaveResult recoverPairedDocuments(const QString& recoveryPath,
         require(!present(otherRecordPath(result.recoveryPath)), "Two recovery records claim this project; no output was replaced.");
         PairReadings readings;
         commitPair(record, result, readings, cancelled, observer);
-        const auto finished = [](SaveTarget target, const QString& path, const Output& output)
+        const auto agreed = pairedPaths(consent.standardPath);
+        for (std::size_t i = 0; consent.targets && i < record.outputs.size(); ++i)
         {
-            return TargetConflict{.target = target,
-                                  .path = path,
-                                  .change = TargetChange::Changed,
-                                  .found = {.kind = TargetState::Kind::File, .contents = output.after}};
-        };
-        result.recovered = {finished(SaveTarget::Tracker, result.standardPath, record.outputs[0]),
-                            finished(SaveTarget::Native, result.nativePath, record.outputs[1])};
+            const auto file = result.recorded.at(static_cast<qsizetype>(i));
+            if (std::ranges::any_of(agreed, [&](const auto& path) { return sameLocalFile(path, file); }))
+                consent.targets->add(
+                    i == 0 ? SaveTarget::Tracker : SaveTarget::Native,
+                    {.path = file, .place = file, .state = {.kind = TargetState::Kind::File, .contents = record.outputs.at(i).after}});
+        }
     }
     catch (const Cancelled& error)
     {

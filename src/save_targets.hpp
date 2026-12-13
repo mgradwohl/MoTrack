@@ -126,8 +126,7 @@ class SaveTargets
 struct SaveExpectation
 {
     std::shared_ptr<SaveTargets> targets = {};
-    /// The conflicts of a refused save, if the user agreed to replace what was found. Or what a recovery put in place
-    /// (PairedSaveResult::recovered), if the user agreed to finish that save and then to replace it.
+    /// The conflicts of a refused save, if the user agreed to replace what was found.
     std::vector<TargetConflict> consent = {};
     /// The user has just chosen the name in a file dialog. Then a file that is gone refuses nothing, because nothing can
     /// be lost. A file that changed still does: the dialog asks whether to replace it, but not whose work it holds.
