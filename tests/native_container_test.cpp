@@ -1460,10 +1460,10 @@ TEST(NativeContainer, ReadsALargeEntryThatLibarchiveStartsAtTheMarker)
                              {.name = "media/1", .start = "after", .size = second},
                              {.name = "project.json", .start = PROJECT, .size = static_cast<quint64>(QByteArray(PROJECT).size())}});
     };
-    SparseDevice small;
-    ASSERT_NO_FATAL_FAILURE(with(small, 1000, 5));
+    SparseDevice probe;
+    ASSERT_NO_FATAL_FAILURE(with(probe, 1000, 5));
     // The local header of media/1 has 30 bytes, its name and no other field.
-    const auto start = static_cast<quint64>(motrack::readContainerDirectory(small).media[1].dataPosition.value_or(0)) - 37;
+    const auto start = static_cast<quint64>(motrack::readContainerDirectory(probe).media[1].dataPosition.value_or(0)) - 37;
     SparseDevice device;
     ASSERT_NO_FATAL_FAILURE(with(device, 1000 + quint64{0xffffffffU} - start, FOUR_GIB + 5));
     const auto directory = motrack::readContainerDirectory(device);
