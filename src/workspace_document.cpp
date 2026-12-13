@@ -820,6 +820,30 @@ detail::ReducedDocument detail::decodeReducedDocument(const QJsonObject& input, 
     return reduced;
 }
 
+namespace
+{
+/// Whether two resolved paths name one place, also if the file is missing. Windows accepts a folder in other letter case
+/// than its name has, and a path keeps that spelling. So the file system compares the part that exists, and only the
+/// missing rest is compared as text.
+bool sameLocation(const QString& first, const QString& second)
+{
+    auto left = QDir::cleanPath(first);
+    auto right = QDir::cleanPath(second);
+    while (left != right)
+    {
+        const QFileInfo leftInfo(left);
+        const QFileInfo rightInfo(right);
+        if (leftInfo.exists() || rightInfo.exists())
+            return leftInfo.exists() && rightInfo.exists() && sameLocalFile(left, right);
+        if (leftInfo.fileName() != rightInfo.fileName() || leftInfo.path() == left || rightInfo.path() == right)
+            return false;
+        left = leftInfo.path();
+        right = rightInfo.path();
+    }
+    return true;
+}
+} // namespace
+
 void rebaseWorkspaceMedia(WorkspaceDocument& document, const QString& sourcePath, const QString& destinationPath)
 {
     if (!document.archivePayload)
@@ -861,7 +885,7 @@ void rebaseWorkspaceMedia(WorkspaceDocument& document, const QString& sourcePath
             }
             const auto rebased = destination.relativeFilePath(source).toStdString();
             const auto resolved = resolveLocalMediaPath(destinationPath, rebased);
-            if (resolved.isEmpty() || QDir::cleanPath(resolved) != QDir::cleanPath(source))
+            if (resolved.isEmpty() || !sameLocation(resolved, source))
             {
                 throw ProjectError("Could not preserve a native project media reference.");
             }
