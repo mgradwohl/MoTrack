@@ -74,7 +74,7 @@ SaveTargets::Entries SaveTargets::entries() const
     return m_Entries;
 }
 
-std::vector<TargetState> SaveTargets::known(model::SaveTarget target, const QString& path, const QString& place, bool withSeen) const
+std::vector<TargetState> SaveTargets::known(model::SaveTarget target, const QString& path, const QString& place) const
 {
     std::vector<TargetState> result;
     // The file system is asked without the lock, because a network drive can take long to answer.
@@ -82,12 +82,55 @@ std::vector<TargetState> SaveTargets::known(model::SaveTarget target, const QStr
     for (const auto& entry : all.at(static_cast<std::size_t>(target)))
     {
         // The name counts too: a link that leads somewhere else now still is the session's own path.
-        if ((withSeen || !entry.onlySeen) && (entry.path == path || entry.place == place || sameLocalFile(entry.place, place)))
+        if (entry.path == path || entry.place == place || sameLocalFile(entry.place, place))
         {
             result.push_back(entry.state);
         }
     }
     return result;
+}
+
+namespace
+{
+/// Whether there is a state of the file in `place`, and none from opening or saving it.
+bool hasOnlySeen(const std::vector<KnownTarget>& entries, const QString& place)
+{
+    const auto here = [&](const auto& entry)
+    {
+        return entry.place == place;
+    };
+    return std::ranges::any_of(entries, here) &&
+           std::ranges::none_of(entries, [&](const auto& entry) { return here(entry) && entry.seenAt.isEmpty(); });
+}
+} // namespace
+
+std::optional<QString> SaveTargets::onlySeen(const QString& recoveryPath) const
+{
+    const auto all = entries();
+    const auto& tracker = all.at(static_cast<std::size_t>(model::SaveTarget::Tracker));
+    for (const auto& entry : tracker)
+    {
+        if (entry.seenAt == recoveryPath && hasOnlySeen(tracker, entry.place))
+        {
+            return entry.place;
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<TargetConflict> SaveTargets::recoveryConsent(std::vector<TargetConflict> recovered) const
+{
+    const auto all = entries();
+    const auto opened = [&](const TargetConflict& file)
+    {
+        return !hasOnlySeen(all.at(static_cast<std::size_t>(file.target)), file.path);
+    };
+    if (std::ranges::any_of(recovered, [&](const auto& file) { return file.target == model::SaveTarget::Tracker && opened(file); }))
+    {
+        return {};
+    }
+    std::erase_if(recovered, opened);
+    return recovered;
 }
 
 void SaveTargets::add(model::SaveTarget target, KnownTarget known)

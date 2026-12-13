@@ -366,6 +366,7 @@
     <message><source>MoTrack could not check whether %1 has changed since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 が、ここで開いた後または最後に保存した後に変更されたかどうかを MoTrack で確認できませんでした。</translation></message>
     <message><source>This save replaced no file. To keep your work, save it under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">この保存ではどのファイルも置き換えられていません。作業内容を残すには、別の名前で保存してください。</translation></message>
     <message><source>This save replaced no file. To keep your work, use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">この保存ではどのファイルも置き換えられていません。作業内容を残すには、[Tracker プロジェクトを保存…] を使用して別の名前で保存してください。</translation></message>
+    <message><source>Another window or an earlier session left an interrupted save of %1. Finishing it restores that work, and saving then replaces it with your current edits. To keep both, cancel and use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">別のウィンドウまたは以前のセッションによる %1 の保存が中断されたままになっています。これを完了するとその作業内容が復元され、続く保存で現在の編集内容に置き換えられます。両方を残すには、キャンセルし、[Tracker プロジェクトを保存…] を使用して別の名前で保存してください。</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

@@ -74,6 +74,9 @@ struct PairedSaveResult
     /// Set when a target is not as the session knows it (SaveExpectation). Then neither file was replaced, and this save
     /// left no recovery record. It lists every such target, so one answer of the user can cover both.
     std::vector<TargetConflict> conflicts = {};
+    /// What a recovery that finished an interrupted save (status Saved) put in place, from its record. In the form of a
+    /// consent to replace exactly that (SaveTargets::recoveryConsent). Empty in every other case.
+    std::vector<TargetConflict> recovered = {};
     /// Set when the project, or a member of the group, is damaged (`hasDamage`). Nothing is written, and no record is read.
     bool damaged = false;
     bool standardCurrent = false;

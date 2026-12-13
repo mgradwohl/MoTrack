@@ -428,12 +428,17 @@ never describes newer content than what was opened. After a save, it comes from 
 - **One session, many writers.** The session and its save requests share the record, and the writer updates it under
   the lock. So a save that waited behind another one of the same source sees what that one wrote. A group takes over
   what an adopted document knows about the same file.
-- **Recovery** is unchanged. After an interrupted save, the session also knows the content that it had prepared, so
-  finishing that save is no change, also if another window finishes it. If it finishes the interrupted save of
-  *another* session, the recovered files are that session's work, and its own next save over them is refused. That also
-  holds for a path that the session never knew: what was there when the other save stopped it is recorded. One save may still follow: the window asks whether
-  to recover the files and then to save the current edits to both of them (`afterRecovery`). That answer counts only for
-  that save, and not for a file that the session opened or saved before.
+- **Recovery** itself is unchanged. After an interrupted save, the session also knows the content that it had prepared.
+  So finishing that save is no change, also if another window finishes it. If the session finishes the interrupted save
+  of *another* session, the recovered files are that session's work, and a later save over them is refused. That also
+  holds for files that this session never opened or saved: it records what was there when the other save stopped it.
+- **Saving directly after a recovery.** For files that the session has only seen in this way, the window says that another
+  window or an earlier session left the interrupted save of the named file, and that saving replaces that work. Cancel is
+  the default. If the user agrees, the consent is for exactly the content that this recovery put in place
+  (`PairedSaveResult::recovered`). There is none if somebody else has finished that save meanwhile, or for files that
+  the session opened or saved. Then, and after any change since the recovery, the save is refused. **Save Tracker
+  project…** with another name keeps both: it first finishes the interrupted save, after the ordinary question, and then
+  saves to the new files.
 
 This is no lock against other programs. One that writes between the last comparison and the replacement, which is one
 rename, is not noticed. Neither is a change that keeps size and times (see `currentReading`). Without a stamp, reading

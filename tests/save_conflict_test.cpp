@@ -154,7 +154,9 @@ class Session
         const auto request = model.beginRecovery(document);
         if (!request)
             throw std::runtime_error("Expected an interrupted save.");
-        return model.completeRecovery(*request, motrack::recoverWorkspacePair(*request));
+        const auto result = motrack::recoverWorkspacePair(*request);
+        recovered = model.documentCheckpoint(document).targets->recoveryConsent(result.recovered);
+        return model.completeRecovery(*request, result);
     }
 
     [[nodiscard]] bool modified() const
@@ -166,6 +168,7 @@ class Session
     QUuid source;
     QUuid document;
     std::vector<TargetConflict> conflicts;
+    std::vector<TargetConflict> recovered; ///< The consent from the last recovery.
     motrack::PairedSaveResult last;
 };
 
@@ -1197,79 +1200,95 @@ TEST_F(SaveConflict, APathTakenOverFromAnotherSessionsInterruptedSaveIsChecked)
     }
 }
 
-TEST_F(SaveConflict, TheAgreementToSaveAfterARecoveryCountsOnceAndNotForOpenedFiles)
+/// Another session saves the project with this mass, and is interrupted.
+void interruptOther(const QString& project,
+                    const QString& standard,
+                    double mass,
+                    PairedSaveProgress moment = PairedSaveProgress::RecoveryRecorded)
 {
-    const auto interrupted = [&](const QString& standard, double value, PairedSaveProgress moment = PairedSaveProgress::RecoveryRecorded)
-    {
-        Session other(path("lab.trk"));
-        other.setMass(value);
-        return other.pair(standard,
-                          {},
-                          [&](auto progress)
-                          {
-                              if (progress == moment)
-                                  throw std::runtime_error("Interrupted.");
-                          });
-    };
-    const auto agreed = [](Session& session, const QString& standard, bool cancel)
-    {
-        auto request = session.begin();
-        request.afterRecovery = true;
-        *request.operation.cancelled = cancel;
-        session.last = motrack::writeWorkspacePair(request, standard);
-        return session.model.completePairedSave(request, session.last);
-    };
-    const auto shared = path("shared.trk");
-    Session session(path("lab.trk"));
-    ASSERT_EQ(interrupted(shared, 11), SaveOutcome::Partial);
-    ASSERT_EQ(session.pair(shared), SaveOutcome::Partial);
-    ASSERT_EQ(session.recover(), SaveOutcome::Recovered);
-    EXPECT_EQ(agreed(session, shared, true), SaveOutcome::Failed);
-    EXPECT_EQ(session.pair(shared), SaveOutcome::Failed); // Later, nobody has agreed to anything.
-    EXPECT_EQ(session.conflicts.size(), 2U);
-    EXPECT_EQ(agreed(session, shared, false), SaveOutcome::Saved);
-
-    // A file that the session opened is compared all the same.
-    const auto opened = path("lab.trk");
-    ASSERT_EQ(interrupted(opened, 12), SaveOutcome::Partial);
-    Session third(opened);
-    ASSERT_EQ(third.pair(opened), SaveOutcome::Partial);
-    ASSERT_EQ(third.recover(), SaveOutcome::Recovered);
-    EXPECT_EQ(agreed(third, opened, false), SaveOutcome::Failed);
-    ASSERT_EQ(third.last.conflicts.size(), 1U);
-    EXPECT_EQ(third.last.conflicts.front().target, SaveTarget::Tracker);
-
-    // What the other save has already replaced is no known state of an opened file either.
-    ASSERT_TRUE(QFile::remove(path("lab.motrack")));
-    Session fourth(opened);
-    ASSERT_EQ(interrupted(opened, 13, PairedSaveProgress::StandardSaved), SaveOutcome::Partial);
-    ASSERT_EQ(fourth.pair(opened), SaveOutcome::Partial);
-    ASSERT_EQ(fourth.recover(), SaveOutcome::Recovered);
-    EXPECT_EQ(fourth.pair(opened), SaveOutcome::Failed);
-    EXPECT_EQ(fourth.conflicts.size(), 2U);
+    Session other(project);
+    other.setMass(mass);
+    const auto outcome = other.pair(standard,
+                                    {},
+                                    [&](auto progress)
+                                    {
+                                        if (progress == moment)
+                                            throw std::runtime_error("Interrupted.");
+                                    });
+    if (outcome != SaveOutcome::Partial)
+        throw std::runtime_error("Expected an interrupted save: " + other.last.diagnostic.toStdString());
 }
 
-TEST_F(SaveConflict, ABoundEditorFinishesAnInterruptedSaveAndThenSavesAsAgreed)
+TEST_F(SaveConflict, TheConsentAfterARecoveryIsForExactlyWhatItPutInPlace)
 {
     const auto shared = path("shared.trk");
-    Session other(path("lab.trk"));
-    other.setMass(11);
-    ASSERT_EQ(other.pair(shared,
-                         {},
-                         [](auto progress)
-                         {
-                             if (progress == PairedSaveProgress::RecoveryRecorded)
-                                 throw std::runtime_error("Interrupted.");
-                         }),
-              SaveOutcome::Partial);
-    auto input = motrack::prepareWorkspaceInput(path("lab.trk"));
-    auto workspace = std::make_shared<motrack::WorkspaceContext>();
-    const auto opened = motrack::adoptWorkspaceInput(workspace->session(), input);
-    motrack::MainWindow view(workspace, opened.documents.front());
-    ASSERT_TRUE(motrack::test::editMass(view, 5));
-    EXPECT_FALSE(view.saveTrackerProject(shared));
-    EXPECT_TRUE(view.saveTrackerProject(shared, true)) << view.statusBar()->currentMessage().toStdString();
-    EXPECT_DOUBLE_EQ(mass(path("shared.motrack")), 5);
+    const auto native = path("shared.motrack");
+    Session session(path("lab.trk"));
+    interruptOther(path("lab.trk"), shared, 11);
+    ASSERT_EQ(session.pair(shared), SaveOutcome::Partial);
+    ASSERT_EQ(session.recover(), SaveOutcome::Recovered);
+    const auto consent = session.recovered;
+    ASSERT_EQ(consent.size(), 2U);
+    EXPECT_EQ(consent.front().found, fileState(shared));
+    EXPECT_EQ(consent.back().found, fileState(native));
+    EXPECT_EQ(session.pair(shared), SaveOutcome::Failed); // Without it, nobody has agreed to anything.
+    EXPECT_EQ(session.conflicts.size(), 2U);
+    for (const auto& changed : {shared, native}) // Between the recovery and the save.
+    {
+        const auto before = bytes(changed);
+        changeOutside(changed);
+        EXPECT_EQ(session.pair(shared, consent), SaveOutcome::Failed);
+        EXPECT_EQ(bytes(changed), before + '\n');
+        put(changed, before);
+    }
+    EXPECT_EQ(session.pair(shared, consent), SaveOutcome::Saved);
+}
+
+TEST_F(SaveConflict, ThereIsNoConsentIfSomebodyElseFinishedTheInterruptedSave)
+{
+    const auto shared = path("shared.trk");
+    Session session(path("lab.trk"));
+    interruptOther(path("lab.trk"), shared, 11);
+    ASSERT_EQ(session.pair(shared), SaveOutcome::Partial);
+    ASSERT_EQ(motrack::recoverPairedDocuments(session.last.recoveryPath).status, PairedSaveStatus::Saved);
+    Session other(shared);
+    other.setMass(12);
+    ASSERT_EQ(other.pair(shared), SaveOutcome::Saved); // And went on working.
+    ASSERT_EQ(session.recover(), SaveOutcome::Recovered);
+    EXPECT_TRUE(session.recovered.empty());
+    EXPECT_EQ(session.pair(shared, session.recovered), SaveOutcome::Failed);
+    EXPECT_EQ(session.conflicts.size(), 2U);
+    EXPECT_DOUBLE_EQ(mass(path("shared.motrack")), 12);
+}
+
+TEST_F(SaveConflict, ThereIsNoConsentForFilesThatTheSessionOpenedOrSaved)
+{
+    const auto opened = path("lab.trk");
+    for (const auto moment : {PairedSaveProgress::RecoveryRecorded, PairedSaveProgress::StandardSaved})
+    {
+        SCOPED_TRACE(static_cast<int>(moment));
+        Session session(opened);
+        interruptOther(opened, opened, moment == PairedSaveProgress::StandardSaved ? 13 : 12, moment);
+        ASSERT_EQ(session.pair(opened), SaveOutcome::Partial);
+        const auto targets = session.model.documentCheckpoint(session.document).targets;
+        EXPECT_FALSE(targets->onlySeen(session.model.recoveryPath(session.source)));
+        ASSERT_EQ(session.recover(), SaveOutcome::Recovered);
+        EXPECT_TRUE(session.recovered.empty());
+        EXPECT_EQ(session.pair(opened, session.recovered), SaveOutcome::Failed);
+        EXPECT_EQ(session.conflicts.size(), 2U);
+        ASSERT_TRUE(QFile::remove(path("lab.motrack")));
+    }
+
+    // The session opened the native file, and has only seen the Tracker file beside it.
+    const auto native = project("mixed.motrack");
+    Session session(native);
+    interruptOther(opened, path("mixed.trk"), 14);
+    ASSERT_EQ(session.pair(path("mixed.trk")), SaveOutcome::Partial);
+    ASSERT_EQ(session.recover(), SaveOutcome::Recovered);
+    ASSERT_EQ(session.recovered.size(), 1U);
+    EXPECT_EQ(session.recovered.front().target, SaveTarget::Tracker);
+    EXPECT_EQ(session.pair(path("mixed.trk"), session.recovered), SaveOutcome::Failed);
+    EXPECT_DOUBLE_EQ(mass(native), 14);
 }
 
 TEST_F(SaveConflict, AGroupKnowsWhatItsAdoptedDocumentsOpenedAndSaved)
@@ -1550,6 +1569,158 @@ TEST_F(SaveConflict, TheAdviceForARefusedPairKeepsTheWork)
     EXPECT_NE(bytes(path("new.trk")), oldStandard);
     EXPECT_DOUBLE_EQ(mass(path("new.motrack")), 7);
     EXPECT_EQ(std::pair(bytes(standard), bytes(path("lab.motrack"))), kept);
+}
+
+/// Answers the questions about saving, and records the one about an interrupted save.
+class AnswerRecovery
+{
+  public:
+    explicit AnswerRecovery(bool agree)
+    {
+        QObject::connect(&m_Timer,
+                         &QTimer::timeout,
+                         [this, agree]
+                         {
+                             auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                             if (!dialog)
+                                 return;
+                             const bool recovery = dialog->windowTitle() == "Finish interrupted save?";
+                             if (recovery)
+                             {
+                                 text = dialog->text();
+                                 standard = dialog->standardButton(dialog->defaultButton());
+                                 if (whileOpen)
+                                     std::exchange(whileOpen, nullptr)();
+                             }
+                             dialog->button(recovery && !agree ? QMessageBox::Cancel : QMessageBox::Yes)->click();
+                         });
+        m_Timer.start(1);
+    }
+
+    QString text;
+    QMessageBox::StandardButton standard = QMessageBox::NoButton;
+    std::function<void()> whileOpen;
+
+  private:
+    QTimer m_Timer;
+};
+
+TEST_F(SaveConflict, TheWindowSaysWhoseInterruptedSaveWouldBeReplaced)
+{
+    for (const bool bound : {false, true})
+    {
+        for (const bool group : {false, true})
+        {
+            if (group && !bound)
+                continue; // That editor asks for one experiment of an archive.
+            SCOPED_TRACE(bound);
+            SCOPED_TRACE(group);
+            const auto name = QString("shared%1%2").arg(bound).arg(group);
+            const QString suffix = group ? ".trz" : ".trk";
+            const auto source = group ? path("group.trz") : path("lab.trk");
+            const auto savedMass = [&](const QString& file)
+            {
+                return group ? motrack::test::reduced(motrack::readArchiveGroup(file).members.front().document.project)
+                                   .pointMasses.front()
+                                   .mass
+                             : mass(file);
+            };
+            const auto shared = path(name + suffix);
+            const auto native = path(name + ".motrack");
+            auto workspace = std::make_shared<motrack::WorkspaceContext>();
+            std::unique_ptr<motrack::MainWindow> view;
+            if (bound)
+            {
+                auto input = motrack::prepareWorkspaceInput(source);
+                const auto opened = motrack::adoptWorkspaceInput(workspace->session(), input);
+                view = std::make_unique<motrack::MainWindow>(workspace, opened.documents.front());
+            }
+            else
+            {
+                view = std::make_unique<motrack::MainWindow>();
+                ASSERT_TRUE(view->loadProject(source));
+            }
+            ASSERT_TRUE(motrack::test::editMass(*view, 5));
+            interruptOther(source, shared, 11);
+            EXPECT_FALSE(view->saveTrackerProject(shared));
+
+            // Cancel is the default and changes nothing.
+            const auto before = files();
+            {
+                AnswerRecovery answer(false);
+                EXPECT_FALSE(view->saveCurrentWorkspace());
+                EXPECT_TRUE(answer.text.contains("an interrupted save of " + name + suffix)) << answer.text.toStdString();
+                EXPECT_TRUE(answer.text.contains("replaces it")) << answer.text.toStdString();
+                EXPECT_EQ(answer.standard, QMessageBox::Cancel);
+            }
+            EXPECT_EQ(files(), before);
+            EXPECT_TRUE(view->isWindowModified());
+
+            // A MoTrack copy needs no recovery.
+            EXPECT_TRUE(view->saveWorkspace(path(name + "-copy.motrack")));
+            // As the question says: another name keeps both. It finishes the other save, so the ordinary question comes.
+            {
+                AnswerRecovery answer(true);
+                saveAs(*view, "saveTrackerProject", path(name + "-mine" + suffix));
+                EXPECT_TRUE(answer.text.startsWith("Recover the saved files")) << answer.text.toStdString();
+                EXPECT_EQ(answer.standard, QMessageBox::Yes);
+            }
+            EXPECT_FALSE(view->isWindowModified()) << view->statusBar()->currentMessage().toStdString();
+            EXPECT_DOUBLE_EQ(savedMass(native), 11);
+            EXPECT_DOUBLE_EQ(savedMass(path(name + "-mine.motrack")), 5);
+            ASSERT_TRUE(motrack::test::editMass(*view, 6));
+            EXPECT_TRUE(view->saveCurrentWorkspace());
+            EXPECT_DOUBLE_EQ(savedMass(path(name + "-mine.motrack")), 6);
+            EXPECT_DOUBLE_EQ(savedMass(native), 11);
+        }
+    }
+}
+
+TEST_F(SaveConflict, TheAnswerAboutAnInterruptedSaveDoesNotCoverNewerWork)
+{
+    for (const bool bound : {false, true})
+    {
+        for (const bool meanwhile : {false, true})
+        {
+            SCOPED_TRACE(bound);
+            SCOPED_TRACE(meanwhile);
+            const auto name = QString("shared%1%2").arg(bound).arg(meanwhile);
+            const auto shared = path(name + ".trk");
+            auto workspace = std::make_shared<motrack::WorkspaceContext>();
+            std::unique_ptr<motrack::MainWindow> view;
+            if (bound)
+            {
+                auto input = motrack::prepareWorkspaceInput(path("lab.trk"));
+                const auto opened = motrack::adoptWorkspaceInput(workspace->session(), input);
+                view = std::make_unique<motrack::MainWindow>(workspace, opened.documents.front());
+            }
+            else
+            {
+                view = std::make_unique<motrack::MainWindow>();
+                ASSERT_TRUE(view->loadProject(path("lab.trk")));
+            }
+            ASSERT_TRUE(motrack::test::editMass(*view, 5));
+            interruptOther(path("lab.trk"), shared, 11);
+            EXPECT_FALSE(view->saveTrackerProject(shared));
+            AnswerRecovery answer(true);
+            if (meanwhile) // The other window finishes its save while the question is open, and saves again.
+                answer.whileOpen = [&]
+                {
+                    const auto records = QDir(path({})).entryList({'.' + name + ".*"}, QDir::Files | QDir::Hidden);
+                    for (const auto& file : records)
+                        (void)motrack::recoverPairedDocuments(path(file));
+                    Session other(shared);
+                    other.setMass(12);
+                    ASSERT_EQ(other.pair(shared), SaveOutcome::Saved);
+                };
+            EXPECT_EQ(view->saveCurrentWorkspace(), !meanwhile);
+            EXPECT_TRUE(answer.text.contains("Another window or an earlier session")) << answer.text.toStdString();
+            EXPECT_DOUBLE_EQ(mass(path(name + ".motrack")), meanwhile ? 12 : 5);
+            EXPECT_EQ(view->isWindowModified(), meanwhile);
+            if (meanwhile)
+                EXPECT_TRUE(view->statusBar()->currentMessage().contains(name + ".trk has changed since"));
+        }
+    }
 }
 
 TEST_F(SaveConflict, TheFileDialogsMayChooseTheNameOfADeletedFile)

@@ -175,14 +175,14 @@ DocumentSession::SaveCheckpoint MainWindow::viewCheckpoint() const
     return m_Workspace ? m_Workspace->session().documentCheckpoint(m_WorkspaceDocument) : m_Session.saveCheckpoint();
 }
 
-bool MainWindow::recoverBoundWorkspace()
+std::optional<std::vector<TargetConflict>> MainWindow::recoverBoundWorkspace()
 {
     const auto workspace = m_Workspace; // Survives destruction of the view inside the nested event loop.
     auto pending = workspace->session().beginRecovery(m_WorkspaceDocument);
     if (!pending)
     {
         statusBar()->showMessage(tr("The workspace already has two pending saves. Wait for one to finish."));
-        return false;
+        return std::nullopt;
     }
     const auto request = std::make_shared<WorkspaceRecoveryRequest>(std::move(*pending));
     m_SaveCancelled = request->operation.cancelled;
@@ -201,16 +201,18 @@ bool MainWindow::recoverBoundWorkspace()
     // Every completion reaches its retained source, even after its view was closed or destroyed.
     workspace->notifySourceChanged(request->operation.source, true);
     if (!alive)
-        return false;
+        return std::nullopt;
     delete progress;
     finishSaving();
     setWindowModified(viewModified());
     if (outcome != SaveOutcome::Recovered)
     {
         statusBar()->showMessage(tr("Could not finish the interrupted save: %1").arg(result.diagnostic));
-        return false;
+        return std::nullopt;
     }
-    return !cancelled;
+    if (cancelled)
+        return std::nullopt;
+    return viewCheckpoint().targets->recoveryConsent(result.recovered);
 }
 
 bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recoverPending, bool nameChosen)
@@ -226,6 +228,7 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
         return false;
     }
     const bool recovering = paired && !viewRecoveryPath().isEmpty();
+    std::vector<TargetConflict> consent;
     if (recovering)
     {
         if (!recoverPending)
@@ -233,18 +236,19 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
             statusBar()->showMessage(tr("Finish the interrupted save before saving this project again."));
             return false;
         }
-        if (!recoverBoundWorkspace())
+        auto finished = recoverBoundWorkspace();
+        if (!finished)
             return false;
+        consent = *std::move(finished);
     }
     const auto workspace = m_Workspace;
-    auto pending = workspace->session().beginSave(m_WorkspaceDocument);
+    auto pending = workspace->session().beginSave(m_WorkspaceDocument, std::move(consent));
     if (!pending)
     {
         statusBar()->showMessage(tr("The workspace already has two pending saves. Wait for one to finish."));
         return false;
     }
     pending->nameChosen = nameChosen;
-    pending->afterRecovery = recovering;
     const auto request = std::make_shared<WorkspaceSaveRequest>(std::move(*pending));
     m_SaveCancelled = request->operation.cancelled;
     m_Saving = true;

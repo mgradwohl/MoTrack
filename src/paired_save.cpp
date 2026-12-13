@@ -804,7 +804,7 @@ class PairTargets
     /// An interrupted save of somebody else is in the way, and this session can get the two paths as its own now. Once
     /// that save is finished, the files hold work that this session never saw. What is there before it lets the next
     /// save notice that.
-    void rememberFound(const std::atomic_bool* cancelled) const
+    void rememberFound(const QString& recoveryPath, const std::atomic_bool* cancelled) const
     {
         for (const auto& file : m_Files)
         {
@@ -812,7 +812,7 @@ class PairTargets
                 continue;
             auto found = readTargetState(file.physical, cancelled);
             m_Expectation.targets->add(file.target,
-                                       {.path = file.path, .place = file.physical, .state = std::move(found), .onlySeen = true});
+                                       {.path = file.path, .place = file.physical, .state = std::move(found), .seenAt = recoveryPath});
         }
     }
 
@@ -889,8 +889,7 @@ class PairTargets
 
     [[nodiscard]] std::vector<TargetState> knownStates(const File& file) const
     {
-        return m_Expectation.targets ? m_Expectation.targets->known(file.target, file.path, file.physical, !m_Expectation.afterRecovery)
-                                     : std::vector<TargetState>{};
+        return m_Expectation.targets ? m_Expectation.targets->known(file.target, file.path, file.physical) : std::vector<TargetState>{};
     }
 
     /// Whether the recovery record in `result` is the one of this save.
@@ -957,7 +956,7 @@ PairedSaveResult writePairedSnapshot(const QString& standardPath,
         if (present(recoveryPath))
         {
             result.recoveryPath = recoveryPath;
-            PairTargets(expectation, target, result).rememberFound(cancelled);
+            PairTargets(expectation, target, result).rememberFound(*result.recoveryIdentity, cancelled);
             result.transactionId = readRecord(recoveryPath, parent).transactionId;
             throw ProjectError("Resolve the previous paired save before replacing either output.");
         }
@@ -1209,6 +1208,15 @@ PairedSaveResult recoverPairedDocuments(const QString& recoveryPath,
         require(!present(otherRecordPath(result.recoveryPath)), "Two recovery records claim this project; no output was replaced.");
         PairReadings readings;
         commitPair(record, result, readings, cancelled, observer);
+        const auto finished = [](SaveTarget target, const QString& path, const Output& output)
+        {
+            return TargetConflict{.target = target,
+                                  .path = path,
+                                  .change = TargetChange::Changed,
+                                  .found = {.kind = TargetState::Kind::File, .contents = output.after}};
+        };
+        result.recovered = {finished(SaveTarget::Tracker, result.standardPath, record.outputs[0]),
+                            finished(SaveTarget::Native, result.nativePath, record.outputs[1])};
     }
     catch (const Cancelled& error)
     {

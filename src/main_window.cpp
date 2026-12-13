@@ -2785,12 +2785,23 @@ bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path, bool nameCho
     if (checkpoint.identity != viewCheckpoint().identity)
         return false;
     const bool recovery = !viewRecoveryPath().isEmpty();
-    if (recovery && askSaveQuestion(this,
-                                    tr("Finish interrupted save?"),
-                                    tr("Recover the saved files, then save your current edits to both project files?"),
-                                    QMessageBox::Yes | QMessageBox::Cancel,
-                                    QMessageBox::Yes) != QMessageBox::Yes)
-        return false;
+    if (recovery)
+    {
+        // Saving over somebody else's work needs a question that says so. With another name, both are kept.
+        const auto others = checkpoint.targets->onlySeen(viewRecoveryPath());
+        const bool replaces = others && sameLocalFile(*others, detail::filePlace(destination));
+        const auto text = replaces ? tr("Another window or an earlier session left an interrupted save of %1. Finishing it restores that "
+                                        "work, and saving then replaces it with your current edits. To keep both, cancel and use Save "
+                                        "Tracker project… with another name.")
+                                         .arg(QFileInfo(*others).fileName())
+                                   : tr("Recover the saved files, then save your current edits to both project files?");
+        if (askSaveQuestion(this,
+                            tr("Finish interrupted save?"),
+                            text,
+                            QMessageBox::Yes | QMessageBox::Cancel,
+                            replaces ? QMessageBox::Cancel : QMessageBox::Yes) != QMessageBox::Yes)
+            return false;
+    }
     const auto current = viewCheckpoint();
     if (checkpoint.identity != current.identity || checkpoint.recoveryTransactions != current.recoveryTransactions)
         return false;
@@ -2862,18 +2873,20 @@ bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending, bo
          document = viewDocument()]
         {
             WorkResult result;
+            std::vector<TargetConflict> consent;
             if (!pending.isEmpty())
             {
                 result.recovery = recoverPairedDocuments(pending, cancelled.get(), {}, expectedTransaction);
                 if (result.recovery->status != PairedSaveStatus::Saved && result.recovery->status != PairedSaveStatus::RecoveryNotNeeded)
                     return result;
+                consent = targets->recoveryConsent(result.recovery->recovered);
             }
             result.saved = writePairedDocuments(path,
                                                 document,
                                                 sourcePath,
                                                 cancelled.get(),
                                                 {},
-                                                {.targets = targets, .nameChosen = nameChosen, .afterRecovery = !pending.isEmpty()});
+                                                {.targets = targets, .consent = std::move(consent), .nameChosen = nameChosen});
             return result;
         }));
     // The modal progress window permits cancellation while ordinary document input stays blocked.

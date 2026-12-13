@@ -61,8 +61,9 @@ struct KnownTarget
     QString path;  ///< Absolute, as the session names it. It can go through links.
     QString place; ///< Where it led when the state was taken (`detail::filePlace`).
     TargetState state = {};
-    /// The session never opened or saved this file. It only saw it when somebody else's interrupted save stopped it there.
-    bool onlySeen = false;
+    /// The recovery record of somebody else's interrupted save, if the session only saw this file when that save stopped
+    /// it there. Empty for a file that the session opened or saved.
+    QString seenAt = {};
 };
 
 /// The state of a source, before it is read. Take it before reading and not after: then it never describes content that
@@ -105,9 +106,15 @@ class SaveTargets
     }
     /// The states in which this session may replace a file. Empty if the session knows nothing about it, as for
     /// Save As to another file. `place` is where `path` leads now. This can ask the file system whether two names are
-    /// one file. `withSeen`: also states of files that the session has only seen.
-    [[nodiscard]] std::vector<TargetState>
-    known(model::SaveTarget target, const QString& path, const QString& place, bool withSeen = true) const;
+    /// one file.
+    [[nodiscard]] std::vector<TargetState> known(model::SaveTarget target, const QString& path, const QString& place) const;
+    /// The Tracker file of the interrupted save with this recovery record, if the session has only seen it. Then that save
+    /// is the work of another window or of an earlier session. It asks no file system.
+    [[nodiscard]] std::optional<QString> onlySeen(const QString& recoveryPath) const;
+    /// The consent that the user gave by agreeing to finish such a save and then to save over it: `recovered` is what that
+    /// recovery put in place (PairedSaveResult::recovered). Empty if the session opened or saved the Tracker file, and
+    /// without a native file that it opened or saved, because the user was not asked about those.
+    [[nodiscard]] std::vector<TargetConflict> recoveryConsent(std::vector<TargetConflict> recovered) const;
     /// One more state that the target can have without a change by somebody else.
     void add(model::SaveTarget target, KnownTarget known);
     /// The session wrote this. It replaces what was known about this file. Other files that the session opened or saved
@@ -134,9 +141,6 @@ struct SaveExpectation
     /// The user has just chosen the name in a file dialog. Then a file that is gone refuses nothing, because nothing can
     /// be lost. A file that changed still does: the dialog asks whether to replace it, but not whose work it holds.
     bool nameChosen = false;
-    /// The user has just agreed to finish an interrupted save and then to save over its files. So it does not matter that
-    /// this changed a file that the session has only seen. A file that the session opened or saved is still compared.
-    bool afterRecovery = false;
 };
 
 /// The conflict of a target in state `found`, if that is none of the `known` states. An unchecked state is never known.

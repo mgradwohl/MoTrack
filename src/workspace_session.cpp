@@ -245,6 +245,7 @@ DocumentSession::SaveCheckpoint WorkspaceSession::documentCheckpoint(QUuid id) c
     checkpoint.recoveryTransactions = source.recoveryTransactions;
     checkpoint.nativeInvalidation = source.nativeInvalidation;
     checkpoint.trackerInvalidation = source.trackerInvalidation;
+    checkpoint.targets = source.targets;
     return checkpoint;
 }
 
@@ -533,7 +534,7 @@ namespace
 {
 SaveExpectation expectation(const WorkspaceSaveRequest& request, const std::shared_ptr<SaveTargets>& targets)
 {
-    return {.targets = targets, .consent = request.consent, .nameChosen = request.nameChosen, .afterRecovery = request.afterRecovery};
+    return {.targets = targets, .consent = request.consent, .nameChosen = request.nameChosen};
 }
 } // namespace
 
