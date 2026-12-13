@@ -125,6 +125,7 @@
     <message><source>%1: %2 is next to it and may have newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: %2 ligger bredvid och kan innehålla nyare arbete.</translation></message>
     <message><source>%1 is next to this Tracker file and may have newer work. Which one do you want to open?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 ligger bredvid den här Tracker-filen och kan innehålla nyare arbete. Vilken vill du öppna?</translation></message>
     <message><source>Open %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Öppna %1</translation></message>
+    <message><source>Saved projects keep them unchanged; their names may show the author's folder or user names.</source><translation type="unfinished"></translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -387,6 +388,9 @@
     <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Om du ersätter %1 går de ändringarna förlorade.</translation></message>
     <message><source>Save &amp;as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Spara so&amp;m…</translation></message>
     <message><source>An earlier save of %1 was interrupted. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">En tidigare sparning av %1 avbröts. Spara ditt arbete under ett annat namn.</translation></message>
+    <message><source>MoTrack cannot read the copy of the original Tracker file kept in this project (%1) Its saved measurements are shown unchanged.</source><translation type="unfinished"></translation></message>
+    <message><source>An earlier MoTrack read the Tracker file's frame shift, calibration keys, frame data or mass unit differently, and the measurements it saved could not be updated safely. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
+    <message><source>The links to this project's Tracker tracks could not be restored. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
@@ -506,6 +510,7 @@
     <message><source>Some of this track's data was lost, so it is hidden. Its remaining data stays in the file.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">En del av spårets data har förlorats, så det är dolt. Dess återstående data finns kvar i filen.</translation></message>
     <message><source>Track with lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Spår med förlorade data</translation></message>
     <message><source>%1 (data lost)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (förlorade data)</translation></message>
+    <message><source>It refers to a deleted track.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Det hänvisar till ett borttaget spår.</translation></message>
   </context>
   <context>
     <name>LostDataText</name>
@@ -549,6 +554,10 @@
     <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Ett annat experiment i projektets originalfil har förlorat data, så MoTrack lämnar den filen oförändrad. Tracker-export är inte tillgänglig.</translation></message>
     <message><source>MoTrack keeps the original file, %1, unchanged, so that nothing more of it is lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack lämnar originalfilen, %1, oförändrad så att inget mer av den går förlorat.</translation></message>
     <message><source>Save asks for a new name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">”Spara” frågar efter ett nytt namn.</translation></message>
+    <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Ett annat experiment i projektets originalfil har förlorat data, så MoTrack lämnar den filen oförändrad.</translation></message>
+    <message><source>This project's file was changed outside MoTrack, so its values may be wrong.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Projektets fil har ändrats utanför MoTrack, så dess värden kan vara felaktiga.</translation></message>
+    <message><source>Some of this project's saved data was lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">En del av projektets sparade data har förlorats.</translation></message>
+    <message><source>MoTrack cannot restore lost data.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack kan inte återställa förlorade data.</translation></message>
   </context>
   <context>
     <name>Vector</name>

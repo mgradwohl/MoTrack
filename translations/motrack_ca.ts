@@ -125,6 +125,7 @@
     <message><source>%1: %2 is next to it and may have newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: %2 és al costat i pot tenir feina més recent.</translation></message>
     <message><source>%1 is next to this Tracker file and may have newer work. Which one do you want to open?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 és al costat d'aquest fitxer de Tracker i pot tenir feina més recent. Quin voleu obrir?</translation></message>
     <message><source>Open %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Obre %1</translation></message>
+    <message><source>Saved projects keep them unchanged; their names may show the author's folder or user names.</source><translation type="unfinished"></translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -387,6 +388,9 @@
     <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Si substituïu %1, es perdran aquests canvis.</translation></message>
     <message><source>Save &amp;as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Anomena i desa &amp;com a…</translation></message>
     <message><source>An earlier save of %1 was interrupted. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">S'ha interromput un desament anterior de %1. Deseu la vostra feina amb un altre nom.</translation></message>
+    <message><source>MoTrack cannot read the copy of the original Tracker file kept in this project (%1) Its saved measurements are shown unchanged.</source><translation type="unfinished"></translation></message>
+    <message><source>An earlier MoTrack read the Tracker file's frame shift, calibration keys, frame data or mass unit differently, and the measurements it saved could not be updated safely. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
+    <message><source>The links to this project's Tracker tracks could not be restored. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
@@ -506,6 +510,7 @@
     <message><source>Some of this track's data was lost, so it is hidden. Its remaining data stays in the file.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">S'han perdut part de les dades d'aquesta trajectòria, de manera que està amagada. Les dades restants es conserven al fitxer.</translation></message>
     <message><source>Track with lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Trajectòria amb dades perdudes</translation></message>
     <message><source>%1 (data lost)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (dades perdudes)</translation></message>
+    <message><source>It refers to a deleted track.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Fa referència a una trajectòria suprimida.</translation></message>
   </context>
   <context>
     <name>LostDataText</name>
@@ -549,6 +554,10 @@
     <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Un altre experiment del fitxer original d'aquest projecte ha perdut dades, de manera que MoTrack manté aquest fitxer sense canvis. L'exportació a Tracker no està disponible.</translation></message>
     <message><source>MoTrack keeps the original file, %1, unchanged, so that nothing more of it is lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack manté sense canvis el fitxer original, %1, perquè no se'n perdi res més.</translation></message>
     <message><source>Save asks for a new name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">En desar, es demanarà un nom nou.</translation></message>
+    <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Un altre experiment del fitxer original d'aquest projecte ha perdut dades, de manera que MoTrack manté aquest fitxer sense canvis.</translation></message>
+    <message><source>This project's file was changed outside MoTrack, so its values may be wrong.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">El fitxer d'aquest projecte s'ha modificat fora de MoTrack, de manera que els seus valors poden ser incorrectes.</translation></message>
+    <message><source>Some of this project's saved data was lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">S'han perdut part de les dades desades d'aquest projecte.</translation></message>
+    <message><source>MoTrack cannot restore lost data.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack no pot restaurar les dades perdudes.</translation></message>
   </context>
   <context>
     <name>Vector</name>

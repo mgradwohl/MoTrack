@@ -125,6 +125,7 @@
     <message><source>%1: %2 is next to it and may have newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: 옆에 %2이(가) 있으며 더 최신 작업이 들어 있을 수 있습니다.</translation></message>
     <message><source>%1 is next to this Tracker file and may have newer work. Which one do you want to open?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">이 Tracker 파일 옆에 %1이(가) 있으며 더 최신 작업이 들어 있을 수 있습니다. 어느 것을 여시겠습니까?</translation></message>
     <message><source>Open %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 열기</translation></message>
+    <message><source>Saved projects keep them unchanged; their names may show the author's folder or user names.</source><translation type="unfinished"></translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -387,6 +388,9 @@
     <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1을(를) 바꾸면 해당 변경 내용이 손실됩니다.</translation></message>
     <message><source>Save &amp;as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">다른 이름으로 저장(&amp;A)…</translation></message>
     <message><source>An earlier save of %1 was interrupted. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1의 이전 저장이 중단되었습니다. 작업을 다른 이름으로 저장하세요.</translation></message>
+    <message><source>MoTrack cannot read the copy of the original Tracker file kept in this project (%1) Its saved measurements are shown unchanged.</source><translation type="unfinished"></translation></message>
+    <message><source>An earlier MoTrack read the Tracker file's frame shift, calibration keys, frame data or mass unit differently, and the measurements it saved could not be updated safely. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
+    <message><source>The links to this project's Tracker tracks could not be restored. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
@@ -506,6 +510,7 @@
     <message><source>Some of this track's data was lost, so it is hidden. Its remaining data stays in the file.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">이 트랙의 데이터 일부가 손실되었으므로 숨겨집니다. 남은 데이터는 파일에 그대로 보관됩니다.</translation></message>
     <message><source>Track with lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">데이터가 손실된 트랙</translation></message>
     <message><source>%1 (data lost)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (데이터 손실)</translation></message>
+    <message><source>It refers to a deleted track.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">삭제된 트랙을 참조합니다.</translation></message>
   </context>
   <context>
     <name>LostDataText</name>
@@ -549,6 +554,10 @@
     <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">이 프로젝트의 원본 파일에 있는 다른 실험의 데이터가 손실되었으므로 MoTrack은 그 파일을 변경하지 않고 보존합니다. Tracker 내보내기를 사용할 수 없습니다.</translation></message>
     <message><source>MoTrack keeps the original file, %1, unchanged, so that nothing more of it is lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">더 이상 손실되지 않도록 MoTrack은 원본 파일 %1을(를) 변경하지 않고 보존합니다.</translation></message>
     <message><source>Save asks for a new name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">저장할 때 새 이름을 묻습니다.</translation></message>
+    <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">이 프로젝트의 원본 파일에 있는 다른 실험의 데이터가 손실되었으므로 MoTrack은 그 파일을 변경하지 않고 보존합니다.</translation></message>
+    <message><source>This project's file was changed outside MoTrack, so its values may be wrong.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">이 프로젝트의 파일이 MoTrack 외부에서 변경되었으므로 값이 틀릴 수 있습니다.</translation></message>
+    <message><source>Some of this project's saved data was lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">이 프로젝트에 저장된 데이터 일부가 손실되었습니다.</translation></message>
+    <message><source>MoTrack cannot restore lost data.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack은 손실된 데이터를 복원할 수 없습니다.</translation></message>
   </context>
   <context>
     <name>Vector</name>

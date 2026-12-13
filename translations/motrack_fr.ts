@@ -248,6 +248,9 @@
     <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Si vous remplacez %1, ces modifications seront perdues.</translation></message>
     <message><source>Save &amp;as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Enregistrer &amp;sous…</translation></message>
     <message><source>An earlier save of %1 was interrupted. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Un enregistrement précédent de %1 a été interrompu. Enregistrez votre travail sous un autre nom.</translation></message>
+    <message><source>MoTrack cannot read the copy of the original Tracker file kept in this project (%1) Its saved measurements are shown unchanged.</source><translation type="unfinished"></translation></message>
+    <message><source>An earlier MoTrack read the Tracker file's frame shift, calibration keys, frame data or mass unit differently, and the measurements it saved could not be updated safely. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
+    <message><source>The links to this project's Tracker tracks could not be restored. Measurements are unchanged.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Les liens vers les pistes Tracker de ce projet n’ont pas pu être restaurés. Les mesures sont inchangées.</translation></message>
   </context>
   <context>
     <name>PositionPlot</name>
@@ -858,6 +861,10 @@
         <translatorcomment>Machine translation; review before marking finished.</translatorcomment>
         <translation type="unfinished">Ouvrir %1</translation>
     </message>
+    <message>
+        <source>Saved projects keep them unchanged; their names may show the author's folder or user names.</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 
 <context>
@@ -1187,6 +1194,7 @@
     <message><source>Some of this track's data was lost, so it is hidden. Its remaining data stays in the file.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Une partie des données de cette trajectoire a été perdue ; elle est donc masquée. Ses données restantes sont conservées dans le fichier.</translation></message>
     <message><source>Track with lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Trajectoire avec des données perdues</translation></message>
     <message><source>%1 (data lost)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (données perdues)</translation></message>
+    <message><source>It refers to a deleted track.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Elle fait référence à une piste supprimée.</translation></message>
   </context>
   <context>
     <name>LostDataText</name>
@@ -1230,6 +1238,10 @@
     <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Une autre expérience du fichier d’origine de ce projet a perdu des données ; MoTrack conserve donc ce fichier inchangé. L’export Tracker est indisponible.</translation></message>
     <message><source>MoTrack keeps the original file, %1, unchanged, so that nothing more of it is lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack conserve le fichier d’origine, %1, inchangé, afin que rien de plus n’en soit perdu.</translation></message>
     <message><source>Save asks for a new name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">L’enregistrement demande un nouveau nom.</translation></message>
+    <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Une autre expérience du fichier d’origine de ce projet a perdu des données ; MoTrack conserve donc ce fichier inchangé.</translation></message>
+    <message><source>This project's file was changed outside MoTrack, so its values may be wrong.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Le fichier de ce projet a été modifié en dehors de MoTrack ; ses valeurs peuvent donc être fausses.</translation></message>
+    <message><source>Some of this project's saved data was lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Une partie des données enregistrées de ce projet a été perdue.</translation></message>
+    <message><source>MoTrack cannot restore lost data.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack ne peut pas restaurer les données perdues.</translation></message>
   </context>
   <context>
     <name>Vector</name>

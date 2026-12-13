@@ -917,8 +917,8 @@ from subsequent external media replacement. The original movie bytes are never r
 media, an incomplete/nonconstant index or unsupported edits preserve an existing destination.
 
 Local tests edit, undo/redo, native save/reopen, remove the original project/directory, relocate media,
-export, reimport and edit again. The desktop test uses the real background indexer and paired save,
-then reopens the native companion and saves another mass edit. The corpus probe also uses the real
+export, reimport and edit again. The desktop test uses the real background indexer, saves a `.motrack`,
+reopens it and saves another mass edit. The corpus probe also uses the real
 native decoder; independent XML and movie-byte oracles allow only the requested mass, mark and path.
 The edited linked-movie case passed actual Tracker load/save/fresh reopen and native reimport at
 `b9ca22d593f961a5a1e0b996d1a573f00f34a04d`, Linux job 128866258456 in
@@ -974,9 +974,9 @@ members retain their existing preservation contract. The selected XML may change
 movie adapter's mass/mark/clip-range and existing calibration limits. Native close/reopen and removal of the original input do
 not break the owned archive or index. Both root and nested selected-member paths are covered.
 
-The desktop regression edits mass and clip settings, uses undo/redo and ordinary paired Save, removes
-the original input, reopens the native companion, saves again and opens the edited standard archive.
-It displays the original final movie frame and checks every untouched member. Missing/changed extracted
+The desktop regression edits mass and clip settings, uses undo/redo and ordinary Save, removes
+the original input, reopens the `.motrack` file, saves again and opens it once more.
+It displays the original final movie frame and checks that the original archive is kept byte for byte. Missing/changed extracted
 movies, incomplete indexes and cancellation preserve the existing output.
 
 The [mixed movie/image archive corpus](../tests/corpus/README.md#existing-movie-archive-round-trips)
@@ -1099,7 +1099,7 @@ mixed-tab archives. Six scenarios run through linked TRK, existing TRZ, interrup
 TRZ and portable TRZ for each media kind (48 modes). Full XML, untouched compressed ZIP records,
 all media bytes, independent image/calibrated components, selection, created-track appearance and
 native reimport are checked. The desktop regression creates, renames and draws a vector, deletes it,
-undoes/redoes, saves both files and opens the native companion again. All 48 modes passed actual
+undoes/redoes, saves a `.motrack` and opens it again. All 48 modes passed actual
 Tracker first-draw/load/save/fresh-JVM reopen in [PR #145](https://github.com/mgradwohl/MoTrack/pull/145),
 reviewed at `23b3a10`, with all six checks and 95.83% combined C++ line coverage passing in
 [CI 42620528465](https://github.com/mgradwohl/MoTrack/actions/runs/42620528465).
