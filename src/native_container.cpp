@@ -419,7 +419,12 @@ std::optional<quint64> findData(QIODevice& input, const DirectoryEntry& item, qu
     const auto extra = readAt(input, extraOffset, static_cast<qsizetype>(extraSize), cancelled);
     quint64 stored = number<quint32>(*header, 18);
     quint64 size = number<quint32>(*header, 22);
-    if (!extra || !readExtraFields(*extra, {&size, &stored}).valid)
+    if (!extra)
+    {
+        return std::nullopt;
+    }
+    const auto fields = readExtraFields(*extra, {&size, &stored});
+    if (!fields.valid || fields.encrypted)
     {
         return std::nullopt;
     }
@@ -470,7 +475,9 @@ QByteArray readContent(QIODevice& input, const ContainerEntry& entry, const std:
         refuse(DAMAGED_PROJECT);
     }
     auto bytes = readNeeded(input, static_cast<quint64>(*entry.dataPosition), static_cast<qsizetype>(entry.size), cancelled);
-    require(crc32(bytes) == entry.crc32, DAMAGED_PROJECT);
+    const auto crc = crc32(bytes);
+    requireRunning(cancelled); // The CRC-32 of 128 MiB takes a moment.
+    require(crc == entry.crc32, DAMAGED_PROJECT);
     return bytes;
 }
 

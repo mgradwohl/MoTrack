@@ -100,7 +100,7 @@ class SparseDevice final : public QIODevice
             return -1;
         }
         const auto start = pos();
-        const auto count = std::min(maximum, length - start);
+        const auto count = (std::min)(maximum, length - start);
         if (count <= 0)
         {
             return 0;
@@ -113,8 +113,8 @@ class SparseDevice final : public QIODevice
         }
         for (; piece != pieces.end() && piece->first < start + count; ++piece)
         {
-            const auto first = std::max(start, piece->first);
-            const auto last = std::min(start + count, piece->first + piece->second.size());
+            const auto first = (std::max)(start, piece->first);
+            const auto last = (std::min)(start + count, piece->first + piece->second.size());
             if (first < last)
             {
                 std::memcpy(
@@ -922,6 +922,12 @@ TEST(NativeContainer, AWrongLocalHeaderDamagesOnlyItsEntry)
         {.name = "length of the extra fields", .form = Descriptor::None, .change = [](Member& item) { item.local.extraSize = 5; }},
         {.name = "longest extra fields", .form = Descriptor::None, .change = [](Member& item) { item.local.extraSize = 0xffff; }},
         {.name = "broken extra fields", .form = Descriptor::None, .change = [](Member& item) { item.local.extra = "abc"; }},
+        {.name = "strong encryption field",
+         .form = Descriptor::None,
+         .change = [](Member& item) { item.local.extra = extraField(0x0017, "12345678"); }},
+        {.name = "AES field",
+         .form = Descriptor::ShortSigned,
+         .change = [](Member& item) { item.local.extra = extraField(0x9901, "1234567"); }},
         {.name = "needless ZIP64 number", .form = Descriptor::None, .change = [](Member& item) { item.local.extra = zip64Field({7}); }},
         {.name = "descriptor CRC-32",
          .form = Descriptor::Short,
@@ -1394,9 +1400,16 @@ la_ssize_t addBlock(archive* /*writer*/, void* context, const void* data, std::s
     return static_cast<la_ssize_t>(size);
 }
 
-TEST(NativeContainer, ReadsWhatLibarchiveWritesBeyondFourGib)
+struct Content
 {
-    SparseDevice device;
+    const char* name;
+    QByteArray start;
+    quint64 size = 0; ///< The rest are zeros.
+};
+
+/// Writes a file with the pinned libarchive, in the way that the writer of version 8 must use it.
+void writeWithLibarchive(SparseDevice& device, const std::vector<Content>& contents)
+{
     const motrack::ScopedUtf8ThreadLocale utf8Names;
     const std::unique_ptr<archive, decltype(&archive_write_free)> writer(archive_write_new(), &archive_write_free);
     ASSERT_EQ(archive_write_set_format_zip(writer.get()), ARCHIVE_OK);
@@ -1405,10 +1418,7 @@ TEST(NativeContainer, ReadsWhatLibarchiveWritesBeyondFourGib)
     ASSERT_EQ(archive_write_set_bytes_in_last_block(writer.get(), 1), ARCHIVE_OK);
     ASSERT_EQ(archive_write_open(writer.get(), &device, nullptr, &addBlock, nullptr), ARCHIVE_OK);
     const QByteArray zeros(qsizetype{1024} * 1024, '\0');
-    for (const auto& [name, content, size] : {std::tuple{"save", QByteArray(SAVE_ID), quint64{36}},
-                                              {"media/0", QByteArray("movie"), FOUR_GIB + 5},
-                                              {"media/1", QByteArray("after"), quint64{5}},
-                                              {"project.json", QByteArray(PROJECT), static_cast<quint64>(QByteArray(PROJECT).size())}})
+    for (const auto& [name, content, size] : contents)
     {
         const std::unique_ptr<archive_entry, decltype(&archive_entry_free)> entry(archive_entry_new(), &archive_entry_free);
         archive_entry_set_pathname_utf8(entry.get(), name);
@@ -1419,14 +1429,51 @@ TEST(NativeContainer, ReadsWhatLibarchiveWritesBeyondFourGib)
         ASSERT_EQ(archive_write_data(writer.get(), content.constData(), static_cast<std::size_t>(content.size())), content.size());
         for (auto rest = size - static_cast<quint64>(content.size()); rest > 0;)
         {
-            const auto count = std::min(rest, static_cast<quint64>(zeros.size()));
+            const auto count = (std::min)(rest, static_cast<quint64>(zeros.size()));
             ASSERT_EQ(archive_write_data(writer.get(), zeros.constData(), static_cast<std::size_t>(count)), static_cast<la_ssize_t>(count));
             rest -= count;
         }
     }
     ASSERT_EQ(archive_write_close(writer.get()), ARCHIVE_OK);
     ASSERT_TRUE(device.open(QIODevice::ReadOnly | QIODevice::Unbuffered));
+}
+
+TEST(NativeContainer, ReadsWhatLibarchiveWritesBeyondFourGib)
+{
+    SparseDevice device;
+    ASSERT_NO_FATAL_FAILURE(writeWithLibarchive(device,
+                                                {{"save", SAVE_ID, 36},
+                                                 {"media/0", "movie", FOUR_GIB + 5},
+                                                 {"media/1", "after", 5},
+                                                 {"project.json", PROJECT, static_cast<quint64>(QByteArray(PROJECT).size())}}));
     expectLargeSample(device);
+}
+
+TEST(NativeContainer, ReadsALargeEntryThatLibarchiveStartsAtTheMarker)
+{
+    // The position of media/1 is exactly 2^32 - 1, and its size is in a ZIP64 field.
+    const auto with = [](SparseDevice& device, quint64 first, quint64 second)
+    {
+        writeWithLibarchive(device,
+                            {{.name = "save", .start = SAVE_ID, .size = 36},
+                             {.name = "media/0", .start = "movie", .size = first},
+                             {.name = "media/1", .start = "after", .size = second},
+                             {.name = "project.json", .start = PROJECT, .size = static_cast<quint64>(QByteArray(PROJECT).size())}});
+    };
+    SparseDevice small;
+    ASSERT_NO_FATAL_FAILURE(with(small, 1000, 5));
+    // The local header of media/1 has 30 bytes, its name and no other field.
+    const auto start = static_cast<quint64>(motrack::readContainerDirectory(small).media[1].dataPosition.value_or(0)) - 37;
+    SparseDevice device;
+    ASSERT_NO_FATAL_FAILURE(with(device, 1000 + quint64{0xffffffffU} - start, FOUR_GIB + 5));
+    const auto directory = motrack::readContainerDirectory(device);
+    ASSERT_EQ(directory.media.size(), 2U);
+    EXPECT_EQ(directory.media[1].size, static_cast<qint64>(FOUR_GIB + 5));
+    ASSERT_TRUE(directory.media[1].dataPosition);
+    ASSERT_TRUE(device.seek(directory.media[1].dataPosition.value_or(0)));
+    EXPECT_EQ(device.read(5), "after");
+    ASSERT_TRUE(device.seek(0xffffffffU));
+    EXPECT_EQ(device.read(4), QByteArray("PK\x03\x04", 4));
 }
 
 TEST(NativeContainer, ReadsPositionsOfExactlyTheMarkerWithoutZip64)
