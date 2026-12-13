@@ -210,9 +210,7 @@ std::optional<std::vector<TargetConflict>> MainWindow::recoverBoundWorkspace()
         statusBar()->showMessage(tr("Could not finish the interrupted save: %1").arg(result.diagnostic));
         return std::nullopt;
     }
-    if (cancelled)
-        return std::nullopt;
-    return viewCheckpoint().targets->recoveryConsent(result.recovered);
+    return cancelled ? std::nullopt : std::optional(result.recovered);
 }
 
 bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recoverPending, bool nameChosen)

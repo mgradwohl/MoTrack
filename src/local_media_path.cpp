@@ -6,8 +6,10 @@
 #include <QFileDevice>
 #include <QFileInfo>
 
+#include <algorithm>
 #include <array>
 #include <bit>
+#include <cerrno>
 #include <filesystem>
 #include <system_error>
 #include <utility>
@@ -246,16 +248,29 @@ std::optional<LocalFileStamp> localFileStamp(const QFileDevice& open)
 #endif
 }
 
-void syncLocalFile(QFileDevice& open)
+bool isWriteError(int error)
 {
-    const auto descriptor = open.handle();
-    if (!open.flush() || descriptor == -1)
-        return;
 #ifdef Q_OS_WIN
-    if (const auto handle = std::bit_cast<HANDLE>(_get_osfhandle(descriptor)); handle != INVALID_HANDLE_VALUE)
-        FlushFileBuffers(handle);
+    constexpr std::array errors{
+        ERROR_WRITE_FAULT, ERROR_IO_DEVICE, ERROR_CRC, ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL, ERROR_DISK_QUOTA_EXCEEDED};
+    return std::ranges::find(errors, static_cast<long>(error)) != errors.end();
 #else
-    static_cast<void>(::fsync(descriptor));
+    return error == EIO || error == ENOSPC || error == EDQUOT;
+#endif
+}
+
+bool syncLocalFile(QFileDevice& open)
+{
+    if (!open.flush())
+        return false;
+    const auto descriptor = open.handle();
+    if (descriptor == -1)
+        return true;
+#ifdef Q_OS_WIN
+    const auto handle = std::bit_cast<HANDLE>(_get_osfhandle(descriptor));
+    return handle == INVALID_HANDLE_VALUE || FlushFileBuffers(handle) || !isWriteError(static_cast<int>(GetLastError()));
+#else
+    return ::fsync(descriptor) == 0 || !isWriteError(errno);
 #endif
 }
 

@@ -46,9 +46,12 @@ struct LocalFileStamp
 /// The same for the file that is open, also if its path leads to another file by now.
 [[nodiscard]] std::optional<LocalFileStamp> localFileStamp(const QFileDevice& open);
 /// Writes the data of an open file to the drive. An atomic replacement does this itself, right before it renames the
-/// file. Done earlier, it does not lengthen the time between a last check and the replacement. Errors are left to the
-/// replacement.
-void syncLocalFile(QFileDevice& open);
+/// file, and ignores errors. Done earlier, it does not lengthen the time between a last check and the replacement.
+/// False if the data could not be written, so that nothing is replaced with it. A drive that does not support this is no
+/// error.
+[[nodiscard]] bool syncLocalFile(QFileDevice& open);
+/// Whether this error of the platform (errno, or GetLastError) says that data could not be written to the drive.
+[[nodiscard]] bool isWriteError(int error);
 /// The identity key of a volume serial or device and a 128-bit file id (`high`, `low`). Empty when either is zero:
 /// some network redirectors answer id 0 for every file, and a zero serial does not tell their shares apart, so such
 /// files compare by name rather than all as one file.

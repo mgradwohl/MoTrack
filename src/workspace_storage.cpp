@@ -520,7 +520,7 @@ FileContents writeWorkspaceStorage(const QString& path,
     const auto commit = [&]
     {
         if (beforeReplacement)
-            syncLocalFile(output);
+            require(syncLocalFile(output));
         if (progress)
             progress(WorkspaceWriteProgress::ReadyToCommit);
         const ReplacementPermit permit(destination, cancelled);

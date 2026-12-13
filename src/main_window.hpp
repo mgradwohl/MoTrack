@@ -109,7 +109,7 @@ class MainWindow final : public QMainWindow
     [[nodiscard]] QString viewRecoveryPath() const;
     [[nodiscard]] DocumentSession::SaveCheckpoint viewCheckpoint() const;
     bool saveBoundWorkspace(const QString& path, bool paired, bool recoverPending, bool nameChosen);
-    /// The consent for a save that follows directly (SaveTargets::recoveryConsent), or nothing if the recovery failed.
+    /// The consent for a save that follows directly (PairedSaveResult::recovered), or nothing if the recovery failed.
     std::optional<std::vector<TargetConflict>> recoverBoundWorkspace();
     /// Paired-save success text, naming archive members the standard archive omitted.
     [[nodiscard]] QString pairedSavedMessage() const;

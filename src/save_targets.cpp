@@ -90,49 +90,6 @@ std::vector<TargetState> SaveTargets::known(model::SaveTarget target, const QStr
     return result;
 }
 
-namespace
-{
-/// Whether there is a state of the file in `place`, and none from opening or saving it.
-bool hasOnlySeen(const std::vector<KnownTarget>& entries, const QString& place)
-{
-    const auto here = [&](const auto& entry)
-    {
-        return entry.place == place;
-    };
-    return std::ranges::any_of(entries, here) &&
-           std::ranges::none_of(entries, [&](const auto& entry) { return here(entry) && entry.seenAt.isEmpty(); });
-}
-} // namespace
-
-std::optional<QString> SaveTargets::onlySeen(const QString& recoveryPath) const
-{
-    const auto all = entries();
-    const auto& tracker = all.at(static_cast<std::size_t>(model::SaveTarget::Tracker));
-    for (const auto& entry : tracker)
-    {
-        if (entry.seenAt == recoveryPath && hasOnlySeen(tracker, entry.place))
-        {
-            return entry.place;
-        }
-    }
-    return std::nullopt;
-}
-
-std::vector<TargetConflict> SaveTargets::recoveryConsent(std::vector<TargetConflict> recovered) const
-{
-    const auto all = entries();
-    const auto opened = [&](const TargetConflict& file)
-    {
-        return !hasOnlySeen(all.at(static_cast<std::size_t>(file.target)), file.path);
-    };
-    if (std::ranges::any_of(recovered, [&](const auto& file) { return file.target == model::SaveTarget::Tracker && opened(file); }))
-    {
-        return {};
-    }
-    std::erase_if(recovered, opened);
-    return recovered;
-}
-
 void SaveTargets::add(model::SaveTarget target, KnownTarget known)
 {
     const std::scoped_lock lock(m_Mutex);
@@ -208,7 +165,9 @@ bool consented(const std::vector<TargetConflict>& conflicts, const SaveExpectati
                                           std::ranges::any_of(expectation.consent,
                                                               [&](const auto& agreed)
                                                               {
-                                                                  return agreed.target == conflict.target && agreed.path == conflict.path &&
+                                                                  return agreed.target == conflict.target &&
+                                                                         (agreed.path == conflict.path ||
+                                                                          sameLocalFile(agreed.path, conflict.path)) &&
                                                                          agreed.found == conflict.found;
                                                               });
                                });

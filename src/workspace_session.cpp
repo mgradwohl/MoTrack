@@ -245,7 +245,7 @@ DocumentSession::SaveCheckpoint WorkspaceSession::documentCheckpoint(QUuid id) c
     checkpoint.recoveryTransactions = source.recoveryTransactions;
     checkpoint.nativeInvalidation = source.nativeInvalidation;
     checkpoint.trackerInvalidation = source.trackerInvalidation;
-    checkpoint.targets = source.targets;
+    checkpoint.othersSave = source.othersSave;
     return checkpoint;
 }
 

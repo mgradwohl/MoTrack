@@ -505,7 +505,7 @@ void copyAtomic(const Record& record,
     }
     require(copied == entry.after.size && hash.result() == entry.after.sha256, "Prepared paired-save content changed while copying.");
     validateStages(record, committed, cancelled);
-    syncLocalFile(output);
+    require(syncLocalFile(output), "Could not write paired-save content.");
     validateDestinations(record, committed, result, readings, cancelled);
     const auto permit = permitReplacement(directory.filePath(entry.name), result, cancelled);
     // Again, and both of them: each one could change while the other one was read. This compares only their stamps,
@@ -804,15 +804,15 @@ class PairTargets
     /// An interrupted save of somebody else is in the way, and this session can get the two paths as its own now. Once
     /// that save is finished, the files hold work that this session never saw. What is there before it lets the next
     /// save notice that.
-    void rememberFound(const QString& recoveryPath, const std::atomic_bool* cancelled) const
+    void rememberFound(const std::atomic_bool* cancelled) const
     {
         for (const auto& file : m_Files)
         {
             if (!m_Expectation.targets || !m_Expectation.targets->known(file.target, file.path, file.physical).empty())
                 continue;
             auto found = readTargetState(file.physical, cancelled);
-            m_Expectation.targets->add(file.target,
-                                       {.path = file.path, .place = file.physical, .state = std::move(found), .seenAt = recoveryPath});
+            checkCancelled(cancelled);
+            m_Expectation.targets->add(file.target, {.path = file.path, .place = file.physical, .state = std::move(found)});
         }
     }
 
@@ -955,9 +955,12 @@ PairedSaveResult writePairedSnapshot(const QString& standardPath,
         result.recoveryIdentity = observeRecoveryIdentity(recoveryPath);
         if (present(recoveryPath))
         {
+            // First: a cancelled save must not give the session paths of which it knows nothing.
+            PairTargets(expectation, target, result).rememberFound(cancelled);
             result.recoveryPath = recoveryPath;
-            PairTargets(expectation, target, result).rememberFound(*result.recoveryIdentity, cancelled);
-            result.transactionId = readRecord(recoveryPath, parent).transactionId;
+            const auto found = readRecord(recoveryPath, parent);
+            result.transactionId = found.transactionId;
+            result.recorded = {directory.filePath(found.outputs[0].name), directory.filePath(found.outputs[1].name)};
             throw ProjectError("Resolve the previous paired save before replacing either output.");
         }
         // The companion too: nobody chose its name.
@@ -1203,6 +1206,7 @@ PairedSaveResult recoverPairedDocuments(const QString& recoveryPath,
         result.transactionId = record.transactionId;
         result.standardPath = QDir(parent).filePath(record.outputs[0].name);
         result.nativePath = QDir(parent).filePath(record.outputs[1].name);
+        result.recorded = {result.standardPath, result.nativePath};
         require(!expectedTransaction || *expectedTransaction == record.transactionId,
                 "The pending save changed in another instance. Confirm recovery of the new transaction before continuing.");
         require(!present(otherRecordPath(result.recoveryPath)), "Two recovery records claim this project; no output was replaced.");

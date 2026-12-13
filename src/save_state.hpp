@@ -82,6 +82,9 @@ class SaveState
         std::uint64_t trackerInvalidation = 0;
         /// What the session knows about its files. The writer compares with it and updates it (SaveExpectation).
         std::shared_ptr<SaveTargets> targets = {};
+        /// The files of the interrupted save at recoveryPath(), if this session did not start it. Empty if its record
+        /// could not be read.
+        std::optional<QStringList> othersSave = {};
     };
 
     /// `opened`: the state of the source, taken before it was read. Without it, the first save over the source compares
@@ -126,7 +129,7 @@ class SaveState
         std::uint64_t observation;
     };
     void invalidateSaved(SaveTarget target, SaveUpdate& update);
-    void rememberRecovery(const QString& path, const QString& transaction, std::uint64_t observation);
+    void rememberRecovery(const QString& path, const PairedSaveResult& result);
     void forgetRecovery(const QString& path, const QString& transaction, std::uint64_t observation, bool cleared);
     // Tokens retain the identity object, preventing reuse after replacement or destruction, even across sessions.
     std::shared_ptr<const Identity> m_Identity = std::make_shared<const Identity>();
@@ -137,6 +140,7 @@ class SaveState
     QString m_StandardSavePath;
     QStringList m_RecoveryPaths;
     QHash<QString, QList<RecoveryObservation>> m_RecoveryTransactions;
+    QHash<QString, QStringList> m_RecordedFiles; ///< By transaction. Empty for an interrupted save of this session.
     QHash<QString, QHash<QString, std::uint64_t>> m_CompletedRecoveryTransactions;
     QHash<QString, std::uint64_t> m_ClearedRecoveryObservations;
     QHash<QString, std::shared_ptr<const QString>> m_RecoveryLocationIdentities;

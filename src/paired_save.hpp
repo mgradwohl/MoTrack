@@ -6,6 +6,7 @@
 
 #include <QHash>
 #include <QString>
+#include <QStringList>
 
 #include <atomic>
 #include <cstdint>
@@ -75,8 +76,11 @@ struct PairedSaveResult
     /// left no recovery record. It lists every such target, so one answer of the user can cover both.
     std::vector<TargetConflict> conflicts = {};
     /// What a recovery that finished an interrupted save (status Saved) put in place, from its record. In the form of a
-    /// consent to replace exactly that (SaveTargets::recoveryConsent). Empty in every other case.
+    /// consent to replace exactly that (SaveExpectation). Empty in every other case.
     std::vector<TargetConflict> recovered = {};
+    /// The files of the record that was found: of an earlier save that stopped this one, or of a recovery. Empty if it
+    /// could not be read, and for the record that this save itself left.
+    QStringList recorded = {};
     /// Set when the project, or a member of the group, is damaged (`hasDamage`). Nothing is written, and no record is read.
     bool damaged = false;
     bool standardCurrent = false;

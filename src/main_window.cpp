@@ -156,6 +156,30 @@ chooseSaveFile(QWidget* parent, const QString& title, const QString& initial, co
     return ownerAlive ? path : std::nullopt;
 }
 
+/// The names of those files in the record of an interrupted save that saving a pair to `destination` replaces. Without a
+/// readable record, these are the files of that pair.
+QStringList replacedNames(const QStringList& recorded, const QString& destination)
+{
+    const QFileInfo target(destination);
+    const QDir folder(target.absoluteDir().canonicalPath());
+    const QStringList pair{folder.filePath(target.fileName()), folder.filePath(target.completeBaseName() + ".motrack")};
+    const auto same = [](const QString& first, const QString& second)
+    {
+        if (sameLocalFile(first, second))
+            return true;
+        // No file system can compare files that the interrupted save has not written yet. On some drives, names that differ
+        // only in case or in their Unicode form are one file. So this can ask once too often, but never too little.
+        constexpr auto FORM = QString::NormalizationForm_C;
+        return !QFileInfo::exists(first) && !QFileInfo::exists(second) &&
+               first.normalized(FORM).compare(second.normalized(FORM), Qt::CaseInsensitive) == 0;
+    };
+    QStringList names;
+    for (const auto& file : recorded.isEmpty() ? pair : recorded)
+        if (std::ranges::any_of(pair, [&](const auto& own) { return same(file, own); }))
+            names.append(QFileInfo(file).fileName());
+    return names;
+}
+
 QMessageBox::StandardButton askSaveQuestion(QWidget* parent,
                                             const QString& title,
                                             const QString& text,
@@ -2773,12 +2797,8 @@ bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path, bool nameCho
     // Ordinary Save passes a session member; the dialog's event loop can replace that session.
     const auto destination = path; // NOLINT(performance-unnecessary-copy-initialization)
     const auto checkpoint = viewCheckpoint();
-    const auto companionOf = [](const QString& file)
-    {
-        const QFileInfo target(file);
-        return target.absoluteDir().filePath(target.completeBaseName() + ".motrack");
-    };
-    const auto companion = companionOf(destination);
+    const QFileInfo target(destination);
+    const auto companion = target.absoluteDir().filePath(target.completeBaseName() + ".motrack");
     if (QFileInfo::exists(companion) && companion != viewNativeSavePath() &&
         askSaveQuestion(this,
                         tr("Replace MoTrack companion?"),
@@ -2791,20 +2811,19 @@ bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path, bool nameCho
     const bool recovery = !viewRecoveryPath().isEmpty();
     if (recovery)
     {
-        // Saving over somebody else's work needs a question that says so. With another name, both are kept. The companions
-        // are compared, because lab.trk and lab.TRK share one.
-        const auto others = checkpoint.targets->onlySeen(viewRecoveryPath());
-        const bool replaces = others && sameLocalFile(companionOf(*others), companionOf(detail::filePlace(destination)));
-        const auto text = replaces ? tr("Another window or an earlier session left an interrupted save of %1. Finishing it restores that "
-                                        "work, and saving then replaces it with your current edits. To keep both, cancel and use Save "
-                                        "Tracker project… with another name.")
-                                         .arg(QFileInfo(*others).fileName())
-                                   : tr("Recover the saved files, then save your current edits to both project files?");
+        // Saving over somebody else's work needs a question that says so. With another name, both are kept.
+        const auto replaced = checkpoint.othersSave ? replacedNames(*checkpoint.othersSave, destination) : QStringList{};
+        const auto text = replaced.isEmpty()
+                              ? tr("Recover the saved files, then save your current edits to both project files?")
+                              : tr("Another window or an earlier session left an interrupted save of %1. Finishing it restores that "
+                                   "work, and saving then replaces it with your current edits. To keep both, cancel and use Save "
+                                   "Tracker project… with another name.")
+                                    .arg(QLocale().createSeparatedList(replaced));
         if (askSaveQuestion(this,
                             tr("Finish interrupted save?"),
                             text,
                             QMessageBox::Yes | QMessageBox::Cancel,
-                            replaces ? QMessageBox::Cancel : QMessageBox::Yes) != QMessageBox::Yes)
+                            replaced.isEmpty() ? QMessageBox::Yes : QMessageBox::Cancel) != QMessageBox::Yes)
             return false;
     }
     const auto current = viewCheckpoint();
@@ -2878,20 +2897,20 @@ bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending, bo
          document = viewDocument()]
         {
             WorkResult result;
-            std::vector<TargetConflict> consent;
             if (!pending.isEmpty())
             {
                 result.recovery = recoverPairedDocuments(pending, cancelled.get(), {}, expectedTransaction);
                 if (result.recovery->status != PairedSaveStatus::Saved && result.recovery->status != PairedSaveStatus::RecoveryNotNeeded)
                     return result;
-                consent = targets->recoveryConsent(result.recovery->recovered);
             }
             result.saved = writePairedDocuments(path,
                                                 document,
                                                 sourcePath,
                                                 cancelled.get(),
                                                 {},
-                                                {.targets = targets, .consent = std::move(consent), .nameChosen = nameChosen});
+                                                {.targets = targets,
+                                                 .consent = result.recovery ? result.recovery->recovered : std::vector<TargetConflict>{},
+                                                 .nameChosen = nameChosen});
             return result;
         }));
     // The modal progress window permits cancellation while ordinary document input stays blocked.

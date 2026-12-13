@@ -35,6 +35,7 @@ void SaveState::reset(const QString& source, DocumentSourceKind kind, SaveLimits
     m_Targets = std::move(targets);
     m_RecoveryPaths.clear();
     m_RecoveryTransactions.clear();
+    m_RecordedFiles.clear();
     m_CompletedRecoveryTransactions.clear();
     m_ClearedRecoveryObservations.clear();
     m_RecoveryLocationIdentities.clear();
@@ -101,12 +102,17 @@ SaveState::Checkpoint SaveState::saveCheckpoint(std::uint64_t revision) const
     for (auto entry = m_RecoveryTransactions.cbegin(); entry != m_RecoveryTransactions.cend(); ++entry)
         if (!entry.value().isEmpty())
             firstTransactions.insert(entry.key(), entry.value().front().transaction);
+    std::optional<QStringList> others;
+    if (const auto pending = firstTransactions.constFind(recoveryPath()); pending != firstTransactions.cend())
+        if (const auto files = m_RecordedFiles.constFind(*pending); files == m_RecordedFiles.cend() || !files->isEmpty())
+            others = files == m_RecordedFiles.cend() ? QStringList{} : *files;
     return {.identity = m_Identity,
             .revision = revision,
             .recoveryTransactions = std::move(firstTransactions),
             .nativeInvalidation = m_NativeInvalidation,
             .trackerInvalidation = m_TrackerInvalidation,
-            .targets = m_Targets};
+            .targets = m_Targets,
+            .othersSave = std::move(others)};
 }
 
 void SaveState::invalidateSaved(SaveTarget target, SaveUpdate& update)
@@ -115,8 +121,13 @@ void SaveState::invalidateSaved(SaveTarget target, SaveUpdate& update)
     (target == SaveTarget::Native ? update.native : update.tracker) = SaveChange::Invalidated;
 }
 
-void SaveState::rememberRecovery(const QString& path, const QString& transaction, std::uint64_t observation)
+void SaveState::rememberRecovery(const QString& path, const PairedSaveResult& result)
 {
+    const auto& transaction = result.transactionId;
+    const auto observation = result.observation;
+    // Another save or a recovery can find the record of this session too. It stays the session's own.
+    if (!transaction.isEmpty() && (result.recorded.isEmpty() || !m_RecordedFiles.contains(transaction)))
+        m_RecordedFiles.insert(transaction, result.recorded);
     auto& transactions = m_RecoveryTransactions[path];
     if (transaction.isEmpty() &&
         std::ranges::any_of(transactions,
@@ -266,7 +277,7 @@ SaveUpdate SaveState::completePairedSave(const Checkpoint& checkpoint, std::uint
         !result.observedRecoveryPath.isEmpty() && result.observation != 0)
         forgetRecovery(observed, result.transactionId, result.observation, true);
     if (!result.recoveryPath.isEmpty())
-        rememberRecovery(recovery, result.transactionId, result.observation);
+        rememberRecovery(recovery, result);
     if (result.status == PairedSaveStatus::RecoveryRequired || !m_RecoveryPaths.isEmpty())
         return finish(SaveOutcome::Partial);
     if (result.status != PairedSaveStatus::Saved || !result.standardCurrent || !result.nativeCurrent)
@@ -307,7 +318,7 @@ SaveState::completePairedRecovery(const Checkpoint& checkpoint, const QString& r
         // must restore it even when the journal's UUID is unchanged or could not be read.
         if (!result.transactionId.isEmpty() && result.transactionId != transaction)
             forgetRecovery(completedPath, transaction, result.observation, false);
-        rememberRecovery(completedPath, result.transactionId, result.observation);
+        rememberRecovery(completedPath, result);
         m_SnapshotInvalidationObservation = std::max(m_SnapshotInvalidationObservation, result.observation);
         invalidateSaved(SaveTarget::Native, update);
         invalidateSaved(SaveTarget::Tracker, update);
