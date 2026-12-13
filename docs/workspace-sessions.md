@@ -652,7 +652,7 @@ and saves it back byte for byte.
 
 ## Several experiments in one .motrack (design)
 
-**Not implemented.** This is how the window uses a [version-8 file](native-format.md#version-8-design-not-implemented)
+**No command uses this yet.** The session part is [built](#the-set-in-the-session); the windows and commands are not. This is how the window uses a [version-8 file](native-format.md#version-8-design-not-implemented)
 with more than one source ([#468](https://github.com/mgradwohl/MoTrack/issues/468)). Opening Tracker tabsets stays as it is.
 
 **Saving.** One command writes every open source into one `.motrack`: each experiment, archive groups with their
@@ -681,6 +681,58 @@ about all unsaved changes. An experiment that is opened from another file does n
 writes the whole set to a new file, and the window moves there. *Proposed, for #469's poll:* **Save this experiment as
 a copy…** writes only one experiment, or its archive group, to another file. The set and the window stay as they are,
 and a message says so.
+
+### The set in the session
+
+`WorkspaceSets` (`WorkspaceSession::sets()`) owns the sets. A set has the file that it saves to, the save ID, the membership
+with its revision, and the sources that could not be opened. Sources without a set work as before.
+
+- **Opening.** `prepareNativeSet` reads the whole file on a worker, and `WorkspaceSets::adopt` takes over all sources in one
+  step or none. It opens no media. If no shown experiment could be opened, the first other one gets a tab. **The one switch
+  for users is in `prepareWorkspaceInput`,** where a `.motrack` is read: it still refuses version 8 with the same message.
+  `WorkspaceContext` must then adopt a set too, and its `inputOpened` tells only one source today.
+- **Damaged sources** are in `stopped`. The file is then protected, and the set has no save path. A Tracker file that an
+  experiment only names, and that cannot be opened, counts as "could not be read". It also stays a file of the session, so
+  no export replaces it.
+- **Stored media** is in `storedMedia(document)`: the project file, the save ID and the records, as `openStoredMedia` needs
+  them. The references of such a document are only names. A file with the same name beside the project is never used.
+- **A source of a set** is never saved or closed alone: `beginSave` throws, and `releaseSource` refuses. Its changed mark and
+  save path are the ones of the set. The Tracker file of an experiment with stored media is refused.
+- **Membership.** Hiding is no removal. `add` moves an open project into the set with its history. It does not save to its
+  own file any more, and it is unsaved until the set is saved. `remove` closes a source, with consent if it has edits. The
+  last source stays. The order of the tabs and hiding do not mark the set as changed.
+- **Closing.** `isLastView` says when to ask, and `changes` what would be lost. `release` takes this answer back, and refuses
+  if anything else changed since the question.
+- **Saving.** `beginSave` captures all sources, `writeNativeSet` writes them on the save worker, and `completeSave` marks only
+  what the file surely has. An edit, an added or a removed source since then stays unsaved. If the drive could not confirm
+  the save, or nobody can say what is in the file, the set stays changed until a later save is confirmed. After a save,
+  `storedMedia` gives a new pointer, and the readers must open the media again when it changes.
+- **What stops a save** (maintainer decision of 2026-12-13). If a source could only not be read (its Tracker file is missing,
+  or the drive is full), the set is never saved to the same file: opening the project again can give the source back.
+  `beginSave` throws `UnreadableSourcesError`, which names the experiments. After a warning that the new file will not have
+  them, the others can be saved **under a new name**, with `SetSaveOptions::leaveOut`. This consent counts only for exactly
+  these sources and never for a file that a project of the session was opened from. If damaged sources are missing too, the
+  error and the consent also name them. After a good save, the set belongs to the new file, without these sources, and the
+  next save needs no consent. After any other result, the set is as it was.
+- **The old file has their only copy then,** so it is protected until the session ends (`protectKnownFile`): its place, and
+  any file with its contents, also if it was moved or its drive was away during the save. If an archive was never read, for
+  example because the drive was full, a file that is equal in everything else counts too. This stays so if it is opened
+  again and everything can be read. Otherwise a student could open it completely, close it, and then replace it with the
+  first project, which does not have these sources.
+- **Damaged sources.** If a source is damaged, the others can be saved to another file, and the original stays protected.
+  Stored media that is damaged also stops a save.
+- **Copies.** `beginCopy()` writes everything that is open into one new file, and `beginCopy(document)` one experiment or
+  its archive group. Nothing in the session changes. If a source could not be opened, a copy of everything is refused and names
+  it (maintainer decision of 2026-12-13). A copy
+  never replaces a file that a project of the session uses, nor the last file with the contents of one whose original was
+  deleted meanwhile. A project that is open twice gets new IDs in the copy. `cancelSourceWork` for any of its sources cancels
+  the whole copy.
+
+Still to do with the commands: the readers' switch to the new file and the protection when damaged media is found later
+(step 3b), the question for a Save As over the file of another open project, a save that leaves damaged media out, and a copy
+that also stores linked media.
+
+Tests: `WorkspaceSets.*`, `WorkspaceSetSaving.*`.
 
 ## Remaining integration
 

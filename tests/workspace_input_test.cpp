@@ -5,6 +5,8 @@
 #include "main_window.hpp"
 #include "native_document.hpp"
 #include "native_files.hpp"
+#include "native_set_fixture.hpp"
+#include "native_set_input.hpp"
 #include "native_version5.hpp"
 #include "protected_originals.hpp"
 #include "reduced_documents.hpp"
@@ -108,6 +110,28 @@ TEST(WorkspaceInput, RefusesANativeFileThatIsNestedTooDeeply)
         message = error.what();
     }
     EXPECT_NE(message.find("nested too deeply"), std::string::npos) << message;
+}
+
+TEST(WorkspaceInput, StillRefusesVersion8)
+{
+    // prepareNativeSet can open this file. No command may do that before all of them can work with a set (#467).
+    QTemporaryDir temporary;
+    const auto path = temporary.filePath("lesson.motrack");
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    ASSERT_EQ(file.write(motrack::test::setFileBytes()), motrack::test::setFileBytes().size());
+    file.close();
+    ASSERT_EQ(motrack::prepareNativeSet(path).sources.size(), 4U);
+    std::string message;
+    try
+    {
+        (void)motrack::prepareWorkspaceInput(path);
+    }
+    catch (const motrack::ProjectError& error)
+    {
+        message = error.what();
+    }
+    EXPECT_EQ(message, "This project was saved by a newer MoTrack (format version 8). Open it with that version.");
 }
 
 TEST(WorkspaceInput, OpeningDamagedProjectsProtectsTheirFiles)
