@@ -355,7 +355,7 @@ ExtractionRoom TrackerArchiveCopy::announced(qint64 mostPaths, const std::atomic
             // Those that are never extracted are still read.
             const auto size = reader.size();
             require(size >= 0);
-            bytes += std::min(size, (std::numeric_limits<qint64>::max)() - bytes);
+            bytes += (std::min)(size, (std::numeric_limits<qint64>::max)() - bytes);
         }
         if (member->safe && pathCount <= mostPaths)
         {
