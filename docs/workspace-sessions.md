@@ -728,9 +728,13 @@ with its revision, and the sources that could not be opened. Sources without a s
   or the drive is full), the set is never saved to the same file: opening the project again can give the source back.
   `beginSave` throws `UnreadableSourcesError`, which names the experiments. After a warning that the new file will not have
   them, the others can be saved **under a new name**, with `SetSaveOptions::leaveOut`. This consent counts only for exactly
-  these sources and never for a file that a project of the session was opened from. After a good save, the set belongs to the
-  new file, without these sources, and the next save needs no consent. The old file has their only copy, so it is protected
-  until the session ends, also if it is opened again. After any other result, the set is as it was.
+  these sources and never for a file that a project of the session was opened from. If damaged sources are missing too, the
+  error and the consent also name them. After a good save, the set belongs to the new file, without these sources, and the
+  next save needs no consent. After any other result, the set is as it was.
+- **The old file has their only copy then,** so it is protected until the session ends (`protectKnownFile`): its place, and
+  any file with its contents, also if it was moved or its drive was away during the save. This stays so if it is opened
+  again and everything can be read. Otherwise a student could open it completely, close it, and then replace it with the
+  first project, which does not have these sources.
 - **Damaged sources.** If a source is damaged, the others can be saved to another file, and the original stays protected.
   Stored media that is damaged also stops a save.
 - **Copies.** `beginCopy()` writes everything that is open into one new file, and `beginCopy(document)` one experiment or

@@ -1030,27 +1030,156 @@ TEST(WorkspaceSetSaving, EditsDuringASaveUnderANewNameGoToTheNewFileNext)
     }
 }
 
-/// Then nobody has the unreadable sources any more, but the user still has the others.
-TEST(WorkspaceSetSaving, TheOthersCanBeSavedIfTheOldFileIsGone)
+/// A group, an experiment whose Tracker file is missing, and a good one. No media is in the file.
+QByteArray withMissingTrackerFile()
 {
     const QTemporaryDir folder;
-    const auto path = QFileInfo(folder.path()).canonicalFilePath() + "/Lesson.motrack";
+    const auto path = folder.filePath("Lesson.motrack");
+    const auto linked = setFixture("linked-images.trk");
     motrack::NativeSave save;
     save.destination = path;
     save.sources.emplace_back(
         motrack::GroupToSave{.group = twoMembers(numbered(0), numbered(FirstMember), numbered(SecondMember)), .inside = {}});
-    const auto linked = setFixture("linked-images.trk");
+    auto named = motrack::importTrackerDocument(linked);
+    named.archiveReference = "missing.trz";
+    save.sources.emplace_back(
+        motrack::StandaloneToSave{.id = numbered(Stored), .document = std::move(named), .mediaProjectPath = linked, .inside = {}});
     save.sources.emplace_back(motrack::StandaloneToSave{
         .id = numbered(Linked), .document = motrack::importTrackerDocument(linked), .mediaProjectPath = linked, .inside = {}});
-    ASSERT_EQ(motrack::saveNativeFile(std::move(save)).outcome, NativeSaveOutcome::Saved);
-    Saving saving(readAll(path), withoutSpace());
+    if (motrack::saveNativeFile(std::move(save)).outcome != NativeSaveOutcome::Saved)
+    {
+        throw std::runtime_error("The test could not write its project.");
+    }
+    return readAll(path);
+}
+
+SetSaveOptions consentOf(const Saving& saving)
+{
+    SetSaveOptions options{.nameChosen = true};
+    std::ranges::transform(saving.sets.blockingSave(saving.opened.set), std::back_inserter(options.leaveOut), &motrack::StoppedSource::id);
+    return options;
+}
+
+/// The old file is not there during the save, and then it is again: a drive that was away, or another name.
+TEST(WorkspaceSetSaving, AnAbsentOldFileIsStillTheOnlyCopy)
+{
+    const auto bytes = withMissingTrackerFile();
+    Saving saving(bytes);
+    ASSERT_EQ(saving.sets.blockingSave(saving.opened.set).size(), 1U);
+    const auto renamed = saving.base + "/Renamed.motrack";
+    ASSERT_TRUE(QFile::rename(saving.path, renamed));
+    const auto saveTo = [&](const QString& path, SetSaveOptions options)
+    {
+        const auto request = saving.begin(std::move(options));
+        auto report = saving.write(request, path);
+        std::ignore = saving.sets.completeSave(request, path, report);
+        return report.outcome;
+    };
+    ASSERT_EQ(saveTo(saving.elsewhere, consentOf(saving)), NativeSaveOutcome::Saved);
+    EXPECT_TRUE(saving.sets.blockingSave(saving.opened.set).empty());
+
+    EXPECT_EQ(saveTo(renamed, {.nameChosen = true}), NativeSaveOutcome::Refused);
+    ASSERT_TRUE(QFile::rename(renamed, saving.path));
+    EXPECT_EQ(saveTo(saving.path, {.nameChosen = true}), NativeSaveOutcome::Refused);
+    const auto copy = saving.sets.beginCopy({.nameChosen = true});
+    ASSERT_TRUE(copy);
+    EXPECT_EQ(motrack::detail::writeNativeSetCopy(*copy, saving.path, {}, saving.calls).outcome, NativeSaveOutcome::Refused);
+    EXPECT_TRUE(saving.sets.completeCopy(*copy));
+    EXPECT_EQ(readAll(saving.path), bytes);
+
+    // The new file can always be saved again, also if it gets the id of the old one after that is deleted.
     ASSERT_TRUE(QFile::remove(saving.path));
-    const auto blocking = saving.sets.blockingSave(saving.opened.set);
-    ASSERT_EQ(blocking.size(), 1U);
-    const auto request = saving.begin({.nameChosen = true, .leaveOut = {blocking.front().id}});
+    for (int i = 0; i < 4; ++i)
+    {
+        EXPECT_EQ(saveTo(saving.elsewhere, {}), NativeSaveOutcome::Saved);
+    }
+}
+
+TEST(WorkspaceSetSaving, TheIdOfTheOldFileSaysNothingAfterItIsDeleted)
+{
+    const auto bytes = withMissingTrackerFile();
+    Saving saving(bytes);
+    const auto request = saving.begin(consentOf(saving));
+    auto report = saving.write(request, saving.elsewhere);
+    ASSERT_EQ(saving.sets.completeSave(request, saving.elsewhere, report), SaveOutcome::Saved);
+    report = {};
+    // Writing other bytes into the same file keeps its id, as if a new file had got it.
+    const auto reused = saving.base + "/Reused.motrack";
+    ASSERT_TRUE(QFile::rename(saving.path, reused));
+    writeAll(reused, readAll(saving.elsewhere));
+    EXPECT_EQ(motrack::checkDestination(reused), motrack::DestinationCheck::Different);
+}
+
+TEST(WorkspaceSetSaving, TheWarningNamesAllSourcesThatTheNewFileLacks)
+{
+    Saving saving(withDamagedGroup(withMissingTrackerFile()));
+    const auto& stopped = saving.sets.stopped(saving.opened.set);
+    ASSERT_EQ(stopped.size(), 2U);
+    EXPECT_EQ(stopped.at(0).problem.kind, motrack::SourceProblem::Kind::Refused);
+    EXPECT_EQ(stopped.at(1).problem.kind, motrack::SourceProblem::Kind::Unreadable);
+    try
+    {
+        // Without the damaged one, this is not what the new file will lack.
+        std::ignore = saving.sets.beginSave(saving.opened.set, {.nameChosen = true, .leaveOut = {stopped.at(1).id}});
+        ADD_FAILURE() << "The user did not agree to lose the damaged source.";
+    }
+    catch (const motrack::UnreadableSourcesError& error)
+    {
+        EXPECT_EQ(error.sources().size(), 2U);
+        EXPECT_TRUE(std::string(error.what()).contains("experiment.trk, second.trk")) << error.what();
+    }
+    const auto request = saving.begin(consentOf(saving));
     const auto report = saving.write(request, saving.elsewhere);
     EXPECT_EQ(report.outcome, NativeSaveOutcome::Saved) << (report.problem ? report.problem->message : "");
     EXPECT_EQ(saving.sets.completeSave(request, saving.elsewhere, report), SaveOutcome::Saved);
+    EXPECT_TRUE(saving.sets.stopped(saving.opened.set).empty());
+    EXPECT_EQ(motrack::checkDestination(saving.path), motrack::DestinationCheck::Protected);
+}
+
+/// Two saves to the same new file. Nobody knows what the second one left there.
+TEST(WorkspaceSetSaving, AnUncertainSecondSaveToTheNewFileIsADoubt)
+{
+    for (const bool secondFirst : {false, true})
+    {
+        for (const bool unclear : {false, true})
+        {
+            SCOPED_TRACE(testing::Message() << secondFirst << ' ' << unclear);
+            Incomplete saving;
+            const auto first = saving.begin(saving.leaveOut());
+            const auto second = saving.begin(saving.leaveOut());
+            const auto firstReport = saving.write(first, saving.elsewhere);
+            auto secondReport = saving.write(second, saving.elsewhere);
+            ASSERT_TRUE(firstReport.replaced());
+            ASSERT_TRUE(secondReport.replaced());
+            secondReport.outcome = NativeSaveOutcome::SavedNotAsExpected;
+            if (unclear)
+            {
+                secondReport = {};
+                secondReport.outcome = NativeSaveOutcome::Unclear;
+            }
+            if (secondFirst)
+            {
+                EXPECT_EQ(saving.sets.completeSave(second, saving.elsewhere, secondReport), SaveOutcome::Failed);
+                EXPECT_FALSE(saving.unconfirmed()); // The set still has its old file.
+                EXPECT_EQ(saving.sets.completeSave(first, saving.elsewhere, firstReport), SaveOutcome::Stale);
+            }
+            else
+            {
+                EXPECT_EQ(saving.sets.completeSave(first, saving.elsewhere, firstReport), SaveOutcome::Saved);
+                EXPECT_EQ(saving.sets.completeSave(second, saving.elsewhere, secondReport), SaveOutcome::Failed);
+            }
+            EXPECT_TRUE(saving.unconfirmed());
+            while (!saving.session.tabs().empty())
+            {
+                saving.session.hideDocument(saving.session.tabs().front());
+            }
+            EXPECT_FALSE(saving.sets.release(saving.opened.set));
+            const auto last = saving.begin();
+            const auto lastReport = saving.write(last, saving.elsewhere);
+            EXPECT_EQ(saving.sets.completeSave(last, saving.elsewhere, lastReport), SaveOutcome::Saved);
+            EXPECT_TRUE(saving.sets.release(saving.opened.set));
+        }
+    }
 }
 
 TEST(WorkspaceSetSaving, DamagedMediaStopsTheSave)

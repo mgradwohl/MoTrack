@@ -386,6 +386,15 @@ protectNativeFile(const QString& path, const NativeContents& opened, const std::
                        });
 }
 
+std::shared_ptr<const ProtectedOriginal> protectKnownFile(const QString& place, const NativeContents& contents)
+{
+    auto original = std::make_shared<const ProtectedOriginal>(
+        ProtectedOriginal{.physicalPath = place, .contents = std::nullopt, .native = contents, .isNative = true, .identity = std::nullopt});
+    const std::unique_lock waitForReplacements(replacements());
+    list(original);
+    return original;
+}
+
 detail::NativeComparison detail::compareNative(const NativeReading& first, const NativeReading& second)
 {
     const auto unanswered = [](const NativeReading& reading)

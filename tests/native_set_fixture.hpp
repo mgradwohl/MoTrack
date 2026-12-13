@@ -125,9 +125,8 @@ inline const QByteArray& setFileBytes()
 }
 
 /// The same file with one other byte in the Tracker archive, so that the group is damaged.
-inline QByteArray withDamagedGroup()
+inline QByteArray withDamagedGroup(QByteArray bytes = setFileBytes())
 {
-    auto bytes = setFileBytes();
     const auto archive = readAll(setFixture("multitab-images.trz"));
     const auto at = bytes.indexOf(archive);
     if (at < 0)

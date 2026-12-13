@@ -120,7 +120,7 @@ OpenedSet WorkspaceSets::adopt(PreparedSet& incoming, WorkspaceActivation activa
 }
 
 UnreadableSourcesError::UnreadableSourcesError(std::vector<StoppedSource> sources)
-    : ProjectError("These experiments could not be read, and saving would lose them: " + experimentNames(sources) +
+    : ProjectError("These experiments could not be opened, and saving would lose them: " + experimentNames(sources) +
                    ". Open the project again, or save the other experiments under a new name."),
       m_Sources(std::move(sources))
 {}
@@ -456,11 +456,10 @@ void WorkspaceSets::giveFileIds(QUuid set)
 
 std::vector<StoppedSource> WorkspaceSets::blockingSave(QUuid set) const
 {
-    std::vector<StoppedSource> result;
-    std::ranges::copy_if(find(set).stopped,
-                         std::back_inserter(result),
-                         [](const StoppedSource& source) { return source.problem.kind == SourceProblem::Kind::Unreadable; });
-    return result;
+    const auto& stopped = find(set).stopped;
+    const bool unreadable =
+        std::ranges::any_of(stopped, [](const StoppedSource& source) { return source.problem.kind == SourceProblem::Kind::Unreadable; });
+    return unreadable ? stopped : std::vector<StoppedSource>{};
 }
 
 std::optional<SetSaveRequest> WorkspaceSets::beginSave(QUuid id, SetSaveOptions options)
@@ -533,11 +532,12 @@ SaveOutcome WorkspaceSets::applySave(Set& set, const SetSaveRequest& request, co
     }
     if (!file || report.observation == 0 || (report.outcome != Saved && report.outcome != SavedNotConfirmed))
     {
-        // A save that leaves sources out never goes to a file of the set. So then, the set is as it was.
-        if ((file || report.outcome == Unclear) && request.leftOut.empty())
+        if (file || report.outcome == Unclear)
         {
-            // Maybe the file is not what anybody thinks. Saves that were written before this moment do not change that.
-            set.doubt = nextSaveObservation();
+            // Maybe the file is not what anybody thinks. Saves that were written before this moment do not change that. If the
+            // set still has sources that only its old file has, this was another file. Then the set is as it was, but an
+            // earlier save to that file can still complete.
+            (blockingSave(set.id).empty() ? set.doubt : set.newFileDoubt) = nextSaveObservation();
         }
         if (file)
         {
@@ -590,6 +590,11 @@ SaveOutcome WorkspaceSets::applySave(Set& set, const SetSaveRequest& request, co
     {
         set.doubt = 0;
     }
+    if (set.newFileDoubt > report.observation)
+    {
+        set.doubt = set.newFileDoubt;
+    }
+    set.newFileDoubt = 0;
     return isModified(set.id) ? SaveOutcome::Stale : SaveOutcome::Saved;
 }
 

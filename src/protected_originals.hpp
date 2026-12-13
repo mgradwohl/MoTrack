@@ -78,6 +78,12 @@ struct ProtectedOriginal
 [[nodiscard]] std::shared_ptr<const ProtectedOriginal>
 protectNativeFile(const QString& path, const NativeContents& opened, const std::atomic_bool* cancelled = nullptr);
 
+/// Protects a version-8 file that is not damaged, but has the only copy of something, from what is known about it. It asks the
+/// file system nothing, so this also works while the file is moved or its drive is away. `place` is its `filePlace`.
+/// Its place and its contents count, and not its identity: file systems give the id of a deleted file to a new one, and that
+/// could be the next file of the same project.
+[[nodiscard]] std::shared_ptr<const ProtectedOriginal> protectKnownFile(const QString& place, const NativeContents& contents);
+
 /// In order of importance: with several protected files, the last one of their answers counts.
 enum class DestinationCheck : std::uint8_t
 {

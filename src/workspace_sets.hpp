@@ -166,9 +166,10 @@ class WorkspaceSets
     /// are changes other than `agreed`, which the user wants to lose. So an edit after the question is never lost.
     [[nodiscard]] bool release(QUuid set, const std::optional<SetChanges>& agreed = {});
 
-    /// The sources that stop a save of the set. They could only not be read: their file is not damaged, so opening it again
-    /// can give them back, and a save would lose them. Only a save under a new name is possible, with
-    /// `SetSaveOptions::leaveOut`. Only this function decides which ones they are.
+    /// Empty if the set can be saved. Otherwise, at least one source could only not be read: it is not damaged, so opening the
+    /// file again can give it back, and a save would lose it. Only a save under a new name is possible, with
+    /// `SetSaveOptions::leaveOut`. These are all sources that the new file would not have, also damaged ones. Only this
+    /// function decides it.
     [[nodiscard]] std::vector<StoppedSource> blockingSave(QUuid set) const;
     /// Captures all sources of the set, also hidden ones. It counts as one of the two pending operations of the session, and
     /// returns nothing if there are two. Throws UnreadableSourcesError as `blockingSave` says. Every request needs
@@ -211,6 +212,7 @@ class WorkspaceSets
         QUuid selected;                                    ///< The document that was last selected.
         std::uint64_t saved = 0;                           ///< The observation of the last good save.
         std::uint64_t doubt = 0;                           ///< The one of a save in doubt, until a later one is confirmed.
+        std::uint64_t newFileDoubt = 0;                    ///< The same for a save to a new file, while the set still has its old one.
     };
 
     [[nodiscard]] Set& find(QUuid set);

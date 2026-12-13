@@ -261,20 +261,6 @@ class SessionFilesGuard
     std::optional<std::uint64_t> m_CheckedAt;
 };
 
-/// Nothing if the file is another one by now, or gone. Then it does not have the sources any more, and the user must still be
-/// able to save the others.
-std::shared_ptr<const ProtectedOriginal> protectOnlyCopy(const KnownTarget& opened, const std::atomic_bool* cancelled)
-{
-    try
-    {
-        return opened.state.native ? protectNativeFile(opened.place, *opened.state.native, cancelled) : nullptr;
-    }
-    catch (const ProjectError&)
-    {
-        return nullptr; // Also if it was cancelled, which `write` notices.
-    }
-}
-
 } // namespace
 
 NativeSaveReport
@@ -304,7 +290,9 @@ detail::writeNativeSet(const SetSaveRequest& request, const QString& path, const
     {
         return guard.lookAgain();
     };
-    auto original = protectOnlyCopy(request.opened, cancelled);
+    // From now on, for all writers of this process. It does not matter whether the file is there at the moment: it can come
+    // back, or have another name.
+    auto original = request.opened.state.native ? protectKnownFile(request.opened.place, *request.opened.state.native) : nullptr;
     auto report = write(request.content, path, saving, calls, cancelled);
     report.original = std::move(original);
     return report;
