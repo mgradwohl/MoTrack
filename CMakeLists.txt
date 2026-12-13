@@ -405,7 +405,7 @@ if(BUILD_TESTING)
         "curve_fit|CurveFit.*:CurveFitReference.*"
         "native_checksum|NativeChecksum.*"
         "native_envelope|NativeEnvelope.*"
-        "native_sources|NativeSources.*:NativeProtection.*")
+        "native_sources|NativeSources.*:NativeProtection*")
     set(motrack_grouped_suites "")
     foreach(group IN LISTS motrack_test_groups)
         string(REPLACE "|" ";" group "${group}")

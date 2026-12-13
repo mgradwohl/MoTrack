@@ -2010,7 +2010,8 @@ file. Remote media is never downloaded for a copy. It counts as missing.
 4. **This is the last point where the student can cancel.**
 5. **Check that the target is still the file that this project was opened from or last saved to**
    ([#255](https://github.com/mgradwohl/MoTrack/issues/255)): the same checksum, save ID and media records. The
-   comparison of a [protected file](#damaged-sources) can do this without reading media (`matchesNativeContents`). If it is
+   comparison of a [protected file](#damaged-sources) can do this without reading media (`matchNativeContents`), but an
+   archive that was not read before makes the answer uncertain. If it is
    not, or that is uncertain, the save stops and asks: replace it, save elsewhere or cancel. "Replace" starts the checks
    again. The permit is never held while the window waits for an answer. Directly before the next step, the path must
    still lead to the checked file. The process holds its `ReplacementPermit` from here to step 7.

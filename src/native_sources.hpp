@@ -96,7 +96,8 @@ struct NativeSources
 [[nodiscard]] NativeSources readNativeSources(const QString& path, const std::atomic_bool* cancelled = nullptr);
 
 /// Protects the file if `opened` says so, and gives every document its copy of the protection. Otherwise it does nothing and
-/// returns null. `opened` must come from `path`, and the errors are those of `protectNativeFile`. Run it on a worker, before
+/// returns null. `opened` must come from `path`, and the errors are those of `protectNativeFile`. **If this throws, do not use `opened`:**
+/// its documents are damaged and not protected, or the file is another one by now. Run it on a worker, before
 /// anything else uses the documents. Keep the result too: maybe no document could be opened.
 [[nodiscard]] std::shared_ptr<const ProtectedOriginal>
 protectNativeSources(const QString& path, NativeSources& opened, const std::atomic_bool* cancelled = nullptr);

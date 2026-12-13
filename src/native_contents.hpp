@@ -2,6 +2,7 @@
 
 #include <QByteArray>
 #include <QByteArrayView>
+#include <QDateTime>
 #include <QString>
 #include <QUuid>
 
@@ -37,12 +38,20 @@ struct NativeContents
     bool operator==(const NativeContents&) const = default;
 };
 
-/// Whether `now` can be the file that `known` describes. An archive without a digest in `known` says nothing.
+enum class NativeMatch : std::uint8_t
+{
+    Same,      ///< Everything that NativeContents has is known and equal.
+    Different, ///< The file is not the same one, or was changed.
+    Unknown    ///< What is known is equal, but `known` has no digest for an archive, so that one could have changed.
+};
+
+/// Compares a file as it was opened or saved earlier with what it holds now.
 ///
-/// A writer can ask the same before it replaces a file that was opened or saved earlier (docs/native-format.md,
-/// "Saving", step 5): `known` is then from `NativeSources::contents` or from its own last save, and `now` is what
-/// `readNativeContents` finds at the target.
-[[nodiscard]] bool matchesNativeContents(const NativeContents& known, const NativeContents& now);
+/// A writer can ask this before it replaces the file (docs/native-format.md, "Saving", step 5): `known` is then from
+/// `NativeSources::contents` or from its own last save, and `now` is what `readNativeContents` finds at the target. **Only
+/// `Same` allows replacing it without a question.** With `Unknown`, work of somebody else in an archive could be lost. Even
+/// `Same` does not say that the content of the media is unchanged, only its records.
+[[nodiscard]] NativeMatch matchNativeContents(const NativeContents& known, const NativeContents& now);
 
 /// The contents without the archives, for a reader that has the directory and `project.json` already.
 [[nodiscard]] NativeContents describeNativeContents(const ContainerDirectory& directory, qint64 size, const QByteArray& projectDigest);
@@ -59,13 +68,17 @@ enum class NativeContentsFailure : std::uint8_t
 };
 using NativeReading = std::expected<NativeContents, NativeContentsFailure>;
 
-/// The same for the file at `path`. It does not throw. Never call it on the GUI thread: the archives can be large.
+/// The same for the file at `path`. It does not throw. Never call it on the GUI thread: it reads all archives, and
+/// they can have 2 GiB together.
 [[nodiscard]] NativeReading readNativeContents(const QString& path, const std::atomic_bool* cancelled = nullptr);
 
 namespace detail
 {
 /// `readNativeContents` for an open file, without exceptions.
 [[nodiscard]] NativeReading nativeReading(QIODevice& input, const std::atomic_bool* cancelled = nullptr);
+/// When the open file was last changed, asked again from the system through the same handle. Not valid if the system does
+/// not say it, or if this is no file. It needs no file identity.
+[[nodiscard]] QDateTime changeTime(QIODevice& input);
 /// SHA-256. Throws ProjectError when cancelled.
 [[nodiscard]] QByteArray digestOf(QByteArrayView bytes, const std::atomic_bool* cancelled = nullptr);
 } // namespace detail

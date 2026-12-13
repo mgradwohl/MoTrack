@@ -72,17 +72,6 @@ bool sameDirectory(const ContainerDirectory& left, const ContainerDirectory& rig
            std::ranges::equal(left.archives, right.archives, sameEntry) && std::ranges::equal(left.media, right.media, sameEntry);
 }
 
-/// When the open file was last changed, if the system says it.
-QDateTime changeTime(QIODevice& input)
-{
-    const auto* const file = qobject_cast<QFileDevice*>(&input);
-    // An open QFile keeps its first answer, so another one asks the same handle.
-    QFile again;
-    return file != nullptr && again.open(file->handle(), QIODevice::ReadOnly | QIODevice::Unbuffered, QFileDevice::DontCloseHandle)
-               ? again.fileTime(QFileDevice::FileModificationTime)
-               : QDateTime();
-}
-
 /// The first text of a list, or nothing.
 QString firstText(const QJsonValue& list)
 {
@@ -162,7 +151,7 @@ class SourceReader
     NativeSources read()
     {
         m_Size = m_Input.size();
-        m_Time = changeTime(m_Input);
+        m_Time = detail::changeTime(m_Input);
         try
         {
             m_Directory = readContainerDirectory(m_Input, m_Cancelled);
@@ -200,7 +189,7 @@ class SourceReader
     /// Call this before damage is reported. See `readNativeSources` for what it cannot find.
     void requireUnchanged()
     {
-        bool changed = m_Input.size() != m_Size || changeTime(m_Input) != m_Time;
+        bool changed = m_Input.size() != m_Size || detail::changeTime(m_Input) != m_Time;
         try
         {
             // If it was refused before, every other answer than the same one is a change.

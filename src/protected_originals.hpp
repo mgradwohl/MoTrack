@@ -43,6 +43,8 @@ struct ProtectedOriginal
     /// The same for a version-8 file from `protectNativeFile`, without the content of its media. So another file that
     /// differs only there counts as a copy, and is not replaced either.
     std::optional<NativeContents> native;
+    /// It is from `protectNativeFile`. This is known before `native`, so that no check reads its media meanwhile.
+    bool isNative = false;
     /// `localFileIdentity` when the file was protected. Empty where the file system has no identity for it. The same one
     /// means that a file could be the original. A different one means nothing.
     std::optional<QString> identity;
@@ -80,7 +82,7 @@ enum class DestinationCheck : std::uint8_t
 {
     Different, ///< Writing here replaces no protected file.
     /// Only that the contents of a protected file are still being read keeps this from being Different. Another try
-    /// later can give another answer. The check never waits, because it can run on the GUI thread.
+    /// later can give another answer. The check never waits for that.
     Reading,
     Unknown, ///< An existing file that could be a protected one, or a path that cannot be resolved.
     /// A file with the same bytes as a protected one: the file itself under another name, or a copy. For a version-8 file
@@ -99,6 +101,10 @@ enum class DestinationCheck : std::uint8_t
 /// `protectNativeFile`, it never reads the content of media, unless the file in its place and the destination are both no
 /// version-8 files. With `cancelled` set, the
 /// answer is Unknown.
+///
+/// **Never call it on the GUI thread while a file can be protected.** It can read all archives of a version-8 file, up to
+/// 2 GiB, and of any other file everything. If the file system has no identities, it reads the file in the protected place
+/// too. This is the same for `requireUnprotectedDestination` and `ReplacementPermit`.
 [[nodiscard]] DestinationCheck checkDestination(const QString& path, const std::atomic_bool* cancelled = nullptr);
 
 namespace detail
@@ -131,8 +137,8 @@ enum class NativeComparison : std::uint8_t
     NoAnswer,   ///< One of them could not be read.
     NoContainer ///< Neither is a version-8 file that can be compared like this. Only all their bytes can tell.
 };
-/// Compares what two files hold. With `known` from an earlier time, `other` can also be that file now.
-[[nodiscard]] NativeComparison compareNative(const NativeReading& known, const NativeReading& other);
+/// Compares two complete readings. The same bytes always give the same ones, also if an archive has a wrong header.
+[[nodiscard]] NativeComparison compareNative(const NativeReading& first, const NativeReading& second);
 
 /// The decision of `checkDestination` for one protected file. It is separate so that tests can use answers of file
 /// systems that the test machine does not have, such as network drives without file identities.

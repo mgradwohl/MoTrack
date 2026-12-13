@@ -1,6 +1,5 @@
 #include "native_contents.hpp"
 
-#include "local_media_path.hpp"
 #include "native_container.hpp"
 #include "stored_media.hpp"
 
@@ -8,9 +7,7 @@
 #include <QFile>
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
-#include <optional>
 
 namespace motrack
 {
@@ -60,22 +57,24 @@ QByteArray archiveDigest(QIODevice& input, const ContainerEntry& entry, const st
 struct OpenLook
 {
     qint64 size = 0;
-    std::optional<std::array<qint64, 2>> modified;
+    QDateTime modified;
 
-    explicit OpenLook(QIODevice& input) : size(input.size())
-    {
-        if (const auto* const file = qobject_cast<QFileDevice*>(&input))
-        {
-            if (const auto stamp = localFileStamp(*file))
-            {
-                modified = stamp->modified;
-            }
-        }
-    }
+    explicit OpenLook(QIODevice& input) : size(input.size()), modified(detail::changeTime(input))
+    {}
     bool operator==(const OpenLook&) const = default;
 };
 
 } // namespace
+
+QDateTime detail::changeTime(QIODevice& input)
+{
+    const auto* const file = qobject_cast<QFileDevice*>(&input);
+    // An open QFile keeps its first answer, so another one asks the same handle.
+    QFile again;
+    return file != nullptr && again.open(file->handle(), QIODevice::ReadOnly | QIODevice::Unbuffered, QFileDevice::DontCloseHandle)
+               ? again.fileTime(QFileDevice::FileModificationTime)
+               : QDateTime();
+}
 
 QByteArray detail::digestOf(QByteArrayView bytes, const std::atomic_bool* cancelled)
 {
@@ -88,13 +87,18 @@ QByteArray detail::digestOf(QByteArrayView bytes, const std::atomic_bool* cancel
     return digest.result();
 }
 
-bool matchesNativeContents(const NativeContents& known, const NativeContents& now)
+NativeMatch matchNativeContents(const NativeContents& known, const NativeContents& now)
 {
-    return known.size == now.size && known.saveId == now.saveId && known.directoryDigest == now.directoryDigest &&
-           known.projectDigest == now.projectDigest &&
-           std::ranges::equal(known.archiveDigests,
-                              now.archiveDigests,
-                              [](const QByteArray& before, const QByteArray& after) { return before.isEmpty() || before == after; });
+    const auto possible = [](const QByteArray& before, const QByteArray& after)
+    {
+        return before.isEmpty() || before == after;
+    };
+    if (known.size != now.size || known.saveId != now.saveId || known.directoryDigest != now.directoryDigest ||
+        known.projectDigest != now.projectDigest || !std::ranges::equal(known.archiveDigests, now.archiveDigests, possible))
+    {
+        return NativeMatch::Different;
+    }
+    return std::ranges::any_of(known.archiveDigests, &QByteArray::isEmpty) ? NativeMatch::Unknown : NativeMatch::Same;
 }
 
 NativeContents describeNativeContents(const ContainerDirectory& directory, qint64 size, const QByteArray& projectDigest)

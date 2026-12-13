@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cerrno>
 #include <filesystem>
@@ -133,9 +134,23 @@ QString physicalLocalFilePath(QString path)
     return error ? QString{} : fromFilesystemPath(normalized);
 }
 
+namespace
+{
+std::atomic_bool& identitiesHidden()
+{
+    static std::atomic_bool instance{false};
+    return instance;
+}
+} // namespace
+
+void detail::hideFileIdentities(bool hide) noexcept
+{
+    identitiesHidden() = hide;
+}
+
 std::optional<QString> fileIdentityKey(std::uint64_t volume, std::uint64_t high, std::uint64_t low)
 {
-    if (volume == 0 || (high == 0 && low == 0))
+    if (volume == 0 || (high == 0 && low == 0) || identitiesHidden())
         return std::nullopt;
     return QStringLiteral("file:%1:%2%3")
         .arg(static_cast<qulonglong>(volume), 0, 16)
@@ -327,7 +342,7 @@ std::optional<bool> fileSystemEquivalent(const QString& first, const QString& se
         }
     }
 #endif
-    return error ? std::nullopt : std::optional(equivalent);
+    return error ? std::nullopt : std::optional(equivalent || identitiesHidden());
 }
 } // namespace
 

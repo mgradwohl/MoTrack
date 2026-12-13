@@ -131,7 +131,7 @@ struct detail::StoredMediaFile
         QByteArray bytes;
         try
         {
-            bytes = readPart(*file, position, std::min(MEDIA_BLOCK_BYTES, record.size - (index * MEDIA_BLOCK_BYTES)));
+            bytes = readPart(*file, position, (std::min)(MEDIA_BLOCK_BYTES, record.size - (index * MEDIA_BLOCK_BYTES)));
         }
         catch (const ContainerReadError&)
         {
@@ -207,7 +207,7 @@ qint64 StoredMedia::readData(char* data, qint64 maximum)
         return -1;
     }
     const auto from = pos();
-    const auto count = std::min(maximum, m_Record.size - from);
+    const auto count = (std::min)(maximum, m_Record.size - from);
     qint64 done = 0;
     while (done < count)
     {
@@ -220,7 +220,7 @@ qint64 StoredMedia::readData(char* data, qint64 maximum)
             return -1;
         }
         const auto offset = at % MEDIA_BLOCK_BYTES;
-        const auto part = std::min(count - done, block->size() - offset);
+        const auto part = (std::min)(count - done, block->size() - offset);
         std::memcpy(data + done, block->constData() + offset, static_cast<std::size_t>(part));
         done += part;
     }

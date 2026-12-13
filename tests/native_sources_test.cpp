@@ -1768,8 +1768,8 @@ TEST(NativeSources, AnArchiveThatWasNotReadHasNoDigest)
     EXPECT_EQ(opened.contents.archiveDigests, std::vector<QByteArray>(1));
     const auto now = motrack::readNativeContents(*project.device());
     EXPECT_NE(opened.contents, now);
-    EXPECT_TRUE(motrack::matchesNativeContents(opened.contents, now));
-    EXPECT_FALSE(motrack::matchesNativeContents(now, opened.contents));
+    EXPECT_EQ(motrack::matchNativeContents(opened.contents, now), motrack::NativeMatch::Unknown);
+    EXPECT_EQ(motrack::matchNativeContents(now, opened.contents), motrack::NativeMatch::Different);
 }
 
 } // namespace

@@ -123,7 +123,7 @@ class Destination
         {
             if (facts.originalInPlace)
             {
-                facts.sameAsInPlace = isFile(original.physicalPath, original.native.has_value());
+                facts.sameAsInPlace = isFile(original.physicalPath, original.isNative);
             }
             if (facts.sameAsInPlace != std::optional(true))
             {
@@ -286,7 +286,7 @@ namespace
 {
 /// Lists the file, and then lets `read` fill in what it holds. False means that it could not be read.
 std::shared_ptr<const ProtectedOriginal>
-protectFile(const QString& path, const std::atomic_bool* cancelled, const std::function<bool(ProtectedOriginal&)>& read)
+protectFile(const QString& path, bool isNative, const std::atomic_bool* cancelled, const std::function<bool(ProtectedOriginal&)>& read)
 {
     const auto physical = detail::filePlace(path);
     if (physical.isEmpty() || !QFileInfo(physical).isFile())
@@ -294,8 +294,11 @@ protectFile(const QString& path, const std::atomic_bool* cancelled, const std::f
         throw ProjectError("The damaged project file could not be read again.");
     }
     // Listed before it is read. Both entries are listed when the first one ends, and it also ends with any error.
-    const auto claim = std::make_shared<const ProtectedOriginal>(ProtectedOriginal{
-        .physicalPath = physical, .contents = std::nullopt, .native = std::nullopt, .identity = localFileIdentity(physical)});
+    const auto claim = std::make_shared<const ProtectedOriginal>(ProtectedOriginal{.physicalPath = physical,
+                                                                                   .contents = std::nullopt,
+                                                                                   .native = std::nullopt,
+                                                                                   .isNative = isNative,
+                                                                                   .identity = localFileIdentity(physical)});
     {
         const std::unique_lock waitForReplacements(replacements());
         list(claim);
@@ -320,6 +323,7 @@ protectFile(const QString& path, const std::atomic_bool* cancelled, const std::f
 std::shared_ptr<const ProtectedOriginal> protectOriginal(const QString& path, const std::atomic_bool* cancelled)
 {
     return protectFile(path,
+                       false,
                        cancelled,
                        [&](ProtectedOriginal& original)
                        {
@@ -332,41 +336,41 @@ std::shared_ptr<const ProtectedOriginal>
 protectNativeFile(const QString& path, const NativeContents& opened, const std::atomic_bool* cancelled)
 {
     return protectFile(path,
+                       true,
                        cancelled,
                        [&](ProtectedOriginal& original)
                        {
                            const auto now = readNativeContents(original.physicalPath, cancelled);
-                           switch (detail::compareNative(opened, now))
+                           if (!now && now.error() == NativeContentsFailure::NoAnswer)
                            {
-                           case detail::NativeComparison::Same:
-                               original.native = *now;
-                               return true;
-                           case detail::NativeComparison::NoAnswer:
                                return false;
-                           case detail::NativeComparison::Different:
-                           case detail::NativeComparison::NoContainer:
-                               break;
                            }
-                           throw ContainerReadError("This project file changed after it was opened. Open it again.");
+                           // An archive that was not read before says nothing. So it is no proof of a change.
+                           if (!now || matchNativeContents(opened, *now) == NativeMatch::Different)
+                           {
+                               throw ContainerReadError("This project file changed after it was opened. Open it again.");
+                           }
+                           original.native = *now;
+                           return true;
                        });
 }
 
-detail::NativeComparison detail::compareNative(const NativeReading& known, const NativeReading& other)
+detail::NativeComparison detail::compareNative(const NativeReading& first, const NativeReading& second)
 {
-    const auto failed = [](const NativeReading& reading, NativeContentsFailure failure)
+    const auto unanswered = [](const NativeReading& reading)
     {
-        return !reading && reading.error() == failure;
+        return !reading && reading.error() == NativeContentsFailure::NoAnswer;
     };
-    if (failed(known, NativeContentsFailure::NoAnswer) || failed(other, NativeContentsFailure::NoAnswer))
+    if (unanswered(first) || unanswered(second))
     {
         return NativeComparison::NoAnswer;
     }
-    if (!known && !other)
+    if (!first && !second)
     {
         return NativeComparison::NoContainer;
     }
     // The same bytes are always refused in the same way, so a file of another kind has other bytes.
-    return known && other && matchesNativeContents(*known, *other) ? NativeComparison::Same : NativeComparison::Different;
+    return first == second ? NativeComparison::Same : NativeComparison::Different;
 }
 
 DestinationCheck detail::checkDestination(const DestinationFacts& facts) noexcept
@@ -423,7 +427,7 @@ DestinationCheck checkDestination(const QString& path, const std::atomic_bool* c
     auto result = DestinationCheck::Different;
     for (const auto& original : originals)
     {
-        result = std::max(result, destination.check(*original)); // The values are in order of importance.
+        result = (std::max)(result, destination.check(*original)); // The values are in order of importance.
     }
     return result;
 }

@@ -1,6 +1,7 @@
 #include "container_fixture.hpp"
 #include "envelope_fixture.hpp"
 #include "filesystem_path.hpp"
+#include "local_media_path.hpp"
 #include "native_container.hpp"
 #include "native_contents.hpp"
 #include "protected_originals.hpp"
@@ -34,6 +35,7 @@ using motrack::checkDestination;
 using motrack::DestinationCheck;
 using motrack::NativeContents;
 using motrack::NativeContentsFailure;
+using motrack::NativeMatch;
 using motrack::NativeReading;
 using motrack::protectNativeFile;
 using motrack::detail::NativeComparison;
@@ -217,7 +219,7 @@ TEST_F(NativeProtection, OnlyDamagedMediaDoesNotCount)
 TEST_F(NativeProtection, EachPartCounts)
 {
     const auto known = contentsOf();
-    EXPECT_TRUE(motrack::matchesNativeContents(known, known));
+    EXPECT_EQ(motrack::matchNativeContents(known, known), NativeMatch::Same);
     const std::vector<std::function<void(NativeContents&)>> changes{
         [](NativeContents& now) { ++now.size; },
         [](NativeContents& now) { now.saveId = numbered(7); },
@@ -230,8 +232,16 @@ TEST_F(NativeProtection, EachPartCounts)
     {
         auto now = known;
         change(now);
-        EXPECT_FALSE(motrack::matchesNativeContents(known, now));
+        EXPECT_EQ(motrack::matchNativeContents(known, now), NativeMatch::Different);
+        // Also if one archive was not read. Alone, that is no proof of a change, but also none that there was none.
+        auto partly = known;
+        partly.archiveDigests[0].clear();
+        EXPECT_EQ(motrack::matchNativeContents(partly, now), NativeMatch::Different);
+        EXPECT_EQ(motrack::matchNativeContents(partly, known), NativeMatch::Unknown);
     }
+    auto unread = known;
+    unread.archiveDigests[1].clear();
+    EXPECT_EQ(motrack::matchNativeContents(unread, contentsOf(flip(LAST_ARCHIVE))), NativeMatch::Unknown);
 }
 
 TEST_F(NativeProtection, AFileThatCannotBeReadCouldBeTheProtectedOne)
@@ -298,6 +308,114 @@ TEST_F(NativeProtection, FindsTheFileUnderEveryName)
     original.reset();
     EXPECT_EQ(check("copy.motrack"), DestinationCheck::Different);
     EXPECT_EQ(check("lab.motrack"), DestinationCheck::Different);
+}
+
+/// On a drive that gives no identities, only the contents can tell files apart.
+class NativeProtectionWithoutIdentities : public NativeProtection
+{
+  protected:
+    void SetUp() override
+    {
+        NativeProtection::SetUp();
+        motrack::detail::hideFileIdentities(true);
+        ASSERT_FALSE(motrack::localFileIdentity(path("lab.motrack")));
+        ASSERT_FALSE(motrack::equivalentLocalFiles(path("lab.motrack"), path("lab.motrack")));
+    }
+    void TearDown() override
+    {
+        motrack::detail::hideFileIdentities(false);
+    }
+
+  public:
+    /// False if the drive has no hard links.
+    [[nodiscard]] bool link(const QString& from, const QString& to) const
+    {
+        std::error_code error;
+        std::filesystem::create_hard_link(motrack::toFilesystemPath(path(from)), motrack::toFilesystemPath(path(to)), error);
+        return !error;
+    }
+};
+
+TEST_F(NativeProtectionWithoutIdentities, FindsTheFileUnderEveryName)
+{
+    const auto original = protectNativeFile(path("lab.motrack"), contentsOf());
+    EXPECT_FALSE(original->identity);
+    EXPECT_EQ(check("lab.motrack"), DestinationCheck::Protected);
+    const bool linked = link("lab.motrack", "hard.motrack");
+    for (const auto& change : {Change(), flip(MEDIA), headerOf(MEDIA)})
+    {
+        // Damage to the media that came later, and a copy with other damage.
+        write("lab.motrack", container(flip(MEDIA)));
+        write("copy.motrack", container(change));
+        EXPECT_EQ(check("copy.motrack"), DestinationCheck::SameContents);
+        EXPECT_TRUE(!linked || check("hard.motrack") == DestinationCheck::SameContents);
+    }
+    for (const auto index : {FIRST_ARCHIVE, MEDIA, PROJECT})
+    {
+        write("other.motrack", container({}, replaced(index)));
+        EXPECT_EQ(check("other.motrack"), DestinationCheck::Different);
+    }
+    ASSERT_TRUE(QFile::rename(path("lab.motrack"), path("moved.motrack")));
+    EXPECT_EQ(check("moved.motrack"), DestinationCheck::SameContents);
+    EXPECT_EQ(check("other.motrack"), DestinationCheck::Different);
+    EXPECT_EQ(check("lab.motrack"), DestinationCheck::Protected);
+}
+
+TEST_F(NativeProtectionWithoutIdentities, FindsTheFileThatIsInThePlaceNow)
+{
+    const auto original = protectNativeFile(path("lab.motrack"), contentsOf());
+    const auto size = container()->size();
+    ASSERT_TRUE(QFile::rename(path("lab.motrack"), path("moved.motrack")));
+    const auto noContainer = [size](char letter)
+    {
+        return QByteArray(size, letter);
+    };
+    // Another version-8 file, and then a file of another kind. Only a copy or a link of it can be the file in the place.
+    for (const bool native : {true, false})
+    {
+        SCOPED_TRACE(native);
+        QFile::remove(path("lab.motrack"));
+        QFile::remove(path("hard.motrack"));
+        const auto inPlace = native ? container(flip(PROJECT))->readAll() : noContainer('x');
+        write("lab.motrack", inPlace);
+        write("copy.motrack", inPlace);
+        EXPECT_EQ(check("copy.motrack"), DestinationCheck::Unknown);
+        if (link("lab.motrack", "hard.motrack"))
+        {
+            EXPECT_EQ(check("hard.motrack"), DestinationCheck::Unknown);
+        }
+        EXPECT_EQ(check("moved.motrack"), DestinationCheck::SameContents);
+        write("other.motrack", noContainer('y'));
+        EXPECT_EQ(check("other.motrack"), DestinationCheck::Different);
+        for (const auto& change : {flip(LAST_ARCHIVE), headerOf(FIRST_ARCHIVE)})
+        {
+            write("other.motrack", container(change));
+            EXPECT_EQ(check("other.motrack"), DestinationCheck::Different);
+        }
+    }
+}
+
+TEST_F(NativeProtectionWithoutIdentities, DoesNotReadMediaWhileTheFileIsStillRead)
+{
+    static const NativeProtection* test = nullptr;
+    static int listed = 0;
+    test = this;
+    listed = 0;
+    const auto restore = qScopeGuard([] { motrack::detail::setProtectionObserver(nullptr); });
+    write("copy.motrack", container(flip(MEDIA)));
+    motrack::detail::setProtectionObserver(
+        [](motrack::detail::ProtectionStep step, const QString&)
+        {
+            if (step == motrack::detail::ProtectionStep::Listed)
+            {
+                ++listed;
+                // With the media, the answer would be Reading, because the files are different.
+                EXPECT_EQ(test->check("copy.motrack"), DestinationCheck::Unknown);
+            }
+        });
+    const auto original = protectNativeFile(path("lab.motrack"), contentsOf());
+    EXPECT_EQ(listed, 1);
+    EXPECT_EQ(check("copy.motrack"), DestinationCheck::SameContents);
 }
 
 TEST_F(NativeProtection, OtherFilesCanBeReplaced)
@@ -448,7 +566,10 @@ class TouchedFile final : public QFile
     {
         if (++reads == touchAt)
         {
-            EXPECT_TRUE(setFileTime(QDateTime::fromSecsSinceEpoch(1'700'000'000), QFileDevice::FileModificationTime));
+            // Through another handle, as another program does it. This object can still have the old time.
+            QFile other(fileName());
+            EXPECT_TRUE(other.open(QIODevice::ReadWrite) &&
+                        other.setFileTime(QDateTime::fromSecsSinceEpoch(1'700'000'000), QFileDevice::FileModificationTime));
         }
         return QFile::readData(data, maximum);
     }
@@ -457,9 +578,11 @@ class TouchedFile final : public QFile
 TEST_F(NativeProtection, AChangeWhileReadingGivesNoAnswer)
 {
     // Also if the changed file would be refused.
-    for (const bool refused : {false, true})
+    for (const auto& [refused, hidden] : {std::pair(false, false), std::pair(true, false), std::pair(false, true)})
     {
-        write("lab.motrack", container([refused](Zip& zip) { zip.members[PROJECT].local.signature ^= refused ? 1U : 0U; }));
+        const auto restore = qScopeGuard([] { motrack::detail::hideFileIdentities(false); });
+        motrack::detail::hideFileIdentities(hidden);
+        write("lab.motrack", container([refused = refused](Zip& zip) { zip.members[PROJECT].local.signature ^= refused ? 1U : 0U; }));
         TouchedFile file(path("lab.motrack"));
         ASSERT_TRUE(file.open(QIODevice::ReadWrite | QIODevice::Unbuffered));
         file.touchAt = 3;
@@ -488,6 +611,9 @@ TEST_F(NativeProtection, ComparesWhatCouldBeRead)
     EXPECT_EQ(compareNative(right, none), NativeComparison::Different);
     EXPECT_EQ(compareNative(none, right), NativeComparison::Different);
     EXPECT_EQ(compareNative(none, none), NativeComparison::NoContainer);
+    // Nobody knows the content of this archive, but its header alone makes the files different.
+    EXPECT_EQ(compareNative(contentsOf(headerOf(FIRST_ARCHIVE)), right), NativeComparison::Different);
+    EXPECT_EQ(compareNative(contentsOf(headerOf(FIRST_ARCHIVE)), contentsOf(headerOf(FIRST_ARCHIVE))), NativeComparison::Same);
     for (const auto& reading : {right, none, unknown})
     {
         EXPECT_EQ(compareNative(unknown, reading), NativeComparison::NoAnswer);
