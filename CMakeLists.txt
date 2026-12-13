@@ -59,7 +59,7 @@ target_include_directories(motrack_library PUBLIC src)
 target_link_libraries(motrack_library PUBLIC motrack_osp)
 
 # The Library Browser's services (docs/library-browser.md §3): the transport over Qt Network. No Qt Gui or Widgets.
-add_library(motrack_library_service STATIC src/library_service/library_error.cpp src/library_service/qt_transport.cpp src/library_service/transport.cpp)
+add_library(motrack_library_service STATIC src/library_service/cache_store.cpp src/library_service/library_error.cpp src/library_service/qt_transport.cpp src/library_service/transport.cpp)
 target_link_libraries(motrack_library_service PUBLIC motrack_library Qt6::Core Qt6::Network)
 set_target_properties(motrack_library_service PROPERTIES AUTOMOC ON)
 target_compile_definitions(motrack_library_service PRIVATE MOTRACK_VERSION="${PROJECT_VERSION}")
@@ -429,7 +429,7 @@ if(BUILD_TESTING)
     target_compile_definitions(motrack_tests PRIVATE MOTRACK_CORPUS_PROBE="$<TARGET_FILE:motrack_corpus_probe>")
     target_link_libraries(motrack_corpus_probe PRIVATE motrack_osp motrack_library motrack_project motrack_input motrack_image_package motrack_media motrack_locale)
     # The library services need an event loop and a loopback server: their own executable, without the Internet.
-    add_executable(motrack_library_service_tests tests/library_service/main.cpp tests/library_service/fetcher_test.cpp
+    add_executable(motrack_library_service_tests tests/library_service/main.cpp tests/library_service/cache_store_test.cpp tests/library_service/fetcher_test.cpp
         tests/library_service/qt_transport_test.cpp)
     target_include_directories(motrack_library_service_tests PRIVATE tests)
     target_link_libraries(motrack_library_service_tests PRIVATE motrack_library_service motrack_locale GTest::gtest Qt6::Test)
