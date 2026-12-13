@@ -1,6 +1,7 @@
 #pragma once
 
 #include "frame_time_base.hpp"
+#include "media_failure.hpp"
 #include "movie_cut.hpp"
 
 #include <QImage>
@@ -11,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 class QFile;
@@ -18,6 +20,7 @@ class QFile;
 namespace motrack
 {
 
+class StoredMedia;
 struct MovieTimeline;
 
 struct MovieFrame
@@ -92,7 +95,26 @@ class VideoError : public std::runtime_error
 class VideoReadError : public VideoError
 {
   public:
-    using VideoError::VideoError;
+    explicit VideoReadError(const std::string& message,
+                            MediaFailure failure = MediaFailure::Unreadable,
+                            std::optional<std::uint64_t> frame = std::nullopt)
+        : VideoError(message), m_Failure(failure), m_Frame(frame)
+    {}
+
+    [[nodiscard]] MediaFailure failure() const noexcept
+    {
+        return m_Failure;
+    }
+    /// The frame that could not be read, from 0. Nothing while the movie is opened, and after a seek, because the reader
+    /// then does not know the frame's number in the movie. The caller knows which one it wanted.
+    [[nodiscard]] std::optional<std::uint64_t> frame() const noexcept
+    {
+        return m_Frame;
+    }
+
+  private:
+    MediaFailure m_Failure;
+    std::optional<std::uint64_t> m_Frame;
 };
 
 enum class VideoOrientation : std::uint8_t
@@ -125,7 +147,8 @@ struct MovieIndex
     std::optional<MovieCut> cut;
 };
 
-/// Decodes a local movie in presentation order. Each reader belongs to a single thread.
+/// Decodes a local movie in presentation order, from a file of its own or from inside a project file. Each reader belongs
+/// to a single thread.
 ///
 /// After a failed read or seek of the file, or an end before the size it had when it was opened, every call throws
 /// VideoReadError, also after a seek and when the file could be read again (#477). Only a new reader can continue.
@@ -141,6 +164,9 @@ class VideoReader
     explicit VideoReader(const QString& path, VideoOrientation orientation = VideoOrientation::Display);
     /// Reads a file that is not open yet, for example one whose reads fail in a test.
     explicit VideoReader(std::unique_ptr<QFile> file, VideoOrientation orientation = VideoOrientation::Display);
+    /// Reads a movie from inside a project file. The result is the same as for its own file. The media has a fixed end, so
+    /// it cannot grow. A frame that needs a damaged block gives VideoReadError.
+    explicit VideoReader(std::unique_ptr<StoredMedia> media, VideoOrientation orientation = VideoOrientation::Display);
     ~VideoReader();
 
     VideoReader(const VideoReader&) = delete;
@@ -158,8 +184,12 @@ class VideoReader
     /// Set if the end of the movie is not whole (#415), once readNext() or skipNext() has returned nothing. A seek
     /// clears it.
     [[nodiscard]] std::optional<MovieCut> cut() const noexcept;
+    /// Why every call now throws VideoReadError, for example after buildMovieIndex() returned an empty index.
+    [[nodiscard]] MediaFailure failure() const noexcept;
 
   private:
+    /// decodeNext(), with the number of the frame in its errors.
+    [[nodiscard]] std::optional<MovieFrame> readFrame(bool convertPixels);
     [[nodiscard]] std::optional<MovieFrame> decodeNext(bool convertPixels);
     struct Impl;
     std::unique_ptr<Impl> m_Impl;

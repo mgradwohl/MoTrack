@@ -27,6 +27,8 @@ struct MovieFrameResult
 {
     MovieFrameRequest request;
     QImage image;
+    /// Why the requested frame could not be read, if reading the media failed.
+    MediaFailure failure = MediaFailure::None;
 };
 
 /// Confined to one background thread. Two LRU decoders share a single cache, capped at 32 MiB.
@@ -77,7 +79,7 @@ class MovieWorker
     };
     [[nodiscard]] Decoder& decoder(const MovieFrameRequest& request);
     void openReader(Decoder& decoder, const MovieFrameRequest& request) const;
-    [[nodiscard]] QImage decodeFrame(Decoder& decoder, const MovieFrameRequest& request);
+    [[nodiscard]] QImage decodeFrame(Decoder& decoder, const MovieFrameRequest& request, MediaFailure& failure);
     /// Reads on to the requested frame. Nothing if the movie ends, the frame has another time or the request is cancelled.
     [[nodiscard]] QImage readForward(Decoder& decoder, const MovieFrameRequest& request);
     [[nodiscard]] QImage seekFrame(Decoder& decoder, const MovieFrameRequest& request, std::chrono::nanoseconds timestamp);

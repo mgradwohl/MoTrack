@@ -1,6 +1,7 @@
 #include "video_reader.hpp"
 
 #include "science/motion/timestamp_precision.hpp"
+#include "stored_media.hpp"
 #include "video_reader_detail.hpp"
 #include "workspace_document.hpp"
 
@@ -9,6 +10,7 @@
 #include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
+#include <QIODevice>
 #include <QTransform>
 #include <QtEndian>
 
@@ -50,6 +52,13 @@ namespace
 
 constexpr int IO_BUFFER_SIZE = 32 * 1024;
 constexpr std::int64_t MAX_PIXELS = std::int64_t{32} * 1024 * 1024;
+
+/// Qt can return the bytes of a read that failed, with the error set. Other devices only report it with the result.
+bool hasFileError(const QIODevice& device)
+{
+    const auto* const file = qobject_cast<const QFileDevice*>(&device);
+    return file != nullptr && file->error() != QFileDevice::NoError;
+}
 
 std::optional<QTransform> displayOrientation(const std::uint8_t* data, std::size_t size)
 {
@@ -725,10 +734,10 @@ ContainerEnd transportStreamEnd(FileBytes& file, int videoId)
 namespace detail
 {
 
-FileBytes::FileBytes(QFile& file) : FileBytes(file, file.size())
+FileBytes::FileBytes(QIODevice& file) : FileBytes(file, file.size())
 {}
 
-FileBytes::FileBytes(QFile& file, qint64 size) : m_File(file), m_Size(size), m_Position(file.pos())
+FileBytes::FileBytes(QIODevice& file, qint64 size) : m_File(file), m_Size(size), m_Position(file.pos())
 {}
 
 FileBytes::~FileBytes()
@@ -762,7 +771,7 @@ QByteArray FileBytes::read(qint64 offset, qint64 count)
     ++m_Reads;
     auto bytes = m_File.seek(offset) ? m_File.read(available) : QByteArray();
     // As in readBytes(): Qt can return the bytes of a read that failed, with the error set (#477).
-    if (bytes.size() != available || m_File.error() != QFileDevice::NoError)
+    if (bytes.size() != available || hasFileError(m_File))
     {
         m_Failed = true;
         m_ReadFailed = true;
@@ -1056,7 +1065,7 @@ int detail::readBytes(void* opaque, std::uint8_t* buffer, int size)
     const auto read = file.read(reinterpret_cast<char*>(buffer), size);
     // When a read fails after some bytes, QFile returns them, with or without the error. Without it, the next read goes on
     // at the right byte or fails, so nothing is skipped.
-    if (read < 0 || file.error() != QFileDevice::NoError || (read == 0 && file.pos() < source.size))
+    if (read < 0 || hasFileError(file) || (read == 0 && file.pos() < source.size))
     {
         source.failed = true;
         return AVERROR(EIO);
@@ -1110,7 +1119,10 @@ std::int64_t detail::seekBytes(void* opaque, std::int64_t offset, int whence)
         const bool smallFile = source.size > 0 && source.size < FIRST_REFUSABLE_SEEK && source.file->size() < FIRST_REFUSABLE_SEEK;
         if (offset >= POSITION_LIMIT || (smallFile && offset >= FIRST_REFUSABLE_SEEK))
         {
-            source.file->unsetError(); // A read from QFile's buffer would keep it, and look like a failure.
+            if (auto* const file = qobject_cast<QFile*>(source.file.get()))
+            {
+                file->unsetError(); // A read from QFile's buffer would keep it, and look like a failure.
+            }
             return AVERROR(EIO);
         }
         source.failed = true;
@@ -1121,12 +1133,26 @@ std::int64_t detail::seekBytes(void* opaque, std::int64_t offset, int whence)
 
 struct VideoReader::Impl
 {
-    Impl(std::unique_ptr<QFile> file, VideoOrientation orientationMode) : source{.file = std::move(file)}, mode(orientationMode)
+    Impl(std::unique_ptr<QFile> file, VideoOrientation orientationMode) : mode(orientationMode)
     {
-        if (!source.file || !source.file->open(QIODevice::ReadOnly))
+        if (!file || !file->open(QIODevice::ReadOnly))
         {
             throw VideoError("Could not open the video file.");
         }
+        name = file->fileName();
+        source.file = std::move(file);
+        openMovie();
+    }
+
+    Impl(std::unique_ptr<StoredMedia> media, VideoOrientation orientationMode) : mode(orientationMode)
+    {
+        if (!media)
+        {
+            throw VideoError("Could not open the video file.");
+        }
+        name = media->name();
+        stored = media.get();
+        source.file = std::move(media);
         openMovie();
     }
 
@@ -1196,13 +1222,12 @@ struct VideoReader::Impl
         }
         format->pb = io.get();
         format->flags |= AVFMT_FLAG_CUSTOM_IO;
-        // Read only from the supplied QFile. Playlist and nested protocol opens are disallowed.
+        // Read only from the supplied device. Playlist and nested protocol opens are disallowed.
         requireSuccess(av_opt_set(format.get(), "protocol_whitelist", "none", 0), "Could not restrict movie input");
         requireSuccess(av_opt_set(format.get(), "format_whitelist", "mov,matroska,avi,asf,flv,mpeg,mpegts,ogg,rm,mxf,yuv4mpegpipe,wav", 0),
                        "Could not restrict movie formats");
         auto* input = format.release();
-        const auto name = source.file->fileName().toUtf8();
-        const auto result = avformat_open_input(&input, name.constData(), nullptr, nullptr);
+        const auto result = avformat_open_input(&input, name.toUtf8().constData(), nullptr, nullptr);
         format.reset(input);
         requireReadable();
         requireSuccess(result, "Could not recognize the movie format");
@@ -1274,17 +1299,39 @@ struct VideoReader::Impl
             return true;
         }
         source.failed = true;
-        throw VideoReadError("The video file changed while it was read.");
+        grew = true;
+        throw VideoReadError("The video file changed while it was read.", MediaFailure::Changed);
     }
 
     /// Throws if reading the file has ever failed. Called after each FFmpeg call that can read, before its result
     /// is used: FFmpeg can report success, or the end of the file, after a failed read.
     void requireReadable() const
     {
-        if (source.failed || !io || io->error < 0)
+        const auto reason = failure();
+        if (reason == MediaFailure::None)
         {
-            throw VideoReadError("Could not read the video file.");
+            return;
         }
+        if (stored == nullptr || reason == MediaFailure::Unreadable)
+        {
+            throw VideoReadError("Could not read the video file.", reason);
+        }
+        throw VideoReadError(reason == MediaFailure::Changed ? "The project file changed while its video was read."
+                                                             : "The video inside the project file is damaged.",
+                             reason);
+    }
+
+    [[nodiscard]] MediaFailure failure() const
+    {
+        if (!source.failed && io && io->error >= 0)
+        {
+            return MediaFailure::None;
+        }
+        if (stored != nullptr && stored->failure() != MediaFailure::None)
+        {
+            return stored->failure();
+        }
+        return grew ? MediaFailure::Changed : MediaFailure::Unreadable;
     }
 
     /// Sends the decoder one video packet, except the last in the file. Until another packet is read, the newest
@@ -1564,6 +1611,10 @@ struct VideoReader::Impl
     std::optional<qint64> checkedFrom;
     PresentationClock clock;
     detail::MovieSource source;
+    /// The same device as in `source` if the movie is inside a project file.
+    const StoredMedia* stored = nullptr;
+    /// A hint for the format.
+    QString name;
     /// What is left to show once the demuxer has reached the end of the file (`ended`).
     std::deque<FramePointer> endFrames;
     detail::RgbaFrameConverter converter;
@@ -1585,6 +1636,8 @@ struct VideoReader::Impl
     VideoOrientation mode;
     /// Whether a frame was returned or a seek was made since the movie was opened.
     bool positioned = false;
+    /// The file grew after that, so it cannot be read any more.
+    bool grew = false;
     /// What the container shows, once it was needed. Its check starts at `checkedFrom`, which changes only if the reader
     /// reached the end before without reading the last key frame, as when a seek led to no frame.
     std::optional<ContainerEnd> containerEnd;
@@ -1695,6 +1748,10 @@ VideoReader::VideoReader(std::unique_ptr<QFile> file, VideoOrientation orientati
     : m_Impl(std::make_unique<Impl>(std::move(file), orientation))
 {}
 
+VideoReader::VideoReader(std::unique_ptr<StoredMedia> media, VideoOrientation orientation)
+    : m_Impl(std::make_unique<Impl>(std::move(media), orientation))
+{}
+
 VideoReader::~VideoReader() = default;
 
 bool VideoReader::seekTo(std::chrono::nanoseconds time)
@@ -1734,6 +1791,11 @@ std::optional<MovieCut> VideoReader::cut() const noexcept
     return m_Impl->cut;
 }
 
+MediaFailure VideoReader::failure() const noexcept
+{
+    return m_Impl->failure();
+}
+
 FrameTimeBase VideoReader::timeBase() const noexcept
 {
     const auto base = m_Impl->timeBase;
@@ -1742,12 +1804,29 @@ FrameTimeBase VideoReader::timeBase() const noexcept
 
 std::optional<MovieFrame> VideoReader::readNext()
 {
-    return decodeNext(true);
+    return readFrame(true);
 }
 
 std::optional<MovieFrame> VideoReader::skipNext()
 {
-    return decodeNext(false);
+    return readFrame(false);
+}
+
+std::optional<MovieFrame> VideoReader::readFrame(bool convertPixels)
+{
+    try
+    {
+        return decodeNext(convertPixels);
+    }
+    catch (const VideoReadError& error)
+    {
+        // Without a seek, the frames were counted from the start.
+        if (m_Impl->afterSeek)
+        {
+            throw;
+        }
+        throw VideoReadError(error.what(), error.failure(), m_Impl->nextOrdinal);
+    }
 }
 
 std::optional<MovieFrame> VideoReader::decodeNext(bool convertPixels)

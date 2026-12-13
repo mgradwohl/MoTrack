@@ -1703,8 +1703,9 @@ export after a version-7 save and reopen) cover the rules above.
 
 ## Version 8 (design, not implemented)
 
-**Only a reader of the [container](#container) exists (`src/native_container.hpp`), and the code that reads and makes the
-JSON of the [envelope](#envelope) (`src/native_envelope.hpp`). Nothing uses them yet.**
+**Only a reader of the [container](#container) exists (`src/native_container.hpp`), the code that reads and makes the
+JSON of the [envelope](#envelope) (`src/native_envelope.hpp`). The movie reader, the index and the image reader can read
+media from inside such a file (`src/stored_media.hpp`). No window uses any of this yet.**
 No build writes version 8, and this one refuses it. It is the design for one
 portable `.motrack` with its media ([#467](https://github.com/mgradwohl/MoTrack/issues/467)) and for several experiments
 in one `.motrack` ([#468](https://github.com/mgradwohl/MoTrack/issues/468)). The measurements and the discussion behind
@@ -1847,17 +1848,19 @@ measurements of time and memory:
 original name and, for stored media, its block table. The movie reader, the index, the movie worker and the image reader
 use it. It keeps the rules of `detail::readBytes` and `detail::seekBytes`: the first failed read, seek or block check is
 final for its reader, and is never the end of the movie. A part has a fixed end, so the rules for growing files do not
-apply to it, and `AVSEEK_SIZE` is its length. No read or seek can leave it.
+apply to it, and `AVSEEK_SIZE` is its length. No read or seek can leave it. As built, the readers take a Qt device: the
+`QFile` of a whole file, as before, or a `StoredMedia` for a part. So nothing changed for whole files.
 
 - **A position is valid only with the open handle that it was read from.** Each reader opens the file once, checks
   through this handle the directory, `project.json` and the media record, and then uses only this handle. It never takes
-  a position from another reader. One handle serves a whole image sequence, not one for each picture.
+  a position from another reader. One handle serves a whole image sequence, not one for each picture. There, each
+  picture is its own reader: after a failure, only that picture stays failed.
 - **A reader expects the save ID and the media record.** If the save ID differs, the file has changed. If the same media
   (size and digest) is in the new version, it is opened there, and the frame number, time and selection stay. Otherwise
   the window says that the file changed, and nothing continues by itself.
 - **Each block is checked before FFmpeg or Qt gets any of its bytes.** The last few checked blocks are kept for one
-  handle, and dropped with the decoder after a failure. Measured on Linux with a release build of FFmpeg: 256 KiB blocks
-  made 40 seeks about 12 % slower. Playback was too uneven to compare.
+  handle (four, so 1 MiB), and dropped with the decoder after a failure. Measured on Linux with a release build of
+  FFmpeg: 256 KiB blocks made 40 seeks about 12 % slower. Playback was too uneven to compare.
 - **After a failed check, the reader reads the save ID again.** If that, the size or the time changed, or the path leads
   to another file, the message is "changed while it was read", otherwise "damaged". Both are only for the message.
 - **On Windows, readers share reading and deleting, but not writing.** Measured on local NTFS: no other program can then
@@ -1875,7 +1878,9 @@ reused across saves, and between experiments with the same media and decoder set
 **It does not stop the project from opening.** Marks, measurements and saved frame times stay.
 
 - A frame that needs a damaged block shows the error and its number, never the last good picture. Marking and dragging
-  are off there, and stepping and jumping still work.
+  are off there, and stepping and jumping still work. FFmpeg reads ahead, so frames shortly before the damage can show
+  the error too. **If the damage is in a part that FFmpeg reads to open the movie or to find its frames, no frame can be
+  shown:** for example the start, the index of an MP4, which is often at its end, or the end of an MPEG stream.
 - The autotracker stops at the first frame that it cannot read, and names it. It never skips a frame by itself.
 - The index is compared with the saved times and never replaces them without a question
   ([#476](https://github.com/mgradwohl/MoTrack/issues/476)). If every block matches but the times do not, the stored
@@ -2087,7 +2092,7 @@ the student.
 | --- | --- | --- |
 | 1 | #481: name the newer version for unknown entries (done) | — |
 | 2 | Version 8's envelope and container, with all checks, and protection. No command writes it. The container's reader (2a) and the envelope (2b) are done | 1 |
-| 3 | The media source for movies and images, with block checks and damaged media | 2 |
+| 3 | The media source for movies and images, with block checks and damaged media. The source, and the readers that use it (3a), are done. The windows, the worker's switch to a new version, the reuse of the index and the protection are not (3b) | 2 |
 | 4 | #255's check for today's saves | — |
 | 5 | The writer, with the replacement on each kind of drive, confirmation and leftovers. No command uses it | 2, 3, 4 |
 | 6 | The set of sources in the workspace session ([several experiments](workspace-sessions.md#several-experiments-in-one-motrack-design)) | 2 |

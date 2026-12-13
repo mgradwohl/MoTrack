@@ -86,6 +86,7 @@ MovieWorker::Decoder& MovieWorker::decoder(const MovieFrameRequest& request)
 MovieFrameResult MovieWorker::readFrame(MovieFrameRequest request)
 {
     QImage image;
+    auto failure = MediaFailure::None;
     if (!cancelled(request) && request.token.kind == WorkspaceJob::Frame && !request.token.document.isNull() && !request.media.isNull() &&
         request.frame >= 0 && !request.path.isEmpty())
     {
@@ -99,17 +100,17 @@ MovieFrameResult MovieWorker::readFrame(MovieFrameRequest request)
             image = *cached;
         else
         {
-            image = decodeFrame(current, request);
+            image = decodeFrame(current, request, failure);
             if (!image.isNull() && !cancelled(request) && image.sizeInBytes() <= m_Cache.maxCost())
                 m_Cache.insert(key, new QImage(image), image.sizeInBytes());
         }
     }
     if (cancelled(request))
         image = {};
-    return {.request = std::move(request), .image = std::move(image)};
+    return {.request = std::move(request), .image = std::move(image), .failure = failure};
 }
 
-QImage MovieWorker::decodeFrame(Decoder& decoder, const MovieFrameRequest& request)
+QImage MovieWorker::decodeFrame(Decoder& decoder, const MovieFrameRequest& request, MediaFailure& failure)
 {
     try
     {
@@ -148,6 +149,12 @@ QImage MovieWorker::decodeFrame(Decoder& decoder, const MovieFrameRequest& reque
             decoder.nextFrame = 0;
         }
         return image;
+    }
+    catch (const VideoReadError& error)
+    {
+        failure = error.failure();
+        decoder.reader.reset();
+        decoder.nextFrame = 0;
     }
     catch (const VideoError&)
     {

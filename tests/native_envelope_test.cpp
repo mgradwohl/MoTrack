@@ -1,5 +1,6 @@
 #include "native_envelope.hpp"
 
+#include "envelope_fixture.hpp"
 #include "legacy_project.hpp"
 #include "native_document.hpp"
 #include "tracker_archive.hpp"
@@ -31,6 +32,7 @@
 namespace
 {
 
+using namespace motrack::test;
 using motrack::ContainerDirectory;
 using motrack::ContainerEntry;
 using motrack::ContainerEntryKind;
@@ -51,38 +53,6 @@ constexpr auto SECOND_MEMBER_ID = "44444444-4444-4444-8444-444444444444";
 QUuid uuid(const char* text)
 {
     return QUuid::fromString(QLatin1StringView(text));
-}
-
-/// A valid ID for each number from 0.
-QUuid numbered(int number)
-{
-    return {static_cast<uint>(number) + 1U, 0, 0x4000, 0x80, 0, 0, 0, 0, 0, 0, 1};
-}
-
-QByteArray sha256(QByteArrayView bytes)
-{
-    return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
-}
-
-QByteArray mediaBytes(qint64 size)
-{
-    QByteArray bytes(size, Qt::Uninitialized);
-    for (qsizetype i = 0; i < bytes.size(); ++i)
-    {
-        bytes[i] = static_cast<char>(i % 251);
-    }
-    return bytes;
-}
-
-MediaRecord recordOf(const QByteArray& bytes)
-{
-    MediaRecord record{.size = bytes.size(), .digest = {}, .blocks = {}};
-    for (qsizetype at = 0; at < bytes.size(); at += motrack::MEDIA_BLOCK_BYTES)
-    {
-        record.blocks += sha256(QByteArrayView(bytes).sliced(at, qMin(motrack::MEDIA_BLOCK_BYTES, bytes.size() - at)));
-    }
-    record.digest = motrack::mediaDigest(record.size, record.blocks);
-    return record;
 }
 
 /// The record of media that was left out.
