@@ -1,7 +1,6 @@
 #include "native_leftover_record.hpp"
 
 #include "legacy_project.hpp"
-#include "local_media_path.hpp"
 #include "workspace_storage.hpp"
 
 #include <QCryptographicHash>
@@ -47,17 +46,35 @@ QString shown(const QString& target)
     return QFileInfo(leftoverRecordPath(target)).fileName();
 }
 
-LeftoverRecordError unusable(const QString& target, std::string_view reason, CallAnswer answer = {})
+/// Says what to do: nothing else than moving the file lets the student save again under this name.
+LeftoverRecordError unusable(const QString& target, LeftoverRecordProblem problem, CallAnswer answer = {})
 {
-    return {.unusable = true,
+    const auto reason = [problem]() -> std::string_view
+    {
+        switch (problem)
+        {
+        case LeftoverRecordProblem::Damaged:
+            return "It is damaged.";
+        case LeftoverRecordProblem::Newer:
+            return "A newer MoTrack made it.";
+        case LeftoverRecordProblem::Full:
+            return "There are too many of them.";
+        case LeftoverRecordProblem::Unreadable:
+            break;
+        }
+        return "It cannot be read, or it is not a file.";
+    };
+    return {.unusable = problem,
             .message = "The file \"" + shown(target).toStdString() +
-                       "\" lists temporary files of MoTrack that an interrupted save can have left here. " + std::string(reason),
+                       "\" is in the way of saving this project. It only lists temporary files that interrupted saves have left in this "
+                       "folder. " +
+                       std::string(reason()) + " Move it to another folder, and then save again.",
             .answer = std::move(answer)};
 }
 
 LeftoverRecordError notWritten(const QString& target, CallAnswer answer)
 {
-    return {.unusable = false,
+    return {.unusable = {},
             .message = "The file \"" + shown(target).toStdString() + "\", which lists the temporary files of a save, could not be written.",
             .answer = std::move(answer)};
 }
@@ -153,26 +170,22 @@ std::optional<LeftoverEntry> decodeEntry(const QJsonValue& value)
     return entry;
 }
 
-/// Whether the record is the one of this target and not a renamed copy. Two spellings can be the same file.
-bool belongsTo(const QString& target, const QString& name)
+/// The name in the record can be another one than the target's: the student can have renamed both files. The entries are
+/// right then too, because each file shows whose it is. But the name is used to look for a running save, so it is no path.
+bool isTargetName(const QString& name, const QString& target)
 {
-    const auto actual = QFileInfo(target).fileName();
-    if (name == actual)
-    {
-        return true;
-    }
-    const auto key = [](const QString& text)
-    {
-        return text.normalized(QString::NormalizationForm_C).toCaseFolded();
-    };
-    // On a drive where case counts, a copy of the record under the other name is another file.
-    return key(name) == key(actual) &&
-           equivalentLocalFiles(leftoverRecordPath(QDir(folderOf(target)).filePath(name)), leftoverRecordPath(target)) == true;
+    return name == QFileInfo(target).fileName() ||
+           (name.endsWith(".motrack", Qt::CaseInsensitive) && name.toUtf8().size() <= MAX_NAME_BYTES + RECORD_SUFFIX.size() &&
+            std::ranges::none_of(name, [](QChar unit) { return unit < QChar(' ') || QStringLiteral("/\\:").contains(unit); }));
 }
 
-std::expected<LeftoverEntries, LeftoverRecordError> decode(const QString& target, const QByteArray& bytes)
+std::expected<LeftoverRecord, LeftoverRecordError> noRecord(const QString& target)
 {
-    constexpr std::string_view DAMAGED = "It is damaged.";
+    return LeftoverRecord{.target = QFileInfo(target).fileName(), .files = {}};
+}
+
+std::expected<LeftoverRecord, LeftoverRecordError> decode(const QString& target, const QByteArray& bytes)
+{
     QJsonObject object;
     try
     {
@@ -180,21 +193,22 @@ std::expected<LeftoverEntries, LeftoverRecordError> decode(const QString& target
     }
     catch (const ProjectError&)
     {
-        return std::unexpected(unusable(target, DAMAGED));
+        return std::unexpected(unusable(target, LeftoverRecordProblem::Damaged));
     }
     if (object.value("format") != FORMAT)
     {
-        return std::unexpected(unusable(target, DAMAGED));
+        return std::unexpected(unusable(target, LeftoverRecordProblem::Damaged));
     }
     if (wholeNumber(object.value("version")).value_or(0) > VERSION)
     {
-        return std::unexpected(unusable(target, "A newer MoTrack made it."));
+        return std::unexpected(unusable(target, LeftoverRecordProblem::Newer));
     }
     const auto files = object.value("files").toArray();
+    const auto name = object.value("target").toString();
     if (!hasKeys(object, {"files", "format", "target", "version"}) || object.value("version") != VERSION ||
-        !object.value("files").isArray() || !object.value("target").isString() || files.size() > MAX_LEFTOVERS)
+        !object.value("files").isArray() || !isTargetName(name, target) || files.size() > MAX_LEFTOVERS)
     {
-        return std::unexpected(unusable(target, DAMAGED));
+        return std::unexpected(unusable(target, LeftoverRecordProblem::Damaged));
     }
     LeftoverEntries entries;
     for (const auto& file : files)
@@ -202,16 +216,11 @@ std::expected<LeftoverEntries, LeftoverRecordError> decode(const QString& target
         auto entry = decodeEntry(file);
         if (!entry || std::ranges::contains(entries, entry->name, &LeftoverEntry::name))
         {
-            return std::unexpected(unusable(target, DAMAGED));
+            return std::unexpected(unusable(target, LeftoverRecordProblem::Damaged));
         }
         entries.push_back(*std::move(entry));
     }
-    // The last check, because it asks the file system.
-    if (!belongsTo(target, object.value("target").toString()))
-    {
-        return std::unexpected(unusable(target, "It belongs to a project with another name."));
-    }
-    return entries;
+    return LeftoverRecord{.target = name, .files = std::move(entries)};
 }
 
 // ---- The file
@@ -235,17 +244,17 @@ std::expected<std::optional<QByteArray>, LeftoverRecordError> readRecord(Replace
         {
             return std::nullopt;
         }
-        return std::unexpected(unusable(target, "It cannot be read, or it is not a file.", file.error()));
+        return std::unexpected(unusable(target, LeftoverRecordProblem::Unreadable, file.error()));
     }
     auto bytes = (*file)->read(MAX_LEFTOVER_RECORD_BYTES + 1);
     if ((*file)->error() != QFileDevice::NoError)
     {
-        return std::unexpected(
-            unusable(target, "It cannot be read.", {.result = CallResult::Failed, .error = 0, .cause = (*file)->errorString()}));
+        return std::unexpected(unusable(
+            target, LeftoverRecordProblem::Unreadable, {.result = CallResult::Failed, .error = 0, .cause = (*file)->errorString()}));
     }
     if (bytes.size() > MAX_LEFTOVER_RECORD_BYTES)
     {
-        return std::unexpected(unusable(target, "It is too large."));
+        return std::unexpected(unusable(target, LeftoverRecordProblem::Damaged));
     }
     return bytes;
 }
@@ -415,14 +424,14 @@ QString leftoverRecordPath(const QString& target)
     return QDir(info.path()).filePath(name.toUtf8().size() <= MAX_NAME_BYTES ? name : info.completeBaseName() + COMPACT_SUFFIX);
 }
 
-std::expected<LeftoverEntries, LeftoverRecordError> readLeftoverRecord(ReplacementCalls& calls, const QString& target)
+std::expected<LeftoverRecord, LeftoverRecordError> readLeftoverRecord(ReplacementCalls& calls, const QString& target)
 {
     const auto bytes = readRecord(calls, target);
     if (!bytes)
     {
         return std::unexpected(bytes.error());
     }
-    return *bytes ? decode(target, **bytes) : LeftoverEntries{};
+    return *bytes ? decode(target, **bytes) : noRecord(target);
 }
 
 std::expected<void, LeftoverRecordError>
@@ -434,36 +443,37 @@ changeLeftoverRecord(ReplacementCalls& calls, const QString& target, const std::
     {
         return std::unexpected(old.error());
     }
-    auto entries = *old ? decode(target, **old) : LeftoverEntries{};
-    if (!entries)
+    auto record = *old ? decode(target, **old) : noRecord(target);
+    if (!record)
     {
-        return std::unexpected(entries.error());
+        return std::unexpected(record.error());
     }
-    const auto before = *entries;
-    change(*entries);
-    if (entries->size() > MAX_LEFTOVERS)
+    auto& entries = record->files;
+    const auto before = entries;
+    change(entries);
+    if (entries.size() > MAX_LEFTOVERS)
     {
-        return std::unexpected(unusable(target, "There are too many of them."));
+        return std::unexpected(unusable(target, LeftoverRecordProblem::Full));
     }
-    if (entries->empty())
+    if (entries.empty())
     {
         const auto removed = *old ? deleteRecord(calls, path, **old) : CallAnswer{};
         return removed.done() ? std::expected<void, LeftoverRecordError>{} : std::unexpected(notWritten(target, removed));
     }
-    if (*entries == before)
+    if (entries == before)
     {
         return {};
     }
-    const auto bytes = encode(target, *entries);
+    const auto bytes = encode(target, entries);
     if (bytes.size() > MAX_LEFTOVER_RECORD_BYTES)
     {
-        return std::unexpected(unusable(target, "There are too many of them."));
+        return std::unexpected(unusable(target, LeftoverRecordProblem::Full));
     }
-    NewRecord record(calls, folderOf(target), bytes);
-    auto answer = record.write();
+    NewRecord written(calls, folderOf(target), bytes);
+    auto answer = written.write();
     if (answer.done())
     {
-        answer = record.moveTo(path, *old ? IfExists::Replace : IfExists::Refuse);
+        answer = written.moveTo(path, *old ? IfExists::Replace : IfExists::Refuse);
     }
     if (!answer.done())
     {

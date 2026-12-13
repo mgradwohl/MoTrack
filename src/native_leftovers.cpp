@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QThread>
 
 #include <algorithm>
 #include <functional>
@@ -39,7 +40,7 @@ bool isCancelled(const std::atomic_bool* cancelled)
 
 std::unexpected<LeftoverError> failed(Failure failure, std::string message, QString cause = {})
 {
-    return std::unexpected(LeftoverError{.failure = failure, .message = std::move(message), .cause = std::move(cause)});
+    return std::unexpected(LeftoverError{.failure = failure, .message = std::move(message), .cause = std::move(cause), .record = {}});
 }
 
 std::unexpected<LeftoverError> changed()
@@ -49,7 +50,9 @@ std::unexpected<LeftoverError> changed()
 
 std::unexpected<LeftoverError> recordError(const detail::LeftoverRecordError& error)
 {
-    return failed(error.unusable ? Failure::Record : Failure::Failed, error.message, error.answer.cause);
+    auto result = failed(error.unusable ? Failure::Record : Failure::Failed, error.message, error.answer.cause);
+    result.error().record = error.unusable;
+    return result;
 }
 
 /// As the save names it. Empty if there can be no project.
@@ -220,7 +223,23 @@ LeftoverFile examine(QFile& file, const LeftoverEntry& entry, LeftoverFile resul
     return result;
 }
 
-/// What one entry leads to, while this process has the target's lock. A file that is nobody's is opened for `examine`.
+/// Another look has the file `Alone` for a moment. Only a file that stays in use is in use.
+detail::OpenedFile openPatiently(ReplacementCalls& calls, const QString& path, OwnAccess access)
+{
+    constexpr int TRIES = 5;
+    constexpr unsigned long WAIT_MS = 2;
+    for (int attempt = 1;; ++attempt)
+    {
+        auto file = calls.openOwn(path, access);
+        if (file || file.error().result != CallResult::Blocked || attempt == TRIES)
+        {
+            return file;
+        }
+        QThread::msleep(WAIT_MS);
+    }
+}
+
+/// What one entry leads to, when no save is writing it. A file that is nobody's is opened for `examine`.
 std::pair<State, std::unique_ptr<QFile>> openUnused(ReplacementCalls& calls, const QString& path)
 {
     const auto stateOf = [&](const detail::CallAnswer& error)
@@ -230,25 +249,77 @@ std::pair<State, std::unique_ptr<QFile>> openUnused(ReplacementCalls& calls, con
                                                                                                     : State::Uncertain;
     };
     // Only for a moment, so that two MoTracks can look at the same time. Nobody starts to write an old file again.
-    if (const auto alone = calls.openOwn(path, OwnAccess::Alone); !alone)
+    if (const auto alone = openPatiently(calls, path, OwnAccess::Alone); !alone)
     {
         return {stateOf(alone.error()), nullptr};
     }
-    auto file = calls.openOwn(path, OwnAccess::Read);
+    auto file = openPatiently(calls, path, OwnAccess::Read);
     return file ? std::pair(State::Uncertain, std::move(*file)) : std::pair(stateOf(file.error()), std::unique_ptr<QFile>());
 }
 
-/// The entry of a file that was found earlier.
-std::expected<LeftoverEntry, LeftoverError> entryOf(ReplacementCalls& calls, const QString& target, const LeftoverFile& found)
+/// Runs `open` when no save can be writing a recorded file. `read` reads the record, and gives its target's name.
+///
+/// **It takes no lock while there is no lock file,** so it is in nobody's way. That is enough: each entry was written by a save
+/// that had the lock, so without a lock file after the reading, that save is over. No later save writes to an old file. The
+/// lock file of a killed save stays, and only taking the lock shows that it is one.
+Done whenNoSaveRuns(ReplacementCalls& calls,
+                    const QString& target,
+                    const std::function<std::expected<QString, LeftoverError>()>& read,
+                    const std::function<Done()>& open)
 {
-    const auto entries = detail::readLeftoverRecord(calls, target);
-    if (!entries)
+    const auto name = read();
+    if (!name)
     {
-        return recordError(entries.error());
+        return std::unexpected(name.error());
     }
+    const auto present = [&calls](const QString& path)
+    {
+        return !path.isEmpty() && calls.present(path) != std::optional(false);
+    };
+    const auto lock = saveDestinationLockPath(target);
+    // The record can have been renamed or copied while a save to the other name was running.
+    const auto other = QDir(QFileInfo(target).path()).filePath(*name);
+    const auto otherLock = other == target ? QString() : saveDestinationLockPath(other);
+    const bool locked = present(lock);
+    const bool otherLocked = present(otherLock) && !(locked && equivalentLocalFiles(lock, otherLock) == true);
+    const auto openOther = [&]
+    {
+        return otherLocked ? withLock(other, open) : open();
+    };
+    if (!locked)
+    {
+        return openOther();
+    }
+    return withLock(target,
+                    [&]() -> Done
+                    {
+                        const auto again = read(); // The save can have changed it before its lock was free.
+                        if (!again)
+                        {
+                            return std::unexpected(again.error());
+                        }
+                        return *again == *name ? openOther() : failed(Failure::Busy, "The record of temporary files changed meanwhile.");
+                    });
+}
+
+/// The entry of a file that was found earlier.
+std::expected<LeftoverEntry, LeftoverError> entryOf(const detail::LeftoverRecord& record, const QString& target, const LeftoverFile& found)
+{
     const auto entry = std::ranges::find_if(
-        *entries, [&](const LeftoverEntry& one) { return one.saveId == found.saveId && pathOf(target, one) == found.path; });
-    return entry == entries->end() ? std::expected<LeftoverEntry, LeftoverError>(changed()) : *entry;
+        record.files, [&](const LeftoverEntry& one) { return one.saveId == found.saveId && pathOf(target, one) == found.path; });
+    return entry == record.files.end() ? std::expected<LeftoverEntry, LeftoverError>(changed()) : *entry;
+}
+
+/// For `whenNoSaveRuns`.
+std::expected<QString, LeftoverError> readInto(detail::LeftoverRecord& record, ReplacementCalls& calls, const QString& target)
+{
+    auto found = detail::readLeftoverRecord(calls, target);
+    if (!found)
+    {
+        return recordError(found.error());
+    }
+    record = *std::move(found);
+    return record.target;
 }
 
 struct OpenedLeftover
@@ -263,31 +334,34 @@ std::expected<OpenedLeftover, LeftoverError>
 openAgain(ReplacementCalls& calls, const QString& target, const LeftoverFile& found, OwnAccess access, const std::atomic_bool* cancelled)
 {
     OpenedLeftover result;
-    const auto locked = withLock(target,
-                                 [&]() -> Done
-                                 {
-                                     const auto entry = entryOf(calls, target, found);
-                                     if (!entry)
-                                     {
-                                         return std::unexpected(entry.error());
-                                     }
-                                     result.entry = *entry;
-                                     result.path = pathOf(target, *entry);
-                                     auto file = calls.openOwn(result.path, access);
-                                     if (file)
-                                     {
-                                         result.file = std::move(*file);
-                                         return {};
-                                     }
-                                     const auto& [reason, number, cause] = file.error();
-                                     if (reason == CallResult::Missing && calls.present(result.path) == std::optional(false))
-                                     {
-                                         return {};
-                                     }
-                                     return reason == CallResult::Blocked
-                                                ? failed(Failure::InUse, "The temporary file is in use.", cause)
-                                                : failed(Failure::Uncertain, "The temporary file cannot be checked.", cause);
-                                 });
+    detail::LeftoverRecord record;
+    const auto locked = whenNoSaveRuns(
+        calls,
+        target,
+        [&] { return readInto(record, calls, target); },
+        [&]() -> Done
+        {
+            const auto entry = entryOf(record, target, found);
+            if (!entry)
+            {
+                return std::unexpected(entry.error());
+            }
+            result.entry = *entry;
+            result.path = pathOf(target, *entry);
+            auto file = openPatiently(calls, result.path, access);
+            if (file)
+            {
+                result.file = std::move(*file);
+                return {};
+            }
+            const auto& error = file.error();
+            if (error.result == CallResult::Missing && calls.present(result.path) == std::optional(false))
+            {
+                return {};
+            }
+            return error.result == CallResult::Blocked ? failed(Failure::InUse, "The temporary file is in use.", error.cause)
+                                                       : failed(Failure::Uncertain, "The temporary file cannot be checked.", error.cause);
+        });
     if (!locked)
     {
         return std::unexpected(locked.error());
@@ -319,41 +393,40 @@ Leftovers detail::findLeftovers(ReplacementCalls& calls, const QString& target, 
     {
         return result;
     }
-    LeftoverEntries entries;
+    LeftoverRecord record;
+    const auto& entries = record.files;
     std::vector<std::pair<State, std::unique_ptr<QFile>>> opened;
-    const auto read = [&]() -> Done
+    const auto read = [&]
     {
-        auto found = readLeftoverRecord(calls, physical);
-        if (!found)
-        {
-            return recordError(found.error());
-        }
-        entries = *std::move(found);
-        return {};
+        return readInto(record, calls, physical);
     };
-    auto locked = withLock(physical,
-                           [&]
-                           {
-                               auto done = read();
-                               for (const auto& entry : entries)
-                               {
-                                   opened.push_back(openUnused(calls, pathOf(physical, entry)));
-                               }
-                               return done;
-                           });
-    if (!locked && locked.error().failure != Failure::Record)
+    const auto done = whenNoSaveRuns(calls,
+                                     physical,
+                                     read,
+                                     [&]() -> Done
+                                     {
+                                         for (const auto& entry : entries)
+                                         {
+                                             opened.push_back(openUnused(calls, pathOf(physical, entry)));
+                                         }
+                                         return {};
+                                     });
+    auto problem = done ? std::optional<LeftoverError>() : std::optional(done.error());
+    if (problem && problem->failure != Failure::Record)
     {
-        // Without the lock, a save could be writing any of them.
-        const auto state = locked.error().failure == Failure::Busy ? State::InUse : State::Uncertain;
-        locked = read();
+        // A save could be writing any of them.
+        const auto state = problem->failure == Failure::Busy ? State::InUse : State::Uncertain;
+        const auto again = read();
+        problem = again ? std::nullopt : std::optional(again.error());
         for (const auto& entry : entries)
         {
             opened.emplace_back(calls.present(pathOf(physical, entry)) == std::optional(false) ? State::Gone : state, nullptr);
         }
     }
-    if (!locked)
+    if (problem)
     {
-        result.problem = locked.error().message;
+        result.unusable = problem->record;
+        result.problem = problem->message;
         return result;
     }
     for (std::size_t i = 0; i < entries.size(); ++i)
@@ -445,7 +518,12 @@ detail::deleteLeftover(ReplacementCalls& calls, const QString& target, const Lef
     return withLock(physical,
                     [&]() -> Done
                     {
-                        if (const auto now = entryOf(calls, physical, found); !now)
+                        LeftoverRecord record;
+                        if (const auto read = readInto(record, calls, physical); !read)
+                        {
+                            return std::unexpected(read.error());
+                        }
+                        if (const auto now = entryOf(record, physical, found); !now)
                         {
                             return std::unexpected(now.error());
                         }

@@ -67,11 +67,12 @@ class HookedCalls final : public detail::ReplacementCalls
     bool keepOnlySaysSo = false; ///< The deletion on close stays on, though the call says that it worked.
     bool noRefusal = false;      ///< There is no rename that must not replace anything.
     detail::CallResult lostAnswer = detail::CallResult::Failed;
-    QString loseAnswerFor;          ///< The first rename to this name works, and says that it failed.
-    bool ignoresRefusal = false;    ///< A rename replaces a file that it should not.
-    int foreignReaders = 0;         ///< They do not let the target be replaced.
-    qint64 spaceInFile = -1;        ///< So many bytes fit into each new file.
-    std::optional<int> madeUpLinks; ///< For the next answers of `links`, and one less each time.
+    QString loseAnswerFor;                      ///< The first rename to this name works, and says that it failed.
+    bool ignoresRefusal = false;                ///< A rename replaces a file that it should not.
+    int foreignReaders = 0;                     ///< They do not let the target be replaced.
+    qint64 spaceInFile = -1;                    ///< So many bytes fit into each new file.
+    std::function<void(const QString&)> closed; ///< With `spaceInFile`: directly after a new file was closed, with its first name.
+    std::optional<int> madeUpLinks;             ///< For the next answers of `links`, and one less each time.
 
     detail::OpenedFile create(const QString& path, NewFile kind) override
     {
@@ -318,8 +319,22 @@ class HookedCalls final : public detail::ReplacementCalls
     class LimitedFile final : public QFile
     {
       public:
-        LimitedFile(const QString& path, std::unique_ptr<QFile> file, qint64 space) : QFile(path), m_File(std::move(file)), m_Space(space)
+        LimitedFile(const QString& path, std::unique_ptr<QFile> file, qint64 space, std::function<void(const QString&)> closed)
+            : QFile(path), m_Path(path), m_File(std::move(file)), m_Space(space), m_Closed(std::move(closed))
         {}
+        ~LimitedFile() override
+        {
+            QFile::close();
+            m_File.reset();
+            if (m_Closed)
+            {
+                m_Closed(m_Path);
+            }
+        }
+        LimitedFile(const LimitedFile&) = delete;
+        LimitedFile& operator=(const LimitedFile&) = delete;
+        LimitedFile(LimitedFile&&) = delete;
+        LimitedFile& operator=(LimitedFile&&) = delete;
 
       protected:
         qint64 writeData(const char* data, qint64 size) override
@@ -334,8 +349,10 @@ class HookedCalls final : public detail::ReplacementCalls
         }
 
       private:
+        QString m_Path;
         std::unique_ptr<QFile> m_File; ///< Owns the handle.
         qint64 m_Space;
+        std::function<void(const QString&)> m_Closed;
     };
 
     static detail::ReplacementCalls& system()
@@ -436,7 +453,7 @@ class HookedCalls final : public detail::ReplacementCalls
     [[nodiscard]] detail::OpenedFile limited(const QString& path, std::unique_ptr<QFile> file) const
     {
         const int descriptor = file->handle();
-        auto result = std::make_unique<LimitedFile>(path, std::move(file), spaceInFile);
+        auto result = std::make_unique<LimitedFile>(path, std::move(file), spaceInFile, closed);
         if (!result->open(descriptor, QIODevice::ReadWrite | QIODevice::Unbuffered, QFileDevice::DontCloseHandle))
         {
             return std::unexpected(failure());

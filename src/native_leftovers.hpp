@@ -45,17 +45,28 @@ struct LeftoverFile
     std::optional<LocalFileStamp> stamp; ///< Nothing if the drive does not give it.
 };
 
+/// Why a record cannot be used. No save replaces such a record, so every save to its target stops. The student can move it to
+/// another folder: it only lists temporary files, and they stay where they are. But then nothing finds them any more.
+enum class LeftoverRecordProblem : std::uint8_t
+{
+    Unreadable, ///< The system could not read it, or it is a folder or a link.
+    Damaged,    ///< It is empty, or not what MoTrack writes.
+    Newer,      ///< That MoTrack can still use it.
+    Full        ///< It is good, but has no room for another file. Only for a save. Deleting leftovers helps too.
+};
+
 struct Leftovers
 {
     QString record; ///< The path of the record, also if there is none.
-    /// Why the record cannot be used, with its name. No save replaces it, so every save to this target stops. Otherwise empty.
-    std::string problem;
+    std::optional<LeftoverRecordProblem> unusable;
+    std::string problem;             ///< The same in words, with the name of the record and what to do. Otherwise empty.
     std::vector<LeftoverFile> files; ///< In the order of the record.
 };
 
 /// What the record of the project at `target` names. That file itself need not exist. It looks for nothing else, and
-/// changes neither the record nor a file. If there is a record, it has the target's lock for a moment, as a save has. If
-/// the lock cannot be made, as in a folder where the user may not write, the files are `Uncertain`. So they are when cancelled.
+/// changes neither the record nor a file. It does not get in the way of a save: only if the lock file of a save is there, it
+/// tries to take that lock for a moment, because the save can have been killed. If it cannot be taken in a folder where the
+/// user may not write, the files are `Uncertain`. So they are when cancelled.
 [[nodiscard]] Leftovers findLeftovers(const QString& target, const std::atomic_bool* cancelled = nullptr);
 
 enum class LeftoverFailure : std::uint8_t
@@ -73,7 +84,8 @@ struct LeftoverError
 {
     LeftoverFailure failure = LeftoverFailure::Failed;
     std::string message;
-    QString cause = {}; ///< What the system said. Empty if it said nothing.
+    QString cause = {};                               ///< What the system said. Empty if it said nothing.
+    std::optional<LeftoverRecordProblem> record = {}; ///< For `Record`.
 };
 
 // Each function gets a file as `findLeftovers` returned it, and finds it again only through the record of `target`.

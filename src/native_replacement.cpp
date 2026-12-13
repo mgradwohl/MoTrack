@@ -11,6 +11,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QThread>
 #include <QUuid>
 
 #include <algorithm>
@@ -38,6 +39,10 @@ using Step = NativeSaveStep;
 
 /// How often something is tried again that another program can get in the way of.
 constexpr int ATTEMPTS = 3;
+
+/// Another MoTrack can have the target's lock for a moment, when it keeps or deletes a leftover. So a save waits half a second.
+constexpr int LOCK_WAITS = 20;
+constexpr unsigned long LOCK_WAIT_MS = 25;
 
 bool isCancelled(const std::atomic_bool* cancelled)
 {
@@ -397,23 +402,37 @@ class NativeSaver
         std::exception_ptr thrown;
         try
         {
-            // It also refuses a protected target and one that an interrupted paired save still needs.
-            withSaveDestinationLock(path,
-                                    m_Cancelled,
-                                    [&](const QString& target)
-                                    {
-                                        locked = true;
-                                        try
-                                        {
-                                            saveTo(target);
-                                        }
-                                        catch (...)
-                                        {
-                                            thrown = std::current_exception();
-                                        }
-                                        settle();
-                                        finishRecord();
-                                    });
+            const auto save = [&](const QString& target)
+            {
+                locked = true;
+                try
+                {
+                    saveTo(target);
+                }
+                catch (...)
+                {
+                    thrown = std::current_exception();
+                }
+                settle();
+                finishRecord();
+            };
+            for (int waits = 0;; ++waits)
+            {
+                try
+                {
+                    // It also refuses a protected target and one that an interrupted paired save still needs.
+                    withSaveDestinationLock(path, m_Cancelled, save);
+                    break;
+                }
+                catch (const SaveDestinationError& error)
+                {
+                    if (locked || error.conflict() != SaveDestinationConflict::Busy || waits == LOCK_WAITS)
+                    {
+                        throw;
+                    }
+                    QThread::msleep(LOCK_WAIT_MS); // The next try notices a cancellation.
+                }
+            }
         }
         catch (const SaveDestinationError& error)
         {
@@ -650,6 +669,7 @@ class NativeSaver
 
     bool failRecord(const detail::LeftoverRecordError& error)
     {
+        m_Report.recordProblem = error.unusable;
         return error.unusable ? refuse(NativeSaveRefusal::Leftovers, error.message, error.answer)
                               : fail(Step::Record, error.message, error.answer);
     }
@@ -657,8 +677,8 @@ class NativeSaver
     /// Before any work: a record that cannot be used stops the save.
     bool checkRecord()
     {
-        const auto entries = detail::readLeftoverRecord(m_Calls, m_Path);
-        return entries ? true : failRecord(entries.error());
+        const auto found = detail::readLeftoverRecord(m_Calls, m_Path);
+        return found ? true : failRecord(found.error());
     }
 
     /// Also removes the entries of files that are surely gone, for example because Windows has deleted them on close.
@@ -1207,15 +1227,18 @@ class NativeSaver
         {
             std::ignore = m_Calls.removeByName(m_Temporary.path);
         }
+        // Only while the file is open, another identity shows that the name belongs to somebody else. Some drives can give a
+        // file another one after it was closed.
+        const auto named = own ? localFileIdentity(m_Temporary.path) : std::nullopt;
+        m_NameIsForeign = named && named != own;
         file.reset();
-        const auto now = localFileIdentity(m_Temporary.path);
-        if (!couldBePresent(m_Temporary.path) || (own && now && now != own))
+        if (m_NameIsForeign || !couldBePresent(m_Temporary.path))
         {
-            m_NameIsForeign = now.has_value();
             return; // It is gone, or the name belongs to somebody else.
         }
         // From here on, it could be there. So it is reported, also if nobody can say what it is.
-        const bool ours = own ? now == own : !m_Temporary.complete || hasOurContent(m_Temporary.path);
+        const bool ours = (own && localFileIdentity(m_Temporary.path) == own) ||
+                          (m_Temporary.complete ? hasOurContent(m_Temporary.path) : !own.has_value());
         m_Report.temporaryFile = m_Temporary.path;
         m_Report.temporaryComplete = ours && m_Temporary.complete;
         m_Report.temporaryUnchecked = !ours;

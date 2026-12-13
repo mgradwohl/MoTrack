@@ -336,6 +336,8 @@ class SystemCalls final : public ReplacementCalls
 /// The man pages of fsync and renameat2 name EINVAL for a file or a drive that does not have the call. Measured on Linux:
 /// fsync gives it for files in /proc.
 constexpr std::array NOT_SUPPORTED{EINVAL, ENOSYS, ENOTSUP, EOPNOTSUPP};
+/// Why a file that can perhaps be read cannot be opened for writing.
+constexpr std::array NO_WRITING{EACCES, EPERM, EROFS, ETXTBSY};
 /// No folder name is in the way here, so EINVAL can only be about the flag.
 #ifdef Q_OS_DARWIN
 constexpr std::array NO_FLAG{ENOTSUP, EOPNOTSUPP};
@@ -399,8 +401,22 @@ CallAnswer syncDescriptor(int descriptor)
     return isOneOf(NOT_SUPPORTED, errno) ? answer(CallResult::NotSupported, errno) : lastError();
 }
 
+/// Never follows a link in the last part. The result is only for reading, whatever `access` is.
+OpenedFile openRegular(const QString& path, int access)
+{
+    // Without O_NONBLOCK, opening a pipe would wait for a writer.
+    const int descriptor = ::open(toFilesystemPath(path).c_str(), access | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    struct stat status{};
+    if (descriptor >= 0 && (::fstat(descriptor, &status) != 0 || !S_ISREG(status.st_mode)))
+    {
+        ::close(descriptor);
+        return std::unexpected(answer(CallResult::Failed, S_ISDIR(status.st_mode) ? EISDIR : EINVAL));
+    }
+    return opened(path, descriptor, TARGET_MODE);
+}
+
 /// The lock belongs to the open file and not to the process. The system ends it when the file is closed. Every error but
-/// "somebody has it" means that nobody can say it: NFS, for example, refuses to lock a file that is open only for reading.
+/// "somebody has it" means that nobody can say it.
 CallAnswer lock(int descriptor, int kind)
 {
     int status = ::flock(descriptor, kind | LOCK_NB);
@@ -429,7 +445,13 @@ class SystemCalls final : public ReplacementCalls
     }
     OpenedFile openOwn(const QString& path, OwnAccess access) override
     {
-        auto file = openTarget(path);
+        // NFS gives a lock against everybody only to a file that is open for writing. Nothing is written with it, so also its
+        // times stay. A file that the user may only read is opened like that.
+        auto file = access == OwnAccess::Alone ? openRegular(path, O_RDWR) : openTarget(path);
+        if (!file && access == OwnAccess::Alone && isOneOf(NO_WRITING, file.error().error))
+        {
+            file = openTarget(path);
+        }
         if (file && access != OwnAccess::Read)
         {
             if (const auto locked = lock((*file)->handle(), access == OwnAccess::Share ? LOCK_SH : LOCK_EX); !locked.done())
@@ -445,15 +467,7 @@ class SystemCalls final : public ReplacementCalls
     }
     OpenedFile openTarget(const QString& path) override
     {
-        // Without O_NONBLOCK, opening a pipe would wait for a writer.
-        const int descriptor = ::open(toFilesystemPath(path).c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
-        struct stat status{};
-        if (descriptor >= 0 && (::fstat(descriptor, &status) != 0 || !S_ISREG(status.st_mode)))
-        {
-            ::close(descriptor);
-            return std::unexpected(answer(CallResult::Failed, S_ISDIR(status.st_mode) ? EISDIR : EINVAL));
-        }
-        return opened(path, descriptor, TARGET_MODE);
+        return openRegular(path, O_RDONLY);
     }
     bool readOnly(const QString& path, QFile& /*open*/) override
     {

@@ -28,18 +28,22 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <optional>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
 
 #ifndef Q_OS_WIN
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -54,6 +58,7 @@ using motrack::holdLeftover;
 using motrack::keepLeftover;
 using motrack::LeftoverFailure;
 using motrack::LeftoverFile;
+using motrack::LeftoverRecordProblem;
 using motrack::Leftovers;
 using motrack::LeftoverState;
 using motrack::NativeSaveOptions;
@@ -176,7 +181,7 @@ struct Project
     {
         const auto read = motrack::detail::readLeftoverRecord(motrack::detail::systemReplacementCalls(), target);
         EXPECT_TRUE(read);
-        return read.value_or(LeftoverEntries{});
+        return read ? read->files : LeftoverEntries{};
     }
     /// The only leftover.
     [[nodiscard]] LeftoverFile only() const
@@ -303,6 +308,28 @@ TEST(NativeLeftovers, ALaterSaveKeepsEveryOtherEntry)
     EXPECT_EQ(project.files(), QStringList{"My project.motrack"});
 }
 
+/// On some drives, a file can have another identity after it was closed. Then it is still MoTrack's, with its entry.
+TEST(NativeLeftovers, AFileThatChangesItsIdentityWhenItIsClosedKeepsItsEntry)
+{
+    Project project;
+    project.calls.spaceInFile = 100 * 1024 * 1024;
+    int copied = 0;
+    project.calls.closed = [&](const QString& path)
+    {
+        if (isTemporaryName(QFileInfo(path).fileName()) && QFileInfo(path).size() > 30)
+        {
+            ++copied;
+            ASSERT_TRUE(QFile::copy(path, path + ".new"));
+            ASSERT_TRUE(QFile::remove(path) && QFile::rename(path + ".new", path));
+        }
+    };
+    const auto left = project.leaveOne(); // It also checks that the file is reported as complete.
+    EXPECT_EQ(copied, 1);
+    ASSERT_FALSE(left.isEmpty());
+    EXPECT_EQ(project.only().path, left);
+    EXPECT_EQ(project.only().state, LeftoverState::Complete);
+}
+
 TEST(NativeLeftovers, ANameThatIsTakenIsNotUsed)
 {
     Project project;
@@ -388,12 +415,19 @@ TEST(NativeLeftovers, ARecordThatCannotBeUsedIsNeverReplaced)
              project.writeRecord(file(good));
              writeBytes(project.record(), bytesOf(project.record()) + QByteArray(70'000, ' '));
          }},
-        {"another project",
+        {"a target that is a path",
          [&](Project& project)
          {
              project.writeRecord(file(good));
              auto bytes = bytesOf(project.record());
-             writeBytes(project.record(), bytes.replace("My project", "My protect"));
+             writeBytes(project.record(), bytes.replace("My project", "../My project"));
+         }},
+        {"a target that is no project",
+         [&](Project& project)
+         {
+             project.writeRecord(file(good));
+             auto bytes = bytesOf(project.record());
+             writeBytes(project.record(), bytes.replace("My project.motrack", "My project.trk"));
          }},
         {"is a folder", [](Project& project) { ASSERT_TRUE(QDir().mkdir(project.record())); }},
 #ifndef Q_OS_WIN
@@ -422,12 +456,19 @@ TEST(NativeLeftovers, ARecordThatCannotBeUsedIsNeverReplaced)
         EXPECT_EQ(report.refusal, NativeSaveRefusal::Leftovers);
         EXPECT_TRUE(report.problem && report.problem->message.contains("My project.motrack.motrack-leftover.json"));
         EXPECT_EQ(report.leftoverRecord, project.record());
-        EXPECT_EQ(report.problem && report.problem->message.contains("newer"), std::string(name) == "newer");
+        // The message and the report say what to do: move exactly this file to another folder.
+        EXPECT_TRUE(report.problem && report.problem->message.contains("Move it to another folder"));
+        const bool unreadable = !isFile || QFileInfo(project.record()).isSymLink();
+        const auto problem = std::string(name) == "newer" ? LeftoverRecordProblem::Newer
+                             : unreadable                 ? LeftoverRecordProblem::Unreadable
+                                                          : LeftoverRecordProblem::Damaged;
+        EXPECT_EQ(report.recordProblem, problem);
         EXPECT_EQ(project.calls.count(Call::Create), 0); // Before any work.
         const auto found = findLeftovers(project.target);
         EXPECT_TRUE(QString::fromStdString(found.problem).contains("My project.motrack.motrack-leftover.json"));
         EXPECT_EQ(failureOf(deleteLeftover(project.target, {})), LeftoverFailure::Record);
         EXPECT_EQ(failureOf(keepLeftover(project.target, {})), LeftoverFailure::Record);
+        EXPECT_EQ(found.unusable, problem);
         EXPECT_TRUE(found.files.empty());
         EXPECT_EQ(project.files(), files);
         EXPECT_EQ(bytesOf(project.target), "An old project.");
@@ -502,7 +543,9 @@ TEST(NativeLeftovers, AFullRecordStopsTheSave)
     }
     project.writeRecord(entries);
     const auto content = bytesOf(project.record());
-    EXPECT_EQ(project.save().refusal, NativeSaveRefusal::Leftovers);
+    const auto full = project.save();
+    EXPECT_EQ(full.refusal, NativeSaveRefusal::Leftovers);
+    EXPECT_EQ(full.recordProblem, LeftoverRecordProblem::Full);
     EXPECT_EQ(bytesOf(project.record()), content);
     ASSERT_TRUE(QFile::remove(project.base + "/project/" + QByteArray("0").rightJustified(26, 'a')));
     project.expectSaved();
@@ -580,12 +623,40 @@ TEST(NativeLeftovers, NamesThatDifferOnlyInCase)
     EXPECT_EQ(project.only().path, left);
     EXPECT_EQ(other.only().path, second);
     EXPECT_EQ(project.files().size(), 4);
-    // The record of the one under the name of the other.
-    ASSERT_TRUE(QFile::remove(other.record()));
-    ASSERT_TRUE(QFile::copy(project.record(), other.record()));
-    EXPECT_NE(findLeftovers(other.target).problem, "");
-    EXPECT_EQ(other.save().refusal, NativeSaveRefusal::Leftovers);
-    EXPECT_EQ(project.only().state, LeftoverState::Complete);
+}
+
+/// The student renames a project together with its record, or copies both. Every save goes on, and no entry is lost.
+TEST(NativeLeftovers, ARenamedRecordIsKeptAndExtended)
+{
+    Project project;
+    project.expectSaved();
+    const auto left = project.leaveOne();
+    Project renamed;
+    renamed.target = project.base + "/project/Another name.motrack";
+    ASSERT_TRUE(QFile::rename(project.target, renamed.target));
+    ASSERT_TRUE(QFile::copy(project.record(), renamed.record()));
+    EXPECT_EQ(renamed.only().path, left);
+    EXPECT_EQ(renamed.only().state, LeftoverState::Complete);
+    {
+        // A save to the old name could still be writing the file.
+        QLockFile lock(project.base + "/project/My project~");
+        ASSERT_TRUE(lock.tryLock(0));
+        EXPECT_EQ(renamed.only().state, LeftoverState::InUse);
+        auto found = renamed.only();
+        EXPECT_EQ(failureOf(deleteLeftover(renamed.target, found)), LeftoverFailure::Busy);
+    }
+    ASSERT_TRUE(QFile::remove(project.record()));
+    const auto second = renamed.leaveOne();
+    const auto record = motrack::detail::readLeftoverRecord(motrack::detail::systemReplacementCalls(), renamed.target);
+    ASSERT_TRUE(record);
+    EXPECT_EQ(record->target, "Another name.motrack");
+    ASSERT_EQ(record->files.size(), 2U);
+    EXPECT_EQ(record->files.at(0).name, QFileInfo(left).fileName());
+    EXPECT_EQ(record->files.at(1).name, QFileInfo(second).fileName());
+    renamed.expectSaved();
+    EXPECT_EQ(renamed.entries().size(), 2U);
+    EXPECT_TRUE(deleteLeftover(renamed.target, findLeftovers(renamed.target).files.at(0)));
+    EXPECT_FALSE(QFileInfo::exists(left));
 }
 
 TEST(NativeLeftovers, MovedAndCopiedProjects)
@@ -621,6 +692,35 @@ TEST(NativeLeftovers, MovedAndCopiedProjects)
 }
 
 #ifndef Q_OS_WIN
+/// NFS gives a lock against everybody only to a file that is open for writing.
+TEST(NativeLeftovers, AFileIsOpenedForWritingToLockIt)
+{
+    using motrack::detail::OwnAccess;
+    Project project;
+    const auto left = project.leaveOne();
+    const auto path = motrack::toFilesystemPath(left);
+    auto& calls = motrack::detail::systemReplacementCalls();
+    const auto modeOf = [&](OwnAccess access)
+    {
+        const auto file = calls.openOwn(left, access);
+        EXPECT_TRUE(file);
+        return file ? ::fcntl((*file)->handle(), F_GETFL) & O_ACCMODE : -1;
+    };
+    const auto stamp = motrack::localFileStamp(left);
+    const auto content = bytesOf(left);
+    EXPECT_EQ(modeOf(OwnAccess::Alone), O_RDWR);
+    EXPECT_EQ(modeOf(OwnAccess::Share), O_RDONLY);
+    EXPECT_EQ(modeOf(OwnAccess::Read), O_RDONLY);
+    EXPECT_EQ(motrack::localFileStamp(left), stamp); // Also the times.
+    EXPECT_EQ(bytesOf(left), content);
+    if (::geteuid() != 0)
+    {
+        ASSERT_EQ(::chmod(path.c_str(), 0400), 0);
+        EXPECT_EQ(modeOf(OwnAccess::Alone), O_RDONLY);
+        EXPECT_TRUE(deleteLeftover(project.target, project.only()));
+    }
+}
+
 TEST(NativeLeftovers, ALinkedTargetUsesTheRecordOfTheRealFile)
 {
     Project project;
@@ -646,7 +746,18 @@ TEST(NativeLeftovers, AFolderWhereNobodyMayWrite)
     const auto found = project.only();
     ASSERT_EQ(::chmod(folder.c_str(), 0500), 0);
     const auto back = qScopeGuard([&] { ::chmod(folder.c_str(), 0700); });
-    EXPECT_EQ(project.only().state, LeftoverState::Uncertain);
+    EXPECT_EQ(project.only().state, LeftoverState::Complete); // Looking needs no lock.
+    {
+        // Nobody can say whether this is the lock of a running save.
+        ASSERT_EQ(::chmod(folder.c_str(), 0700), 0);
+        writeBytes(project.base + "/project/My project~", "");
+        ASSERT_EQ(::chmod(folder.c_str(), 0500), 0);
+        const auto state = project.only().state;
+        EXPECT_TRUE(state == LeftoverState::Uncertain || state == LeftoverState::InUse) << static_cast<int>(state);
+        ASSERT_EQ(::chmod(folder.c_str(), 0700), 0);
+        ASSERT_TRUE(QFile::remove(project.base + "/project/My project~"));
+        ASSERT_EQ(::chmod(folder.c_str(), 0500), 0);
+    }
     EXPECT_EQ(failureOf(deleteLeftover(project.target, found)), LeftoverFailure::Failed);
     EXPECT_EQ(failureOf(keepLeftover(project.target, found)), LeftoverFailure::Failed);
     EXPECT_NE(project.save().outcome, Outcome::Saved);
@@ -965,6 +1076,55 @@ TEST(NativeLeftovers, NothingChangesWhileASaveRuns)
     ASSERT_TRUE(QFile::rename(left + "x", left));
     lock.unlock();
     EXPECT_EQ(project.only().state, LeftoverState::Complete);
+}
+
+/// Whatever the look does at that moment, a save could take its lock. This is also true for the saves of today.
+TEST(NativeLeftovers, LookingIsNotInTheWayOfASave)
+{
+    Project project;
+    project.leaveOne();
+    int moments = 0;
+    project.calls.before = [&](const CallEvent&)
+    {
+        ++moments;
+        EXPECT_NO_THROW(motrack::withSaveDestinationLock(project.target, nullptr, [](const QString&) {}));
+    };
+    EXPECT_EQ(motrack::detail::findLeftovers(project.calls, project.target).files.at(0).state, LeftoverState::Complete);
+    EXPECT_GE(moments, 3);
+}
+
+TEST(NativeLeftovers, ASaveWaitsAMomentForTheLock)
+{
+    Project project;
+    QLockFile lock(project.base + "/project/My project~");
+    std::atomic_bool cancelled{false};
+    const auto saveWhile = [&](const std::function<void()>& act)
+    {
+        EXPECT_TRUE(lock.tryLock(0));
+        const auto later = std::async(std::launch::async,
+                                      [&act]
+                                      {
+                                          std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                                          act();
+                                      });
+        auto report = motrack::detail::saveNativeFile(smallSave(QString::fromUtf8(MOTRACK_FIXTURES) + "/native/baseline.trk",
+                                                                motrack::LocalMedia{.path = project.picture},
+                                                                project.target),
+                                                      project.options,
+                                                      {},
+                                                      project.calls,
+                                                      &cancelled);
+        later.wait();
+        return report;
+    };
+    const auto waited = saveWhile([&] { lock.unlock(); });
+    EXPECT_EQ(waited.outcome, Outcome::Saved) << describe(waited);
+    // It does not wait for ever, and the student can cancel it.
+    const auto busy = saveWhile([] {});
+    EXPECT_EQ(busy.refusal, NativeSaveRefusal::Busy);
+    lock.unlock();
+    const auto stopped = saveWhile([&] { cancelled = true; });
+    EXPECT_EQ(stopped.outcome, Outcome::Cancelled);
 }
 
 TEST(NativeLeftovers, AnInterruptedPairedSaveIsNotInTheWay)

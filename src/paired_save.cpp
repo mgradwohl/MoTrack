@@ -687,6 +687,18 @@ void withSaveDestinationLockOnly(const QString& path, const std::function<void(c
     work(physical);
 }
 
+QString saveDestinationLockPath(const QString& path)
+{
+    try
+    {
+        return lockPath(lockedDestination(path).second);
+    }
+    catch (const ProjectError&)
+    {
+        return {};
+    }
+}
+
 void withSaveDestinationLock(const QString& path, const std::atomic_bool* cancelled, const std::function<void(const QString&)>& write)
 {
     checkCancelled(cancelled);

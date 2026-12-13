@@ -1,5 +1,6 @@
 #pragma once
 
+#include "native_leftovers.hpp"
 #include "native_replacement_calls.hpp"
 
 #include <QByteArray>
@@ -43,6 +44,12 @@ struct LeftoverEntry
 };
 using LeftoverEntries = std::vector<LeftoverEntry>;
 
+struct LeftoverRecord
+{
+    QString target; ///< The name that the target had when the record was written. Never a path.
+    LeftoverEntries files;
+};
+
 /// Only plain letters and digits, and nothing of the project's name. No device has such a long name.
 [[nodiscard]] QString randomTemporaryName();
 
@@ -53,16 +60,16 @@ struct LeftoverRecordError
 {
     /// There is something with the name of the record that is none, cannot be read, or has no more room. **It is never
     /// replaced.** Otherwise the record itself could not be written, and the old one is unchanged.
-    bool unusable = false;
-    std::string message; ///< With the name of the record.
+    std::optional<LeftoverRecordProblem> unusable;
+    std::string message; ///< With the name of the record, and what the student can do if it is unusable.
     CallAnswer answer = {};
 };
 
-/// The entries of a target's record. None if there is no record.
-[[nodiscard]] std::expected<LeftoverEntries, LeftoverRecordError> readLeftoverRecord(ReplacementCalls& calls, const QString& target);
+/// The record of a target. Without a file, it has no entries.
+[[nodiscard]] std::expected<LeftoverRecord, LeftoverRecordError> readLeftoverRecord(ReplacementCalls& calls, const QString& target);
 
 /// Reads the record, changes its entries, and replaces it safely. The new one is on the drive then, as far as the drive can
-/// say it. Without entries, the record is deleted. **The caller holds the target's lock.**
+/// say it. It has the target's name of today. Without entries, the record is deleted. **The caller holds the target's lock.**
 [[nodiscard]] std::expected<void, LeftoverRecordError>
 changeLeftoverRecord(ReplacementCalls& calls, const QString& target, const std::function<void(LeftoverEntries&)>& change);
 

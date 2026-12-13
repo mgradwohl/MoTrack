@@ -1,6 +1,7 @@
 #pragma once
 
 #include "native_file_writer.hpp"
+#include "native_leftovers.hpp"
 #include "protected_originals.hpp"
 #include "save_targets.hpp"
 
@@ -50,7 +51,7 @@ enum class SaveConfirmation : std::uint8_t
 enum class NativeSaveRefusal : std::uint8_t
 {
     InvalidTarget,   ///< Its folder does not exist, or its name is not possible.
-    Busy,            ///< Another save to this target is running.
+    Busy,            ///< Another save to this target is running, also after a wait of half a second.
     PendingRecovery, ///< An interrupted paired save must be finished first.
     Protected,       ///< It is, or could be, the original of a damaged project that is open (`check`).
     ReadOnly,
@@ -95,6 +96,8 @@ struct NativeSaveReport
     std::uint64_t observation = 0; ///< As in `NativeSaveResult`, if the replacement worked.
     std::optional<TargetConflict> conflict;
     std::optional<NativeSaveRefusal> refusal;
+    /// For `Leftovers`: why `leftoverRecord` is in the way. The student can move that file to another folder.
+    std::optional<LeftoverRecordProblem> recordProblem;
     std::optional<DestinationCheck> check; ///< Why the target is protected.
     /// Empty for a conflict, a cancelled save and a good one. With `SavedNotConfirmed` and `SavedNotAsExpected`, it says what
     /// went wrong after the replacement.

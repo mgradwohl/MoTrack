@@ -168,6 +168,9 @@ void withSaveDestinationLock(const QString& path, const std::atomic_bool* cancel
 /// made, as in a folder where the user may not write.
 void withSaveDestinationLockOnly(const QString& path, const std::function<void(const QString&)>& work);
 
+/// The file that exists while a save to `path` has its lock, and also after one was killed. Empty if no save to it is possible.
+[[nodiscard]] QString saveDestinationLockPath(const QString& path);
+
 /// Explicitly resume a locally initiated pair. Refuses altered destinations, stages, aliases and escaping paths.
 /// Recovery is never implicitly triggered by opening imported project/archive content.
 /// When expectedTransaction is supplied, check it while holding the journal lock, before any output changes.
