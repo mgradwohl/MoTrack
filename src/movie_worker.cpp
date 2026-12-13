@@ -112,6 +112,7 @@ MovieFrameResult MovieWorker::readFrame(MovieFrameRequest request)
 
 QImage MovieWorker::decodeFrame(Decoder& decoder, const MovieFrameRequest& request, MediaFailure& failure)
 {
+    bool seekTried = false;
     try
     {
         constexpr int SEQUENTIAL_WINDOW = 32;
@@ -120,13 +121,10 @@ QImage MovieWorker::decodeFrame(Decoder& decoder, const MovieFrameRequest& reque
         {
             if (!decoder.reader)
                 openReader(decoder, request);
-            decoder.sought = true;
+            seekTried = true;
             auto image = seekFrame(decoder, request, *request.timestamp);
             if (!image.isNull())
-            {
-                decoder.nextFrame = static_cast<std::uint64_t>(request.frame) + 1;
                 return image;
-            }
             decoder.reader.reset();
             if (cancelled(request))
                 return {};
@@ -153,14 +151,45 @@ QImage MovieWorker::decodeFrame(Decoder& decoder, const MovieFrameRequest& reque
     catch (const VideoReadError& error)
     {
         failure = error.failure();
+        // The damage can be between this reader and the frame. Only media in a project file can be damaged. Without a
+        // reader, the movie could not be opened.
+        const bool seekPast = failure == MediaFailure::Damaged && decoder.reader && !seekTried && request.timestamp && !cancelled(request);
         decoder.reader.reset();
         decoder.nextFrame = 0;
+        if (seekPast)
+            return seekPastDamage(decoder, request, *request.timestamp, failure);
     }
     catch (const VideoError&)
     {
         decoder.reader.reset();
         decoder.nextFrame = 0;
     }
+    return {};
+}
+
+QImage
+MovieWorker::seekPastDamage(Decoder& decoder, const MovieFrameRequest& request, std::chrono::nanoseconds timestamp, MediaFailure& failure)
+{
+    try
+    {
+        openReader(decoder, request);
+        auto image = seekFrame(decoder, request, timestamp);
+        if (!image.isNull())
+        {
+            failure = MediaFailure::None;
+            return image;
+        }
+    }
+    catch (const VideoReadError& error)
+    {
+        failure = error.failure();
+    }
+    catch (const VideoError&)
+    {
+        decoder.reader.reset(); // The first failure stays the reason.
+    }
+    decoder.reader.reset();
+    decoder.nextFrame = 0;
     return {};
 }
 
@@ -181,6 +210,7 @@ QImage MovieWorker::readForward(Decoder& decoder, const MovieFrameRequest& reque
 
 QImage MovieWorker::seekFrame(Decoder& decoder, const MovieFrameRequest& request, std::chrono::nanoseconds timestamp)
 {
+    decoder.sought = true;
     try
     {
         if (decoder.reader->seekTo(timestamp))
@@ -190,7 +220,10 @@ QImage MovieWorker::seekFrame(Decoder& decoder, const MovieFrameRequest& request
                 if (!decoded || !decoded->presentationTime || *decoded->presentationTime > timestamp)
                     break;
                 if (*decoded->presentationTime == timestamp)
+                {
+                    decoder.nextFrame = static_cast<std::uint64_t>(request.frame) + 1;
                     return decoded->image;
+                }
             }
     }
     catch (const VideoReadError&)

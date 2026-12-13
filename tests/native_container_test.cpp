@@ -704,13 +704,13 @@ TEST(NativeContainer, ReadsExtraFieldsOfTheLocalHeader)
     }
 }
 
-TEST(NativeContainer, AnEntryThatCannotBeReadIsDamaged)
+TEST(NativeContainer, AnEntryThatCannotBeReadIsNotDamaged)
 {
     const auto device = write(seal(sample()));
     const auto whole = motrack::readContainerDirectory(*device);
     const auto reads = device->reads;
     // Only one read fails, each time another one.
-    int damaged = 0;
+    int unreadable = 0;
     int refused = 0;
     for (int failing = 1; failing <= reads; ++failing)
     {
@@ -722,22 +722,95 @@ TEST(NativeContainer, AnEntryThatCannotBeReadIsDamaged)
         try
         {
             const auto directory = motrack::readContainerDirectory(*device);
-            EXPECT_NE(directory.archives[0].dataPosition.has_value(), directory.media[0].dataPosition.has_value());
-            ++damaged;
+            for (const auto& entry : {directory.archives[0], directory.media[0]})
+            {
+                EXPECT_NE(entry.dataPosition.has_value(), entry.unreadable);
+                unreadable += entry.unreadable ? 1 : 0;
+            }
         }
-        catch (const motrack::ProjectError&)
+        catch (const motrack::ContainerReadError&)
         {
             ++refused;
         }
         EXPECT_GE(device->reads, failing);
     }
-    EXPECT_EQ(damaged, 2); // The headers of the archive and the movie.
+    EXPECT_EQ(unreadable, 2); // The headers of the archive and the movie.
     EXPECT_EQ(refused, reads - 2);
     device->onRead = [](int)
     {
         return false;
     };
-    EXPECT_THROW(static_cast<void>(motrack::readContainerProject(*device, whole)), motrack::ProjectError);
+    EXPECT_THROW(static_cast<void>(motrack::readContainerProject(*device, whole)), motrack::ContainerReadError);
+    EXPECT_THROW(static_cast<void>(motrack::readContainerSaveId(*device, whole)), motrack::ContainerReadError);
+    EXPECT_THROW(static_cast<void>(motrack::isContainer(*device)), motrack::ContainerReadError);
+
+    // Wrong bytes are damage.
+    auto zip = sample();
+    zip.members[MEDIA].local.signature ^= 1U;
+    const auto directory = motrack::readContainerDirectory(*write(seal(zip)));
+    EXPECT_FALSE(directory.media[0].dataPosition);
+    EXPECT_FALSE(directory.media[0].unreadable);
+}
+
+TEST(NativeContainer, KnowsARefusedProjectFromAnotherKindOfFile)
+{
+    const auto isContainer = [](bool startIsWrong, bool endIsWrong, auto change)
+    {
+        auto zip = sample();
+        change(zip);
+        const auto device = write(seal(zip));
+        if (startIsWrong)
+            device->pieces.begin()->second.fill('x');
+        if (endIsWrong)
+            device->length -= 5;
+        return motrack::isContainer(*device);
+    };
+    const auto nothing = [](Zip&) {};
+    EXPECT_TRUE(isContainer(false, false, nothing));
+    EXPECT_TRUE(isContainer(true, false, nothing));
+    EXPECT_TRUE(isContainer(false, true, nothing));
+    EXPECT_FALSE(isContainer(true, true, nothing));
+    // Another ZIP file.
+    EXPECT_FALSE(isContainer(false, false, [](Zip& zip) { zip.members = {member("movie.trk", "<object/>")}; }));
+    EXPECT_FALSE(isContainer(false, false, [](Zip& zip) { zip.members = {member("project.json", "{}")}; }));
+    // The last one has the name at its place, but nothing else.
+    for (const auto* text :
+         {"", "short", R"({"format":"MoTrack","version":7,"checksum":"0123456789"})", "Thirty bytes before this name:save"})
+    {
+        SparseDevice device;
+        device.add(text);
+        ASSERT_TRUE(device.open(QIODevice::ReadOnly));
+        EXPECT_FALSE(motrack::isContainer(device)) << text;
+    }
+    EXPECT_EQ(QByteArray("Thirty bytes before this name:save").indexOf("save"), 30);
+
+    // Neither a failed read nor a cancelled one gives an answer.
+    const auto device = write(seal(sample()));
+    device->pieces.begin()->second.fill('x');
+    ASSERT_TRUE(motrack::isContainer(*device));
+    device->reads = 0;
+    ASSERT_TRUE(motrack::isContainer(*device));
+    const auto reads = device->reads;
+    ASSERT_GE(reads, 3);
+    for (int last = 1; last <= reads; ++last)
+    {
+        SCOPED_TRACE(last);
+        device->reads = 0;
+        device->onRead = [last](int read)
+        {
+            return read != last;
+        };
+        EXPECT_THROW(static_cast<void>(motrack::isContainer(*device)), motrack::ContainerReadError);
+        device->reads = 0;
+        std::atomic_bool cancelled{false};
+        device->onRead = [&cancelled, last](int read)
+        {
+            cancelled = read == last;
+            return true;
+        };
+        EXPECT_THROW(static_cast<void>(motrack::isContainer(*device, &cancelled)), motrack::ProjectError);
+        EXPECT_EQ(device->reads, last);
+    }
 }
 
 TEST(NativeContainer, AFileThatShrinksWhileItIsReadIsRefused)

@@ -1,6 +1,5 @@
 #include "stored_media.hpp"
 
-#include "legacy_project.hpp"
 #include "local_media_path.hpp"
 #include "native_container.hpp"
 
@@ -105,8 +104,8 @@ std::expected<std::unique_ptr<QFile>, StoredMediaState> openShared(const QString
 /// The one open project file of some stored media.
 struct detail::StoredMediaFile
 {
-    StoredMediaFile(std::unique_ptr<QFile> opened, const QString& filePath)
-        : file(std::move(opened)), path(QFileInfo(filePath).absoluteFilePath()), look(path)
+    StoredMediaFile(std::unique_ptr<QFile> opened, const QString& filePath, FileLook before)
+        : file(std::move(opened)), path(QFileInfo(filePath).absoluteFilePath()), look(std::move(before))
     {}
 
     struct Block
@@ -117,7 +116,7 @@ struct detail::StoredMediaFile
 
     std::unique_ptr<QFile> file;
     QString path;
-    FileLook look; ///< From the opening.
+    FileLook look; ///< From before the opening.
     ContainerDirectory directory;
     std::vector<Block> blocks; ///< All checked. The one that was used last comes first.
 
@@ -131,12 +130,16 @@ struct detail::StoredMediaFile
             std::rotate(blocks.begin(), kept, kept + 1);
             return blocks.front().bytes;
         }
-        auto bytes = read(position, std::min(MEDIA_BLOCK_BYTES, record.size - (index * MEDIA_BLOCK_BYTES)));
-        if (!bytes)
+        QByteArray bytes;
+        try
+        {
+            bytes = readPart(*file, position, std::min(MEDIA_BLOCK_BYTES, record.size - (index * MEDIA_BLOCK_BYTES)));
+        }
+        catch (const ContainerReadError&)
         {
             return std::unexpected(MediaFailure::Unreadable);
         }
-        if (!matchesMediaBlock(record, index, *bytes))
+        if (!matchesMediaBlock(record, index, bytes))
         {
             return std::unexpected(hasChanged() ? MediaFailure::Changed : MediaFailure::Damaged);
         }
@@ -144,35 +147,7 @@ struct detail::StoredMediaFile
         {
             blocks.pop_back();
         }
-        blocks.insert(blocks.begin(), {.position = position, .bytes = *bytes});
-        return std::move(*bytes);
-    }
-
-  private:
-    /// Nothing if the system reports an error. Fewer bytes if the file is shorter than it was.
-    std::optional<QByteArray> read(qint64 position, qint64 count)
-    {
-        if (!file->seek(position)) // This also clears an error from other media.
-        {
-            return std::nullopt;
-        }
-        QByteArray bytes(count, Qt::Uninitialized);
-        qint64 done = 0;
-        while (done < count)
-        {
-            const auto got = file->read(bytes.data() + done, count - done);
-            // As in detail::readBytes(): Qt can return the bytes of a read that failed, with the error set.
-            if (got < 0 || file->error() != QFileDevice::NoError)
-            {
-                return std::nullopt;
-            }
-            if (got == 0)
-            {
-                break;
-            }
-            done += got;
-        }
-        bytes.truncate(done);
+        blocks.insert(blocks.begin(), {.position = position, .bytes = bytes});
         return bytes;
     }
 
@@ -185,12 +160,16 @@ struct detail::StoredMediaFile
         }
         try
         {
-            return readContainerSaveId(*file, directory) != directory.saveId;
+            return !directory.saveId.isNull() && readContainerSaveId(*file, directory) != directory.saveId;
+        }
+        catch (const ContainerReadError&)
+        {
+            return false;
         }
         catch (const ProjectError&)
         {
-            // It was right when the file was opened. Without an error from the system, its bytes have changed.
-            return file->error() == QFileDevice::NoError;
+            // It was right when the file was opened, so its bytes have changed.
+            return true;
         }
     }
 };
@@ -202,8 +181,8 @@ StoredMedia::StoredMedia(std::shared_ptr<detail::StoredMediaFile> file, MediaRec
     QIODevice::open(QIODevice::ReadOnly | QIODevice::Unbuffered);
 }
 
-StoredMedia::StoredMedia(qint64 size, QString name)
-    : m_Record{.size = size, .digest = {}, .blocks = {}}, m_Name(std::move(name)), m_Failure(MediaFailure::Damaged)
+StoredMedia::StoredMedia(qint64 size, QString name, MediaFailure failure)
+    : m_Record{.size = size, .digest = {}, .blocks = {}}, m_Name(std::move(name)), m_Failure(failure)
 {
     QIODevice::open(QIODevice::ReadOnly | QIODevice::Unbuffered);
 }
@@ -255,33 +234,59 @@ qint64 StoredMedia::writeData(const char* /*data*/, qint64 /*size*/)
     return -1;
 }
 
-OpenedStoredMedia detail::openStoredMedia(std::unique_ptr<QFile> file,
-                                          const QString& path,
-                                          const QUuid& saveId,
-                                          std::span<const ExpectedMedia> expected,
-                                          const std::atomic_bool* cancelled)
+namespace
+{
+
+/// The state of a file that its reader refuses, without an error from the system.
+StoredMediaState refusedState(detail::StoredMediaFile& opened, const QUuid& saveId, const std::atomic_bool* cancelled)
+{
+    const auto& found = opened.directory.saveId;
+    if ((!found.isNull() && found != saveId) || opened.hasChanged())
+    {
+        return StoredMediaState::Changed;
+    }
+    // A file of another kind, for example of version 7, has replaced the project. It is not damaged.
+    return !found.isNull() || isContainer(*opened.file, cancelled) ? StoredMediaState::Damaged : StoredMediaState::Changed;
+}
+
+OpenedStoredMedia openMedia(std::unique_ptr<QFile> file,
+                            const QString& path,
+                            FileLook before,
+                            const QUuid& saveId,
+                            std::span<const ExpectedMedia> expected,
+                            const std::atomic_bool* cancelled)
 {
     OpenedStoredMedia result;
-    auto opened = std::make_shared<StoredMediaFile>(std::move(file), path);
+    auto opened = std::make_shared<detail::StoredMediaFile>(std::move(file), path, std::move(before));
     auto& input = *opened->file;
     NativeEnvelope envelope;
     try
     {
-        opened->directory = readContainerDirectory(input, cancelled);
-        result.saveId = opened->directory.saveId;
-        envelope = readNativeEnvelope(readContainerProject(input, opened->directory, cancelled), opened->directory, cancelled).envelope;
-    }
-    catch (const ProjectError& error)
-    {
-        if (cancelled != nullptr && cancelled->load())
+        try
+        {
+            opened->directory = readContainerDirectory(input, cancelled);
+            result.saveId = opened->directory.saveId;
+            envelope = readNativeEnvelope(readContainerProject(input, opened->directory, cancelled), opened->directory, cancelled).envelope;
+        }
+        catch (const ContainerReadError&)
         {
             throw;
         }
-        const bool otherVersion = !result.saveId.isNull() && result.saveId != saveId;
-        result.state = input.error() != QFileDevice::NoError ? StoredMediaState::Unreadable
-                       : otherVersion                        ? StoredMediaState::Changed
-                                                             : StoredMediaState::Damaged;
+        catch (const ProjectError& error)
+        {
+            if (cancelled != nullptr && cancelled->load())
+            {
+                throw;
+            }
+            result.refusal = error.what();
+            result.state = refusedState(*opened, saveId, cancelled);
+            return result;
+        }
+    }
+    catch (const ContainerReadError& error)
+    {
         result.refusal = error.what();
+        result.state = StoredMediaState::Unreadable;
         return result;
     }
 
@@ -296,49 +301,76 @@ OpenedStoredMedia detail::openStoredMedia(std::unique_ptr<QFile> file,
         ++index;
     }
     const bool sameVersion = result.saveId == saveId;
-    result.state = sameVersion ? StoredMediaState::SameVersion : StoredMediaState::NewVersion;
-    const auto addDamaged = [&result](const ExpectedMedia& wanted)
+    const auto changed = [&result]
     {
-        result.state = StoredMediaState::Damaged;
-        result.media.push_back(std::make_unique<StoredMedia>(wanted.size, wanted.name));
+        result.state = StoredMediaState::Changed;
+        result.media.clear();
+        return std::move(result);
     };
-    for (const auto& wanted : expected)
+    bool damaged = false;
+    bool unreadable = false;
+    for (const auto& [wanted, name] : expected)
     {
-        const auto found = records.constFind({wanted.size, wanted.digest});
+        const bool lookedUp = wanted.damage != MediaDamage::Record;
+        const auto found = lookedUp ? records.constFind({wanted.size, wanted.digest}) : records.cend();
         if (found != records.cend())
         {
             const auto entry = std::ranges::lower_bound(opened->directory.media, *found, {}, &ContainerEntry::index);
             // The envelope has compared its records with the directory, so the entry is there.
             if (entry->dataPosition)
             {
-                result.media.push_back(std::make_unique<StoredMedia>(
-                    opened, envelope.media.at(static_cast<std::size_t>(*found)), *entry->dataPosition, wanted.name));
+                result.media.push_back(
+                    std::make_unique<StoredMedia>(opened, envelope.media.at(static_cast<std::size_t>(*found)), *entry->dataPosition, name));
+                continue;
             }
-            else
+            if (entry->unreadable)
             {
-                addDamaged(wanted);
+                unreadable = true;
+                result.media.push_back(std::make_unique<StoredMedia>(wanted.size, name, MediaFailure::Unreadable));
+                continue;
             }
-            continue;
         }
-        // In the same version, a damaged record of this size is the only other explanation.
-        const bool damaged =
-            sameVersion && std::ranges::any_of(envelope.media,
-                                               [&wanted](const MediaRecord& record)
-                                               { return record.damage == MediaDamage::Record && record.size == wanted.size; });
-        if (!damaged)
+        else if (lookedUp)
         {
-            result.state = StoredMediaState::Changed;
-            result.media.clear();
-            return result;
+            // In the same version, a damaged record of this size is the only other explanation.
+            const bool explained =
+                sameVersion && std::ranges::any_of(envelope.media,
+                                                   [size = wanted.size](const MediaRecord& record)
+                                                   { return record.damage == MediaDamage::Record && record.size == size; });
+            if (!explained)
+            {
+                return changed();
+            }
         }
-        addDamaged(wanted);
+        damaged = true;
+        result.media.push_back(std::make_unique<StoredMedia>(wanted.size, name, MediaFailure::Damaged));
     }
+    if (damaged && opened->hasChanged())
+    {
+        return changed();
+    }
+    result.state = damaged       ? StoredMediaState::Damaged
+                   : unreadable  ? StoredMediaState::Unreadable
+                   : sameVersion ? StoredMediaState::SameVersion
+                                 : StoredMediaState::NewVersion;
     return result;
+}
+
+} // namespace
+
+OpenedStoredMedia detail::openStoredMedia(std::unique_ptr<QFile> file,
+                                          const QString& path,
+                                          const QUuid& saveId,
+                                          std::span<const ExpectedMedia> expected,
+                                          const std::atomic_bool* cancelled)
+{
+    return openMedia(std::move(file), path, FileLook(path), saveId, expected, cancelled);
 }
 
 OpenedStoredMedia
 openStoredMedia(const QString& path, const QUuid& saveId, std::span<const ExpectedMedia> expected, const std::atomic_bool* cancelled)
 {
+    FileLook before(path);
     auto file = openShared(path);
     if (!file)
     {
@@ -346,7 +378,7 @@ openStoredMedia(const QString& path, const QUuid& saveId, std::span<const Expect
         result.state = file.error();
         return result;
     }
-    return detail::openStoredMedia(std::move(*file), path, saveId, expected, cancelled);
+    return openMedia(std::move(*file), path, std::move(before), saveId, expected, cancelled);
 }
 
 } // namespace motrack

@@ -20,15 +20,16 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QImageWriter>
-#include <QStorageInfo>
 #include <QTemporaryDir>
 #include <QUuid>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -134,7 +135,7 @@ void writeProject(Project& project, const std::vector<NamedBytes>& files, const 
         const auto index = static_cast<int>(envelope.media.size());
         envelope.media.push_back(recordOf(file.bytes));
         zip.members.push_back(member("media/" + QByteArray::number(index), file.bytes, Descriptor::ShortSigned));
-        project.media.push_back({.size = file.bytes.size(), .digest = envelope.media.back().digest, .name = file.name});
+        project.media.push_back({.record = envelope.media.back(), .name = file.name});
     }
     if (changes.leftOut)
     {
@@ -463,6 +464,118 @@ TEST_P(StoredMediaMovies, EveryDamagedBlockGivesTheRightFramesAndThenAnError)
     expectSameRest(repaired, own);
 }
 
+/// The picture that a reader finds with a seek and nothing else.
+QImage soughtImage(const Project& project, std::chrono::nanoseconds time)
+{
+    try
+    {
+        VideoReader reader(project.open(1));
+        if (reader.seekTo(time))
+            while (const auto frame = reader.readNext())
+                if (frame->presentationTime == time)
+                    return frame->image;
+    }
+    catch (const motrack::VideoError&)
+    {
+        return {};
+    }
+    return {};
+}
+
+TEST_P(StoredMediaMovies, AFreshWorkerShowsEveryReadableFrame)
+{
+    int afterDamage = 0;
+    for (qint64 block = 0; block < m_Blocks; ++block)
+    {
+        const auto position = m_Project.positions[1] + (block * MEDIA_BLOCK) + 9;
+        ASSERT_NO_FATAL_FAILURE(damage(m_Project, position));
+        bool failedBefore = false;
+        for (int number = 0; std::cmp_less(number, m_Good.size()); number += number < 40 ? 1 : 9)
+        {
+            SCOPED_TRACE(testing::Message() << "block " << block << " of " << m_Blocks << ", frame " << number);
+            int tried = 0;
+            int opened = 0;
+            motrack::MovieWorker worker(0,
+                                        [&](const QString& /*path*/, VideoOrientation orientation)
+                                        {
+                                            ++tried;
+                                            auto reader = std::make_unique<VideoReader>(m_Project.open(1), orientation);
+                                            ++opened;
+                                            return reader;
+                                        });
+            const auto& good = m_Good[static_cast<std::size_t>(number)];
+            const auto asked = request(number, QUuid::createUuid());
+            const auto result = worker.readFrame(asked);
+            EXPECT_LE(tried, 2);
+            EXPECT_TRUE(opened > 0 || tried == 1); // A movie that does not open is not opened again.
+            const bool foundWithSeek = opened == 2;
+            if (result.image.isNull())
+            {
+                failedBefore = true;
+                EXPECT_EQ(result.failure, MediaFailure::Damaged);
+                EXPECT_EQ(worker.decoderCount(), 0U);
+                EXPECT_TRUE(soughtImage(m_Project, good.presentationTime.value_or(std::chrono::nanoseconds(-1))).isNull());
+                continue;
+            }
+            EXPECT_EQ(result.failure, MediaFailure::None);
+            EXPECT_EQ(result.image, good.image);
+            afterDamage += failedBefore && number < 33 ? 1 : 0;
+            // The next frame comes from the same reader, or it has the damage.
+            if (std::cmp_less(number + 1, m_Good.size()))
+            {
+                const auto next = worker.readFrame(request(number + 1, asked.token.document));
+                if (!next.image.isNull())
+                {
+                    EXPECT_EQ(next.image, m_Good[static_cast<std::size_t>(number) + 1].image);
+                    if (foundWithSeek)
+                        EXPECT_EQ(opened, 2);
+                }
+                else
+                    EXPECT_EQ(next.failure, MediaFailure::Damaged);
+            }
+        }
+        ASSERT_NO_FATAL_FAILURE(damage(m_Project, position)); // Repairs it.
+    }
+    // While FFmpeg opens an MPEG stream, it reads all of these frames. So it does not open if one of them is damaged.
+    const bool stream = std::string_view(GetParam().muxer).starts_with("mpeg");
+    EXPECT_EQ(afterDamage > 0, !stream);
+}
+
+/// Reading on from a failing drive helps nobody, and an ordinary movie file is never damaged.
+TEST_P(StoredMediaMovies, AFailedReadIsNotTriedAgainWithASeek)
+{
+    for (const bool stored : {false, true})
+        for (const auto kind : {Fault::Kind::Permanent, Fault::Kind::Once})
+        {
+            SCOPED_TRACE(testing::Message() << "stored " << stored << ", kind " << static_cast<int>(kind));
+            const auto fault = std::make_shared<Fault>();
+            int opened = 0;
+            motrack::MovieWorker worker(0,
+                                        [&](const QString& /*path*/, VideoOrientation orientation)
+                                        {
+                                            ++opened;
+                                            if (stored)
+                                                return std::make_unique<VideoReader>(std::move(m_Project.open(fault).media.at(1)),
+                                                                                     orientation);
+                                            return std::make_unique<VideoReader>(std::make_unique<FaultyFile>(m_Path, fault), orientation);
+                                        });
+            const auto document = QUuid::createUuid();
+            ASSERT_FALSE(worker.readFrame(request(0, document)).image.isNull());
+            ASSERT_EQ(opened, 1);
+            // The drive fails at the next read, whatever it is.
+            fault->kind = kind;
+            fault->size = std::numeric_limits<qint64>::max() / 2;
+            fault->armed = true;
+            int number = 1;
+            auto result = worker.readFrame(request(number, document));
+            while (!result.image.isNull() && number < 30)
+                result = worker.readFrame(request(++number, document));
+            EXPECT_TRUE(result.image.isNull());
+            EXPECT_EQ(result.failure, MediaFailure::Unreadable);
+            EXPECT_EQ(opened, 1);
+        }
+}
+
 /// The reader counts from 0 again after a seek, so it does not know the frame's number in the movie.
 TEST_P(StoredMediaMovies, AnErrorAfterASeekNamesNoFrame)
 {
@@ -534,17 +647,19 @@ INSTANTIATE_TEST_SUITE_P(Formats,
 TEST(StoredMediaMovie, AMovieBeyondFourGibGivesTheSameResults)
 {
 #ifdef _WIN32
-    GTEST_SKIP() << "Windows fills the file with 4 GiB of zeros.";
+    GTEST_SKIP() << "Windows would write 4 GiB of zeros, because QFile makes no sparse files there.";
 #else
     constexpr qint64 ZEROS = (qint64{1} << 32) + 5;
     Project project;
-    if (QStorageInfo(project.folder->path()).bytesAvailable() < ZEROS + (ZEROS / 8))
-        GTEST_SKIP() << "There is not enough space if the file is not sparse.";
     QFile probe(project.path);
     ASSERT_TRUE(probe.open(QIODevice::WriteOnly));
     if (!probe.resize(ZEROS))
-        GTEST_SKIP() << "The file system has no files of this size.";
+        GTEST_SKIP() << "The file system of the temporary folder refuses a file of this size: " << probe.errorString().toStdString();
     probe.close();
+    struct stat used = {};
+    ASSERT_EQ(::stat(QFile::encodeName(project.path).constData(), &used), 0);
+    if (used.st_blocks > 2048) // Of 512 bytes.
+        GTEST_SKIP() << "The file system of the temporary folder has no sparse files, so the test would need 4 GiB.";
     const auto path = fixture("media/h264-mp4-bframes.mp4");
     ASSERT_NO_FATAL_FAILURE(
         writeProject(project, {{.name = "h264-mp4-bframes.mp4", .bytes = bytesOf(path)}, other('b')}, {.zerosBefore = ZEROS}));
@@ -710,6 +825,7 @@ TEST(StoredMedia, DamagedRecordsAndEntriesDamageOnlyTheirMedia)
         EXPECT_EQ(opened.media[0]->failure(), MediaFailure::None);
         EXPECT_EQ(opened.media[1]->failure(), MediaFailure::Damaged);
         EXPECT_EQ(opened.media[1]->size(), movie.size());
+        EXPECT_EQ(opened.media[1]->name(), "movie.avi");
         try
         {
             const VideoReader reader(std::move(opened.media[1]));
@@ -729,6 +845,251 @@ TEST(StoredMedia, DamagedRecordsAndEntriesDamageOnlyTheirMedia)
         EXPECT_EQ(newVersion.media.size(), damagedEntry ? 2U : 0U);
         EXPECT_EQ(newVersion.saveId, project.saveId);
     }
+}
+
+/// The wrong digest is the one of other media, which is fine.
+TEST(StoredMedia, ADamagedRecordNeverGivesOtherMedia)
+{
+    const QByteArray first(1000, 'a');
+    const QByteArray second(1000, 'b');
+    for (const bool wrongTable : {false, true})
+    {
+        SCOPED_TRACE(wrongTable);
+        const auto change = [&](QByteArray& json)
+        {
+            if (wrongTable)
+                json.replace(recordOf(second).blocks.toHex(), QByteArray(64, '0'));
+            json.replace(recordOf(second).digest.toHex(), recordOf(first).digest.toHex());
+        };
+        Project project;
+        ASSERT_NO_FATAL_FAILURE(
+            writeProject(project, {{.name = "first", .bytes = first}, {.name = "second", .bytes = second}}, {.json = change}));
+        QFile file(project.path);
+        ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+        const auto directory = motrack::readContainerDirectory(file);
+        const auto envelope = motrack::readNativeEnvelope(motrack::readContainerProject(file, directory), directory).envelope;
+        file.close();
+        ASSERT_EQ(envelope.media[1].digest, envelope.media[0].digest);
+        ASSERT_EQ(envelope.media[1].damage, motrack::MediaDamage::Record);
+        const std::array expected{ExpectedMedia{.record = envelope.media[0], .name = "first"},
+                                  ExpectedMedia{.record = envelope.media[1], .name = "second"}};
+        // Also if the file has another version.
+        for (const auto& saveId : {project.saveId, numbered(9)})
+        {
+            const auto opened = motrack::openStoredMedia(project.path, saveId, expected);
+            EXPECT_EQ(opened.state, StoredMediaState::Damaged);
+            ASSERT_EQ(opened.media.size(), 2U);
+            EXPECT_EQ(opened.media[0]->readAll(), first);
+            EXPECT_EQ(opened.media[1]->failure(), MediaFailure::Damaged);
+            EXPECT_EQ(opened.media[1]->readAll(), QByteArray());
+        }
+    }
+}
+
+TEST(StoredMedia, OneFailedReadWhileOpeningIsNeverDamage)
+{
+    Project project;
+    const std::vector<NamedBytes> files{{.name = "first", .bytes = mediaBytes(MEDIA_BLOCK + 5)}, {.name = "second", .bytes = "bytes"}};
+    ASSERT_NO_FATAL_FAILURE(writeProject(project, files));
+    const auto clean = std::make_shared<Fault>();
+    ASSERT_EQ(project.open(clean).state, StoredMediaState::SameVersion);
+    enum class Way : std::uint8_t
+    {
+        NoResult,
+        NothingAndError,
+        WrongByteAndError,
+        EarlyEnd,
+        Seek
+    };
+    for (const auto way : {Way::NoResult, Way::NothingAndError, Way::WrongByteAndError, Way::EarlyEnd, Way::Seek})
+    {
+        int withOthers = 0;
+        const int first = way == Way::Seek ? 0 : 1;
+        const int last = way == Way::Seek ? clean->reads - 1 : clean->reads;
+        for (int failing = first; failing <= last; ++failing)
+        {
+            SCOPED_TRACE(testing::Message() << "way " << static_cast<int>(way) << ", read " << failing << " of " << clean->reads);
+            const auto fault = std::make_shared<Fault>();
+            fault->kind = way == Way::Seek ? Fault::Kind::Seek : Fault::Kind::Shorter;
+            fault->armed = way == Way::Seek && failing == 0;
+            fault->onRead = [way, failing, fault = fault.get()]
+            {
+                const bool now = fault->reads == failing;
+                if (way == Way::EarlyEnd || way == Way::Seek)
+                {
+                    fault->armed = now;
+                    return;
+                }
+                fault->failReadsFrom = now ? std::optional<qint64>(0) : std::nullopt;
+                if (way != Way::NoResult)
+                    fault->failedReadResult = way == Way::WrongByteAndError ? 1 : 0;
+            };
+            const auto opened = project.open(fault);
+            EXPECT_EQ(fault->hits + fault->failedReads, 1);
+            EXPECT_EQ(opened.state, StoredMediaState::Unreadable);
+            if (opened.media.empty())
+            {
+                EXPECT_NE(opened.refusal, "");
+                continue;
+            }
+            // Only the header or descriptor of one media file.
+            ++withOthers;
+            ASSERT_EQ(opened.media.size(), 2U);
+            EXPECT_EQ(opened.saveId, project.saveId);
+            const std::size_t bad = opened.media[0]->failure() == MediaFailure::None ? 1 : 0;
+            EXPECT_EQ(opened.media[bad]->failure(), MediaFailure::Unreadable);
+            EXPECT_EQ(opened.media[bad]->size(), files[bad].bytes.size());
+            EXPECT_EQ(opened.media[1 - bad]->readAll(), files[1 - bad].bytes);
+            EXPECT_EQ(project.open().state, StoredMediaState::SameVersion);
+        }
+        // A header and a descriptor for each. The seek to the first descriptor is not tested, because the one to the empty
+        // extra fields comes first.
+        EXPECT_EQ(withOthers, way == Way::Seek ? 3 : 4);
+    }
+}
+
+/// The damage that was found is certain, and protects the file.
+TEST(StoredMedia, DamageComesBeforeAFailedRead)
+{
+    Project project;
+    const auto wrongHeader = [](Zip& zip)
+    {
+        zip.members[2].local.signature ^= 1U;
+    };
+    ASSERT_NO_FATAL_FAILURE(
+        writeProject(project, {{.name = "a", .bytes = "first"}, {.name = "b", .bytes = "second"}}, {.zip = wrongHeader}));
+    const auto fault = std::make_shared<Fault>();
+    fault->kind = Fault::Kind::Once;
+    fault->block = project.positions[0] - 10;
+    fault->size = 1;
+    fault->armed = true;
+    const auto opened = project.open(fault);
+    EXPECT_EQ(fault->hits, 1);
+    EXPECT_EQ(opened.state, StoredMediaState::Damaged);
+    ASSERT_EQ(opened.media.size(), 2U);
+    EXPECT_EQ(opened.media[0]->failure(), MediaFailure::Unreadable);
+    EXPECT_EQ(opened.media[1]->failure(), MediaFailure::Damaged);
+    // The failed read is no matter for other media.
+    fault->armed = true;
+    auto file = std::make_unique<FaultyFile>(project.path, fault);
+    ASSERT_TRUE(file->open(QIODevice::ReadOnly));
+    const auto other = motrack::detail::openStoredMedia(std::move(file), project.path, project.saveId, {&project.media[1], 1});
+    EXPECT_EQ(fault->hits, 2);
+    EXPECT_EQ(other.state, StoredMediaState::Damaged);
+}
+
+TEST(StoredMedia, AnEarlyEndIsAFailedRead)
+{
+    Project project;
+    ASSERT_NO_FATAL_FAILURE(writeProject(project, {{.name = "media", .bytes = mediaBytes(MEDIA_BLOCK + 5)}}));
+    const auto fault = std::make_shared<Fault>();
+    const auto opened = project.open(fault);
+    ASSERT_EQ(opened.media.size(), 1U);
+    fault->kind = Fault::Kind::Shorter;
+    fault->block = project.positions[0] + 100;
+    fault->armed = true;
+    char byte = 0;
+    EXPECT_EQ(opened.media[0]->read(&byte, 1), -1);
+    EXPECT_EQ(fault->hits, 2); // The bytes before the end, and then nothing.
+    EXPECT_EQ(opened.media[0]->failure(), MediaFailure::Unreadable);
+}
+
+TEST(StoredMedia, AnotherKindOfFileIsNotADamagedProject)
+{
+    const auto overwrite = [](const Project& project, const QByteArray& bytes)
+    {
+        QFile file(project.path);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(file.write(bytes), bytes.size());
+    };
+    Project project;
+    ASSERT_NO_FATAL_FAILURE(writeProject(project, {{.name = "media", .bytes = QByteArray(1000, 'a')}}));
+    const auto whole = bytesOf(project.path);
+    auto wrongStart = whole;
+    wrongStart.replace(0, 60, QByteArray(60, 'x'));
+    for (const auto& [bytes, state] : {std::pair(QByteArray(R"({"format":"MoTrack","version":7})"), StoredMediaState::Changed),
+                                       std::pair(bytesOf(fixture("movie.trk")), StoredMediaState::Changed),
+                                       std::pair(QByteArray(), StoredMediaState::Changed),
+                                       std::pair(whole.chopped(5), StoredMediaState::Damaged),
+                                       std::pair(wrongStart, StoredMediaState::Damaged)})
+    {
+        SCOPED_TRACE(bytes.first((std::min)(bytes.size(), qsizetype{40})).toStdString());
+        ASSERT_NO_FATAL_FAILURE(overwrite(project, bytes));
+        const auto opened = project.open();
+        EXPECT_EQ(opened.state, state);
+        EXPECT_TRUE(opened.saveId.isNull());
+        EXPECT_NE(opened.refusal, "");
+        EXPECT_TRUE(opened.media.empty());
+    }
+}
+
+/// Another program writes while the file is opened.
+TEST(StoredMedia, AChangeWhileOpeningIsNotDamage)
+{
+    const auto write = [](const Project& project, qint64 position, const QByteArray& content, int seconds)
+    {
+        {
+            QFile file(project.path);
+            ASSERT_TRUE(file.open(QIODevice::ReadWrite));
+            ASSERT_TRUE(file.seek(position < 0 ? file.size() + position : position));
+            ASSERT_EQ(file.write(content), content.size());
+        }
+        setTime(project.path, seconds);
+    };
+    constexpr qint64 SAVE_POSITION = 34; // Behind the first local header, whose name is "save".
+    const auto clean = std::make_shared<Fault>();
+    Project first;
+    ASSERT_NO_FATAL_FAILURE(writeProject(first, {{.name = "media", .bytes = "bytes"}}));
+    ASSERT_EQ(first.open(clean).state, StoredMediaState::SameVersion);
+    const auto changeAtRead = [&](int number, const Changes& changes, const std::function<void(const Project&)>& change)
+    {
+        Project project;
+        EXPECT_NO_FATAL_FAILURE(writeProject(project, {{.name = "media", .bytes = "bytes"}}, changes));
+        const auto fault = std::make_shared<Fault>();
+        fault->onRead = [&, fault = fault.get()]
+        {
+            if (fault->reads == number)
+                change(project);
+        };
+        auto opened = project.open(fault);
+        EXPECT_GE(fault->reads, number);
+        return opened;
+    };
+    // The end of the file, and with it the directory. Only the first read shows that.
+    auto opened = changeAtRead(1, {}, [&](const Project& project) { write(project, -5, "xxxxx", 5); });
+    EXPECT_EQ(opened.state, StoredMediaState::Changed);
+    EXPECT_NE(opened.refusal, "");
+    EXPECT_TRUE(opened.saveId.isNull());
+    opened = changeAtRead(1, {}, [&](const Project& project) { write(project, -5, "xxxxx", 0); });
+    EXPECT_EQ(opened.state, StoredMediaState::Damaged); // Nothing else shows it.
+
+    // The last read is the one of `project.json`.
+    const auto last = clean->reads;
+    const auto breakJson = [&](const Project& project)
+    {
+        write(project, bytesOf(project.path).indexOf(R"({"checksum)"), "xxxxx", 0);
+    };
+    opened = changeAtRead(last, {}, breakJson);
+    EXPECT_EQ(opened.state, StoredMediaState::Damaged);
+    EXPECT_EQ(opened.saveId, numbered(0));
+    opened = changeAtRead(last,
+                          {},
+                          [&](const Project& project)
+                          {
+                              breakJson(project);
+                              write(project, SAVE_POSITION, numbered(5).toByteArray(QUuid::WithoutBraces), 0);
+                          });
+    EXPECT_EQ(opened.state, StoredMediaState::Changed);
+    EXPECT_NE(opened.refusal, "");
+
+    // Only the media seems to be damaged. Its descriptor is not read then, so there is one read less.
+    const Changes wrongHeader{.zip = [](Zip& zip) { zip.members[1].local.signature ^= 1U; }};
+    opened = changeAtRead(last - 1, wrongHeader, [](const Project&) {});
+    EXPECT_EQ(opened.state, StoredMediaState::Damaged);
+    EXPECT_EQ(opened.media.size(), 1U);
+    opened = changeAtRead(last - 1, wrongHeader, [](const Project& project) { setTime(project.path, 5); });
+    EXPECT_EQ(opened.state, StoredMediaState::Changed);
+    EXPECT_TRUE(opened.media.empty());
 }
 
 TEST(StoredMedia, TheMediaOfAnUnverifiedProjectIsRead)
@@ -797,7 +1158,7 @@ TEST(StoredMedia, SaysIfTheFileHasAnotherVersion)
 
     // Only a part of the expected media.
     ASSERT_NO_FATAL_FAILURE(writeProject(project, {{.name = "media", .bytes = bytes}}, {.saveId = numbered(5)}));
-    const std::array two{expected[0], ExpectedMedia{.size = 5, .digest = recordOf("other").digest, .name = "other"}};
+    const std::array two{expected[0], ExpectedMedia{.record = recordOf("other"), .name = "other"}};
     opened = motrack::openStoredMedia(project.path, project.saveId, two);
     EXPECT_EQ(opened.state, StoredMediaState::Changed);
     EXPECT_TRUE(opened.media.empty());
@@ -821,7 +1182,7 @@ TEST(StoredMedia, SaysIfTheFileHasAnotherVersion)
 TEST(StoredMedia, SaysWhyAFileCannotBeUsed)
 {
     const QTemporaryDir folder;
-    const std::array expected{ExpectedMedia{.size = 5, .digest = recordOf("bytes").digest, .name = "media"}};
+    const std::array expected{ExpectedMedia{.record = recordOf("bytes"), .name = "media"}};
     const auto open = [&](const QString& path)
     {
         return motrack::openStoredMedia(path, numbered(0), expected);
@@ -834,10 +1195,6 @@ TEST(StoredMedia, SaysWhyAFileCannotBeUsed)
     ASSERT_EQ(::mkfifo(QFile::encodeName(pipe).constData(), 0600), 0);
     EXPECT_EQ(open(pipe).state, StoredMediaState::Unreadable);
 #endif
-    const auto noProject = open(fixture("movie.trk"));
-    EXPECT_EQ(noProject.state, StoredMediaState::Damaged);
-    EXPECT_TRUE(noProject.saveId.isNull());
-    EXPECT_NE(noProject.refusal, "");
 
     // A size that contradicts the directory, and an empty entry, which no record can have.
     Project project;

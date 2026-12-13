@@ -44,8 +44,8 @@ class StoredMedia final : public QIODevice
   public:
     /// Use `openStoredMedia`. `position` is where the media starts in this open file.
     StoredMedia(std::shared_ptr<detail::StoredMediaFile> file, MediaRecord record, qint64 position, QString name);
-    /// Media whose record or entry is damaged. Nothing can be read.
-    StoredMedia(qint64 size, QString name);
+    /// Media that cannot be read at all, with the reason.
+    StoredMedia(qint64 size, QString name, MediaFailure failure);
 
     /// The length of the media.
     [[nodiscard]] qint64 size() const override;
@@ -66,11 +66,14 @@ class StoredMedia final : public QIODevice
     MediaFailure m_Failure = MediaFailure::None;
 };
 
-/// The media that a reader wants: a media record of the project, and the name from the document's reference.
+/// The media that a reader wants.
 struct ExpectedMedia
 {
-    qint64 size = 0;
-    QByteArray digest;
+    /// The whole record from the project's envelope, so that its `damage` comes with it. Media with a damaged record is
+    /// never looked up: its digest can be wrong, and can then be the one of other media. Do not ask for media that is
+    /// `missing`.
+    MediaRecord record;
+    /// From the document's reference.
     QString name;
 };
 
@@ -78,22 +81,24 @@ enum class StoredMediaState : std::uint8_t
 {
     SameVersion, ///< The file has the expected save ID and all of the media.
     NewVersion,  ///< Another save ID, but all of the media is in the new version too.
-    Changed,     ///< The file has other media now. There are no sources, and nothing should continue by itself.
+    Changed,     ///< The file has other media now, changed while it was opened, or is another kind of file. There are no
+                 ///< sources, and nothing should continue by itself.
     Damaged,     ///< The whole file, and then there are no sources, or some of the media.
     InUse,       ///< Another program has the file open in a way that does not allow reading it safely. Only on Windows.
-    Unreadable   ///< The system could not open or read the file.
+    Unreadable   ///< The system could not open or read the file, and then there are no sources, or some of the media. It
+                 ///< does not show damage, and another try can succeed.
 };
 
 struct OpenedStoredMedia
 {
     StoredMediaState state = StoredMediaState::Unreadable;
-    /// The save ID that the file has now, or nil if it could not be read. `Damaged` and `Unreadable` do not say whether
-    /// the file also changed, but this does.
+    /// The save ID that the file has now, or nil if it could not be read or the file is no version-8 project. `Damaged`
+    /// and `Unreadable` do not say whether it is another version, but this does.
     QUuid saveId;
     /// Why the project file was refused, in the words of its reader. Empty for other states.
     std::string refusal;
-    /// Empty, or one for each expected media file, in order. One that is damaged has a failure from the start, so the
-    /// others can still be used.
+    /// Empty, or one for each expected media file, in order. One that is damaged or unreadable has that failure from the
+    /// start, so the others can still be used. If there are both, the state is `Damaged`.
     std::vector<std::unique_ptr<StoredMedia>> media;
 };
 

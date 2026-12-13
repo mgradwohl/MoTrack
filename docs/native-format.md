@@ -1858,7 +1858,11 @@ apply to it, and `AVSEEK_SIZE` is its length. No read or seek can leave it. As b
   it does not need the name.
 - **A reader expects the save ID and the media record.** If the save ID differs, the file has changed. If the same media
   (size and digest) is in the new version, it is opened there, and the frame number, time and selection stay. Otherwise
-  the window says that the file changed, and nothing continues by itself.
+  the window says that the file changed, and nothing continues by itself. The same applies if the file is now of another
+  kind, for example of version 7, or changes while it is opened. Media whose own record is damaged is never looked up,
+  because its digest can be the one of other media.
+- **An error from the system is not damage.** If a read fails while the file is opened, also of one media file's local
+  header or descriptor, the result is "could not be read", and the file is not protected. Another try can succeed.
 - **Each block is checked before FFmpeg or Qt gets any of its bytes.** The last few checked blocks are kept for one
   handle (four, so 1 MiB), and dropped with the decoder after a failure. Measured on Linux with a release build of
   FFmpeg: 256 KiB blocks made 40 seeks about 12 % slower. Playback was too uneven to compare. With the source as built (release build), a
@@ -1882,8 +1886,9 @@ reused across saves, and between experiments with the same media and decoder set
 
 - A frame that needs a damaged block shows the error and its number, never the last good picture. Marking and dragging
   are off there, and stepping and jumping still work. FFmpeg reads ahead, so frames shortly before the damage can show
-  the error too. **If the damage is in a part that FFmpeg reads to open the movie or to find its frames, no frame can be
-  shown:** for example the start, the index of an MP4, which is often at its end, or the end of an MPEG stream.
+  the error too. A frame behind the damage is found with a seek. **If the damage is in a part that FFmpeg reads to open
+  the movie or to find its frames, no frame can be shown:** for example the start, the index of an MP4, which is often
+  at its end, or the end of an MPEG stream.
 - The autotracker stops at the first frame that it cannot read, and names it. It never skips a frame by itself.
 - The index is compared with the saved times and never replaces them without a question
   ([#476](https://github.com/mgradwohl/MoTrack/issues/476)). If every block matches but the times do not, the stored
