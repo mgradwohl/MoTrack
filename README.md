@@ -64,11 +64,11 @@ Use File → Open images to start from an image sequence. Enter its frame rate w
 
 Choose a point mass in the [track list](#track-list) or the toolbar, or create one in the Tracks menu. Shift-click an image to mark the selected point mass and advance one clip step. Shift+Enter repeats the previous mark. The Tracks menu also lets you rename a point mass, set its mass, delete it, or remove its mark on the current frame; renaming and setting the mass take you to the [inspector](#inspector). Within an experiment, every track needs its own name, as in Tracker: a name that any other track has is refused, including one of a vector, a measuring tool or a track MoTrack cannot edit. A name is also refused when Tracker files cannot store it: one that contains a comma, a semicolon, `]]>` or a control or invisible formatting character, that is exactly `null`, or that is longer than 4096 characters. The same rules apply to vectors and to MoTrack-only documents. A refused name stays in the inspector with the reason, which names the rule it breaks, so you can correct it. A file that already has tracks with the same name still opens. Use File → Export measurements to save the current marks as CSV, or File → Export plot data to save the selected series with its frame numbers, times when available, and units. Use File → Save MoTrack copy as to keep the current tracks, calibration, and media references in a `.motrack` project. Keep externally linked media in place when reopening it.
 
-Open a Tracker `.trz` experiment archive from the same project chooser. Every experiment gets a tab, and each can be edited independently. Unopened tabs create their full editor only when selected. Saving the archive includes all member edits and retains its media and unknown files. A `.motrack` copy embeds the complete archive, so it can reopen after the original archive is removed. MoTrack never extracts archive members with unsafe names, such as the absolute `C:/Users/…` files some Tracker 6.1 exports contain, and the status bar reports them. Saved `.trz` files leave out the ones that only duplicate another member and keep the rest unchanged; their names can show the original author's folder or user name. Unlike Tracker, MoTrack refuses an archive whose project name is unsafe, and does not open a project that uses an unsafe-named file. macOS `__MACOSX` files are not shown as experiments. A project that cannot be read is reported while the others open, and the **Experiments** menu lists it with the reason ([details](docs/native-format.md#unsafe-and-non-project-archive-members)).
+Open a Tracker `.trz` experiment archive from the same project chooser. Every experiment gets a tab, and each can be edited independently. Unopened tabs create their full editor only when selected. Saving includes all member edits and retains the archive's media and unknown files. The `.motrack` file embeds the complete archive, so it can reopen after the original archive is removed. MoTrack never extracts archive members with unsafe names, such as the absolute `C:/Users/…` files some Tracker 6.1 exports contain, and the status bar reports them. Tracker copies (`.trz`) leave out the ones that only duplicate another member and keep the rest unchanged; their names can show the original author's folder or user name. Unlike Tracker, MoTrack refuses an archive whose project name is unsafe, and does not open a project that uses an unsafe-named file. macOS `__MACOSX` files are not shown as experiments. A project that cannot be read is reported while the others open, and the **Experiments** menu lists it with the reason ([details](docs/native-format.md#unsafe-and-non-project-archive-members)).
 
 A point-mass step that a Tracker file saves without a usable position, such as `NaN`, opens as a frame without a mark, as in Tracker, and the status bar says how many such steps were ignored ([#229](https://github.com/mgradwohl/MoTrack/issues/229)). One case differs from Tracker: Tracker keeps a step saved with an infinite coordinate, which MoTrack cannot show, so it ignores that step too.
 
-Tracker `.zip` experiments, such as those in the Tracker Home Library and ComPADRE, open exactly like a `.trz`, with the same member rules. A `.zip` that holds no Tracker project is refused with a message, as in Tracker. Three cases differ from Tracker: a `.zip` of numbered images opens as a video in Tracker, which MoTrack cannot yet do ([#347](https://github.com/mgradwohl/MoTrack/issues/347)), so extract the images and use **Open images…**; a `.zip` that holds both a project and numbered images at its top level opens as the experiment in MoTrack and as the image video in Tracker; and `.jar` archives are not opened. Like Tracker, MoTrack never writes into the `.zip`. The first **Save** asks for a `.trz` Tracker archive, offering the `.zip`'s name in the same folder (or the next free name, such as `Lab (2).trz`, when that archive or its companion already exists), and writes it with its `.motrack` companion. Later saves update that pair ([details](docs/native-format.md#live-archive-group-records-and-checkpoints)).
+Tracker `.zip` experiments, such as those in the Tracker Home Library and ComPADRE, open exactly like a `.trz`, with the same member rules. A `.zip` that holds no Tracker project is refused with a message, as in Tracker. Three cases differ from Tracker: a `.zip` of numbered images opens as a video in Tracker, which MoTrack cannot yet do ([#347](https://github.com/mgradwohl/MoTrack/issues/347)), so extract the images and use **Open images…**; a `.zip` that holds both a project and numbered images at its top level opens as the experiment in MoTrack and as the image video in Tracker; and `.jar` archives are not opened. Like Tracker, MoTrack never writes into the `.zip`. **Save** writes a `.motrack` with the `.zip`'s contents, and **Save Tracker project…** a `.trz` copy ([details](docs/native-format.md#live-archive-group-records-and-checkpoints)).
 
 Projects, videos, and image sequences open in the same workspace. Switch or reorder tabs without resetting their playheads or undo histories. The tab × and **Hide experiment view** hide a view and retain its edits; reopen it from **Experiments**. **Close project…** closes the entire source, including hidden archive members, after Save/Discard/Cancel. Closing the window resolves every project before releasing any. **Save all projects** saves each modified source once, including hidden experiments. Failed or canceled saves retain the unsaved records. If two modified copies share a save destination, save one under a different filename before using Save All or saving both during close. Cross-tab import remains unfinished.
 
@@ -78,19 +78,19 @@ then in the working directory, then at their recorded absolute path, so a copied
 you to locate a missing file, opens each file once even when Tracker listed an archive once per experiment, and
 lists anything it could not open. An entry that names one experiment inside an archive (`lab.trz!/run.trk`, as a
 published tabset does) opens just that experiment, as Tracker does: the archive's other experiments stay hidden in
-**Experiments**, and edits save back into the archive. **File → Save tabset as…** writes a tabset that Tracker can open, offering the
+**Experiments**. **File → Save tabset as…** writes a tabset that Tracker can open, offering the
 tabset you opened last and always ending in `.trk`; saving over a tabset changes only the entries that changed and
 keeps those whose files did not open, and keeps an archive experiment's entry in that form. It lists each project's saved Tracker file, or an unchanged single video or
-image, in tab order; a `.zip` experiment is listed as the `.zip` until it is saved as a `.trz`. A project with
-unsaved changes is saved first or, if you choose not to, listed as last saved; a failed or canceled save writes no
-tabset. MoTrack-only copies, image sequences and changed raw media are listed as not included until saved as
+image, in tab order; a `.zip` experiment is listed as the `.zip` until it is saved as a `.trz`. If a
+project has changes that its Tracker file does not have, also after Save, MoTrack offers to write a new Tracker file,
+which takes the place of the older one in the tabset. If you choose not to, the older file is listed. A failed or
+canceled save writes no tabset. MoTrack-only projects, image sequences and changed raw media are listed as not included until saved as
 Tracker projects. Saving waits until every file has finished opening.
 
 **File → Revert experiment…** discards changes in the selected experiment after confirmation, returning
 to its last saved state (or its opened state before the first save). It clears that experiment's undo
 history and resets its view to the first clip step; other experiments keep their edits and histories.
-A pending save, unresolved recovery or divergent Tracker/native pair prevents reverting until a fresh
-paired save establishes a common state. Cancel keeps the current editor and edits. Revert does not
+A pending or interrupted save prevents reverting until it is finished. Cancel keeps the current editor and edits. Revert does not
 reload externally changed files.
 
 ### Try a sample experiment
@@ -122,11 +122,11 @@ use **Open images…** for a sequence. MoTrack has no single-instance mode, as i
 Linux each double-clicked file starts another MoTrack window, while macOS sends it to the running one.
 Separate windows never share edits. If a project file was changed, deleted or cannot be read since a window opened or
 last saved it, **Save** asks first and replaces nothing without your answer
-([how it asks](#save-a-tracker-project-and-its-motrack-companion), [#255](https://github.com/mgradwohl/MoTrack/issues/255)).
+([how it asks](#save-your-work), [#255](https://github.com/mgradwohl/MoTrack/issues/255)).
 
 Choose Tracks → New vector to create an independent vector track, or select an imported vector in the toolbar. Shift-click the tail, then Shift-click the tip to create or replace its arrow on the current frame and advance one clip step. Escape cancels a pending tail; switching frames, tracks, or tools also cancels it. Shift+Enter copies the preceding arrow to the current frame. Rename track, Delete track, Delete mark on this frame, and Undo/Redo work with vectors as well as point masses. Vector tails and components are saved in image pixels and survive reopening a `.motrack` project. Motion plots and measurement CSV export still cover point masses; dependent vector sums are not yet supported.
 
-New Tracker imports also keep their original XML inside the saved `.motrack` file, including settings MoTrack cannot yet edit. Supported imported projects can also be saved back to standard Tracker files as described below; full interchange coverage remains unfinished. Standalone movies and images still use external files. Older native projects still open; archive-backed ones need their original `.trz` until resaved with this version. A project saved by this version uses native format version 7, which earlier MoTrack versions refuse to open; the Tracker file saved beside it stays readable everywhere. Data discarded by earlier versions cannot be recovered. See [native document compatibility](docs/native-format.md#version-7).
+New Tracker imports also keep their original XML inside the saved `.motrack` file, including settings MoTrack cannot yet edit. Supported imported projects can also be saved as copies for Tracker, as described below; full interchange coverage remains unfinished. Standalone movies and images still use external files. Older native projects still open; archive-backed ones need their original `.trz` until resaved with this version. A project saved by this version uses native format version 7, which earlier MoTrack versions refuse to open. Data discarded by earlier versions cannot be recovered. See [native document compatibility](docs/native-format.md#version-7).
 
 A `.motrack` project that has lost saved data, or whose checksum no longer matches, still opens when MoTrack can do so without guessing. The status bar says so, and **Show lost data…** lists what was lost. A track that lost data it needs is hidden, shown as "(data lost)", and cannot be edited, but what remains of it stays in the file. MoTrack never saves over a file in which it found damage: **Save** asks for a new name. Tracker export, tabsets and measurement CSV files leave such a project or its hidden tracks out, and say so. A project that cannot be opened without what it lost is refused with that list, and its file is not changed. MoTrack cannot restore lost data ([details](docs/native-format.md#missing-data)).
 
@@ -188,23 +188,22 @@ network connection or browser, unlike Tracker's **Video → Capture…**, and op
 of replacing the current tab's video. [Camera capture](docs/camera-capture.md) covers timing, platform
 backends and the other differences from Tracker.
 
-### Save a Tracker project and its MoTrack companion
+### Save your work
 
-For a supported imported experiment, choose **File → Save Tracker project…**. Save a supported linked-movie, local-image or
-media-free project as `.trk`, or a supported imported image/MOV archive as `.trz`. MoTrack also writes a sibling
-`.motrack` file with the same name. Tracker opens the standard file directly. Existing archives retain
-all experiment edits and supporting files, including members whose views are hidden.
+**Save** and **Save as…** write a `.motrack` project. **MoTrack never changes a Tracker file that you open**
+([#469](https://github.com/mgradwohl/MoTrack/issues/469)). The first Save asks for a name and offers the Tracker file's
+name in the same folder, such as `Lab.motrack` for `Lab.trk`, or the next free name, such as `Lab (2).motrack`. Later
+saves go to the same file. An archive is saved as one `.motrack` with all its experiments, including hidden ones.
 
-For a standard Tracker input, ordinary **Save** updates that standard file and its MoTrack companion. **Save Tracker project…** can choose a different standard destination.
-A `.zip` experiment is never replaced: its first **Save** asks for a `.trz` instead, as described above.
-**Save MoTrack copy as…** remains available; once paired saving is in use, a native-only copy does not
-clear outstanding Tracker changes. After reopening a native-only copy, choose **Save Tracker project…**
-to select a standard destination again. MoTrack asks before replacing an unrelated existing companion.
+If you later open `Lab.trk` while `Lab.motrack` is next to it, MoTrack asks which one you want, because your newer work
+may be in the `.motrack` file. It does not ask for files that a tabset lists.
 
-Saving shows a cancelable progress window. The files are replaced separately, with the Tracker file
-first. If interruption leaves one file unfinished, the next save offers to finish the recorded save and
-then write your current edits. Changes made by another program are preserved and reported as a
-conflict. Recovery never marks newer edits saved without writing them to both files.
+**To give your work to somebody who uses Tracker,** choose **File → Save Tracker project…**. It writes a copy: a `.trk`,
+or a `.trz` for an experiment from an archive. Your project, its file and its unsaved changes stay as they are, so use
+Save as well. It offers a free name, and asks for another one if you choose a file that you opened. It can write the
+same copy again later, and asks first if somebody else changed it.
+
+Earlier versions saved a Tracker file and a `.motrack` together. If such a save was interrupted, Save offers to finish it.
 
 If a project file is not as the window last opened or saved it, Save asks before it replaces anything:
 
@@ -214,15 +213,15 @@ If a project file is not as the window last opened or saved it, Save asks before
 
 **Cancel** writes nothing, and the window keeps its changes.
 
-This workflow currently covers audited media-free and local-image experiments, plus complete-group
+**Save Tracker project…** currently covers audited media-free and local-image experiments, plus complete-group
 updates to existing image/MOV archives. The movie writer supports mass, mark and clip-range edits in
 audited constant-rate imports after timestamp indexing; its edited-file Tracker save/reopen acceptance
 has passed for the pinned linked four-frame AVI and mixed-tab MOV archive cases. Later revisions require
 their own CI and review. Archived AVI output is refused because pinned Tracker cannot reopen it;
 the original case and compatibility restriction are tracked in [#140](https://github.com/mgradwohl/MoTrack/issues/140).
 Existing fixed, varying or partly fixed movie calibration can retain axes, distance-scale and length-label
-edits through linked saves, MOV archives and paired saving, while preserving its existing fixed settings.
-Movie timing, calibration fixed-state changes and track-identity edits, broader movie containers, filters and broader settings remain unfinished. An unsupported export is refused; save a MoTrack copy to retain work.
+edits through linked Tracker files and MOV archives, while preserving its existing fixed settings.
+Movie timing, calibration fixed-state changes and track-identity edits, broader movie containers, filters and broader settings remain unfinished. An unsupported export is refused; **Save** keeps all work.
 Image experiments can retain Clip Settings changes to the starting frame, ending frame and frame
 interval in linked `.trk` files, existing image archives and portable image exports. All source images
 and marks remain available, including those outside the selected clip; image timing stays unchanged.
@@ -235,7 +234,7 @@ The [format guide](docs/native-format.md) records the exact supported edits and 
 For a supported imported image or indexed constant-rate MOV experiment, choose **File → Export portable archive…**
 and save as `.trz`. MoTrack copies the experiment and its complete linked media without conversion into
 one file that can be moved and opened in Tracker. The current project keeps its original save destinations, unsaved edits and undo
-history; exporting a copy does not replace ordinary Save or create a companion automatically.
+history; exporting a copy does not replace **Save**.
 
 Export runs in the background with a Cancel button. Missing media files are named in the error message,
 and failures or cancellation before replacement keep an existing archive intact. This command currently

@@ -393,6 +393,62 @@ std::vector<std::string> relativeEntries(const QString& path)
     return entries;
 }
 
+TEST(WorkspaceTabset, EachNewTrackerFileTakesThePlaceOfTheOneBefore)
+{
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto archive = temporary.filePath("group.trz");
+    ASSERT_TRUE(QFile::copy(fixture("linked-images/multitab-images.trz"), archive));
+    const auto set = temporary.filePath("set.trk");
+    writeTabset(set, {{.absolute = std::nullopt, .relative = "group.trz"}});
+    motrack::WorkspaceWindow window;
+    window.show();
+    ASSERT_TRUE(openTabset(window, set, 2));
+    const auto save = [&](double mass, const QString& name)
+    {
+        EXPECT_TRUE(editMass(window, mass));
+        DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Yes), chooseFile(temporary.filePath(name))});
+        EXPECT_TRUE(window.saveTabset(set));
+        EXPECT_EQ(script.handled(), 2U);
+        EXPECT_EQ(relativeEntries(set), std::vector<std::string>{name.toStdString()});
+    };
+    save(13, "second.trz");
+    save(14, "third.trz");
+    save(15, "second.trz"); // Back to a file that was written before.
+    EXPECT_EQ(window.findChild<QMessageBox*>("workspaceTabsetProblems"), nullptr);
+}
+
+TEST(WorkspaceTabset, RevertingToAMoTrackFileStillAsksForATrackerFile)
+{
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto archive = temporary.filePath("group.trz");
+    ASSERT_TRUE(QFile::copy(fixture("linked-images/multitab-images.trz"), archive));
+    motrack::WorkspaceWindow window;
+    window.show();
+    QSignalSpy opened(window.context().get(), &motrack::WorkspaceContext::inputOpened);
+    ASSERT_TRUE(window.openProject(archive));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1; }));
+    ASSERT_TRUE(editMass(window, 13));
+    {
+        DialogScript script({chooseFile(temporary.filePath("group.motrack"))});
+        ASSERT_TRUE(window.saveAll());
+    }
+    ASSERT_TRUE(editMass(window, 14));
+    auto& session = window.context()->session();
+    const auto document = window.currentDocument();
+    ASSERT_TRUE(document);
+    {
+        DialogScript script({answer("workspaceRevertQuestion", QMessageBox::Discard)});
+        ASSERT_TRUE(window.revertDocument(*document));
+    }
+    // Saved, but the opened archive does not have the mass of 13.
+    ASSERT_FALSE(session.isModified(session.sourceId(*document)));
+    DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Cancel)});
+    EXPECT_FALSE(window.saveTabset(temporary.filePath("set.trk")));
+    EXPECT_EQ(script.handled(), 1U);
+}
+
 TEST(WorkspaceTabset, ListsAZipExperimentAsTrackerDoesUntilItIsSavedAsATrz)
 {
     QTemporaryDir temporary;

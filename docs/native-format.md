@@ -1250,13 +1250,10 @@ archive a tab came from: `loadTRK` records the archive only as `openedFromPath` 
 ([TrackerIO.java#L2511-L2541](https://github.com/OpenSourcePhysics/tracker/blob/34b1b503f6cb55bee031d64ea916bf4f3262504d/src/org/opensourcephysics/cabrillo/tracker/TrackerIO.java#L2511-L2541)).
 Its archive export always writes `.trz`
 ([ExportZipDialog.java#L2851-L2853](https://github.com/OpenSourcePhysics/tracker/blob/34b1b503f6cb55bee031d64ea916bf4f3262504d/src/org/opensourcephysics/cabrillo/tracker/ExportZipDialog.java#L2851-L2853)).
-MoTrack's desktop **Save** of a `.zip` group therefore chooses a `.trz` (offering the `.zip`'s name in the same
-folder, or the next free name when that `.trz` or its `.motrack` already exists, so the default replaces nothing)
-and writes the usual pair with a same-stem `.motrack`; the paired writer refuses a `.zip` destination.
-Later saves use that pair. The `.zip` is never written, and the native companion embeds its exact bytes. Until
-the first paired save, a saved tabset lists the `.zip` itself, as Tracker lists `openedFromPath`. After it, MoTrack's
-tabset lists the saved `.trz`, where Tracker, which saved a separate `.trk`, would still list the `.zip`: a deliberate
-difference, since the `.trz` is where the edits are. An archive
+MoTrack's **Save** writes a `.motrack`, which embeds the exact bytes of the `.zip`. **Save Tracker project…** writes a
+`.trz` with the next free name. The `.zip` is never written. A saved tabset lists the `.zip` itself while the project has
+no changes, as Tracker lists `openedFromPath`. With changes, it lists the new `.trz`, where Tracker, which saved a separate
+`.trk`, would still list the `.zip`: a deliberate difference, since the `.trz` is where the edits are. An archive
 without a `.trk` project is refused, as Tracker refuses it with "Not a Tracker file". Two more differences: a
 `.zip` holding both a project and root-level numbered images opens as the experiment (Tracker opens it as an image
 video), and `.jar` archives and zipped image sequences are not opened

@@ -212,17 +212,16 @@ record. Its recreated editor starts at the first clip step, as documented above.
 resolves Save/Discard/Cancel for the entire source, including every hidden archive member. The separate
 Revert command below restores one member. Persisted view layouts remain unfinished.
 
-Ordinary Save on a standard Tracker source writes the standard output and companion together. Save All
-and save-before-close use the same companion-replacement confirmation as Save As when establishing a
-pair over an existing independent `.motrack`; Cancel preserves both files. Established pairs save
-automatically. Save All
+Save and Save as write only a `.motrack` file ([#469](https://github.com/mgradwohl/MoTrack/issues/469)). Without one,
+Save, Save All and save-before-close ask for a name and offer `suggestedSavePath`: the source's name in its folder, or
+the next one that no project file has ([#407](https://github.com/mgradwohl/MoTrack/issues/407)). **An opened Tracker file
+is never written.** Only an interrupted paired save of an earlier version is still finished as a pair. Save All
 iterates distinct source identities, writes only modified sources, includes hidden member edits and
 stops at the first failure/cancel. Before an aggregate/close save, known destinations are checked
-against other modified sources, including the standard file's companion and physical file aliases.
+against other modified sources, including physical file aliases.
 Two independently edited copies sharing an output are refused until saved to distinct destinations.
 This prevents Save All from overwriting one copy and marking both saved. Hidden sources can use a temporary parent-owned editor for the
-existing save/recovery prompts without reopening a visible tab. Native-only copies keep the existing
-paired-save obligations; raw media or native-only inputs choose a native destination as before.
+existing save/recovery prompts without reopening a visible tab.
 
 Closing the window cancels pending inputs and stops tracking/playback, refuses active saves and collects
 all source decisions before releasing any records. A later Cancel preserves earlier sources, although
@@ -462,7 +461,9 @@ Tests: `SaveConflict*.*`.
 
 `beginTrackerSave(document, options)`, `writeWorkspaceTracker(request, path)` on the save worker and
 `completeTrackerSave(request)` write the `.trk` of a project, or the `.trz` of an archive document or a whole group, and
-no `.motrack` ([#469](https://github.com/mgradwohl/MoTrack/issues/469)). **No command uses them yet.** The file has the
+no `.motrack` ([#469](https://github.com/mgradwohl/MoTrack/issues/469)). **Save Tracker project…** uses
+them (`MainWindow::exportTrackerFile`): it offers a free name, asks about a conflict as Save does, and says why it needs
+another name for an original, a session file or an unfinished save. The file has the
 same bytes as the Tracker file of a [pair](paired-saving.md), because both use the same code. It is replaced in one step
 under the same destination lock, without a recovery record. The file is a copy: no path, checkpoint, changed mark, paired
 state or Revert baseline changes, whatever the result is. The operation counts as one of the two pending ones.
@@ -500,7 +501,7 @@ any work and again directly before the replacement.
   is moved away later is not recognized.
   **Save tabset as…** uses another writer and can still replace an opened tabset.
 
-Tests: `TrackerOnlySave.*`.
+Tests: `TrackerOnlySave.*` for the writer, and `TrackerOnlySaveCommand.*` for the command.
 
 ### Recovery and damaged projects
 
@@ -568,9 +569,12 @@ this queue rather than run a second one that competes for the two input slots; a
 place.
 
 **Saving.** **Save tabset as…** lists sources in tab order, followed by hidden-only sources. A source with a
-standard Tracker file is referenced by that file. If it has unsaved changes, Yes saves them first (a failed or
-canceled save writes no tabset, as in Tracker), No lists the file as it was last saved (Tracker lists every tab that
-has a file) with a note, and Cancel stops. An unchanged raw single movie or image is referenced by its own path.
+standard Tracker file is referenced by that file, or by the last one that **Save Tracker project…** wrote for it. If the
+project has changes that this file does not have, also when its `.motrack` is saved, Yes writes a new Tracker file (a
+failed or canceled save writes no tabset, as in Tracker), No lists the older file (Tracker lists every tab that has a
+file) with a note, and Cancel stops. In a tabset that is saved over, the new file takes the place of the older one, also
+as `archive!/member` (`TabsetReplacement`). **A nested tabset is not changed,** so one that lists the older file still
+opens it. An unchanged raw single movie or image is referenced by its own path.
 MoTrack-only sources, image sequences and changed raw media are reported as not included, because Tracker could not
 reopen them from one path; so is a native file whose Tracker links were reset, because its Tracker export is refused,
 and a project with damage, whose protected original has no save path but is never listed as media.

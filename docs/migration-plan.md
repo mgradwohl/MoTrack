@@ -488,8 +488,8 @@ motrack." MoTrack opens `.trk`, `.trz`, Tracker `.zip` files and tabsets, and sa
 earlier requirement that an edited experiment can be saved and reopened in Tracker. Without that limit, `.motrack`
 can have fixes, keep the most detail and grow.
 
-**Current status: the application still saves Tracker files,** with paired saves, the portable archive export and
-tabsets (see R02 and R03). Each part is removed only after its replacement works, in the order below.
+**Current status: Save and Save as write only `.motrack`.** Tracker files are still written as copies by **Save Tracker
+project…**, the portable archive export and tabsets (see R02 and R03). Each part is removed only after its replacement works, in the order below.
 
 ### Required behavior
 
@@ -533,7 +533,7 @@ Labels on the issues show the agent. Order matters, because **students must not 
 | 1 | B2.5, native version 7 | both | — |
 | 2 | [#467](https://github.com/mgradwohl/MoTrack/issues/467): one portable `.motrack` with its media ([design](native-format.md#version-8-design-not-implemented)) | motrackLinux | 1 |
 | 3 | [#468](https://github.com/mgradwohl/MoTrack/issues/468): several experiments in one `.motrack` ([design](workspace-sessions.md#several-experiments-in-one-motrack-design)) | motrackLinux | 1, with 2 |
-| 4 | [#469](https://github.com/mgradwohl/MoTrack/issues/469): save commands write only `.motrack`. **Its first part includes the check for a newer `.motrack` next to a Tracker file** | motrackWindows | 1 for Save and Save As, 2 and 3 for the portable export and tabsets |
+| 4 | [#469](https://github.com/mgradwohl/MoTrack/issues/469): save commands write only `.motrack`. **Its first part is done: Save and Save as, and the question about a `.motrack` next to a Tracker file.** Open: removing the commands that write Tracker files | motrackWindows | 1 for Save and Save As, 2 and 3 for the portable export and tabsets |
 | 5 | [#471](https://github.com/mgradwohl/MoTrack/issues/471): simple, safe saves, recovery of old paired saves, and the rest of the rules for old pairs | motrackLinux | 1 and 4 |
 | 6 | [#470](https://github.com/mgradwohl/MoTrack/issues/470): remove the Tracker writers, planned with B3.5, and [#473](https://github.com/mgradwohl/MoTrack/issues/473): remove only the checks of Tracker output | motrackLinux | 2–4, and native save tests for what those checks proved |
 | 7 | [#472](https://github.com/mgradwohl/MoTrack/issues/472): allow edits that were refused only because of Tracker | motrackLinux | 6 |
