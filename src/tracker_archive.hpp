@@ -141,6 +141,8 @@ class TrackerArchive
     [[nodiscard]] const QByteArray& sourceDigest() const;
     /// Its size with that digest: the bytes of the original file that were read, also if the file changed since.
     [[nodiscard]] FileContents sourceContents() const;
+    /// What extracting it again would need, as `TrackerArchiveCopy::announced`.
+    [[nodiscard]] ExtractionRoom announced(qint64 mostPaths, const std::atomic_bool* cancelled = nullptr) const;
     /// Archive-order names of members skipped because their names are unsafe. They are never extracted;
     /// their bytes stay in the source snapshot, and standard saves copy them except omittedOnSave().
     [[nodiscard]] const QStringList& skippedMembers() const;
