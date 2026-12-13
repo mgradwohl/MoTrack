@@ -307,10 +307,11 @@ TEST(NativeLeftovers, ANameThatIsTakenIsNotUsed)
 {
     Project project;
     QStringList taken;
+    int most = 2;
     project.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
     {
         const auto name = QFileInfo(event.path).fileName();
-        if (event.call != Call::Create || !isTemporaryName(name) || !QFileInfo::exists(project.record()) || taken.size() == 2)
+        if (event.call != Call::Create || !isTemporaryName(name) || !QFileInfo::exists(project.record()) || taken.size() >= most)
         {
             return std::nullopt;
         }
@@ -323,6 +324,11 @@ TEST(NativeLeftovers, ANameThatIsTakenIsNotUsed)
     EXPECT_FALSE(QFileInfo::exists(project.record()));
     EXPECT_EQ(bytesOf(taken.at(0)), "The work of somebody else.");
     EXPECT_EQ(bytesOf(taken.at(1)), "The work of somebody else.");
+    most = 100;
+    const auto report = project.save();
+    EXPECT_EQ(report.outcome, Outcome::Failed);
+    EXPECT_EQ(taken.size(), 5);
+    EXPECT_EQ(report.leftoverRecord, QString()); // None of them is one of MoTrack.
 }
 
 // ---- Records that cannot be used
@@ -344,6 +350,13 @@ TEST(NativeLeftovers, ARecordThatCannotBeUsedIsNeverReplaced)
         {"empty", [](Project& project) { writeBytes(project.record(), ""); }},
         {"no JSON", [](Project& project) { writeBytes(project.record(), "leftover"); }},
         {"other JSON", [](Project& project) { writeBytes(project.record(), "{}"); }},
+        {"another format",
+         [&](Project& project)
+         {
+             project.writeRecord(file(good));
+             auto bytes = bytesOf(project.record());
+             writeBytes(project.record(), bytes.replace("MoTrackLeftovers", "MoTrackPairedSave"));
+         }},
         {"deep", [](Project& project) { writeBytes(project.record(), QByteArray(5000, '[')); }},
         {"newer", [&](Project& project) { project.writeRecord(file(good), "2"); }},
         {"version 0", [&](Project& project) { project.writeRecord(file(good), "0"); }},
@@ -358,6 +371,9 @@ TEST(NativeLeftovers, ARecordThatCannotBeUsedIsNeverReplaced)
         {"a zero", [&](Project& project) { project.writeRecord(file(R"(abcdefghijklmnopqrstuvwxy\u0000)")); }},
         {"no name", [&](Project& project) { project.writeRecord(R"({"saveId": "11111111-2222-4333-8444-555555555555"})"); }},
         {"no ID", [&](Project& project) { project.writeRecord(R"({"name": "abcdefghijklmnopqrstuvwxyz", "saveId": ""})"); }},
+        {"an ID of zeros",
+         [&](Project& project)
+         { project.writeRecord(file(good).replace("11111111-2222-4333-8444-555555555555", "00000000-0000-0000-0000-000000000000")); }},
         {"twice", [&](Project& project) { project.writeRecord(file(good) + ", " + file(good)); }},
         {"an unknown key", [&](Project& project) { project.writeRecord(file(good, R"(, "path": "/")")); }},
         {"a wrong checksum",
@@ -366,7 +382,12 @@ TEST(NativeLeftovers, ARecordThatCannotBeUsedIsNeverReplaced)
          [&](Project& project)
          { project.writeRecord(file(good, R"(, "kept": {"size": -1, "sha256": ")" + digest + R"(", "modified": 1})")); }},
         {"too many", [&](Project& project) { project.writeRecord(many); }},
-        {"too large", [&](Project& project) { project.writeRecord(file(good) + QByteArray(70'000, ' ')); }},
+        {"too large",
+         [&](Project& project)
+         {
+             project.writeRecord(file(good));
+             writeBytes(project.record(), bytesOf(project.record()) + QByteArray(70'000, ' '));
+         }},
         {"another project",
          [&](Project& project)
          {
@@ -401,6 +422,7 @@ TEST(NativeLeftovers, ARecordThatCannotBeUsedIsNeverReplaced)
         EXPECT_EQ(report.refusal, NativeSaveRefusal::Leftovers);
         EXPECT_TRUE(report.problem && report.problem->message.contains("My project.motrack.motrack-leftover.json"));
         EXPECT_EQ(report.leftoverRecord, project.record());
+        EXPECT_EQ(report.problem && report.problem->message.contains("newer"), std::string(name) == "newer");
         EXPECT_EQ(project.calls.count(Call::Create), 0); // Before any work.
         const auto found = findLeftovers(project.target);
         EXPECT_TRUE(QString::fromStdString(found.problem).contains("My project.motrack.motrack-leftover.json"));
@@ -435,6 +457,37 @@ TEST(NativeLeftovers, ARecordThatBecomesUnusableDuringTheSaveIsNotReplaced)
     EXPECT_EQ(report.refusal, NativeSaveRefusal::Leftovers);
     EXPECT_EQ(bytesOf(project.record()), "somebody else");
     EXPECT_EQ(project.files(), QStringList{QFileInfo(project.record()).fileName()});
+}
+
+/// Between the last look at the record and its replacement or deletion.
+TEST(NativeLeftovers, ARecordOfSomebodyElseSurvivesTheLastMoment)
+{
+    Project project;
+    project.calls.before = [&](const CallEvent& event)
+    {
+        if (event.call == Call::Rename && event.path == project.record())
+        {
+            writeBytes(project.record(), "somebody else");
+        }
+    };
+    EXPECT_EQ(project.save().outcome, Outcome::Failed);
+    EXPECT_EQ(bytesOf(project.record()), "somebody else");
+    EXPECT_EQ(project.files().size(), 1);
+
+    ASSERT_TRUE(QFile::remove(project.record()));
+    int opened = 0;
+    project.calls.before = [&](const CallEvent& event)
+    {
+        // It is opened once to read it, and then to delete it.
+        if (event.call == Call::OpenOwn && event.path == project.record() && ++opened == 2)
+        {
+            writeBytes(project.record(), "somebody else");
+        }
+    };
+    const auto report = project.save();
+    EXPECT_EQ(report.outcome, Outcome::Saved);
+    EXPECT_EQ(report.leftoverRecord, project.record());
+    EXPECT_EQ(bytesOf(project.record()), "somebody else");
 }
 
 TEST(NativeLeftovers, AFullRecordStopsTheSave)
@@ -613,6 +666,10 @@ TEST(NativeLeftovers, OnlyFilesOfMoTrackCount)
     ASSERT_GT(projectJson, 0);
     auto changed = good;
     changed[projectJson + 1] = 'm';
+    auto otherValue = good;
+    const auto value = otherValue.lastIndexOf("\"picture.png\"");
+    ASSERT_GT(value, projectJson);
+    otherValue[value + 1] = 'P';
     auto otherId = good;
     const auto id = motrack::readNativeSources(left).saveId.toByteArray(QUuid::WithoutBraces);
     const auto at = otherId.indexOf(id);
@@ -631,6 +688,7 @@ TEST(NativeLeftovers, OnlyFilesOfMoTrackCount)
         {"another project", bytesOf(second.target), LeftoverState::Uncertain},
         {"another ID at the start", otherId, LeftoverState::Uncertain},
         {"a changed project", changed, LeftoverState::Uncertain},
+        {"a project with a wrong checksum", otherValue, LeftoverState::Uncertain},
     };
     for (const auto& [name, bytes, state] : cases)
     {
@@ -659,6 +717,11 @@ TEST(NativeLeftovers, OnlyFilesOfMoTrackCount)
         claimed.stamp = motrack::localFileStamp(left);
         EXPECT_FALSE(deleteLeftover(project.target, found));
         EXPECT_EQ(failureOf(deleteLeftover(project.target, claimed)), LeftoverFailure::Uncertain);
+        if (!bytes.startsWith(good.first(good.indexOf(id) + id.size())))
+        {
+            EXPECT_EQ(failureOf(holdLeftover(project.target, claimed)), LeftoverFailure::Uncertain);
+            EXPECT_EQ(failureOf(keepLeftover(project.target, claimed)), LeftoverFailure::Uncertain);
+        }
         claimed.state = LeftoverState::Gone;
         EXPECT_FALSE(deleteLeftover(project.target, claimed));
         EXPECT_EQ(bytesOf(left), bytes);
@@ -745,8 +808,18 @@ TEST(NativeLeftovers, AKeptFileComesBackOnlyAfterAChange)
     EXPECT_EQ(project.only().state, LeftoverState::Incomplete);
     ASSERT_TRUE(keepLeftover(project.target, project.only()));
     EXPECT_EQ(project.only().state, LeftoverState::Kept);
+    // Another size, or a file of somebody else, with the old time.
+    const auto time = QFileInfo(left).lastModified();
+    for (const auto& bytes : {good, QByteArray(other.size(), 'x')})
+    {
+        writeBytes(left, bytes);
+        QFile file(left);
+        ASSERT_TRUE(file.open(QIODevice::ReadWrite));
+        ASSERT_TRUE(file.setFileTime(time, QFileDevice::FileModificationTime));
+        file.close();
+        EXPECT_EQ(project.only().state, bytes == good ? LeftoverState::Complete : LeftoverState::Uncertain);
+    }
     writeBytes(left, good);
-    EXPECT_EQ(project.only().state, LeftoverState::Complete);
     // The student can still delete one that was kept.
     ASSERT_TRUE(keepLeftover(project.target, project.only()));
     const auto kept = project.only();
@@ -808,6 +881,72 @@ TEST(NativeLeftovers, DeletingChecksTheFileAgain)
     EXPECT_TRUE(deleteLeftover(project.target, findLeftovers(project.target).files.at(0)));
     EXPECT_FALSE(QFileInfo::exists(left));
     EXPECT_EQ(project.only().path, other);
+}
+
+TEST(NativeLeftovers, DeletingNoticesWhatDisappearsOrAppears)
+{
+    Project project;
+    const auto left = project.leaveOne();
+    const auto found = project.only();
+    const auto record = bytesOf(project.record());
+    // `act` runs directly before the record is read for the second time.
+    const auto deleteWith = [&](const LeftoverFile& file, const std::function<void()>& act)
+    {
+        int reads = 0;
+        project.calls.before = [&](const CallEvent& event)
+        {
+            if (event.call == Call::OpenOwn && event.path == project.record() && ++reads == 2)
+            {
+                act();
+            }
+        };
+        const auto result = motrack::detail::deleteLeftover(project.calls, project.target, file);
+        EXPECT_GE(reads, 2);
+        return result;
+    };
+    // Its entry is gone.
+    EXPECT_EQ(failureOf(deleteWith(found, [&] { project.writeRecord(someEntry()); })), LeftoverFailure::Changed);
+    EXPECT_TRUE(QFileInfo::exists(left));
+    writeBytes(project.record(), record);
+    // The file is gone, though the student saw one.
+    ASSERT_TRUE(QFile::rename(left, left + "x"));
+    EXPECT_EQ(failureOf(deleteLeftover(project.target, found)), LeftoverFailure::Changed);
+    EXPECT_EQ(failureOf(keepLeftover(project.target, found)), LeftoverFailure::Changed);
+    EXPECT_EQ(failureOf(holdLeftover(project.target, found)), LeftoverFailure::Changed);
+    // There was none, and now there is one.
+    const auto gone = project.only();
+    ASSERT_EQ(gone.state, LeftoverState::Gone);
+    EXPECT_FALSE(deleteWith(gone, [&] { ASSERT_TRUE(QFile::rename(left + "x", left)); }));
+    EXPECT_TRUE(QFileInfo::exists(left));
+    EXPECT_EQ(project.only().state, LeftoverState::Complete);
+}
+
+/// Then only the size and the time can tell, and that is not enough to delete a file.
+TEST(NativeLeftovers, WithoutFileIdentitiesNothingIsDeleted)
+{
+    motrack::detail::hideFileIdentities(true);
+    const auto back = qScopeGuard([] { motrack::detail::hideFileIdentities(false); });
+    Project project;
+    const auto left = project.leaveOne();
+    const auto good = bytesOf(left);
+    const auto found = project.only();
+    ASSERT_EQ(found.state, LeftoverState::Complete);
+    EXPECT_FALSE(found.stamp);
+    EXPECT_TRUE(holdLeftover(project.target, found));
+    EXPECT_EQ(failureOf(deleteLeftover(project.target, found)), LeftoverFailure::Failed);
+    EXPECT_EQ(bytesOf(left), good);
+    EXPECT_EQ(project.entries().size(), 1U);
+    const auto setTime = [&](const QDateTime& time)
+    {
+        QFile file(left);
+        ASSERT_TRUE(file.open(QIODevice::ReadWrite));
+        ASSERT_TRUE(file.setFileTime(time, QFileDevice::FileModificationTime));
+    };
+    setTime(found.modified.addSecs(-100));
+    EXPECT_EQ(failureOf(holdLeftover(project.target, found)), LeftoverFailure::Changed);
+    writeBytes(left, good + 'x');
+    setTime(found.modified);
+    EXPECT_EQ(failureOf(holdLeftover(project.target, found)), LeftoverFailure::Changed);
 }
 
 TEST(NativeLeftovers, NothingChangesWhileASaveRuns)

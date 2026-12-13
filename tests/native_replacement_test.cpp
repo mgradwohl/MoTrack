@@ -1880,6 +1880,7 @@ TEST(NativeReplacement, AForeignFileWithTheTemporaryNameIsNeverUsed)
     EXPECT_EQ(bytesOf(saving.target), oldBytes());
     EXPECT_EQ(bytesOf(temporary), foreignBytes());
     EXPECT_TRUE(report.temporaryFile.isEmpty()); // It is not ours.
+    EXPECT_TRUE(report.leftoverRecord.isEmpty());
 }
 
 /// A rename that replaces a file although it must not cannot be used for a new target.
