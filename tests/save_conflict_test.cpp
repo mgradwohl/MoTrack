@@ -1921,33 +1921,40 @@ class AnswerRecovery
   public:
     explicit AnswerRecovery(bool agree)
     {
-        QObject::connect(
-            &m_Timer,
-            &QTimer::timeout,
-            [this, agree]
-            {
-                auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-                if (!dialog)
-                    return;
-                // By its text, because a message box has no window title on macOS.
-                const bool recovery =
-                    dialog->text().startsWith("Recover the saved files") || dialog->text().contains("left an interrupted save of");
-                if (recovery)
-                {
-                    text = dialog->text();
-                    standard = dialog->standardButton(dialog->defaultButton());
-                    if (whileOpen)
-                        std::exchange(whileOpen, nullptr)();
-                }
-                const bool changed = dialog->objectName() == "changedFileQuestion";
-                if (changed && whileChangedOpen)
-                    std::exchange(whileChangedOpen, nullptr)();
-                dialog->button((recovery && !agree) || (changed && !replace) ? QMessageBox::Cancel : QMessageBox::Yes)->click();
-                if (changed)
-                    ++changedQuestions;
-                if (changedQuestions >= 3) // A consent that has no effect would be asked for without end.
-                    replace = false;
-            });
+        QObject::connect(&m_Timer,
+                         &QTimer::timeout,
+                         [this, agree]
+                         {
+                             auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                             if (!dialog)
+                                 return;
+                             // By its text, because a message box has no window title on macOS.
+                             const bool recovery = dialog->text().startsWith("Recover the saved files") ||
+                                                   dialog->text().contains("left an interrupted save of");
+                             if (recovery)
+                             {
+                                 text = dialog->text();
+                                 standard = dialog->standardButton(dialog->defaultButton());
+                                 if (whileOpen)
+                                     std::exchange(whileOpen, nullptr)();
+                             }
+                             const bool changed = dialog->objectName() == "changedFileQuestion";
+                             if (changed && whileChangedOpen)
+                                 std::exchange(whileChangedOpen, nullptr)();
+                             auto* button =
+                                 dialog->button((recovery && !agree) || (changed && !replace) ? QMessageBox::Cancel : QMessageBox::Yes);
+                             if (!button)
+                             {
+                                 ADD_FAILURE() << "An unexpected question: " << dialog->text().toStdString();
+                                 dialog->reject();
+                                 return;
+                             }
+                             button->click();
+                             if (changed)
+                                 ++changedQuestions;
+                             if (changedQuestions >= 3) // A consent that has no effect would be asked for without end.
+                                 replace = false;
+                         });
         m_Timer.start(1);
     }
 
@@ -2020,6 +2027,7 @@ TEST_F(SaveConflictRecovery, TheWindowSaysWhoseInterruptedSaveWouldBeReplaced)
                 EXPECT_TRUE(answer.text.contains("replaces it")) << answer.text.toStdString();
                 EXPECT_EQ(answer.standard, QMessageBox::Cancel);
             }
+            if (!bound) // In a workspace, that command writes only a Tracker file, and never one that a project is saved in.
             {
                 AnswerRecovery answer(false); // On some drives, these are the same files, and nothing can tell before they exist.
                 saveAs(*view, "saveTrackerProject", path(name.toUpper() + suffix));
@@ -2033,9 +2041,15 @@ TEST_F(SaveConflictRecovery, TheWindowSaysWhoseInterruptedSaveWouldBeReplaced)
             // As the question says: another name keeps both. It finishes the other save, so the ordinary question comes.
             {
                 AnswerRecovery answer(true);
-                saveAs(*view, "saveTrackerProject", path(name + "-mine" + suffix));
-                EXPECT_TRUE(answer.text.startsWith("Recover the saved files")) << answer.text.toStdString();
-                EXPECT_EQ(answer.standard, QMessageBox::Yes);
+                const auto mine = path(name + "-mine" + suffix);
+                if (bound)
+                    EXPECT_TRUE(view->saveTrackerProject(mine, true)) << view->statusBar()->currentMessage().toStdString();
+                else
+                {
+                    saveAs(*view, "saveTrackerProject", mine);
+                    EXPECT_TRUE(answer.text.startsWith("Recover the saved files")) << answer.text.toStdString();
+                    EXPECT_EQ(answer.standard, QMessageBox::Yes);
+                }
             }
             EXPECT_FALSE(view->isWindowModified()) << view->statusBar()->currentMessage().toStdString();
             EXPECT_DOUBLE_EQ(savedMass(native), 11);
@@ -2300,15 +2314,11 @@ TEST_F(SaveConflictRecovery, TheFileDialogsMayChooseTheNameOfADeletedFile)
     check(alone, path("lab.trk"), "saveTrackerProject", true);
 
     put(path("lab.trk"), original);
-    ASSERT_TRUE(QFile::remove(path("lab.motrack")));
-    for (const auto& file : {native, path("lab.trk")})
-    {
-        auto workspace = std::make_shared<motrack::WorkspaceContext>();
-        auto input = motrack::prepareWorkspaceInput(file);
-        const auto opened = motrack::adoptWorkspaceInput(workspace->session(), input);
-        motrack::MainWindow bound(workspace, opened.documents.front());
-        check(bound, file, file == native ? "saveWorkspace" : "saveTrackerProject", file != native);
-    }
+    auto workspace = std::make_shared<motrack::WorkspaceContext>();
+    auto input = motrack::prepareWorkspaceInput(native);
+    const auto opened = motrack::adoptWorkspaceInput(workspace->session(), input);
+    motrack::MainWindow bound(workspace, opened.documents.front());
+    check(bound, native, "saveWorkspace", false);
 }
 
 TEST_F(SaveConflictRecovery, ABoundPairReportsBothFiles)

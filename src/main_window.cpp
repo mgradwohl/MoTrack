@@ -3003,7 +3003,7 @@ bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path, bool nameCho
                               ? tr("Recover the saved files, then save your current edits to both project files?")
                               : tr("Another window or an earlier session left an interrupted save of %1. Finishing it restores that "
                                    "work, and saving then replaces it with your current edits. To keep both, cancel and use Save "
-                                   "Tracker project… with another name.")
+                                   "as… with another name.")
                                     .arg(QLocale().createSeparatedList(replaced));
         if (askSaveQuestion(this,
                             tr("Finish interrupted save?"),
