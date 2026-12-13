@@ -84,6 +84,9 @@ struct WorkspaceRecoveryRequest
     QString replacing = {}; ///< The Tracker file of the save that the user agreed to after this (RecoveryConsent).
 };
 
+class WorkspaceSets;
+struct StoredDocumentMedia;
+
 /// Owner-thread document registry, independent of widgets and worker pools. Views borrow records only
 /// while their source remains owned; workers receive snapshots/tokens, never pointers to live records.
 class WorkspaceSession
@@ -100,6 +103,15 @@ class WorkspaceSession
     {
         return m_Files;
     }
+
+    /// The sources that are saved together in one version-8 file. A source in a set belongs to it here too: `isModified` and
+    /// `nativeSavePath` are the ones of the set, because its file is only written as a whole. `beginSave` throws for it,
+    /// and `releaseSource` refuses it: the functions of the set do that.
+    [[nodiscard]] WorkspaceSets& sets() noexcept;
+    [[nodiscard]] const WorkspaceSets& sets() const noexcept;
+    /// Where the media of this document is, if that is inside a project file. Only a source of a set can have this.
+    /// **Then the references are no paths.** The pointer changes when the media must be opened again in another file.
+    [[nodiscard]] std::shared_ptr<const StoredDocumentMedia> storedMedia(QUuid document) const;
 
     /// A file that was opened but is no source, as a tabset: the Tracker writer does not replace it until this session
     /// ends. WorkspaceContext does this already for a tabset that it opens, with the state that its worker read; then this
@@ -205,9 +217,12 @@ class WorkspaceSession
     ~WorkspaceSession();
 
   private:
+    friend class WorkspaceSets;
     struct Source
     {
         QUuid id;
+        QUuid set = {};     ///< Nil for a source with a file of its own.
+        QUuid groupId = {}; ///< Of a group, in the file of its set. Nil until the first save there.
         std::unique_ptr<DocumentSession> standalone;
         std::unique_ptr<ArchiveGroupSession> group;
         QString mediaProjectPath;
@@ -218,6 +233,8 @@ class WorkspaceSession
         Source* source = nullptr; // Stable owner node; removed only after its entries and views.
         QUuid member;
         std::array<std::shared_ptr<std::atomic_bool>, 4> jobs{};
+        QUuid savedId = {}; ///< In the file of the set. Nil until the first save there.
+        std::shared_ptr<const StoredDocumentMedia> stored = {};
     };
     enum class OperationKind : std::uint8_t
     {
@@ -238,6 +255,8 @@ class WorkspaceSession
     void selectAdded(QUuid id, WorkspaceActivation activation);
     [[nodiscard]] Source* operationSource(const WorkspaceOperation& token, OperationKind kind);
     void finishOperation(const WorkspaceOperation& token);
+    /// The changes of this source alone, also if it is in a set.
+    [[nodiscard]] static bool ownChanges(const Source& source);
     [[nodiscard]] static std::variant<WorkspaceDocumentSnapshot, ArchiveGroupSession::SaveRequest> snapshot(const Source& source);
     /// Tells m_Files where this source saves to now.
     void updateSavePaths(const Source& source);
@@ -249,6 +268,7 @@ class WorkspaceSession
     std::vector<PendingOperation> m_Operations;
     std::shared_ptr<SessionFiles> m_Files = std::make_shared<SessionFiles>();
     std::function<void(QUuid)> m_JobsCancelled;
+    std::unique_ptr<WorkspaceSets> m_Sets;
 };
 
 /// Synchronous worker adapters. They operate only on owned snapshots and cancellation flags;

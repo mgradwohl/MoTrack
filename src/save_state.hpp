@@ -22,6 +22,13 @@ enum class DocumentSourceKind : std::uint8_t
     Media
 };
 
+/// Whether the file of a set (WorkspaceSets) has what a document or group holds when that joins the set.
+enum class SetContent : std::uint8_t
+{
+    HasThis,  ///< It was just read from there.
+    LacksThis ///< It joins from another file. So it is unsaved until the set is saved.
+};
+
 /// What a project that has lost data must not save to.
 struct SaveLimits
 {
@@ -106,6 +113,9 @@ class SaveState
     /// that was already being saved can still set it: that file is complete, and holds the group as it was before.
     void limitToNative() noexcept;
     [[nodiscard]] bool isNativeOnly() const noexcept;
+    /// What this state saves belongs to a set now, which saves it. So it has no save path of its own and is no pair any
+    /// more. What it knows about its earlier files stays.
+    void saveNowhere() noexcept;
     [[nodiscard]] const QString& sourcePath() const;
     [[nodiscard]] const QString& nativeSavePath() const;
     [[nodiscard]] const QString& standardSavePath() const;

@@ -114,6 +114,20 @@ void ArchiveGroupSession::replaceMember(QUuid id, WorkspaceDocument incoming)
     ++m_MembershipRevision;
 }
 
+void ArchiveGroupSession::joinSet(SetContent content)
+{
+    m_SaveState.saveNowhere();
+    m_InheritedPairedSaving = false;
+    for (const auto& member : m_Members)
+    {
+        member.session->joinSet(content);
+    }
+    if (content == SetContent::LacksThis)
+    {
+        m_SavedMembership.fill(std::nullopt);
+    }
+}
+
 const ArchiveGroupSession::Member& ArchiveGroupSession::findMember(QUuid id) const
 {
     const auto member = std::ranges::find(m_Members, id, &Member::id);
@@ -190,6 +204,11 @@ bool ArchiveGroupSession::isModified() const
         m_Members,
         [paired](const auto& member)
         { return member.session->history.isModified() || (paired && member.session->history.isModified(SaveTarget::Tracker)); });
+}
+
+bool ArchiveGroupSession::hasUnsavedMembership() const
+{
+    return m_SavedMembership[0] != m_MembershipRevision;
 }
 
 const QString& ArchiveGroupSession::sourcePath() const

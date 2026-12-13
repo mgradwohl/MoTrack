@@ -146,7 +146,7 @@ class Destination
         {
             return DestinationCheck::Different;
         }
-        facts.sameContents = opened.contents ? holds(*opened.contents) : std::nullopt;
+        facts.sameContents = opened.contents ? holds(*opened.contents) : opened.native ? holds(*opened.native) : std::nullopt;
         const bool ownFile = written && m_Identity == written->identity;
         if (elsewhere && !ownFile && m_Identity && m_Identity == opened.identity)
         {
@@ -154,7 +154,8 @@ class Destination
         }
         const auto result = detail::checkDestination(facts);
         const bool copy = result == DestinationCheck::SameContents && facts.sameAsInPlace == std::optional(false) &&
-                          readFileContents(opened.physicalPath, m_Cancelled) == opened.contents;
+                          (opened.native ? readNativeContents(opened.physicalPath, m_Cancelled) == *opened.native
+                                         : readFileContents(opened.physicalPath, m_Cancelled) == opened.contents);
         return copy ? DestinationCheck::Different : result;
     }
 

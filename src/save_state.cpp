@@ -86,6 +86,13 @@ bool SaveState::isNativeOnly() const noexcept
     return m_Damaged;
 }
 
+void SaveState::saveNowhere() noexcept
+{
+    m_NativeSavePath.clear();
+    m_StandardSavePath.clear();
+    m_PairedSaving = false;
+}
+
 const QString& SaveState::sourcePath() const
 {
     return m_SourcePath;

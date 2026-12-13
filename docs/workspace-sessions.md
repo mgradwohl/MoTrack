@@ -660,7 +660,7 @@ and saves it back byte for byte.
 
 ## Several experiments in one .motrack (design)
 
-**Not implemented.** This is how the window uses a [version-8 file](native-format.md#version-8-design-not-implemented)
+**No command uses this yet.** The session part is [built](#the-set-in-the-session); the windows and commands are not. This is how the window uses a [version-8 file](native-format.md#version-8-design-not-implemented)
 with more than one source ([#468](https://github.com/mgradwohl/MoTrack/issues/468)). It replaces **Save tabset as…**
 in [#469](https://github.com/mgradwohl/MoTrack/issues/469). Opening Tracker tabsets stays as it is.
 
@@ -690,6 +690,29 @@ about all unsaved changes. An experiment that is opened from another file does n
 writes the whole set to a new file, and the window moves there. *Proposed, for #469's poll:* **Save this experiment as
 a copy…** writes only one experiment, or its archive group, to another file. The set and the window stay as they are,
 and a message says so.
+
+### The set in the session
+
+`WorkspaceSets` (`WorkspaceSession::sets()`) owns the sets. A set has the file that it saves to, the save ID, the membership
+with its revision, and the sources that could not be opened. Sources without a set work as before.
+
+- **Opening.** `prepareNativeSet` reads the whole file on a worker, and `WorkspaceSets::adopt` takes over all sources in one
+  step or none. It opens no media. If no shown experiment could be opened, the first other one gets a tab. **The one switch
+  for users is in `prepareWorkspaceInput`,** where a `.motrack` is read: it still refuses version 8 with the same message.
+  `WorkspaceContext` must then adopt a set too, and its `inputOpened` tells only one source today.
+- **Damaged sources** are in `stopped`. The file is then protected, and the set has no save path. A Tracker file that an
+  experiment only names, and that cannot be opened, counts as "could not be read".
+- **Stored media** is in `storedMedia(document)`: the project file, the save ID and the records, as `openStoredMedia` needs
+  them. The references of such a document are only names. A file with the same name beside the project is never used.
+- **A source of a set** is never saved or closed alone: `beginSave` throws, and `releaseSource` refuses. Its changed mark and
+  save path are the ones of the set. The Tracker file of an experiment with stored media is refused.
+- **Membership.** Hiding is no removal. `add` moves an open project into the set with its history. It does not save to its
+  own file any more, and it is unsaved until the set is saved. `remove` closes a source, with consent if it has edits. The
+  last source stays. The order of the tabs and hiding do not mark the set as changed.
+- **Closing.** `isLastView` says when to ask, and `changes` what would be lost. `release` takes this answer back, and refuses
+  if anything else changed since the question.
+
+Tests: `WorkspaceSets.*`.
 
 ## Remaining integration
 

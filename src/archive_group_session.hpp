@@ -59,6 +59,9 @@ class ArchiveGroupSession
     /// Explicitly install a newly prepared version of the same member; invalidate membership save points.
     void replaceMember(QUuid id, WorkspaceDocument incoming);
 
+    /// Only a set saves this group from now on (DocumentSession::joinSet).
+    void joinSet(SetContent content);
+
     [[nodiscard]] std::vector<QUuid> memberIds() const;
     [[nodiscard]] const WorkspaceDocument& document(QUuid id) const;
     /// The member's live typed document, edited only through its history. Do not reset history or mutate
@@ -72,6 +75,8 @@ class ArchiveGroupSession
     [[nodiscard]] bool restoreSavedMember(QUuid id);
     [[nodiscard]] bool canRestoreSavedMember(QUuid id) const;
     [[nodiscard]] bool isModified() const;
+    /// Whether the members themselves are others than in the last native save, without their edits.
+    [[nodiscard]] bool hasUnsavedMembership() const;
     [[nodiscard]] bool requiresPairedSave() const;
     [[nodiscard]] const QString& sourcePath() const;
     [[nodiscard]] const std::vector<KnownTarget>& openedFiles() const noexcept; ///< SaveState::openedFiles

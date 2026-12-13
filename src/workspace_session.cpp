@@ -2,6 +2,7 @@
 
 #include "model/commands.hpp"
 #include "tracker_archive.hpp"
+#include "workspace_sets.hpp"
 
 #include <QDir>
 
@@ -35,7 +36,8 @@ WorkspaceOperation newOperation(QUuid source)
 
 } // namespace
 
-WorkspaceSession::WorkspaceSession(std::function<void(QUuid)> jobsCancelled) : m_JobsCancelled(std::move(jobsCancelled))
+WorkspaceSession::WorkspaceSession(std::function<void(QUuid)> jobsCancelled)
+    : m_JobsCancelled(std::move(jobsCancelled)), m_Sets(std::make_unique<WorkspaceSets>(*this))
 {}
 
 WorkspaceSession::~WorkspaceSession()
@@ -45,6 +47,21 @@ WorkspaceSession::~WorkspaceSession()
             cancel(flag);
     for (const auto& operation : m_Operations)
         cancel(operation.token.cancelled);
+}
+
+WorkspaceSets& WorkspaceSession::sets() noexcept
+{
+    return *m_Sets;
+}
+
+const WorkspaceSets& WorkspaceSession::sets() const noexcept
+{
+    return *m_Sets;
+}
+
+std::shared_ptr<const StoredDocumentMedia> WorkspaceSession::storedMedia(QUuid document) const
+{
+    return findDocument(document).stored;
 }
 
 void WorkspaceSession::reserveAddition(std::size_t count)
@@ -121,6 +138,8 @@ QUuid WorkspaceSession::appendMember(QUuid sourceId, std::unique_ptr<DocumentSes
     entry->source = &source;
     reserveAddition(1);
     entry->member = source.group->append(incoming);
+    if (!source.set.isNull())
+        source.group->joinSet(SetContent::HasThis); // The new member could have made it a pair.
     const auto id = entry->id;
     m_Documents.push_back(std::move(entry));
     m_Tabs.push_back(id);
@@ -203,8 +222,10 @@ std::vector<QUuid> WorkspaceSession::sourceDocuments(QUuid id) const
 
 bool WorkspaceSession::hasPendingOperations(QUuid id) const
 {
-    (void)findSource(id);
-    return std::ranges::any_of(m_Operations, [id](const auto& operation) { return operation.token.source == id; });
+    const auto set = findSource(id).set;
+    return std::ranges::any_of(m_Operations,
+                               [&](const auto& operation)
+                               { return operation.token.source == id || (!set.isNull() && operation.token.source == set); });
 }
 
 bool WorkspaceSession::restoreSavedDocument(QUuid id)
@@ -294,6 +315,11 @@ bool WorkspaceSession::applyMovieIndex(const WorkspaceJobToken& token,
 bool WorkspaceSession::isModified(QUuid id) const
 {
     const auto& source = findSource(id);
+    return source.set.isNull() ? ownChanges(source) : m_Sets->isModified(source.set);
+}
+
+bool WorkspaceSession::ownChanges(const Source& source)
+{
     return source.group ? source.group->isModified() : source.standalone->isModified();
 }
 
@@ -306,6 +332,8 @@ bool WorkspaceSession::requiresPairedSave(QUuid id) const
 const QString& WorkspaceSession::nativeSavePath(QUuid id) const
 {
     const auto& source = findSource(id);
+    if (!source.set.isNull())
+        return m_Sets->savePath(source.set);
     return source.group ? source.group->nativeSavePath() : source.standalone->nativeSavePath();
 }
 
@@ -337,6 +365,7 @@ void WorkspaceSession::showDocument(QUuid id)
     if (std::ranges::find(m_Tabs, id) == m_Tabs.end())
         m_Tabs.push_back(id);
     m_Active = id;
+    m_Sets->selected(id);
 }
 
 void WorkspaceSession::hideDocument(QUuid id)
@@ -374,8 +403,7 @@ void WorkspaceSession::addOriginal(const KnownTarget& file)
 
 bool WorkspaceSession::releaseSource(QUuid id, WorkspaceDiscard discard)
 {
-    (void)findSource(id);
-    if (std::ranges::any_of(m_Tabs, [&](QUuid tab) { return sourceId(tab) == id; }) ||
+    if (!findSource(id).set.isNull() || std::ranges::any_of(m_Tabs, [&](QUuid tab) { return sourceId(tab) == id; }) ||
         std::ranges::any_of(m_Operations, [id](const auto& op) { return op.token.source == id; }) ||
         (discard != WorkspaceDiscard::Confirmed && isModified(id)))
         return false;
@@ -454,6 +482,9 @@ std::variant<WorkspaceDocumentSnapshot, ArchiveGroupSession::SaveRequest> Worksp
 std::optional<WorkspaceTrackerRequest> WorkspaceSession::beginTrackerSave(QUuid id, TrackerSaveOptions options)
 {
     const auto& source = *findDocument(id).source;
+    // A Tracker file could only name this media, and nobody could find it there.
+    if (std::ranges::any_of(m_Documents, [&](const auto& entry) { return entry->source == &source && entry->stored; }))
+        throw ProjectError("The media of this experiment is inside the project file, so a Tracker file cannot use it.");
     if (m_Operations.size() >= MAX_PENDING_SAVES)
         return std::nullopt;
     WorkspaceTrackerRequest result{
@@ -481,6 +512,7 @@ void WorkspaceSession::updateSavePaths(const Source& source)
 std::optional<WorkspaceSaveRequest> WorkspaceSession::beginSave(QUuid id, std::vector<TargetConflict> consent)
 {
     const auto& source = *findDocument(id).source;
+    require(source.set.isNull()); // It would write only this source over the file with all of them.
     if (m_Operations.size() >= MAX_PENDING_SAVES)
         return std::nullopt;
     WorkspaceSaveRequest result{.operation = {}, .snapshot = snapshot(source), .consent = std::move(consent)};
