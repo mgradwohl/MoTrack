@@ -14,6 +14,8 @@
 #include <QTemporaryDir>
 
 #include <atomic>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -33,6 +35,46 @@ namespace motrack
 /// name; TrackerArchive::open still decides which members are projects.
 [[nodiscard]] std::optional<QSet<QString>> trackerArchiveProjectNames(const QString& path);
 
+/// The system could not create or write the temporary files of an archive. This says nothing about its content, and
+/// another try can succeed.
+class TemporaryFileError final : public ProjectError
+{
+  public:
+    TemporaryFileError();
+};
+
+/// Several archives together would extract more than their caller allows.
+class ExtractedTotalError final : public ProjectError
+{
+  public:
+    ExtractedTotalError();
+};
+
+/// The exact bytes of a Tracker archive in temporary space, of which nothing is extracted yet. The file is removed with
+/// this object.
+class TrackerArchiveCopy
+{
+  public:
+    /// Copies a file. Throws ProjectError.
+    explicit TrackerArchiveCopy(const QString& path, const std::atomic_bool* cancelled = nullptr);
+    /// Copies `size` bytes, for example a part of another file. `next` gives the next ones, or nothing at the end, and can
+    /// throw. Throws ProjectError if there are more or fewer bytes, or more than an archive may have.
+    TrackerArchiveCopy(const std::function<QByteArray()>& next, qint64 size, const std::atomic_bool* cancelled = nullptr);
+
+    [[nodiscard]] QString path() const;
+    /// SHA-256 of the bytes that were copied.
+    [[nodiscard]] const QByteArray& digest() const;
+    /// How many bytes the headers of the archive's first MAX_MEMBERS files announce, without extracting anything. Only an
+    /// estimate: what cannot be read is left out, and headers can be wrong. Throws ProjectError when cancelled.
+    [[nodiscard]] qint64 announcedBytes(const std::atomic_bool* cancelled = nullptr) const;
+
+  private:
+    void copy(const std::function<QByteArray()>& next, qint64 size, const std::atomic_bool* cancelled);
+
+    QTemporaryDir m_Directory;
+    QByteArray m_Digest;
+};
+
 /// Owns a temporary, validated extraction of a Tracker experiment archive.
 /// Members with unsafe names (absolute, drive-letter, UNC, '\', '.'/'..', empty-segment, control-character,
 /// replacement-character, reserved-device or overlong) are never extracted, listed as projects or used to resolve
@@ -44,6 +86,11 @@ class TrackerArchive
 {
   public:
     [[nodiscard]] static TrackerArchive open(const QString& path, const std::atomic_bool* cancelled = nullptr);
+    /// The same for an archive that was copied before. `total` is how much several archives may still extract together. It
+    /// gets smaller, also if this fails. Throws ExtractedTotalError if it is not enough, TemporaryFileError, and otherwise
+    /// ProjectError.
+    [[nodiscard]] static TrackerArchive
+    open(std::shared_ptr<const TrackerArchiveCopy> copy, qint64& total, const std::atomic_bool* cancelled = nullptr);
     /// Extracted .trk members, sorted. macOS AppleDouble files (magic 0x00051607, or "._" names under
     /// `__MACOSX/`) are not projects.
     [[nodiscard]] const QStringList& projects() const;
@@ -78,9 +125,8 @@ class TrackerArchive
 
   private:
     QTemporaryDir m_Directory;
-    QTemporaryDir m_SourceDirectory;
+    std::shared_ptr<const TrackerArchiveCopy> m_Source;
     QString m_CanonicalRoot;
-    QByteArray m_SourceDigest;
     QStringList m_Projects;
     QStringList m_SkippedMembers;
     QStringList m_OmittedOnSave;

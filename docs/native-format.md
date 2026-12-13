@@ -1704,8 +1704,9 @@ export after a version-7 save and reopen) cover the rules above.
 ## Version 8 (design, not implemented)
 
 **Only a reader of the [container](#container) exists (`src/native_container.hpp`), the code that reads and makes the
-JSON of the [envelope](#envelope) (`src/native_envelope.hpp`). The movie reader, the index and the image reader can read
-media from inside such a file (`src/stored_media.hpp`). No window uses any of this yet.**
+JSON of the [envelope](#envelope) (`src/native_envelope.hpp`), and the reader that opens every source of a file
+(`src/native_sources.hpp`). The movie reader, the index and the image reader can read media from inside such a file
+(`src/stored_media.hpp`). No window uses any of this yet.**
 No build writes version 8, and this one refuses it. It is the design for one
 portable `.motrack` with its media ([#467](https://github.com/mgradwohl/MoTrack/issues/467)) and for several experiments
 in one `.motrack` ([#468](https://github.com/mgradwohl/MoTrack/issues/468)). The measurements and the discussion behind
@@ -1812,8 +1813,11 @@ A **media record** is:
 `digest` needs only one pass over the file, and opening a project checks it against `blocks` without reading the media.
 If they do not match, or `blocks` has a wrong length, only this media is damaged.
 
-For stored media, the document's `references` hold only the original file names, without a folder. Linked references and
-those into an archive keep version 7's paths and rules, and a save rebases links as today. The name is the hint for
+For stored media, the document's `references` hold only the original file names, without a folder. A name must be one that
+every system can have, with the rules for [archive members](#unsafe-and-non-project-archive-members): for example no
+`/`, `\`, `:`, `?` or control character, no dot or space at the end, not `..` or `NUL`, and at most 512 UTF-16 units. So the
+same file opens everywhere, and **a writer must first change a name that does not fit** (`isStoredMediaName`).
+Linked references and those into an archive keep version 7's paths and rules, and a save rebases links as today. The name is the hint for
 FFmpeg and Qt's image readers, and the suggestion for **Save the media as a file…**. Two references with the same size
 and digest share one record, also from different experiments, and keep their own names. A record that no document uses
 refuses the file, but only if the checksum matches and every document could be read. Otherwise one wrong index would do
@@ -1839,7 +1843,7 @@ measurements of time and memory:
 | Sources; experiments | 256; 4,096 | A tabset's 256 files; an archive's 4,096 members. |
 | Media files | 20,000 | New. An image sequence has one for each picture. |
 | Each archive | 544 MiB, 512 MiB extracted | As today. |
-| All archives | 2 GiB, and 2 GiB extracted | New. Larger ones refuse the file. They are extracted to temporary space when the file opens. The free space is checked first. |
+| All archives | 2 GiB, and 2 GiB extracted | New. Larger ones refuse the file. They are extracted to temporary space when the file opens. The free space is checked first. An archive that is damaged, or too large alone, stops only its source and does not count. |
 | A media file, and the whole file | None of their own | The disk and checked 64-bit positions limit them, and the block table in `project.json`: less than 512 GiB of media. |
 
 ### Reading media
@@ -1926,6 +1930,12 @@ opens on its own:
   cannot be saved over.** The experiments that opened can be saved to another file. The window says which ones are not
   in it.
 - [Damaged media](#damaged-media) is not a damaged source.
+- **The archives are first copied and checked, and then extracted.** Before each of the two steps, the free space must be
+  enough for all of them. If it is not, or if a temporary file cannot be written or read again, the sources with an
+  archive are stopped as "could not be read", as below. The file is not refused or protected, and the other sources open.
+- A document whose media is stored cannot also name an external archive. A document with an archive of its own can have
+  stored media. For a document without media, `stored` can be `null` or an empty list.
+- In an archive group, one refused member stops the whole group.
 - **An archive or media file whose local header or descriptor the system could not read is not damaged.** The reader
   reports it as "could not be read" (`SourceProblem::Kind::Unreadable`, `MediaDamage::Unreadable`). Its source or media
   stays stopped, but the file is not protected because of it. No file is written from this state, also not without that
@@ -2105,7 +2115,7 @@ the student.
 | Step | Content | After |
 | --- | --- | --- |
 | 1 | #481: name the newer version for unknown entries (done) | — |
-| 2 | Version 8's envelope and container, with all checks, and protection. No command writes it. The container's reader (2a) and the envelope (2b) are done | 1 |
+| 2 | Version 8's envelope and container, with all checks, and protection. No command writes it. The container's reader (2a), the envelope (2b) and the reader of all sources (2c) are done. The protection is not: 2c only says whether a file needs it | 1 |
 | 3 | The media source for movies and images, with block checks and damaged media. The source, and the readers that use it (3a), are done. The windows, the worker's switch to a new version, the reuse of the index and the protection are not (3b) | 2 |
 | 4 | #255's [check for today's saves](workspace-sessions.md#files-that-changed) (done, without the window's question) | — |
 | 5 | The writer, with the replacement on each kind of drive, confirmation and leftovers. No command uses it | 2, 3, 4 |

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -45,36 +46,113 @@ void require(bool valid)
                            .toStdString());
 }
 
-QByteArray snapshotArchive(const QString& path, const QString& destination, const std::atomic_bool* cancelled)
+/// A path of the extraction could not be created. The archive itself is wrong if another member is in the way.
+[[noreturn]] void refuseExtractedPath(const QString& root, const QString& member)
+{
+    auto path = root;
+    for (const auto& part : member.split('/'))
+    {
+        path += '/' + part;
+        const QFileInfo info(path);
+        require(!info.exists() || (info.isDir() && path.size() < root.size() + 1 + member.size()));
+    }
+    throw TemporaryFileError();
+}
+
+} // namespace
+
+// The text for people is the same as for every other failure to open an archive.
+TemporaryFileError::TemporaryFileError() : ProjectError("Invalid or unsupported Tracker archive.")
+{}
+
+ExtractedTotalError::ExtractedTotalError() : ProjectError("These Tracker archives are too large together.")
+{}
+
+TrackerArchiveCopy::TrackerArchiveCopy(const QString& path, const std::atomic_bool* cancelled)
 {
     require(!cancelled || !*cancelled);
     QFile input(path);
     require(QFileInfo(path).isFile() && input.open(QIODevice::ReadOnly));
-    const auto expected = input.size();
-    require(expected > 0 && expected <= MAX_TRACKER_ARCHIVE_BYTES);
-    QFile output(destination);
-    require(output.open(QIODevice::WriteOnly | QIODevice::NewOnly));
-    std::array<char, READ_BLOCK_BYTES> buffer{};
+    QByteArray buffer(static_cast<qsizetype>(READ_BLOCK_BYTES), Qt::Uninitialized);
+    const auto next = [&]
+    {
+        const auto count = input.read(buffer.data(), buffer.size());
+        require(count >= 0);
+        return buffer.first(count);
+    };
+    copy(next, input.size(), cancelled);
+}
+
+TrackerArchiveCopy::TrackerArchiveCopy(const std::function<QByteArray()>& next, qint64 size, const std::atomic_bool* cancelled)
+{
+    copy(next, size, cancelled);
+}
+
+void TrackerArchiveCopy::copy(const std::function<QByteArray()>& next, qint64 size, const std::atomic_bool* cancelled)
+{
+    require(size > 0 && size <= MAX_TRACKER_ARCHIVE_BYTES);
+    QFile output(path());
+    if (!m_Directory.isValid() || !output.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+    {
+        throw TemporaryFileError();
+    }
     QCryptographicHash digest(QCryptographicHash::Sha256);
     qint64 copied = 0;
     for (;;)
     {
         require(!cancelled || !*cancelled);
-        const auto count = input.read(buffer.data(), static_cast<qint64>(buffer.size()));
-        require(count >= 0 && count <= MAX_TRACKER_ARCHIVE_BYTES - copied);
-        if (count == 0)
+        const auto bytes = next();
+        require(bytes.size() <= size - copied);
+        if (bytes.isEmpty())
         {
             break;
         }
-        require(output.write(buffer.data(), count) == count);
-        digest.addData(QByteArrayView(buffer.data(), count));
-        copied += count;
+        if (output.write(bytes) != bytes.size())
+        {
+            throw TemporaryFileError();
+        }
+        digest.addData(bytes);
+        copied += bytes.size();
     }
-    require(copied == expected && output.flush());
-    return digest.result();
+    require(copied == size);
+    if (!output.flush())
+    {
+        throw TemporaryFileError();
+    }
+    m_Digest = digest.result();
 }
 
-} // namespace
+QString TrackerArchiveCopy::path() const
+{
+    return m_Directory.filePath("source.trz");
+}
+
+const QByteArray& TrackerArchiveCopy::digest() const
+{
+    return m_Digest;
+}
+
+qint64 TrackerArchiveCopy::announcedBytes(const std::atomic_bool* cancelled) const
+{
+    const ScopedUtf8ThreadLocale utf8Names;
+    const auto reader = openZipReader(path());
+    qint64 total = 0;
+    archive_entry* entry = nullptr;
+    for (int members = 0; reader && members < MAX_MEMBERS; ++members)
+    {
+        require(!cancelled || !*cancelled);
+        // A name that is not valid is only a warning here. Opening the archive refuses it.
+        const auto status = archive_read_next_header(reader.get(), &entry);
+        if (status != ARCHIVE_OK && status != ARCHIVE_WARN)
+        {
+            break;
+        }
+        // A size that is not valid is refused when the archive is opened.
+        const auto size = archive_entry_filetype(entry) == AE_IFREG ? std::max<qint64>(archive_entry_size(entry), 0) : 0;
+        total += std::min(size, (std::numeric_limits<qint64>::max)() - total);
+    }
+    return total;
+}
 
 bool isTrackerArchivePath(const QString& path)
 {
@@ -132,11 +210,19 @@ std::optional<QSet<QString>> trackerArchiveProjectNames(const QString& path)
 
 TrackerArchive TrackerArchive::open(const QString& path, const std::atomic_bool* cancelled)
 {
+    auto total = MAX_TRACKER_EXTRACTED_BYTES;
+    return open(std::make_shared<const TrackerArchiveCopy>(path, cancelled), total, cancelled);
+}
+
+TrackerArchive TrackerArchive::open(std::shared_ptr<const TrackerArchiveCopy> copy, qint64& total, const std::atomic_bool* cancelled)
+{
     TrackerArchive result;
-    require(result.m_Directory.isValid() && result.m_SourceDirectory.isValid());
+    result.m_Source = std::move(copy);
     result.m_CanonicalRoot = QFileInfo(result.m_Directory.path()).canonicalFilePath();
-    require(!result.m_CanonicalRoot.isEmpty());
-    result.m_SourceDigest = snapshotArchive(path, result.sourcePath(), cancelled);
+    if (!result.m_Directory.isValid() || result.m_CanonicalRoot.isEmpty())
+    {
+        throw TemporaryFileError();
+    }
     // libarchive converts names through the thread's LC_CTYPE on POSIX; outlives the reader below.
     const ScopedUtf8ThreadLocale utf8Names;
     const auto reader = openZipReader(result.sourcePath());
@@ -163,13 +249,21 @@ TrackerArchive TrackerArchive::open(const QString& path, const std::atomic_bool*
     QSet<QString> seen;
     std::array<char, READ_BLOCK_BYTES> buffer{};
     qint64 remaining = MAX_TRACKER_EXTRACTED_BYTES;
+    const auto requireRoom = [&](qint64 size)
+    {
+        require(size >= 0 && size <= remaining);
+        if (size > total)
+        {
+            throw ExtractedTotalError();
+        }
+    };
     int members = 0;
     archive_entry* entry = nullptr;
     QByteArray head;
     // Bounded, cancellable read of the current member: SHA-256, first bytes, and an optional copy.
     const auto readMember = [&](QFile* output)
     {
-        require(archive_entry_size(entry) >= 0 && archive_entry_size(entry) <= remaining);
+        requireRoom(archive_entry_size(entry));
         QCryptographicHash digest(QCryptographicHash::Sha256);
         head.clear();
         for (;;)
@@ -180,13 +274,18 @@ TrackerArchive TrackerArchive::open(const QString& path, const std::atomic_bool*
             {
                 return digest.result();
             }
-            require(read > 0 && read <= remaining && (!output || output->write(buffer.data(), read) == read));
+            requireRoom(read);
+            if (output && output->write(buffer.data(), read) != read)
+            {
+                throw TemporaryFileError();
+            }
             digest.addData(QByteArrayView(buffer.data(), read));
             if (head.size() < 4)
             {
                 head.append(buffer.data(), std::min<qsizetype>(4 - head.size(), read));
             }
             remaining -= read;
+            total -= read;
         }
     };
     std::vector<std::pair<QString, QByteArray>> skippedFiles;
@@ -241,14 +340,22 @@ TrackerArchive TrackerArchive::open(const QString& path, const std::atomic_bool*
         }
         if (type == AE_IFDIR)
         {
-            require(destination.mkpath(member));
+            if (!destination.mkpath(member))
+            {
+                refuseExtractedPath(destination.path(), member + '/');
+            }
             continue;
         }
-        require(destination.mkpath(QFileInfo(member).path()));
         QFile file(destination.absoluteFilePath(member));
-        require(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+        if (!destination.mkpath(QFileInfo(member).path()) || !file.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+        {
+            refuseExtractedPath(destination.path(), member);
+        }
         result.m_MemberDigests.insert(member, readMember(&file));
-        require(file.flush());
+        if (!file.flush())
+        {
+            throw TemporaryFileError();
+        }
         if (member.endsWith(".trk", Qt::CaseInsensitive) && !appleDouble(member, head))
         {
             result.m_Projects.append(member);
@@ -300,7 +407,7 @@ QString TrackerArchive::root() const
 
 QString TrackerArchive::sourcePath() const
 {
-    return m_SourceDirectory.filePath("source.trz");
+    return m_Source->path();
 }
 
 FileContents TrackerArchive::sourceContents() const
@@ -310,7 +417,7 @@ FileContents TrackerArchive::sourceContents() const
 
 const QByteArray& TrackerArchive::sourceDigest() const
 {
-    return m_SourceDigest;
+    return m_Source->digest();
 }
 
 const QStringList& TrackerArchive::skippedMembers() const
