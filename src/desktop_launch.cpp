@@ -83,7 +83,7 @@ QString nativeCompanion(const QString& path)
     {
         names.next();
         if (const auto found = names.fileInfo();
-            found.completeBaseName() == file.completeBaseName() && found.fileName().endsWith(suffix, Qt::CaseInsensitive))
+            found.isFile() && found.completeBaseName() == file.completeBaseName() && found.fileName().endsWith(suffix, Qt::CaseInsensitive))
             return found.absoluteFilePath();
     }
     return {};
