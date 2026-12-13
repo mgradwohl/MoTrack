@@ -399,9 +399,18 @@ class NativeSaver
         const auto& path = m_Save.destination;
         const auto physical = path.isEmpty() ? QString() : physicalLocalFilePath(path);
         m_Report.path = QDir::fromNativeSeparators(physical);
-        if (!path.endsWith(".motrack", Qt::CaseInsensitive) || physical.isEmpty() || !QFileInfo(QFileInfo(physical).path()).isDir())
+        // A link's name says nothing about the file that a save would replace.
+        const auto isProject = [](const QString& name)
+        {
+            return name.endsWith(".motrack", Qt::CaseInsensitive);
+        };
+        const auto refuseTarget = [this]
         {
             refuse(NativeSaveRefusal::InvalidTarget, "The project cannot be saved under this name.");
+        };
+        if (!isProject(path) || !isProject(physical) || !QFileInfo(QFileInfo(physical).path()).isDir())
+        {
+            refuseTarget();
             return std::move(m_Report);
         }
         m_Name = QFileInfo(path).absoluteFilePath();
@@ -415,6 +424,11 @@ class NativeSaver
                                     [&](const QString& target)
                                     {
                                         locked = true;
+                                        if (!isProject(target)) // The link leads elsewhere by now.
+                                        {
+                                            refuseTarget();
+                                            return;
+                                        }
                                         try
                                         {
                                             saveTo(target);

@@ -853,6 +853,29 @@ TEST(NativeReplacement, RefusesWhatCannotBeReplaced)
 }
 
 #ifndef Q_OS_WIN
+/// The name says `.motrack`, but a save would replace the video. Reported in the review of #469.
+TEST(NativeReplacement, ALinkToAnotherKindOfFileIsRefused)
+{
+    for (const auto* const name : {"video.mp4", "experiment.trk", "not there.mp4"})
+    {
+        SCOPED_TRACE(name);
+        Saving saving;
+        const auto real = saving.folder.filePath(name);
+        const bool exists = !real.endsWith("not there.mp4");
+        if (exists)
+        {
+            writeBytes(real, foreignBytes());
+        }
+        ASSERT_TRUE(QFile::link(real, saving.target));
+        const auto report = saving.save();
+        EXPECT_EQ(report.outcome, Outcome::Refused);
+        EXPECT_EQ(report.refusal, NativeSaveRefusal::InvalidTarget);
+        EXPECT_EQ(QFileInfo::exists(real), exists);
+        EXPECT_TRUE(!exists || bytesOf(real) == foreignBytes());
+        EXPECT_TRUE(QFileInfo(saving.target).isSymLink());
+    }
+}
+
 TEST(NativeReplacement, APipeDoesNotBlockTheSave)
 {
     Saving saving;
