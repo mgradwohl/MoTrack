@@ -668,6 +668,15 @@ std::vector<std::string> TrackerArchive::resolvedMedia(const std::vector<std::st
         {
             continue; // Media that an import did not find. It names no member, also not a skipped `./`.
         }
+        if (projectMember.isEmpty())
+        {
+            // A saved reference is already the name of a member. A folder's name can end in `!`, which is no separator here.
+            if (const auto saved = archiveMemberKey(QString::fromStdString(reference)); m_MemberDigests.contains(saved))
+            {
+                reference = saved.toStdString();
+                continue;
+            }
+        }
         auto value = QString::fromStdString(reference).replace('\\', '/');
         const auto separator = value.lastIndexOf("!/");
         // Local and URL paths are never opened; such a path can only match a skipped member below.
