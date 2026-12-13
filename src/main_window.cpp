@@ -2615,20 +2615,19 @@ QMessageBox::StandardButton MainWindow::askAboutChangedFiles(const std::vector<T
         const auto name = QFileInfo(conflict.path).fileName();
         if (conflict.change == TargetChange::Changed)
             changed.push_back(name);
-        text.push_back(
-            conflict.change == TargetChange::Changed ? tr("%1 was changed by another window or program since you opened it.").arg(name)
-            : conflict.change == TargetChange::Deleted ? tr("%1 was deleted or moved since you opened it.").arg(name)
-            : unreadable(conflict)
-                ? tr("MoTrack cannot read %1, so it cannot check whether it has newer work.").arg(name)
-                : tr("MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.").arg(name));
+        text.push_back(conflict.change == TargetChange::Changed
+                           ? tr("%1 was changed by another window or program since you opened it.").arg(name)
+                       : conflict.change == TargetChange::Deleted ? tr("%1 was deleted or moved since you opened it.").arg(name)
+                       : unreadable(conflict)
+                           ? tr("MoTrack cannot read %1, so it cannot check whether it has newer work.").arg(name)
+                           : tr("MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.").arg(name));
     }
     // Nobody can say what would be lost in a file that cannot be read, so that one is never replaced.
     const bool replaceable = !has(TargetChange::Unchecked);
     // A file that could not be read when it was opened stays unknown, so another try cannot help.
-    const bool retry =
-        !replaceable && std::ranges::all_of(refused,
-                                            [&unreadable](const auto& conflict)
-                                            { return conflict.change != TargetChange::Unchecked || unreadable(conflict); });
+    const bool retry = !replaceable && std::ranges::all_of(refused,
+                                                           [&unreadable](const auto& conflict)
+                                                           { return conflict.change != TargetChange::Unchecked || unreadable(conflict); });
     const bool loses = has(TargetChange::Changed);
     if (!replaceable)
         text.push_back(tr("Save your work under another name."));
@@ -2643,12 +2642,12 @@ QMessageBox::StandardButton MainWindow::askAboutChangedFiles(const std::vector<T
     if (again != QMessageBox::NoButton)
         labels.emplace_back(again, retry ? tr("Try again") : loses ? tr("Replace") : tr("Save"));
     return askSaveQuestion(this,
-                                        tr("Project changed elsewhere"),
-                                        text.join(' '),
-                                        QMessageBox::Save | QMessageBox::Cancel | again,
-                                        replaceable && !loses ? again : QMessageBox::Cancel, // Nothing is lost where no file is.
-                                        "changedFileQuestion",
-                                        labels);
+                           tr("Project changed elsewhere"),
+                           text.join(' '),
+                           QMessageBox::Save | QMessageBox::Cancel | again,
+                           replaceable && !loses ? again : QMessageBox::Cancel, // Nothing is lost where no file is.
+                           "changedFileQuestion",
+                           labels);
 }
 
 bool MainWindow::saveOrAsk(bool paired, const std::function<bool()>& save)
@@ -2898,11 +2897,11 @@ bool MainWindow::exportTrackerFile()
         switch (result->status)
         {
         case TrackerSaveStatus::Saved:
-            statusBar()->showMessage(trackerSavedMessage(
-                result->nativeBeside.isEmpty()
-                    ? tr("%1 saved for Tracker. Your MoTrack project is not changed.").arg(name)
-                    : tr("%1 saved for Tracker. %2 is next to it, so MoTrack asks which one to open when you open %1.")
-                          .arg(name, QFileInfo(result->nativeBeside).fileName())));
+            statusBar()->showMessage(
+                trackerSavedMessage(result->nativeBeside.isEmpty()
+                                        ? tr("%1 saved for Tracker. Your MoTrack project is not changed.").arg(name)
+                                        : tr("%1 saved for Tracker. %2 is next to it, so MoTrack asks which one to open when you open %1.")
+                                              .arg(name, QFileInfo(result->nativeBeside).fileName())));
             return true;
         case TrackerSaveStatus::Conflict: // The user cancelled the question.
         case TrackerSaveStatus::Cancelled:
