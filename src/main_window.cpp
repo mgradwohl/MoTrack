@@ -2773,8 +2773,12 @@ bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path, bool nameCho
     // Ordinary Save passes a session member; the dialog's event loop can replace that session.
     const auto destination = path; // NOLINT(performance-unnecessary-copy-initialization)
     const auto checkpoint = viewCheckpoint();
-    const QFileInfo target(destination);
-    const auto companion = target.absoluteDir().filePath(target.completeBaseName() + ".motrack");
+    const auto companionOf = [](const QString& file)
+    {
+        const QFileInfo target(file);
+        return target.absoluteDir().filePath(target.completeBaseName() + ".motrack");
+    };
+    const auto companion = companionOf(destination);
     if (QFileInfo::exists(companion) && companion != viewNativeSavePath() &&
         askSaveQuestion(this,
                         tr("Replace MoTrack companion?"),
@@ -2787,9 +2791,10 @@ bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path, bool nameCho
     const bool recovery = !viewRecoveryPath().isEmpty();
     if (recovery)
     {
-        // Saving over somebody else's work needs a question that says so. With another name, both are kept.
+        // Saving over somebody else's work needs a question that says so. With another name, both are kept. The companions
+        // are compared, because lab.trk and lab.TRK share one.
         const auto others = checkpoint.targets->onlySeen(viewRecoveryPath());
-        const bool replaces = others && sameLocalFile(*others, detail::filePlace(destination));
+        const bool replaces = others && sameLocalFile(companionOf(*others), companionOf(detail::filePlace(destination)));
         const auto text = replaces ? tr("Another window or an earlier session left an interrupted save of %1. Finishing it restores that "
                                         "work, and saving then replaces it with your current edits. To keep both, cancel and use Save "
                                         "Tracker project… with another name.")

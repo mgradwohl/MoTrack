@@ -1261,6 +1261,34 @@ TEST_F(SaveConflict, ThereIsNoConsentIfSomebodyElseFinishedTheInterruptedSave)
     EXPECT_DOUBLE_EQ(mass(path("shared.motrack")), 12);
 }
 
+TEST_F(SaveConflict, OnlySeenIsAboutOneInterruptedSaveOfSomebodyElse)
+{
+    const auto first = path("first.trk");
+    const auto second = path("second.trk");
+    Session session(path("lab.trk"));
+    const auto targets = session.model.documentCheckpoint(session.document).targets;
+    const auto seen = [&]
+    {
+        return targets->onlySeen(session.model.recoveryPath(session.source)).value_or(QString());
+    };
+    for (const auto& standard : {first, second})
+    {
+        interruptOther(path("lab.trk"), standard, 11);
+        ASSERT_EQ(session.pair(standard), SaveOutcome::Partial);
+        EXPECT_EQ(QFileInfo(seen()).fileName(), QFileInfo(standard).fileName());
+        ASSERT_EQ(session.recover(), SaveOutcome::Recovered);
+    }
+
+    // The next interrupted save of the same files is the session's own.
+    const auto interrupt = [](auto progress)
+    {
+        if (progress == PairedSaveProgress::RecoveryRecorded)
+            throw std::runtime_error("Interrupted.");
+    };
+    ASSERT_EQ(session.pair(second, session.recovered, interrupt), SaveOutcome::Partial);
+    EXPECT_EQ(seen(), QString());
+}
+
 TEST_F(SaveConflict, ThereIsNoConsentForFilesThatTheSessionOpenedOrSaved)
 {
     const auto opened = path("lab.trk");
@@ -1652,6 +1680,11 @@ TEST_F(SaveConflict, TheWindowSaysWhoseInterruptedSaveWouldBeReplaced)
                 EXPECT_TRUE(answer.text.contains("an interrupted save of " + name + suffix)) << answer.text.toStdString();
                 EXPECT_TRUE(answer.text.contains("replaces it")) << answer.text.toStdString();
                 EXPECT_EQ(answer.standard, QMessageBox::Cancel);
+            }
+            {
+                AnswerRecovery answer(false); // This name has the same companion, on every drive.
+                saveAs(*view, "saveTrackerProject", path(name + suffix.toUpper()));
+                EXPECT_TRUE(answer.text.contains("replaces it")) << answer.text.toStdString();
             }
             EXPECT_EQ(files(), before);
             EXPECT_TRUE(view->isWindowModified());
