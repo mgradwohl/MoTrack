@@ -2,6 +2,7 @@
 
 #include "legacy_project.hpp"
 #include "local_media_path.hpp"
+#include "native_contents.hpp"
 
 #include <QByteArray>
 #include <QString>
@@ -30,14 +31,20 @@ struct FileContents
 readFileContents(const QString& path, const std::atomic_bool* cancelled = nullptr, std::optional<LocalFileStamp>* stamp = nullptr);
 
 /// A damaged native file that an open project came from, as it was when it was opened. MoTrack must not replace it.
-/// Runtime only: never serialized, because its path can hold personal names. Create it with `protectOriginal`.
+/// Runtime only: never serialized, because its path can hold personal names. Create it with `protectOriginal`
+/// or `protectNativeFile`.
 struct ProtectedOriginal
 {
     QString physicalPath;
     /// Its bytes when it was protected. They are the only sure way to find it after it was moved: an identity is only
-    /// guaranteed while a file is open, and on FAT it can change when a file is renamed. Empty only while
-    /// `protectOriginal` still reads the file, never in what it returns.
+    /// guaranteed while a file is open, and on FAT it can change when a file is renamed. Empty for a file
+    /// from `protectNativeFile`, and while a file is still read.
     std::optional<FileContents> contents;
+    /// The same for a version-8 file from `protectNativeFile`, without the content of its media. So another file that
+    /// differs only there counts as a copy, and is not replaced either.
+    std::optional<NativeContents> native;
+    /// It is from `protectNativeFile`. This is known before `native`, so that no check reads its media meanwhile.
+    bool isNative = false;
     /// `localFileIdentity` when the file was protected. Empty where the file system has no identity for it. The same one
     /// means that a file could be the original. A different one means nothing.
     std::optional<QString> identity;
@@ -60,16 +67,28 @@ struct ProtectedOriginal
 /// that changes while it is read, and DestinationCheckCancelled when `cancelled` is set. Nothing is protected then.
 [[nodiscard]] std::shared_ptr<const ProtectedOriginal> protectOriginal(const QString& path, const std::atomic_bool* cancelled = nullptr);
 
+/// Protects a version-8 file without reading the content of its media. Everything else is as for `protectOriginal`.
+///
+/// `opened` is what the reader found that also found the damage: `NativeSources::contents`, or
+/// `OpenedStoredMedia::newContents` if that has a value. It can be long ago, for example if a movie reaches a damaged
+/// block later. **The file must still be the one that was opened.** If it is not, another program changed it, and that is no
+/// damage: this throws ContainerReadError, and nothing is protected. Do not call it for media or sources that could only not
+/// be read.
+[[nodiscard]] std::shared_ptr<const ProtectedOriginal>
+protectNativeFile(const QString& path, const NativeContents& opened, const std::atomic_bool* cancelled = nullptr);
+
 /// In order of importance: with several protected files, the last one of their answers counts.
 enum class DestinationCheck : std::uint8_t
 {
     Different, ///< Writing here replaces no protected file.
     /// Only that the contents of a protected file are still being read keeps this from being Different. Another try
-    /// later can give another answer. The check never waits, because it can run on the GUI thread.
+    /// later can give another answer. The check never waits for that.
     Reading,
-    Unknown,      ///< An existing file that could be a protected one, or a path that cannot be resolved.
-    SameContents, ///< A file with the same bytes as a protected one: the file itself under another name, or a copy.
-    Protected     ///< This is a protected file, or its place.
+    Unknown, ///< An existing file that could be a protected one, or a path that cannot be resolved.
+    /// A file with the same bytes as a protected one: the file itself under another name, or a copy. For a version-8 file
+    /// the content of the media is not compared (NativeContents).
+    SameContents,
+    Protected ///< This is a protected file, or its place.
 };
 
 /// Whether writing to `path` could replace a protected file. Its place, its identity and its contents all count:
@@ -78,8 +97,14 @@ enum class DestinationCheck : std::uint8_t
 /// their target. A hard link counts as the file itself.
 ///
 /// Without a protected file it does not access the file system. Otherwise it reads an existing destination only if it
-/// has the size of a protected file, or if only their contents can tell two files apart. With `cancelled` set, the
+/// has the size of a protected file, or if only their contents can tell two files apart. For a file from
+/// `protectNativeFile`, it never reads the content of media, unless the file in its place and the destination are both no
+/// version-8 files. With `cancelled` set, the
 /// answer is Unknown.
+///
+/// **Never call it on the GUI thread while a file can be protected.** It can read all archives of a version-8 file, up to
+/// 2 GiB, and of any other file everything. If the file system has no identities, it reads the file in the protected place
+/// too. This is the same for `requireUnprotectedDestination` and `ReplacementPermit`.
 [[nodiscard]] DestinationCheck checkDestination(const QString& path, const std::atomic_bool* cancelled = nullptr);
 
 /// The same question for a file that a project was opened from and that nothing is wrong with (SessionFiles). Such a file
@@ -120,6 +145,16 @@ struct DestinationFacts
     /// The destination holds the bytes that the original had when it was protected.
     std::optional<bool> sameContents{};
 };
+
+enum class NativeComparison : std::uint8_t
+{
+    Different,  ///< Their bytes are different.
+    Same,       ///< They could only differ in what NativeContents leaves out.
+    NoAnswer,   ///< One of them could not be read.
+    NoContainer ///< Neither is a version-8 file that can be compared like this. Only all their bytes can tell.
+};
+/// Compares two complete readings. The same bytes always give the same ones, also if an archive has a wrong header.
+[[nodiscard]] NativeComparison compareNative(const NativeReading& first, const NativeReading& second);
 
 /// The decision of `checkDestination` for one protected file. It is separate so that tests can use answers of file
 /// systems that the test machine does not have, such as network drives without file identities.
