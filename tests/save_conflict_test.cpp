@@ -1757,7 +1757,8 @@ bool editMass(motrack::WorkspaceWindow& window, double mass)
     return view && motrack::test::editMass(*view, mass);
 }
 
-/// Runs a menu command that asks for a file name, and chooses `path`.
+/// Runs a menu command that asks for a file name, and chooses `path`. It answers no question, because it would compete
+/// with AgreeToSave or AnswerRecovery for it.
 void saveAs(motrack::MainWindow& window, const char* command, const QString& path)
 {
     QTimer timer;
@@ -1765,8 +1766,7 @@ void saveAs(motrack::MainWindow& window, const char* command, const QString& pat
                      &QTimer::timeout,
                      [&]
                      {
-                         auto* modal = QApplication::activeModalWidget();
-                         if (auto* dialog = qobject_cast<QFileDialog*>(modal))
+                         if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget()))
                          {
                              dialog->setOption(QFileDialog::DontConfirmOverwrite);
                              timer.stop();
@@ -1777,8 +1777,6 @@ void saveAs(motrack::MainWindow& window, const char* command, const QString& pat
                              QMetaObject::invokeMethod(dialog, "accept");
                              timer.start(1);
                          }
-                         else if (auto* question = qobject_cast<QMessageBox*>(modal))
-                             question->button(QMessageBox::Yes)->click();
                      });
     timer.start(1);
     auto* action = window.findChild<QAction*>(command);
