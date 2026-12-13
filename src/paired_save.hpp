@@ -222,10 +222,10 @@ void writeTrackerMoviePackageCopy(const QString& path,
 /// re-enter this destination's save operations; it cannot retain the borrowed path or change session state.
 void withSaveDestinationLock(const QString& path, const std::atomic_bool* cancelled, const std::function<void(const QString&)>& write);
 
-/// Explicitly resume a locally initiated pair. Refuses altered destinations, stages, aliases and escaping paths.
 /// The recovery record that keeps `path`, a Tracker file or `.motrack`, from being saved: what a write refuses with
 /// SaveDestinationConflict::PendingRecovery. Empty without one. Worker only, because it asks the file system.
 [[nodiscard]] QString interruptedSaveRecord(const QString& path);
+/// Explicitly resume a locally initiated pair. Refuses altered destinations, stages, aliases and escaping paths.
 /// Recovery is never implicitly triggered by opening imported project/archive content.
 /// When expectedTransaction is supplied, check it while holding the journal lock, before any output changes.
 /// A different transaction is returned as RecoveryRequired for explicit reconfirmation; an absent one is RecoveryNotNeeded.

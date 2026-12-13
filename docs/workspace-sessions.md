@@ -451,8 +451,9 @@ never describes newer content than what was opened. After a save, it comes from 
   default. If the save goes to other files, it replaces nothing of that work, and the ordinary question stays. 
   This is the question of an editor without a workspace.
 - **In a workspace,** Save writes only a `.motrack`. If an earlier version left an interrupted save of that file, Save
-  offers to finish it (`MainWindow::finishInterruptedSave`), to use **Save as…**, or to cancel. The session does not learn
-  what that put in place, so the usual question about a changed file comes before the current edits replace it.
+  offers to finish it (`MainWindow::finishInterruptedSave`), to use **Save as…**, or to cancel. The session only
+  remembers what was in the place of its `.motrack` before, also for a name that was just chosen. So the usual question
+  about a changed file comes before the current edits replace it.
 
 This is no lock against other programs. One that writes between the last comparison and the replacement, which is one
 rename, is not noticed. Neither is a change that keeps size and times (see `currentReading`). Without a stamp, reading
@@ -573,7 +574,8 @@ place.
 
 **Saving.** **Save tabset as…** lists sources in tab order, followed by hidden-only sources. A source with a
 standard Tracker file is referenced by that file, or by the last one that **Save Tracker project…** wrote for it. If the
-project has changes that this file does not have, also when its `.motrack` is saved, Yes writes a new Tracker file (a
+project has changes that this file does not have, also when its `.motrack` is saved, Yes writes a new Tracker file, or
+again the one that the last tabset save wrote (a
 failed or canceled save writes no tabset, as in Tracker), No lists the older file (Tracker lists every tab that has a
 file) with a note, and Cancel stops. In a tabset that is saved over, the new file takes the place of the older one, also
 as `archive!/member` (`TabsetReplacement`). **A nested tabset is not changed,** so one that lists the older file still

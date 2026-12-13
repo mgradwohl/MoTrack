@@ -912,8 +912,7 @@ void WorkspaceWindow::rememberExports(MainWindow& editor, QUuid source)
             // The file has only this project now.
             m_Exported.removeIf([&](const auto& other) { return other.value().path == exported.path; });
             m_Exported.insert(source, exported);
-        },
-        [this, source] { return lastExport(source); });
+        });
 }
 
 QString WorkspaceWindow::lastExport(QUuid source) const
@@ -982,10 +981,13 @@ std::optional<QString> WorkspaceWindow::tabsetReference(QUuid source, QStringLis
         };
         if (changed())
         {
+            const bool update = !exported().isEmpty() && m_Exported.value(source).forTabset;
             const auto answer = askQuestion(this,
                                             tr("Save tabset"),
-                                            tr("%1 does not have your latest changes. Save a new Tracker file for the tabset? "
-                                               "Otherwise the tabset lists the file without those changes.")
+                                            (update ? tr("%1 does not have your latest changes. Update it for the tabset? Otherwise the "
+                                                         "tabset lists it without those changes.")
+                                                    : tr("%1 does not have your latest changes. Save a new Tracker file for the tabset? "
+                                                         "Otherwise the tabset lists the file without those changes."))
                                                 .arg(QFileInfo(standard()).fileName()),
                                             QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel,
                                             QMessageBox::Yes,
@@ -1002,11 +1004,15 @@ std::optional<QString> WorkspaceWindow::tabsetReference(QUuid source, QStringLis
                 return standard();
             }
             // Like Tracker, a failed or canceled component save abandons the whole tabset.
-            if (!withEditor(source, [again = exported()](MainWindow& editor) { return editor.exportTrackerFile(again); }) || changed())
+            if (!withEditor(source,
+                            [again = update ? exported() : QString{}](MainWindow& editor) { return editor.exportTrackerFile(again); }) ||
+                changed())
             {
                 cancelled = true;
                 return std::nullopt;
             }
+            if (const auto written = m_Exported.find(source); written != m_Exported.end())
+                written->forTabset = true;
         }
         return standard();
     }
@@ -2003,7 +2009,8 @@ void WorkspaceWindow::refreshLabels()
         const auto index = m_Tabs->indexOf(view.value());
         const auto label = documentLabel(view.key());
         m_Tabs->setTabText(index, literalMnemonicText(session.isModified(source) ? tr("%1 *").arg(label) : label));
-        m_Tabs->setTabToolTip(index, plainToolTip(session.sourcePath(source)));
+        const auto& saved = session.nativeSavePath(source);
+        m_Tabs->setTabToolTip(index, plainToolTip(saved.isEmpty() ? session.sourcePath(source) : saved));
     }
     m_Empty->setVisible(m_Tabs->count() == 0);
     m_Tabs->setVisible(m_Tabs->count() > 0);

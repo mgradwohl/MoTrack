@@ -2073,6 +2073,44 @@ TEST_F(SaveConflictRecovery, SaveFinishesAnInterruptedSaveOfAnEarlierVersion)
     }
 }
 
+// The user chose the name before the interrupted save put a file there, so that choice does not agree to replace it.
+TEST_F(SaveConflictRecovery, AChosenNameDoesNotReplaceWhatAnInterruptedSaveBringsBack)
+{
+    const QStringList both{"interruptedSaveQuestion", "changedFileQuestion"};
+    for (const bool saveAsCommand : {false, true})
+    {
+        SCOPED_TRACE(saveAsCommand);
+        const auto name = QString("chosen%1").arg(static_cast<int>(saveAsCommand));
+        const auto tracker = path(name + ".trk");
+        const auto native = path(name + ".motrack");
+        ASSERT_TRUE(QFile::copy(path("lab.trk"), tracker));
+        if (saveAsCommand)
+            ASSERT_EQ(project(name + ".motrack"), native);
+        interruptOther(tracker, tracker, 11);
+        motrack::WorkspaceWindow window;
+        window.show();
+        ASSERT_TRUE(openProject(window, saveAsCommand ? path("lab.trk") : tracker));
+        ASSERT_TRUE(editMass(window, 5));
+        auto* view = dynamic_cast<motrack::MainWindow*>(window.findChild<QTabWidget*>("experimentTabs")->currentWidget());
+        ASSERT_NE(view, nullptr);
+        {
+            const AnswerByName answer({{both.front(), QMessageBox::Yes}});
+            saveAs(*view, saveAsCommand ? "saveWorkspace" : "saveProject", native);
+            EXPECT_EQ(answer.asked, both);
+        }
+        EXPECT_DOUBLE_EQ(mass(native), 11);
+        EXPECT_TRUE(view->isWindowModified());
+        {
+            const AnswerByName answer({{both.back(), QMessageBox::Yes}});
+            saveAs(*view, "saveWorkspace", path(name + "-mine.motrack")); // Both are kept.
+            EXPECT_TRUE(answer.asked.isEmpty());
+        }
+        EXPECT_DOUBLE_EQ(mass(path(name + "-mine.motrack")), 5);
+        EXPECT_DOUBLE_EQ(mass(native), 11);
+        EXPECT_FALSE(view->isWindowModified());
+    }
+}
+
 TEST_F(SaveConflictRecovery, TheWindowSaysWhoseInterruptedSaveWouldBeReplaced)
 {
     for (const bool bound : {false, true})

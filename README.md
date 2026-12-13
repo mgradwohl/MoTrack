@@ -83,7 +83,8 @@ tabset you opened last and always ending in `.trk`; saving over a tabset changes
 keeps those whose files did not open, and keeps an archive experiment's entry in that form. It lists each project's saved Tracker file, or an unchanged single video or
 image, in tab order; a `.zip` experiment is listed as the `.zip` until it is saved as a `.trz`. If a
 project has changes that its Tracker file does not have, also after Save, MoTrack offers to write a new Tracker file,
-which takes the place of the older one in the tabset. If you choose not to, the older file is listed. A failed or
+which takes the place of the older one in the tabset. It writes that file again for the next changes, but never a copy
+that you made with **Save Tracker project…**. If you choose not to, the older file is listed. A failed or
 canceled save writes no tabset. MoTrack-only projects, image sequences and changed raw media are listed as not included until saved as
 Tracker projects. Saving waits until every file has finished opening.
 
@@ -204,6 +205,7 @@ Save as well. It offers a free name, and asks for another one if you choose a fi
 same copy again later, and asks first if somebody else changed it.
 
 Earlier versions saved a Tracker file and a `.motrack` together. If such a save was interrupted, Save offers to finish it.
+That writes both files, also the Tracker file, and MoTrack asks before your present work replaces what it brings back.
 
 If a project file is not as the window last opened or saved it, Save asks before it replaces anything:
 

@@ -84,9 +84,10 @@ class MainWindow final : public QMainWindow
     {
         QString path;
         QHash<QUuid, std::uint64_t> revisions;
+        /// A tabset save wrote it, so the next one may write it again. Not a copy that the user made on purpose.
+        bool forTabset = false;
     };
-    /// `last`: the file that the project wrote last, if it is still there.
-    void setTrackerExported(std::function<void(const ExportedTracker&)> exported, std::function<QString()> last);
+    void setTrackerExported(std::function<void(const ExportedTracker&)> exported);
     bool exportTrackerArchive(const QString& path);
     /// Shared services outlive every borrowing view; default construction creates one workspace owner.
     [[nodiscard]] WorkspaceServices& executionServices();
@@ -181,7 +182,6 @@ class MainWindow final : public QMainWindow
     /// Why the last save was refused, until `saveOrAsk` asks about it.
     std::vector<TargetConflict> m_RefusedTargets;
     std::function<void(const ExportedTracker&)> m_TrackerExported;
-    std::function<QString()> m_LastExport;
     /// The file of the last save that was refused because an earlier, interrupted one has to be finished first.
     QString m_InterruptedSave;
     /// What the user agreed to replace. The next save uses it up.

@@ -2667,22 +2667,23 @@ bool MainWindow::saveOrAsk(bool paired, const std::function<bool()>& save)
         {
             const auto interrupted = std::exchange(m_InterruptedSave, {});
             const auto identity = viewCheckpoint().identity;
-            const auto choice = askSaveQuestion(this,
-                                                tr("Finish interrupted save?"),
-                                                tr("An earlier save of %1 and its Tracker file was interrupted. Finish it first? If that "
-                                                   "brings back work that you do not have here, MoTrack asks before it replaces it.")
-                                                    .arg(QFileInfo(interrupted).fileName()),
-                                                QMessageBox::Yes | QMessageBox::Save | QMessageBox::Cancel,
-                                                QMessageBox::Yes,
-                                                "interruptedSaveQuestion",
-                                                {{QMessageBox::Yes, tr("Finish it")}, {QMessageBox::Save, tr("Save as…")}});
+            const auto choice =
+                askSaveQuestion(this,
+                                tr("Finish interrupted save?"),
+                                tr("An earlier save of %1 was interrupted. Finish it first? That writes %1 and the Tracker file with the "
+                                   "same name. If it brings back other work, MoTrack asks before your present work replaces it.")
+                                    .arg(QFileInfo(interrupted).fileName()),
+                                QMessageBox::Yes | QMessageBox::Save | QMessageBox::Cancel,
+                                QMessageBox::Yes,
+                                "interruptedSaveQuestion",
+                                {{QMessageBox::Yes, tr("Finish it")}, {QMessageBox::Save, tr("Save as…")}});
             if (!window || identity != viewCheckpoint().identity)
                 return false;
             if (choice == QMessageBox::Save)
                 return chooseWorkspacePath();
             if (choice != QMessageBox::Yes || !finishInterruptedSave(interrupted) || !window || identity != viewCheckpoint().identity)
                 return false;
-            continue; // Now the files are compared with what this window knows, as for every save (#255).
+            continue; // What came back is a change to ask about (#255).
         }
         if (m_RefusedTargets.empty())
             return false;
@@ -2710,11 +2711,17 @@ bool MainWindow::finishInterruptedSave(const QString& path)
     QFutureWatcher<PairedSaveResult> watcher;
     connect(&watcher, &QFutureWatcher<PairedSaveResult>::finished, &loop, &QEventLoop::quit);
     watcher.setFuture(QtConcurrent::run(m_SavePool,
-                                        [path, cancelled = m_SaveCancelled]
+                                        [path, cancelled = m_SaveCancelled, targets = viewCheckpoint().targets]
                                         {
                                             PairedSaveResult result;
                                             try
                                             {
+                                                // A file that the session does not know is replaced without a question, because a file
+                                                // dialog has asked about it. That was before this puts other work there.
+                                                const auto physical = physicalLocalFilePath(path);
+                                                const auto before = readSourceTarget(path, physical, cancelled.get());
+                                                if (targets && targets->known(SaveTarget::Native, path, before.place).empty())
+                                                    targets->add(SaveTarget::Native, before);
                                                 const auto record = interruptedSaveRecord(path);
                                                 if (record.isEmpty()) // Another window has finished it.
                                                     result.status = PairedSaveStatus::RecoveryNotNeeded;
@@ -2735,7 +2742,8 @@ bool MainWindow::finishInterruptedSave(const QString& path)
     finishSaving();
     if (result.status == PairedSaveStatus::Saved || result.status == PairedSaveStatus::RecoveryNotNeeded)
         return true;
-    statusBar()->showMessage(tr("Could not finish the interrupted save: %1").arg(result.diagnostic));
+    statusBar()->showMessage(tr("Could not finish the interrupted save: %1").arg(result.diagnostic) + ' ' +
+                             tr("Save your work under another name."));
     return false;
 }
 
@@ -2917,9 +2925,8 @@ bool MainWindow::chooseTrackerPath()
     return saveTrackerWithRecoveryPrompt(*path, true);
 }
 
-void MainWindow::setTrackerExported(std::function<void(const ExportedTracker&)> exported, std::function<QString()> last)
+void MainWindow::setTrackerExported(std::function<void(const ExportedTracker&)> exported)
 {
-    m_LastExport = std::move(last);
     m_TrackerExported = std::move(exported);
 }
 
@@ -2940,7 +2947,6 @@ bool MainWindow::exportTrackerFile(const QString& again)
     };
     const bool archive = static_cast<bool>(viewDocument().archivePayload);
     const auto suffix = archive ? QStringLiteral("trz") : QStringLiteral("trk");
-    const auto offered = again.isEmpty() && m_LastExport ? m_LastExport() : again;
     for (bool first = true;; first = false)
     {
         // An opened file is never replaced, so a free name is offered.
@@ -2948,8 +2954,7 @@ bool MainWindow::exportTrackerFile(const QString& again)
                               ? std::optional(again)
                               : chooseSaveFile(this,
                                                tr("Save Tracker project"),
-                                               // The file that this project wrote before can be written again.
-                                               offered.isEmpty() ? suggestedSavePath(viewSourcePath(), suffix) : offered,
+                                               suggestedSavePath(viewSourcePath(), suffix),
                                                archive ? tr("Tracker archives (*.trz)") : tr("Tracker projects (*.trk)"),
                                                suffix);
         if (!path || gone())
@@ -3355,8 +3360,8 @@ bool MainWindow::exportTrackerArchive(const QString& path)
             : result.damaged ? LostDataText::damagedExport()
             : result.refusal ? LostDataText::refusedDestination(*result.refusal, path)
             : result.conflict == SaveDestinationConflict::PendingRecovery
-                ? tr("An earlier save of %1 was interrupted. Save your work under another name, or use Save to finish that one first.")
-                      .arg(QFileInfo(path).fileName())
+                ? tr("%1 belongs to a save that was interrupted and is not finished.").arg(QFileInfo(path).fileName()) + ' ' +
+                      tr("Save the Tracker file under another name.")
             : result.conflict == SaveDestinationConflict::Busy
                 ? tr("Another save is using this destination. Wait for it to finish and retry, or save a copy elsewhere.")
                 : tr("Could not export the Tracker archive: %1").arg(result.diagnostic));

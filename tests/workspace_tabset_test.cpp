@@ -432,14 +432,24 @@ TEST(WorkspaceTabset, EachNewTrackerFileTakesThePlaceOfTheOneBefore)
     }
     EXPECT_TRUE(window.saveTabset(set));
     EXPECT_EQ(relativeEntries(set), listed("third.trz"));
-    // Without that file, the opened one is the newest that is left, and it has no changes.
-    ASSERT_TRUE(QFile::remove(temporary.filePath("third.trz")));
+    // A copy that the user made, for example to hand it in, is never written again without choosing it.
+    const auto handedIn = readBytes(temporary.filePath("third.trz"));
+    ASSERT_TRUE(editMass(window, 15));
     {
         DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Yes), chooseFile(temporary.filePath("fourth.trz"))});
         EXPECT_TRUE(window.saveTabset(set));
         EXPECT_EQ(script.handled(), 2U);
     }
-    EXPECT_TRUE(std::ranges::contains(relativeEntries(set), "fourth.trz"));
+    EXPECT_EQ(relativeEntries(set), listed("fourth.trz"));
+    EXPECT_EQ(readBytes(temporary.filePath("third.trz")), handedIn);
+    // A file that is gone is not listed as if it were there.
+    ASSERT_TRUE(QFile::remove(temporary.filePath("fourth.trz")));
+    {
+        DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Yes), chooseFile(temporary.filePath("fifth.trz"))});
+        EXPECT_TRUE(window.saveTabset(set));
+        EXPECT_EQ(script.handled(), 2U);
+    }
+    EXPECT_TRUE(std::ranges::contains(relativeEntries(set), "fifth.trz"));
     // Closing the project removes its file from the set.
     const auto other = temporary.filePath("linked.trz");
     ASSERT_TRUE(QFile::copy(fixture("linked-images/multitab-images.trz"), other));
@@ -452,7 +462,7 @@ TEST(WorkspaceTabset, EachNewTrackerFileTakesThePlaceOfTheOneBefore)
         ASSERT_TRUE(window.closeSource(source));
     }
     EXPECT_TRUE(window.saveTabset(set));
-    EXPECT_FALSE(std::ranges::contains(relativeEntries(set), "fourth.trz"));
+    EXPECT_FALSE(std::ranges::contains(relativeEntries(set), "fifth.trz"));
     EXPECT_TRUE(std::ranges::contains(relativeEntries(set), "linked.trz"));
 }
 
