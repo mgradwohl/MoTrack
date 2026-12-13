@@ -480,7 +480,7 @@ if(BUILD_TESTING)
         MOTRACK_EXECUTABLE="$<TARGET_FILE:motrack>")
     # Keep every case while bounding UI saving, persistence and session groups independently.
     add_test(NAME workspace COMMAND motrack_workspace_tests
-        "--gtest_filter=-PairedWorkspace.*:DocumentSession.*:WorkspaceDocument.*:WorkspaceShell.*:UiTranslations.*:CameraCapture.*:NonAsciiRoundTrip.*:WorkspaceLocale.*:DesktopLaunch.*:WorkspaceTabset.*:MenuOpen.*:TrackUi.*:Inspector.*:SaveConflict*.*:TrackerOnlySave.*:BoundWorkspace.*:WorkspaceInput.*")
+        "--gtest_filter=-PairedWorkspace.*:DocumentSession.*:WorkspaceDocument.*:WorkspaceShell.*:UiTranslations.*:CameraCapture.*:NonAsciiRoundTrip.*:WorkspaceLocale.*:DesktopLaunch.*:WorkspaceTabset.*:MenuOpen.*:TrackUi.*:Inspector.*:SaveConflict*.*:SaveOverOpenProject.*:TrackerOnlySave.*:BoundWorkspace.*:WorkspaceInput.*")
     # Archives and other sources in a workspace: about half the time of the group above (#527).
     add_test(NAME workspace_archives COMMAND motrack_workspace_tests --gtest_filter=BoundWorkspace.*:WorkspaceInput.*)
     # The track list, its selection, what each track allows and the inspector, in their own time budget.
@@ -493,7 +493,7 @@ if(BUILD_TESTING)
     add_test(NAME save_conflicts COMMAND motrack_workspace_tests "--gtest_filter=SaveConflict.*-SaveConflict.*Pair*")
     add_test(NAME save_conflict_pairs COMMAND motrack_workspace_tests --gtest_filter=SaveConflict.*Pair*)
     add_test(NAME save_conflict_recovery COMMAND motrack_workspace_tests "--gtest_filter=SaveConflict*.*-SaveConflict.*:SaveConflictQuestion.*")
-    add_test(NAME save_conflict_question COMMAND motrack_workspace_tests --gtest_filter=SaveConflictQuestion.*)
+    add_test(NAME save_conflict_question COMMAND motrack_workspace_tests "--gtest_filter=SaveConflictQuestion.*:SaveOverOpenProject.*")
     # Writing only the Tracker file of a project (#469).
     add_test(NAME tracker_only_save COMMAND motrack_workspace_tests "--gtest_filter=TrackerOnlySave.*")
     # Tabset open/save flows, which drive several files and dialogs each, in their own time budget.

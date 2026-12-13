@@ -392,6 +392,9 @@
     <message><source>MoTrack cannot read the copy of the original Tracker file kept in this project (%1) Its saved measurements are shown unchanged.</source><translation type="unfinished"></translation></message>
     <message><source>An earlier MoTrack read the Tracker file's frame shift, calibration keys, frame data or mass unit differently, and the measurements it saved could not be updated safely. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
     <message><source>The links to this project's Tracker tracks could not be restored. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
+    <message><source>Project is open</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">프로젝트가 열려 있음</translation></message>
+    <message><source>%1 is still open, but its tab is hidden. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1이(가) 아직 열려 있지만 탭이 숨겨져 있습니다. 덮어쓰면 그 프로젝트에 저장된 작업이 대체됩니다. 작업을 다른 이름으로 저장하세요.</translation></message>
+    <message><source>%1 is open in another tab. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1이(가) 다른 탭에 열려 있습니다. 덮어쓰면 그 프로젝트에 저장된 작업이 대체됩니다. 작업을 다른 이름으로 저장하세요.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

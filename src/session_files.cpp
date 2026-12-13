@@ -279,6 +279,26 @@ SessionFile SessionFiles::check(const QString& path, const std::atomic_bool* can
     return result;
 }
 
+std::optional<QUuid> SessionFiles::savedBy(const QString& path, const QUuid& except) const
+{
+    const auto place = detail::filePlace(path);
+    // Without the lock, as in `check`.
+    const auto sources = [&]
+    {
+        const std::scoped_lock lock(m_Mutex);
+        return m_Sources;
+    }();
+    for (const auto& source : sources)
+    {
+        if (source.id != except &&
+            std::ranges::any_of(source.saves, [&](const auto& save) { return isOneFile(place, detail::filePlace(save)); }))
+        {
+            return source.id;
+        }
+    }
+    return std::nullopt;
+}
+
 std::size_t SessionFiles::closedOriginals() const
 {
     const std::scoped_lock lock(m_Mutex);
