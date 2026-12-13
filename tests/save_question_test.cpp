@@ -143,7 +143,7 @@ TEST_F(SaveConflictQuestion, CancelIsTheDefaultAndWritesNothing)
     ASSERT_NO_FATAL_FAILURE(open(window, "native.motrack"));
     changeOutside(path("native.motrack"));
     const auto kept = bytes(path("native.motrack"));
-    const Answers answers({});
+    Answers answers({});
     EXPECT_FALSE(window.saveCurrentWorkspace());
     EXPECT_EQ(answers.texts, QStringList{CHANGED});
     EXPECT_EQ(answers.buttons, (QList<QStringList>{{"Replace", "Save as…", "Cancel"}}));
@@ -157,7 +157,7 @@ TEST_F(SaveConflictQuestion, ReplaceWritesOnceAndTheNextSaveDoesNotAsk)
     motrack::MainWindow window;
     ASSERT_NO_FATAL_FAILURE(open(window, "native.motrack"));
     changeOutside(path("native.motrack"));
-    const Answers answers({QMessageBox::Yes});
+    Answers answers({QMessageBox::Yes});
     EXPECT_TRUE(window.saveCurrentWorkspace());
     EXPECT_FALSE(window.isWindowModified());
     ASSERT_TRUE(motrack::test::editMass(window, 8));
@@ -191,7 +191,7 @@ TEST_F(SaveConflictQuestion, SaveAsKeepsTheOtherWork)
     ASSERT_NO_FATAL_FAILURE(open(window, "native.motrack"));
     changeOutside(path("native.motrack"));
     const auto kept = bytes(path("native.motrack"));
-    const Answers answers({QMessageBox::Save}, path("mine.motrack"));
+    Answers answers({QMessageBox::Save}, path("mine.motrack"));
     EXPECT_TRUE(window.saveCurrentWorkspace());
     EXPECT_FALSE(window.isWindowModified());
     EXPECT_EQ(bytes(path("native.motrack")), kept);
@@ -203,7 +203,7 @@ TEST_F(SaveConflictQuestion, ADeletedFileCanBeSavedAgain)
     motrack::MainWindow window;
     ASSERT_NO_FATAL_FAILURE(open(window, "native.motrack"));
     ASSERT_TRUE(QFile::remove(path("native.motrack")));
-    const Answers answers({QMessageBox::Yes});
+    Answers answers({QMessageBox::Yes});
     EXPECT_TRUE(window.saveCurrentWorkspace());
     EXPECT_EQ(answers.texts, QStringList{"native.motrack was deleted or moved since you opened it. Save it there again?"});
     EXPECT_EQ(answers.buttons, (QList<QStringList>{{"Save", "Save as…", "Cancel"}}));
@@ -217,7 +217,7 @@ TEST_F(SaveConflictQuestion, AFileThatCannotBeReadIsNeverReplaced)
     ASSERT_NO_FATAL_FAILURE(open(window, "native.motrack"));
     ASSERT_TRUE(QFile::remove(path("native.motrack")));
     ASSERT_TRUE(QDir().mkdir(path("native.motrack")));
-    const Answers answers({});
+    Answers answers({});
     EXPECT_FALSE(window.saveCurrentWorkspace());
     EXPECT_EQ(answers.texts,
               QStringList{
@@ -267,7 +267,7 @@ TEST_F(SaveConflictQuestion, TryAgainChecksTheFileAgain)
     ASSERT_TRUE(QDir().mkdir(path("native.motrack")));
     {
         // Still not readable: the same question, and nothing is agreed to.
-        const Answers answers({QMessageBox::Retry});
+        Answers answers({QMessageBox::Retry});
         EXPECT_FALSE(window.saveCurrentWorkspace());
         EXPECT_EQ(answers.texts.size(), 2);
     }
@@ -281,60 +281,6 @@ TEST_F(SaveConflictQuestion, TryAgainChecksTheFileAgain)
     EXPECT_EQ(answers.texts.size(), 1) << "it is the file that the window knows";
     EXPECT_NE(bytes(path("native.motrack")), kept);
     EXPECT_FALSE(window.isWindowModified());
-}
-
-TEST_F(SaveConflictQuestion, APairAsksAboutBothFilesOnce)
-{
-    motrack::MainWindow window;
-    ASSERT_NO_FATAL_FAILURE(open(window, "lab.trk"));
-    ASSERT_TRUE(window.saveTrackerProject(path("lab.trk"))) << window.statusBar()->currentMessage().toStdString();
-    ASSERT_TRUE(motrack::test::editMass(window, 8));
-    changeOutside(path("lab.trk"));
-    changeOutside(path("lab.motrack"));
-    const Answers answers({QMessageBox::Yes});
-    // Save goes to both files as long as the window saves pairs.
-    EXPECT_TRUE(window.saveCurrentWorkspace()) << window.statusBar()->currentMessage().toStdString();
-    ASSERT_EQ(answers.texts.size(), 1);
-    EXPECT_TRUE(answers.texts.front().contains("lab.trk was changed")) << answers.texts.front().toStdString();
-    EXPECT_TRUE(answers.texts.front().contains("lab.motrack was changed")) << answers.texts.front().toStdString();
-    EXPECT_TRUE(answers.texts.front().endsWith("Replacing them loses those changes.")) << answers.texts.front().toStdString();
-    EXPECT_FALSE(window.isWindowModified());
-}
-
-TEST_F(SaveConflictQuestion, APairWithOneDeletedFileNamesTheOneThatLosesWork)
-{
-    motrack::MainWindow window;
-    ASSERT_NO_FATAL_FAILURE(open(window, "lab.trk"));
-    ASSERT_TRUE(window.saveTrackerProject(path("lab.trk"))) << window.statusBar()->currentMessage().toStdString();
-    ASSERT_TRUE(motrack::test::editMass(window, 8));
-    changeOutside(path("lab.trk"));
-    ASSERT_TRUE(QFile::remove(path("lab.motrack")));
-    const Answers answers({QMessageBox::Yes});
-    EXPECT_TRUE(window.saveCurrentWorkspace()) << window.statusBar()->currentMessage().toStdString();
-    EXPECT_EQ(answers.texts,
-              QStringList{"lab.trk was changed by another window or program since you opened it. lab.motrack was deleted or moved since "
-                          "you opened it. Replacing lab.trk loses those changes."});
-    EXPECT_EQ(answers.standard, QMessageBox::Cancel);
-    EXPECT_TRUE(QFile::exists(path("lab.motrack")));
-}
-
-TEST_F(SaveConflictQuestion, APairWithAnUnreadableFileReplacesNeither)
-{
-    motrack::MainWindow window;
-    ASSERT_NO_FATAL_FAILURE(open(window, "lab.trk"));
-    ASSERT_TRUE(window.saveTrackerProject(path("lab.trk"))) << window.statusBar()->currentMessage().toStdString();
-    ASSERT_TRUE(motrack::test::editMass(window, 8));
-    changeOutside(path("lab.trk"));
-    const auto kept = bytes(path("lab.trk"));
-    ASSERT_TRUE(QFile::remove(path("lab.motrack")));
-    ASSERT_TRUE(QDir().mkdir(path("lab.motrack")));
-    const Answers answers({QMessageBox::Retry});
-    EXPECT_FALSE(window.saveCurrentWorkspace());
-    ASSERT_EQ(answers.texts.size(), 2);
-    EXPECT_EQ(answers.buttons.back(), (QStringList{"Try again", "Save as…", "Cancel"}));
-    EXPECT_TRUE(answers.texts.back().endsWith("Save your work under another name.")) << answers.texts.back().toStdString();
-    EXPECT_EQ(bytes(path("lab.trk")), kept);
-    EXPECT_TRUE(window.isWindowModified());
 }
 
 TEST_F(SaveConflictQuestion, AWindowThatIsGoneDuringTheQuestionWritesNothing)
@@ -369,7 +315,7 @@ TEST_F(SaveConflictQuestion, ClosingAsksForAHiddenProjectToo)
     ASSERT_TRUE(window.hideDocument(session.sourceDocuments(source).front()));
     changeOutside(path("native.motrack"));
     const auto kept = bytes(path("native.motrack"));
-    const Answers answers({QMessageBox::Cancel, QMessageBox::Yes});
+    Answers answers({QMessageBox::Cancel, QMessageBox::Yes});
     EXPECT_FALSE(window.closeSource(source));
     EXPECT_EQ(bytes(path("native.motrack")), kept);
     EXPECT_TRUE(session.isModified(source));
@@ -389,7 +335,7 @@ TEST_F(SaveConflictQuestion, AWorkspaceTabAsksToo)
     ASSERT_NE(view, nullptr);
     ASSERT_TRUE(motrack::test::editMass(*view, 7));
     changeOutside(path("native.motrack"));
-    const Answers answers({QMessageBox::Cancel, QMessageBox::Yes});
+    Answers answers({QMessageBox::Cancel, QMessageBox::Yes});
     EXPECT_FALSE(window.saveAll());
     EXPECT_TRUE(window.context()->session().isModified(window.context()->session().sources().front()));
     EXPECT_TRUE(window.saveAll());

@@ -499,10 +499,10 @@ TEST(WorkspaceDocument, RecoversStaleSourceBindingsAndExplainsUnreadableSources)
     const auto* notice = window.findChild<QLabel*>("sourceNotice");
     ASSERT_NE(notice, nullptr);
     EXPECT_FALSE(notice->isHidden());
-    EXPECT_TRUE(notice->text().startsWith("Tracker export unavailable:")) << notice->text().toStdString();
+    EXPECT_TRUE(notice->text().startsWith("The links to this project's Tracker tracks")) << notice->text().toStdString();
     ASSERT_TRUE(window.loadProject(resaved));
     EXPECT_FALSE(notice->isHidden());
-    EXPECT_TRUE(notice->text().startsWith("Tracker export unavailable:")) << notice->text().toStdString();
+    EXPECT_TRUE(notice->text().startsWith("The links to this project's Tracker tracks")) << notice->text().toStdString();
     const auto intact = temporary.filePath("intact.motrack");
     motrack::writeWorkspaceDocument(intact, document);
     ASSERT_TRUE(window.loadProject(intact));
@@ -671,7 +671,7 @@ TEST(WorkspaceDocument, KeepsEditedOrLossyFirstReadingValuesAndExplainsWhy)
     const auto* notice = window.findChild<QLabel*>("sourceNotice");
     ASSERT_NE(notice, nullptr);
     EXPECT_FALSE(notice->isHidden());
-    EXPECT_TRUE(notice->text().startsWith("Tracker export unavailable: an earlier MoTrack")) << notice->text().toStdString();
+    EXPECT_TRUE(notice->text().startsWith("An earlier MoTrack read")) << notice->text().toStdString();
 
     // Never drop data: in the corpus frame-shift fixture the shift drops saved [0] and [1] of mass A, all of "dropped"
     // and the vector's [1], so its first-reader values stay as saved.
@@ -1034,7 +1034,7 @@ TEST(WorkspaceDocument, KeepsAMassUnitEditedOnAnEmptyLabelAndExplainsWhy)
     EXPECT_EQ(QJsonDocument::fromJson(readBytes(resaved)).object().value("readerRevision"),
               static_cast<int>(motrack::TrackerReading::LastTrackSlot));
     EXPECT_TRUE(motrack::test::reducedDocument(motrack::readWorkspaceDocument(resaved)).trackerReadingOutdated);
-    EXPECT_TRUE(sourceNoticeAfterOpening(resaved).startsWith("Tracker export unavailable: an earlier MoTrack read")) << "note";
+    EXPECT_TRUE(sourceNoticeAfterOpening(resaved).startsWith("An earlier MoTrack read")) << "note";
 }
 
 TEST(WorkspaceDocument, OpensStoredValuesNativeOnlyWhereTheReaderRefusesThePreservedSource)
@@ -1107,7 +1107,7 @@ TEST(WorkspaceDocument, OpensStoredValuesNativeOnlyWhereTheReaderRefusesThePrese
         EXPECT_EQ(typed.associations(), motrack::model::Associations::Stale);
         EXPECT_EQ(motrack::legacyProject(typed), project);
         const auto note = sourceNoticeAfterOpening(path);
-        EXPECT_TRUE(note.startsWith("Tracker export unavailable: this MoTrack cannot read the copy")) << note.toStdString();
+        EXPECT_TRUE(note.startsWith("MoTrack cannot read the copy")) << note.toStdString();
         EXPECT_TRUE(note.contains(QString::fromStdString(refusal))) << note.toStdString();
     }
     // A file from before the time unit was stored recovers it from the refused source's panel too.

@@ -363,8 +363,7 @@ TEST(TrackUi, ARowSaysThatADeletedTargetBlocksExport)
     owner.refresh(rows);
     // The deleted track's row goes, and the row that refers to it changes.
     EXPECT_EQ(changes.take(), (Counts{0, 0, 1, 0, 1}));
-    EXPECT_EQ(shownText(rows.index(center - 1).data(Qt::ToolTipRole).toString()),
-              before + "\nIt refers to a deleted track. Tracker files cannot be saved until that track is restored.");
+    EXPECT_EQ(shownText(rows.index(center - 1).data(Qt::ToolTipRole).toString()), before + "\nIt refers to a deleted track.");
     ASSERT_TRUE(owner.history.undo(owner.document));
     owner.refresh(rows);
     EXPECT_EQ(shownText(rows.index(center).data(Qt::ToolTipRole).toString()), before);
@@ -1227,7 +1226,7 @@ TEST(TrackUi, TheWindowOffersWhatATrackAllowsAndSaysWhyItRefusesTheRest)
             {"F2", [&] { QTest::keyClick(&list, Qt::Key_F2); }},
             {"Delete", [&] { QTest::keyClick(&list, Qt::Key_Delete); }},
         };
-        const DialogAnswers none(std::vector<DialogAnswers::Answer>{}); // A dialog here would be a failure.
+        DialogAnswers none(std::vector<DialogAnswers::Answer>{}); // A dialog here would be a failure.
         for (const auto& [name, run] : ways)
         {
             window.statusBar()->clearMessage();
@@ -1781,7 +1780,7 @@ TEST(TrackUi, AnythingStartedBeforeAChangeElsewhereIsDroppedWithAMessage)
         child<QAction>(*bench.window, "calibrationStick").trigger();
         EXPECT_TRUE(click(*bench.window, 1, 2, false));
         meanwhile();
-        const DialogAnswers none(std::vector<DialogAnswers::Answer>{}); // A dialog here would be a failure.
+        DialogAnswers none(std::vector<DialogAnswers::Answer>{}); // A dialog here would be a failure.
         EXPECT_TRUE(click(*bench.window, 30, 2, false));
         EXPECT_FALSE(child<QAction>(*bench.window, "calibrationStick").isChecked());
     };
