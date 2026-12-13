@@ -29,6 +29,8 @@ namespace motrack
 /// sameLocalFile and tabsetIdentityKey both use it. An id names a file only while it exists: a later file can get the
 /// id of a deleted one, so a stored identity must not stand alone for a file that may have gone since.
 [[nodiscard]] std::optional<QString> localFileIdentity(const QString& path);
+/// The same for the file that is open, also if its path leads to another file by now.
+[[nodiscard]] std::optional<QString> localFileIdentity(const QFileDevice& open);
 /// Which file this is and when it last changed, as the file system says without reading it. Times are in the units of the
 /// platform and only comparable with each other.
 struct LocalFileStamp
