@@ -319,19 +319,26 @@ TEST(WorkspaceShell, ReportsSkippedArchiveMembersOnOpenAndTheirOmissionOnSave)
     EXPECT_TRUE(window.statusBar()->currentMessage().startsWith("Could not read broken.trk: "))
         << window.statusBar()->currentMessage().toStdString();
 
-    // Save All from a hidden experiment reports the result of its temporary editor in this window.
+    // Only a Tracker archive leaves members out, so Save Tracker project says so (#469).
     ASSERT_TRUE(editMass(window, 7));
-    ASSERT_TRUE(window.hideDocument(currentDocument(window)));
-    ASSERT_TRUE(window.saveAll());
+    const motrack::test::AcceptOfferedNames names;
+    editor(window)->findChild<QAction*>("saveTrackerProject")->trigger();
+    EXPECT_EQ(names.names, QStringList{"library (2).trz"});
     const auto saved = window.statusBar()->currentMessage();
     EXPECT_TRUE(saved.contains("omits 1 duplicate member(s) with unsafe names")) << saved.toStdString();
     EXPECT_TRUE(saved.contains("keeps 3 unextracted member(s)")) << saved.toStdString();
-    const auto archive = motrack::TrackerArchive::open(path);
+    const auto archive = motrack::TrackerArchive::open(temporary.filePath("library (2).trz"));
     EXPECT_EQ(archive.skippedMembers(),
               (QStringList{"C:/Users/x/AppData/Local/Temp/tracker1/html/experiment_info.html", "html/Icon\r", "images/Icon\r"}));
     EXPECT_EQ(archive.projects(), (QStringList{"also-broken.trk", "broken.trk", "experiment.trk"}));
     EXPECT_DOUBLE_EQ(
         motrack::test::reduced(motrack::importTrackerDocument(archive.projectPath("experiment.trk")).project).pointMasses.front().mass, 7);
+    EXPECT_TRUE(window.isWindowModified() || window.context()->session().isModified(window.context()->session().sources().front()));
+    // Save All from a hidden experiment reports the result of its temporary editor in this window.
+    ASSERT_TRUE(window.hideDocument(currentDocument(window)));
+    ASSERT_TRUE(window.saveAll());
+    EXPECT_EQ(names.names.back(), "library.motrack");
+    EXPECT_EQ(window.statusBar()->currentMessage(), "Project saved.");
     // Closing the project removes its failed entries from the menu.
     ASSERT_TRUE(window.closeSource(window.context()->session().sources().front()));
     Q_EMIT menu->aboutToShow();
@@ -1094,45 +1101,17 @@ TEST(WorkspaceShell, FirstOrdinarySaveProtectsExistingCompanionsAcrossAllSaveEnt
         window.show();
         ASSERT_TRUE(openProject(window, standard));
         ASSERT_TRUE(editMass(window, 7));
-        int confirmations = 0;
-        auto answer = QMessageBox::Cancel;
-        QTimer responses;
-        QObject::connect(&responses,
-                         &QTimer::timeout,
-                         &window,
-                         [&]
-                         {
-                             if (auto* question = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
-                             {
-                                 if (question->objectName() == "workspaceCloseQuestion")
-                                     question->button(QMessageBox::Save)->click();
-                                 else
-                                 {
-                                     // macOS ignores QMessageBox window titles; verify the actual confirmation and target instead.
-                                     EXPECT_EQ(question->text(), QString("This also replaces the existing MoTrack file:\n%1").arg(native));
-                                     ++confirmations;
-                                     question->button(answer)->click();
-                                 }
-                             }
-                         });
-        responses.start(1);
-        editor(window)->findChild<QAction*>("saveProject")->trigger();
-        EXPECT_FALSE(window.saveAll());
-        const auto source = window.context()->session().sourceId(currentDocument(window));
-        EXPECT_FALSE(window.closeSource(source));
-        EXPECT_EQ(confirmations, 3);
-        EXPECT_EQ(bytes(standard), originalStandard);
-        EXPECT_EQ(bytes(native), originalNative);
-        EXPECT_TRUE(window.context()->session().isModified(source));
-        // Continue only if Cancel really retained the editor, keeping a failed regression bounded.
-        ASSERT_EQ(tabs(window)->count(), archive ? 2 : 1);
-        answer = QMessageBox::Yes;
+        const motrack::test::AcceptOfferedNames names;
         ASSERT_TRUE(window.saveAll());
-        EXPECT_EQ(confirmations, 4);
+        // The other work keeps its file, and the opened file stays too: Save offers a free name (#407, #469).
+        EXPECT_EQ(names.names, QStringList{"experiment (2).motrack"});
         ASSERT_TRUE(editMass(window, 9));
         ASSERT_TRUE(window.saveAll());
-        EXPECT_EQ(confirmations, 4); // Established pairs keep automatic Save.
-        const auto saved = archive ? motrack::readArchiveGroup(native).members.front().document : motrack::readWorkspaceDocument(native);
+        EXPECT_EQ(names.names.size(), 1); // Later saves go to the same file without a question.
+        EXPECT_EQ(bytes(standard), originalStandard);
+        EXPECT_EQ(bytes(native), originalNative);
+        const auto own = temporary.filePath("experiment (2).motrack");
+        const auto saved = archive ? motrack::readArchiveGroup(own).members.front().document : motrack::readWorkspaceDocument(own);
         EXPECT_DOUBLE_EQ(motrack::test::reduced(saved.project).pointMasses.front().mass, 9);
     }
 }
