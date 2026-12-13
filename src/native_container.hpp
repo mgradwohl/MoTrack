@@ -79,6 +79,10 @@ struct ContainerDirectory
 /// readable and has one. Throws ContainerReadError, and ProjectError when cancelled.
 [[nodiscard]] bool isContainer(QIODevice& input, const std::atomic_bool* cancelled = nullptr);
 
+/// The ID in the entry `save` if the file starts with it, also if the rest is missing or damaged. Nothing if it starts with
+/// anything else. Throws ContainerReadError if it cannot be read, and ProjectError when cancelled.
+[[nodiscard]] std::optional<QUuid> readFirstSaveId(QIODevice& input, const std::atomic_bool* cancelled = nullptr);
+
 /// Reads `save` again, for example to find out whether the file changed. Throws ProjectError if it is not a valid ID or
 /// does not match its CRC-32, and when cancelled, and ContainerReadError if it cannot be read.
 [[nodiscard]] QUuid readContainerSaveId(QIODevice& input, const ContainerDirectory& directory, const std::atomic_bool* cancelled = nullptr);

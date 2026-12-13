@@ -19,6 +19,7 @@
 #include "movie_authoring.hpp"
 #include "native_checksum.hpp"
 #include "native_document.hpp"
+#include "native_leftovers.hpp"
 #include "native_replacement.hpp"
 #include "osp/java_text.hpp"
 #include "osp/render.hpp"
@@ -69,6 +70,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -1500,10 +1502,17 @@ try
                            : std::nullopt;
             };
         }
-        const auto stop = [moment](const motrack::test::CallEvent& event)
+        // With "wait", it stops there until it is killed, or until its input ends.
+        const auto stop = [moment, waits = args[6] == "wait"](const motrack::test::CallEvent& event)
         {
             if (event.number == moment)
             {
+                if (waits)
+                {
+                    std::puts("ready");
+                    std::fflush(stdout);
+                    std::ignore = std::getchar();
+                }
                 std::_Exit(0);
             }
         };
@@ -1514,10 +1523,35 @@ try
             return motrack::LocalMediaAnswer::Same;
         };
         options.expectation.nameChosen = true;
+        if (args[6] == "writing")
+        {
+            // Here, the moment is a number of bytes.
+            calls.before = {};
+            calls.after = {};
+            options.writing.progress = [moment](qint64 done, qint64)
+            {
+                if (done >= moment)
+                    std::_Exit(0);
+            };
+        }
         const auto report = motrack::detail::saveNativeFile(
             motrack::test::smallSave(args[2], motrack::LocalMedia{.path = args[3]}, args[4]), options, {}, calls);
         // The test asks for moments until there are none left.
         return report.outcome == motrack::NativeSaveOutcome::Saved ? 3 : 1;
+    }
+    if (args.size() == 3 && args[1] == "--hold-leftover")
+    {
+        // Another MoTrack that has the first leftover of a project open as a copy.
+        const auto found = motrack::findLeftovers(args[2]);
+        if (found.files.empty())
+            throw motrack::ProjectError("There is no leftover.");
+        const auto held = motrack::holdLeftover(args[2], found.files.front());
+        if (!held)
+            throw motrack::ProjectError("Could not hold the leftover: " + held.error().message);
+        std::puts("ready");
+        std::fflush(stdout);
+        std::ignore = std::getchar();
+        return 0;
     }
     if (args.size() == 4 && args[1].startsWith("--export-media-vectors-"))
     {

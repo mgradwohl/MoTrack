@@ -1,6 +1,7 @@
 #pragma once
 
 #include "native_file_writer.hpp"
+#include "native_leftovers.hpp"
 #include "protected_originals.hpp"
 #include "save_targets.hpp"
 
@@ -50,12 +51,13 @@ enum class SaveConfirmation : std::uint8_t
 enum class NativeSaveRefusal : std::uint8_t
 {
     InvalidTarget,   ///< Its folder does not exist, or its name is not possible.
-    Busy,            ///< Another save to this target is running.
+    Busy,            ///< Another save to this target is running, or the record of leftovers is in use, also after a wait of half a second.
     PendingRecovery, ///< An interrupted paired save must be finished first.
     Protected,       ///< It is, or could be, the original of a damaged project that is open (`check`).
     ReadOnly,
     InUse,      ///< Another program has it open for writing. Only on Windows.
     Unopenable, ///< It exists, but cannot be opened, or is no file.
+    Leftovers,  ///< The record of leftovers cannot be read, or is full (`leftoverRecord`). It is never replaced then.
     Project     ///< The project itself cannot be written like this (`NativeWriteFailure::Refused`).
 };
 
@@ -63,6 +65,7 @@ enum class NativeSaveStep : std::uint8_t
 {
     Target,  ///< Its lock, and the first look at it.
     Drive,   ///< Finding out what the drive can do, with small files.
+    Record,  ///< Recording the temporary file, so that it can be found after a crash.
     Create,  ///< Creating the temporary file.
     Write,   ///< Writing and checking its content.
     Sync,    ///< Writing it to the drive.
@@ -93,6 +96,8 @@ struct NativeSaveReport
     std::uint64_t observation = 0; ///< As in `NativeSaveResult`, if the replacement worked.
     std::optional<TargetConflict> conflict;
     std::optional<NativeSaveRefusal> refusal;
+    /// For `Leftovers`: why `leftoverRecord` is in the way. The student can move that file to another folder.
+    std::optional<LeftoverRecordProblem> recordProblem;
     std::optional<DestinationCheck> check; ///< Why the target is protected.
     /// Empty for a conflict, a cancelled save and a good one. With `SavedNotConfirmed` and `SavedNotAsExpected`, it says what
     /// went wrong after the replacement.
@@ -105,6 +110,9 @@ struct NativeSaveReport
     /// The file could be there, but could not be checked: it could not be read, or its content is another one now. It can
     /// still be the only copy of the changes.
     bool temporaryUnchecked = false;
+    /// The record of leftovers next to the target, if there is one after the save (`findLeftovers`). It can also be about
+    /// earlier saves.
+    QString leftoverRecord;
     /// An empty file was left in the target's place, because nobody can say that it is still the one of this save.
     bool emptyFileLeft = false;
 
@@ -141,8 +149,7 @@ struct NativeSaveOptions
 ///
 /// **What stays open.** Between the last look at the target and its replacement, another program can still change it, and
 /// nothing can prevent that. If the process is killed, Linux and macOS keep the temporary file, and Windows does if the
-/// drive cannot delete it on close or if that was just turned off. Nothing finds this file yet: the record of
-/// leftovers is the next part of the work.
+/// drive cannot delete it on close or if that was just turned off. `findLeftovers` finds it.
 [[nodiscard]] NativeSaveReport
 saveNativeFile(NativeSave save, const NativeSaveOptions& options = {}, const std::atomic_bool* cancelled = nullptr);
 
