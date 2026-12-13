@@ -5,6 +5,7 @@
 #include "main_window.hpp"
 #include "protected_originals.hpp"
 #include "reduced_documents.hpp"
+#include "track_edits.hpp"
 #include "tracker_archive.hpp"
 #include "workspace_input.hpp"
 #include "workspace_window.hpp"
@@ -387,6 +388,37 @@ TEST_F(SaveConflict, AFileThatCouldNotBeReadWhenItWasOpenedIsUncheckedButCanBeAg
     EXPECT_EQ(refused.conflicts.front().change, TargetChange::Unchecked);
     EXPECT_EQ(refused.conflicts.front().found, fileState(file)); // It can be read now, so this is a state to agree to.
     EXPECT_TRUE(save(refused.conflicts).saved);
+
+    // "Could not be checked" twice is not the same state twice.
+    const auto folder = path("folder.motrack");
+    ASSERT_TRUE(QDir().mkdir(folder));
+    const auto targets = std::make_shared<motrack::SaveTargets>();
+    targets->add(SaveTarget::Native, {.path = folder, .place = folder});
+    const auto again = motrack::writeNativeDocument(folder, session.document, nullptr, {}, {.targets = targets, .consent = {}});
+    ASSERT_EQ(again.conflicts.size(), 1U);
+    EXPECT_EQ(again.conflicts.front().change, TargetChange::Unchecked);
+}
+
+TEST_F(SaveConflict, ALateSaveOfAClosedProjectDoesNotCountForTheNextOne)
+{
+    const auto file = project();
+    motrack::DocumentSession session;
+    const auto open = [&]
+    {
+        const auto state = motrack::readSourceTarget(file, file);
+        session.replace(motrack::readWorkspaceDocument(file), file, motrack::DocumentSourceKind::Project, state);
+    };
+    open();
+    auto document = session.document;
+    const auto late = session.saveCheckpoint();
+    open();
+    motrack::TrackEdits edits;
+    ASSERT_TRUE(edits.setPointMassValue(document.project, 0, 9));
+    ASSERT_TRUE(motrack::writeNativeDocument(file, document, nullptr, {}, {.targets = late.targets, .consent = {}}).saved);
+    const auto next =
+        motrack::writeNativeDocument(file, session.document, nullptr, {}, {.targets = session.saveCheckpoint().targets, .consent = {}});
+    EXPECT_FALSE(next.saved);
+    EXPECT_EQ(next.conflicts.size(), 1U);
 }
 
 TEST_F(SaveConflict, APairChecksBothFilesBeforeItReplacesOne)
@@ -681,6 +713,9 @@ TEST_F(SaveConflict, LinksAndOtherSpellingsNameTheSameFile)
     changeOutside(file);
     EXPECT_EQ(session.native(spelled), SaveOutcome::Failed);
     EXPECT_EQ(session.native(spelled, session.conflicts), SaveOutcome::Saved);
+    ASSERT_TRUE(QFile::remove(file));
+    EXPECT_EQ(session.native(file), SaveOutcome::Failed); // Also when there is no file left to compare with.
+    EXPECT_EQ(session.native(file, session.conflicts), SaveOutcome::Saved);
 
     // Where names ignore case, another spelling is the same file and must be checked too.
     const auto upper = path("LAB-NATIVE.motrack");
@@ -780,6 +815,46 @@ TEST_F(SaveConflict, AnInterruptedSaveOfTheSessionIsNoChangeAfterItWasFinished)
     }
 }
 
+TEST_F(SaveConflict, AnInterruptedSaveThatIsGivenUpLeavesKnownFiles)
+{
+    // Save As over a pair that the session does not know. It is interrupted, and someone removes its record.
+    const auto standard = path("other.trk");
+    put(standard, bytes(path("lab.trk")));
+    put(path("other.motrack"), "unrelated");
+    Session session(path("lab.trk"));
+    ASSERT_EQ(session.pair(standard,
+                           {},
+                           [](auto progress)
+                           {
+                               if (progress == PairedSaveProgress::RecoveryRecorded)
+                                   throw std::runtime_error("Interrupted.");
+                           }),
+              SaveOutcome::Partial);
+    ASSERT_TRUE(QFile::remove(session.last.recoveryPath));
+    EXPECT_EQ(session.recover(), SaveOutcome::Recovered);
+    EXPECT_EQ(session.pair(standard), SaveOutcome::Saved);
+}
+
+TEST_F(SaveConflict, TheOldContentOfAReplacedFileIsAChange)
+{
+    const auto standard = path("lab.trk");
+    const auto old = bytes(standard);
+    Session session(standard);
+    session.setMass(5);
+    ASSERT_EQ(session.pair(standard,
+                           {},
+                           [](auto progress)
+                           {
+                               if (progress == PairedSaveProgress::StandardSaved)
+                                   throw std::runtime_error("Interrupted.");
+                           }),
+              SaveOutcome::Partial);
+    ASSERT_EQ(session.recover(), SaveOutcome::Recovered);
+    put(standard, old);
+    EXPECT_EQ(session.pair(standard), SaveOutcome::Failed);
+    expectConflict(session, SaveTarget::Tracker, standard, TargetChange::Changed, fileState(standard));
+}
+
 TEST_F(SaveConflict, FinishingAnotherSessionsInterruptedSaveDoesNotMakeItsWorkReplaceable)
 {
     const auto standard = path("lab.trk");
@@ -805,7 +880,9 @@ TEST_F(SaveConflict, FinishingAnotherSessionsInterruptedSaveDoesNotMakeItsWorkRe
 TEST_F(SaveConflict, AGroupKnowsWhatItsAdoptedDocumentsOpenedAndSaved)
 {
     const auto file = path("group.trz");
-    for (const int change : {0, 1, 2}) // Nothing, a save of the second member before it joined, or another program.
+    // Nothing, a save of the second member before it joined, a save of the first member, or another program. The last one
+    // leaves bytes after the archive, which the next round could not copy.
+    for (const int change : {0, 1, 3, 2})
     {
         SCOPED_TRACE(change);
         const auto archive = std::make_shared<const motrack::TrackerArchive>(motrack::TrackerArchive::open(file));
@@ -832,6 +909,11 @@ TEST_F(SaveConflict, AGroupKnowsWhatItsAdoptedDocumentsOpenedAndSaved)
         auto second = member("second.trk");
         // The first one saves somewhere else before. The group still saves to the archive that was opened.
         ASSERT_EQ(savePair(*first, path("elsewhere.trz")), SaveOutcome::Saved);
+        if (change == 3)
+        {
+            ASSERT_TRUE(first->history.setPointMassValue(first->document.project, 0, 8));
+            ASSERT_EQ(savePair(*first, file), SaveOutcome::Saved);
+        }
         motrack::ArchiveGroupSession group;
         (void)group.promote(first);
         if (change == 1)
@@ -847,6 +929,12 @@ TEST_F(SaveConflict, AGroupKnowsWhatItsAdoptedDocumentsOpenedAndSaved)
             motrack::writePairedArchiveGroup(file, request.snapshot, nullptr, {}, {.targets = request.checkpoint.group.targets});
         EXPECT_EQ(group.completePairedSave(request.checkpoint, result), change == 2 ? SaveOutcome::Failed : SaveOutcome::Saved);
         EXPECT_EQ(result.conflicts.size(), change == 2 ? 1U : 0U);
+        // The group itself never saved to the other file, so that one is as unknown as any other.
+        const auto elsewhere = path("elsewhere.trz");
+        changeOutside(elsewhere);
+        const auto copy = group.prepareSave();
+        EXPECT_TRUE(motrack::writePairedArchiveGroup(elsewhere, copy.snapshot, nullptr, {}, {.targets = copy.checkpoint.group.targets})
+                        .conflicts.empty());
     }
 }
 
@@ -995,6 +1083,13 @@ TEST_F(SaveConflict, AnEditorNamesTheFileAndWhatHappenedToIt)
     EXPECT_TRUE(message().contains("lab.trk has changed since")) << message().toStdString();
     EXPECT_TRUE(window.isWindowModified());
     EXPECT_FALSE(QFile::exists(path("lab.motrack")));
+
+    const auto archive = path("one.trz");
+    ASSERT_TRUE(QFile::copy(QString::fromUtf8(MOTRACK_FIXTURES) + "/archive.trz", archive));
+    ASSERT_TRUE(window.loadProject(archive));
+    changeOutside(archive);
+    EXPECT_FALSE(window.saveTrackerProject(archive));
+    EXPECT_TRUE(message().contains("one.trz has changed since")) << message().toStdString();
 }
 
 TEST_F(SaveConflict, ABoundPairReportsBothFiles)
