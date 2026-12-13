@@ -367,18 +367,20 @@
     <message><source>This save replaced no file. To keep your work, save it under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Šī saglabāšana neaizstāja nevienu failu. Lai paturētu savu darbu, saglabājiet to ar citu nosaukumu.</translation></message>
     <message><source>This save replaced no file. To keep your work, use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Šī saglabāšana neaizstāja nevienu failu. Lai paturētu savu darbu, izmantojiet komandu Saglabāt Tracker projektu… ar citu nosaukumu.</translation></message>
     <message><source>Another window or an earlier session left an interrupted save of %1. Finishing it restores that work, and saving then replaces it with your current edits. To keep both, cancel and use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Cits logs vai agrāka sesija atstāja pārtrauktu faila %1 saglabāšanu. To pabeidzot, šis darbs tiek atjaunots, un pēc tam saglabāšana to aizstāj ar jūsu pašreizējiem labojumiem. Lai paturētu abus, atceliet un izmantojiet komandu Saglabāt Tracker projektu… ar citu nosaukumu.</translation></message>
-    <message><source>%1 was changed by another window or program since you opened it.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was deleted or moved since you opened it.</source><translation type="unfinished"></translation></message>
-    <message><source>MoTrack cannot read %1, so it cannot check whether it has newer work.</source><translation type="unfinished"></translation></message>
-    <message><source>Save your work under another name.</source><translation type="unfinished"></translation></message>
-    <message><source>Replacing it loses those changes.</source><translation type="unfinished"></translation></message>
-    <message><source>Replacing them loses those changes.</source><translation type="unfinished"></translation></message>
-    <message><source>Save it there again?</source><translation type="unfinished"></translation></message>
-    <message><source>Save as…</source><translation type="unfinished"></translation></message>
-    <message><source>Try again</source><translation type="unfinished"></translation></message>
-    <message><source>Replace</source><translation type="unfinished"></translation></message>
-    <message><source>Save</source><translation type="unfinished"></translation></message>
-    <message><source>Project changed elsewhere</source><translation type="unfinished"></translation></message>
+    <message><source>%1 was changed by another window or program since you opened it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Kopš %1 atvēršanas to ir mainījis cits logs vai cita programma.</translation></message>
+    <message><source>%1 was deleted or moved since you opened it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Kopš %1 atvēršanas tas ir izdzēsts vai pārvietots.</translation></message>
+    <message><source>MoTrack cannot read %1, so it cannot check whether it has newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack nevar nolasīt %1, tāpēc nevar pārbaudīt, vai tajā ir jaunāks darbs.</translation></message>
+    <message><source>Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Saglabājiet savu darbu ar citu nosaukumu.</translation></message>
+    <message><source>Replacing it loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">To aizstājot, šīs izmaiņas tiks zaudētas.</translation></message>
+    <message><source>Replacing them loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tos aizstājot, šīs izmaiņas tiks zaudētas.</translation></message>
+    <message><source>Save it there again?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Vai saglabāt to tur vēlreiz?</translation></message>
+    <message><source>Save as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Saglabāt kā…</translation></message>
+    <message><source>Try again</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Mēģināt vēlreiz</translation></message>
+    <message><source>Replace</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Aizstāt</translation></message>
+    <message><source>Save</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Saglabāt</translation></message>
+    <message><source>Project changed elsewhere</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Projekts mainīts citur</translation></message>
+    <message><source>MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack nevarēja pārbaudīt %1 atvēršanas brīdī, tāpēc nezina, vai tajā ir jaunāks darbs.</translation></message>
+    <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Aizstājot %1, šīs izmaiņas tiks zaudētas.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

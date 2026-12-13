@@ -367,18 +367,20 @@
     <message><source>This save replaced no file. To keep your work, save it under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Lần lưu này không thay thế tệp nào. Để giữ lại công việc của bạn, hãy lưu dưới tên khác.</translation></message>
     <message><source>This save replaced no file. To keep your work, use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Lần lưu này không thay thế tệp nào. Để giữ lại công việc của bạn, hãy dùng Lưu dự án Tracker… với tên khác.</translation></message>
     <message><source>Another window or an earlier session left an interrupted save of %1. Finishing it restores that work, and saving then replaces it with your current edits. To keep both, cancel and use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Một cửa sổ khác hoặc phiên làm việc trước đã để lại một lần lưu %1 bị gián đoạn. Hoàn tất lần lưu đó sẽ khôi phục công việc ấy, rồi việc lưu tiếp theo sẽ thay thế nó bằng các chỉnh sửa hiện tại của bạn. Để giữ cả hai, hãy hủy và dùng Lưu dự án Tracker… với tên khác.</translation></message>
-    <message><source>%1 was changed by another window or program since you opened it.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was deleted or moved since you opened it.</source><translation type="unfinished"></translation></message>
-    <message><source>MoTrack cannot read %1, so it cannot check whether it has newer work.</source><translation type="unfinished"></translation></message>
-    <message><source>Save your work under another name.</source><translation type="unfinished"></translation></message>
-    <message><source>Replacing it loses those changes.</source><translation type="unfinished"></translation></message>
-    <message><source>Replacing them loses those changes.</source><translation type="unfinished"></translation></message>
-    <message><source>Save it there again?</source><translation type="unfinished"></translation></message>
-    <message><source>Save as…</source><translation type="unfinished"></translation></message>
-    <message><source>Try again</source><translation type="unfinished"></translation></message>
-    <message><source>Replace</source><translation type="unfinished"></translation></message>
-    <message><source>Save</source><translation type="unfinished"></translation></message>
-    <message><source>Project changed elsewhere</source><translation type="unfinished"></translation></message>
+    <message><source>%1 was changed by another window or program since you opened it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 đã bị một cửa sổ hoặc chương trình khác thay đổi sau khi bạn mở.</translation></message>
+    <message><source>%1 was deleted or moved since you opened it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 đã bị xóa hoặc di chuyển sau khi bạn mở.</translation></message>
+    <message><source>MoTrack cannot read %1, so it cannot check whether it has newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack không thể đọc %1 nên không thể kiểm tra xem tệp có chứa nội dung mới hơn hay không.</translation></message>
+    <message><source>Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Hãy lưu nội dung của bạn bằng tên khác.</translation></message>
+    <message><source>Replacing it loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Nếu thay thế tệp này, các thay đổi đó sẽ bị mất.</translation></message>
+    <message><source>Replacing them loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Nếu thay thế các tệp này, các thay đổi đó sẽ bị mất.</translation></message>
+    <message><source>Save it there again?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Lưu lại tệp vào vị trí đó?</translation></message>
+    <message><source>Save as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Lưu thành…</translation></message>
+    <message><source>Try again</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Thử lại</translation></message>
+    <message><source>Replace</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Thay thế</translation></message>
+    <message><source>Save</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Lưu</translation></message>
+    <message><source>Project changed elsewhere</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Dự án đã bị thay đổi ở nơi khác</translation></message>
+    <message><source>MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack không thể kiểm tra %1 khi mở nên không biết tệp có chứa nội dung mới hơn hay không.</translation></message>
+    <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Nếu thay thế %1, các thay đổi đó sẽ bị mất.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

@@ -367,18 +367,20 @@
     <message><source>This save replaced no file. To keep your work, save it under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">שמירה זו לא החליפה אף קובץ. כדי לשמור על עבודתך, שמור אותה בשם אחר.</translation></message>
     <message><source>This save replaced no file. To keep your work, use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">שמירה זו לא החליפה אף קובץ. כדי לשמור על עבודתך, השתמש ב"שמור פרויקט Tracker…" עם שם אחר.</translation></message>
     <message><source>Another window or an earlier session left an interrupted save of %1. Finishing it restores that work, and saving then replaces it with your current edits. To keep both, cancel and use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">חלון אחר או הפעלה קודמת השאירו שמירה שנקטעה של %1. השלמתה משחזרת את העבודה ההיא, והשמירה שלאחריה מחליפה אותה בעריכות הנוכחיות שלך. כדי לשמור על שתיהן, בטל והשתמש ב"שמור פרויקט Tracker…" עם שם אחר.</translation></message>
-    <message><source>%1 was changed by another window or program since you opened it.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was deleted or moved since you opened it.</source><translation type="unfinished"></translation></message>
-    <message><source>MoTrack cannot read %1, so it cannot check whether it has newer work.</source><translation type="unfinished"></translation></message>
-    <message><source>Save your work under another name.</source><translation type="unfinished"></translation></message>
-    <message><source>Replacing it loses those changes.</source><translation type="unfinished"></translation></message>
-    <message><source>Replacing them loses those changes.</source><translation type="unfinished"></translation></message>
-    <message><source>Save it there again?</source><translation type="unfinished"></translation></message>
-    <message><source>Save as…</source><translation type="unfinished"></translation></message>
-    <message><source>Try again</source><translation type="unfinished"></translation></message>
-    <message><source>Replace</source><translation type="unfinished"></translation></message>
-    <message><source>Save</source><translation type="unfinished"></translation></message>
-    <message><source>Project changed elsewhere</source><translation type="unfinished"></translation></message>
+    <message><source>%1 was changed by another window or program since you opened it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">חלון אחר או תוכנית אחרת שינו את %1 מאז שפתחת אותו.</translation></message>
+    <message><source>%1 was deleted or moved since you opened it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 נמחק או הועבר מאז שפתחת אותו.</translation></message>
+    <message><source>MoTrack cannot read %1, so it cannot check whether it has newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack אינו יכול לקרוא את %1, ולכן אינו יכול לבדוק אם יש בו עבודה חדשה יותר.</translation></message>
+    <message><source>Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">יש לשמור את העבודה בשם אחר.</translation></message>
+    <message><source>Replacing it loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">החלפתו תגרום לאובדן השינויים האלה.</translation></message>
+    <message><source>Replacing them loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">החלפתם תגרום לאובדן השינויים האלה.</translation></message>
+    <message><source>Save it there again?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">לשמור אותו שם שוב?</translation></message>
+    <message><source>Save as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">שמירה בשם…</translation></message>
+    <message><source>Try again</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ניסיון חוזר</translation></message>
+    <message><source>Replace</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">החלפה</translation></message>
+    <message><source>Save</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">שמירה</translation></message>
+    <message><source>Project changed elsewhere</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">הפרויקט השתנה במקום אחר</translation></message>
+    <message><source>MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack לא הצליח לבדוק את %1 בעת פתיחתו, ולכן אינו יודע אם יש בו עבודה חדשה יותר.</translation></message>
+    <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">החלפת %1 תגרום לאובדן השינויים האלה.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

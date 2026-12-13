@@ -367,18 +367,20 @@
     <message><source>This save replaced no file. To keep your work, save it under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Denne gemning erstattede ingen fil. Gem dit arbejde under et andet navn for at beholde det.</translation></message>
     <message><source>This save replaced no file. To keep your work, use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Denne gemning erstattede ingen fil. Brug “Gem Tracker-projekt…” med et andet navn for at beholde dit arbejde.</translation></message>
     <message><source>Another window or an earlier session left an interrupted save of %1. Finishing it restores that work, and saving then replaces it with your current edits. To keep both, cancel and use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Et andet vindue eller en tidligere session efterlod en afbrudt gemning af %1. Når den afsluttes, gendannes det arbejde, og når du derefter gemmer, erstattes det af dine aktuelle ændringer. Annuller, og brug “Gem Tracker-projekt…” med et andet navn for at beholde begge dele.</translation></message>
-    <message><source>%1 was changed by another window or program since you opened it.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was deleted or moved since you opened it.</source><translation type="unfinished"></translation></message>
-    <message><source>MoTrack cannot read %1, so it cannot check whether it has newer work.</source><translation type="unfinished"></translation></message>
-    <message><source>Save your work under another name.</source><translation type="unfinished"></translation></message>
-    <message><source>Replacing it loses those changes.</source><translation type="unfinished"></translation></message>
-    <message><source>Replacing them loses those changes.</source><translation type="unfinished"></translation></message>
-    <message><source>Save it there again?</source><translation type="unfinished"></translation></message>
-    <message><source>Save as…</source><translation type="unfinished"></translation></message>
-    <message><source>Try again</source><translation type="unfinished"></translation></message>
-    <message><source>Replace</source><translation type="unfinished"></translation></message>
-    <message><source>Save</source><translation type="unfinished"></translation></message>
-    <message><source>Project changed elsewhere</source><translation type="unfinished"></translation></message>
+    <message><source>%1 was changed by another window or program since you opened it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 er blevet ændret af et andet vindue eller program, siden du åbnede filen.</translation></message>
+    <message><source>%1 was deleted or moved since you opened it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 er blevet slettet eller flyttet, siden du åbnede filen.</translation></message>
+    <message><source>MoTrack cannot read %1, so it cannot check whether it has newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack kan ikke læse %1 og kan derfor ikke kontrollere, om filen har nyere arbejde.</translation></message>
+    <message><source>Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Gem dit arbejde under et andet navn.</translation></message>
+    <message><source>Replacing it loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Hvis du erstatter filen, går disse ændringer tabt.</translation></message>
+    <message><source>Replacing them loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Hvis du erstatter dem, går disse ændringer tabt.</translation></message>
+    <message><source>Save it there again?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Vil du gemme den der igen?</translation></message>
+    <message><source>Save as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Gem som…</translation></message>
+    <message><source>Try again</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Prøv igen</translation></message>
+    <message><source>Replace</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Erstat</translation></message>
+    <message><source>Save</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Gem</translation></message>
+    <message><source>Project changed elsewhere</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Projektet er ændret et andet sted</translation></message>
+    <message><source>MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack kunne ikke kontrollere %1, da filen blev åbnet, og ved derfor ikke, om den har nyere arbejde.</translation></message>
+    <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Hvis du erstatter %1, går disse ændringer tabt.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

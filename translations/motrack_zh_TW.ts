@@ -367,18 +367,20 @@
     <message><source>This save replaced no file. To keep your work, save it under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此次儲存未取代任何檔案。若要保留您的工作，請以其他名稱儲存。</translation></message>
     <message><source>This save replaced no file. To keep your work, use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此次儲存未取代任何檔案。若要保留您的工作，請使用「儲存 Tracker 專案…」並選擇其他名稱。</translation></message>
     <message><source>Another window or an earlier session left an interrupted save of %1. Finishing it restores that work, and saving then replaces it with your current edits. To keep both, cancel and use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">另一個視窗或先前的工作階段留下了 %1 的中斷儲存。完成該儲存會還原那些工作，隨後的儲存會以您目前的編輯取代它。若要同時保留兩者，請取消，然後使用「儲存 Tracker 專案…」並選擇其他名稱。</translation></message>
-    <message><source>%1 was changed by another window or program since you opened it.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was deleted or moved since you opened it.</source><translation type="unfinished"></translation></message>
-    <message><source>MoTrack cannot read %1, so it cannot check whether it has newer work.</source><translation type="unfinished"></translation></message>
-    <message><source>Save your work under another name.</source><translation type="unfinished"></translation></message>
-    <message><source>Replacing it loses those changes.</source><translation type="unfinished"></translation></message>
-    <message><source>Replacing them loses those changes.</source><translation type="unfinished"></translation></message>
-    <message><source>Save it there again?</source><translation type="unfinished"></translation></message>
-    <message><source>Save as…</source><translation type="unfinished"></translation></message>
-    <message><source>Try again</source><translation type="unfinished"></translation></message>
-    <message><source>Replace</source><translation type="unfinished"></translation></message>
-    <message><source>Save</source><translation type="unfinished"></translation></message>
-    <message><source>Project changed elsewhere</source><translation type="unfinished"></translation></message>
+    <message><source>%1 was changed by another window or program since you opened it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">自您開啟 %1 以來，它已被其他視窗或程式變更。</translation></message>
+    <message><source>%1 was deleted or moved since you opened it.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">自您開啟 %1 以來，它已被刪除或移動。</translation></message>
+    <message><source>MoTrack cannot read %1, so it cannot check whether it has newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack 無法讀取 %1，因此無法檢查其中是否有較新的工作內容。</translation></message>
+    <message><source>Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">請以其他名稱儲存您的工作。</translation></message>
+    <message><source>Replacing it loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">取代它將遺失這些變更。</translation></message>
+    <message><source>Replacing them loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">取代這些檔案將遺失這些變更。</translation></message>
+    <message><source>Save it there again?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">要在原位置重新儲存嗎？</translation></message>
+    <message><source>Save as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">另存新檔…</translation></message>
+    <message><source>Try again</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">重試</translation></message>
+    <message><source>Replace</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">取代</translation></message>
+    <message><source>Save</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">儲存</translation></message>
+    <message><source>Project changed elsewhere</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">專案已在別處變更</translation></message>
+    <message><source>MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack 在開啟 %1 時無法檢查它，因此不知道其中是否有較新的工作內容。</translation></message>
+    <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">取代 %1 將遺失這些變更。</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

@@ -2640,31 +2640,45 @@ bool MainWindow::saveOrAsk(bool paired, const std::function<bool()>& save)
         {
             return std::ranges::contains(refused, change, &TargetConflict::change);
         };
+        const auto unreadable = [](const TargetConflict& conflict)
+        {
+            return conflict.found.kind == TargetState::Kind::Unchecked;
+        };
         QStringList text;
+        QStringList changed;
         for (const auto& conflict : refused)
         {
             const auto name = QFileInfo(conflict.path).fileName();
-            text.push_back(conflict.change == TargetChange::Changed
-                               ? tr("%1 was changed by another window or program since you opened it.").arg(name)
-                           : conflict.change == TargetChange::Deleted
-                               ? tr("%1 was deleted or moved since you opened it.").arg(name)
-                               : tr("MoTrack cannot read %1, so it cannot check whether it has newer work.").arg(name));
+            if (conflict.change == TargetChange::Changed)
+                changed.push_back(name);
+            text.push_back(
+                conflict.change == TargetChange::Changed ? tr("%1 was changed by another window or program since you opened it.").arg(name)
+                : conflict.change == TargetChange::Deleted ? tr("%1 was deleted or moved since you opened it.").arg(name)
+                : unreadable(conflict)
+                    ? tr("MoTrack cannot read %1, so it cannot check whether it has newer work.").arg(name)
+                    : tr("MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.").arg(name));
         }
         // Nobody can say what would be lost in a file that cannot be read, so that one is never replaced.
         const bool replaceable = !has(TargetChange::Unchecked);
+        // A file that could not be read when it was opened stays unknown, so another try cannot help.
+        const bool retry =
+            !replaceable && std::ranges::all_of(refused,
+                                                [&unreadable](const auto& conflict)
+                                                { return conflict.change != TargetChange::Unchecked || unreadable(conflict); });
         const bool loses = has(TargetChange::Changed);
         if (!replaceable)
             text.push_back(tr("Save your work under another name."));
         else if (loses)
-            text.push_back(std::ranges::count(refused, TargetChange::Changed, &TargetConflict::change) == 1
-                               ? tr("Replacing it loses those changes.")
-                               : tr("Replacing them loses those changes."));
+            text.push_back(refused.size() == 1   ? tr("Replacing it loses those changes.")
+                           : changed.size() == 1 ? tr("Replacing %1 loses those changes.").arg(changed.front())
+                                                 : tr("Replacing them loses those changes."));
         else
             text.push_back(tr("Save it there again?"));
         const auto checkpoint = viewCheckpoint();
         std::vector<std::pair<QMessageBox::StandardButton, QString>> labels{{QMessageBox::Save, tr("Save as…")}};
-        const auto again = replaceable ? QMessageBox::Yes : QMessageBox::Retry;
-        labels.emplace_back(again, !replaceable ? tr("Try again") : loses ? tr("Replace") : tr("Save"));
+        const auto again = replaceable ? QMessageBox::Yes : retry ? QMessageBox::Retry : QMessageBox::NoButton;
+        if (again != QMessageBox::NoButton)
+            labels.emplace_back(again, retry ? tr("Try again") : loses ? tr("Replace") : tr("Save"));
         const auto choice = askSaveQuestion(this,
                                             tr("Project changed elsewhere"),
                                             text.join(' '),
@@ -2676,7 +2690,7 @@ bool MainWindow::saveOrAsk(bool paired, const std::function<bool()>& save)
             return false;
         if (choice == QMessageBox::Save)
             return paired ? chooseTrackerPath() : chooseWorkspacePath();
-        if (choice != again)
+        if (choice == QMessageBox::Cancel || choice != again)
             return false;
         if (replaceable)
             m_SaveConsent = refused;
@@ -2901,8 +2915,11 @@ bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path, bool nameCho
         return false;
     // A repeated save must not finish another interrupted save, which nobody asked about.
     return saveOrAsk(true,
-                     [this, destination, recovery, nameChosen]
-                     { return saveTrackerProject(destination, recovery && !viewRecoveryPath().isEmpty(), nameChosen); });
+                     [this, destination, recovery, nameChosen, agreed = current.recoveryTransactions]
+                     {
+                         const bool sameSave = viewCheckpoint().recoveryTransactions == agreed;
+                         return saveTrackerProject(destination, recovery && sameSave, nameChosen);
+                     });
 }
 
 bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending, bool nameChosen)

@@ -121,8 +121,8 @@ instead of offering its numbered sequence ([#256](https://github.com/mgradwohl/M
 use **Open images…** for a sequence. MoTrack has no single-instance mode, as in Tracker: on Windows and
 Linux each double-clicked file starts another MoTrack window, while macOS sends it to the running one.
 Separate windows never share edits. If a project file was changed, deleted or cannot be read since a window opened or
-last saved it, saving there is refused and nothing is replaced. The window keeps its changes, and you can save them
-under another name ([#255](https://github.com/mgradwohl/MoTrack/issues/255)).
+last saved it, **Save** asks first and replaces nothing without your answer
+([how it asks](#save-a-tracker-project-and-its-motrack-companion), [#255](https://github.com/mgradwohl/MoTrack/issues/255)).
 
 Choose Tracks → New vector to create an independent vector track, or select an imported vector in the toolbar. Shift-click the tail, then Shift-click the tip to create or replace its arrow on the current frame and advance one clip step. Escape cancels a pending tail; switching frames, tracks, or tools also cancels it. Shift+Enter copies the preceding arrow to the current frame. Rename track, Delete track, Delete mark on this frame, and Undo/Redo work with vectors as well as point masses. Vector tails and components are saved in image pixels and survive reopening a `.motrack` project. Motion plots and measurement CSV export still cover point masses; dependent vector sums are not yet supported.
 
@@ -206,8 +206,13 @@ first. If interruption leaves one file unfinished, the next save offers to finis
 then write your current edits. Changes made by another program are preserved and reported as a
 conflict. Recovery never marks newer edits saved without writing them to both files.
 
-If another window or program changed the file since you opened it, Save asks before it replaces anything: **Replace** loses
-those changes, **Save as…** keeps both, and **Cancel** writes nothing.
+If a project file is not as the window last opened or saved it, Save asks before it replaces anything:
+
+- **Changed by another window or program:** **Replace** loses those changes, and **Save as…** keeps both.
+- **Deleted or moved:** **Save** writes it there again.
+- **Cannot be read:** **Try again** checks it once more. MoTrack never replaces such a file, but **Save as…** works.
+
+**Cancel** writes nothing, and the window keeps its changes.
 
 This workflow currently covers audited media-free and local-image experiments, plus complete-group
 updates to existing image/MOV archives. The movie writer supports mass, mark and clip-range edits in
