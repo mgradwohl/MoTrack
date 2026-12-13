@@ -154,6 +154,7 @@ class TrackerArchive
     /// Maps references to the identities of extracted members; unresolved references become empty and are never
     /// looked up on disk. Throws ProjectError when a reference names a skipped unsafe member. A reference that
     /// differs from a stored name only in Unicode normalization resolves here, though Tracker would not find it.
+    /// An empty `projectMember` means the references of a MoTrack project: one that names a member is kept as it is.
     [[nodiscard]] std::vector<std::string> resolvedMedia(const std::vector<std::string>& references, const QString& projectMember) const;
     /// `resolvedMedia` for the references of a reduced project, in place.
     void resolveMedia(LegacyProject& project, const QString& projectMember) const;
