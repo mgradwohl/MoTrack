@@ -158,13 +158,16 @@ BundleContents readBundleMembers(const QString& path, const QString& archivePath
 /// Bounds for `newerBundleError`, which looks at files that this build cannot read. They leave room for newer versions.
 constexpr int MAX_NEWER_ENTRIES = 65536;
 constexpr qint64 MAX_NEWER_DIRECTORY_BYTES = qint64{16} * 1024 * 1024;
+/// Compressed data can be longer than its content, without end: deflate allows any number of empty blocks.
+constexpr qint64 MAX_NEWER_JSON_INPUT_BYTES = MAX_WORKSPACE_JSON_BYTES + (qint64{16} * 1024 * 1024);
 
 /// A file for libarchive, which loads a ZIP's whole directory into memory before it returns the first entry. `remaining`
-/// bounds what it can read until then, and so the memory, whatever the size of the file.
+/// bounds what it can read until then, and so the memory, and later what it can read for project.json.
 struct BoundedInput
 {
     QFile file;
     std::optional<qint64> remaining;
+    const std::atomic_bool* cancelled = nullptr;
     std::array<char, 4096> buffer{};
 };
 
@@ -172,7 +175,7 @@ la_ssize_t readBounded(archive*, void* context, const void** data)
 {
     auto& input = *static_cast<BoundedInput*>(context);
     const auto count = input.file.read(input.buffer.data(), static_cast<qint64>(input.buffer.size()));
-    if (count < 0)
+    if (count < 0 || (input.cancelled && *input.cancelled))
     {
         return -1;
     }
@@ -203,7 +206,7 @@ la_int64_t seekBounded(archive*, void* context, la_int64_t offset, int whence)
 std::optional<QByteArray> projectJsonOf(const QString& path, const std::atomic_bool* cancelled)
 {
     const ScopedUtf8ThreadLocale utf8Names;
-    BoundedInput input{.file = QFile(path), .remaining = MAX_NEWER_DIRECTORY_BYTES};
+    BoundedInput input{.file = QFile(path), .remaining = MAX_NEWER_DIRECTORY_BYTES, .cancelled = cancelled};
     const std::unique_ptr<archive, decltype(&archive_read_free)> reader(archive_read_new(), &archive_read_free);
     if (!input.file.open(QIODevice::ReadOnly) || !reader || archive_read_support_format_zip_seekable(reader.get()) != ARCHIVE_OK ||
         // By default on macOS, libarchive would unpack Finder metadata for each entry, without any of the limits here.
@@ -239,6 +242,7 @@ std::optional<QByteArray> projectJsonOf(const QString& path, const std::atomic_b
             return std::nullopt;
         }
         json.emplace();
+        input.remaining = MAX_NEWER_JSON_INPUT_BYTES;
         std::array<char, BLOCK_BYTES> buffer{};
         for (;;)
         {

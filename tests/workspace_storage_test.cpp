@@ -245,7 +245,9 @@ TEST(WorkspaceStorage, NamesANewerMoTrackForABundleLargerThanThisVersionReads)
     {
         // A hole before the ZIP. Readers of ZIP files accept bytes before the first entry.
         QFile file(path);
-        ASSERT_TRUE(file.open(QIODevice::WriteOnly) && file.write("PK") == 2 && file.seek(qint64{700} * 1024 * 1024));
+        // The file keeps its size from the write before, because NTFS writes the whole hole each time.
+        constexpr qint64 HOLE = qint64{700} * 1024 * 1024;
+        ASSERT_TRUE(file.open(QIODevice::ReadWrite) && file.write("PK") == 2 && file.resize(HOLE) && file.seek(HOLE));
         const auto zip = motrack::test::storedArchiveBytes({{.name = "project.json", .bytes = json}, {.name = other, .bytes = "data"}});
         ASSERT_EQ(file.write(zip), zip.size());
     };
@@ -276,5 +278,40 @@ TEST(WorkspaceStorage, DoesNotReadAProjectJsonThatIsTooLargeForItsVersion)
     };
     EXPECT_EQ(read(motrack::MAX_WORKSPACE_JSON_BYTES), NEWER);
     EXPECT_EQ(read(motrack::MAX_WORKSPACE_JSON_BYTES + 1), INVALID);
+}
+
+TEST(WorkspaceStorage, BoundsTheCompressedInputOfAProjectJson)
+{
+    // Deflate data can have any number of empty blocks. They give no output, so the limit of the content does not help.
+    const auto json = claim("8");
+    const auto stored = motrack::test::storedArchiveBytes({{.name = "project.json", .bytes = json}});
+    const auto content = stored.indexOf(json);
+    const auto little = [](quint32 value, int bytes)
+    {
+        QByteArray result;
+        for (int index = 0; index < bytes; ++index)
+        {
+            result.append(static_cast<char>((value >> (8 * index)) & 0xffU));
+        }
+        return result;
+    };
+    const auto with = [&](qsizetype emptyBytes)
+    {
+        const auto size = static_cast<quint32>(json.size());
+        const auto data = QByteArray::fromHex("000000ffff").repeated(emptyBytes / 5) + QByteArray(1, '\x01') + little(size, 2) +
+                          little(size ^ 0xffffU, 2) + json;
+        auto zip = stored;
+        zip.replace(content, json.size(), data);
+        const auto compressed = little(static_cast<quint32>(data.size()), 4);
+        const auto central = content + data.size();
+        zip.replace(8, 2, little(8, 2)).replace(18, 4, compressed);
+        zip.replace(central + 10, 2, little(8, 2)).replace(central + 20, 4, compressed);
+        zip.replace(zip.size() - 6, 4, little(static_cast<quint32>(central), 4));
+        return bundleRefusal(zip);
+    };
+    constexpr qsizetype MEBIBYTE = qsizetype{1024} * 1024;
+    EXPECT_EQ(with(0), NEWER);
+    EXPECT_EQ(with(140 * MEBIBYTE), NEWER);
+    EXPECT_EQ(with(150 * MEBIBYTE), INVALID);
 }
 } // namespace
