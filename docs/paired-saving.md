@@ -1,5 +1,9 @@
 # Standard and native paired saving
 
+**The application no longer starts paired saves** ([#469](https://github.com/mgradwohl/MoTrack/issues/469)): Save writes
+only a `.motrack`. It still finishes a paired save that an earlier version left interrupted. The rest goes with
+[#471](https://github.com/mgradwohl/MoTrack/issues/471).
+
 Status: the internal paired writer, explicit recovery adapter, per-output session checkpoints and
 desktop paired Save/recovery controls are merged. Final session revision 58540b7 passed all six
 checks and review in [PR #126](https://github.com/mgradwohl/MoTrack/pull/126),

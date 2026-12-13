@@ -314,6 +314,7 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
     if (outcome == SaveOutcome::Failed || outcome == SaveOutcome::Replaced || outcome == SaveOutcome::Superseded)
     {
         m_RefusedTargets = paired ? result.pair.conflicts : result.native.conflicts;
+        m_InterruptedSave = !paired && result.conflict == SaveDestinationConflict::PendingRecovery ? path : QString{};
         const auto refusal =
             result.refusal ? LostDataText::refusedDestination(*result.refusal, path) : LostDataText::pairedRefusal(result.pair);
         statusBar()->showMessage(
@@ -321,7 +322,8 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
             : !result.native.conflicts.empty() ? changedTargets(result.native.conflicts, false)
             : !result.pair.conflicts.empty()   ? changedTargets(result.pair.conflicts, true)
             : result.conflict == SaveDestinationConflict::PendingRecovery
-                ? tr("An interrupted paired save needs recovery. Use Save Tracker project for this destination, or save a copy elsewhere.")
+                ? tr("An earlier save of %1 was interrupted. Save your work under another name, or use Save to finish that one first.")
+                      .arg(QFileInfo(path).fileName())
             : result.conflict == SaveDestinationConflict::Busy
                 ? tr("Another save is using this destination. Wait for it to finish and retry, or save a copy elsewhere.")
             : cancelled ? (recovering ? tr("Interrupted save recovered. Saving the current edits was canceled.")

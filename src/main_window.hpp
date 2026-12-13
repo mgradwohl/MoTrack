@@ -76,15 +76,17 @@ class MainWindow final : public QMainWindow
     void commitTypedInput();
     bool saveTrackerProject(const QString& path, bool recoverPending = false, bool nameChosen = false);
     /// Save Tracker project… in a workspace: asks for a name and writes only the Tracker file (#469). The project stays as
-    /// it is, with its unsaved changes. Asks again after a name that it cannot use.
-    bool exportTrackerFile();
+    /// it is, with its unsaved changes. Asks again after a name that it cannot use. `again`: write this file, which the
+    /// project wrote before, without asking for a name.
+    bool exportTrackerFile(const QString& again = {});
     /// A Tracker file that exportTrackerFile wrote, and the revision of each experiment in it.
     struct ExportedTracker
     {
         QString path;
         QHash<QUuid, std::uint64_t> revisions;
     };
-    void setTrackerExported(std::function<void(const ExportedTracker&)> exported);
+    /// `last`: the file that the project wrote last, if it is still there.
+    void setTrackerExported(std::function<void(const ExportedTracker&)> exported, std::function<QString()> last);
     bool exportTrackerArchive(const QString& path);
     /// Shared services outlive every borrowing view; default construction creates one workspace owner.
     [[nodiscard]] WorkspaceServices& executionServices();
@@ -165,6 +167,9 @@ class MainWindow final : public QMainWindow
     /// Runs `save`. When it was refused because a file is not as this session knows it, asks what to do, and repeats it
     /// with the user's consent or saves under another name. `paired`: what that other name is for.
     bool saveOrAsk(bool paired, const std::function<bool()>& save);
+    /// Finishes the save of both files that keeps `path` from being saved, as MoTrack left it or an earlier version did. The
+    /// project here stays as it is, and what comes into its files counts as a change by somebody else.
+    bool finishInterruptedSave(const QString& path);
     /// Yes: replace these files, or write deleted ones again. Retry: check them again. Save: use another name.
     QMessageBox::StandardButton askAboutChangedFiles(const std::vector<TargetConflict>& refused);
     /// One attempt. `consent`: what the user agreed to replace. Nothing if the window or its project is gone.
@@ -176,6 +181,9 @@ class MainWindow final : public QMainWindow
     /// Why the last save was refused, until `saveOrAsk` asks about it.
     std::vector<TargetConflict> m_RefusedTargets;
     std::function<void(const ExportedTracker&)> m_TrackerExported;
+    std::function<QString()> m_LastExport;
+    /// The file of the last save that was refused because an earlier, interrupted one has to be finished first.
+    QString m_InterruptedSave;
     /// What the user agreed to replace. The next save uses it up.
     std::vector<TargetConflict> m_SaveConsent;
     /// `withheld`: tracks with lost data that the file leaves out, which only the window can report.

@@ -995,6 +995,33 @@ TEST(WorkspaceShell, LaterClosePromptCannotDiscardAnEarlierSourcesNewerEdits)
     EXPECT_DOUBLE_EQ(motrack::test::reduced(window.context()->session().project(first)).pointMasses.front().mass, 12);
 }
 
+TEST(WorkspaceShell, SaveAllSavesATrackerFileAndTheMoTrackFileWithItsNameSeparately)
+{
+    QTemporaryDir temporary;
+    const auto path = temporary.filePath("group.trz");
+    const auto native = temporary.filePath("group.motrack");
+    ASSERT_TRUE(QFile::copy(fixture("linked-images/multitab-images.trz"), path));
+    motrack::writeArchiveGroup(native, motrack::prepareWorkspaceInput(path).group->prepareSave().snapshot);
+    motrack::WorkspaceWindow window;
+    window.show();
+    ASSERT_TRUE(openProject(window, native));
+    ASSERT_TRUE(editMass(window, 7));
+    window.setCompanionQuestion(false);
+    ASSERT_TRUE(openProject(window, path));
+    ASSERT_TRUE(editMass(window, 9));
+    const motrack::test::AcceptOfferedNames names;
+    ASSERT_TRUE(window.saveAll()) << window.statusBar()->currentMessage().toStdString();
+    EXPECT_EQ(names.names, QStringList{"group (2).motrack"});
+    const auto mass = [](const QString& file)
+    {
+        return motrack::test::reduced(motrack::readArchiveGroup(file).members.front().document.project).pointMasses.front().mass;
+    };
+    EXPECT_DOUBLE_EQ(mass(native), 7);
+    EXPECT_DOUBLE_EQ(mass(temporary.filePath("group (2).motrack")), 9);
+    // The tab has the name of the file that its project is saved in.
+    EXPECT_TRUE(tabs(window)->tabText(tabs(window)->currentIndex()).contains("group (2).motrack"));
+}
+
 TEST(WorkspaceShell, SaveAllRefusesTwoModifiedSourcesThatShareAFile)
 {
     QTemporaryDir temporary;

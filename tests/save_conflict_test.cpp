@@ -30,6 +30,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QHash>
 #include <QLocale>
 #include <QMessageBox>
 #include <QProcess>
@@ -1989,6 +1990,87 @@ std::unique_ptr<motrack::MainWindow> edited(const QString& source, bool bound)
     if (!motrack::test::editMass(*view, 5))
         throw std::runtime_error("Could not edit a test project.");
     return view;
+}
+
+/// Answers questions by their object name, each time the same, and lists them. Others get Cancel.
+class AnswerByName
+{
+  public:
+    explicit AnswerByName(QHash<QString, QMessageBox::StandardButton> answers) : m_Answers(std::move(answers))
+    {
+        QObject::connect(&m_Timer,
+                         &QTimer::timeout,
+                         [this]
+                         {
+                             auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                             if (!dialog)
+                                 return;
+                             const auto name = dialog->objectName();
+                             asked.push_back(name);
+                             dialog->button(asked.size() > 9 ? QMessageBox::Cancel : m_Answers.value(name, QMessageBox::Cancel))->click();
+                         });
+        m_Timer.start(1);
+    }
+    QStringList asked;
+
+  private:
+    QHash<QString, QMessageBox::StandardButton> m_Answers;
+    QTimer m_Timer;
+};
+
+// Only with what the application offers: an earlier version left the interrupted save (#469).
+TEST_F(SaveConflictRecovery, SaveFinishesAnInterruptedSaveOfAnEarlierVersion)
+{
+    const QString finish = "interruptedSaveQuestion";
+    const QString replace = "changedFileQuestion";
+    int number = 0;
+    for (const auto moment : {PairedSaveProgress::RecoveryRecorded, PairedSaveProgress::StandardSaved})
+    {
+        SCOPED_TRACE(static_cast<int>(moment));
+        const auto name = QString("old%1").arg(number++);
+        const auto tracker = path(name + ".trk");
+        ASSERT_TRUE(QFile::copy(path("lab.trk"), tracker));
+        const auto native = project(name + ".motrack");
+        interruptOther(tracker, tracker, 11, moment);
+        motrack::WorkspaceWindow window;
+        window.show();
+        ASSERT_TRUE(openProject(window, native));
+        ASSERT_TRUE(editMass(window, 5));
+        auto* view = dynamic_cast<motrack::MainWindow*>(window.findChild<QTabWidget*>("experimentTabs")->currentWidget());
+        ASSERT_NE(view, nullptr);
+        auto* save = view->findChild<QAction*>("saveProject");
+        const auto before = files();
+        const auto old = bytes(native);
+        {
+            const AnswerByName answer({});
+            save->trigger();
+            EXPECT_EQ(answer.asked, QStringList{finish});
+        }
+        EXPECT_EQ(files(), before);
+        EXPECT_EQ(bytes(native), old);
+        {
+            // The interrupted work is back, and is not replaced without a question.
+            const AnswerByName answer({{finish, QMessageBox::Yes}});
+            save->trigger();
+            EXPECT_EQ(answer.asked, (QStringList{finish, replace}));
+        }
+        EXPECT_DOUBLE_EQ(mass(native), 11);
+        EXPECT_TRUE(view->isWindowModified());
+        {
+            const AnswerByName answer({{replace, QMessageBox::Yes}});
+            save->trigger();
+            EXPECT_EQ(answer.asked, QStringList{replace});
+        }
+        EXPECT_DOUBLE_EQ(mass(native), 5);
+        EXPECT_FALSE(view->isWindowModified());
+        ASSERT_TRUE(editMass(window, 6));
+        {
+            const AnswerByName answer({});
+            save->trigger();
+            EXPECT_TRUE(answer.asked.isEmpty()) << answer.asked.join(' ').toStdString();
+        }
+        EXPECT_DOUBLE_EQ(mass(native), 6);
+    }
 }
 
 TEST_F(SaveConflictRecovery, TheWindowSaysWhoseInterruptedSaveWouldBeReplaced)

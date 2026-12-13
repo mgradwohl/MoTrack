@@ -215,7 +215,8 @@ Revert command below restores one member. Persisted view layouts remain unfinish
 Save and Save as write only a `.motrack` file ([#469](https://github.com/mgradwohl/MoTrack/issues/469)). Without one,
 Save, Save All and save-before-close ask for a name and offer `suggestedSavePath`: the source's name in its folder, or
 the next one that no project file has ([#407](https://github.com/mgradwohl/MoTrack/issues/407)). **An opened Tracker file
-is never written.** Only an interrupted paired save of an earlier version is still finished as a pair. Save All
+is never written.** An interrupted paired save of an earlier version is still
+finished as a pair, after a question. Save All
 iterates distinct source identities, writes only modified sources, includes hidden member edits and
 stops at the first failure/cancel. Before an aggregate/close save, known destinations are checked
 against other modified sources, including physical file aliases.
@@ -413,8 +414,7 @@ never describes newer content than what was opened. After a save, it comes from 
   the second file changes after the first was replaced, the save is an interrupted one, as before.
 - **The result.** `NativeSaveResult::conflicts` and `PairedSaveResult::conflicts` list each such file with the case
   (`TargetChange`) and what was found. The window names the file and says that nothing was replaced and how to keep the
-  work: save it under another name, or for a pair use **Save Tracker project…** with another name. (A copy of only the
-  native file leaves a pair unsaved.) Save All and the close questions treat this as a failed save.
+  work: save it under another name. Save All and the close questions treat this as a failed save.
 - **Consent.** `beginSave(document, conflicts)` repeats a save after the user agreed. It replaces only a file that is
   still exactly as it was found, or one that is again as the session knows it. A pair needs consent for every file in
   the list. A file that cannot be read has no such state, so no consent replaces it: try again, or save somewhere else.
@@ -448,8 +448,11 @@ never describes newer content than what was opened. After a save, it comes from 
 - **The question before it** must say what is replaced. The ordinary one is only for an interrupted save that this
   session itself started. Otherwise, also after a restart, the window says that another window or an earlier session left
   it, and that saving replaces that work. It names the files of the record that the save replaces, and Cancel is the
-  default. If the save goes to other files, it replaces nothing of that work, and the ordinary question stays. So **Save
-  Tracker project…** with another name keeps both: it finishes the interrupted save and then saves to the new files.
+  default. If the save goes to other files, it replaces nothing of that work, and the ordinary question stays. 
+  This is the question of an editor without a workspace.
+- **In a workspace,** Save writes only a `.motrack`. If an earlier version left an interrupted save of that file, Save
+  offers to finish it (`MainWindow::finishInterruptedSave`), to use **Save as…**, or to cancel. The session does not learn
+  what that put in place, so the usual question about a changed file comes before the current edits replace it.
 
 This is no lock against other programs. One that writes between the last comparison and the replacement, which is one
 rename, is not noticed. Neither is a change that keeps size and times (see `currentReading`). Without a stamp, reading

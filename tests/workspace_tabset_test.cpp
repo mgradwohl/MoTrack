@@ -405,18 +405,81 @@ TEST(WorkspaceTabset, EachNewTrackerFileTakesThePlaceOfTheOneBefore)
     motrack::WorkspaceWindow window;
     window.show();
     ASSERT_TRUE(openTabset(window, set, 2));
-    const auto save = [&](double mass, const QString& name)
+    const auto listed = [](const char* name)
     {
-        EXPECT_TRUE(editMass(window, mass));
-        DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Yes), chooseFile(temporary.filePath(name))});
+        return std::vector<std::string>{name};
+    };
+    ASSERT_TRUE(editMass(window, 13));
+    {
+        DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Yes), chooseFile(temporary.filePath("second.trz"))});
         EXPECT_TRUE(window.saveTabset(set));
         EXPECT_EQ(script.handled(), 2U);
-        EXPECT_EQ(relativeEntries(set), std::vector<std::string>{name.toStdString()});
-    };
-    save(13, "second.trz");
-    save(14, "third.trz");
-    save(15, "second.trz"); // Back to a file that was written before.
-    EXPECT_EQ(window.findChild<QMessageBox*>("workspaceTabsetProblems"), nullptr);
+    }
+    EXPECT_EQ(relativeEntries(set), listed("second.trz"));
+    // A name is asked for only once: the tabset's own file is written again.
+    ASSERT_TRUE(editMass(window, 14));
+    {
+        DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Yes)});
+        EXPECT_TRUE(window.saveTabset(set));
+        EXPECT_EQ(script.handled(), 1U);
+    }
+    EXPECT_EQ(relativeEntries(set), listed("second.trz"));
+    // The menu command can choose another one.
+    auto* view = static_cast<motrack::MainWindow*>(tabs(window)->currentWidget());
+    {
+        DialogScript script({chooseFile(temporary.filePath("third.trz"))});
+        EXPECT_TRUE(view->exportTrackerFile());
+    }
+    EXPECT_TRUE(window.saveTabset(set));
+    EXPECT_EQ(relativeEntries(set), listed("third.trz"));
+    // Without that file, the opened one is the newest that is left, and it has no changes.
+    ASSERT_TRUE(QFile::remove(temporary.filePath("third.trz")));
+    {
+        DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Yes), chooseFile(temporary.filePath("fourth.trz"))});
+        EXPECT_TRUE(window.saveTabset(set));
+        EXPECT_EQ(script.handled(), 2U);
+    }
+    EXPECT_TRUE(std::ranges::contains(relativeEntries(set), "fourth.trz"));
+    // Closing the project removes its file from the set.
+    const auto other = temporary.filePath("linked.trz");
+    ASSERT_TRUE(QFile::copy(fixture("linked-images/multitab-images.trz"), other));
+    QSignalSpy opened(window.context().get(), &motrack::WorkspaceContext::inputOpened);
+    const auto source = window.context()->session().sources().front();
+    ASSERT_TRUE(window.openProject(other));
+    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1; }));
+    {
+        DialogScript script({answer("workspaceCloseQuestion", QMessageBox::Discard)});
+        ASSERT_TRUE(window.closeSource(source));
+    }
+    EXPECT_TRUE(window.saveTabset(set));
+    EXPECT_FALSE(std::ranges::contains(relativeEntries(set), "fourth.trz"));
+    EXPECT_TRUE(std::ranges::contains(relativeEntries(set), "linked.trz"));
+}
+
+TEST(WorkspaceTabset, ATrackerFileThatTwoProjectsWriteIsOnlyOfTheLastOne)
+{
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    motrack::WorkspaceWindow window;
+    window.show();
+    QSignalSpy opened(window.context().get(), &motrack::WorkspaceContext::inputOpened);
+    const auto copy = temporary.filePath("copy.trz");
+    for (const auto* name : {"a.trz", "b.trz"})
+    {
+        ASSERT_TRUE(QFile::copy(fixture("linked-images/multitab-images.trz"), temporary.filePath(name)));
+        const auto before = opened.count();
+        ASSERT_TRUE(window.openProject(temporary.filePath(name)));
+        ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == before + 1; }));
+        ASSERT_TRUE(editMass(window, 13));
+        DialogScript script({chooseFile(copy)});
+        ASSERT_TRUE(static_cast<motrack::MainWindow*>(tabs(window)->currentWidget())->exportTrackerFile());
+    }
+    // The first project has no Tracker file with its changes any more, so the tabset asks.
+    const auto set = temporary.filePath("set.trk");
+    DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Yes), chooseFile(temporary.filePath("a copy.trz"))});
+    ASSERT_TRUE(window.saveTabset(set));
+    EXPECT_EQ(script.handled(), 2U);
+    EXPECT_EQ(relativeEntries(set), (std::vector<std::string>{"a copy.trz", "copy.trz"}));
 }
 
 TEST(WorkspaceTabset, RevertingToAMoTrackFileStillAsksForATrackerFile)

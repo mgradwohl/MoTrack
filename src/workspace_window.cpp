@@ -49,10 +49,11 @@ namespace motrack
 namespace
 {
 
+/// What Save writes for this source: its `.motrack`, and both files only while an interrupted save is finished.
 QStringList saveDestinations(const WorkspaceSession& session, QUuid source)
 {
     const auto standard = localProjectPath(session.standardSavePath(source));
-    if (!standard.isEmpty())
+    if (!standard.isEmpty() && session.requiresPairedSave(source))
     {
         const QFileInfo file(standard);
         return {standard, file.dir().filePath(file.completeBaseName() + ".motrack")};
@@ -908,8 +909,17 @@ void WorkspaceWindow::rememberExports(MainWindow& editor, QUuid source)
         {
             if (const auto before = m_Exported.constFind(source); before != m_Exported.cend())
                 m_OlderExports[source].insert(before->path);
+            // The file has only this project now.
+            m_Exported.removeIf([&](const auto& other) { return other.value().path == exported.path; });
             m_Exported.insert(source, exported);
-        });
+        },
+        [this, source] { return lastExport(source); });
+}
+
+QString WorkspaceWindow::lastExport(QUuid source) const
+{
+    const auto found = m_Exported.constFind(source);
+    return found != m_Exported.cend() && QFileInfo::exists(found->path) ? localProjectPath(found->path) : QString{};
 }
 
 QHash<QUuid, std::uint64_t> WorkspaceWindow::sourceRevisions(QUuid source)
@@ -927,8 +937,7 @@ std::optional<QString> WorkspaceWindow::tabsetReference(QUuid source, QStringLis
     const auto name = QFileInfo(session.sourcePath(source)).fileName();
     const auto exported = [&]
     {
-        const auto found = m_Exported.constFind(source);
-        return found == m_Exported.cend() ? QString{} : localProjectPath(found->path);
+        return lastExport(source);
     };
     const auto standard = [&]
     {
@@ -993,7 +1002,7 @@ std::optional<QString> WorkspaceWindow::tabsetReference(QUuid source, QStringLis
                 return standard();
             }
             // Like Tracker, a failed or canceled component save abandons the whole tabset.
-            if (!withEditor(source, [](MainWindow& editor) { return editor.exportTrackerFile(); }) || changed())
+            if (!withEditor(source, [again = exported()](MainWindow& editor) { return editor.exportTrackerFile(again); }) || changed())
             {
                 cancelled = true;
                 return std::nullopt;
@@ -1026,7 +1035,11 @@ QStringList WorkspaceWindow::sourceLocalFiles(QUuid source) const
 {
     const auto& session = m_Context->session();
     QStringList files;
-    for (const auto& path : {session.sourcePath(source), session.standardSavePath(source), session.nativeSavePath(source)})
+    auto paths = QStringList{session.sourcePath(source), session.standardSavePath(source), session.nativeSavePath(source)};
+    paths.append(m_OlderExports.value(source).values());
+    if (const auto exported = m_Exported.constFind(source); exported != m_Exported.cend())
+        paths.push_back(exported->path);
+    for (const auto& path : std::as_const(paths))
         if (auto local = localProjectPath(path); !local.isEmpty())
             files.push_back(std::move(local));
     return files;
@@ -1155,8 +1168,10 @@ bool WorkspaceWindow::saveTabset(const QString& path)
     // Never replace an experiment, companion or media file that belongs to an open source.
     for (const auto source : session.sources())
     {
-        auto owned = saveDestinations(session, source);
-        owned.push_back(localProjectPath(session.sourcePath(source)));
+        auto owned = sourceLocalFiles(source);
+        // A `.motrack` beside the Tracker file can hold its newer work.
+        if (const auto standard = localProjectPath(session.standardSavePath(source)); !standard.isEmpty())
+            owned.push_back(QFileInfo(standard).dir().filePath(QFileInfo(standard).completeBaseName() + ".motrack"));
         if (std::ranges::any_of(owned, [&](const QString& file) { return !file.isEmpty() && sameLocalFile(file, physical); }))
         {
             finish(tr("%1 belongs to an open project. Choose another tabset filename.").arg(name));
@@ -1793,11 +1808,18 @@ std::optional<QUuid> WorkspaceWindow::currentDocument() const
     return document.isNull() ? std::nullopt : std::optional(document);
 }
 
+QString WorkspaceWindow::projectName(QUuid source) const
+{
+    const auto& session = m_Context->session();
+    const auto& saved = session.nativeSavePath(source);
+    return QFileInfo(saved.isEmpty() ? session.sourcePath(source) : saved).fileName();
+}
+
 QString WorkspaceWindow::documentLabel(QUuid document) const
 {
     const auto& session = m_Context->session();
     const auto source = session.sourceId(document);
-    const auto name = QFileInfo(session.sourcePath(source)).fileName();
+    const auto name = projectName(source);
     const auto& member = session.document(document).archiveMember;
     return member ? tr("%1 — %2").arg(name, QString::fromStdString(*member)) : name;
 }
@@ -2126,7 +2148,7 @@ std::optional<WorkspaceDiscard> WorkspaceWindow::confirmSourceClose(QUuid source
 {
     if (!m_Context->session().isModified(source))
         return WorkspaceDiscard::RejectModified;
-    const auto name = QFileInfo(m_Context->session().sourcePath(source)).fileName();
+    const auto name = projectName(source);
     const auto choice =
         askQuestion(this,
                     tr("Close project?"),

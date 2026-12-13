@@ -122,6 +122,10 @@ class WorkspaceWindow final : public QMainWindow
     /// Runs `action` in an editor of the source, a temporary one if all its experiments are hidden.
     bool withEditor(QUuid source, const std::function<bool(MainWindow&)>& action);
     void rememberExports(MainWindow& editor, QUuid source);
+    /// The last file that Save Tracker project… wrote for the source, if it is still there.
+    [[nodiscard]] QString lastExport(QUuid source) const;
+    /// The name of the file that the source is saved in, or of the opened one before its first save.
+    [[nodiscard]] QString projectName(QUuid source) const;
     [[nodiscard]] QHash<QUuid, std::uint64_t> sourceRevisions(QUuid source);
     [[nodiscard]] std::optional<QUuid> requestInput(const QString& path, WorkspaceActivation activation);
     void beginQueuedTabset();
