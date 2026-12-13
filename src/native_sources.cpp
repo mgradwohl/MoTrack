@@ -429,16 +429,17 @@ class SourceReader
                 paths += announced.paths.value_or(0);
             };
             attempt(source, onlyName(source), copy, [&] { return intactCopy(work); });
+            // Not after the loop: many small archives can announce very much.
+            if (bytes > m_Reading.extractedBytes)
+            {
+                refuseTotal(ExtractedTotal::Bytes);
+            }
+            if (paths > m_Reading.extractedPaths)
+            {
+                refuseTotal(ExtractedTotal::Paths);
+            }
         }
         dropStopped(works);
-        if (bytes > m_Reading.extractedBytes)
-        {
-            refuseTotal(ExtractedTotal::Bytes);
-        }
-        if (paths > m_Reading.extractedPaths)
-        {
-            refuseTotal(ExtractedTotal::Paths);
-        }
         if (!hasSpace(works, bytes))
         {
             return;
