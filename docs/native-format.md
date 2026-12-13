@@ -1695,7 +1695,8 @@ export after a version-7 save and reopen) cover the rules above.
 
 ## Version 8 (design, not implemented)
 
-**Nothing in this section exists yet.** No build writes version 8, and this one refuses it. It is the design for one
+**Only a reader of the [container](#container) exists (`src/native_container.hpp`), and nothing uses it yet.**
+No build writes version 8, and this one refuses it. It is the design for one
 portable `.motrack` with its media ([#467](https://github.com/mgradwohl/MoTrack/issues/467)) and for several experiments
 in one `.motrack` ([#468](https://github.com/mgradwohl/MoTrack/issues/468)). The measurements and the discussion behind
 it are in #467. "Measured" means only the platform, drive and case of that result.
@@ -2064,7 +2065,7 @@ the student.
 | Step | Content | After |
 | --- | --- | --- |
 | 1 | #481: name the newer version for unknown entries | — |
-| 2 | Version 8's envelope and container, with all checks, and protection. No command writes it | 1 |
+| 2 | Version 8's envelope and container, with all checks, and protection. No command writes it. The container's reader is done (2a) | 1 |
 | 3 | The media source for movies and images, with block checks and damaged media | 2 |
 | 4 | #255's check for today's saves | — |
 | 5 | The writer, with the replacement on each kind of drive, confirmation and leftovers. No command uses it | 2, 3, 4 |
