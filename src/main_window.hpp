@@ -113,7 +113,7 @@ class MainWindow final : public QMainWindow
     /// Finishes the interrupted save, before a save to `replacing` that the user agreed to.
     bool recoverBoundWorkspace(const QString& replacing);
     /// Paired-save success text, naming archive members the standard archive omitted.
-    [[nodiscard]] QString pairedSavedMessage() const;
+    [[nodiscard]] QString trackerSavedMessage(const QString& saved) const;
     struct PreparedProject;
     [[nodiscard]] static PreparedProject prepareProject(const QString& path, const std::atomic_bool* cancelled);
     bool applyProject(const QString& path, PreparedProject prepared, const std::atomic_bool* cancelled);

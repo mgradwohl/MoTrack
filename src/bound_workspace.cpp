@@ -109,9 +109,9 @@ const WorkspaceDocument& MainWindow::viewDocument() const
     return m_Workspace ? m_Workspace->session().document(m_WorkspaceDocument) : m_Session.document;
 }
 
-QString MainWindow::pairedSavedMessage() const
+QString MainWindow::trackerSavedMessage(const QString& saved) const
 {
-    QStringList message{tr("Tracker project and MoTrack companion saved.")};
+    QStringList message{saved};
     if (const auto& archive = viewDocument().archivePayload)
     {
         const auto omitted = static_cast<int>(archive->omittedOnSave().size());
@@ -336,7 +336,7 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
         statusBar()->showMessage(tr("Project changed while saving. Save again to keep the latest edits."));
         return false;
     }
-    statusBar()->showMessage(paired           ? pairedSavedMessage()
+    statusBar()->showMessage(paired           ? trackerSavedMessage(tr("Tracker project and MoTrack companion saved."))
                              : viewModified() ? tr("MoTrack copy saved. Save the Tracker project to keep both files current.")
                                               : tr("Project saved."));
     return true;

@@ -2898,11 +2898,11 @@ bool MainWindow::exportTrackerFile()
         switch (result->status)
         {
         case TrackerSaveStatus::Saved:
-            statusBar()->showMessage(
+            statusBar()->showMessage(trackerSavedMessage(
                 result->nativeBeside.isEmpty()
                     ? tr("%1 saved for Tracker. Your MoTrack project is not changed.").arg(name)
                     : tr("%1 saved for Tracker. %2 is next to it, so MoTrack asks which one to open when you open %1.")
-                          .arg(name, QFileInfo(result->nativeBeside).fileName()));
+                          .arg(name, QFileInfo(result->nativeBeside).fileName())));
             return true;
         case TrackerSaveStatus::Conflict: // The user cancelled the question.
         case TrackerSaveStatus::Cancelled:
@@ -3138,7 +3138,7 @@ bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending, bo
         statusBar()->showMessage(tr("Project changed while saving. Save again to keep the latest edits."));
         return false;
     }
-    statusBar()->showMessage(pairedSavedMessage());
+    statusBar()->showMessage(trackerSavedMessage(tr("Tracker project and MoTrack companion saved.")));
     return true;
 }
 

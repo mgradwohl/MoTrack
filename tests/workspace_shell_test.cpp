@@ -2,6 +2,7 @@
 #include "inspector_input.hpp"
 #include "main_window.hpp"
 #include "reduced_documents.hpp"
+#include "save_dialogs.hpp"
 #include "track_identity.hpp"
 #include "tracker_archive.hpp"
 #include "workspace_input.hpp"
@@ -213,20 +214,24 @@ TEST(WorkspaceShell, ArchiveTabsAreLazyAndHiddenEditsSaveOnceWithTheWholeSource)
     EXPECT_EQ(tabs(window)->count(), 0);
     EXPECT_FALSE(window.currentDocument());
     EXPECT_TRUE(window.context()->session().isModified(source));
-    ASSERT_TRUE(window.saveAll());
+    const auto fileBytes = [&path]
+    {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+    };
+    const auto original = fileBytes();
+    {
+        const motrack::test::AcceptOfferedNames names;
+        ASSERT_TRUE(window.saveAll());
+        EXPECT_EQ(names.names, QStringList{"group.motrack"}); // Once for the whole source.
+    }
+    EXPECT_EQ(fileBytes(), original); // Save never changes the opened Tracker file (#469).
     EXPECT_TRUE(window.context()->session().tabs().empty());
     EXPECT_FALSE(window.context()->session().isModified(source));
     const auto saved = motrack::readArchiveGroup(temporary.filePath("group.motrack"));
     ASSERT_EQ(saved.members.size(), 2u);
     EXPECT_DOUBLE_EQ(motrack::test::reduced(saved.members[0].document.project).pointMasses.front().mass, 7);
     EXPECT_DOUBLE_EQ(motrack::test::reduced(saved.members[1].document.project).pointMasses.front().mass, 9);
-    const auto archive = motrack::TrackerArchive::open(path);
-    EXPECT_DOUBLE_EQ(
-        motrack::test::reduced(motrack::importTrackerDocument(archive.projectPath(archive.projects()[0])).project).pointMasses.front().mass,
-        7);
-    EXPECT_DOUBLE_EQ(
-        motrack::test::reduced(motrack::importTrackerDocument(archive.projectPath(archive.projects()[1])).project).pointMasses.front().mass,
-        9);
     auto* menu = window.findChild<QMenu*>("workspaceExperimentsMenu");
     ASSERT_NE(menu, nullptr);
     Q_EMIT menu->aboutToShow();
@@ -1022,7 +1027,10 @@ TEST(WorkspaceShell, SaveAllProtectsAStandardSourcesCompanionFromAnotherEditedNa
     ASSERT_TRUE(openProject(window, path));
     const auto first = currentDocument(window);
     ASSERT_TRUE(editMass(window, 7));
-    ASSERT_TRUE(window.saveAll());
+    {
+        const motrack::test::AcceptOfferedNames names;
+        ASSERT_TRUE(window.saveAll());
+    }
     ASSERT_TRUE(openProject(window, native));
     const auto second = currentDocument(window);
     ASSERT_TRUE(editMass(window, 9));
@@ -1033,7 +1041,7 @@ TEST(WorkspaceShell, SaveAllProtectsAStandardSourcesCompanionFromAnotherEditedNa
     EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readArchiveGroup(native).members.front().document.project).pointMasses.front().mass,
                      7);
     ASSERT_TRUE(window.showDocument(second));
-    ASSERT_TRUE(editor(window)->saveTrackerProject(temporary.filePath("separate.trz")));
+    ASSERT_TRUE(editor(window)->saveWorkspace(temporary.filePath("separate.motrack")));
     ASSERT_TRUE(window.saveAll());
     EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readArchiveGroup(native).members.front().document.project).pointMasses.front().mass,
                      11);
@@ -1209,7 +1217,11 @@ TEST(WorkspaceShell, RevertRestoresOneSavedExperimentAndKeepsOtherEditsTabOrderA
         ASSERT_TRUE(editMass(window, 7));
         ASSERT_TRUE(window.showDocument(other));
         ASSERT_TRUE(editMass(window, 13));
-        ASSERT_TRUE(window.saveAll());
+        {
+            const motrack::test::AcceptOfferedNames names; // Only the archive has no .motrack file yet.
+            ASSERT_TRUE(window.saveAll());
+            EXPECT_EQ(names.names.size(), archive ? 1 : 0);
+        }
         ASSERT_TRUE(editMass(window, 17));
         ASSERT_TRUE(window.showDocument(first));
         ASSERT_TRUE(editMass(window, 9));
