@@ -10,7 +10,7 @@ namespace motrack
 
 void SaveState::reset(const QString& source, DocumentSourceKind kind, SaveLimits limits, std::optional<KnownTarget> opened)
 {
-    auto targets = std::make_shared<SaveTargets>(std::move(opened));
+    auto targets = std::make_shared<SaveTargets>();
     auto identity = std::make_shared<const Identity>();
     const auto path = QFileInfo(source).absoluteFilePath();
     const auto native = kind == DocumentSourceKind::Project && !limits.protectedSource && source.endsWith(".motrack", Qt::CaseInsensitive)
@@ -25,12 +25,12 @@ void SaveState::reset(const QString& source, DocumentSourceKind kind, SaveLimits
                                  (source.endsWith(".trk", Qt::CaseInsensitive) || source.endsWith(".trz", Qt::CaseInsensitive))
                              ? path
                              : QString{};
-    if (const auto& known = targets->opened())
+    if (opened)
     {
         if (!m_NativeSavePath.isEmpty())
-            targets->add(SaveTarget::Native, *known);
+            targets->add(SaveTarget::Native, *opened);
         if (!m_StandardSavePath.isEmpty())
-            targets->add(SaveTarget::Tracker, *known);
+            targets->add(SaveTarget::Tracker, *opened);
     }
     m_Targets = std::move(targets);
     m_RecoveryPaths.clear();
@@ -52,11 +52,6 @@ void SaveState::reset(const QString& source, DocumentSourceKind kind, SaveLimits
 void SaveState::adoptTargets(const SaveState& other)
 {
     m_Targets->adopt(*other.m_Targets);
-}
-
-const std::optional<KnownTarget>& SaveState::openedSource() const noexcept
-{
-    return m_Targets->opened();
 }
 
 void SaveState::limitToNative() noexcept

@@ -2,12 +2,14 @@
 
 #include "filesystem_path.hpp"
 #include "local_media_path.hpp"
+#include "save_observation.hpp"
 
 #include <QFileInfo>
 
 #include <algorithm>
 #include <cstddef>
 #include <filesystem>
+#include <iterator>
 #include <system_error>
 #include <utility>
 
@@ -98,6 +100,7 @@ void SaveTargets::add(model::SaveTarget target, KnownTarget known)
 
 void SaveTargets::saved(model::SaveTarget target, KnownTarget written)
 {
+    written.written = nextSaveObservation();
     // Another spelling of the same file. It exists now, so the file system can tell. Asked without the lock, as above.
     std::vector<QString> places{written.place};
     for (const auto& entry : entries().at(static_cast<std::size_t>(target)))
@@ -123,19 +126,39 @@ void SaveTargets::saved(model::SaveTarget target, KnownTarget written)
 
 void SaveTargets::adopt(const SaveTargets& other)
 {
-    const auto incoming = other.entries();
+    auto incoming = other.entries();
+    const auto all = entries();
+    for (std::size_t i = 0; i < all.size(); ++i)
+    {
+        for (auto& entry : incoming.at(i))
+        {
+            // One spelling for one file. Asked without the lock, as above.
+            const auto same = std::ranges::find_if(all.at(i), [&](const auto& known) { return sameLocalFile(known.place, entry.place); });
+            if (same != all.at(i).end())
+            {
+                entry.place = same->place;
+            }
+        }
+    }
+    const auto lastWrite = [](const std::vector<KnownTarget>& from, const QString& place)
+    {
+        std::uint64_t last = 0;
+        for (const auto& entry : from)
+        {
+            last = entry.place == place ? std::max(last, entry.written) : last;
+        }
+        return last;
+    };
     const std::scoped_lock lock(m_Mutex);
     for (std::size_t i = 0; i < m_Entries.size(); ++i)
     {
         auto& own = m_Entries.at(i);
-        const auto count = static_cast<std::ptrdiff_t>(own.size());
-        for (const auto& entry : incoming.at(i))
-        {
-            if (std::any_of(own.begin(), own.begin() + count, [&](const auto& known) { return known.place == entry.place; }))
-            {
-                own.push_back(entry);
-            }
-        }
+        const auto before = own;
+        const auto& added = incoming.at(i);
+        std::erase_if(own, [&](const auto& entry) { return lastWrite(added, entry.place) > lastWrite(before, entry.place); });
+        std::ranges::copy_if(added,
+                             std::back_inserter(own),
+                             [&](const auto& entry) { return lastWrite(added, entry.place) >= lastWrite(before, entry.place); });
     }
 }
 

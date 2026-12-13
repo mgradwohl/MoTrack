@@ -61,8 +61,8 @@ QUuid ArchiveGroupSession::promote(std::unique_ptr<DocumentSession>& incoming)
     // A standalone .motrack is not an existing group target. Its conversion requires Save As.
     const auto kind =
         incoming->sourcePath().endsWith(".trz", Qt::CaseInsensitive) ? DocumentSourceKind::Project : DocumentSourceKind::Media;
-    // The standalone session can have saved to the archive that the group now saves to.
-    state.reset(incoming->sourcePath(), kind, saveLimits(incoming->document), incoming->m_SaveState.openedSource());
+    // The group goes on from what the standalone session knows now, and not from the source as it was opened.
+    state.reset(incoming->sourcePath(), kind, saveLimits(incoming->document));
     state.adoptTargets(incoming->m_SaveState);
     std::vector<Member> members;
     const auto id = prepared.members.front().id;

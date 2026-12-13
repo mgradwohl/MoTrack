@@ -170,7 +170,8 @@ void withSaveDestinationLock(const QString& path, const std::atomic_bool* cancel
 /// An explicitly supplied empty ID means unidentified: observe a valid ID without committing, requiring reconfirmation.
 /// Omitting expectedTransaction is an unrestricted explicit adapter recovery. Absence can reconcile either form.
 /// `consent`: if this call finishes the interrupted save, the session knows what that put in place, and may replace exactly
-/// this now or later. That is only for the files that the agreed save replaces.
+/// this now or later. An older version of the file that somebody puts back is a change. That is only for the files that the agreed save
+/// replaces.
 [[nodiscard]] PairedSaveResult recoverPairedDocuments(const QString& recoveryPath,
                                                       const std::atomic_bool* cancelled = nullptr,
                                                       const PairedSaveObserver& observer = {},

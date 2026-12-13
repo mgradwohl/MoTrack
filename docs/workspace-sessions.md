@@ -427,14 +427,15 @@ never describes newer content than what was opened. After a save, it comes from 
   gone refuses only a plain Save. If the user has just chosen its name in a dialog (`nameChosen`), nothing can be lost.
 - **One session, many writers.** The session and its save requests share the record, and the writer updates it under
   the lock. So a save that waited behind another one of the same source sees what that one wrote. A group takes over
-  what an adopted document knows about the same file.
+  what the session of a document that joins it knows now. If both know a file, only what the later save wrote counts.
 - **Recovery** itself is unchanged. After an interrupted save, the session also knows the content that it had prepared.
   So finishing that save is no change, also if another window finishes it. If the session finishes the interrupted save
   of *another* session, the recovered files are that session's work, and a later save over them is refused. That also
   holds for files that this session never opened or saved: it records what was there when the other save stopped it.
 - **Saving after such a recovery.** If the user agrees, the session also knows exactly what this recovery put in place
   (`RecoveryConsent`), for every file of the record that the agreed save replaces, also one that it opened or saved. So
-  the answer still counts if that save fails or is cancelled and the user saves again. It knows nothing new if somebody
+  the answer still counts if that save fails or is cancelled and the user saves again. This replaces what it knew about
+  those files, so an older version that somebody puts back is a change. It knows nothing new if somebody
   else has finished the interrupted save meanwhile. Then, and after any change since the recovery, the save is refused.
   Files of the record that the agreed save does not replace, and files that are not in it, follow the rules above.
 - **The question before it** must say what is replaced. The ordinary one is only for an interrupted save that this
