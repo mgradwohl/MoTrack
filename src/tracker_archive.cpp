@@ -122,7 +122,6 @@ class ExtractedPaths
         auto path = member;
         if (!folder)
         {
-            m_Files.insert(path);
             ++count;
             path = parentOf(path);
         }
@@ -134,20 +133,28 @@ class ExtractedPaths
         }
         return count;
     }
-    /// Whether a file has the name of a folder.
-    [[nodiscard]] bool collide() const
-    {
-        return m_Files.intersects(m_Folders);
-    }
 
   private:
     static QString parentOf(const QString& path)
     {
         return path.left((std::max)(path.lastIndexOf('/'), qsizetype{0}));
     }
-    QSet<QString> m_Files;
     QSet<QString> m_Folders;
 };
+
+/// Whether a file has the name of a folder, also of one that only another member's name implies. The names of folders end
+/// with a '/'. This needs no list of the implied folders, which can be very long.
+bool collide(QStringList names)
+{
+    names.sort();
+    return std::ranges::any_of(names,
+                               [&](const QString& name)
+                               {
+                                   const auto folder = name + '/';
+                                   const auto inside = std::ranges::lower_bound(names, folder);
+                                   return !name.endsWith('/') && inside != names.end() && inside->startsWith(folder);
+                               });
+}
 
 /// Reads the headers of an archive's members, and refuses what can be refused without reading their data.
 class MemberReader
@@ -347,6 +354,7 @@ ExtractionRoom TrackerArchiveCopy::announced(qint64 mostPaths, const std::atomic
     qint64 bytes = 0;
     qint64 pathCount = 0;
     ExtractedPaths paths;
+    QStringList names;
     bool hasProject = false;
     while (const auto member = reader.next())
     {
@@ -357,14 +365,18 @@ ExtractionRoom TrackerArchiveCopy::announced(qint64 mostPaths, const std::atomic
             require(size >= 0);
             bytes += (std::min)(size, (std::numeric_limits<qint64>::max)() - bytes);
         }
-        if (member->safe && pathCount <= mostPaths)
+        if (member->safe)
         {
-            pathCount += paths.add(member->name, member->folder, mostPaths - pathCount + 1);
+            names.append(member->folder ? member->name + '/' : member->name);
+            if (pathCount <= mostPaths)
+            {
+                pathCount += paths.add(member->name, member->folder, mostPaths - pathCount + 1);
+            }
         }
         hasProject = hasProject || (member->safe && !member->folder && member->name.endsWith(".trk", Qt::CaseInsensitive) &&
                                     !appleDouble(member->name, {}));
     }
-    require(!paths.collide());
+    require(!collide(std::move(names)));
     if (!hasProject)
     {
         refuseWithoutProject();

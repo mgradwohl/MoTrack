@@ -978,12 +978,25 @@ TEST(NativeSources, AReferenceToAnUnsafeMemberStopsTheSource)
     const auto archive = storedArchiveBytes({{.name = "a.trk", .bytes = "<a/>"}, {.name = unsafe.constData(), .bytes = "movie"}});
     const auto body = archivedBody();
     Project project;
-    project.add(
-        with(body, "media", with(body.value("media").toObject(), "references", QJsonArray{QString::fromUtf8(unsafe)})), {}, archive);
+    const auto bad = with(body, "media", with(body.value("media").toObject(), "references", QJsonArray{QString::fromUtf8(unsafe)}));
+    project.add(bad, {}, archive);
     project.add(body, {}, archive);
+    // A group needs a real Tracker file.
+    const auto real = motrack::TrackerArchive::open(fixture("../corpus/fixtures/linked-images/multitab-images.trz"));
+    const auto experiment = readBytes(real.projectPath("experiment.trk"));
+    const auto grouped =
+        storedArchiveBytes({{.name = "experiment.trk", .bytes = experiment}, {.name = unsafe.constData(), .bytes = "movie"}});
+    const auto member = memberBody(real, "experiment.trk");
+    const auto badMember =
+        with(member, "media", with(member.value("media").toObject(), "references", QJsonArray{QString::fromUtf8(unsafe)}));
+    project.addGroup(grouped, {{"experiment.trk", badMember}});
+    project.addGroup(grouped, {{"experiment.trk", member}});
     const auto opened = project.read();
     expectProblem(opened.sources.at(0), Kind::Refused, "unsafe name");
     expectOpen(opened.sources.at(1));
+    expectProblem(opened.sources.at(2), Kind::Refused, "unsafe name");
+    expectOpen(opened.sources.at(3));
+    EXPECT_TRUE(opened.mustProtect);
 }
 
 TEST(NativeSources, AFailedReadIsNeverDamage)
@@ -1589,6 +1602,15 @@ TEST(NativeSources, LimitsTheFilesAndFoldersOfAllArchives)
     Project deep;
     deep.add(archivedBody(), {}, storedArchiveBytes(members));
     EXPECT_NE(refusalOf(deep).find("too many files and folders together"), std::string::npos);
+
+    // A file with the name of a folder is still found after the limit. So only its source stops, and it counts nothing.
+    members.push_back({.name = "299", .bytes = "file"});
+    Project colliding;
+    colliding.add(archivedBody(), {}, storedArchiveBytes(members));
+    colliding.add(archivedBody(), {}, archive);
+    const auto rest = colliding.read();
+    expectProblem(rest.sources.at(0), Kind::Refused, "Invalid or unsupported Tracker archive");
+    expectOpen(rest.sources.at(1));
 }
 
 TEST(NativeSources, ACopyHasExactlyItsSize)

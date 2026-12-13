@@ -529,9 +529,17 @@ class SourceReader
                 const auto* const document = decoder->add(experiment.id, experiment.member.toStdString(), takeBody(experiment));
                 // It counts too if a later member stops the group.
                 m_FoundDamage = m_FoundDamage || document == nullptr || detail::foundDamage(*document);
-                if (document != nullptr && experiment.stored)
+                if (document == nullptr)
+                {
+                    return;
+                }
+                if (experiment.stored)
                 {
                     result.experiments[i].stored = storedReferences(*document, *experiment.stored);
+                }
+                else
+                {
+                    std::ignore = archive->resolvedMedia(document->project.media().references, {}); // As for one document.
                 }
             };
             attempt(result, result.experiments[i].name, decode, [&] { return intact(experiment.member); });
