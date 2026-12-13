@@ -206,6 +206,9 @@ first. If interruption leaves one file unfinished, the next save offers to finis
 then write your current edits. Changes made by another program are preserved and reported as a
 conflict. Recovery never marks newer edits saved without writing them to both files.
 
+If another window or program changed the file since you opened it, Save asks before it replaces anything: **Replace** loses
+those changes, **Save as…** keeps both, and **Cancel** writes nothing.
+
 This workflow currently covers audited media-free and local-image experiments, plus complete-group
 updates to existing image/MOV archives. The movie writer supports mass, mark and clip-range edits in
 audited constant-rate imports after timestamp indexing; its edited-file Tracker save/reopen acceptance

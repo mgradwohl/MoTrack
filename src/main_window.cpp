@@ -2663,23 +2663,23 @@ bool MainWindow::saveOrAsk(bool paired, const std::function<bool()>& save)
             text.push_back(tr("Save it there again?"));
         const auto checkpoint = viewCheckpoint();
         std::vector<std::pair<QMessageBox::StandardButton, QString>> labels{{QMessageBox::Save, tr("Save as…")}};
-        if (replaceable)
-            labels.emplace_back(QMessageBox::Yes, loses ? tr("Replace") : tr("Save"));
-        const auto choice =
-            askSaveQuestion(this,
-                            tr("Project changed elsewhere"),
-                            text.join(' '),
-                            QMessageBox::Save | QMessageBox::Cancel | (replaceable ? QMessageBox::Yes : QMessageBox::NoButton),
-                            QMessageBox::Cancel,
-                            "changedFileQuestion",
-                            labels);
+        const auto again = replaceable ? QMessageBox::Yes : QMessageBox::Retry;
+        labels.emplace_back(again, !replaceable ? tr("Try again") : loses ? tr("Replace") : tr("Save"));
+        const auto choice = askSaveQuestion(this,
+                                            tr("Project changed elsewhere"),
+                                            text.join(' '),
+                                            QMessageBox::Save | QMessageBox::Cancel | again,
+                                            replaceable && !loses ? again : QMessageBox::Cancel, // Nothing is lost where no file is.
+                                            "changedFileQuestion",
+                                            labels);
         if (!window || checkpoint.identity != viewCheckpoint().identity)
             return false;
         if (choice == QMessageBox::Save)
             return paired ? chooseTrackerPath() : chooseWorkspacePath();
-        if (choice != QMessageBox::Yes)
+        if (choice != again)
             return false;
-        m_SaveConsent = refused;
+        if (replaceable)
+            m_SaveConsent = refused;
     }
 }
 

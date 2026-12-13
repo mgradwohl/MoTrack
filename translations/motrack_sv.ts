@@ -367,6 +367,18 @@
     <message><source>This save replaced no file. To keep your work, save it under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Den här sparningen ersatte ingen fil. Spara ditt arbete under ett annat namn för att behålla det.</translation></message>
     <message><source>This save replaced no file. To keep your work, use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Den här sparningen ersatte ingen fil. Använd ”Spara Tracker-projekt…” med ett annat namn för att behålla ditt arbete.</translation></message>
     <message><source>Another window or an earlier session left an interrupted save of %1. Finishing it restores that work, and saving then replaces it with your current edits. To keep both, cancel and use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Ett annat fönster eller en tidigare session lämnade en avbruten sparning av %1. När den slutförs återställs det arbetet, och när du sedan sparar ersätts det med dina aktuella ändringar. Avbryt och använd ”Spara Tracker-projekt…” med ett annat namn för att behålla båda.</translation></message>
+    <message><source>%1 was changed by another window or program since you opened it.</source><translation type="unfinished"></translation></message>
+    <message><source>%1 was deleted or moved since you opened it.</source><translation type="unfinished"></translation></message>
+    <message><source>MoTrack cannot read %1, so it cannot check whether it has newer work.</source><translation type="unfinished"></translation></message>
+    <message><source>Save your work under another name.</source><translation type="unfinished"></translation></message>
+    <message><source>Replacing it loses those changes.</source><translation type="unfinished"></translation></message>
+    <message><source>Replacing them loses those changes.</source><translation type="unfinished"></translation></message>
+    <message><source>Save it there again?</source><translation type="unfinished"></translation></message>
+    <message><source>Save as…</source><translation type="unfinished"></translation></message>
+    <message><source>Try again</source><translation type="unfinished"></translation></message>
+    <message><source>Replace</source><translation type="unfinished"></translation></message>
+    <message><source>Save</source><translation type="unfinished"></translation></message>
+    <message><source>Project changed elsewhere</source><translation type="unfinished"></translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

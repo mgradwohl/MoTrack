@@ -79,7 +79,7 @@ class Answers
         }
         texts.push_back(question->text());
         QStringList names;
-        for (const auto button : {QMessageBox::Yes, QMessageBox::Save, QMessageBox::Cancel})
+        for (const auto button : {QMessageBox::Yes, QMessageBox::Retry, QMessageBox::Save, QMessageBox::Cancel})
             if (const auto* shown = question->button(button))
                 names.push_back(shown->text().remove('&'));
         buttons.push_back(names);
@@ -195,6 +195,7 @@ TEST_F(SaveConflictQuestion, ADeletedFileCanBeSavedAgain)
     EXPECT_TRUE(window.saveCurrentWorkspace());
     EXPECT_EQ(answers.texts, QStringList{"native.motrack was deleted or moved since you opened it. Save it there again?"});
     EXPECT_EQ(answers.buttons, (QList<QStringList>{{"Save", "Save as…", "Cancel"}}));
+    EXPECT_EQ(answers.standard, QMessageBox::Yes);
     EXPECT_TRUE(QFile::exists(path("native.motrack")));
 }
 
@@ -209,8 +210,34 @@ TEST_F(SaveConflictQuestion, AFileThatCannotBeReadIsNeverReplaced)
     EXPECT_EQ(answers.texts,
               QStringList{
                   "MoTrack cannot read native.motrack, so it cannot check whether it has newer work. Save your work under another name."});
-    EXPECT_EQ(answers.buttons, (QList<QStringList>{{"Save as…", "Cancel"}}));
+    EXPECT_EQ(answers.buttons, (QList<QStringList>{{"Try again", "Save as…", "Cancel"}}));
+    EXPECT_EQ(answers.standard, QMessageBox::Cancel);
     EXPECT_TRUE(window.isWindowModified());
+}
+
+TEST_F(SaveConflictQuestion, TryAgainChecksTheFileAgain)
+{
+    motrack::MainWindow window;
+    ASSERT_NO_FATAL_FAILURE(open(window, "native.motrack"));
+    const auto kept = bytes(path("native.motrack"));
+    ASSERT_TRUE(QFile::rename(path("native.motrack"), path("away.motrack")));
+    ASSERT_TRUE(QDir().mkdir(path("native.motrack")));
+    {
+        // Still not readable: the same question, and nothing is agreed to.
+        const Answers answers({QMessageBox::Retry});
+        EXPECT_FALSE(window.saveCurrentWorkspace());
+        EXPECT_EQ(answers.texts.size(), 2);
+    }
+    Answers answers({QMessageBox::Retry});
+    answers.whileOpen = [&]
+    {
+        ASSERT_TRUE(QDir().rmdir(path("native.motrack")));
+        ASSERT_TRUE(QFile::rename(path("away.motrack"), path("native.motrack")));
+    };
+    EXPECT_TRUE(window.saveCurrentWorkspace()) << window.statusBar()->currentMessage().toStdString();
+    EXPECT_EQ(answers.texts.size(), 1) << "it is the file that the window knows";
+    EXPECT_NE(bytes(path("native.motrack")), kept);
+    EXPECT_FALSE(window.isWindowModified());
 }
 
 TEST_F(SaveConflictQuestion, APairAsksAboutBothFilesOnce)
