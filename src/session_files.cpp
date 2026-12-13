@@ -78,6 +78,7 @@ ProtectedOriginal asOriginal(const KnownTarget& file)
             .contents = file.state.kind == TargetState::Kind::File && !onlyNative ? std::optional(file.state.contents) : std::nullopt,
             .native = file.state.native,
             .isNative = file.state.native.has_value(),
+            .archivesCanBeUnread = file.state.native.has_value(),
             .identity = file.stamp ? std::optional(file.stamp->identity) : std::nullopt};
 }
 

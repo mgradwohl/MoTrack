@@ -732,7 +732,8 @@ with its revision, and the sources that could not be opened. Sources without a s
   error and the consent also name them. After a good save, the set belongs to the new file, without these sources, and the
   next save needs no consent. After any other result, the set is as it was.
 - **The old file has their only copy then,** so it is protected until the session ends (`protectKnownFile`): its place, and
-  any file with its contents, also if it was moved or its drive was away during the save. This stays so if it is opened
+  any file with its contents, also if it was moved or its drive was away during the save. If an archive was never read, for
+  example because the drive was full, a file that is equal in everything else counts too. This stays so if it is opened
   again and everything can be read. Otherwise a student could open it completely, close it, and then replace it with the
   first project, which does not have these sources.
 - **Damaged sources.** If a source is damaged, the others can be saved to another file, and the original stays protected.

@@ -46,6 +46,10 @@ struct ProtectedOriginal
     std::optional<NativeContents> native;
     /// It is from `protectNativeFile`. This is known before `native`, so that no check reads its media meanwhile.
     bool isNative = false;
+    /// `native` is from a reader that can have stopped before an archive, for example because the drive was full. Then an
+    /// archive without a digest can hold anything, and a file that is the same otherwise counts as this one
+    /// (`matchNativeContents`). A file from `protectNativeFile` was read for this, so there only equal contents count.
+    bool archivesCanBeUnread = false;
     /// `localFileIdentity` when the file was protected. Empty where the file system has no identity for it. The same one
     /// means that a file could be the original. A different one means nothing.
     std::optional<QString> identity;

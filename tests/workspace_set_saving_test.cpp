@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -1095,6 +1096,95 @@ TEST(WorkspaceSetSaving, AnAbsentOldFileIsStillTheOnlyCopy)
     }
 }
 
+/// The drive was full, so nobody ever read the archive of the old file.
+TEST(WorkspaceSetSaving, AMovedOldFileIsFoundWithoutTheDigestOfItsArchive)
+{
+    const auto bytes = withMissingTrackerFile();
+    enum class Moved : std::uint8_t
+    {
+        BeforeTheSave,
+        AfterTheSave,
+        OnlyACopyIsLeft
+    };
+    for (const auto moved : {Moved::BeforeTheSave, Moved::AfterTheSave, Moved::OnlyACopyIsLeft})
+    {
+        SCOPED_TRACE(static_cast<int>(moved));
+        Saving saving(bytes, withoutSpace());
+        ASSERT_EQ(saving.sets.blockingSave(saving.opened.set).size(), 2U);
+        const auto renamed = saving.base + "/Renamed.motrack";
+        if (moved == Moved::BeforeTheSave)
+        {
+            ASSERT_TRUE(QFile::rename(saving.path, renamed));
+        }
+        const auto request = saving.begin(consentOf(saving));
+        auto report = saving.write(request, saving.elsewhere);
+        ASSERT_EQ(saving.sets.completeSave(request, saving.elsewhere, report), SaveOutcome::Saved);
+        report = {};
+        if (moved == Moved::AfterTheSave)
+        {
+            ASSERT_TRUE(QFile::rename(saving.path, renamed));
+        }
+        else if (moved == Moved::OnlyACopyIsLeft)
+        {
+            ASSERT_TRUE(QFile::copy(saving.path, renamed));
+            EXPECT_EQ(saving.session.files()->check(renamed), SessionFile::None); // Only a copy yet.
+            ASSERT_TRUE(QFile::remove(saving.path));
+        }
+        const auto again = saving.begin({.nameChosen = true});
+        const auto refused = saving.write(again, renamed);
+        EXPECT_EQ(refused.outcome, NativeSaveOutcome::Refused);
+        EXPECT_EQ(refused.refusal, NativeSaveRefusal::Protected);
+        EXPECT_EQ(saving.sets.completeSave(again, renamed, refused), SaveOutcome::Failed);
+        EXPECT_THROW(motrack::requireUnprotectedDestination(renamed), motrack::ProtectedDestinationError); // For all other writers.
+        EXPECT_NE(saving.session.files()->check(renamed), SessionFile::None);
+        EXPECT_EQ(readAll(renamed), bytes);
+
+        // But no other file. A later version has the same archive and the same size, and only another save ID.
+        const auto later = saving.base + "/Later.motrack";
+        {
+            Saving other(setFileBytes());
+            ASSERT_EQ(other.save(NativeSaveOutcome::Saved), SaveOutcome::Saved);
+            writeAll(later, readAll(other.path));
+            EXPECT_EQ(motrack::checkDestination(later), motrack::DestinationCheck::Different);
+        }
+        auto changed = bytes;
+        const auto saveId = motrack::prepareNativeSet(renamed).saveId.toString(QUuid::WithoutBraces).toLatin1();
+        const auto nextId = QUuid::createUuid().toString(QUuid::WithoutBraces).toLatin1();
+        ASSERT_GT(changed.count(saveId), 0);
+        changed.replace(saveId, nextId);
+        writeAll(later, changed);
+        EXPECT_EQ(motrack::checkDestination(later), motrack::DestinationCheck::Different);
+        for (int i = 0; i < 2; ++i)
+        {
+            const auto next = saving.begin();
+            const auto saved = saving.write(next, saving.elsewhere);
+            EXPECT_EQ(saving.sets.completeSave(next, saving.elsewhere, saved), SaveOutcome::Saved);
+        }
+    }
+}
+
+/// The file was read when it was protected. So a missing digest is a damaged header, and only the same damage is this file.
+TEST(WorkspaceSetSaving, ADamagedHeaderIsComparedExactly)
+{
+    const QTemporaryDir folder;
+    const auto base = QFileInfo(folder.path()).canonicalFilePath();
+    const auto good = withMissingTrackerFile();
+    auto bytes = good;
+    const auto name = bytes.indexOf("tracker/0.trz");
+    ASSERT_GT(name, 0);
+    bytes[name] = 'T';
+    const auto path = base + "/Damaged.motrack";
+    writeAll(path, bytes);
+    const auto contents = motrack::readNativeContents(path);
+    ASSERT_TRUE(contents.has_value());
+    ASSERT_TRUE(contents->archiveDigests.at(0).isEmpty());
+    const auto original = motrack::protectNativeFile(path, *contents);
+    writeAll(base + "/Copy.motrack", bytes);
+    writeAll(base + "/Good.motrack", good);
+    EXPECT_EQ(motrack::checkDestination(base + "/Copy.motrack"), motrack::DestinationCheck::SameContents);
+    EXPECT_EQ(motrack::checkDestination(base + "/Good.motrack"), motrack::DestinationCheck::Different);
+}
+
 TEST(WorkspaceSetSaving, TheIdOfTheOldFileSaysNothingAfterItIsDeleted)
 {
     const auto bytes = withMissingTrackerFile();
@@ -1347,7 +1437,8 @@ TEST(WorkspaceSetSaving, ACopyNeverReplacesAFileOfTheSession)
     EXPECT_EQ(report.outcome, NativeSaveOutcome::Refused);
     EXPECT_EQ(report.refusal, NativeSaveRefusal::SessionFile);
     EXPECT_EQ(readAll(saving.elsewhere), setFileBytes());
-    EXPECT_EQ(saving.fileCount(), 2U);
+    EXPECT_EQ(saving.fileCount(), 2U); // Neither the temporary file nor the record of leftovers stays.
+    EXPECT_TRUE(report.leftoverRecord.isEmpty());
     saving.calls.before = {};
     opening.reset();
     // Nobody can begin to open it between the last look and the replacement.
