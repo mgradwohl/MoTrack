@@ -1,0 +1,492 @@
+#include "native_leftover_record.hpp"
+
+#include "legacy_project.hpp"
+#include "local_media_path.hpp"
+#include "workspace_storage.hpp"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QRandomGenerator>
+#include <QStringList>
+
+#include <algorithm>
+#include <memory>
+#include <string_view>
+#include <tuple>
+#include <utility>
+
+namespace motrack::detail
+{
+namespace
+{
+
+constexpr QLatin1StringView NAME_CHARACTERS("abcdefghijklmnopqrstuvwxyz0123456789");
+constexpr int NAME_LENGTH = 26;
+constexpr QLatin1StringView RECORD_SUFFIX(".motrack-leftover.json");
+/// For a long name, instead of the target's `.motrack`, so it always has room. It does not end in "!", "~" or
+/// ".motrack-save.json", which belong to paired saves and their lock.
+constexpr QLatin1StringView COMPACT_SUFFIX("!left");
+/// As for the record of a paired save.
+constexpr qsizetype MAX_NAME_BYTES = 248;
+constexpr QLatin1StringView FORMAT("MoTrackLeftovers");
+constexpr int VERSION = 1;
+constexpr int ATTEMPTS = 3;
+
+QString folderOf(const QString& target)
+{
+    return QFileInfo(target).path();
+}
+
+QString shown(const QString& target)
+{
+    return QFileInfo(leftoverRecordPath(target)).fileName();
+}
+
+LeftoverRecordError unusable(const QString& target, std::string_view reason, CallAnswer answer = {})
+{
+    return {.unusable = true,
+            .message = "The file \"" + shown(target).toStdString() +
+                       "\" lists temporary files of MoTrack that an interrupted save can have left here. " + std::string(reason),
+            .answer = std::move(answer)};
+}
+
+LeftoverRecordError notWritten(const QString& target, CallAnswer answer)
+{
+    return {.unusable = false,
+            .message = "The file \"" + shown(target).toStdString() + "\", which lists the temporary files of a save, could not be written.",
+            .answer = std::move(answer)};
+}
+
+// ---- The content
+
+/// Every unit of UTF-16 survives: as UTF-8, U+FEFF at the start and half of a surrogate pair would be lost (#442).
+QByteArray quoted(const QString& text)
+{
+    constexpr int HEX = 16;
+    constexpr int DIGITS = 4;
+    QByteArray result("\"");
+    for (const auto character : text)
+    {
+        const auto unit = character.unicode();
+        if (unit >= ' ' && unit <= '~' && unit != '"' && unit != '\\')
+        {
+            result += static_cast<char>(unit);
+        }
+        else
+        {
+            result += "\\u" + QByteArray::number(unit, HEX).rightJustified(DIGITS, '0');
+        }
+    }
+    return result + '"';
+}
+
+QByteArray encode(const QString& target, const LeftoverEntries& entries)
+{
+    QByteArray files;
+    for (const auto& entry : entries)
+    {
+        files += files.isEmpty() ? "\n" : ",\n";
+        files += R"(    {"name": )" + quoted(entry.name) + R"(, "saveId": ")" + entry.saveId.toByteArray(QUuid::WithoutBraces) + '"';
+        if (entry.kept)
+        {
+            files += R"(, "kept": {"size": )" + QByteArray::number(entry.kept->size) + R"(, "sha256": ")" + entry.kept->sha256.toHex() +
+                     R"(", "modified": )" + QByteArray::number(entry.kept->modified) + '}';
+        }
+        files += '}';
+    }
+    return "{\n  \"format\": " + quoted(FORMAT) + ",\n  \"version\": " + QByteArray::number(VERSION) +
+           ",\n  \"target\": " + quoted(QFileInfo(target).fileName()) + ",\n  \"files\": [" + files + "\n  ]\n}\n";
+}
+
+bool hasKeys(const QJsonObject& object, const QStringList& keys)
+{
+    return object.keys() == keys;
+}
+
+/// Nothing if it is no whole number from 0.
+std::optional<qint64> wholeNumber(const QJsonValue& value)
+{
+    const auto number = value.toInteger(-1);
+    return number < 0 ? std::nullopt : std::optional(number);
+}
+
+std::optional<KeptLeftover> decodeKept(const QJsonValue& value)
+{
+    const auto object = value.toObject();
+    const auto size = wholeNumber(object.value("size"));
+    const auto modified = wholeNumber(object.value("modified"));
+    const auto digits = object.value("sha256").toString().toLatin1();
+    const auto digest = QByteArray::fromHex(digits);
+    if (!hasKeys(object, {"modified", "sha256", "size"}) || !size || !modified ||
+        digest.size() != QCryptographicHash::hashLength(QCryptographicHash::Sha256) || digest.toHex() != digits)
+    {
+        return std::nullopt;
+    }
+    return KeptLeftover{.size = *size, .sha256 = digest, .modified = *modified};
+}
+
+std::optional<LeftoverEntry> decodeEntry(const QJsonValue& value)
+{
+    const auto object = value.toObject();
+    const bool isKept = object.contains("kept");
+    LeftoverEntry entry{.name = object.value("name").toString(), .saveId = QUuid::fromString(object.value("saveId").toString())};
+    if (!hasKeys(object, isKept ? QStringList{"kept", "name", "saveId"} : QStringList{"name", "saveId"}) ||
+        entry.name.size() != NAME_LENGTH ||
+        !std::ranges::all_of(entry.name, [](QChar character) { return NAME_CHARACTERS.contains(character); }) || entry.saveId.isNull() ||
+        entry.saveId.toString(QUuid::WithoutBraces) != object.value("saveId").toString())
+    {
+        return std::nullopt;
+    }
+    if (isKept)
+    {
+        entry.kept = decodeKept(object.value("kept"));
+        if (!entry.kept)
+        {
+            return std::nullopt;
+        }
+    }
+    return entry;
+}
+
+/// Whether the record is the one of this target and not a renamed copy. Two spellings can be the same file.
+bool belongsTo(const QString& target, const QString& name)
+{
+    const auto actual = QFileInfo(target).fileName();
+    if (name == actual)
+    {
+        return true;
+    }
+    const auto key = [](const QString& text)
+    {
+        return text.normalized(QString::NormalizationForm_C).toCaseFolded();
+    };
+    // On a drive where case counts, a copy of the record under the other name is another file.
+    return key(name) == key(actual) &&
+           equivalentLocalFiles(leftoverRecordPath(QDir(folderOf(target)).filePath(name)), leftoverRecordPath(target)) == true;
+}
+
+std::expected<LeftoverEntries, LeftoverRecordError> decode(const QString& target, const QByteArray& bytes)
+{
+    constexpr std::string_view DAMAGED = "It is damaged.";
+    QJsonObject object;
+    try
+    {
+        object = parseWorkspaceJson(bytes);
+    }
+    catch (const ProjectError&)
+    {
+        return std::unexpected(unusable(target, DAMAGED));
+    }
+    if (object.value("format") != FORMAT)
+    {
+        return std::unexpected(unusable(target, DAMAGED));
+    }
+    if (wholeNumber(object.value("version")).value_or(0) > VERSION)
+    {
+        return std::unexpected(unusable(target, "A newer MoTrack made it."));
+    }
+    const auto files = object.value("files").toArray();
+    if (!hasKeys(object, {"files", "format", "target", "version"}) || object.value("version") != VERSION ||
+        !object.value("files").isArray() || !object.value("target").isString() || files.size() > MAX_LEFTOVERS)
+    {
+        return std::unexpected(unusable(target, DAMAGED));
+    }
+    LeftoverEntries entries;
+    for (const auto& file : files)
+    {
+        auto entry = decodeEntry(file);
+        if (!entry || std::ranges::contains(entries, entry->name, &LeftoverEntry::name))
+        {
+            return std::unexpected(unusable(target, DAMAGED));
+        }
+        entries.push_back(*std::move(entry));
+    }
+    // The last check, because it asks the file system.
+    if (!belongsTo(target, object.value("target").toString()))
+    {
+        return std::unexpected(unusable(target, "It belongs to a project with another name."));
+    }
+    return entries;
+}
+
+// ---- The file
+
+/// The exact bytes. Nothing if there is no record.
+std::expected<std::optional<QByteArray>, LeftoverRecordError> readRecord(ReplacementCalls& calls, const QString& target)
+{
+    const auto path = leftoverRecordPath(target);
+    if (calls.present(path) == std::optional(false))
+    {
+        return std::nullopt;
+    }
+    auto file = calls.openOwn(path, OwnAccess::Read);
+    for (int attempt = 1; !file && file.error().result == CallResult::Blocked && attempt < ATTEMPTS; ++attempt)
+    {
+        file = calls.openOwn(path, OwnAccess::Read);
+    }
+    if (!file)
+    {
+        if (file.error().result == CallResult::Missing && calls.present(path) == std::optional(false))
+        {
+            return std::nullopt;
+        }
+        return std::unexpected(unusable(target, "It cannot be read, or it is not a file.", file.error()));
+    }
+    auto bytes = (*file)->read(MAX_LEFTOVER_RECORD_BYTES + 1);
+    if ((*file)->error() != QFileDevice::NoError)
+    {
+        return std::unexpected(
+            unusable(target, "It cannot be read.", {.result = CallResult::Failed, .error = 0, .cause = (*file)->errorString()}));
+    }
+    if (bytes.size() > MAX_LEFTOVER_RECORD_BYTES)
+    {
+        return std::unexpected(unusable(target, "It is too large."));
+    }
+    return bytes;
+}
+
+/// A small file that nobody else has a reason to open. Empty if it cannot be read.
+QByteArray contentOf(ReplacementCalls& calls, const QString& path)
+{
+    const auto file = calls.openOwn(path, OwnAccess::Read);
+    return file ? (*file)->read(MAX_LEFTOVER_RECORD_BYTES + 1) : QByteArray();
+}
+
+CallAnswer deleteRecord(ReplacementCalls& calls, const QString& path, const QByteArray& known)
+{
+    auto file = calls.openOwn(path, OwnAccess::Alone);
+    if (!file)
+    {
+        // A drive without locks has no other reader that matters: nobody loses anything if the record goes.
+        if (file.error().result != CallResult::NotSupported)
+        {
+            return file.error().result == CallResult::Missing ? CallAnswer{} : file.error();
+        }
+        file = calls.openOwn(path, OwnAccess::Read);
+        if (!file)
+        {
+            return file.error();
+        }
+    }
+    if ((*file)->read(MAX_LEFTOVER_RECORD_BYTES + 1) != known)
+    {
+        return {.result = CallResult::Failed, .error = 0, .cause = {}};
+    }
+    auto removed = calls.remove(**file, path);
+    file->reset();
+    if (!removed.done() && contentOf(calls, path) == known)
+    {
+        removed = calls.removeByName(path); // Without identities, only the content shows which file it is.
+    }
+    return removed;
+}
+
+/// The new record until it has its name.
+class NewRecord
+{
+  public:
+    NewRecord(ReplacementCalls& calls, const QString& folder, const QByteArray& bytes) : m_Calls(calls), m_Bytes(bytes)
+    {
+        for (int attempt = 1; attempt <= ATTEMPTS; ++attempt)
+        {
+            // Another ending than the one of a project's temporary file, which has none.
+            const auto path = QDir(folder).filePath(randomTemporaryName() + ".json");
+            auto made = m_Calls.create(path, {});
+            if (made)
+            {
+                m_Path = path;
+                m_File = std::move(*made);
+                return;
+            }
+            m_Answer = made.error();
+            if (m_Answer.result != CallResult::Exists)
+            {
+                return;
+            }
+        }
+    }
+    ~NewRecord()
+    {
+        if (m_Path.isEmpty() || (m_File && m_Calls.remove(*m_File, m_Path).done()))
+        {
+            return;
+        }
+        m_File.reset();
+        if (m_Calls.present(m_Path) != std::optional(false) && m_Bytes.startsWith(contentOf(m_Calls, m_Path)))
+        {
+            std::ignore = m_Calls.removeByName(m_Path);
+        }
+    }
+    NewRecord(const NewRecord&) = delete;
+    NewRecord& operator=(const NewRecord&) = delete;
+    NewRecord(NewRecord&&) = delete;
+    NewRecord& operator=(NewRecord&&) = delete;
+
+    CallAnswer write()
+    {
+        if (!m_File)
+        {
+            return m_Answer;
+        }
+        if (m_File->write(m_Bytes) != m_Bytes.size())
+        {
+            return {.result = CallResult::Failed, .error = 0, .cause = m_File->errorString()};
+        }
+        const auto synced = m_Calls.sync(*m_File);
+        return synced.result == CallResult::NotSupported ? CallAnswer{} : synced;
+    }
+
+    CallAnswer moveTo(const QString& path, IfExists exists)
+    {
+        auto answer = tryWays(path, exists);
+        // A network drive can lose the answer of a rename that worked.
+        const bool gone = m_Calls.present(m_Path) == std::optional(false);
+        if (!answer.done() && gone)
+        {
+            m_File.reset();
+            if (contentOf(m_Calls, path) == m_Bytes)
+            {
+                answer = {};
+            }
+        }
+        if (answer.done() || gone)
+        {
+            m_Path.clear();
+        }
+        return answer;
+    }
+
+  private:
+    CallAnswer tryWays(const QString& path, IfExists exists)
+    {
+        const auto other = [](const CallAnswer& answer)
+        {
+            return answer.result == CallResult::NotSupported || answer.result == CallResult::Blocked;
+        };
+        auto answer = m_Calls.rename(*m_File, m_Path, path, exists);
+        if (m_Calls.hasOlderWays())
+        {
+            if (other(answer))
+            {
+                answer = m_Calls.plainRename(*m_File, m_Path, path, exists);
+            }
+            if (other(answer))
+            {
+                m_File.reset();
+                answer = m_Calls.renameByName(m_Path, path, exists);
+            }
+        }
+        else if (answer.result == CallResult::NotSupported && exists == IfExists::Refuse && m_Calls.present(path) == std::optional(false))
+        {
+            // Only MoTrack uses this name, and only with the lock that this process has.
+            answer = m_Calls.rename(*m_File, m_Path, path, IfExists::Replace);
+        }
+        return answer;
+    }
+
+    ReplacementCalls& m_Calls;
+    const QByteArray& m_Bytes;
+    QString m_Path; ///< Empty once it is gone.
+    std::unique_ptr<QFile> m_File;
+    CallAnswer m_Answer;
+};
+
+} // namespace
+
+QString randomTemporaryName()
+{
+    QString name;
+    for (int i = 0; i < NAME_LENGTH; ++i)
+    {
+        name += NAME_CHARACTERS.at(QRandomGenerator::system()->bounded(static_cast<int>(NAME_CHARACTERS.size())));
+    }
+    return name;
+}
+
+QString leftoverRecordPath(const QString& target)
+{
+    const QFileInfo info(target);
+    const auto name = info.fileName() + RECORD_SUFFIX;
+    return QDir(info.path()).filePath(name.toUtf8().size() <= MAX_NAME_BYTES ? name : info.completeBaseName() + COMPACT_SUFFIX);
+}
+
+std::expected<LeftoverEntries, LeftoverRecordError> readLeftoverRecord(ReplacementCalls& calls, const QString& target)
+{
+    const auto bytes = readRecord(calls, target);
+    if (!bytes)
+    {
+        return std::unexpected(bytes.error());
+    }
+    return *bytes ? decode(target, **bytes) : LeftoverEntries{};
+}
+
+std::expected<void, LeftoverRecordError>
+changeLeftoverRecord(ReplacementCalls& calls, const QString& target, const std::function<void(LeftoverEntries&)>& change)
+{
+    const auto path = leftoverRecordPath(target);
+    const auto old = readRecord(calls, target);
+    if (!old)
+    {
+        return std::unexpected(old.error());
+    }
+    auto entries = *old ? decode(target, **old) : LeftoverEntries{};
+    if (!entries)
+    {
+        return std::unexpected(entries.error());
+    }
+    const auto before = *entries;
+    change(*entries);
+    if (entries->size() > MAX_LEFTOVERS)
+    {
+        return std::unexpected(unusable(target, "There are too many of them."));
+    }
+    if (entries->empty())
+    {
+        const auto removed = *old ? deleteRecord(calls, path, **old) : CallAnswer{};
+        return removed.done() ? std::expected<void, LeftoverRecordError>{} : std::unexpected(notWritten(target, removed));
+    }
+    if (*entries == before)
+    {
+        return {};
+    }
+    const auto bytes = encode(target, *entries);
+    if (bytes.size() > MAX_LEFTOVER_RECORD_BYTES)
+    {
+        return std::unexpected(unusable(target, "There are too many of them."));
+    }
+    NewRecord record(calls, folderOf(target), bytes);
+    auto answer = record.write();
+    if (answer.done())
+    {
+        answer = record.moveTo(path, *old ? IfExists::Replace : IfExists::Refuse);
+    }
+    if (!answer.done())
+    {
+        return std::unexpected(notWritten(target, std::move(answer)));
+    }
+    // An error here matters only for a power cut, and is no reason to refuse every save on such a drive.
+    std::ignore = calls.syncFolder(folderOf(target));
+    return {};
+}
+
+std::expected<void, LeftoverRecordError> forgetLeftover(ReplacementCalls& calls, const QString& target, const QString& name)
+{
+    for (int attempt = 1;; ++attempt)
+    {
+        auto changed = changeLeftoverRecord(calls,
+                                            target,
+                                            [&name](LeftoverEntries& entries)
+                                            { std::erase_if(entries, [&name](const auto& entry) { return entry.name == name; }); });
+        if (changed || attempt == ATTEMPTS)
+        {
+            return changed;
+        }
+    }
+}
+
+} // namespace motrack::detail

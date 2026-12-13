@@ -97,6 +97,10 @@ QString nameOf(Call call)
         return "delete";
     case Call::SyncFolder:
         return "sync folder";
+    case Call::OpenOwn:
+        return "open a file of MoTrack";
+    case Call::Claim:
+        return "lock the new file";
     case Call::ReadOnly:
     case Call::TakeRights:
     case Call::Links:
@@ -396,7 +400,7 @@ void tryDrive(const QString& base)
 
 int reportDrive(const QString& folder)
 {
-    print("MOTRACK DRIVE REPORT 2");
+    print("MOTRACK DRIVE REPORT 3");
     // Without this check, an empty name would mean the current folder.
     const auto place = QFileInfo(folder).canonicalFilePath();
     if (folder.isEmpty() || place.isEmpty() || !QFileInfo(place).isDir())

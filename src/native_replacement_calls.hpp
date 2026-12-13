@@ -22,9 +22,9 @@ enum class CallResult : std::uint8_t
     NotSupported, ///< The system or this drive does not have the call. Only errors that say so count, never an unknown one.
     Exists,       ///< There is a file with the new name, which must not be replaced.
     Missing,      ///< There is no file with this name.
-    Blocked,      ///< Somebody has the file open in a way that does not allow this. Only on Windows.
-    NotAllowed,   ///< Only for `syncFolder`: the user may not open the folder, so the drive was not asked.
-    Failed        ///< Every other error, also an unknown one.
+    Blocked,    ///< Somebody has the file open in a way that does not allow this. For `openOwn` on every system, otherwise only on Windows.
+    NotAllowed, ///< Only for `syncFolder`: the user may not open the folder, so the drive was not asked.
+    Failed      ///< Every other error, also an unknown one.
 };
 
 /// What a call said. The text is made when it happens.
@@ -52,6 +52,14 @@ enum class ReplacementWay : std::uint8_t
     Placeholder  ///< Linux, macOS, for a new target: an empty file takes the name first, and is then replaced.
 };
 
+/// How a file of MoTrack's own is opened, that no running save needs any more: a temporary file, or the record of them.
+enum class OwnAccess : std::uint8_t
+{
+    Read,  ///< Only for reading. Others can read, replace and delete it.
+    Share, ///< The same, but nobody can open it `Alone` meanwhile. For a file that is used as a project.
+    Alone  ///< `Blocked` while a save writes it, or while any MoTrack has it open with `Share`. For deleting it.
+};
+
 enum class IfExists : std::uint8_t
 {
     Replace,
@@ -76,6 +84,12 @@ class ReplacementCalls
     /// Creates a file and opens it for reading and writing. `Exists` if the name is in use. On Windows, nobody else can open
     /// it.
     [[nodiscard]] virtual OpenedFile create(const QString& path, NewFile kind) = 0;
+    /// Keeps a new file from being opened `Alone` by any process until it is closed. The system ends this also if the process
+    /// is killed. On Windows, `create` did that already. `NotSupported` if the drive cannot do it.
+    [[nodiscard]] virtual CallAnswer claim(QFile& file) = 0;
+    /// Opens a regular file. It never follows a link in its last part, and never waits. With `Share` and `Alone`,
+    /// `NotSupported` means that nobody can say whether the file is in use.
+    [[nodiscard]] virtual OpenedFile openOwn(const QString& path, OwnAccess access) = 0;
     /// Turns the deletion on close off. It cannot be turned on again (measured on Windows).
     [[nodiscard]] virtual CallAnswer keep(QFile& file) = 0;
     /// Opens the target for reading, and never follows a link in its last part on Linux and macOS. On Windows, others can

@@ -163,6 +163,11 @@ void writeTrackerMoviePackageCopy(const QString& path,
 /// re-enter this destination's save operations; it cannot retain the borrowed path or change session state.
 void withSaveDestinationLock(const QString& path, const std::atomic_bool* cancelled, const std::function<void(const QString&)>& write);
 
+/// Only the lock, for work that does not write the file at `path`: it also works while a paired save waits for its recovery,
+/// and for a protected file. Throws SaveDestinationError if a save to it is running, and ProjectError if the lock cannot be
+/// made, as in a folder where the user may not write.
+void withSaveDestinationLockOnly(const QString& path, const std::function<void(const QString&)>& work);
+
 /// Explicitly resume a locally initiated pair. Refuses altered destinations, stages, aliases and escaping paths.
 /// Recovery is never implicitly triggered by opening imported project/archive content.
 /// When expectedTransaction is supplied, check it while holding the journal lock, before any output changes.

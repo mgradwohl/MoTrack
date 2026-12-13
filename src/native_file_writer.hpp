@@ -239,9 +239,11 @@ class CheckedNativeFile
 
 namespace detail
 {
-/// Other files and limits for tests.
+/// Other files and limits for tests, and what `saveNativeFile` has chosen before.
 struct NativeWriting
 {
+    /// The ID of this save. Never use one twice. Without it, the writer makes one.
+    std::optional<QUuid> saveId;
     /// Opens a local media file. Without it, `openProjectFile`.
     std::function<std::unique_ptr<QFile>(const QString& path)> openLocal;
     SourceReading reading;

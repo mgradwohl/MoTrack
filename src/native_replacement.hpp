@@ -56,6 +56,7 @@ enum class NativeSaveRefusal : std::uint8_t
     ReadOnly,
     InUse,      ///< Another program has it open for writing. Only on Windows.
     Unopenable, ///< It exists, but cannot be opened, or is no file.
+    Leftovers,  ///< The record of leftovers cannot be read, or is full (`leftoverRecord`). It is never replaced then.
     Project     ///< The project itself cannot be written like this (`NativeWriteFailure::Refused`).
 };
 
@@ -63,6 +64,7 @@ enum class NativeSaveStep : std::uint8_t
 {
     Target,  ///< Its lock, and the first look at it.
     Drive,   ///< Finding out what the drive can do, with small files.
+    Record,  ///< Recording the temporary file, so that it can be found after a crash.
     Create,  ///< Creating the temporary file.
     Write,   ///< Writing and checking its content.
     Sync,    ///< Writing it to the drive.
@@ -105,6 +107,9 @@ struct NativeSaveReport
     /// The file could be there, but could not be checked: it could not be read, or its content is another one now. It can
     /// still be the only copy of the changes.
     bool temporaryUnchecked = false;
+    /// The record of leftovers next to the target, if there is one after the save (`findLeftovers`). It can also be about
+    /// earlier saves.
+    QString leftoverRecord;
     /// An empty file was left in the target's place, because nobody can say that it is still the one of this save.
     bool emptyFileLeft = false;
 
@@ -141,8 +146,7 @@ struct NativeSaveOptions
 ///
 /// **What stays open.** Between the last look at the target and its replacement, another program can still change it, and
 /// nothing can prevent that. If the process is killed, Linux and macOS keep the temporary file, and Windows does if the
-/// drive cannot delete it on close or if that was just turned off. Nothing finds this file yet: the record of
-/// leftovers is the next part of the work.
+/// drive cannot delete it on close or if that was just turned off. `findLeftovers` finds it.
 [[nodiscard]] NativeSaveReport
 saveNativeFile(NativeSave save, const NativeSaveOptions& options = {}, const std::atomic_bool* cancelled = nullptr);
 

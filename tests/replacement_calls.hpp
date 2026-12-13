@@ -25,6 +25,8 @@ namespace motrack::test
 enum class Call : std::uint8_t
 {
     Create,
+    Claim,
+    OpenOwn,
     Keep,
     OpenTarget,
     ReadOnly,
@@ -43,7 +45,7 @@ struct CallEvent
 {
     Call call = Call::Create;
     int number = 0; ///< From 1.
-    QString path;   ///< For a rename, the new name. Empty if the call has only an open file.
+    QString path;   ///< For a rename, the new name. For `Sync`, the name with which the file was made. Otherwise empty without a path.
 };
 
 /// The calls of this system, with a hook before and after each one. `answer` can replace a call by what it would say.
@@ -84,6 +86,26 @@ class HookedCalls final : public detail::ReplacementCalls
         {
             result = limited(path, std::move(*result));
         }
+        if (result)
+        {
+            m_CreatedAs[result->get()] = path;
+        }
+        end(event);
+        return result;
+    }
+    detail::CallAnswer claim(QFile& file) override
+    {
+        return run(Call::Claim, {}, [&] { return system().claim(file); });
+    }
+    detail::OpenedFile openOwn(const QString& path, detail::OwnAccess access) override
+    {
+        const auto event = begin(Call::OpenOwn, path);
+        if (auto error = instead(event))
+        {
+            return std::unexpected(*error);
+        }
+        auto result = system().openOwn(path, access);
+        tell(event, result);
         end(event);
         return result;
     }
@@ -143,7 +165,7 @@ class HookedCalls final : public detail::ReplacementCalls
     }
     detail::CallAnswer sync(QFile& file) override
     {
-        return run(Call::Sync, {}, [&] { return system().sync(file); });
+        return run(Call::Sync, m_CreatedAs[&file], [&] { return system().sync(file); });
     }
     detail::CallAnswer rename(QFile& file, const QString& from, const QString& to, detail::IfExists exists) override
     {
@@ -423,6 +445,7 @@ class HookedCalls final : public detail::ReplacementCalls
     }
 
     NewFiles m_New;
+    std::map<const QFile*, QString> m_CreatedAs; ///< A file that is open by its descriptor does not know its name.
     QString m_Target;
     std::shared_ptr<int> m_OpenTargets = std::make_shared<int>(0);
 };

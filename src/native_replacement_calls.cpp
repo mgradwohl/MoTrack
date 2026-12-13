@@ -33,6 +33,7 @@
 #include <cstdio>
 
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -110,6 +111,40 @@ std::filesystem::path extended(const QString& path)
     return toFilesystemPath(native);
 }
 
+/// Whether the last part of the path is a link to another file. `open` is what it led to.
+bool isLink(const QString& path, HANDLE open)
+{
+    constexpr DWORD LINK_TAG = 0x20000000; // IsReparseTagNameSurrogate. Files of OneDrive have other tags and are no links.
+    BY_HANDLE_FILE_INFORMATION found{};
+    const auto itself = CreateFileW(extended(path).c_str(),
+                                    FILE_READ_ATTRIBUTES,
+                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                    nullptr,
+                                    OPEN_EXISTING,
+                                    FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                                    nullptr);
+    if (itself == INVALID_HANDLE_VALUE || GetFileType(open) != FILE_TYPE_DISK)
+    {
+        if (itself != INVALID_HANDLE_VALUE)
+        {
+            CloseHandle(itself);
+        }
+        return true; // Nobody can say it.
+    }
+    FILE_ATTRIBUTE_TAG_INFO tag{};
+    bool link = false;
+    if (GetFileInformationByHandleEx(itself, FileAttributeTagInfo, &tag, sizeof(tag)) != 0)
+    {
+        link = (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && (tag.ReparseTag & LINK_TAG) != 0;
+    }
+    else
+    {
+        link = GetFileInformationByHandle(itself, &found) == 0 || (found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    }
+    CloseHandle(itself);
+    return link;
+}
+
 HANDLE handleOf(const QFile& file)
 {
     const auto descriptor = file.handle();
@@ -177,6 +212,32 @@ class SystemCalls final : public ReplacementCalls
         if (!file && file.error().result == CallResult::Blocked)
         {
             file.error().result = CallResult::Failed; // Nobody has a file open that did not exist.
+        }
+        return file;
+    }
+    CallAnswer claim(QFile& /*file*/) override
+    {
+        return {}; // `create` shares it with nobody.
+    }
+    OpenedFile openOwn(const QString& path, OwnAccess access) override
+    {
+        const bool alone = access == OwnAccess::Alone;
+        const auto handle = CreateFileW(extended(path).c_str(),
+                                        alone ? GENERIC_READ | DELETE : GENERIC_READ,
+                                        alone ? 0 : FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                        nullptr,
+                                        OPEN_EXISTING,
+                                        FILE_ATTRIBUTE_NORMAL,
+                                        nullptr);
+        if (handle != INVALID_HANDLE_VALUE && isLink(path, handle))
+        {
+            CloseHandle(handle);
+            return std::unexpected(answer(CallResult::Failed, ERROR_CANT_ACCESS_FILE));
+        }
+        auto file = opened(path, handle, _O_RDONLY, TARGET_MODE);
+        if (!file && file.error().error == ERROR_ACCESS_DENIED)
+        {
+            file.error().result = CallResult::Failed;
         }
         return file;
     }
@@ -338,6 +399,18 @@ CallAnswer syncDescriptor(int descriptor)
     return isOneOf(NOT_SUPPORTED, errno) ? answer(CallResult::NotSupported, errno) : lastError();
 }
 
+/// The lock belongs to the open file and not to the process. The system ends it when the file is closed. Every error but
+/// "somebody has it" means that nobody can say it: NFS, for example, refuses to lock a file that is open only for reading.
+CallAnswer lock(int descriptor, int kind)
+{
+    int status = ::flock(descriptor, kind | LOCK_NB);
+    while (status != 0 && errno == EINTR)
+    {
+        status = ::flock(descriptor, kind | LOCK_NB);
+    }
+    return status == 0 ? CallAnswer{} : answer(errno == EWOULDBLOCK ? CallResult::Blocked : CallResult::NotSupported, errno);
+}
+
 class SystemCalls final : public ReplacementCalls
 {
   public:
@@ -349,6 +422,22 @@ class SystemCalls final : public ReplacementCalls
         }
         constexpr int FLAGS = O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC;
         return opened(path, ::open(toFilesystemPath(path).c_str(), FLAGS, kind.privately ? 0600 : 0666), NEW_FILE_MODE);
+    }
+    CallAnswer claim(QFile& file) override
+    {
+        return lock(file.handle(), LOCK_EX);
+    }
+    OpenedFile openOwn(const QString& path, OwnAccess access) override
+    {
+        auto file = openTarget(path);
+        if (file && access != OwnAccess::Read)
+        {
+            if (const auto locked = lock((*file)->handle(), access == OwnAccess::Share ? LOCK_SH : LOCK_EX); !locked.done())
+            {
+                return std::unexpected(locked);
+            }
+        }
+        return file;
     }
     CallAnswer keep(QFile& /*file*/) override
     {

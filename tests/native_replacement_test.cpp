@@ -249,9 +249,15 @@ int replacingCall(const Saving& saving)
     return 0;
 }
 
+/// Writing the new project to the drive, and not the record of it.
+bool syncsProject(const CallEvent& event)
+{
+    return event.call == Call::Sync && !event.path.endsWith(".json");
+}
+
 int syncCall(const Saving& saving)
 {
-    const auto found = std::ranges::find(saving.calls.log, Call::Sync, &CallEvent::call);
+    const auto found = std::ranges::find_if(saving.calls.log, syncsProject);
     return found == saving.calls.log.end() ? 0 : found->number;
 }
 
@@ -318,7 +324,15 @@ TEST(NativeReplacement, TheStepsHaveTheirOrder)
 #else
         EXPECT_EQ(lastKeep > syncCall(saving), drive == Drive::Windows);
 #endif
-        EXPECT_EQ(saving.calls.log.back().call, Call::SyncFolder);
+        // Only the record of the temporary file goes after that.
+        auto last = saving.calls.log.back();
+        while (last.call == Call::OpenOwn || last.call == Call::Remove)
+        {
+            saving.calls.log.pop_back();
+            last = saving.calls.log.back();
+        }
+        EXPECT_EQ(last.call, Call::SyncFolder);
+        EXPECT_GT(last.number, replaced);
     }
 }
 
@@ -519,7 +533,7 @@ TEST(NativeReplacement, AChangedTargetIsAConflict)
             {
                 saving.calls.after = [&](const CallEvent& event)
                 {
-                    if (event.call == Call::Sync)
+                    if (syncsProject(event))
                     {
                         change(saving.target);
                     }
@@ -635,7 +649,7 @@ TEST(NativeReplacement, AnUnknownTargetNeedsTheNameToBeChosen)
     // Only the file that was there when the save started.
     saving.calls.after = [&](const CallEvent& event)
     {
-        if (event.call == Call::Sync)
+        if (syncsProject(event))
         {
             replaceOutside(saving.target, "Something newer.");
         }
@@ -647,7 +661,7 @@ TEST(NativeReplacement, AnUnknownTargetNeedsTheNameToBeChosen)
     // If it is gone, nothing can be lost. The calls for a new target are used then.
     saving.calls.after = [&](const CallEvent& event)
     {
-        if (event.call == Call::Sync)
+        if (syncsProject(event))
         {
             std::filesystem::remove(motrack::toFilesystemPath(saving.target));
         }
@@ -696,7 +710,7 @@ TEST(NativeReplacement, ATargetThatAppearsStartsAllChecksAgain)
     ASSERT_TRUE(QFile::remove(saving.target));
     saving.calls.after = [&](const CallEvent& event)
     {
-        if (event.call == Call::Sync)
+        if (syncsProject(event))
         {
             writeBytes(saving.target, foreignBytes());
         }
@@ -877,7 +891,7 @@ TEST(NativeReplacement, AProtectedTargetIsRefusedAlsoAtTheEnd)
         {
             saving.calls.after = [&](const CallEvent& event)
             {
-                if (event.call == Call::Sync)
+                if (syncsProject(event))
                 {
                     protect();
                 }
@@ -933,7 +947,7 @@ TEST(NativeReplacement, LinksAreFollowedAndOtherNamesKeepTheOldFile)
     writeBytes(elsewhere, foreignBytes());
     saving.calls.after = [&](const CallEvent& event)
     {
-        if (event.call == Call::Sync)
+        if (syncsProject(event))
         {
             ASSERT_TRUE(QFile::remove(real) && QFile::link(elsewhere, real));
         }
@@ -1045,11 +1059,15 @@ TEST(NativeReplacement, AFailedCallLosesNothing)
                     if (reached && result == CallResult::Failed && !onlyCleaning)
                     {
                         // An unknown error is never taken for a missing call. These calls have an answer of their own.
+                        // The first folder sync is only for the record of the temporary file, and that record is cleaned more than once.
+                        const bool recording = syncCall(saving) == 0 || number < syncCall(saving);
+                        const bool harmless = call == Call::ReadOnly || call == Call::TakeRights || call == Call::Links ||
+                                              call == Call::Claim || call == Call::OpenOwn || (call == Call::SyncFolder && recording);
                         EXPECT_EQ(report.outcome,
-                                  call == Call::SyncFolder                                                    ? Outcome::SavedNotConfirmed
-                                  : call == Call::OpenTarget                                                  ? Outcome::Refused
-                                  : call == Call::ReadOnly || call == Call::TakeRights || call == Call::Links ? Outcome::Saved
-                                                                                                              : Outcome::Failed);
+                                  harmless                   ? Outcome::Saved
+                                  : call == Call::SyncFolder ? Outcome::SavedNotConfirmed
+                                  : call == Call::OpenTarget ? Outcome::Refused
+                                                             : Outcome::Failed);
                         if (report.outcome == Outcome::Failed)
                         {
                             EXPECT_EQ(got(report.problem).cause, "The test says no.");
@@ -1109,7 +1127,7 @@ TEST(NativeReplacement, ACompleteFileStaysIfTheSessionCouldHaveLostTheChanges)
             }
             saving.calls.after = [&](const CallEvent& event)
             {
-                saving.cancelled = cancel && event.call == Call::Sync;
+                saving.cancelled = cancel && syncsProject(event);
             };
             const auto report = saving.save();
             EXPECT_EQ(report.outcome, cancel ? Outcome::Cancelled : Outcome::Failed);
@@ -1117,7 +1135,8 @@ TEST(NativeReplacement, ACompleteFileStaysIfTheSessionCouldHaveLostTheChanges)
             ASSERT_FALSE(report.temporaryFile.isEmpty());
             EXPECT_TRUE(report.temporaryComplete);
             EXPECT_EQ(motrack::readNativeSources(report.temporaryFile).sources.size(), 1U);
-            EXPECT_EQ(saving.files().size(), 2);
+            EXPECT_EQ(saving.files().size(), 3); // With the record of it.
+            EXPECT_FALSE(report.leftoverRecord.isEmpty());
             const auto name = QFileInfo(report.temporaryFile).fileName();
             EXPECT_TRUE(
                 std::ranges::all_of(name, [](QChar character) { return character.unicode() < 128 && character.isLetterOrNumber(); }))
@@ -1169,9 +1188,11 @@ TEST(NativeReplacement, AForeignFileSurvivesAtEveryMoment)
             quiet.expectSaved(quiet.save());
             const int replacing = replacingCall(quiet);
             int lastLook = 0;
+            int checked = 0; ///< From this call on, nobody looks at the target any more.
             for (const auto& event : quiet.calls.log)
             {
                 lastLook = event.call == Call::ReadOnly || event.call == Call::OpenTarget ? event.number : lastLook;
+                checked = event.call == Call::SyncFolder ? event.number : checked;
             }
             const int calls = static_cast<int>(quiet.calls.log.size());
             for (int number = 1 + (static_cast<int>(drive) % CALL_STEP); number <= calls; number += CALL_STEP)
@@ -1204,7 +1225,7 @@ TEST(NativeReplacement, AForeignFileSurvivesAtEveryMoment)
                 const auto report = saving.save();
                 EXPECT_EQ(bytesOf(saving.target), foreignBytes());
                 EXPECT_TRUE(report.outcome == Outcome::Conflict || report.outcome == Outcome::SavedNotAsExpected ||
-                            (report.replaced() && number == calls))
+                            (report.replaced() && number >= checked))
                     << Saving::describe(report);
                 // The session never takes the foreign file for its own.
                 saving.calls.before = {};
@@ -1377,7 +1398,8 @@ TEST(NativeReplacement, ARenameThatDidNothingIsNoticed)
     EXPECT_TRUE(saving.isSaved(report));
     EXPECT_EQ(report.temporaryFile, temporary);
     EXPECT_TRUE(report.temporaryComplete);
-    EXPECT_EQ(saving.files().size(), 2); // Nothing is deleted.
+    EXPECT_EQ(saving.files().size(), 3); // Nothing is deleted, so the record still names it.
+    EXPECT_EQ(QFileInfo(report.leftoverRecord).fileName(), "My project.motrack.motrack-leftover.json");
 }
 
 TEST(NativeReplacement, AForeignFileRightAfterTheReplacementIsNoticed)
@@ -1896,7 +1918,7 @@ TEST(NativeReplacement, WorksWithoutFileIdentities)
         EXPECT_TRUE(saving.isSaved(report));
         saving.calls.after = [&](const CallEvent& event)
         {
-            if (event.call == Call::Sync)
+            if (syncsProject(event))
             {
                 replaceOutside(saving.target, foreignBytes());
             }

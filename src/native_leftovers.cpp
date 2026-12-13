@@ -1,0 +1,521 @@
+#include "native_leftovers.hpp"
+
+#include "legacy_project.hpp"
+#include "native_container.hpp"
+#include "native_contents.hpp"
+#include "native_leftover_record.hpp"
+#include "native_replacement_calls.hpp"
+#include "native_sources.hpp"
+#include "paired_save.hpp"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+
+#include <algorithm>
+#include <functional>
+#include <tuple>
+#include <utility>
+
+namespace motrack
+{
+namespace
+{
+
+using detail::CallResult;
+using detail::LeftoverEntries;
+using detail::LeftoverEntry;
+using detail::OwnAccess;
+using detail::ReplacementCalls;
+using Failure = LeftoverFailure;
+using State = LeftoverState;
+using Done = std::expected<void, LeftoverError>;
+
+bool isCancelled(const std::atomic_bool* cancelled)
+{
+    return cancelled != nullptr && cancelled->load();
+}
+
+std::unexpected<LeftoverError> failed(Failure failure, std::string message, QString cause = {})
+{
+    return std::unexpected(LeftoverError{.failure = failure, .message = std::move(message), .cause = std::move(cause)});
+}
+
+std::unexpected<LeftoverError> changed()
+{
+    return failed(Failure::Changed, "The temporary file changed meanwhile.");
+}
+
+std::unexpected<LeftoverError> recordError(const detail::LeftoverRecordError& error)
+{
+    return failed(error.unusable ? Failure::Record : Failure::Failed, error.message, error.answer.cause);
+}
+
+/// As the save names it. Empty if there can be no project.
+QString physicalTarget(const QString& target)
+{
+    return target.isEmpty() ? QString() : QDir::fromNativeSeparators(physicalLocalFilePath(target));
+}
+
+QString pathOf(const QString& target, const LeftoverEntry& entry)
+{
+    return QDir(QFileInfo(target).path()).filePath(entry.name);
+}
+
+/// Runs `work` with the target's lock, or says why not.
+Done withLock(const QString& target, const std::function<Done()>& work)
+{
+    Done result;
+    bool locked = false;
+    try
+    {
+        withSaveDestinationLockOnly(target,
+                                    [&](const QString&)
+                                    {
+                                        locked = true;
+                                        result = work();
+                                    });
+    }
+    catch (const SaveDestinationError& error)
+    {
+        if (locked)
+        {
+            throw;
+        }
+        return failed(Failure::Busy, error.what());
+    }
+    catch (const ProjectError& error)
+    {
+        if (locked)
+        {
+            throw;
+        }
+        return failed(Failure::Failed, error.what());
+    }
+    return result;
+}
+
+struct Look
+{
+    qint64 size = 0;
+    QDateTime modified;
+    std::optional<LocalFileStamp> stamp;
+
+    explicit Look(QFile& file) : size(file.size()), modified(detail::changeTime(file)), stamp(localFileStamp(file))
+    {}
+    bool operator==(const Look&) const = default;
+    [[nodiscard]] bool isOf(const LeftoverFile& found) const
+    {
+        return modified.isValid() && size == found.size && modified == found.modified && stamp == found.stamp;
+    }
+};
+
+/// Whether the file starts as a save with this ID does. Only then it is MoTrack's own.
+bool isOwn(QFile& file, const QUuid& saveId, const std::atomic_bool* cancelled)
+{
+    try
+    {
+        return readFirstSaveId(file, cancelled) == saveId;
+    }
+    catch (const ProjectError&)
+    {
+        return false;
+    }
+}
+
+/// Only whether it opens as a project without any damage. Its archives are extracted for that.
+bool isValidProject(QFile& file, const QUuid& saveId, const std::atomic_bool* cancelled)
+{
+    try
+    {
+        const auto opened = detail::readNativeSources(file, {}, cancelled);
+        return opened.saveId == saveId && opened.verified && !opened.mustProtect &&
+               std::ranges::none_of(opened.sources, [](const NativeSource& source) { return source.problem.has_value(); }) &&
+               std::ranges::all_of(opened.media, [](const MediaRecord& media) { return media.damage == MediaDamage::None; });
+    }
+    catch (const ProjectError&)
+    {
+        return false;
+    }
+}
+
+/// `Incomplete`, `Complete` or `Uncertain`.
+State assess(QFile& file, const QUuid& saveId, const std::atomic_bool* cancelled)
+{
+    if (!isOwn(file, saveId, cancelled))
+    {
+        return State::Uncertain;
+    }
+    try
+    {
+        std::ignore = readContainerDirectory(file, cancelled);
+    }
+    catch (const ContainerReadError&)
+    {
+        return State::Uncertain;
+    }
+    catch (const ProjectError&)
+    {
+        return isCancelled(cancelled) ? State::Uncertain : State::Incomplete;
+    }
+    // The writer adds the list of contents at the end. So a file that has one and is not valid was changed by somebody else.
+    return isValidProject(file, saveId, cancelled) ? State::Complete : State::Uncertain;
+}
+
+/// SHA-256 of the whole file. Empty if it cannot be read, or when cancelled.
+QByteArray fileDigest(QFile& file, const std::atomic_bool* cancelled)
+{
+    constexpr qsizetype BYTES = qsizetype{1024} * 1024;
+    if (!file.seek(0)) // It also clears an earlier error.
+    {
+        return {};
+    }
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    QByteArray buffer(BYTES, Qt::Uninitialized);
+    for (;;)
+    {
+        const auto count = file.read(buffer.data(), buffer.size());
+        if (count < 0 || file.error() != QFileDevice::NoError || isCancelled(cancelled))
+        {
+            return {};
+        }
+        if (count == 0)
+        {
+            return digest.result();
+        }
+        digest.addData(QByteArrayView(buffer).first(count));
+    }
+}
+
+qint64 recordedTime(const Look& look)
+{
+    return std::max<qint64>(look.modified.isValid() ? look.modified.toMSecsSinceEpoch() : 0, 0);
+}
+
+/// The second question is only needed if something has changed the time.
+bool isStillKept(QFile& file, const Look& look, const LeftoverEntry& entry, const std::atomic_bool* cancelled)
+{
+    const auto& kept = entry.kept;
+    if (!kept || kept->size != look.size || !isOwn(file, entry.saveId, cancelled))
+    {
+        return false;
+    }
+    const auto time = recordedTime(look);
+    return (time != 0 && time == kept->modified) || fileDigest(file, cancelled) == kept->sha256;
+}
+
+LeftoverFile examine(QFile& file, const LeftoverEntry& entry, LeftoverFile result, const std::atomic_bool* cancelled)
+{
+    const Look before(file);
+    result.state = isStillKept(file, before, entry, cancelled) ? State::Kept : assess(file, entry.saveId, cancelled);
+    if (result.state == State::Uncertain || !before.modified.isValid() || isCancelled(cancelled) || Look(file) != before)
+    {
+        result.state = State::Uncertain;
+        return result;
+    }
+    result.size = before.size;
+    result.modified = before.modified;
+    result.stamp = before.stamp;
+    return result;
+}
+
+/// What one entry leads to, while this process has the target's lock. A file that is nobody's is opened for `examine`.
+std::pair<State, std::unique_ptr<QFile>> openUnused(ReplacementCalls& calls, const QString& path)
+{
+    const auto stateOf = [&](const detail::CallAnswer& error)
+    {
+        return error.result == CallResult::Blocked                                                  ? State::InUse
+               : error.result == CallResult::Missing && calls.present(path) == std::optional(false) ? State::Gone
+                                                                                                    : State::Uncertain;
+    };
+    // Only for a moment, so that two MoTracks can look at the same time. Nobody starts to write an old file again.
+    if (const auto alone = calls.openOwn(path, OwnAccess::Alone); !alone)
+    {
+        return {stateOf(alone.error()), nullptr};
+    }
+    auto file = calls.openOwn(path, OwnAccess::Read);
+    return file ? std::pair(State::Uncertain, std::move(*file)) : std::pair(stateOf(file.error()), std::unique_ptr<QFile>());
+}
+
+/// The entry of a file that was found earlier.
+std::expected<LeftoverEntry, LeftoverError> entryOf(ReplacementCalls& calls, const QString& target, const LeftoverFile& found)
+{
+    const auto entries = detail::readLeftoverRecord(calls, target);
+    if (!entries)
+    {
+        return recordError(entries.error());
+    }
+    const auto entry = std::ranges::find_if(
+        *entries, [&](const LeftoverEntry& one) { return one.saveId == found.saveId && pathOf(target, one) == found.path; });
+    return entry == entries->end() ? std::expected<LeftoverEntry, LeftoverError>(changed()) : *entry;
+}
+
+struct OpenedLeftover
+{
+    LeftoverEntry entry;
+    QString path;
+    std::unique_ptr<QFile> file; ///< Nothing if there is no such file any more.
+};
+
+/// Opens a file that was found earlier. If there is one, it is still MoTrack's own, and unchanged as far as `Look` shows.
+std::expected<OpenedLeftover, LeftoverError>
+openAgain(ReplacementCalls& calls, const QString& target, const LeftoverFile& found, OwnAccess access, const std::atomic_bool* cancelled)
+{
+    OpenedLeftover result;
+    const auto locked = withLock(target,
+                                 [&]() -> Done
+                                 {
+                                     const auto entry = entryOf(calls, target, found);
+                                     if (!entry)
+                                     {
+                                         return std::unexpected(entry.error());
+                                     }
+                                     result.entry = *entry;
+                                     result.path = pathOf(target, *entry);
+                                     auto file = calls.openOwn(result.path, access);
+                                     if (file)
+                                     {
+                                         result.file = std::move(*file);
+                                         return {};
+                                     }
+                                     const auto& [reason, number, cause] = file.error();
+                                     if (reason == CallResult::Missing && calls.present(result.path) == std::optional(false))
+                                     {
+                                         return {};
+                                     }
+                                     return reason == CallResult::Blocked
+                                                ? failed(Failure::InUse, "The temporary file is in use.", cause)
+                                                : failed(Failure::Uncertain, "The temporary file cannot be checked.", cause);
+                                 });
+    if (!locked)
+    {
+        return std::unexpected(locked.error());
+    }
+    if (result.file && !Look(*result.file).isOf(found))
+    {
+        return changed();
+    }
+    if (result.file && !isOwn(*result.file, result.entry.saveId, cancelled))
+    {
+        return isCancelled(cancelled) ? failed(Failure::Cancelled, "Canceled.")
+                                      : failed(Failure::Uncertain, "Nobody can say whether the temporary file is one of MoTrack.");
+    }
+    return result;
+}
+
+} // namespace
+
+Leftovers detail::findLeftovers(ReplacementCalls& calls, const QString& target, const std::atomic_bool* cancelled)
+{
+    Leftovers result;
+    const auto physical = physicalTarget(target);
+    if (physical.isEmpty())
+    {
+        return result;
+    }
+    result.record = leftoverRecordPath(physical);
+    if (calls.present(result.record) == std::optional(false))
+    {
+        return result;
+    }
+    LeftoverEntries entries;
+    std::vector<std::pair<State, std::unique_ptr<QFile>>> opened;
+    const auto read = [&]() -> Done
+    {
+        auto found = readLeftoverRecord(calls, physical);
+        if (!found)
+        {
+            return recordError(found.error());
+        }
+        entries = *std::move(found);
+        return {};
+    };
+    auto locked = withLock(physical,
+                           [&]
+                           {
+                               auto done = read();
+                               for (const auto& entry : entries)
+                               {
+                                   opened.push_back(openUnused(calls, pathOf(physical, entry)));
+                               }
+                               return done;
+                           });
+    if (!locked && locked.error().failure != Failure::Record)
+    {
+        // Without the lock, a save could be writing any of them.
+        const auto state = locked.error().failure == Failure::Busy ? State::InUse : State::Uncertain;
+        locked = read();
+        for (const auto& entry : entries)
+        {
+            opened.emplace_back(calls.present(pathOf(physical, entry)) == std::optional(false) ? State::Gone : state, nullptr);
+        }
+    }
+    if (!locked)
+    {
+        result.problem = locked.error().message;
+        return result;
+    }
+    for (std::size_t i = 0; i < entries.size(); ++i)
+    {
+        const auto& entry = entries[i];
+        LeftoverFile file{.path = pathOf(physical, entry), .saveId = entry.saveId, .state = opened[i].first, .modified = {}, .stamp = {}};
+        result.files.push_back(opened[i].second ? examine(*opened[i].second, entry, std::move(file), cancelled) : std::move(file));
+        opened[i].second.reset();
+    }
+    return result;
+}
+
+std::expected<void, LeftoverError>
+detail::keepLeftover(ReplacementCalls& calls, const QString& target, const LeftoverFile& found, const std::atomic_bool* cancelled)
+{
+    const auto physical = physicalTarget(target);
+    const auto opened = openAgain(calls, physical, found, OwnAccess::Read, cancelled);
+    if (!opened)
+    {
+        return std::unexpected(opened.error());
+    }
+    if (!opened->file)
+    {
+        return changed();
+    }
+    const Look look(*opened->file);
+    const auto digest = fileDigest(*opened->file, cancelled);
+    if (digest.isEmpty())
+    {
+        return isCancelled(cancelled) ? failed(Failure::Cancelled, "Canceled.")
+                                      : failed(Failure::Failed, "The temporary file cannot be read.", opened->file->errorString());
+    }
+    if (Look(*opened->file) != look || !look.isOf(found))
+    {
+        return changed();
+    }
+    return withLock(physical,
+                    [&]() -> Done
+                    {
+                        bool there = false;
+                        const auto written = changeLeftoverRecord(
+                            calls,
+                            physical,
+                            [&](LeftoverEntries& entries)
+                            {
+                                const auto entry = std::ranges::find(entries, opened->entry);
+                                there = entry != entries.end();
+                                if (there)
+                                {
+                                    entry->kept = {.size = look.size, .sha256 = digest, .modified = recordedTime(look)};
+                                }
+                            });
+                        return !written ? recordError(written.error()) : there ? Done() : changed();
+                    });
+}
+
+std::expected<void, LeftoverError>
+detail::deleteLeftover(ReplacementCalls& calls, const QString& target, const LeftoverFile& found, const std::atomic_bool* cancelled)
+{
+    const auto physical = physicalTarget(target);
+    auto opened = openAgain(calls, physical, found, OwnAccess::Alone, cancelled);
+    if (!opened)
+    {
+        return std::unexpected(opened.error());
+    }
+    auto& [entry, path, file] = *opened;
+    if (!file && found.state != State::Gone)
+    {
+        return changed();
+    }
+    // This can take long, so it is done without the target's lock. Meanwhile, no other MoTrack can open the file.
+    if (file)
+    {
+        const bool kept = found.state == State::Kept && isStillKept(*file, Look(*file), entry, cancelled);
+        const auto state = kept ? State::Kept : assess(*file, entry.saveId, cancelled);
+        if (isCancelled(cancelled))
+        {
+            return failed(Failure::Cancelled, "Canceled.");
+        }
+        if (state == State::Uncertain)
+        {
+            return failed(Failure::Uncertain, "Nobody can say whether the temporary file is one of MoTrack.");
+        }
+        if (state != found.state)
+        {
+            return changed();
+        }
+    }
+    return withLock(physical,
+                    [&]() -> Done
+                    {
+                        if (const auto now = entryOf(calls, physical, found); !now)
+                        {
+                            return std::unexpected(now.error());
+                        }
+                        if (file)
+                        {
+                            if (!Look(*file).isOf(found))
+                            {
+                                return changed();
+                            }
+                            const auto removed = calls.remove(*file, path);
+                            file.reset();
+                            if (!removed.done())
+                            {
+                                return failed(Failure::Failed, "The temporary file could not be deleted.", removed.cause);
+                            }
+                        }
+                        if (calls.present(path) != std::optional(false))
+                        {
+                            return failed(Failure::Failed, "Something has the name of the temporary file again. Its entry stays.");
+                        }
+                        const auto forgotten = forgetLeftover(calls, physical, entry.name);
+                        return forgotten ? Done()
+                                         : failed(Failure::Failed,
+                                                  "The temporary file is gone, but its entry stays for now. " + forgotten.error().message,
+                                                  forgotten.error().answer.cause);
+                    });
+}
+
+std::expected<std::shared_ptr<const HeldLeftover>, LeftoverError>
+detail::holdLeftover(ReplacementCalls& calls, const QString& target, const LeftoverFile& found)
+{
+    if (found.state != State::Complete)
+    {
+        return failed(Failure::Uncertain, "The temporary file is not known to be a whole project.");
+    }
+    auto opened = openAgain(calls, physicalTarget(target), found, OwnAccess::Share, nullptr);
+    if (!opened)
+    {
+        return std::unexpected(opened.error());
+    }
+    if (!opened->file)
+    {
+        return changed();
+    }
+    return std::make_shared<const HeldLeftover>(opened->path, std::move(opened->file));
+}
+
+HeldLeftover::HeldLeftover(QString path, std::unique_ptr<QFile> file) : m_Path(std::move(path)), m_File(std::move(file))
+{}
+
+HeldLeftover::~HeldLeftover() = default;
+
+Leftovers findLeftovers(const QString& target, const std::atomic_bool* cancelled)
+{
+    return detail::findLeftovers(detail::systemReplacementCalls(), target, cancelled);
+}
+
+std::expected<void, LeftoverError> keepLeftover(const QString& target, const LeftoverFile& found, const std::atomic_bool* cancelled)
+{
+    return detail::keepLeftover(detail::systemReplacementCalls(), target, found, cancelled);
+}
+
+std::expected<void, LeftoverError> deleteLeftover(const QString& target, const LeftoverFile& found, const std::atomic_bool* cancelled)
+{
+    return detail::deleteLeftover(detail::systemReplacementCalls(), target, found, cancelled);
+}
+
+std::expected<std::shared_ptr<const HeldLeftover>, LeftoverError> holdLeftover(const QString& target, const LeftoverFile& found)
+{
+    return detail::holdLeftover(detail::systemReplacementCalls(), target, found);
+}
+
+} // namespace motrack
