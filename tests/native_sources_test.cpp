@@ -999,6 +999,23 @@ TEST(NativeSources, AReferenceToAnUnsafeMemberStopsTheSource)
     EXPECT_TRUE(opened.mustProtect);
 }
 
+TEST(NativeSources, MissingMediaIsNoUnsafeReference)
+{
+    // An import stores media that it did not find as an empty reference. Some ZIP programs add the folder `./`.
+    const auto real = motrack::TrackerArchive::open(fixture("../corpus/fixtures/linked-images/multitab-images.trz"));
+    const auto experiment = readBytes(real.projectPath("experiment.trk"));
+    const auto archive = storedArchiveBytes({{.name = "experiment.trk", .bytes = experiment}, {.name = "./", .bytes = {}}});
+    const auto body = memberBody(real, "experiment.trk");
+    const auto missing = with(body, "media", with(body.value("media").toObject(), "references", QJsonArray{""}));
+    Project project;
+    project.add(missing, {}, archive);
+    project.addGroup(archive, {{"experiment.trk", missing}});
+    const auto opened = project.read();
+    expectOpen(opened.sources.at(0));
+    expectOpen(opened.sources.at(1));
+    EXPECT_FALSE(opened.mustProtect);
+}
+
 TEST(NativeSources, AFailedReadIsNeverDamage)
 {
     const TemporaryFolder temporary;
