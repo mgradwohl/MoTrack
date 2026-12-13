@@ -3,10 +3,13 @@
 #include "filesystem_path.hpp"
 
 #include <QDir>
+#include <QFileDevice>
 #include <QFileInfo>
 
+#include <algorithm>
 #include <array>
 #include <bit>
+#include <cerrno>
 #include <filesystem>
 #include <system_error>
 #include <utility>
@@ -18,9 +21,11 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <io.h>
 #include <windows.h>
 #else
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace motrack
@@ -138,12 +143,45 @@ std::optional<QString> fileIdentityKey(std::uint64_t volume, std::uint64_t high,
         .arg(static_cast<qulonglong>(low), 16, 16, QChar('0'));
 }
 
-std::optional<QString> localFileIdentity(const QString& path)
+namespace
 {
-    const auto canonical = QFileInfo(path).canonicalFilePath();
-    if (canonical.isEmpty())
-        return std::nullopt;
 #ifdef Q_OS_WIN
+std::optional<QString> handleIdentity(HANDLE handle)
+{
+    FILE_ID_INFO id{};
+    BY_HANDLE_FILE_INFORMATION information{};
+    // FileIdInfo holds ReFS's 128-bit ids; older file systems answer only the 64-bit index.
+    if (GetFileInformationByHandleEx(handle, FileIdInfo, &id, sizeof(id)) != 0)
+    {
+        // FILE_ID_128 is a little-endian 128-bit value.
+        const auto [low, high] = std::bit_cast<std::array<std::uint64_t, 2>>(id.FileId);
+        return fileIdentityKey(id.VolumeSerialNumber, high, low);
+    }
+    if (GetFileInformationByHandle(handle, &information) != 0)
+        return fileIdentityKey(
+            information.dwVolumeSerialNumber, 0, (std::uint64_t{information.nFileIndexHigh} << 32U) | information.nFileIndexLow);
+    return std::nullopt;
+}
+
+std::optional<LocalFileStamp> handleStamp(HANDLE handle)
+{
+    auto identity = handleIdentity(handle);
+    FILE_BASIC_INFO basic{};
+    FILE_STANDARD_INFO standard{};
+    // A drive that does not keep a time gives zero for it.
+    if (!identity || GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof(basic)) == 0 ||
+        GetFileInformationByHandleEx(handle, FileStandardInfo, &standard, sizeof(standard)) == 0 || standard.Directory != 0 ||
+        basic.LastWriteTime.QuadPart == 0 || basic.ChangeTime.QuadPart == 0)
+        return std::nullopt;
+    return LocalFileStamp{.identity = *std::move(identity),
+                          .size = standard.EndOfFile.QuadPart,
+                          .modified = {basic.LastWriteTime.QuadPart, 0},
+                          .changed = {basic.ChangeTime.QuadPart, 0}};
+}
+
+/// Asks about an existing file or directory without reading it. `canonical` must exist.
+template <typename Question> auto askFile(const QString& canonical, const Question& question) -> decltype(question(HANDLE{}))
+{
     // An extended path reaches names beyond MAX_PATH. Canonicalization comes first because the prefix disables
     // Win32 dot and parent normalization.
     auto native = QDir::toNativeSeparators(canonical);
@@ -160,21 +198,96 @@ std::optional<QString> localFileIdentity(const QString& path)
                                     nullptr);
     if (handle == INVALID_HANDLE_VALUE)
         return std::nullopt;
-    FILE_ID_INFO id{};
-    BY_HANDLE_FILE_INFORMATION information{};
-    std::optional<QString> identity;
-    // FileIdInfo holds ReFS's 128-bit ids; older file systems answer only the 64-bit index.
-    if (GetFileInformationByHandleEx(handle, FileIdInfo, &id, sizeof(id)) != 0)
-    {
-        // FILE_ID_128 is a little-endian 128-bit value.
-        const auto [low, high] = std::bit_cast<std::array<std::uint64_t, 2>>(id.FileId);
-        identity = fileIdentityKey(id.VolumeSerialNumber, high, low);
-    }
-    else if (GetFileInformationByHandle(handle, &information) != 0)
-        identity = fileIdentityKey(
-            information.dwVolumeSerialNumber, 0, (std::uint64_t{information.nFileIndexHigh} << 32U) | information.nFileIndexLow);
+    auto answer = question(handle);
     CloseHandle(handle);
-    return identity;
+    return answer;
+}
+#else
+std::optional<LocalFileStamp> statusStamp(const struct stat& status)
+{
+    auto identity = fileIdentityKey(static_cast<std::uint64_t>(status.st_dev), 0, static_cast<std::uint64_t>(status.st_ino));
+#ifdef Q_OS_DARWIN
+    const std::array<qint64, 2> modified{status.st_mtimespec.tv_sec, status.st_mtimespec.tv_nsec};
+    const std::array<qint64, 2> changed{status.st_ctimespec.tv_sec, status.st_ctimespec.tv_nsec};
+#else
+    const std::array<qint64, 2> modified{status.st_mtim.tv_sec, status.st_mtim.tv_nsec};
+    const std::array<qint64, 2> changed{status.st_ctim.tv_sec, status.st_ctim.tv_nsec};
+#endif
+    // A drive that does not keep a time gives zero for it.
+    constexpr std::array<qint64, 2> NONE{};
+    if (!identity || !S_ISREG(status.st_mode) || modified == NONE || changed == NONE)
+        return std::nullopt;
+    return LocalFileStamp{.identity = *std::move(identity), .size = status.st_size, .modified = modified, .changed = changed};
+}
+#endif
+} // namespace
+
+std::optional<LocalFileStamp> localFileStamp(const QString& path)
+{
+#ifdef Q_OS_WIN
+    const auto canonical = QFileInfo(path).canonicalFilePath();
+    return canonical.isEmpty() ? std::nullopt : askFile(canonical, handleStamp);
+#else
+    struct stat status{};
+    return ::stat(toFilesystemPath(path).c_str(), &status) == 0 ? statusStamp(status) : std::nullopt;
+#endif
+}
+
+std::optional<LocalFileStamp> localFileStamp(const QFileDevice& open)
+{
+    const auto descriptor = open.handle();
+    if (descriptor == -1)
+        return std::nullopt;
+#ifdef Q_OS_WIN
+    // The handle belongs to the open file.
+    const auto handle = std::bit_cast<HANDLE>(_get_osfhandle(descriptor));
+    return handle == INVALID_HANDLE_VALUE ? std::nullopt : handleStamp(handle);
+#else
+    struct stat status{};
+    return ::fstat(descriptor, &status) == 0 ? statusStamp(status) : std::nullopt;
+#endif
+}
+
+bool isWriteError(int error)
+{
+#ifdef Q_OS_WIN
+    constexpr std::array errors{ERROR_WRITE_FAULT,
+                                ERROR_IO_DEVICE,
+                                ERROR_CRC,
+                                ERROR_DISK_FULL,
+                                ERROR_HANDLE_DISK_FULL,
+                                ERROR_DISK_QUOTA_EXCEEDED,
+                                ERROR_LOST_WRITEBEHIND_DATA,
+                                ERROR_UNEXP_NET_ERR,
+                                ERROR_NETNAME_DELETED};
+    return std::ranges::find(errors, static_cast<long>(error)) != errors.end();
+#else
+    return error == EIO || error == ENOSPC || error == EDQUOT;
+#endif
+}
+
+bool syncLocalFile(QFileDevice& open)
+{
+    if (!open.flush())
+        return false;
+    const auto descriptor = open.handle();
+    if (descriptor == -1)
+        return true;
+#ifdef Q_OS_WIN
+    const auto handle = std::bit_cast<HANDLE>(_get_osfhandle(descriptor));
+    return handle == INVALID_HANDLE_VALUE || FlushFileBuffers(handle) || !isWriteError(static_cast<int>(GetLastError()));
+#else
+    return ::fsync(descriptor) == 0 || !isWriteError(errno);
+#endif
+}
+
+std::optional<QString> localFileIdentity(const QString& path)
+{
+    const auto canonical = QFileInfo(path).canonicalFilePath();
+    if (canonical.isEmpty())
+        return std::nullopt;
+#ifdef Q_OS_WIN
+    return askFile(canonical, handleIdentity);
 #else
     struct stat status{};
     if (::stat(toFilesystemPath(canonical).c_str(), &status) != 0)

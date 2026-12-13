@@ -1,16 +1,20 @@
 #pragma once
 
 #include "protected_originals.hpp"
+#include "save_targets.hpp"
 #include "workspace_document.hpp"
 
 #include <QHash>
 #include <QString>
+#include <QStringList>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace motrack
 {
@@ -69,6 +73,12 @@ struct PairedSaveResult
     /// Nothing is replaced, unless the file became protected after the first output was. A recovery record stays.
     std::optional<DestinationCheck> refusal;
     QString refusedPath;
+    /// Set when a target is not as the session knows it (SaveExpectation). Then neither file was replaced, and this save
+    /// left no recovery record. It lists every such target, so one answer of the user can cover both.
+    std::vector<TargetConflict> conflicts = {};
+    /// The files of the record that was found: of an earlier save that stopped this one, or of a recovery. Empty if it
+    /// could not be read, and for the record that this save itself left.
+    QStringList recorded = {};
     /// Set when the project, or a member of the group, is damaged (`hasDamage`). Nothing is written, and no record is read.
     bool damaged = false;
     bool standardCurrent = false;
@@ -80,16 +90,30 @@ struct PairedSaveResult
     QHash<QString, QString> mediaLocations = {};
 };
 
+/// The two files that a pair at `standardPath` consists of, with links to folders resolved.
+[[nodiscard]] std::array<QString, 2> pairedPaths(const QString& standardPath);
+
+/// The user agreed to finish an interrupted save, and then to replace its files with a pair at `standardPath`.
+struct RecoveryConsent
+{
+    std::shared_ptr<SaveTargets> targets = {};
+    QString standardPath = {};
+};
+
 /// Worker-only progress observer; it must not access widgets or mutate the supplied document.
 using PairedSaveObserver = std::function<void(PairedSaveProgress)>;
 
 /// Prepare one audited standard file and its same-stem native companion, then commit standard first.
 /// A partial commit retains recovery data; never reports the whole pair saved. Does not update a live session.
+/// `expectation`: the files that the session knows are compared before any work and directly before each replacement,
+/// both before the first one. If one changed before the first replacement, nothing is replaced (`conflicts`). A change
+/// after it leaves an interrupted save, as for any other failure. The writer records what it wrote in the expectation.
 [[nodiscard]] PairedSaveResult writePairedDocuments(const QString& standardPath,
                                                     const WorkspaceDocument& document,
                                                     const QString& mediaProjectPath,
                                                     const std::atomic_bool* cancelled = nullptr,
-                                                    const PairedSaveObserver& observer = {});
+                                                    const PairedSaveObserver& observer = {},
+                                                    const SaveExpectation& expectation = {});
 /// Prepare all retained group edits as one .trz and one same-stem version-6 native snapshot.
 /// Uses the same locks, observations and recovery journal as standalone paired saving.
 /// Does not update live group/session checkpoints; recovery uses recoverPairedDocuments.
@@ -97,22 +121,27 @@ using PairedSaveObserver = std::function<void(PairedSaveProgress)>;
 [[nodiscard]] PairedSaveResult writePairedArchiveGroup(const QString& standardPath,
                                                        const ArchiveGroup& group,
                                                        const std::atomic_bool* cancelled = nullptr,
-                                                       const PairedSaveObserver& observer = {});
+                                                       const PairedSaveObserver& observer = {},
+                                                       const SaveExpectation& expectation = {});
 /// Write a prepared/rebased native snapshot under the same destination lock as paired saving.
 /// Refuses pending recovery. Replacement and the returned observation are ordered under that lock.
 /// The worker-only observer receives NativeSaved after replacement, before stamping/releasing the lock.
 /// It must not access widgets or mutate the snapshot; no live session is changed by this adapter.
 /// Observer exceptions after replacement are ignored so the committed result still reaches its session.
+/// `expectation`: a file that the session knows is compared under the lock and again directly before its replacement. If
+/// it changed, the result is not saved and holds the conflict.
 NativeSaveResult writeNativeDocument(const QString& path,
                                      const WorkspaceDocument& document,
                                      const std::atomic_bool* cancelled = nullptr,
-                                     const PairedSaveObserver& observer = {});
+                                     const PairedSaveObserver& observer = {},
+                                     const SaveExpectation& expectation = {});
 /// Atomically store a group under the same destination lock, refusing pending paired recovery.
 /// The result carries an ordered observation, with no per-document media-location changes.
 NativeSaveResult writeNativeArchiveGroup(const QString& path,
                                          const ArchiveGroup& group,
                                          const std::atomic_bool* cancelled = nullptr,
-                                         const PairedSaveObserver& observer = {});
+                                         const PairedSaveObserver& observer = {},
+                                         const SaveExpectation& expectation = {});
 
 /// Export a standalone image archive copy under the same per-stem destination lock as paired saving.
 /// Refuses pending journals and file aliases; no session checkpoints or companion files are changed.
@@ -140,9 +169,13 @@ void withSaveDestinationLock(const QString& path, const std::atomic_bool* cancel
 /// A different transaction is returned as RecoveryRequired for explicit reconfirmation; an absent one is RecoveryNotNeeded.
 /// An explicitly supplied empty ID means unidentified: observe a valid ID without committing, requiring reconfirmation.
 /// Omitting expectedTransaction is an unrestricted explicit adapter recovery. Absence can reconcile either form.
+/// `consent`: if this call finishes the interrupted save, the session knows what that put in place, and may replace exactly
+/// this now or later. An older version of the file that somebody puts back is a change. That is only for the files that the agreed save
+/// replaces.
 [[nodiscard]] PairedSaveResult recoverPairedDocuments(const QString& recoveryPath,
                                                       const std::atomic_bool* cancelled = nullptr,
                                                       const PairedSaveObserver& observer = {},
-                                                      const std::optional<QString>& expectedTransaction = std::nullopt);
+                                                      const std::optional<QString>& expectedTransaction = std::nullopt,
+                                                      const RecoveryConsent& consent = {});
 
 } // namespace motrack

@@ -308,8 +308,8 @@ is a movie whose indexer reports unsupported formats. A `.zip` is a Tracker expe
   tabset's `tabsetIdentityKey` use the same identity. A repeat of an earlier request in the batch is skipped, as in
   Tracker. A source is identified by the file it was opened from and by its native and standard save
   destinations, so a file saved with Save As or a paired save also names it. Such a file is selected, and
-  a hidden view shown (after any modal prompt), instead of opening a second copy whose later save would
-  replace the first ([#255](https://github.com/mgradwohl/MoTrack/issues/255)). The tabset queue checks each
+  a hidden view shown (after any modal prompt), instead of opening a second copy whose edits would
+  compete with the first ([#255](https://github.com/mgradwohl/MoTrack/issues/255)). The tabset queue checks each
   file the same way before opening it, whether the tabset was requested or opened from the menu: an open
   file's tab is reused (and selected if it is the first listed experiment), and a saved tabset still lists
   it. A check blocked by an unresponsive share cannot be interrupted: closing the window stops the batch and
@@ -350,8 +350,8 @@ is a movie whose indexer reports unsupported formats. A `.zip` is a Tracker expe
   delivered while launching, and again after that window is destroyed.
 - **Instances.** There is no single-instance mode, as in Tracker. Each process has independent records
   and unique archive extraction directories. Saves keep the destination lock and atomic replacement,
-  so two processes never interleave a file, but a later save replaces an earlier one without warning
-  ([#255](https://github.com/mgradwohl/MoTrack/issues/255)).
+  so two processes never interleave a file. A later save does not replace what another window, process or program
+  wrote meanwhile: it is refused ([Files that changed](#files-that-changed)).
 - **Smoke tests.** `--smoke-test FILE…` prints `opened<TAB>path` for each tab after the batch, problems as
   `MoTrack: …` and notices as `MoTrack notice: …` on standard error. It exits with 1 when any problem was
   reported (a file did not open, or an archive member project was unreadable) and with 0 otherwise,
@@ -397,6 +397,60 @@ persistent member ID. Duplicate callbacks and callbacks from a destroyed workspa
 The existing per-output `SaveState` and group membership/member checkpoints decide whether a result
 is saved, stale, partial or superseded. Native-only saving preserves the established standalone rules;
 once paired mode is established, a native-only write cannot clear outstanding Tracker changes.
+
+### Files that changed
+
+A session knows the state of the files that it saves to: size and SHA-256, "absent", or "could not be checked"
+(`SaveTargets`, [#255](https://github.com/mgradwohl/MoTrack/issues/255)). These are the native file and, for a pair,
+the Tracker file. The state of a source comes from the open worker. For `.trk` and `.motrack` it is taken before the
+file is read, so opening one reads the file once more. For `.trz` it is the checksum of the copy that was read. So it
+never describes newer content than what was opened. After a save, it comes from the bytes that were written.
+
+- **The check.** A writer compares the content under the destination lock before it starts. With it, it takes a stamp
+  from the same open file: identity, size, modification time and change time. Directly before the replacement it
+  compares the stamp of the path, and reads the file again only if that differs or the drive gives no complete stamp.
+  If the file changed, was deleted or cannot be checked, the save writes nothing and fails. The changes stay unsaved,
+  and no checkpoint, path or recovery record changes. A pair checks both files before it replaces the first one. If
+  the second file changes after the first was replaced, the save is an interrupted one, as before.
+- **The result.** `NativeSaveResult::conflicts` and `PairedSaveResult::conflicts` list each such file with the case
+  (`TargetChange`) and what was found. The window names the file and says that nothing was replaced and how to keep the
+  work: save it under another name, or for a pair use **Save Tracker project…** with another name. (A copy of only the
+  native file leaves a pair unsaved.) Save All and the close questions treat this as a failed save.
+- **Consent.** `beginSave(document, conflicts)` repeats a save after the user agreed. It replaces only a file that is
+  still exactly as it was found, or one that is again as the session knows it. A pair needs consent for every file in
+  the list. A file that cannot be read has no such state, so no consent replaces it: try again, or save somewhere else.
+  The window does not ask for consent yet.
+- **What is compared.** Only the content. Writing the same bytes or a new time is no change. The session's own path
+  counts through links and other spellings, also if a link leads to another file now. Save As to a file that the session
+  never opened or saved compares nothing, as the file dialog has asked already. After Save As, the session still knows
+  the earlier file. Save As back to it is refused if it changed, because the dialog does not say so. A file that is
+  gone refuses only a plain Save. If the user has just chosen its name in a dialog (`nameChosen`), nothing can be lost.
+- **One session, many writers.** The session and its save requests share the record, and the writer updates it under
+  the lock. So a save that waited behind another one of the same source sees what that one wrote. A group takes over
+  what the session of a document that joins it knows now. If both know a file, only what the later save wrote counts.
+- **Recovery** itself is unchanged. After an interrupted save, the session also knows the content that it had prepared.
+  So finishing that save is no change, also if another window finishes it. If the session finishes the interrupted save
+  of *another* session, the recovered files are that session's work, and a later save over them is refused. That also
+  holds for files that this session never opened or saved: it records what was there when the other save stopped it.
+- **Saving after such a recovery.** If the user agrees, the session also knows exactly what this recovery put in place
+  (`RecoveryConsent`), for every file of the record that the agreed save replaces, also one that it opened or saved. So
+  the answer still counts if that save fails or is cancelled and the user saves again. This replaces what it knew about
+  those files, so an older version that somebody puts back is a change. It knows nothing new if somebody
+  else has finished the interrupted save meanwhile. Then, and after any change since the recovery, the save is refused.
+  Files of the record that the agreed save does not replace, and files that are not in it, follow the rules above.
+- **The question before it** must say what is replaced. The ordinary one is only for an interrupted save that this
+  session itself started. Otherwise, also after a restart, the window says that another window or an earlier session left
+  it, and that saving replaces that work. It names the files of the record that the save replaces, and Cancel is the
+  default. If the save goes to other files, it replaces nothing of that work, and the ordinary question stays. So **Save
+  Tracker project…** with another name keeps both: it finishes the interrupted save and then saves to the new files.
+
+This is no lock against other programs. One that writes between the last comparison and the replacement, which is one
+rename, is not noticed. Neither is a change that keeps size and times (see `currentReading`). Without a stamp, reading
+the file again is part of that time. Exports of copies, tabsets and measurements have no known state.
+
+Tests: `SaveConflict*.*`.
+
+### Recovery and damaged projects
 
 `beginRecovery` captures the currently observed journal path and transaction without copying all
 models. Recovery uses the same two-operation bound and explicit transaction check as ordinary saves.

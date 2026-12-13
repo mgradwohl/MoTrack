@@ -2107,7 +2107,7 @@ the student.
 | 1 | #481: name the newer version for unknown entries (done) | — |
 | 2 | Version 8's envelope and container, with all checks, and protection. No command writes it. The container's reader (2a) and the envelope (2b) are done | 1 |
 | 3 | The media source for movies and images, with block checks and damaged media. The source, and the readers that use it (3a), are done. The windows, the worker's switch to a new version, the reuse of the index and the protection are not (3b) | 2 |
-| 4 | #255's check for today's saves | — |
+| 4 | #255's [check for today's saves](workspace-sessions.md#files-that-changed) (done, without the window's question) | — |
 | 5 | The writer, with the replacement on each kind of drive, confirmation and leftovers. No command uses it | 2, 3, 4 |
 | 6 | The set of sources in the workspace session ([several experiments](workspace-sessions.md#several-experiments-in-one-motrack-design)) | 2 |
 | 7 | **Save the media as a file…** (the copy; its command comes with step 8) | 3 |

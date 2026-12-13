@@ -9,6 +9,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 
 namespace motrack
 {
@@ -36,7 +37,11 @@ class DocumentSession
     void updateProject(model::TrackerDocument next);
 
     /// Install a successfully prepared document, clearing only this session's old history/save target.
-    void replace(WorkspaceDocument incoming, const QString& source, DocumentSourceKind kind = DocumentSourceKind::Project);
+    /// `opened`: the state of the source file, taken before it was read (SaveState::reset).
+    void replace(WorkspaceDocument incoming,
+                 const QString& source,
+                 DocumentSourceKind kind = DocumentSourceKind::Project,
+                 std::optional<KnownTarget> opened = std::nullopt);
     [[nodiscard]] const QString& sourcePath() const;
     [[nodiscard]] const QString& nativeSavePath() const;
     [[nodiscard]] const QString& standardSavePath() const;

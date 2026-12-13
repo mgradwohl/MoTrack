@@ -156,6 +156,28 @@ chooseSaveFile(QWidget* parent, const QString& title, const QString& initial, co
     return ownerAlive ? path : std::nullopt;
 }
 
+/// The names of those files in the record of an interrupted save that saving a pair to `destination` replaces. Without a
+/// readable record, these are the files of that pair.
+QStringList replacedNames(const QStringList& recorded, const QString& destination)
+{
+    const auto pair = pairedPaths(destination);
+    const auto same = [](const QString& first, const QString& second)
+    {
+        if (sameLocalFile(first, second))
+            return true;
+        // No file system can compare files that the interrupted save has not written yet. On some drives, names that differ
+        // only in case or in their Unicode form are one file. So this can ask once too often, but never too little.
+        constexpr auto FORM = QString::NormalizationForm_C;
+        return !QFileInfo::exists(first) && !QFileInfo::exists(second) &&
+               first.normalized(FORM).compare(second.normalized(FORM), Qt::CaseInsensitive) == 0;
+    };
+    QStringList names;
+    for (const auto& file : recorded.isEmpty() ? QStringList(pair.begin(), pair.end()) : recorded)
+        if (std::ranges::any_of(pair, [&](const auto& own) { return same(file, own); }))
+            names.append(QFileInfo(file).fileName());
+    return names;
+}
+
 QMessageBox::StandardButton askSaveQuestion(QWidget* parent,
                                             const QString& title,
                                             const QString& text,
@@ -272,6 +294,7 @@ struct MainWindow::PreparedProject
     std::shared_ptr<const TrackerArchive> archive;
     QString member;
     QString mediaProjectPath;
+    std::optional<KnownTarget> opened; ///< The source before it was read (SaveState::reset).
     bool chooseArchiveTab = false;
     QString failure;                  ///< Set instead of a document when preparing it failed off the GUI thread.
     std::vector<MissingData> missing; ///< With `failure`: what a native project lost that it cannot be opened without.
@@ -998,6 +1021,7 @@ MainWindow::PreparedProject MainWindow::prepareProject(const QString& path, cons
     prepared.mediaProjectPath = physicalSourcePath(path);
     if (path.endsWith(".motrack", Qt::CaseInsensitive))
     {
+        prepared.opened = readSourceTarget(path, prepared.mediaProjectPath, cancelled);
         prepared.document = readWorkspaceDocument(path, cancelled);
         prepared.archive = prepared.document.archivePayload;
         if (prepared.document.archiveMember)
@@ -1014,6 +1038,7 @@ MainWindow::PreparedProject MainWindow::prepareProject(const QString& path, cons
     {
         prepared.archive = std::make_shared<TrackerArchive>(TrackerArchive::open(path, cancelled));
         const auto& archive = *prepared.archive;
+        prepared.opened = sourceTarget(path, prepared.mediaProjectPath, archive.sourceContents());
         const auto& projects = archive.projects();
         prepared.chooseArchiveTab = projects.size() > 1;
         if (!prepared.chooseArchiveTab)
@@ -1024,6 +1049,7 @@ MainWindow::PreparedProject MainWindow::prepareProject(const QString& path, cons
     }
     else
     {
+        prepared.opened = readSourceTarget(path, prepared.mediaProjectPath, cancelled);
         prepared.document = importTrackerDocument(path);
     }
     if (!prepared.archive)
@@ -1221,7 +1247,7 @@ bool MainWindow::applyProject(const QString& path, PreparedProject prepared, con
         m_MediaProjectPath = QDir(document.archivePayload->root()).absoluteFilePath("archive.trk");
     }
     document.alignMovieToClip = document.alignMovieToClip || !path.endsWith(".motrack", Qt::CaseInsensitive);
-    m_Session.replace(std::move(document), path);
+    m_Session.replace(std::move(document), path, DocumentSourceKind::Project, std::move(prepared.opened));
     m_Sequence = m_Session.document.movie ? std::nullopt
                                           : ImageSequence::open(m_MediaProjectPath,
                                                                 model::clipTimeline(m_Session.document.project),
@@ -2566,7 +2592,7 @@ bool MainWindow::chooseWorkspacePath()
     const auto path = chooseSaveFile(this, tr("Save MoTrack project"), {}, tr("MoTrack projects (*.motrack)"), "motrack");
     if (!path || checkpoint.identity != viewCheckpoint().identity)
         return false;
-    return saveWorkspace(*path);
+    return saveWorkspace(*path, true);
 }
 
 void MainWindow::commitTypedInput()
@@ -2589,10 +2615,10 @@ bool MainWindow::saveCurrentWorkspace()
     return viewNativeSavePath().isEmpty() ? chooseWorkspacePath() : saveWorkspace(viewNativeSavePath());
 }
 
-bool MainWindow::saveWorkspace(const QString& path)
+bool MainWindow::saveWorkspace(const QString& path, bool nameChosen)
 {
     if (m_Workspace)
-        return saveBoundWorkspace(path, false);
+        return saveBoundWorkspace(path, false, false, nameChosen);
     if (m_Saving)
     {
         return false;
@@ -2621,31 +2647,36 @@ bool MainWindow::saveWorkspace(const QString& path)
     };
     QFutureWatcher<SaveResult> watcher;
     connect(&watcher, &QFutureWatcher<SaveResult>::finished, &loop, &QEventLoop::quit);
-    watcher.setFuture(
-        QtConcurrent::run(m_SavePool,
-                          [path, cancelled, sourcePath = m_MediaProjectPath, document = std::move(document)]() mutable -> SaveResult
-                          {
-                              try
-                              {
-                                  if (*cancelled)
-                                      return {};
-                                  refreshWorkspaceMediaLocations(document, sourcePath);
-                                  rebaseWorkspaceMedia(document, sourcePath, path);
-                                  return {.save = writeNativeDocument(path, document, cancelled.get())};
-                              }
-                              catch (const SaveDestinationError& error)
-                              {
-                                  return {.conflict = error.conflict()};
-                              }
-                              catch (const ProtectedDestinationError& error)
-                              {
-                                  return {.refusal = error.reason()};
-                              }
-                              catch (const std::exception&) // Also a check cancelled with the save, which refuses nothing.
-                              {
-                                  return {};
-                              }
-                          }));
+    watcher.setFuture(QtConcurrent::run(
+        m_SavePool,
+        [path,
+         cancelled,
+         nameChosen,
+         targets = checkpoint.targets,
+         sourcePath = m_MediaProjectPath,
+         document = std::move(document)]() mutable -> SaveResult
+        {
+            try
+            {
+                if (*cancelled)
+                    return {};
+                refreshWorkspaceMediaLocations(document, sourcePath);
+                rebaseWorkspaceMedia(document, sourcePath, path);
+                return {.save = writeNativeDocument(path, document, cancelled.get(), {}, {.targets = targets, .nameChosen = nameChosen})};
+            }
+            catch (const SaveDestinationError& error)
+            {
+                return {.conflict = error.conflict()};
+            }
+            catch (const ProtectedDestinationError& error)
+            {
+                return {.refusal = error.reason()};
+            }
+            catch (const std::exception&) // Also a check cancelled with the save, which refuses nothing.
+            {
+                return {};
+            }
+        }));
     loop.exec(QEventLoop::ExcludeUserInputEvents);
     if (!alive)
     {
@@ -2661,7 +2692,8 @@ bool MainWindow::saveWorkspace(const QString& path)
     if (outcome == SaveOutcome::Failed)
     {
         statusBar()->showMessage(
-            result.refusal ? LostDataText::refusedDestination(*result.refusal, path)
+            result.refusal                   ? LostDataText::refusedDestination(*result.refusal, path)
+            : !result.save.conflicts.empty() ? changedTargets(result.save.conflicts, false)
             : result.conflict == SaveDestinationConflict::PendingRecovery
                 ? tr("An interrupted paired save needs recovery. Use Save Tracker project for this destination, or save a copy elsewhere.")
             : result.conflict == SaveDestinationConflict::Busy
@@ -2688,6 +2720,32 @@ bool MainWindow::saveWorkspace(const QString& path)
     statusBar()->showMessage(viewModified() ? tr("MoTrack copy saved. Save the Tracker project to keep both files current.")
                                             : tr("Project saved."));
     return true;
+}
+
+QString MainWindow::changedTargets(const std::vector<TargetConflict>& conflicts, bool paired)
+{
+    if (conflicts.empty())
+        return {};
+    QStringList text;
+    for (const auto& conflict : conflicts)
+    {
+        const auto name = QFileInfo(conflict.path).fileName();
+        switch (conflict.change)
+        {
+        case TargetChange::Changed:
+            text.push_back(tr("%1 has changed since it was opened or last saved here.").arg(name));
+            break;
+        case TargetChange::Deleted:
+            text.push_back(tr("%1 was deleted or moved since it was opened or last saved here.").arg(name));
+            break;
+        case TargetChange::Unchecked:
+            text.push_back(tr("MoTrack could not check whether %1 has changed since it was opened or last saved here.").arg(name));
+            break;
+        }
+    }
+    text.push_back(paired ? tr("This save replaced no file. To keep your work, use Save Tracker project… with another name.")
+                          : tr("This save replaced no file. To keep your work, save it under another name."));
+    return text.join(' ');
 }
 
 void MainWindow::finishSaving()
@@ -2721,10 +2779,10 @@ bool MainWindow::chooseTrackerPath()
                                      suffix);
     if (!path || checkpoint.identity != viewCheckpoint().identity)
         return false;
-    return saveTrackerWithRecoveryPrompt(*path);
+    return saveTrackerWithRecoveryPrompt(*path, true);
 }
 
-bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path)
+bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path, bool nameChosen)
 {
     if (m_Saving)
         return false;
@@ -2749,22 +2807,33 @@ bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path)
     if (checkpoint.identity != viewCheckpoint().identity)
         return false;
     const bool recovery = !viewRecoveryPath().isEmpty();
-    if (recovery && askSaveQuestion(this,
-                                    tr("Finish interrupted save?"),
-                                    tr("Recover the saved files, then save your current edits to both project files?"),
-                                    QMessageBox::Yes | QMessageBox::Cancel,
-                                    QMessageBox::Yes) != QMessageBox::Yes)
-        return false;
+    if (recovery)
+    {
+        // Saving over somebody else's work needs a question that says so. With another name, both are kept.
+        const auto replaced = checkpoint.othersSave ? replacedNames(*checkpoint.othersSave, destination) : QStringList{};
+        const auto text = replaced.isEmpty()
+                              ? tr("Recover the saved files, then save your current edits to both project files?")
+                              : tr("Another window or an earlier session left an interrupted save of %1. Finishing it restores that "
+                                   "work, and saving then replaces it with your current edits. To keep both, cancel and use Save "
+                                   "Tracker project… with another name.")
+                                    .arg(QLocale().createSeparatedList(replaced));
+        if (askSaveQuestion(this,
+                            tr("Finish interrupted save?"),
+                            text,
+                            QMessageBox::Yes | QMessageBox::Cancel,
+                            replaced.isEmpty() ? QMessageBox::Yes : QMessageBox::Cancel) != QMessageBox::Yes)
+            return false;
+    }
     const auto current = viewCheckpoint();
     if (checkpoint.identity != current.identity || checkpoint.recoveryTransactions != current.recoveryTransactions)
         return false;
-    return saveTrackerProject(destination, recovery);
+    return saveTrackerProject(destination, recovery, nameChosen);
 }
 
-bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending)
+bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending, bool nameChosen)
 {
     if (m_Workspace)
-        return saveBoundWorkspace(path, true, recoverPending);
+        return saveBoundWorkspace(path, true, recoverPending, nameChosen);
     if (m_Saving)
         return false;
     const auto suffix = viewDocument().archivePayload ? QStringLiteral(".trz") : QStringLiteral(".trk");
@@ -2814,25 +2883,29 @@ bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending)
     progress->show();
     QFutureWatcher<WorkResult> watcher;
     connect(&watcher, &QFutureWatcher<WorkResult>::finished, &loop, &QEventLoop::quit);
-    watcher.setFuture(QtConcurrent::run(m_SavePool,
-                                        [path,
-                                         pending,
-                                         cancelled,
-                                         expectedTransaction = checkpoint.recoveryTransactions.value(pending),
-                                         sourcePath = m_MediaProjectPath,
-                                         document = viewDocument()]
-                                        {
-                                            WorkResult result;
-                                            if (!pending.isEmpty())
-                                            {
-                                                result.recovery = recoverPairedDocuments(pending, cancelled.get(), {}, expectedTransaction);
-                                                if (result.recovery->status != PairedSaveStatus::Saved &&
-                                                    result.recovery->status != PairedSaveStatus::RecoveryNotNeeded)
-                                                    return result;
-                                            }
-                                            result.saved = writePairedDocuments(path, document, sourcePath, cancelled.get());
-                                            return result;
-                                        }));
+    watcher.setFuture(QtConcurrent::run(
+        m_SavePool,
+        [path,
+         pending,
+         cancelled,
+         nameChosen,
+         expectedTransaction = checkpoint.recoveryTransactions.value(pending),
+         targets = checkpoint.targets,
+         sourcePath = m_MediaProjectPath,
+         document = viewDocument()]
+        {
+            WorkResult result;
+            if (!pending.isEmpty())
+            {
+                result.recovery =
+                    recoverPairedDocuments(pending, cancelled.get(), {}, expectedTransaction, {.targets = targets, .standardPath = path});
+                if (result.recovery->status != PairedSaveStatus::Saved && result.recovery->status != PairedSaveStatus::RecoveryNotNeeded)
+                    return result;
+            }
+            result.saved =
+                writePairedDocuments(path, document, sourcePath, cancelled.get(), {}, {.targets = targets, .nameChosen = nameChosen});
+            return result;
+        }));
     // The modal progress window permits cancellation while ordinary document input stays blocked.
     // Programmatic edits and prepared opens still obey revision checks and the save completion queue.
     loop.exec();
@@ -2881,8 +2954,9 @@ bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending)
                                      ? (result.recovery && result.recovery->status == PairedSaveStatus::Saved
                                             ? tr("Interrupted save recovered. Saving the current edits was canceled.")
                                             : tr("Save canceled. Existing files were kept."))
-                                 : !refusal.isEmpty() ? refusal
-                                                      : tr("Could not save the Tracker project: %1").arg(saved.diagnostic));
+                                 : !refusal.isEmpty()       ? refusal
+                                 : !saved.conflicts.empty() ? changedTargets(saved.conflicts, true)
+                                                            : tr("Could not save the Tracker project: %1").arg(saved.diagnostic));
         return false;
     }
     setWindowTitle(tr("%1[*] — MoTrack").arg(QFileInfo(saved.standardPath).fileName()));

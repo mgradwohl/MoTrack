@@ -816,7 +816,7 @@ std::string_view trimmedSpaces(std::string_view text) noexcept
 
 /// CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM0 to COM9 and LPT0 to LPT9 (also with the superscript digits 1 to 3),
 /// in any case, followed by spaces and by an extension or stream: `NUL`, `nul.txt`, `COM1 .log`. The list is the
-/// workspace's archive rule (src/tracker_archive.cpp). Windows reads ` NUL` as a file, so spaces before a name do
+/// workspace's archive rule (src/archive_members.cpp). Windows reads ` NUL` as a file, so spaces before a name do
 /// not make it a device's.
 bool isReservedDeviceName(std::string_view segment)
 {
@@ -1116,7 +1116,7 @@ std::string_view belowRoot(const LocalTarget& target) noexcept
 }
 
 /// Whether a segment of a member's name is a device's for the archive reader (`safeMember` in
-/// src/tracker_archive.cpp): the part before its first '.', trimmed at both ends as QString::trimmed() trims it. So
+/// src/archive_members.cpp): the part before its first '.', trimmed at both ends as QString::trimmed() trims it. So
 /// ` NUL.trk` is refused here, as the reader refuses it, while a file of that name on disk is an ordinary file.
 bool hasReservedMemberName(std::string_view member)
 {

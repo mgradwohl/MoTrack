@@ -3490,6 +3490,7 @@ TEST(LibraryAccessLimits, MatchTheDesignsTable)
     EXPECT_EQ(limits::MAX_ARCHIVE_EXPANDED_BYTES, 512 * mib);
     EXPECT_EQ(limits::MAX_ARCHIVE_BYTES, static_cast<std::uint64_t>(motrack::MAX_TRACKER_ARCHIVE_BYTES));
     EXPECT_EQ(limits::MAX_ARCHIVE_EXPANDED_BYTES, static_cast<std::uint64_t>(motrack::MAX_TRACKER_EXTRACTED_BYTES));
+    EXPECT_EQ(limits::MAX_ARCHIVE_MEMBERS, static_cast<std::size_t>(motrack::archive_members::MAX_MEMBERS));
     // Other media download: 2 GiB; confirmation above 256 MiB or when the size is unknown.
     EXPECT_EQ(limits::MAX_MEDIA_BYTES, 2048 * mib);
     EXPECT_EQ(limits::MEDIA_CONFIRMATION_BYTES, 256 * mib);

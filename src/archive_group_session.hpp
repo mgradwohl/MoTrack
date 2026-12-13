@@ -45,7 +45,11 @@ class ArchiveGroupSession
     /// A .zip baseline has no standard save target (SaveState::reset); its first paired save chooses a .trz.
     /// This is for freshly loaded input, not transferring edited live sessions (use promote/append).
     /// Invalid input leaves the current group untouched.
-    void replace(ArchiveGroup incoming, const QString& path, ArchiveGroupSource source = ArchiveGroupSource::Native);
+    /// `opened`: the state of the source file, taken before it was read (SaveState::reset).
+    void replace(ArchiveGroup incoming,
+                 const QString& path,
+                 ArchiveGroupSource source = ArchiveGroupSource::Native,
+                 std::optional<KnownTarget> opened = std::nullopt);
     /// Transfer an idle standalone archive session, preserving history and member runtime identity.
     /// The caller must finish/cancel standalone jobs before transfer and route future saves through this group.
     /// Pending recovery is refused. On failure, incoming retains ownership; on success it becomes null.
