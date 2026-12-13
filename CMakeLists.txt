@@ -59,8 +59,8 @@ target_include_directories(motrack_library PUBLIC src)
 target_link_libraries(motrack_library PUBLIC motrack_osp)
 
 # The Library Browser's services (docs/library-browser.md §3): the transport over Qt Network. No Qt Gui or Widgets.
-add_library(motrack_library_service STATIC src/library_service/cache_store.cpp src/library_service/library_error.cpp src/library_service/qt_transport.cpp src/library_service/transport.cpp)
-target_link_libraries(motrack_library_service PUBLIC motrack_library Qt6::Core Qt6::Network)
+add_library(motrack_library_service STATIC src/library_service/archive_reader.cpp src/library_service/cache_store.cpp src/library_service/library_error.cpp src/library_service/qt_transport.cpp src/library_service/transport.cpp)
+target_link_libraries(motrack_library_service PUBLIC motrack_library Qt6::Core Qt6::Network PRIVATE motrack_archive_members motrack_archive)
 set_target_properties(motrack_library_service PROPERTIES AUTOMOC ON)
 target_compile_definitions(motrack_library_service PRIVATE MOTRACK_VERSION="${PROJECT_VERSION}")
 
@@ -436,10 +436,11 @@ if(BUILD_TESTING)
     target_compile_definitions(motrack_tests PRIVATE MOTRACK_CORPUS_PROBE="$<TARGET_FILE:motrack_corpus_probe>")
     target_link_libraries(motrack_corpus_probe PRIVATE motrack_osp motrack_library motrack_project motrack_input motrack_image_package motrack_media motrack_locale)
     # The library services need an event loop and a loopback server: their own executable, without the Internet.
-    add_executable(motrack_library_service_tests tests/library_service/main.cpp tests/library_service/cache_store_test.cpp tests/library_service/fetcher_test.cpp
+    add_executable(motrack_library_service_tests tests/library_service/main.cpp tests/library_service/archive_reader_test.cpp tests/library_service/cache_store_test.cpp tests/library_service/fetcher_test.cpp
         tests/library_service/qt_transport_test.cpp)
     target_include_directories(motrack_library_service_tests PRIVATE tests)
-    target_link_libraries(motrack_library_service_tests PRIVATE motrack_library_service motrack_locale GTest::gtest Qt6::Test)
+    # motrack_project: the archive reader's verdicts are compared with TrackerArchive's.
+    target_link_libraries(motrack_library_service_tests PRIVATE motrack_library_service motrack_project motrack_archive motrack_locale GTest::gtest Qt6::Test)
     target_compile_definitions(motrack_library_service_tests PRIVATE
         MOTRACK_LIBRARY_SERVICE_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/library-service")
     add_test(NAME library_service COMMAND motrack_library_service_tests)
@@ -480,8 +481,10 @@ if(BUILD_TESTING)
     # The shell's save/revert flows take seconds each and slow down most on loaded runners (#283).
     add_test(NAME workspace_shell COMMAND motrack_workspace_tests --gtest_filter=WorkspaceShell.*)
     # Saves over files that another window, process or program changed (#255).
-    # Two groups of about the same time, because files are slow on Windows. Each test is in exactly one of them.
-    add_test(NAME save_conflicts COMMAND motrack_workspace_tests --gtest_filter=SaveConflict.*)
+    # Three groups of about the same time, because files are slow on Windows: 30 s each on a slow runner. Each test is in
+    # exactly one of them.
+    add_test(NAME save_conflicts COMMAND motrack_workspace_tests "--gtest_filter=SaveConflict.*-SaveConflict.*Pair*")
+    add_test(NAME save_conflict_pairs COMMAND motrack_workspace_tests --gtest_filter=SaveConflict.*Pair*)
     add_test(NAME save_conflict_recovery COMMAND motrack_workspace_tests "--gtest_filter=SaveConflict*.*-SaveConflict.*")
     # Tabset open/save flows, which drive several files and dialogs each, in their own time budget.
     add_test(NAME workspace_tabset COMMAND motrack_workspace_tests --gtest_filter=WorkspaceTabset.*)
@@ -500,7 +503,7 @@ if(BUILD_TESTING)
     # Real-file journal matrices can exhaust a shared 60-second budget on slower CI storage (#137).
     add_test(NAME document_session COMMAND motrack_workspace_tests "--gtest_filter=DocumentSession.*-DocumentSession.*Journal*")
     add_test(NAME document_session_journals COMMAND motrack_workspace_tests "--gtest_filter=DocumentSession.*Journal*")
-    set_tests_properties(workspace workspace_shell save_conflicts save_conflict_recovery workspace_tabset workspace_saving workspace_document ui_translations
+    set_tests_properties(workspace workspace_shell save_conflicts save_conflict_pairs save_conflict_recovery workspace_tabset workspace_saving workspace_document ui_translations
         document_session document_session_journals camera_capture workspace_text desktop_launch menu_open track_ui
         PROPERTIES TIMEOUT 60)
     add_executable(motrack_media_tests tests/capture_encoder_test.cpp tests/template_tracker_test.cpp tests/video_frame_conversion_test.cpp
@@ -562,7 +565,7 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/point-mass.trk")
     add_test(NAME desktop_invalid_project COMMAND motrack --smoke-test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/missing.trk")
-    set_tests_properties(workspace workspace_shell save_conflicts save_conflict_recovery workspace_tabset workspace_saving workspace_document ui_translations
+    set_tests_properties(workspace workspace_shell save_conflicts save_conflict_pairs save_conflict_recovery workspace_tabset workspace_saving workspace_document ui_translations
         document_session document_session_journals camera_capture workspace_text desktop_launch menu_open track_ui desktop_smoke
         desktop_invalid_project PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     set_tests_properties(desktop_invalid_project PROPERTIES WILL_FAIL TRUE)

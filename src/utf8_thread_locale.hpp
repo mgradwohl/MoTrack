@@ -9,10 +9,11 @@
 // UTF-16 and the class does nothing. See the Apple thread-locale contract:
 // https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/uselocale.3.html
 
-#include "legacy_project.hpp"
+#include "project_error.hpp"
 
 #ifndef _WIN32
 #include <clocale>
+#include <initializer_list>
 
 #include <locale.h> // NOLINT(modernize-deprecated-headers) - newlocale/uselocale/freelocale are POSIX, not in <clocale>
 #ifdef __APPLE__
