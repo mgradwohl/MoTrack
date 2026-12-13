@@ -17,6 +17,7 @@
 #include "paired_save.hpp"
 #include "position_plot.hpp"
 #include "protected_originals.hpp"
+#include "save_names.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
 #include "video_canvas.hpp"
@@ -97,26 +98,6 @@ QString physicalSourcePath(const QString& path)
     const QFileInfo info(path);
     const auto physical = info.canonicalFilePath();
     return physical.isEmpty() ? info.absoluteFilePath() : physical;
-}
-
-/// Where choosing a Tracker destination starts: the current standard destination or, for a `.zip` experiment that has
-/// none, a `.trz` with the same name beside it. Tracker never writes into the `.zip` and exports archives as `.trz` (#224).
-/// The offered name is free: when that `.trz` or its `.motrack` companion already exists (an unrelated archive, or one
-/// another open experiment saves to), " (2)", " (3)" and so on is added, so accepting the default replaces nothing.
-QString initialTrackerPath(const QString& standard, const QString& source)
-{
-    if (!standard.isEmpty() || !isTrackerZipPath(source))
-        return standard;
-    const QFileInfo zip(source);
-    const auto folder = zip.dir();
-    const auto taken = [&folder](const QString& name)
-    {
-        return QFileInfo::exists(folder.filePath(name + ".trz")) || QFileInfo::exists(folder.filePath(name + ".motrack"));
-    };
-    auto name = zip.completeBaseName();
-    for (int copy = 2; taken(name) && copy <= 99; ++copy)
-        name = QString("%1 (%2)").arg(zip.completeBaseName()).arg(copy);
-    return folder.filePath(name + ".trz");
 }
 
 bool isLinkedMediaDocument(const WorkspaceDocument& document)
@@ -385,7 +366,7 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
     m_Save->setObjectName("saveProject");
     m_Save->setShortcut(QKeySequence::Save);
     m_Save->setEnabled(false);
-    m_SaveAs = fileMenu->addAction(tr("Save MoTrack copy &as…"));
+    m_SaveAs = fileMenu->addAction(tr("Save &as…"));
     m_SaveAs->setObjectName("saveWorkspace");
     m_SaveAs->setShortcut(QKeySequence::SaveAs);
     m_SaveAs->setEnabled(false);
@@ -2594,7 +2575,10 @@ bool MainWindow::chooseWorkspacePath()
     if (m_Saving)
         return false;
     const auto checkpoint = viewCheckpoint();
-    const auto path = chooseSaveFile(this, tr("Save MoTrack project"), {}, tr("MoTrack projects (*.motrack)"), "motrack");
+    // Beside the opened file, which itself is never changed (#469).
+    const auto current = viewNativeSavePath();
+    const auto initial = current.isEmpty() ? suggestedSavePath(viewSourcePath(), "motrack") : current;
+    const auto path = chooseSaveFile(this, tr("Save MoTrack project"), initial, tr("MoTrack projects (*.motrack)"), "motrack");
     if (!path || checkpoint.identity != viewCheckpoint().identity)
         return false;
     return saveOrAsk(false, [this, path = *path] { return saveWorkspace(path, true); });
@@ -2607,16 +2591,9 @@ void MainWindow::commitTypedInput()
 
 bool MainWindow::saveCurrentWorkspace()
 {
-    if (viewRequiresPairedSave() || (m_Workspace && !viewStandardSavePath().isEmpty()))
+    // Only after an interrupted save of both files, or Save Tracker project….
+    if (viewRequiresPairedSave())
         return saveTrackerWithRecoveryPrompt(viewStandardSavePath());
-    // A .zip experiment saves as a Tracker pair like any other Tracker input, but never into the .zip: the first save
-    // chooses a .trz, which later saves update (#224).
-    if (m_Workspace && isTrackerZipPath(viewSourcePath()))
-    {
-        statusBar()->showMessage(tr("Save this ZIP experiment as a .trz Tracker archive; %1 itself is never changed.")
-                                     .arg(QFileInfo(viewSourcePath()).fileName()));
-        return chooseTrackerPath();
-    }
     return viewNativeSavePath().isEmpty() ? chooseWorkspacePath()
                                           : saveOrAsk(false, [this] { return saveWorkspace(viewNativeSavePath()); });
 }
@@ -2858,11 +2835,14 @@ bool MainWindow::chooseTrackerPath()
     const auto checkpoint = viewCheckpoint();
     const bool archive = static_cast<bool>(viewDocument().archivePayload);
     const auto suffix = archive ? QStringLiteral("trz") : QStringLiteral("trk");
-    const auto path = chooseSaveFile(this,
-                                     tr("Save Tracker project and MoTrack companion"),
-                                     initialTrackerPath(viewStandardSavePath(), viewSourcePath()),
-                                     archive ? tr("Tracker archives (*.trz)") : tr("Tracker projects (*.trk)"),
-                                     suffix);
+    const auto path =
+        chooseSaveFile(this,
+                       tr("Save Tracker project and MoTrack companion"),
+                       // Tracker never writes into a .zip and exports archives as .trz (#224).
+                       viewStandardSavePath().isEmpty() && isTrackerZipPath(viewSourcePath()) ? suggestedSavePath(viewSourcePath(), suffix)
+                                                                                              : viewStandardSavePath(),
+                       archive ? tr("Tracker archives (*.trz)") : tr("Tracker projects (*.trk)"),
+                       suffix);
     if (!path || checkpoint.identity != viewCheckpoint().identity)
         return false;
     return saveTrackerWithRecoveryPrompt(*path, true);
