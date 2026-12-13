@@ -8,7 +8,7 @@
 
 #include <QByteArray>
 #include <QByteArrayView>
-#include <QFile>
+#include <QIODevice>
 #include <QImage>
 
 #include <cstddef>
@@ -17,19 +17,18 @@
 #include <optional>
 #include <span>
 
-class QFile;
 struct AVFrame;
 struct SwsContext;
 
 namespace motrack::detail
 {
 
-/// The movie's file and whether reading it has failed (#477). FFmpeg can go on after a failed read: it passes on
-/// the packet that the failure cut short, or continues at a later place. So the first failure is final here.
-/// Nothing more is read, and the reader reports it instead of using what FFmpeg makes of it.
+/// The movie's bytes, a QFile or a StoredMedia, and whether reading them has failed (#477). FFmpeg can go on after a failed read: it passes
+/// on the packet that the failure cut short, or continues at a later place. So the first failure is final here. Nothing more is read, and
+/// the reader reports it instead of using what FFmpeg makes of it.
 struct MovieSource
 {
-    std::unique_ptr<QFile> file;
+    std::unique_ptr<QIODevice> file;
     /// The size when the file was opened. An end before it is a failure, not the end of the movie.
     qint64 size = 0;
     bool failed = false;
@@ -140,9 +139,9 @@ class FileBytes
     static constexpr int MAX_READS = 262'144;
 
     /// `file` must be open, and must outlive this.
-    explicit FileBytes(QFile& file);
+    explicit FileBytes(QIODevice& file);
     /// Reads `file` as if it ended at `size`.
-    FileBytes(QFile& file, qint64 size);
+    FileBytes(QIODevice& file, qint64 size);
     ~FileBytes();
     FileBytes(const FileBytes&) = delete;
     FileBytes& operator=(const FileBytes&) = delete;
@@ -174,7 +173,7 @@ class FileBytes
     [[nodiscard]] bool restore();
 
   private:
-    QFile& m_File;
+    QIODevice& m_File;
     qint64 m_Size = 0;
     qint64 m_Position = 0;
     int m_Reads = 0;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "legacy_project.hpp"
+#include "local_media_path.hpp"
 
 #include <QByteArray>
 #include <QString>
@@ -23,8 +24,10 @@ struct FileContents
     bool operator==(const FileContents&) const = default;
 };
 
-/// The contents of a file now. Empty if it cannot be read, changes while it is read, or `cancelled` is set.
-[[nodiscard]] std::optional<FileContents> readFileContents(const QString& path, const std::atomic_bool* cancelled = nullptr);
+/// The contents of a file now. Empty if it cannot be read, changes while it is read, or `cancelled` is set. `stamp` gets
+/// the stamp of the same open file, if that was equal before and after reading. So it belongs to these contents.
+[[nodiscard]] std::optional<FileContents>
+readFileContents(const QString& path, const std::atomic_bool* cancelled = nullptr, std::optional<LocalFileStamp>* stamp = nullptr);
 
 /// A damaged native file that an open project came from, as it was when it was opened. MoTrack must not replace it.
 /// Runtime only: never serialized, because its path can hold personal names. Create it with `protectOriginal`.

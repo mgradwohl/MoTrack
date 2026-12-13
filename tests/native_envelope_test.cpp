@@ -1,5 +1,7 @@
 #include "native_envelope.hpp"
 
+#include "container_fixture.hpp"
+#include "envelope_fixture.hpp"
 #include "legacy_project.hpp"
 #include "native_document.hpp"
 #include "tracker_archive.hpp"
@@ -31,6 +33,7 @@
 namespace
 {
 
+using namespace motrack::test;
 using motrack::ContainerDirectory;
 using motrack::ContainerEntry;
 using motrack::ContainerEntryKind;
@@ -40,6 +43,7 @@ using motrack::EnvelopeSource;
 using motrack::MediaDamage;
 using motrack::MediaRecord;
 using motrack::NativeEnvelope;
+using motrack::SourceProblem;
 using motrack::detail::ChecksumResult;
 
 constexpr auto SAVE_ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
@@ -51,38 +55,6 @@ constexpr auto SECOND_MEMBER_ID = "44444444-4444-4444-8444-444444444444";
 QUuid uuid(const char* text)
 {
     return QUuid::fromString(QLatin1StringView(text));
-}
-
-/// A valid ID for each number from 0.
-QUuid numbered(int number)
-{
-    return {static_cast<uint>(number) + 1U, 0, 0x4000, 0x80, 0, 0, 0, 0, 0, 0, 1};
-}
-
-QByteArray sha256(QByteArrayView bytes)
-{
-    return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
-}
-
-QByteArray mediaBytes(qint64 size)
-{
-    QByteArray bytes(size, Qt::Uninitialized);
-    for (qsizetype i = 0; i < bytes.size(); ++i)
-    {
-        bytes[i] = static_cast<char>(i % 251);
-    }
-    return bytes;
-}
-
-MediaRecord recordOf(const QByteArray& bytes)
-{
-    MediaRecord record{.size = bytes.size(), .digest = {}, .blocks = {}};
-    for (qsizetype at = 0; at < bytes.size(); at += motrack::MEDIA_BLOCK_BYTES)
-    {
-        record.blocks += sha256(QByteArrayView(bytes).sliced(at, qMin(motrack::MEDIA_BLOCK_BYTES, bytes.size() - at)));
-    }
-    record.digest = motrack::mediaDigest(record.size, record.blocks);
-    return record;
 }
 
 /// The record of media that was left out.
@@ -525,7 +497,7 @@ TEST(NativeEnvelope, AWrongDocumentStopsOnlyItsSource)
         EXPECT_EQ(contents.checksum, ChecksumResult::Matches);
         const auto& sources = contents.envelope.sources;
         ASSERT_EQ(sources.size(), 2u);
-        expectContains(sources[index].problem.value_or(""), reason);
+        expectContains(sources[index].problem.value_or(SourceProblem{}).reason, reason);
         EXPECT_TRUE(sources[1 - index] == sample().sources[1 - index]);
         // The IDs are right, and the rest of the file is too.
         for (std::size_t i = 0; i < sources[index].experiments.size(); ++i)
@@ -541,12 +513,12 @@ TEST(NativeEnvelope, AWrongDocumentStopsOnlyItsSource)
     const auto composed = QString(QChar(0xdc)) + ".trk";
     const auto decomposed = "U" + QString(QChar(0x308)) + ".trk";
     const auto names = readSample(sampleWith({{"sources.1.members.0.member", composed}, {"sources.1.members.1.member", decomposed}}));
-    expectContains(names.envelope.sources[1].problem.value_or(""), "the same member twice");
+    expectContains(names.envelope.sources[1].problem.value_or(SourceProblem{}).reason, "the same member twice");
     EXPECT_EQ(names.envelope.sources[1].experiments[1].member, decomposed);
 
     // The first problem is the one that is kept.
     const auto two = readSample(sampleWith({{"sources.1.members.0.member", ""}, {"sources.1.members.1.document", 5}}));
-    expectContains(two.envelope.sources[1].problem.value_or(""), "the name of a member");
+    expectContains(two.envelope.sources[1].problem.value_or(SourceProblem{}).reason, "the name of a member");
 }
 
 TEST(NativeEnvelope, ADamagedArchiveStopsOnlyItsSource)
@@ -555,7 +527,8 @@ TEST(NativeEnvelope, ADamagedArchiveStopsOnlyItsSource)
     directory.archives[0].dataPosition.reset();
     const auto contents = motrack::readNativeEnvelope(sampleWith({}), directory);
     EXPECT_FALSE(contents.envelope.sources[0].problem);
-    EXPECT_EQ(contents.envelope.sources[1].problem, "its Tracker file is damaged.");
+    EXPECT_EQ(contents.envelope.sources[1].problem,
+              (SourceProblem{.kind = SourceProblem::Kind::Refused, .reason = "its Tracker file is damaged."}));
     EXPECT_EQ(contents.checksum, ChecksumResult::Matches);
 
     // A digest that is none can only differ from the archive's. The caller finds that when it compares them.
@@ -642,6 +615,87 @@ TEST(NativeEnvelope, WrongMediaDamagesOnlyItself)
     // With both, the record's damage is the one that matters, because no block can be checked.
     const auto both = motrack::readNativeEnvelope(sampleWith({{"media.0.digest", otherDigest}}), directory);
     EXPECT_EQ(both.envelope.media[0].damage, MediaDamage::Record);
+}
+
+/// One read fails while the directory is read, each time another one.
+TEST(NativeEnvelope, AFailedReadIsNotDamage)
+{
+    const QByteArray movie = mediaBytes(1000);
+    const QByteArray archive(700, 'a');
+    auto envelope = sample();
+    envelope.archives = {{.size = archive.size(), .sha256 = sha256(archive)}};
+    envelope.media[0] = recordOf(movie);
+    const auto json = motrack::writeNativeEnvelope(envelope);
+    const auto device = write(seal({.members = {member("save", SAVE_ID),
+                                                member("tracker/0.trz", archive, Descriptor::ShortSigned),
+                                                member("media/0", movie, Descriptor::ShortSigned),
+                                                member("project.json", json)}}));
+    const auto whole = motrack::readContainerDirectory(*device);
+    EXPECT_TRUE(motrack::readNativeEnvelope(json, whole).envelope == envelope);
+    const auto reads = device->reads;
+    int unreadableMedia = 0;
+    int unreadableArchives = 0;
+    for (int failing = 1; failing <= reads; ++failing)
+    {
+        SCOPED_TRACE(failing);
+        device->reads = 0;
+        device->onRead = [failing](int read)
+        {
+            return read != failing;
+        };
+        ContainerDirectory directory;
+        try
+        {
+            directory = motrack::readContainerDirectory(*device);
+        }
+        catch (const motrack::ContainerReadError&)
+        {
+            continue;
+        }
+        auto contents = motrack::readNativeEnvelope(json, directory);
+        EXPECT_EQ(contents.checksum, ChecksumResult::Matches);
+        auto& media = contents.envelope.media[0];
+        auto& source = contents.envelope.sources[1];
+        ASSERT_NE(media.damage == MediaDamage::None, !source.problem.has_value());
+        if (source.problem)
+        {
+            ++unreadableArchives;
+            EXPECT_EQ(source.problem,
+                      (SourceProblem{.kind = SourceProblem::Kind::Unreadable, .reason = "its Tracker file could not be read."}));
+            expectContains(writeRefusal(contents.envelope), "a Tracker file could not be read");
+            source.problem.reset();
+        }
+        else
+        {
+            ++unreadableMedia;
+            EXPECT_EQ(media.damage, MediaDamage::Unreadable);
+            EXPECT_TRUE(motrack::matchesMediaBlock(media, 0, movie));
+            expectContains(writeRefusal(contents.envelope), "a media file could not be read");
+            // It cannot be left out because of a passing error.
+            media = motrack::mediaLeftOut(media);
+            EXPECT_FALSE(media.missing);
+            expectContains(writeRefusal(contents.envelope), "a media file could not be read");
+            media.damage = MediaDamage::None;
+        }
+        EXPECT_TRUE(contents.envelope == envelope); // Nothing else differs.
+    }
+    EXPECT_EQ(unreadableMedia, 2); // The header and the descriptor.
+    EXPECT_EQ(unreadableArchives, 2);
+
+    // Damage that the file itself shows stays damage.
+    auto directory = whole;
+    directory.archives[0].dataPosition.reset();
+    directory.archives[0].unreadable = true;
+    directory.media[0].dataPosition.reset();
+    directory.media[0].unreadable = true;
+    QJsonValue root = objectOf(json);
+    root = changed(root, {"media", "0", "digest"}, QString(64, '0'));
+    root = changed(root, {"sources", "1", "members", "0", "member"}, "");
+    const auto both =
+        motrack::readNativeEnvelope(motrack::detail::sealEnvelopeJson(motrack::detail::nativeJson(root.toObject())), directory);
+    EXPECT_EQ(both.envelope.media[0].damage, MediaDamage::Record);
+    EXPECT_EQ(both.envelope.sources[1].problem.value_or(SourceProblem{.kind = SourceProblem::Kind::Unreadable, .reason = {}}).kind,
+              SourceProblem::Kind::Refused);
 }
 
 TEST(NativeEnvelope, MediaThatWasLeftOutCanHaveAnUnknownDigest)
@@ -815,7 +869,8 @@ TEST(NativeEnvelope, TheWriterRefusesWhatBreaksARule)
     check([](auto& envelope) { envelope.media[1] = leftOut(mediaBytes(300'000)); }, "two media records are for the same file");
     // Rules that only the writer can check, because the JSON does not show them or the reader does not decide them.
     check([](auto& envelope) { envelope.archives[0].sha256.chop(1); }, "the digest of a Tracker file is not valid");
-    check([](auto& envelope) { envelope.sources[0].problem = "a reason"; }, "an experiment is damaged");
+    check([](auto& envelope) { envelope.sources[0].problem = SourceProblem{.kind = SourceProblem::Kind::Refused, .reason = "a reason"}; },
+          "an experiment is damaged");
     check([](auto& envelope) { envelope.media[0].damage = MediaDamage::Entry; }, "a media file is damaged");
     check([](auto& envelope) { envelope.sources[0].experiments[0].stored = std::vector{0}; }, "no experiment uses one of the media files");
     check(

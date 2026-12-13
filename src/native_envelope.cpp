@@ -325,9 +325,9 @@ EnvelopeSource readSource(const QJsonValue& value, const NativeEnvelope& envelop
     require(source.archive || (!group && archive.isNull()), "a source names a Tracker file that does not exist.");
     const auto note = [&source](std::optional<std::string> problem)
     {
-        if (!source.problem)
+        if (problem && !source.problem)
         {
-            source.problem = std::move(problem);
+            source.problem = {.kind = SourceProblem::Kind::Refused, .reason = std::move(*problem)};
         }
     };
     const auto contentKey = group ? QLatin1StringView("members") : QLatin1StringView("document");
@@ -489,9 +489,18 @@ void compareWithDirectory(NativeEnvelope& envelope, const ContainerDirectory& di
     require(std::ranges::equal(envelope.archives, directory.archives, sameSize), "its list of Tracker files does not match its content.");
     for (auto& source : envelope.sources)
     {
-        if (source.archive && !directory.archives[static_cast<std::size_t>(*source.archive)].dataPosition && !source.problem)
+        if (!source.archive || source.problem)
         {
-            source.problem = "its Tracker file is damaged.";
+            continue;
+        }
+        const auto& entry = directory.archives[static_cast<std::size_t>(*source.archive)];
+        if (entry.unreadable)
+        {
+            source.problem = {.kind = SourceProblem::Kind::Unreadable, .reason = "its Tracker file could not be read."};
+        }
+        else if (!entry.dataPosition)
+        {
+            source.problem = {.kind = SourceProblem::Kind::Refused, .reason = "its Tracker file is damaged."};
         }
     }
     constexpr std::string_view WRONG_MEDIA = "its list of media files does not match its content.";
@@ -508,7 +517,7 @@ void compareWithDirectory(NativeEnvelope& envelope, const ContainerDirectory& di
         require(sameSize(record, *entry), WRONG_MEDIA);
         if (!entry->dataPosition && record.damage == MediaDamage::None)
         {
-            record.damage = MediaDamage::Entry;
+            record.damage = entry->unreadable ? MediaDamage::Unreadable : MediaDamage::Entry;
         }
         ++entry;
     }
@@ -595,6 +604,7 @@ QJsonObject envelopeObject(const NativeEnvelope& envelope, const std::atomic_boo
     for (const auto& record : envelope.media)
     {
         requireRunning(cancelled);
+        require(record.damage != MediaDamage::Unreadable, "a media file could not be read.");
         require(record.damage == MediaDamage::None, "a media file is damaged.");
         tableBytes += record.blocks.size();
         require(tableBytes <= MAX_WORKSPACE_JSON_BYTES / 2, "its data is too large.");
@@ -604,6 +614,7 @@ QJsonObject envelopeObject(const NativeEnvelope& envelope, const std::atomic_boo
     for (const auto& source : envelope.sources)
     {
         requireRunning(cancelled);
+        require(!source.problem || source.problem->kind != SourceProblem::Kind::Unreadable, "a Tracker file could not be read.");
         require(!source.problem, "an experiment is damaged.");
         sources.append(sourceObject(source));
     }
@@ -701,6 +712,10 @@ QByteArray mediaDigest(qint64 size, QByteArrayView blocks, const std::atomic_boo
 
 MediaRecord mediaLeftOut(const MediaRecord& media)
 {
+    if (media.damage == MediaDamage::Unreadable)
+    {
+        return media;
+    }
     return {.size = media.size,
             .digest = media.damage == MediaDamage::Record ? QByteArray() : media.digest,
             .blocks = {},

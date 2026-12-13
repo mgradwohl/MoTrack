@@ -1,10 +1,10 @@
 #include "native_container.hpp"
 
-#include "legacy_project.hpp"
 #include "tracker_archive.hpp"
 #include "workspace_storage.hpp"
 
 #include <QByteArrayView>
+#include <QFileDevice>
 #include <QIODevice>
 #include <QtEndian>
 
@@ -14,6 +14,7 @@
 #include <initializer_list>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 namespace motrack
@@ -61,9 +62,19 @@ constexpr std::string_view UNREADABLE = "it could not be read";
 constexpr std::string_view DAMAGED_PROJECT = "its project data is damaged";
 constexpr std::string_view UNEXPLAINED = "it has unknown data between the files inside";
 
+std::string refusal(std::string_view reason)
+{
+    return "This MoTrack project file cannot be opened: " + std::string(reason) + ".";
+}
+
 [[noreturn]] void refuse(std::string_view reason)
 {
-    throw ProjectError("This MoTrack project file cannot be opened: " + std::string(reason) + ".");
+    throw ProjectError(refusal(reason));
+}
+
+[[noreturn]] void failToRead()
+{
+    throw ContainerReadError(refusal(UNREADABLE));
 }
 
 void require(bool valid, std::string_view reason)
@@ -88,26 +99,12 @@ template <typename Number> Number number(QByteArrayView bytes, qsizetype offset)
     return qFromLittleEndian<Number>(bytes.sliced(offset, sizeof(Number)).data());
 }
 
-/// Nothing if the bytes cannot be read. The caller checks first that they are inside the file, and so bounds the memory.
+/// Nothing if the file is shorter now. The caller checks first that the bytes are inside the file, and so bounds the
+/// memory.
 std::optional<QByteArray> readAt(QIODevice& input, quint64 offset, qsizetype size, const std::atomic_bool* cancelled)
 {
-    requireRunning(cancelled);
-    if (!input.seek(static_cast<qint64>(offset)))
-    {
-        return std::nullopt;
-    }
-    QByteArray bytes(size, Qt::Uninitialized);
-    for (qsizetype done = 0; done < size;)
-    {
-        const auto count = input.read(bytes.data() + done, std::min(BLOCK_BYTES, size - done));
-        requireRunning(cancelled);
-        if (count <= 0)
-        {
-            return std::nullopt;
-        }
-        done += count;
-    }
-    return bytes;
+    auto bytes = detail::readPart(input, static_cast<qint64>(offset), size, cancelled);
+    return bytes.size() == size ? std::optional(std::move(bytes)) : std::nullopt;
 }
 
 /// For what the file cannot be opened without.
@@ -395,7 +392,8 @@ std::vector<QByteArray> descriptors(quint32 crc, quint64 size)
 
 /// Where the content of an entry starts, or nothing if only this entry is damaged. `room` is what the directory leaves
 /// for the extra fields of the local header and for the descriptor. Other bytes in it are damage too, because one wrong
-/// bit in the length of the extra fields looks the same. Throws only if the directory alone shows an error.
+/// bit in the length of the extra fields looks the same. Throws ContainerReadError if the system cannot read it, and
+/// otherwise only if the directory alone shows an error.
 std::optional<quint64> findData(QIODevice& input, const DirectoryEntry& item, quint64 room, const std::atomic_bool* cancelled)
 {
     const bool hasDescriptor = (item.flags & DESCRIPTOR_FLAG) != 0;
@@ -460,24 +458,95 @@ void locateEntries(QIODevice& input, std::vector<DirectoryEntry>& entries, quint
         const auto headerSize = static_cast<quint64>(LOCAL_BYTES + item.entry.name.size());
         require(headerSize <= space && item.size <= space - headerSize, OVERLAP);
         item.entry.size = static_cast<qint64>(item.size);
-        if (const auto position = findData(input, item, space - headerSize - item.size, cancelled))
+        try
         {
-            item.entry.dataPosition = static_cast<qint64>(*position);
+            if (const auto position = findData(input, item, space - headerSize - item.size, cancelled))
+            {
+                item.entry.dataPosition = static_cast<qint64>(*position);
+            }
+        }
+        catch (const ContainerReadError&)
+        {
+            item.entry.unreadable = true;
         }
     }
+}
+
+/// Where the content of `save` or `project.json` starts.
+quint64 requireData(const ContainerEntry& entry)
+{
+    if (entry.unreadable)
+    {
+        failToRead();
+    }
+    if (!entry.dataPosition)
+    {
+        refuse(DAMAGED_PROJECT);
+    }
+    return static_cast<quint64>(*entry.dataPosition);
 }
 
 /// The whole content of `save` or `project.json`. Their sizes were checked with the directory.
 QByteArray readContent(QIODevice& input, const ContainerEntry& entry, const std::atomic_bool* cancelled)
 {
-    if (!entry.dataPosition)
-    {
-        refuse(DAMAGED_PROJECT);
-    }
-    return readNeeded(input, static_cast<quint64>(*entry.dataPosition), static_cast<qsizetype>(entry.size), cancelled);
+    return readNeeded(input, requireData(entry), static_cast<qsizetype>(entry.size), cancelled);
 }
 
 } // namespace
+
+QByteArray detail::readPart(QIODevice& input, qint64 offset, qint64 size, const std::atomic_bool* cancelled)
+{
+    requireRunning(cancelled);
+    if (!input.seek(offset)) // This also clears an earlier error of a file.
+    {
+        failToRead();
+    }
+    const auto* const file = qobject_cast<const QFileDevice*>(&input);
+    QByteArray bytes(size, Qt::Uninitialized);
+    qint64 done = 0;
+    while (done < size)
+    {
+        const auto count = input.read(bytes.data() + done, std::min<qint64>(BLOCK_BYTES, size - done));
+        requireRunning(cancelled);
+        // As in detail::readBytes() of the movie reader: Qt can return the bytes of a read that failed, with the error set,
+        // and a read of nothing before the end is a failure too. The file can be shorter now, so its size is asked again.
+        if (count < 0 || (file != nullptr && file->error() != QFileDevice::NoError) || (count == 0 && offset + done < input.size()))
+        {
+            failToRead();
+        }
+        if (count == 0)
+        {
+            break;
+        }
+        done += count;
+    }
+    bytes.truncate(done);
+    return bytes;
+}
+
+bool isContainer(QIODevice& input, const std::atomic_bool* cancelled)
+{
+    const QByteArrayView name("save");
+    const auto start = detail::readPart(input, 0, LOCAL_BYTES + name.size(), cancelled);
+    if (start.size() == LOCAL_BYTES + name.size() && number<quint32>(start, 0) == LOCAL_SIGNATURE && start.endsWith(name))
+    {
+        return true;
+    }
+    try
+    {
+        const auto entries = readEntries(input, findDirectory(input, static_cast<quint64>(input.size()), cancelled), cancelled);
+        return std::ranges::any_of(entries, [](const DirectoryEntry& item) { return item.entry.kind == ContainerEntryKind::Save; });
+    }
+    catch (const ContainerReadError&)
+    {
+        throw;
+    }
+    catch (const ProjectError&)
+    {
+        requireRunning(cancelled);
+        return false;
+    }
+}
 
 QUuid readContainerSaveId(QIODevice& input, const ContainerDirectory& directory, const std::atomic_bool* cancelled)
 {
@@ -547,7 +616,7 @@ ContainerDirectory readContainerDirectory(QIODevice& input, const std::atomic_bo
             break;
         }
     }
-    require(result.project.dataPosition.has_value(), DAMAGED_PROJECT);
+    std::ignore = requireData(result.project);
     require(result.save.size == SAVE_ID_BYTES, "its save ID is not valid");
     require(result.project.size <= MAX_WORKSPACE_JSON_BYTES, "its project data is too large");
     result.saveId = readContainerSaveId(input, result, cancelled);

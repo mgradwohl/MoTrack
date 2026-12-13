@@ -23,7 +23,7 @@ void requireTransferable(const std::unique_ptr<DocumentSession>& incoming)
 
 } // namespace
 
-void ArchiveGroupSession::replace(ArchiveGroup incoming, const QString& path, ArchiveGroupSource source)
+void ArchiveGroupSession::replace(ArchiveGroup incoming, const QString& path, ArchiveGroupSource source, std::optional<KnownTarget> opened)
 {
     require((source == ArchiveGroupSource::Native && path.endsWith(".motrack", Qt::CaseInsensitive)) ||
             (source == ArchiveGroupSource::Tracker && isTrackerArchivePath(path)));
@@ -35,7 +35,7 @@ void ArchiveGroupSession::replace(ArchiveGroup incoming, const QString& path, Ar
         limits = {.protectedSource = limits.protectedSource || own.protectedSource, .damaged = limits.damaged || own.damaged};
     }
     SaveState state;
-    state.reset(path, DocumentSourceKind::Project, limits);
+    state.reset(path, DocumentSourceKind::Project, limits, std::move(opened));
     std::vector<Member> members;
     members.reserve(incoming.members.size());
     for (auto& member : incoming.members)
@@ -61,7 +61,9 @@ QUuid ArchiveGroupSession::promote(std::unique_ptr<DocumentSession>& incoming)
     // A standalone .motrack is not an existing group target. Its conversion requires Save As.
     const auto kind =
         incoming->sourcePath().endsWith(".trz", Qt::CaseInsensitive) ? DocumentSourceKind::Project : DocumentSourceKind::Media;
+    // The group goes on from what the standalone session knows now, and not from the source as it was opened.
     state.reset(incoming->sourcePath(), kind, saveLimits(incoming->document));
+    state.adoptTargets(incoming->m_SaveState);
     std::vector<Member> members;
     const auto id = prepared.members.front().id;
     members.push_back({.id = id, .member = std::move(prepared.members.front().member), .session = {}});
@@ -94,6 +96,7 @@ QUuid ArchiveGroupSession::append(std::unique_ptr<DocumentSession>& incoming)
     m_InheritedPairedSaving = m_InheritedPairedSaving || incoming->requiresPairedSave();
     if (saveLimits(incoming->document).damaged)
         m_SaveState.limitToNative();
+    m_SaveState.adoptTargets(incoming->m_SaveState);
     m_Members.back().session = std::move(incoming);
     ++m_MembershipRevision;
     return id;

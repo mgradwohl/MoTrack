@@ -1703,8 +1703,9 @@ export after a version-7 save and reopen) cover the rules above.
 
 ## Version 8 (design, not implemented)
 
-**Only a reader of the [container](#container) exists (`src/native_container.hpp`), and the code that reads and makes the
-JSON of the [envelope](#envelope) (`src/native_envelope.hpp`). Nothing uses them yet.**
+**Only a reader of the [container](#container) exists (`src/native_container.hpp`), the code that reads and makes the
+JSON of the [envelope](#envelope) (`src/native_envelope.hpp`). The movie reader, the index and the image reader can read
+media from inside such a file (`src/stored_media.hpp`). No window uses any of this yet.**
 No build writes version 8, and this one refuses it. It is the design for one
 portable `.motrack` with its media ([#467](https://github.com/mgradwohl/MoTrack/issues/467)) and for several experiments
 in one `.motrack` ([#468](https://github.com/mgradwohl/MoTrack/issues/468)). The measurements and the discussion behind
@@ -1847,17 +1848,27 @@ measurements of time and memory:
 original name and, for stored media, its block table. The movie reader, the index, the movie worker and the image reader
 use it. It keeps the rules of `detail::readBytes` and `detail::seekBytes`: the first failed read, seek or block check is
 final for its reader, and is never the end of the movie. A part has a fixed end, so the rules for growing files do not
-apply to it, and `AVSEEK_SIZE` is its length. No read or seek can leave it.
+apply to it, and `AVSEEK_SIZE` is its length. No read or seek can leave it. As built, the readers take a Qt device: the
+`QFile` of a whole file, as before, or a `StoredMedia` for a part. So nothing changed for whole files.
 
 - **A position is valid only with the open handle that it was read from.** Each reader opens the file once, checks
   through this handle the directory, `project.json` and the media record, and then uses only this handle. It never takes
-  a position from another reader. One handle serves a whole image sequence, not one for each picture.
+  a position from another reader. One handle serves a whole image sequence, not one for each picture. There, each
+  picture is its own reader: after a failure, only that picture stays failed. Qt recognizes pictures by their content, so
+  it does not need the name.
 - **A reader expects the save ID and the media record.** If the save ID differs, the file has changed. If the same media
   (size and digest) is in the new version, it is opened there, and the frame number, time and selection stay. Otherwise
-  the window says that the file changed, and nothing continues by itself.
+  the window says that the file changed, and nothing continues by itself. The same applies if the file is now of another
+  kind, for example of version 7, or changes while it is opened. Media whose own record is damaged is never looked up,
+  because its digest can be the one of other media. It gives "damaged" even if another project is in this place now, and
+  the save ID that comes with the result tells the two cases apart.
+- **An error from the system is not damage.** If a read fails while the file is opened, also of one media file's local
+  header or descriptor, the result is "could not be read", and the file is not protected. Another try can succeed.
 - **Each block is checked before FFmpeg or Qt gets any of its bytes.** The last few checked blocks are kept for one
-  handle, and dropped with the decoder after a failure. Measured on Linux with a release build of FFmpeg: 256 KiB blocks
-  made 40 seeks about 12 % slower. Playback was too uneven to compare.
+  handle (four, so 1 MiB), and dropped with the decoder after a failure. Measured on Linux with a release build of
+  FFmpeg: 256 KiB blocks made 40 seeks about 12 % slower. Playback was too uneven to compare. With the source as built (release build), a
+  152 MB movie of small pictures took 5.6 instead of 0.8 ms to open, 3.3 instead of 2.2 s to play without pauses, and
+  200 instead of 60 ms for 40 seeks. Most of that is probably SHA-256.
 - **After a failed check, the reader reads the save ID again.** If that, the size or the time changed, or the path leads
   to another file, the message is "changed while it was read", otherwise "damaged". Both are only for the message.
 - **On Windows, readers share reading and deleting, but not writing.** Measured on local NTFS: no other program can then
@@ -1875,7 +1886,10 @@ reused across saves, and between experiments with the same media and decoder set
 **It does not stop the project from opening.** Marks, measurements and saved frame times stay.
 
 - A frame that needs a damaged block shows the error and its number, never the last good picture. Marking and dragging
-  are off there, and stepping and jumping still work.
+  are off there, and stepping and jumping still work. FFmpeg reads ahead, so frames shortly before the damage can show
+  the error too. A frame behind the damage is found with a seek. **If the damage is in a part that FFmpeg reads to open
+  the movie or to find its frames, no frame can be shown:** for example the start, the index of an MP4, which is often
+  at its end, or the end of an MPEG stream.
 - The autotracker stops at the first frame that it cannot read, and names it. It never skips a frame by itself.
 - The index is compared with the saved times and never replaces them without a question
   ([#476](https://github.com/mgradwohl/MoTrack/issues/476)). If every block matches but the times do not, the stored
@@ -1904,13 +1918,18 @@ hexadecimal, damages only its media, and a wrong SHA-256 of an archive only its 
 opens on its own:
 
 - A document that version 7 would refuse, also for a `requires` entry, one whose `stored` has a wrong count or index, or
-  an archive that cannot be read, stops only its source. So does an unknown key in a source or member, or a wrong or
+  an archive that is damaged, stops only its source. So does an unknown key in a source or member, or a wrong or
   repeated member name. The others open, and the window names the one that did not, and why.
 - If the checksum does not match, every document is treated as [unverified](#checksum), because the checksum cannot say
   what changed. An archive whose SHA-256 differs from its record marks only its source.
-- **While a source did not open, the file is protected like any [damaged original](#missing-data) and cannot be saved
-  over.** The experiments that opened can be saved to another file. The window says which ones are not in it.
+- **While a source did not open for such a reason, the file is protected like any [damaged original](#missing-data) and
+  cannot be saved over.** The experiments that opened can be saved to another file. The window says which ones are not
+  in it.
 - [Damaged media](#damaged-media) is not a damaged source.
+- **An archive or media file whose local header or descriptor the system could not read is not damaged.** The reader
+  reports it as "could not be read" (`SourceProblem::Kind::Unreadable`, `MediaDamage::Unreadable`). Its source or media
+  stays stopped, but the file is not protected because of it. No file is written from this state, also not without that
+  media, because opening the project again can succeed.
 
 **Protection must not read gigabytes.** Version 7 reads a protected file three more times. For version 8, the protection
 covers the directory, `project.json` and the archives in this way, and the media only by its records. A destination that
@@ -2087,8 +2106,8 @@ the student.
 | --- | --- | --- |
 | 1 | #481: name the newer version for unknown entries (done) | — |
 | 2 | Version 8's envelope and container, with all checks, and protection. No command writes it. The container's reader (2a) and the envelope (2b) are done | 1 |
-| 3 | The media source for movies and images, with block checks and damaged media | 2 |
-| 4 | #255's check for today's saves | — |
+| 3 | The media source for movies and images, with block checks and damaged media. The source, and the readers that use it (3a), are done. The windows, the worker's switch to a new version, the reuse of the index and the protection are not (3b) | 2 |
+| 4 | #255's [check for today's saves](workspace-sessions.md#files-that-changed) (done, without the window's question) | — |
 | 5 | The writer, with the replacement on each kind of drive, confirmation and leftovers. No command uses it | 2, 3, 4 |
 | 6 | The set of sources in the workspace session ([several experiments](workspace-sessions.md#several-experiments-in-one-motrack-design)) | 2 |
 | 7 | **Save the media as a file…** (the copy; its command comes with step 8) | 3 |
@@ -2134,5 +2153,9 @@ depend on the drive run on ext4, NTFS and APFS, and not only on `tmpfs`.
 - **Nothing is measured on macOS.** On Linux, the rename during playback and a full disk are open. On Windows, MoTrack's
   real readers, large files and the rights and attributes of the replaced file are.
 - **Network and cloud folders and power cuts are not tested.** FAT and exFAT must be, before the writer merges.
+- **Media that can never be read:** the writer refuses media and Tracker files that the system could not read, because
+  that is no proof of damage. If the error stays, no save of that project would be possible, also to another file. But
+  [new work can always be saved](#damaged-media). So step 5 must offer, after another failed try, to save without that
+  media to another file, as for damaged media.
 - **For #469's poll:** all texts, saving damaged media "as it is" (besides leaving it out), leaving out the original
   file name, and which file the window uses after several experiments were saved together.

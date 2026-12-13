@@ -206,7 +206,7 @@ const char* refusal(DestinationCheck reason)
 
 } // namespace
 
-std::optional<FileContents> readFileContents(const QString& path, const std::atomic_bool* cancelled)
+std::optional<FileContents> readFileContents(const QString& path, const std::atomic_bool* cancelled, std::optional<LocalFileStamp>* stamp)
 {
     constexpr qsizetype BLOCK_BYTES = qsizetype{64} * 1024;
     QFile input(path);
@@ -215,6 +215,7 @@ std::optional<FileContents> readFileContents(const QString& path, const std::ato
     {
         return std::nullopt;
     }
+    const auto before = stamp ? localFileStamp(input) : std::nullopt;
     const auto size = input.size();
     QCryptographicHash hash(QCryptographicHash::Sha256);
     std::vector<char> buffer(static_cast<std::size_t>(BLOCK_BYTES));
@@ -228,6 +229,8 @@ std::optional<FileContents> readFileContents(const QString& path, const std::ato
         }
         if (count == 0)
         {
+            if (stamp)
+                *stamp = before == localFileStamp(input) ? before : std::nullopt;
             return total == size ? std::optional(FileContents{.size = size, .sha256 = hash.result()}) : std::nullopt;
         }
         hash.addData(QByteArrayView(buffer.data(), count));

@@ -1254,7 +1254,7 @@ void WorkspaceWindow::openFiles(RequestedFiles requested)
 void WorkspaceWindow::openChosenFile(const QString& path, LaunchFileKind entry)
 {
     // The same queue as requested files: its check runs on the request worker and it waits for prompts, tabsets and a
-    // free slot. A second open of a file would let a later save silently replace the earlier one (#255).
+    // free slot. Edits in two copies of one file would compete: the later save is refused (#255).
     if (!m_Requested)
         m_Requested = RequestedBatch{};
     const auto id = QUuid::createUuid();
@@ -1457,7 +1457,7 @@ void WorkspaceWindow::applyRequestedFileCheck(std::uint64_t check, const QueuedF
         releaseChosenItem(file);
         break;
     case RequestedFileState::AlreadyOpen:
-        // Another open of the same file would let a later save silently replace the earlier one (#255).
+        // Edits in two copies of one file would compete: the later save is refused (#255).
         batch.started.push_back(file.path);
         batch.select = std::pair(result.source, file);
         break;

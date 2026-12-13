@@ -1,5 +1,7 @@
 #pragma once
 
+#include "protected_originals.hpp"
+
 #include <QByteArray>
 #include <QJsonObject>
 #include <QString>
@@ -15,7 +17,6 @@ namespace motrack
 
 class ProjectError;
 class TrackerArchive;
-struct ProtectedOriginal;
 inline constexpr qint64 MAX_WORKSPACE_JSON_BYTES = qint64{128} * 1024 * 1024;
 /// The most nested objects and arrays, the outermost included. Qt parses and writes JSON recursively: it parses up to
 /// 1024 levels and has no limit for writing. Worker threads can have a stack of only 1 MB (Windows) or 512 KB (macOS),
@@ -53,11 +54,15 @@ enum class WorkspaceWriteProgress : std::uint8_t
 };
 
 /// Atomically replace with JSON, or a streamed ZIP retaining the exact owned Tracker archive snapshot.
-/// Optional progress runs synchronously on the writing thread and may set cancellation before the next boundary.
-void writeWorkspaceStorage(const QString& path,
-                           const QByteArray& json,
-                           const std::shared_ptr<const TrackerArchive>& archive,
-                           const std::atomic_bool* cancelled = nullptr,
-                           const std::function<void(WorkspaceWriteProgress)>& progress = {});
+/// Optional progress runs synchronously on the writing thread and may set cancellation before the next boundary. If it
+/// throws, nothing is replaced. `beforeReplacement` runs after everything else, also after the replacement permit was
+/// taken, and can stop the replacement by throwing too. Returns what was written, from the bytes themselves and not from reading the file
+/// again.
+FileContents writeWorkspaceStorage(const QString& path,
+                                   const QByteArray& json,
+                                   const std::shared_ptr<const TrackerArchive>& archive,
+                                   const std::atomic_bool* cancelled = nullptr,
+                                   const std::function<void(WorkspaceWriteProgress)>& progress = {},
+                                   const std::function<void()>& beforeReplacement = {});
 
 } // namespace motrack

@@ -175,7 +175,7 @@ DocumentSession::SaveCheckpoint MainWindow::viewCheckpoint() const
     return m_Workspace ? m_Workspace->session().documentCheckpoint(m_WorkspaceDocument) : m_Session.saveCheckpoint();
 }
 
-bool MainWindow::recoverBoundWorkspace()
+bool MainWindow::recoverBoundWorkspace(const QString& replacing)
 {
     const auto workspace = m_Workspace; // Survives destruction of the view inside the nested event loop.
     auto pending = workspace->session().beginRecovery(m_WorkspaceDocument);
@@ -184,6 +184,7 @@ bool MainWindow::recoverBoundWorkspace()
         statusBar()->showMessage(tr("The workspace already has two pending saves. Wait for one to finish."));
         return false;
     }
+    pending->replacing = replacing;
     const auto request = std::make_shared<WorkspaceRecoveryRequest>(std::move(*pending));
     m_SaveCancelled = request->operation.cancelled;
     m_Saving = true;
@@ -213,7 +214,7 @@ bool MainWindow::recoverBoundWorkspace()
     return !cancelled;
 }
 
-bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recoverPending)
+bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recoverPending, bool nameChosen)
 {
     if (m_Saving)
         return false;
@@ -233,7 +234,7 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
             statusBar()->showMessage(tr("Finish the interrupted save before saving this project again."));
             return false;
         }
-        if (!recoverBoundWorkspace())
+        if (!recoverBoundWorkspace(path))
             return false;
     }
     const auto workspace = m_Workspace;
@@ -243,6 +244,7 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
         statusBar()->showMessage(tr("The workspace already has two pending saves. Wait for one to finish."));
         return false;
     }
+    pending->nameChosen = nameChosen;
     const auto request = std::make_shared<WorkspaceSaveRequest>(std::move(*pending));
     m_SaveCancelled = request->operation.cancelled;
     m_Saving = true;
@@ -313,7 +315,9 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
         const auto refusal =
             result.refusal ? LostDataText::refusedDestination(*result.refusal, path) : LostDataText::pairedRefusal(result.pair);
         statusBar()->showMessage(
-            !refusal.isEmpty() ? refusal
+            !refusal.isEmpty()                 ? refusal
+            : !result.native.conflicts.empty() ? changedTargets(result.native.conflicts, false)
+            : !result.pair.conflicts.empty()   ? changedTargets(result.pair.conflicts, true)
             : result.conflict == SaveDestinationConflict::PendingRecovery
                 ? tr("An interrupted paired save needs recovery. Use Save Tracker project for this destination, or save a copy elsewhere.")
             : result.conflict == SaveDestinationConflict::Busy

@@ -27,6 +27,8 @@ struct MovieFrameResult
 {
     MovieFrameRequest request;
     QImage image;
+    /// Why the requested frame could not be read, if reading the media failed.
+    MediaFailure failure = MediaFailure::None;
 };
 
 /// Confined to one background thread. Two LRU decoders share a single cache, capped at 32 MiB.
@@ -34,7 +36,8 @@ struct MovieFrameResult
 ///
 /// A frame that was requested with a timestamp is only returned if the reader gives it exactly that timestamp, however
 /// it was reached (#477). Without a timestamp, frames are only counted from the start of the file. After a failed
-/// read, there is no image and the decoder is dropped; the next request opens the file again.
+/// read, there is no image and the decoder is dropped; the next request opens the file again. Only if a block is damaged
+/// before the frame, the worker tries once more with a seek.
 class MovieWorker
 {
   public:
@@ -77,10 +80,14 @@ class MovieWorker
     };
     [[nodiscard]] Decoder& decoder(const MovieFrameRequest& request);
     void openReader(Decoder& decoder, const MovieFrameRequest& request) const;
-    [[nodiscard]] QImage decodeFrame(Decoder& decoder, const MovieFrameRequest& request);
+    [[nodiscard]] QImage decodeFrame(Decoder& decoder, const MovieFrameRequest& request, MediaFailure& failure);
     /// Reads on to the requested frame. Nothing if the movie ends, the frame has another time or the request is cancelled.
     [[nodiscard]] QImage readForward(Decoder& decoder, const MovieFrameRequest& request);
+    /// Seeks to the requested frame. Nothing if the seek does not lead to a frame with exactly this time.
     [[nodiscard]] QImage seekFrame(Decoder& decoder, const MovieFrameRequest& request, std::chrono::nanoseconds timestamp);
+    /// Opens the movie again and seeks to the frame. `failure` is the one that was found, and stays if this fails too.
+    [[nodiscard]] QImage
+    seekPastDamage(Decoder& decoder, const MovieFrameRequest& request, std::chrono::nanoseconds timestamp, MediaFailure& failure);
     void clearCache(QUuid document);
 
     OpenReader m_OpenReader;
