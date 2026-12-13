@@ -239,7 +239,7 @@ class WorkflowTest(unittest.TestCase):
     """The workflow is read as lines, because Python has no YAML reader. It must keep its current indentation."""
 
     REQUIRED = {"90% line coverage", "Contributor setup (macos-15)", "Contributor setup (ubuntu-24.04)",
-                "Tracker loaded-state oracle", "build (macos-15)", "build (ubuntu-24.04)", "build (windows-2025)"}
+                "Static analysis (1 of 2)", "Static analysis (2 of 2)", "Tracker loaded-state oracle", "build (macos-15)", "build (ubuntu-24.04)", "build (windows-2025)"}
     SKIPPED = "steps.scope.outputs.docs_only != 'true'"
     DOCUMENTATION = "steps.scope.outputs.docs_only == 'true'"
     ALWAYS = {"Check text encoding and locale-dependent APIs"}
@@ -269,14 +269,22 @@ class WorkflowTest(unittest.TestCase):
         for key, job in self.jobs.items():
             header = job.split("    steps:\n", 1)[0]
             name = re.search(r"(?m)^    name: (.+)$", header)
-            systems = re.search(r"(?m)^        os: \[(.+)\]$", header)
+            matrix = re.search(r"(?m)^        (os|part): \[(.+)\]$", header)
             title = name.group(1) if name else key
-            if systems is None:
+            if matrix is None:
                 names.add(title)
             else:
-                title = title if name else f"{key} (${{{{ matrix.os }}}})"
-                names |= {title.replace("${{ matrix.os }}", system.strip()) for system in systems.group(1).split(",")}
+                value = f"${{{{ matrix.{matrix.group(1)} }}}}"
+                title = title if name else f"{key} ({value})"
+                names |= {title.replace(value, entry.strip()) for entry in matrix.group(2).split(",")}
         self.assertEqual(names, self.REQUIRED)
+
+    def test_the_parts_of_the_analysis_cover_every_file(self):
+        job = self.jobs["analysis"]
+        parts = [part.strip() for part in re.search(r"(?m)^        part: \[(.+)\]$", job).group(1).split(",")]
+        self.assertEqual(parts, [str(part) for part in range(1, len(parts) + 1)])
+        self.assertIn(f"Static analysis (${{{{ matrix.part }}}} of {len(parts)})\n", job)
+        self.assertIn(f"awk 'NR % {len(parts)} == ${{{{ matrix.part }}}} % {len(parts)}' ", job)
 
     def test_no_job_can_be_skipped_or_ignored(self):
         # GitHub reports a job that its own `if` skips as passed, and a skipped matrix under another name.
