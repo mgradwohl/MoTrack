@@ -581,11 +581,10 @@ TEST(NativeLeftovers, AFileThatCannotBeRecognizedIsNotDeletedInsteadOfTheNewReco
         QString name;
         project.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
         {
-            const CallAnswer failed{.result = CallResult::Failed, .error = 0, .cause = {}};
             if (event.call == Call::Sync && event.path.endsWith(".json"))
             {
                 name = event.path;
-                return failed;
+                return HookedCalls::failure();
             }
             if (name.isEmpty() || event.path != name)
             {
@@ -593,13 +592,13 @@ TEST(NativeLeftovers, AFileThatCannotBeRecognizedIsNotDeletedInsteadOfTheNewReco
             }
             if (event.call == Call::Remove)
             {
-                return failed;
+                return HookedCalls::failure();
             }
             if (event.call == Call::OpenOwn)
             {
                 if (unreadable)
                 {
-                    return failed;
+                    return HookedCalls::failure();
                 }
                 writeBytes(name, "");
             }
