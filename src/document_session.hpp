@@ -10,6 +10,7 @@
 #include <array>
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace motrack
 {
@@ -43,6 +44,8 @@ class DocumentSession
                  DocumentSourceKind kind = DocumentSourceKind::Project,
                  std::optional<KnownTarget> opened = std::nullopt);
     [[nodiscard]] const QString& sourcePath() const;
+    [[nodiscard]] const std::vector<KnownTarget>& openedFiles() const noexcept; ///< SaveState::openedFiles
+    void addOpenedFile(KnownTarget file);                                       ///< SaveState::addOpenedFile
     [[nodiscard]] const QString& nativeSavePath() const;
     [[nodiscard]] const QString& standardSavePath() const;
     /// First unresolved record; later destinations never discard earlier interrupted saves.

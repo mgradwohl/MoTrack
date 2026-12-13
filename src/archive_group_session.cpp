@@ -197,6 +197,11 @@ const QString& ArchiveGroupSession::sourcePath() const
     return m_SaveState.sourcePath();
 }
 
+const std::vector<KnownTarget>& ArchiveGroupSession::openedFiles() const noexcept
+{
+    return m_SaveState.openedFiles();
+}
+
 const QString& ArchiveGroupSession::nativeSavePath() const
 {
     return m_SaveState.nativeSavePath();

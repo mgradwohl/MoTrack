@@ -31,7 +31,8 @@ WorkspaceContext::~WorkspaceContext()
 
 std::optional<QUuid> WorkspaceContext::openProject(const QString& path, WorkspaceActivation activation)
 {
-    return beginOpen([path](const auto* cancelled) { return prepareWorkspaceInput(path, cancelled); }, activation);
+    return beginOpen([path, files = m_Session.files()](const auto* cancelled) { return prepareWorkspaceInput(path, cancelled, files); },
+                     activation);
 }
 
 std::optional<QUuid> WorkspaceContext::openMovie(const QString& path, WorkspaceActivation activation)
@@ -70,13 +71,14 @@ std::optional<QUuid> WorkspaceContext::beginOpen(std::function<PreparedWorkspace
                 m_Opening.remove(request);
                 if (cancelled->load())
                 {
+                    input->opening.clear(); // Now, and not when the last copy of the input goes.
                     Q_EMIT inputCancelled(request);
                     return;
                 }
                 if (diagnostic.isEmpty() && input->tabset)
                 {
                     // Notification is last; the observer may destroy this context.
-                    const auto items = std::move(*input->tabset);
+                    const auto items = adoptWorkspaceTabset(m_Session, *input);
                     Q_EMIT tabsetOpened(request, input->mediaProjectPath, items);
                     return;
                 }
@@ -91,6 +93,7 @@ std::optional<QUuid> WorkspaceContext::beginOpen(std::function<PreparedWorkspace
                 {
                     diagnostic = QString::fromUtf8(error.what());
                 }
+                input->opening.clear(); // A failed open protects nothing any more.
                 // Notifications are last: observers may destroy this context or immediately open another source.
                 if (opened)
                 {

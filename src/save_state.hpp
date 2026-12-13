@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace motrack
 {
@@ -93,6 +94,12 @@ class SaveState
                DocumentSourceKind kind = DocumentSourceKind::Project,
                SaveLimits limits = {},
                std::optional<KnownTarget> opened = std::nullopt);
+    /// The files that were opened to get what this state saves: normally one, more for a group that documents joined, and
+    /// none for a project that began with a video. They stay the same, whatever is saved later and to where. Without a
+    /// `place`, only the name is known.
+    [[nodiscard]] const std::vector<KnownTarget>& openedFiles() const noexcept;
+    /// A second file that the source names and that was read with it.
+    void addOpenedFile(KnownTarget file);
     /// A document of `other` joins what this state saves, so this state also knows the files of that session now.
     void adoptTargets(const SaveState& other);
     /// A project that has lost data joined the group that this state saves. Its native path does not change. A pair
@@ -132,6 +139,7 @@ class SaveState
     // Tokens retain the identity object, preventing reuse after replacement or destruction, even across sessions.
     std::shared_ptr<const Identity> m_Identity = std::make_shared<const Identity>();
     std::shared_ptr<SaveTargets> m_Targets = std::make_shared<SaveTargets>();
+    std::vector<KnownTarget> m_Opened;
     bool m_Damaged = false;
     QString m_SourcePath;
     QString m_NativeSavePath;
