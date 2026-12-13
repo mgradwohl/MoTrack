@@ -1474,6 +1474,241 @@ TEST(NativeReplacement, ALostAnswerIsNoFailure)
 
 // ---- What a drive can do
 
+/// The same without identities, also if the call then says that the name is in use: only the content can tell.
+TEST(NativeReplacement, ALostAnswerIsNoticedWithoutIdentities)
+{
+    motrack::detail::hideFileIdentities(true);
+    const auto back = qScopeGuard([] { motrack::detail::hideFileIdentities(false); });
+    for (const auto drive : drives())
+    {
+        for (const auto result : {CallResult::Failed, CallResult::Exists, CallResult::Blocked})
+        {
+            for (const bool existing : {true, false})
+            {
+                SCOPED_TRACE(testing::Message() << static_cast<int>(drive) << ' ' << static_cast<int>(result) << ' ' << existing);
+                Saving saving(drive);
+                if (existing)
+                {
+                    saving.openOld();
+                }
+                saving.calls.loseAnswerFor = saving.target;
+                saving.calls.lostAnswer = result;
+                const auto report = saving.save();
+                EXPECT_EQ(report.outcome, Outcome::Saved) << Saving::describe(report);
+                EXPECT_TRUE(saving.isSaved(report));
+            }
+        }
+    }
+}
+
+/// The rename worked, but its answer is lost and the target cannot be recognised. So nobody may say that nothing was
+/// replaced, and the next save does not take its own file for a foreign one.
+TEST(NativeReplacement, AnUnknownResultIsUnclear)
+{
+#ifdef Q_OS_WIN
+    const std::vector<Drive> some{Drive::ByName}; // Until the new file is closed, nobody else can replace it.
+#else
+    const auto some = drives();
+#endif
+    for (const auto drive : some)
+    {
+        for (const bool foreign : {false, true})
+        {
+            SCOPED_TRACE(testing::Message() << static_cast<int>(drive) << ' ' << foreign);
+            Saving saving(drive);
+            saving.openOld();
+            saving.calls.loseAnswerFor = saving.target;
+            const auto missing = saving.calls.answer;
+            QByteArray written;
+            saving.calls.after = [&](const CallEvent& event)
+            {
+                const bool renames = event.call == Call::Rename || event.call == Call::PlainRename || event.call == Call::ByName;
+                if (renames && event.path == saving.target && !missing(event))
+                {
+                    written = bytesOf(saving.target);
+                    replaceOutside(saving.target, foreignBytes());
+                }
+            };
+            const auto report = saving.save();
+            EXPECT_EQ(report.outcome, Outcome::Unclear) << Saving::describe(report);
+            EXPECT_FALSE(report.conflict);
+            EXPECT_EQ(got(report.problem).error, 4711);
+            EXPECT_TRUE(report.temporaryFile.isEmpty());
+            EXPECT_EQ(bytesOf(saving.target), foreignBytes());
+            saving.calls.after = {};
+            if (foreign)
+            {
+                saving.expectConflict(saving.save(), TargetChange::Changed, foreignBytes());
+                continue;
+            }
+            writeBytes(saving.target, written); // Now it can be read again.
+            saving.expectSaved(saving.save());
+        }
+    }
+}
+
+/// `ByName` has closed the file, so there is no handle any more for the ways of a new target.
+TEST(NativeReplacement, AClosedFileIsOnlyMovedByItsName)
+{
+    Saving saving(Drive::Plain);
+    saving.openOld();
+    saving.options.expectation.nameChosen = true;
+    const auto missing = saving.calls.answer;
+    bool gone = false;
+    saving.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
+    {
+        if (event.path != saving.target || gone)
+        {
+            return missing(event);
+        }
+        if (event.call == Call::PlainRename)
+        {
+            return HookedCalls::failure(CallResult::Blocked);
+        }
+        if (event.call == Call::ByName)
+        {
+            gone = true;
+            std::filesystem::remove(motrack::toFilesystemPath(saving.target));
+            return HookedCalls::failure(CallResult::Exists);
+        }
+        return missing(event);
+    };
+    saving.expectSaved(saving.save());
+    EXPECT_TRUE(gone);
+    EXPECT_EQ(saving.calls.count(Call::ByName), 2);
+}
+
+/// While it was closed, another program took its name. That file must not become the project.
+TEST(NativeReplacement, AForeignFileInPlaceOfTheClosedOneIsNotMoved)
+{
+    Saving saving(Drive::ByName);
+    saving.openOld();
+    const auto missing = saving.calls.answer;
+    QString temporary;
+    saving.calls.before = [&](const CallEvent& event)
+    {
+        temporary = event.call == Call::Create ? event.path : temporary;
+    };
+    int tries = 0;
+    saving.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
+    {
+        if (event.call != Call::ByName || event.path != saving.target || ++tries > 1)
+        {
+            return missing(event);
+        }
+        replaceOutside(temporary, foreignBytes());
+        return HookedCalls::failure(CallResult::Exists);
+    };
+    const auto report = saving.save();
+    EXPECT_EQ(report.outcome, Outcome::Failed);
+    EXPECT_EQ(tries, 1);
+    EXPECT_EQ(bytesOf(saving.target), oldBytes());
+    EXPECT_EQ(bytesOf(temporary), foreignBytes());
+    EXPECT_EQ(report.temporaryFile, temporary);
+    EXPECT_FALSE(report.temporaryComplete);
+    EXPECT_TRUE(report.temporaryUnchecked);
+}
+
+#ifndef Q_OS_WIN
+/// A scanner blocks both the rename and the look at the file afterwards.
+TEST(NativeReplacement, AClosedFileThatCannotBeReadIsReported)
+{
+    if (::geteuid() == 0)
+    {
+        GTEST_SKIP() << "An administrator can read every file.";
+    }
+    for (const bool changes : {false, true})
+    {
+        SCOPED_TRACE(changes);
+        Saving saving(Drive::ByName);
+        saving.openOld();
+        saving.options.sessionHasChanges = [changes]
+        {
+            return changes;
+        };
+        const auto missing = saving.calls.answer;
+        QString temporary;
+        saving.calls.before = [&](const CallEvent& event)
+        {
+            temporary = event.call == Call::Create ? event.path : temporary;
+        };
+        saving.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
+        {
+            if (event.call != Call::ByName || event.path != saving.target)
+            {
+                return missing(event);
+            }
+            EXPECT_EQ(::chmod(motrack::toFilesystemPath(temporary).c_str(), 0), 0);
+            return HookedCalls::failure(CallResult::Blocked);
+        };
+        const auto report = saving.save();
+        EXPECT_EQ(report.outcome, Outcome::Failed);
+        EXPECT_EQ(report.temporaryFile, temporary);
+        EXPECT_FALSE(report.temporaryComplete);
+        EXPECT_TRUE(report.temporaryUnchecked);
+        EXPECT_TRUE(QFileInfo::exists(temporary));
+    }
+}
+
+/// The user may save there, but not list the files. That is no error of the drive.
+TEST(NativeReplacement, AFolderThatCannotBeOpenedIsNotPossibleToConfirm)
+{
+    if (::geteuid() == 0)
+    {
+        GTEST_SKIP() << "An administrator can open every folder.";
+    }
+    Saving saving;
+    const auto folder = motrack::toFilesystemPath(saving.base + "/project");
+    ASSERT_EQ(::chmod(folder.c_str(), 0300), 0);
+    const auto report = saving.save();
+    ASSERT_EQ(::chmod(folder.c_str(), 0700), 0);
+    saving.expectSaved(report);
+    EXPECT_EQ(report.confirmation, SaveConfirmation::NotPossible);
+    EXPECT_FALSE(report.problem);
+}
+#endif
+
+TEST(NativeReplacement, TheFirstErrorIsKept)
+{
+    Saving saving;
+    saving.openOld();
+    saving.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
+    {
+        return event.call == Call::Rename && event.path == saving.target ? std::optional(HookedCalls::failure(CallResult::Exists))
+                                                                         : std::nullopt;
+    };
+    const auto report = saving.save();
+    saving.expectNot(report, Outcome::Failed, oldBytes());
+    EXPECT_EQ(got(report.problem).error, 4711);
+    EXPECT_EQ(got(report.problem).message, "The project file could not be replaced.");
+}
+
+/// What a person runs on a USB stick.
+TEST(NativeReplacement, TheDriveReportNamesEachCallAndCleansUp)
+{
+    QTemporaryDir folder;
+    writeBytes(folder.filePath("other"), oldBytes());
+    QProcess child;
+    child.start(QString::fromUtf8(MOTRACK_CORPUS_PROBE), {"--drive-report", folder.path()});
+    ASSERT_TRUE(child.waitForFinished(60000));
+    ASSERT_EQ(child.exitCode(), 0) << child.readAllStandardError().toStdString();
+    const auto text = QString::fromUtf8(child.readAllStandardOutput());
+    for (const auto* const part : {"File system: ",
+                                   "Turn deletion on close off",
+                                   "Rename, new name in use",
+                                   "Older rename",
+                                   "MoveFileEx",
+                                   "Sync of the folder",
+                                   "Save with open reader",
+                                   "The test folder is gone: yes",
+                                   "END OF REPORT"})
+    {
+        EXPECT_TRUE(text.contains(part)) << part << '\n' << text.toStdString();
+    }
+    EXPECT_FALSE(text.contains(folder.path())); // The report can be sent to others.
+    EXPECT_EQ(QDir(folder.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot), QStringList{"other"});
+}
+
 /// The deletion on close stays on although the call says that it worked. The complete file would be gone.
 TEST(NativeReplacement, ADriveThatOnlySaysThatItKeepsFilesIsNoticed)
 {

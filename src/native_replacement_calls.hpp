@@ -23,6 +23,7 @@ enum class CallResult : std::uint8_t
     Exists,       ///< There is a file with the new name, which must not be replaced.
     Missing,      ///< There is no file with this name.
     Blocked,      ///< Somebody has the file open in a way that does not allow this. Only on Windows.
+    NotAllowed,   ///< Only for `syncFolder`: the user may not open the folder, so the drive was not asked.
     Failed        ///< Every other error, also an unknown one.
 };
 

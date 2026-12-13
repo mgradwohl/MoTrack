@@ -57,10 +57,13 @@ class HookedCalls final : public detail::ReplacementCalls
     std::function<void(const CallEvent&)> before;
     std::function<std::optional<detail::CallAnswer>(const CallEvent&)> answer;
     std::function<void(const CallEvent&)> after;
+    /// What each call answered, for a report.
+    std::function<void(const CallEvent&, const detail::CallAnswer&)> said;
     std::vector<CallEvent> log;
     bool likeWindows = false;
-    bool keepOnlySaysSo = false;    ///< The deletion on close stays on, though the call says that it worked.
-    bool noRefusal = false;         ///< There is no rename that must not replace anything.
+    bool keepOnlySaysSo = false; ///< The deletion on close stays on, though the call says that it worked.
+    bool noRefusal = false;      ///< There is no rename that must not replace anything.
+    detail::CallResult lostAnswer = detail::CallResult::Failed;
     QString loseAnswerFor;          ///< The first rename to this name works, and says that it failed.
     bool ignoresRefusal = false;    ///< A rename replaces a file that it should not.
     int foreignReaders = 0;         ///< They do not let the target be replaced.
@@ -75,6 +78,7 @@ class HookedCalls final : public detail::ReplacementCalls
             return std::unexpected(*error);
         }
         auto result = emulated() ? createEmulated(path, kind) : system().create(path, kind);
+        tell(event, result);
         if (result && spaceInFile >= 0)
         {
             result = limited(path, std::move(*result));
@@ -110,6 +114,7 @@ class HookedCalls final : public detail::ReplacementCalls
             return std::unexpected(*error);
         }
         auto result = system().openTarget(path);
+        tell(event, result);
         if (result && emulated())
         {
             auto counted = std::make_unique<CountedFile>(path, m_OpenTargets);
@@ -341,6 +346,13 @@ class HookedCalls final : public detail::ReplacementCalls
         }
         return result;
     }
+    void tell(const CallEvent& event, const detail::OpenedFile& file) const
+    {
+        if (said)
+        {
+            said(event, file ? detail::CallAnswer{} : file.error());
+        }
+    }
     void end(const CallEvent& event)
     {
         if (after)
@@ -356,12 +368,16 @@ class HookedCalls final : public detail::ReplacementCalls
             return *result;
         }
         auto result = work();
+        if (said)
+        {
+            said(event, result);
+        }
         end(event);
         const bool renames = call == Call::Rename || call == Call::PlainRename || call == Call::ByName;
         if (renames && result.done() && path == loseAnswerFor)
         {
             loseAnswerFor.clear();
-            return failure();
+            return failure(lostAnswer);
         }
         return result;
     }

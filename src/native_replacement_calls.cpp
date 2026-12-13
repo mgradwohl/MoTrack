@@ -422,7 +422,7 @@ class SystemCalls final : public ReplacementCalls
         const int descriptor = ::open(toFilesystemPath(path).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (descriptor < 0)
         {
-            return lastError();
+            return errno == EACCES || errno == EPERM ? answer(CallResult::NotAllowed, errno) : lastError();
         }
         auto result = syncDescriptor(descriptor);
         ::close(descriptor);

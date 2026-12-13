@@ -2,6 +2,7 @@
 #include "archive_group.hpp"
 #include "archive_group_session.hpp"
 #include "compose_scenarios.hpp"
+#include "drive_report.hpp"
 #include "filesystem_path.hpp"
 #include "legacy_project.hpp"
 #include "legacy_view.hpp"
@@ -1479,6 +1480,10 @@ try
                                                                   std::_Exit(0);
                                                           });
         throw motrack::ProjectError("Interruption probe did not reach the first commit: " + result.diagnostic.toStdString());
+    }
+    if (args.size() == 3 && args[1] == "--drive-report")
+    {
+        return motrack::test::reportDrive(args[2]);
     }
     if (args.size() == 8 && args[1] == "--interrupt-native-save")
     {

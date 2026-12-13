@@ -2083,7 +2083,10 @@ can let it fail, or let another program act before and after it. What the design
   it stays, and the report names it.
 - **On Linux and macOS, the new file gets the rights (mode) of the old one,** as today, and is private until then. Owner,
   access lists and attributes are not copied.
-- If a rename reports an error but both names show that it worked, it counts as done.
+- If a rename reports an error but the names or the content show that it worked, it counts as done. If the temporary name
+  is gone and nobody can say what the target is, the result is "unclear" and never "nothing was replaced". The next save
+  then accepts both the old file and its own.
+- A temporary file that could still be there is always named, also if it could not be checked.
 
 The first error is kept with its cause when it happens. Measured on Linux: after a failed write, `QSaveFile` only said
 "Unknown error" at the end.
@@ -2106,7 +2109,8 @@ which of these ways is used:
   rename by handle (`FileRenameInfo`). The temporary file's handle stays open, so nobody can change the checked file.
   The number of links cannot be checked then, and the gap below is larger. The window shows the same frame afterwards.
   As built, the deletion on close is turned off later, directly before the rename. So a crash while MoTrack waits for its
-  readers leaves nothing.
+  readers leaves nothing, unless a rename was tried before: after a blocked one, the deletion is already off, and the
+  complete temporary file stays.
 - If that does not work either, MoTrack also closes the temporary file and calls `MoveFileEx`. Now the temporary file
   can be changed in the gap too, so step 7 opens the new file and checks its content again, with every block of its
   media.
@@ -2150,7 +2154,7 @@ to write the folder to the drive, where the system can do that.
 
 - **Not supported:** the save counts as saved, as today. Which errors mean this is measured on each system. An unknown
   error never counts as "not supported". As built, MoTrack does not ask on Windows, because no call for it was measured
-  there. On Linux, a folder sync worked on ext4, tmpfs, ramfs and overlayfs.
+  there. If the user may save in a folder but not open it, the save counts as saved, with "not possible" as the reason. On Linux, a folder sync worked on ext4, tmpfs, ramfs and overlayfs.
 - **A real error:** the new file stays and nothing is undone. The window says that the project was saved but that the
   drive could not confirm it, and the project stays marked as changed until a later save is confirmed. The new file is
   still the one that the next save expects at the target, so that save does not report a foreign change.
@@ -2255,9 +2259,10 @@ depend on the drive run on ext4, NTFS and APFS, and not only on `tmpfs`.
 - **Nothing is measured on macOS.** On Linux, the rename during playback is open. A full disk was tried there on `tmpfs`: the
   writer says so, the old file stays, and the temporary file is gone. On Windows, MoTrack's real readers, large files and the rights and
   attributes of the replaced file are open.
-- **Network and cloud folders and power cuts are not tested.** FAT and exFAT must be, before the writer merges. The test
-  group `native_replacement` uses the folder for temporary files, so it can run on such a drive. In the older ways of
-  Windows, it was only run with made-up calls on Linux.
+- **Network and cloud folders and power cuts are not tested.** FAT and exFAT must be, before the writer merges. To
+  measure a drive, run `.\tools\drive-test.ps1 E:` on Windows, or `motrack_corpus_probe --drive-report <folder>` on Linux
+  and macOS. It prints what each call answers, with the error numbers, and the results of whole saves. It writes only into
+  a new folder there, and removes it.
 - **Media that can never be read:** the writer refuses media and Tracker files that the system could not read, because
   that is no proof of damage. If the error stays, no save of that project would be possible, also to another file. But
   [new work can always be saved](#damaged-media). So step 5 must offer, after another failed try, to save without that

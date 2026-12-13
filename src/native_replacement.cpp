@@ -1,5 +1,6 @@
 #include "native_replacement.hpp"
 
+#include "filesystem_path.hpp"
 #include "local_media_path.hpp"
 #include "native_contents.hpp"
 #include "native_replacement_calls.hpp"
@@ -15,8 +16,10 @@
 #include <algorithm>
 #include <exception>
 #include <expected>
+#include <filesystem>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -43,10 +46,22 @@ bool isCancelled(const std::atomic_bool* cancelled)
     return cancelled != nullptr && cancelled->load();
 }
 
-bool present(const QString& path)
+/// Whether anything has this name. Nothing if the system cannot say it, which QFileInfo takes for "no".
+std::optional<bool> present(const QString& path)
 {
-    const QFileInfo info(path);
-    return info.exists() || info.isSymLink();
+    std::error_code error;
+    const auto type = std::filesystem::symlink_status(toFilesystemPath(path), error).type();
+    if (type == std::filesystem::file_type::not_found)
+    {
+        return false;
+    }
+    return type == std::filesystem::file_type::none ? std::nullopt : std::optional(true);
+}
+
+/// Only a clear answer means that it is gone.
+bool couldBePresent(const QString& path)
+{
+    return present(path) != std::optional(false);
 }
 
 /// Only plain letters and digits, and nothing of the project's name. No device has such a long name.
@@ -727,10 +742,12 @@ class NativeSaver
     CallAnswer moveToTarget(ReplacementWay way, IfExists exists)
     {
         using enum ReplacementWay;
-        if (m_Temporary.inPlace() == std::optional(false))
+        // If it was closed for an earlier try, only its content can tell.
+        if (m_Temporary.file ? m_Temporary.inPlace() == std::optional(false) : way != ByName || !hasOurContent(m_Temporary.path))
         {
-            return {.result = CallResult::Failed, .error = 0, .cause = {}}; // Another program moved it. Its name is not ours now.
+            return {.result = CallResult::Failed, .error = 0, .cause = {}}; // Its name does not lead to the checked file any more.
         }
+        m_Moving = true;
         if (m_Temporary.deletedOnClose)
         {
             if (auto kept = m_Calls.keep(*m_Temporary.file); !kept.done())
@@ -784,18 +801,57 @@ class NativeSaver
         return result;
     }
 
-    /// After a call that failed: whether it worked all the same. Network drives can lose an answer.
-    [[nodiscard]] bool hasMoved() const
+    /// Whether this is the file that was written. `false` also if it cannot be read.
+    [[nodiscard]] bool hasOurContent(const QString& path) const
     {
-        if (present(m_Temporary.path))
+        return m_File && readNativeContents(path) == m_File->contents();
+    }
+
+    enum class Moved : std::uint8_t
+    {
+        No,
+        Yes,
+        Unclear
+    };
+    /// After a call that said anything but "done". Network drives can lose an answer, or repeat a call that worked.
+    Moved whereIsIt()
+    {
+        if (!m_Moving || present(m_Temporary.path) == std::optional(true))
         {
-            return false;
+            return Moved::No;
         }
-        if (const auto own = m_Temporary.file ? localFileIdentity(*m_Temporary.file) : std::nullopt)
+        // Without its name, nothing more can be done with it. So it can be closed, and then also Windows can read it.
+        const auto own = m_Temporary.file ? localFileIdentity(*m_Temporary.file) : std::nullopt;
+        if (own && localFileIdentity(m_Path) == own)
         {
-            return localFileIdentity(m_Path) == own;
+            return Moved::Yes;
         }
-        return !m_Temporary.file && m_File && readNativeContents(m_Path) == m_File->contents();
+        m_Temporary.file.reset();
+        return hasOurContent(m_Path) ? Moved::Yes : Moved::Unclear;
+    }
+
+    void unclear(const CallAnswer& answer)
+    {
+        fail(Step::Replace, "Nobody can say whether the project file was replaced.", answer);
+        m_Report.outcome = Outcome::Unclear;
+        // The next save must not take its own file for the one of somebody else. What was known before stays known.
+        if (const auto& targets = m_Options.expectation.targets; targets && m_File)
+        {
+            targets->add(model::SaveTarget::Native,
+                         {.path = m_Name,
+                          .place = m_Place,
+                          .state = {.kind = TargetState::Kind::File, .contents = {}, .native = m_File->contents()}});
+        }
+    }
+
+    /// Once the new file was closed, only `ByName` can still be used: nobody can open it again as it was.
+    [[nodiscard]] std::optional<ReplacementWay> firstWay(bool exists) const
+    {
+        if (!m_Temporary.file)
+        {
+            return ReplacementWay::ByName;
+        }
+        return exists ? m_Ways.existing : m_Ways.fresh;
     }
 
     /// Never call it with a permit: a reader can wait for that.
@@ -821,8 +877,9 @@ class NativeSaver
         using enum ReplacementWay;
         constexpr int MOST_TRIES = 10;
         bool exists = targetExists();
-        auto way = exists ? m_Ways.existing : m_Ways.fresh;
+        auto way = firstWay(exists);
         std::optional<CallAnswer> firstError;
+        CallAnswer notSupported;
         for (int tries = 0; way && tries < MOST_TRIES; ++tries)
         {
             if (exists && (*way == PlainRename || *way == ByName) && !m_ReadersClosed && !closeReaders())
@@ -849,12 +906,16 @@ class NativeSaver
                 if (exists != targetExists())
                 {
                     exists = !exists;
-                    way = exists ? m_Ways.existing : m_Ways.fresh;
+                    way = firstWay(exists);
                     continue;
                 }
                 answer = moveToTarget(*way, exists ? IfExists::Replace : IfExists::Refuse);
-                const bool clear = answer.result == CallResult::Exists || answer.result == CallResult::NotSupported;
-                if (!answer.done() && !clear && hasMoved())
+                if (const auto moved = answer.done() ? Moved::Yes : whereIsIt(); moved == Moved::Unclear)
+                {
+                    unclear(answer);
+                    return;
+                }
+                else if (moved == Moved::Yes)
                 {
                     answer = {};
                 }
@@ -868,6 +929,14 @@ class NativeSaver
                 finish(*way, asExpected);
                 return;
             }
+            if (answer.result == CallResult::NotSupported)
+            {
+                notSupported = answer;
+            }
+            else if (!firstError)
+            {
+                firstError = answer;
+            }
             switch (answer.result)
             {
             case CallResult::Exists:
@@ -876,10 +945,6 @@ class NativeSaver
                 way = nextWay(m_Calls, *way, exists);
                 continue;
             case CallResult::Blocked:
-                if (!firstError)
-                {
-                    firstError = answer;
-                }
                 if (exists && !m_ReadersClosed && m_Options.closeReaders)
                 {
                     if (!closeReaders())
@@ -900,7 +965,12 @@ class NativeSaver
             fail(Step::Replace, "The project file could not be replaced.", firstError.value_or(answer));
             return;
         }
-        fail(Step::Replace, "This drive has no safe way to replace the project file.", firstError.value_or(CallAnswer{}));
+        if (firstError)
+        {
+            fail(Step::Replace, "The project file could not be replaced.", *firstError);
+            return;
+        }
+        fail(Step::Replace, "This drive has no safe way to replace the project file.", notSupported);
     }
 
     // ---- After the replacement. Nothing here makes it a failed save.
@@ -931,11 +1001,12 @@ class NativeSaver
     {
         bool good = true;
         const auto own = m_Temporary.file ? localFileIdentity(*m_Temporary.file) : std::nullopt;
-        if (present(m_Temporary.path))
+        if (couldBePresent(m_Temporary.path))
         {
             // A rename does nothing if both names are the same file (measured on Linux).
             m_Report.temporaryFile = m_Temporary.path;
-            m_Report.temporaryComplete = own && localFileIdentity(m_Temporary.path) == own;
+            m_Report.temporaryComplete = own ? localFileIdentity(m_Temporary.path) == own : hasOurContent(m_Temporary.path);
+            m_Report.temporaryUnchecked = !m_Report.temporaryComplete;
             unexpected("The temporary name of the new project file is still in use.");
             good = false;
         }
@@ -1028,6 +1099,10 @@ class NativeSaver
         m_Report.confirmation = supported && !folder.done() ? SaveConfirmation::Failed
                                 : supported && m_Synced     ? SaveConfirmation::Confirmed
                                                             : SaveConfirmation::NotSupported;
+        if (folder.result == CallResult::NotAllowed)
+        {
+            m_Report.confirmation = SaveConfirmation::NotPossible;
+        }
         const bool confirmed = m_Report.confirmation != SaveConfirmation::Failed;
         m_Report.outcome = !asExpected ? Outcome::SavedNotAsExpected : !confirmed ? Outcome::SavedNotConfirmed : Outcome::Saved;
         if (!confirmed && !m_Report.problem)
@@ -1063,14 +1138,9 @@ class NativeSaver
         }
         auto file = std::move(m_Temporary.file);
         const auto own = file ? localFileIdentity(*file) : std::nullopt;
-        const auto isOurs = [&]
-        {
-            return own ? localFileIdentity(m_Temporary.path) == own
-                       : file || (m_File && readNativeContents(m_Temporary.path) == m_File->contents());
-        };
         if (m_Temporary.complete && !sessionHasChanges())
         {
-            if (m_Temporary.deletedOnClose)
+            if (file && m_Temporary.deletedOnClose)
             {
                 std::ignore = m_Calls.keep(*file); // If it does not work, the file is gone below.
             }
@@ -1079,17 +1149,21 @@ class NativeSaver
         {
             std::ignore = m_Calls.remove(*file, m_Temporary.path);
         }
-        else if (!file && isOurs())
+        else if (!file && hasOurContent(m_Temporary.path))
         {
             std::ignore = m_Calls.removeByName(m_Temporary.path);
         }
-        const bool ours = isOurs();
         file.reset();
-        if (ours && present(m_Temporary.path))
+        const auto now = localFileIdentity(m_Temporary.path);
+        if (!couldBePresent(m_Temporary.path) || (own && now && now != own))
         {
-            m_Report.temporaryFile = m_Temporary.path;
-            m_Report.temporaryComplete = m_Temporary.complete;
+            return; // It is gone, or the name belongs to somebody else.
         }
+        // From here on, it could be there. So it is reported, also if nobody can say what it is.
+        const bool ours = own ? now == own : !m_Temporary.complete || hasOurContent(m_Temporary.path);
+        m_Report.temporaryFile = m_Temporary.path;
+        m_Report.temporaryComplete = ours && m_Temporary.complete;
+        m_Report.temporaryUnchecked = !ours;
     }
 
     NativeSave m_Save;
@@ -1111,6 +1185,7 @@ class NativeSaver
     std::optional<CheckedNativeFile> m_File;
     std::optional<int> m_LinksBefore;
     bool m_Synced = false;
+    bool m_Moving = false; ///< A call that gives the new file the target's name was made.
     bool m_ReadersClosed = false;
     bool m_ContentUnknown = false;
 };

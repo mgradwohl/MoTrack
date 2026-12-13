@@ -27,6 +27,10 @@ enum class NativeSaveOutcome : std::uint8_t
     /// The replacement worked, but afterwards the target or the temporary name is not as it must be. Another program may have
     /// changed a file. Nothing was deleted.
     SavedNotAsExpected,
+    /// A rename reported an error, but the temporary name is gone and the target could not be recognised. **Nobody can say
+    /// whether the old file was replaced** (`problem`). The project stays marked as changed. The session knows both files
+    /// then, so the next save asks only about another one.
+    Unclear,
     Conflict,  ///< The target is not what the session knows (`conflict`). Nothing was replaced.
     Cancelled, ///< Nothing was replaced.
     Refused,   ///< For the reason in `refusal`. Nothing was replaced.
@@ -37,6 +41,9 @@ enum class SaveConfirmation : std::uint8_t
 {
     Confirmed,
     NotSupported, ///< The system or the drive cannot do it. This counts as saved.
+    /// The user may save in the folder, but not open it, so nobody could ask the drive. This is no error of the drive, and
+    /// counts as saved.
+    NotPossible,
     Failed
 };
 
@@ -93,8 +100,11 @@ struct NativeSaveReport
 
     /// The temporary file, if it is still there. It can be several GB.
     QString temporaryFile;
-    /// It is a whole project with everything that was to be saved. Otherwise, it is of no use.
+    /// It is a whole project with everything that was to be saved. Otherwise it is of no use, or `temporaryUnchecked`.
     bool temporaryComplete = false;
+    /// The file could be there, but could not be checked: it could not be read, or its content is another one now. It can
+    /// still be the only copy of the changes.
+    bool temporaryUnchecked = false;
     /// An empty file was left in the target's place, because nobody can say that it is still the one of this save.
     bool emptyFileLeft = false;
 
