@@ -423,6 +423,8 @@ never describes newer content than what was opened. After a save, it comes from 
   - **Changed:** Replace, Save as…, or Cancel, which is the default.
   - **Deleted or moved:** Save, which is the default, Save as…, or Cancel.
   - **Cannot be read:** Try again, Save as…, or Cancel, which is the default.
+  - **Could not be checked when it was opened, but can be read now:** Save as…, or Cancel, which is the default. The
+    writer would accept consent here, but the window does not offer it: it cannot say whose work would be lost.
 
   The agreement is for one save. If the file changes while the question is open, the window asks again. `saveWorkspace`
   and `saveTrackerProject` themselves never ask: they fail and say why in the status bar.

@@ -2690,7 +2690,7 @@ bool MainWindow::saveOrAsk(bool paired, const std::function<bool()>& save)
             return false;
         if (choice == QMessageBox::Save)
             return paired ? chooseTrackerPath() : chooseWorkspacePath();
-        if (choice == QMessageBox::Cancel || choice != again)
+        if (again == QMessageBox::NoButton || choice != again)
             return false;
         if (replaceable)
             m_SaveConsent = refused;

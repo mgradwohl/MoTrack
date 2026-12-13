@@ -2,6 +2,8 @@
 
 #include "inspector_input.hpp"
 #include "main_window.hpp"
+#include "workspace_context.hpp"
+#include "workspace_input.hpp"
 #include "workspace_window.hpp"
 
 #include <QApplication>
@@ -56,6 +58,7 @@ class Answers
     QMessageBox::StandardButton standard = QMessageBox::NoButton;
     /// Runs while the next question is open.
     std::function<void()> whileOpen;
+    bool dismiss = false; ///< End the next question without a button.
 
   private:
     void answer()
@@ -86,6 +89,11 @@ class Answers
                 names.push_back(shown->text().remove('&'));
         buttons.push_back(names);
         standard = question->standardButton(question->defaultButton());
+        if (std::exchange(dismiss, false))
+        {
+            question->reject();
+            return;
+        }
         const QPointer<QMessageBox> open(question);
         if (whileOpen)
             std::exchange(whileOpen, nullptr)();
@@ -217,6 +225,37 @@ TEST_F(SaveConflictQuestion, AFileThatCannotBeReadIsNeverReplaced)
     EXPECT_EQ(answers.buttons, (QList<QStringList>{{"Try again", "Save as…", "Cancel"}}));
     EXPECT_EQ(answers.standard, QMessageBox::Cancel);
     EXPECT_TRUE(window.isWindowModified());
+}
+
+TEST_F(SaveConflictQuestion, AFileThatCouldNotBeCheckedWhenItWasOpenedOffersNoOtherTry)
+{
+    const auto file = path("native.motrack");
+    const auto context = std::make_shared<motrack::WorkspaceContext>();
+    auto input = motrack::prepareWorkspaceInput(file);
+    // As if another program had locked the file just when its state was taken.
+    input.document->replace(motrack::readWorkspaceDocument(file),
+                            file,
+                            motrack::DocumentSourceKind::Project,
+                            motrack::KnownTarget{.path = file, .place = file});
+    (void)motrack::adoptWorkspaceInput(context->session(), input);
+    motrack::WorkspaceWindow window(context);
+    window.show();
+    auto* view = dynamic_cast<motrack::MainWindow*>(window.findChild<QTabWidget*>("experimentTabs")->currentWidget());
+    ASSERT_NE(view, nullptr);
+    ASSERT_TRUE(motrack::test::editMass(*view, 7));
+    const auto kept = bytes(file);
+    Answers answers({});
+    EXPECT_FALSE(window.saveAll());
+    EXPECT_EQ(answers.texts,
+              QStringList{"MoTrack could not check native.motrack when it was opened, so it does not know whether it has newer work. "
+                          "Save your work under another name."});
+    EXPECT_EQ(answers.buttons, (QList<QStringList>{{"Save as…", "Cancel"}}));
+    EXPECT_EQ(answers.standard, QMessageBox::Cancel);
+    // A question that ends without a button is not an answer either, and must not come back.
+    answers.dismiss = true;
+    EXPECT_FALSE(window.saveAll());
+    EXPECT_EQ(answers.texts.size(), 2);
+    EXPECT_EQ(bytes(file), kept);
 }
 
 TEST_F(SaveConflictQuestion, TryAgainChecksTheFileAgain)
