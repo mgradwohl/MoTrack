@@ -1,5 +1,6 @@
 #pragma once
 
+#include "archive_members.hpp"
 #include "legacy_project.hpp"
 #include "model/tracker_document.hpp"
 #include "protected_originals.hpp"
@@ -20,25 +21,6 @@
 namespace motrack
 {
 
-inline constexpr qint64 MAX_TRACKER_ARCHIVE_BYTES = qint64{544} * 1024 * 1024;
-inline constexpr qint64 MAX_TRACKER_EXTRACTED_BYTES = qint64{512} * 1024 * 1024;
-
-/// Archive member names have two spellings (#308):
-///
-/// - The **stored name** is the member's bytes in the ZIP. Tracker uses them as they are: java.util.zip never
-///   normalizes Unicode, and OSP finds a media file only when the reference in the experiment spells the stored
-///   name exactly. "é" stored precomposed (U+00E9) and decomposed ("e" + U+0301, as macOS spells file names) are
-///   different names to Tracker. MoTrack never changes a stored name, and never respells a reference to one: saving
-///   into an archive copies every name's bytes and leaves the experiment's media references as its XML has them.
-/// - The **identity** is the NFC form of the stored name, which this function returns. libarchive normalizes the
-///   names it reads (to NFD on macOS, to NFC elsewhere), so the stored form never reaches MoTrack; the identity is
-///   the same on every platform. Everything inside MoTrack names a member by its identity: TrackerArchive's lists,
-///   digests, extraction paths and lookups, the in-place writer's matching, group membership and native companions.
-///   A name from outside (a media reference, a saved companion, a tabset entry) goes through this function before
-///   it is compared. Two stored names with one identity make the archive ambiguous, and it is refused.
-[[nodiscard]] QString archiveMemberKey(QStringView member);
-[[nodiscard]] std::string archiveMemberKey(std::string_view member);
-
 /// Whether @p path names a Tracker experiment archive by its suffix, in any letter case: a `.trz`, or a `.zip`, which
 /// Tracker opens the same way (`ResourceLoader.isJarZipTrz`, #224). TrackerArchive::open reads either.
 [[nodiscard]] bool isTrackerArchivePath(const QString& path);
@@ -50,13 +32,6 @@ inline constexpr qint64 MAX_TRACKER_EXTRACTED_BYTES = qint64{512} * 1024 * 1024;
 /// a Tracker archive, including a member name that is not UTF-8. Finder metadata under `__MACOSX/` is left out by
 /// name; TrackerArchive::open still decides which members are projects.
 [[nodiscard]] std::optional<QSet<QString>> trackerArchiveProjectNames(const QString& path);
-
-namespace detail
-{
-/// Whether a libarchive header warning is a member or link name that is not UTF-8 (hdrcharset=UTF-8), as opposed
-/// to another recoverable header problem.
-[[nodiscard]] bool isNameConversionWarning(std::string_view libarchiveError) noexcept;
-} // namespace detail
 
 /// Owns a temporary, validated extraction of a Tracker experiment archive.
 /// Members with unsafe names (absolute, drive-letter, UNC, '\', '.'/'..', empty-segment, control-character,

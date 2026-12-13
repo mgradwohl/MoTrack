@@ -55,9 +55,9 @@ inline constexpr std::uint32_t MAX_IMAGE_DIMENSION = 4096; ///< Pixels, each of 
 inline constexpr std::size_t MAX_PAGE_IMAGES = 32;
 inline constexpr std::uint64_t MAX_PAGE_IMAGE_BYTES = 16 * MIB; ///< All images of one page together.
 
-// Row "Archive download (.trz, .zip)": the workspace's values (src/tracker_archive.*, docs/native-format.md).
-// Enforced by the archive reader (I6.7) and the download manager (I6.8). A test keeps the two byte bounds equal to
-// the workspace's. Its member bound is private to its source file; I6.7's comparison with its reader covers that.
+// Row "Archive download (.trz, .zip)": the workspace's values (src/archive_members.hpp, docs/native-format.md).
+// Enforced by the archive reader (I6.7) and the download manager (I6.8). A test keeps the three bounds equal to
+// the workspace's.
 
 inline constexpr std::uint64_t MAX_ARCHIVE_BYTES = 544 * MIB;
 inline constexpr std::size_t MAX_ARCHIVE_MEMBERS = 4096;
