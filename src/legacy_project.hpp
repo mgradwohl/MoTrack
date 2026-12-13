@@ -1,10 +1,11 @@
 #pragma once
 
+#include "project_error.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -100,12 +101,6 @@ struct LegacyProject
     /// Document-scoped allocation counter. Never rewind after deleting or undoing a track.
     TrackId nextTrackId = 1;
     bool operator==(const LegacyProject&) const = default;
-};
-
-class ProjectError : public std::runtime_error
-{
-  public:
-    using std::runtime_error::runtime_error;
 };
 
 enum class TrackKind : std::uint8_t
