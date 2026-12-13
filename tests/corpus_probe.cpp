@@ -2,6 +2,7 @@
 #include "archive_group.hpp"
 #include "archive_group_session.hpp"
 #include "compose_scenarios.hpp"
+#include "drive_report.hpp"
 #include "filesystem_path.hpp"
 #include "legacy_project.hpp"
 #include "legacy_view.hpp"
@@ -18,11 +19,13 @@
 #include "movie_authoring.hpp"
 #include "native_checksum.hpp"
 #include "native_document.hpp"
+#include "native_replacement.hpp"
 #include "osp/java_text.hpp"
 #include "osp/render.hpp"
 #include "osp/source.hpp"
 #include "paired_save.hpp"
 #include "reduced_documents.hpp"
+#include "replacement_calls.hpp"
 #include "track_edits.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_compose.hpp"
@@ -1477,6 +1480,44 @@ try
                                                                   std::_Exit(0);
                                                           });
         throw motrack::ProjectError("Interruption probe did not reach the first commit: " + result.diagnostic.toStdString());
+    }
+    if (args.size() == 3 && args[1] == "--drive-report")
+    {
+        return motrack::test::reportDrive(args[2]);
+    }
+    if (args.size() == 8 && args[1] == "--interrupt-native-save")
+    {
+        // As above: a process that ends at one moment of replacing a version-8 file. Nothing of it runs afterwards.
+        const int moment = args[5].toInt();
+        motrack::test::HookedCalls calls;
+        if (args[7] == "older")
+        {
+            calls.likeWindows = true;
+            calls.answer = [](const motrack::test::CallEvent& event)
+            {
+                return event.call == motrack::test::Call::Rename
+                           ? std::optional(motrack::test::HookedCalls::failure(motrack::detail::CallResult::NotSupported))
+                           : std::nullopt;
+            };
+        }
+        const auto stop = [moment](const motrack::test::CallEvent& event)
+        {
+            if (event.number == moment)
+            {
+                std::_Exit(0);
+            }
+        };
+        (args[6] == "before" ? calls.before : calls.after) = stop;
+        motrack::NativeSaveOptions options;
+        options.writing.checkLocal = [](int, const QString&, QFileDevice&)
+        {
+            return motrack::LocalMediaAnswer::Same;
+        };
+        options.expectation.nameChosen = true;
+        const auto report = motrack::detail::saveNativeFile(
+            motrack::test::smallSave(args[2], motrack::LocalMedia{.path = args[3]}, args[4]), options, {}, calls);
+        // The test asks for moments until there are none left.
+        return report.outcome == motrack::NativeSaveOutcome::Saved ? 3 : 1;
     }
     if (args.size() == 4 && args[1].startsWith("--export-media-vectors-"))
     {
