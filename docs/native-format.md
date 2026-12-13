@@ -1854,13 +1854,16 @@ apply to it, and `AVSEEK_SIZE` is its length. No read or seek can leave it. As b
 - **A position is valid only with the open handle that it was read from.** Each reader opens the file once, checks
   through this handle the directory, `project.json` and the media record, and then uses only this handle. It never takes
   a position from another reader. One handle serves a whole image sequence, not one for each picture. There, each
-  picture is its own reader: after a failure, only that picture stays failed.
+  picture is its own reader: after a failure, only that picture stays failed. Qt recognizes pictures by their content, so
+  it does not need the name.
 - **A reader expects the save ID and the media record.** If the save ID differs, the file has changed. If the same media
   (size and digest) is in the new version, it is opened there, and the frame number, time and selection stay. Otherwise
   the window says that the file changed, and nothing continues by itself.
 - **Each block is checked before FFmpeg or Qt gets any of its bytes.** The last few checked blocks are kept for one
   handle (four, so 1 MiB), and dropped with the decoder after a failure. Measured on Linux with a release build of
-  FFmpeg: 256 KiB blocks made 40 seeks about 12 % slower. Playback was too uneven to compare.
+  FFmpeg: 256 KiB blocks made 40 seeks about 12 % slower. Playback was too uneven to compare. With the source as built (release build), a
+  152 MB movie of small pictures took 5.6 instead of 0.8 ms to open, 3.3 instead of 2.2 s to play without pauses, and
+  200 instead of 60 ms for 40 seeks. Most of that is probably SHA-256.
 - **After a failed check, the reader reads the save ID again.** If that, the size or the time changed, or the path leads
   to another file, the message is "changed while it was read", otherwise "damaged". Both are only for the message.
 - **On Windows, readers share reading and deleting, but not writing.** Measured on local NTFS: no other program can then

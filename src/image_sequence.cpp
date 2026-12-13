@@ -16,15 +16,6 @@ namespace motrack
 namespace
 {
 
-/// The format to give to Qt, or nothing if the content shows it. For a file, Qt also looks at the name in this case.
-QByteArray storedImageFormat(StoredMedia& picture)
-{
-    picture.seek(0);
-    const bool shown = QImageReader(&picture).canRead();
-    picture.seek(0);
-    return shown ? QByteArray() : QFileInfo(picture.name()).suffix().toLatin1().toLower();
-}
-
 /// Whether a clip with this one reference is a movie.
 bool isImageName(const QString& name)
 {
@@ -114,8 +105,8 @@ std::optional<ImageFrame> ImageSequence::readStep(int step) const
     if (!m_Stored.empty())
     {
         auto& picture = *m_Stored.at(static_cast<std::size_t>(number));
-        const auto format = storedImageFormat(picture);
-        auto image = QImageReader(&picture, format).read();
+        picture.seek(0); // It may have been read before.
+        auto image = QImageReader(&picture).read();
         // Qt can return a picture although a read failed, with a part of it missing.
         const auto failure = picture.failure();
         return ImageFrame{.number = number, .image = failure == MediaFailure::None ? std::move(image) : QImage(), .failure = failure};

@@ -904,6 +904,7 @@ TEST(MovieReadErrorGrowth, AGrowthThatTheSizeDoesNotShowEndsInAReadError)
             },
             motrack::VideoReadError);
         EXPECT_LT(number, movie.good.size());
+        EXPECT_EQ(reader.failure(), motrack::MediaFailure::Changed);
     }
 }
 

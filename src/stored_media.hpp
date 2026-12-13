@@ -49,7 +49,7 @@ class StoredMedia final : public QIODevice
 
     /// The length of the media.
     [[nodiscard]] qint64 size() const override;
-    /// The original file name. It helps only to recognize the format, and is never a path.
+    /// The original file name. It is a hint for the format, and is never a path.
     [[nodiscard]] const QString& name() const noexcept;
     /// Why reading failed. Check it after a decoder has finished, because a decoder can hide a failed read.
     [[nodiscard]] MediaFailure failure() const noexcept;

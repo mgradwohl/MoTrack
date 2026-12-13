@@ -36,6 +36,10 @@
 #include <utility>
 #include <vector>
 
+#ifndef Q_OS_WIN
+#include <sys/stat.h>
+#endif
+
 namespace
 {
 
@@ -448,6 +452,7 @@ TEST_P(StoredMediaMovies, EveryDamagedBlockGivesTheRightFramesAndThenAnError)
                 EXPECT_EQ(result.image, m_Good[static_cast<std::size_t>(frame)].image) << frame;
             }
         }
+        worker.clearAll();                                    // On Windows, nobody can write to a file that a reader has open.
         ASSERT_NO_FATAL_FAILURE(damage(m_Project, position)); // Repairs it.
     }
     EXPECT_GT(framesBeforeDamage, 0);
@@ -456,6 +461,30 @@ TEST_P(StoredMediaMovies, EveryDamagedBlockGivesTheRightFramesAndThenAnError)
     VideoReader repaired(m_Project.open(1));
     VideoReader own(m_Path);
     expectSameRest(repaired, own);
+}
+
+/// The reader counts from 0 again after a seek, so it does not know the frame's number in the movie.
+TEST_P(StoredMediaMovies, AnErrorAfterASeekNamesNoFrame)
+{
+    const auto fault = std::make_shared<Fault>();
+    auto opened = m_Project.open(fault);
+    ASSERT_EQ(opened.media.size(), 3U);
+    VideoReader reader(std::move(opened.media[1]));
+    ASSERT_TRUE(reader.readNext());
+    ASSERT_TRUE(reader.seekTo(m_Good[0].presentationTime.value_or(std::chrono::nanoseconds(0))));
+    fault->failReadsFrom = 0;
+    try
+    {
+        while (reader.readNext())
+        {
+        }
+        ADD_FAILURE() << "The movie ended.";
+    }
+    catch (const motrack::VideoReadError& error)
+    {
+        EXPECT_EQ(error.failure(), MediaFailure::Unreadable);
+        EXPECT_EQ(error.frame(), std::nullopt);
+    }
 }
 
 TEST_P(StoredMediaMovies, AFailedReadIsNeitherDamageNorTheEnd)
@@ -732,6 +761,7 @@ TEST(StoredMedia, SaysIfTheFileHasAnotherVersion)
     ASSERT_EQ(opened.media.size(), 1U);
     EXPECT_EQ(opened.media[0]->readAll(), bytes);
     EXPECT_EQ(opened.media[0]->name(), "media");
+    opened.media.clear(); // On Windows, nobody can write to the open file.
 
     // Other media, with another and with the same save ID. The second file has media of the same size.
     for (const auto& [content, saveId] : {std::pair(QByteArray("other"), numbered(5)),
@@ -754,6 +784,16 @@ TEST(StoredMedia, SaysIfTheFileHasAnotherVersion)
         EXPECT_EQ(opened.state, StoredMediaState::Changed);
         EXPECT_TRUE(opened.media.empty());
     }
+
+    // Other media has a damaged record in the same version, but its size shows that it is not the expected media.
+    const auto wrongDigest = [](QByteArray& json)
+    {
+        json.replace(recordOf("other").digest.toHex(), QByteArray(64, '0'));
+    };
+    ASSERT_NO_FATAL_FAILURE(writeProject(project, {{.name = "media", .bytes = "other"}}, {.json = wrongDigest}));
+    opened = open();
+    EXPECT_EQ(opened.state, StoredMediaState::Changed);
+    EXPECT_TRUE(opened.media.empty());
 
     // Only a part of the expected media.
     ASSERT_NO_FATAL_FAILURE(writeProject(project, {{.name = "media", .bytes = bytes}}, {.saveId = numbered(5)}));
@@ -788,6 +828,12 @@ TEST(StoredMedia, SaysWhyAFileCannotBeUsed)
     };
     EXPECT_EQ(open(folder.filePath("missing")).state, StoredMediaState::Unreadable);
     EXPECT_EQ(open(folder.path()).state, StoredMediaState::Unreadable);
+#ifndef Q_OS_WIN
+    // Opening a pipe would wait for ever.
+    const auto pipe = folder.filePath("pipe");
+    ASSERT_EQ(::mkfifo(QFile::encodeName(pipe).constData(), 0600), 0);
+    EXPECT_EQ(open(pipe).state, StoredMediaState::Unreadable);
+#endif
     const auto noProject = open(fixture("movie.trk"));
     EXPECT_EQ(noProject.state, StoredMediaState::Damaged);
     EXPECT_TRUE(noProject.saveId.isNull());
@@ -858,6 +904,7 @@ TEST(StoredMedia, SaysIfTheFileChangedWhileItWasRead)
              setTime(project.path, 0);
          },
          .failure = MediaFailure::Changed},
+#ifndef Q_OS_WIN // There, a file that QFile has open cannot be renamed.
         {.name = "another file",
          .change =
              [](const Project& project)
@@ -869,7 +916,9 @@ TEST(StoredMedia, SaysIfTheFileChangedWhileItWasRead)
          .failure = MediaFailure::Changed},
         {.name = "no file",
          .change = [](const Project& project) { ASSERT_TRUE(QFile::rename(project.path, project.path + ".old")); },
-         .failure = MediaFailure::Changed}};
+         .failure = MediaFailure::Changed}
+#endif
+    };
     for (const auto& item : cases)
     {
         SCOPED_TRACE(item.name);
@@ -1040,17 +1089,19 @@ TEST(StoredMediaImages, EveryFormatAndNameGivesTheSamePictureAsItsOwnFile)
     const auto own = motrack::ImageSequence::open(project.path, clip, references);
     auto opened = project.open();
     const auto stored = motrack::ImageSequence::open(clip, std::move(opened.media));
-    ASSERT_TRUE(own && stored);
-    ASSERT_EQ(stored->stepCount(), own->stepCount());
     const motrack::model::ClipTimeline all;
     const auto ownAll = motrack::ImageSequence::open(project.path, all, references);
     const auto storedAll = motrack::ImageSequence::open(all, project.open().media);
-    ASSERT_TRUE(ownAll && storedAll);
-    for (const auto& [left, right] : {std::pair(stored, own), std::pair(storedAll, ownAll)})
-        for (int step = -1; step <= left->stepCount(); ++step)
+    if (!own || !stored || !ownAll || !storedAll)
+        FAIL() << "A sequence did not open.";
+    EXPECT_EQ(stored->stepCount(), own->stepCount());
+    EXPECT_EQ(storedAll->stepCount(), ownAll->stepCount());
+    for (const auto& [left, right] : {std::pair(*stored, *own), std::pair(*storedAll, *ownAll)})
+        for (int step = -1; step <= left.stepCount(); ++step)
         {
-            const auto frame = left->readStep(step);
-            const auto good = right->readStep(step);
+            static_cast<void>(left.readStep(step)); // The second time, it is read from its start again.
+            const auto frame = left.readStep(step);
+            const auto good = right.readStep(step);
             ASSERT_EQ(frame.has_value(), good.has_value());
             if (!frame || !good)
                 continue;
