@@ -1731,9 +1731,8 @@ files as possible. **A version-7 file never has the new entries.**
 An archive group whose media is all in its `.trz` is already portable. Its portable copy is a version-7 file, unless the
 group comes from a version-8 one.
 
-**[#481](https://github.com/mgradwohl/MoTrack/issues/481) has to be fixed first.** Today's reader refuses a ZIP with
-unknown entries before it looks at the version, and then says that the file is invalid instead of that a newer MoTrack
-saved it.
+Builds without the fix of [#481](https://github.com/mgradwohl/MoTrack/issues/481) refuse a ZIP with unknown entries before
+they look at the version. They say that the file is invalid instead of that a newer MoTrack saved it.
 
 ### Container
 
@@ -2077,7 +2076,7 @@ the student.
 
 | Step | Content | After |
 | --- | --- | --- |
-| 1 | #481: name the newer version for unknown entries | — |
+| 1 | #481: name the newer version for unknown entries (done) | — |
 | 2 | Version 8's envelope and container, with all checks, and protection. No command writes it. The container's reader is done (2a) | 1 |
 | 3 | The media source for movies and images, with block checks and damaged media | 2 |
 | 4 | #255's check for today's saves | — |
