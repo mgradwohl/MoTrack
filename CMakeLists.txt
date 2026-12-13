@@ -78,7 +78,7 @@ add_library(motrack_archive_members STATIC src/archive_members.cpp)
 target_include_directories(motrack_archive_members PUBLIC src)
 target_link_libraries(motrack_archive_members PUBLIC Qt6::Core PRIVATE motrack_archive)
 
-add_library(motrack_project STATIC src/archive_group.cpp src/archive_group_session.cpp src/document_session.cpp src/legacy_project.cpp src/legacy_view.cpp src/local_media_path.cpp src/protected_originals.cpp src/paired_save.cpp src/save_state.cpp src/save_observation.cpp src/save_targets.cpp src/lost_data_text.cpp src/measurements.cpp src/missing_data.cpp src/native_checksum.cpp src/native_container.cpp src/native_document.cpp src/native_envelope.cpp src/stored_media.cpp src/track_edits.cpp src/track_identity.cpp
+add_library(motrack_project STATIC src/archive_group.cpp src/archive_group_session.cpp src/document_session.cpp src/legacy_project.cpp src/legacy_view.cpp src/local_media_path.cpp src/protected_originals.cpp src/paired_save.cpp src/save_state.cpp src/save_observation.cpp src/save_targets.cpp src/lost_data_text.cpp src/measurements.cpp src/missing_data.cpp src/native_checksum.cpp src/native_container.cpp src/native_document.cpp src/native_envelope.cpp src/native_sources.cpp src/stored_media.cpp src/track_edits.cpp src/track_identity.cpp
     src/tracker_archive.cpp src/tracker_archive_writer.cpp src/tracker_compose.cpp src/tracker_references.cpp src/tracker_rename.cpp src/tracker_tabset.cpp src/tracker_writer.cpp src/workspace_document.cpp src/workspace_session.cpp src/workspace_storage.cpp)
 target_include_directories(motrack_project PUBLIC src)
 # Tracker import/export reads and patches XML through motrack_osp only; QtXml is a test diagnostic dependency.
@@ -358,7 +358,7 @@ if(BUILD_TESTING)
     )
     FetchContent_MakeAvailable(googletest)
 
-    add_executable(motrack_tests tests/workspace_session_test.cpp tests/archive_group_session_test.cpp tests/archive_group_save_test.cpp tests/archive_group_test.cpp tests/paired_save_test.cpp tests/protected_originals_test.cpp tests/protected_writers_test.cpp tests/workspace_storage_test.cpp tests/legacy_project_test.cpp tests/measurements_test.cpp tests/native_checksum_test.cpp tests/native_container_test.cpp tests/native_document_test.cpp tests/native_envelope_test.cpp tests/track_edits_test.cpp tests/typed_session_test.cpp
+    add_executable(motrack_tests tests/workspace_session_test.cpp tests/archive_group_session_test.cpp tests/archive_group_save_test.cpp tests/archive_group_test.cpp tests/paired_save_test.cpp tests/protected_originals_test.cpp tests/protected_writers_test.cpp tests/workspace_storage_test.cpp tests/legacy_project_test.cpp tests/measurements_test.cpp tests/native_checksum_test.cpp tests/native_container_test.cpp tests/native_document_test.cpp tests/native_envelope_test.cpp tests/native_sources_test.cpp tests/track_edits_test.cpp tests/typed_session_test.cpp
         tests/tracker_archive_test.cpp tests/tracker_archive_writer_test.cpp tests/tracker_compose_test.cpp tests/tracker_image_package_test.cpp tests/tracker_movie_package_test.cpp tests/tracker_references_test.cpp tests/tracker_tabset_test.cpp tests/tracker_writer_test.cpp
         tests/science/decimal_conversion_test.cpp tests/science/expression_reference_test.cpp tests/science/expression_test.cpp tests/science/java_math_test.cpp
         tests/osp_java_text_test.cpp tests/osp_source_test.cpp tests/source_edits_test.cpp tests/osp_render_test.cpp tests/osp_corpus_test.cpp
@@ -404,7 +404,8 @@ if(BUILD_TESTING)
         "paired_sessions|WorkspaceSession.*:PairedSave.*"
         "curve_fit|CurveFit.*:CurveFitReference.*"
         "native_checksum|NativeChecksum.*"
-        "native_envelope|NativeEnvelope.*")
+        "native_envelope|NativeEnvelope.*"
+        "native_sources|NativeSources.*")
     set(motrack_grouped_suites "")
     foreach(group IN LISTS motrack_test_groups)
         string(REPLACE "|" ";" group "${group}")
@@ -482,8 +483,10 @@ if(BUILD_TESTING)
     # The shell's save/revert flows take seconds each and slow down most on loaded runners (#283).
     add_test(NAME workspace_shell COMMAND motrack_workspace_tests --gtest_filter=WorkspaceShell.*)
     # Saves over files that another window, process or program changed (#255).
-    # Two groups of about the same time, because files are slow on Windows. Each test is in exactly one of them.
-    add_test(NAME save_conflicts COMMAND motrack_workspace_tests --gtest_filter=SaveConflict.*)
+    # Groups of at most 30 s each on a slow runner, because files are slow on Windows. Each test is in
+    # exactly one of them.
+    add_test(NAME save_conflicts COMMAND motrack_workspace_tests "--gtest_filter=SaveConflict.*-SaveConflict.*Pair*")
+    add_test(NAME save_conflict_pairs COMMAND motrack_workspace_tests --gtest_filter=SaveConflict.*Pair*)
     add_test(NAME save_conflict_recovery COMMAND motrack_workspace_tests "--gtest_filter=SaveConflict*.*-SaveConflict.*:SaveConflictQuestion.*")
     add_test(NAME save_conflict_question COMMAND motrack_workspace_tests --gtest_filter=SaveConflictQuestion.*)
     # Tabset open/save flows, which drive several files and dialogs each, in their own time budget.
@@ -503,7 +506,7 @@ if(BUILD_TESTING)
     # Real-file journal matrices can exhaust a shared 60-second budget on slower CI storage (#137).
     add_test(NAME document_session COMMAND motrack_workspace_tests "--gtest_filter=DocumentSession.*-DocumentSession.*Journal*")
     add_test(NAME document_session_journals COMMAND motrack_workspace_tests "--gtest_filter=DocumentSession.*Journal*")
-    set_tests_properties(workspace workspace_archives workspace_shell save_conflicts save_conflict_recovery save_conflict_question workspace_tabset workspace_saving workspace_document ui_translations
+    set_tests_properties(workspace workspace_archives workspace_shell save_conflicts save_conflict_pairs save_conflict_recovery save_conflict_question workspace_tabset workspace_saving workspace_document ui_translations
         document_session document_session_journals camera_capture workspace_text desktop_launch menu_open track_ui
         PROPERTIES TIMEOUT 60)
     add_executable(motrack_media_tests tests/capture_encoder_test.cpp tests/template_tracker_test.cpp tests/video_frame_conversion_test.cpp
@@ -565,7 +568,7 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/point-mass.trk")
     add_test(NAME desktop_invalid_project COMMAND motrack --smoke-test
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/missing.trk")
-    set_tests_properties(workspace workspace_archives workspace_shell save_conflicts save_conflict_recovery save_conflict_question workspace_tabset workspace_saving workspace_document ui_translations
+    set_tests_properties(workspace workspace_archives workspace_shell save_conflicts save_conflict_pairs save_conflict_recovery save_conflict_question workspace_tabset workspace_saving workspace_document ui_translations
         document_session document_session_journals camera_capture workspace_text desktop_launch menu_open track_ui desktop_smoke
         desktop_invalid_project PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     set_tests_properties(desktop_invalid_project PROPERTIES WILL_FAIL TRUE)

@@ -132,6 +132,49 @@ void detail::protectDamagedOriginal(ArchiveGroup& group,
     }
 }
 
+detail::ArchiveGroupDecoder::ArchiveGroupDecoder(const QUuid& id,
+                                                 std::shared_ptr<const TrackerArchive> archive,
+                                                 std::size_t count,
+                                                 ChecksumResult checksum,
+                                                 const std::atomic_bool* cancelled)
+    : m_Group{.id = id, .archive = std::move(archive), .members = {}}, m_Checksum(checksum), m_Cancelled(cancelled)
+{
+    require(count > 0 && std::cmp_less_equal(count, m_Group.archive->projects().size()));
+    m_Group.members.reserve(count);
+}
+
+const WorkspaceDocument* detail::ArchiveGroupDecoder::add(const QUuid& id, std::string_view member, const QJsonObject& document)
+{
+    checkCancellation(m_Cancelled);
+    // Companions saved before #308 may hold macOS's NFD spelling.
+    const auto name = archiveMemberKey(member);
+    try
+    {
+        m_Group.members.push_back(
+            {.id = id, .member = name, .document = detail::decodeWorkspaceDocument(document, m_Group.archive, m_Checksum)});
+        return &m_Group.members.back().document;
+    }
+    catch (const MissingDataError& error)
+    {
+        for (auto data : error.missing())
+        {
+            data.archiveMember = name;
+            m_Refused.push_back(std::move(data));
+        }
+        return nullptr;
+    }
+}
+
+ArchiveGroup detail::ArchiveGroupDecoder::finish()
+{
+    if (!m_Refused.empty())
+    {
+        throw MissingDataError(std::move(m_Refused));
+    }
+    validateMembership(m_Group, m_Cancelled);
+    return std::move(m_Group);
+}
+
 ArchiveGroup detail::decodeArchiveGroup(const QJsonObject& input,
                                         std::shared_ptr<const TrackerArchive> archive,
                                         ChecksumResult checksum,
@@ -150,12 +193,10 @@ ArchiveGroup detail::decodeArchiveGroup(const QJsonObject& input,
     const auto memberVersion = version == GROUP_VERSION ? GROUP_VERSION : REDUCED_MEMBER_VERSION;
     require(input.value("sourceDigest").isString() &&
             input.value("sourceDigest").toString() == QString::fromLatin1(archive->sourceDigest().toHex()));
-    ArchiveGroup result{.id = readId(input.value("groupId")), .archive = std::move(archive), .members = {}};
+    const auto groupId = readId(input.value("groupId"));
     require(input.value("members").isArray());
     const auto members = input.value("members").toArray();
-    require(!members.isEmpty() && members.size() <= result.archive->projects().size());
-    result.members.reserve(static_cast<std::size_t>(members.size()));
-    std::vector<MissingData> refused;
+    ArchiveGroupDecoder decoder(groupId, std::move(archive), static_cast<std::size_t>(members.size()), checksum, cancelled);
     for (const auto& entry : members)
     {
         checkCancellation(cancelled);
@@ -165,28 +206,9 @@ ArchiveGroup detail::decodeArchiveGroup(const QJsonObject& input,
         const auto document = member.value("document").toObject();
         require(document.value("version").toInt() == memberVersion);
         const auto id = readId(member.value("documentId"));
-        // Companions saved before #308 may hold macOS's NFD spelling.
-        const auto name = archiveMemberKey(member.value("member").toString().toStdString());
-        try
-        {
-            result.members.push_back(
-                {.id = id, .member = name, .document = detail::decodeWorkspaceDocument(document, result.archive, checksum)});
-        }
-        catch (const MissingDataError& error)
-        {
-            for (auto data : error.missing())
-            {
-                data.archiveMember = name;
-                refused.push_back(std::move(data));
-            }
-        }
+        decoder.add(id, member.value("member").toString().toStdString(), document);
     }
-    if (!refused.empty())
-    {
-        throw MissingDataError(std::move(refused));
-    }
-    validateMembership(result, cancelled);
-    return result;
+    return decoder.finish();
 }
 
 namespace

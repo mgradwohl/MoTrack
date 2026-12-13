@@ -53,10 +53,10 @@ struct FileLook
     bool operator==(const FileLook&) const = default;
 };
 
-/// Opens a project file for reading. This is the only code here that depends on the platform. On Windows, others can then
-/// read, move, replace and delete the file, but not write to it, which QFile cannot ask for. There is no second try with
-/// more sharing. Elsewhere, nothing can prevent that others write.
-std::expected<std::unique_ptr<QFile>, StoredMediaState> openShared(const QString& path)
+} // namespace
+
+/// This is the only code here that depends on the platform.
+std::expected<std::unique_ptr<QFile>, StoredMediaState> detail::openProjectFile(const QString& path)
 {
     auto file = std::make_unique<QFile>(path);
     constexpr auto MODE = QIODevice::ReadOnly | QIODevice::Unbuffered;
@@ -98,8 +98,6 @@ std::expected<std::unique_ptr<QFile>, StoredMediaState> openShared(const QString
 #endif
     return file;
 }
-
-} // namespace
 
 /// The one open project file of some stored media.
 struct detail::StoredMediaFile
@@ -371,7 +369,7 @@ OpenedStoredMedia
 openStoredMedia(const QString& path, const QUuid& saveId, std::span<const ExpectedMedia> expected, const std::atomic_bool* cancelled)
 {
     FileLook before(path);
-    auto file = openShared(path);
+    auto file = detail::openProjectFile(path);
     if (!file)
     {
         OpenedStoredMedia result;

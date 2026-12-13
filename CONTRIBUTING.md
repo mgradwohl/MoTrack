@@ -224,11 +224,12 @@ open/save flows, which left `workspace` too close to its budget; `workspace_savi
 `UiTranslations.*` (every catalog), `camera_capture` runs the fake-camera `CameraCapture.*` cases, `workspace_text`
 runs `NonAsciiRoundTrip.*` and `WorkspaceLocale.*`, `desktop_launch` runs `DesktopLaunch.*` (which also starts the
 real `motrack` executable), `menu_open` runs the `MenuOpen.*` cases that choose files through the real File menu
-dialogs, `track_ui` runs the `TrackUi.*` cases of the track list and its selection, and the two session groups
+dialogs, `track_ui` runs the `TrackUi.*` cases of the track list and its selection, `save_conflicts`,
+`save_conflict_pairs` and `save_conflict_recovery` partition `SaveConflict*.*`, and the two session groups
 partition `DocumentSession.*`.
 `document_session_journals` includes names matching `*Journal*`; `document_session` uses the complementary
 negative filter. Every current or future session case therefore runs exactly once. Each group retains
-a 60-second timeout, and ordinary CTest/coverage collection runs all thirteen groups. This separates the
+a 60-second timeout, and ordinary CTest/coverage collection runs all sixteen groups. This separates the
 real-file journal matrices whose cumulative runtime caused the intermittent Windows timeout in
 [#137](https://github.com/mgradwohl/MoTrack/issues/137), without retries or omitted cases.
 
