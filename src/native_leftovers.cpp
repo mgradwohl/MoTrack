@@ -12,7 +12,6 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QThread>
 
 #include <algorithm>
 #include <functional>
@@ -50,7 +49,11 @@ std::unexpected<LeftoverError> changed()
 
 std::unexpected<LeftoverError> recordError(const detail::LeftoverRecordError& error)
 {
-    auto result = failed(error.unusable ? Failure::Record : Failure::Failed, error.message, error.answer.cause);
+    auto result = failed(error.busy       ? Failure::Busy
+                         : error.unusable ? Failure::Record
+                                          : Failure::Failed,
+                         error.message,
+                         error.answer.cause);
     result.error().record = error.unusable;
     return result;
 }
@@ -227,7 +230,7 @@ LeftoverFile examine(QFile& file, const LeftoverEntry& entry, LeftoverFile resul
 detail::OpenedFile openPatiently(ReplacementCalls& calls, const QString& path, OwnAccess access)
 {
     constexpr int TRIES = 5;
-    constexpr unsigned long WAIT_MS = 2;
+    constexpr int WAIT_MS = 2;
     for (int attempt = 1;; ++attempt)
     {
         auto file = calls.openOwn(path, access);
@@ -235,7 +238,7 @@ detail::OpenedFile openPatiently(ReplacementCalls& calls, const QString& path, O
         {
             return file;
         }
-        QThread::msleep(WAIT_MS);
+        calls.pause(WAIT_MS);
     }
 }
 
@@ -311,9 +314,10 @@ std::expected<LeftoverEntry, LeftoverError> entryOf(const detail::LeftoverRecord
 }
 
 /// For `whenNoSaveRuns`.
-std::expected<QString, LeftoverError> readInto(detail::LeftoverRecord& record, ReplacementCalls& calls, const QString& target)
+std::expected<QString, LeftoverError>
+readInto(detail::LeftoverRecord& record, ReplacementCalls& calls, const QString& target, const std::atomic_bool* cancelled)
 {
-    auto found = detail::readLeftoverRecord(calls, target);
+    auto found = detail::readLeftoverRecord(calls, target, cancelled);
     if (!found)
     {
         return recordError(found.error());
@@ -338,7 +342,7 @@ openAgain(ReplacementCalls& calls, const QString& target, const LeftoverFile& fo
     const auto locked = whenNoSaveRuns(
         calls,
         target,
-        [&] { return readInto(record, calls, target); },
+        [&] { return readInto(record, calls, target, cancelled); },
         [&]() -> Done
         {
             const auto entry = entryOf(record, target, found);
@@ -398,7 +402,7 @@ Leftovers detail::findLeftovers(ReplacementCalls& calls, const QString& target, 
     std::vector<std::pair<State, std::unique_ptr<QFile>>> opened;
     const auto read = [&]
     {
-        return readInto(record, calls, physical);
+        return readInto(record, calls, physical, cancelled);
     };
     const auto done = whenNoSaveRuns(calls,
                                      physical,
@@ -425,8 +429,9 @@ Leftovers detail::findLeftovers(ReplacementCalls& calls, const QString& target, 
     }
     if (problem)
     {
+        result.busy = problem->failure == Failure::Busy;
         result.unusable = problem->record;
-        result.problem = problem->message;
+        result.problem = result.busy ? std::string() : problem->message;
         return result;
     }
     for (std::size_t i = 0; i < entries.size(); ++i)
@@ -478,7 +483,8 @@ detail::keepLeftover(ReplacementCalls& calls, const QString& target, const Lefto
                                 {
                                     entry->kept = {.size = look.size, .sha256 = digest, .modified = recordedTime(look)};
                                 }
-                            });
+                            },
+                            cancelled);
                         return !written ? recordError(written.error()) : there ? Done() : changed();
                     });
 }
@@ -519,7 +525,7 @@ detail::deleteLeftover(ReplacementCalls& calls, const QString& target, const Lef
                     [&]() -> Done
                     {
                         LeftoverRecord record;
-                        if (const auto read = readInto(record, calls, physical); !read)
+                        if (const auto read = readInto(record, calls, physical, cancelled); !read)
                         {
                             return std::unexpected(read.error());
                         }

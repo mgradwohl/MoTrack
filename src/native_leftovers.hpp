@@ -58,6 +58,8 @@ enum class LeftoverRecordProblem : std::uint8_t
 struct Leftovers
 {
     QString record; ///< The path of the record, also if there is none.
+    /// Another program is using the record, such as a save in another MoTrack. Say nothing to the student, and look again later.
+    bool busy = false;
     std::optional<LeftoverRecordProblem> unusable;
     std::string problem;             ///< The same in words, with the name of the record and what to do. Otherwise empty.
     std::vector<LeftoverFile> files; ///< In the order of the record.
@@ -71,7 +73,7 @@ struct Leftovers
 
 enum class LeftoverFailure : std::uint8_t
 {
-    Busy,      ///< A save to the target is running.
+    Busy,      ///< A save to the target is running, or the record is in use. Try it again later.
     InUse,     ///< Somebody has the file open.
     Changed,   ///< The file or its entry is not what `findLeftovers` found. Look again.
     Uncertain, ///< Nobody can say whether it is MoTrack's file, or whether it is in use.

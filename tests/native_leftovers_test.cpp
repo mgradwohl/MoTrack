@@ -1093,6 +1093,175 @@ TEST(NativeLeftovers, LookingIsNotInTheWayOfASave)
     EXPECT_GE(moments, 3);
 }
 
+/// On Windows, another MoTrack can have the record open for a moment. That is never a reason to move it away.
+TEST(NativeLeftovers, ARecordThatIsInUseIsTriedAgain)
+{
+    Project project;
+    project.leaveOne();
+    const auto found = project.only();
+    const auto content = bytesOf(project.record());
+    int blocked = 0;
+    project.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
+    {
+        return event.call == Call::OpenOwn && event.path == project.record() && blocked-- > 0
+                   ? std::optional(HookedCalls::failure(CallResult::Blocked))
+                   : std::nullopt;
+    };
+    blocked = 10;
+    EXPECT_EQ(motrack::detail::findLeftovers(project.calls, project.target).files.at(0).state, LeftoverState::Complete);
+    EXPECT_EQ(project.calls.pauses, 10);
+    blocked = 10;
+    project.expectSaved();
+
+    constexpr int ALWAYS = 100'000;
+    blocked = ALWAYS;
+    project.calls.pauses = 0;
+    const auto looked = motrack::detail::findLeftovers(project.calls, project.target);
+    EXPECT_TRUE(looked.busy);
+    EXPECT_FALSE(looked.unusable);
+    EXPECT_EQ(looked.problem, "");
+    EXPECT_TRUE(looked.files.empty());
+    EXPECT_GT(project.calls.pauses, 10);
+    EXPECT_LT(project.calls.pauses, 100);
+    const auto report = project.save();
+    EXPECT_EQ(report.refusal, NativeSaveRefusal::Busy);
+    EXPECT_FALSE(report.recordProblem);
+    EXPECT_TRUE(report.problem && !report.problem->message.contains("Move"));
+    EXPECT_EQ(failureOf(motrack::detail::deleteLeftover(project.calls, project.target, found)), LeftoverFailure::Busy);
+    EXPECT_EQ(failureOf(motrack::detail::keepLeftover(project.calls, project.target, found)), LeftoverFailure::Busy);
+
+    // Cancelling ends the wait.
+    std::atomic_bool cancelled{false};
+    project.calls.pauses = 0;
+    project.calls.paused = [&]
+    {
+        cancelled = project.calls.pauses == 3;
+    };
+    EXPECT_TRUE(motrack::detail::findLeftovers(project.calls, project.target, &cancelled).busy);
+    EXPECT_EQ(project.calls.pauses, 3);
+    EXPECT_EQ(bytesOf(project.record()), content);
+}
+
+/// Windows says "access denied" for a record that is just being deleted.
+TEST(NativeLeftovers, ARecordThatIsJustBeingDeletedIsNoProblem)
+{
+    Project project;
+    project.leaveOne();
+    int failures = 2;
+    project.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
+    {
+        return event.call == Call::OpenOwn && event.path == project.record() && failures-- > 0 ? std::optional(HookedCalls::failure())
+                                                                                               : std::nullopt;
+    };
+    EXPECT_EQ(motrack::detail::findLeftovers(project.calls, project.target).problem, "");
+}
+
+/// Where only the older renames exist, a look that reads the record is in the way of its replacement.
+TEST(NativeLeftovers, ABlockedReplacementOfTheRecordIsTriedAgain)
+{
+    for (const bool onlyByName : {false, true})
+    {
+        SCOPED_TRACE(onlyByName);
+        Project project;
+        project.leaveOne();
+        const auto content = bytesOf(project.record());
+        project.calls.likeWindows = true;
+        int blocked = 0;
+        project.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
+        {
+            if (event.call == Call::Rename || event.call == Call::Keep || (onlyByName && event.call == Call::PlainRename))
+            {
+                return HookedCalls::failure(CallResult::NotSupported);
+            }
+            const bool replaces = event.call == Call::PlainRename || event.call == Call::ByName;
+            return replaces && event.path == project.record() && blocked-- > 0 ? std::optional(HookedCalls::failure(CallResult::Blocked))
+                                                                               : std::nullopt;
+        };
+        blocked = 10;
+        project.expectSaved();
+        EXPECT_EQ(project.calls.pauses, 10);
+        EXPECT_EQ(bytesOf(project.record()), content);
+
+        const auto target = bytesOf(project.target);
+        const auto files = project.files();
+        constexpr int ALWAYS = 100'000;
+        blocked = ALWAYS;
+        project.calls.pauses = 0;
+        EXPECT_EQ(project.save().refusal, NativeSaveRefusal::Busy);
+        EXPECT_GT(project.calls.pauses, 10);
+        EXPECT_LT(project.calls.pauses, 200);
+
+        std::atomic_bool cancelled{false};
+        project.calls.pauses = 0;
+        project.calls.paused = [&]
+        {
+            cancelled = true;
+        };
+        EXPECT_FALSE(motrack::detail::keepLeftover(project.calls, project.target, project.only(), &cancelled));
+        EXPECT_EQ(project.calls.pauses, 1);
+        EXPECT_EQ(bytesOf(project.record()), content);
+        EXPECT_EQ(bytesOf(project.target), target);
+        EXPECT_EQ(project.files(), files);
+    }
+}
+
+/// Writing the folder to the drive can take long. Meanwhile, a look must be able to read the record.
+TEST(NativeLeftovers, TheNewRecordIsClosedBeforeTheFolderIsSynced)
+{
+    Project project;
+    project.calls.spaceInFile = qint64{100} * 1024 * 1024;
+    bool closed = false;
+    int synced = 0;
+    project.calls.closed = [&](const QString& path)
+    {
+        closed = closed || path.endsWith(".json");
+    };
+    project.calls.before = [&](const CallEvent& event)
+    {
+        if (event.call == Call::SyncFolder && ++synced == 1)
+        {
+            EXPECT_TRUE(closed);
+            EXPECT_TRUE(motrack::detail::systemReplacementCalls().openOwn(project.record(), motrack::detail::OwnAccess::Read));
+        }
+    };
+    project.expectSaved();
+    EXPECT_EQ(synced, 2);
+}
+
+#ifdef Q_OS_WIN
+/// The same with real handles.
+TEST(NativeLeftovers, RealHandlesAreWaitedFor)
+{
+    using motrack::detail::OwnAccess;
+    Project project;
+    project.leaveOne();
+    auto& calls = motrack::detail::systemReplacementCalls();
+    auto held = calls.openOwn(project.record(), OwnAccess::Alone);
+    ASSERT_TRUE(held);
+    const auto looked = motrack::detail::findLeftovers(project.calls, project.target);
+    EXPECT_TRUE(looked.busy);
+    EXPECT_EQ(looked.problem, "");
+    const auto release = [&]
+    {
+        held->reset();
+    };
+    project.calls.paused = release;
+    EXPECT_EQ(motrack::detail::findLeftovers(project.calls, project.target).files.size(), 1U);
+
+    // A reader is in the way of the older rename.
+    project.calls.answer = [](const CallEvent& event) -> std::optional<CallAnswer>
+    {
+        return event.call == Call::Rename ? std::optional(HookedCalls::failure(CallResult::NotSupported)) : std::nullopt;
+    };
+    held = calls.openOwn(project.record(), OwnAccess::Read);
+    ASSERT_TRUE(held);
+    project.calls.pauses = 0;
+    project.expectSaved();
+    EXPECT_GE(project.calls.pauses, 1);
+    EXPECT_EQ(project.entries().size(), 1U);
+}
+#endif
+
 /// Another look has the file for a moment.
 TEST(NativeLeftovers, AFileThatIsInUseForAMomentIsTriedAgain)
 {

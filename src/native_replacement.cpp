@@ -669,6 +669,10 @@ class NativeSaver
 
     bool failRecord(const detail::LeftoverRecordError& error)
     {
+        if (error.busy)
+        {
+            return goesOn() && refuse(NativeSaveRefusal::Busy, error.message, error.answer);
+        }
         m_Report.recordProblem = error.unusable;
         return error.unusable ? refuse(NativeSaveRefusal::Leftovers, error.message, error.answer)
                               : fail(Step::Record, error.message, error.answer);
@@ -677,7 +681,7 @@ class NativeSaver
     /// Before any work: a record that cannot be used stops the save.
     bool checkRecord()
     {
-        const auto found = detail::readLeftoverRecord(m_Calls, m_Path);
+        const auto found = detail::readLeftoverRecord(m_Calls, m_Path, m_Cancelled);
         return found ? true : failRecord(found.error());
     }
 
@@ -693,7 +697,8 @@ class NativeSaver
                               [this](const detail::LeftoverEntry& entry)
                               { return m_Calls.present(QDir(m_Folder).filePath(entry.name)) == std::optional(false); });
                 entries.push_back({.name = name, .saveId = saveId});
-            });
+            },
+            m_Cancelled);
         return changed ? true : failRecord(changed.error());
     }
 

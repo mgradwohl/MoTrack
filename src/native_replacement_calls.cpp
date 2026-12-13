@@ -4,6 +4,7 @@
 #include "local_media_path.hpp"
 
 #include <QFile>
+#include <QThread>
 #include <QtLogging>
 
 #include <algorithm>
@@ -324,6 +325,10 @@ class SystemCalls final : public ReplacementCalls
         }
         return isOneOf(MISSING, static_cast<int>(GetLastError())) ? std::optional(false) : std::nullopt;
     }
+    void pause(int milliseconds) override
+    {
+        QThread::msleep(static_cast<unsigned long>(milliseconds));
+    }
     CallAnswer syncFolder(const QString& /*path*/) override
     {
         // No call for this was measured on Windows. So MoTrack does not try one, and does not say that it did.
@@ -536,6 +541,10 @@ class SystemCalls final : public ReplacementCalls
             return true;
         }
         return errno == ENOENT || errno == ENOTDIR ? std::optional(false) : std::nullopt;
+    }
+    void pause(int milliseconds) override
+    {
+        QThread::msleep(static_cast<unsigned long>(milliseconds));
     }
     CallAnswer syncFolder(const QString& path) override
     {

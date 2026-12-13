@@ -7,6 +7,7 @@
 #include <QString>
 #include <QUuid>
 
+#include <atomic>
 #include <expected>
 #include <functional>
 #include <optional>
@@ -61,17 +62,25 @@ struct LeftoverRecordError
     /// There is something with the name of the record that is none, cannot be read, or has no more room. **It is never
     /// replaced.** Otherwise the record itself could not be written, and the old one is unchanged.
     std::optional<LeftoverRecordProblem> unusable;
+    /// Somebody has the record open, also after a wait. Nothing is wrong with it, so never say that it should be moved.
+    bool busy = false;
     std::string message; ///< With the name of the record, and what the student can do if it is unusable.
     CallAnswer answer = {};
 };
 
+// A record that is in use is tried again for up to half a second, or until `cancelled`. That happens only on Windows, while
+// another MoTrack replaces or reads it.
+
 /// The record of a target. Without a file, it has no entries.
-[[nodiscard]] std::expected<LeftoverRecord, LeftoverRecordError> readLeftoverRecord(ReplacementCalls& calls, const QString& target);
+[[nodiscard]] std::expected<LeftoverRecord, LeftoverRecordError>
+readLeftoverRecord(ReplacementCalls& calls, const QString& target, const std::atomic_bool* cancelled = nullptr);
 
 /// Reads the record, changes its entries, and replaces it safely. The new one is on the drive then, as far as the drive can
 /// say it. It has the target's name of today. Without entries, the record is deleted. **The caller holds the target's lock.**
-[[nodiscard]] std::expected<void, LeftoverRecordError>
-changeLeftoverRecord(ReplacementCalls& calls, const QString& target, const std::function<void(LeftoverEntries&)>& change);
+[[nodiscard]] std::expected<void, LeftoverRecordError> changeLeftoverRecord(ReplacementCalls& calls,
+                                                                            const QString& target,
+                                                                            const std::function<void(LeftoverEntries&)>& change,
+                                                                            const std::atomic_bool* cancelled = nullptr);
 
 /// Removes one entry, whose file is gone. Tries it again after an error.
 [[nodiscard]] std::expected<void, LeftoverRecordError> forgetLeftover(ReplacementCalls& calls, const QString& target, const QString& name);

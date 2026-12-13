@@ -119,6 +119,8 @@ class ReplacementCalls
     /// Whether anything has this name, also a link that leads nowhere. Nothing if the system cannot say it, which Qt takes for
     /// "no". `std::filesystem` would say "no" for a path beyond MAX_PATH on Windows.
     [[nodiscard]] virtual std::optional<bool> present(const QString& path) = 0;
+    /// Waits a moment before something that was `Blocked` is tried again.
+    virtual void pause(int milliseconds) = 0;
     /// Writes the names in a folder to the drive.
     [[nodiscard]] virtual CallAnswer syncFolder(const QString& path) = 0;
 };

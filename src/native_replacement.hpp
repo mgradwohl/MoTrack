@@ -51,7 +51,7 @@ enum class SaveConfirmation : std::uint8_t
 enum class NativeSaveRefusal : std::uint8_t
 {
     InvalidTarget,   ///< Its folder does not exist, or its name is not possible.
-    Busy,            ///< Another save to this target is running, also after a wait of half a second.
+    Busy,            ///< Another save to this target is running, or the record of leftovers is in use, also after a wait of half a second.
     PendingRecovery, ///< An interrupted paired save must be finished first.
     Protected,       ///< It is, or could be, the original of a damaged project that is open (`check`).
     ReadOnly,

@@ -60,6 +60,8 @@ class HookedCalls final : public detail::ReplacementCalls
     std::function<std::optional<detail::CallAnswer>(const CallEvent&)> answer;
     std::function<void(const CallEvent&)> after;
     std::function<void(const QString&)> asked; ///< Before each question whether a name is in use.
+    std::function<void()> paused;              ///< Instead of each wait for a file that is in use.
+    int pauses = 0;
     /// What each call answered, for a report.
     std::function<void(const CallEvent&, const detail::CallAnswer&)> said;
     std::vector<CallEvent> log;
@@ -241,6 +243,15 @@ class HookedCalls final : public detail::ReplacementCalls
             asked(path);
         }
         return system().present(path);
+    }
+    /// Without a real wait. The other side acts in `paused`.
+    void pause(int /*milliseconds*/) override
+    {
+        ++pauses;
+        if (paused)
+        {
+            paused();
+        }
     }
     detail::CallAnswer syncFolder(const QString& path) override
     {

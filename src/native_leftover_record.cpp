@@ -72,11 +72,49 @@ LeftoverRecordError unusable(const QString& target, LeftoverRecordProblem proble
             .answer = std::move(answer)};
 }
 
-LeftoverRecordError notWritten(const QString& target, CallAnswer answer)
+LeftoverRecordError busy(const QString& target, CallAnswer answer)
 {
     return {.unusable = {},
+            .busy = true,
+            .message = "Another program is using the file \"" + shown(target).toStdString() + "\" at the moment. Try it again.",
+            .answer = std::move(answer)};
+}
+
+LeftoverRecordError notWritten(const QString& target, CallAnswer answer)
+{
+    if (answer.result == CallResult::Blocked)
+    {
+        return busy(target, std::move(answer));
+    }
+    return {.unusable = {},
+            .busy = false,
             .message = "The file \"" + shown(target).toStdString() + "\", which lists the temporary files of a save, could not be written.",
             .answer = std::move(answer)};
+}
+
+CallResult resultOf(const CallAnswer& answer)
+{
+    return answer.result;
+}
+CallResult resultOf(const OpenedFile& file)
+{
+    return file ? CallResult::Done : file.error().result;
+}
+
+/// Tries a call again while somebody has the file open.
+template <typename Work> auto patiently(ReplacementCalls& calls, const std::atomic_bool* cancelled, const Work& work)
+{
+    constexpr int TRIES = 20;
+    constexpr int WAIT_MS = 25;
+    for (int attempt = 1;; ++attempt)
+    {
+        auto result = work();
+        if (resultOf(result) != CallResult::Blocked || attempt == TRIES || (cancelled != nullptr && cancelled->load()))
+        {
+            return result;
+        }
+        calls.pause(WAIT_MS);
+    }
 }
 
 // ---- The content
@@ -226,17 +264,29 @@ std::expected<LeftoverRecord, LeftoverRecordError> decode(const QString& target,
 // ---- The file
 
 /// The exact bytes. Nothing if there is no record.
-std::expected<std::optional<QByteArray>, LeftoverRecordError> readRecord(ReplacementCalls& calls, const QString& target)
+std::expected<std::optional<QByteArray>, LeftoverRecordError>
+readRecord(ReplacementCalls& calls, const QString& target, const std::atomic_bool* cancelled)
 {
     const auto path = leftoverRecordPath(target);
     if (calls.present(path) == std::optional(false))
     {
         return std::nullopt;
     }
-    auto file = calls.openOwn(path, OwnAccess::Read);
-    for (int attempt = 1; !file && file.error().result == CallResult::Blocked && attempt < ATTEMPTS; ++attempt)
+    const auto open = [&]
     {
-        file = calls.openOwn(path, OwnAccess::Read);
+        return calls.openOwn(path, OwnAccess::Read);
+    };
+    auto file = patiently(calls, cancelled, open);
+    // Windows refuses a file that is just being deleted with another error.
+    constexpr int WAIT_MS = 5;
+    for (int attempt = 1; resultOf(file) == CallResult::Failed && attempt < ATTEMPTS; ++attempt)
+    {
+        calls.pause(WAIT_MS);
+        file = patiently(calls, cancelled, open);
+    }
+    if (resultOf(file) == CallResult::Blocked)
+    {
+        return std::unexpected(busy(target, file.error()));
     }
     if (!file)
     {
@@ -252,6 +302,7 @@ std::expected<std::optional<QByteArray>, LeftoverRecordError> readRecord(Replace
         return std::unexpected(unusable(
             target, LeftoverRecordProblem::Unreadable, {.result = CallResult::Failed, .error = 0, .cause = (*file)->errorString()}));
     }
+    file->reset(); // An open record can be in the way of its replacement.
     if (bytes.size() > MAX_LEFTOVER_RECORD_BYTES)
     {
         return std::unexpected(unusable(target, LeftoverRecordProblem::Damaged));
@@ -266,9 +317,9 @@ QByteArray contentOf(ReplacementCalls& calls, const QString& path)
     return file ? (*file)->read(MAX_LEFTOVER_RECORD_BYTES + 1) : QByteArray();
 }
 
-CallAnswer deleteRecord(ReplacementCalls& calls, const QString& path, const QByteArray& known)
+CallAnswer deleteRecord(ReplacementCalls& calls, const QString& path, const QByteArray& known, const std::atomic_bool* cancelled)
 {
-    auto file = calls.openOwn(path, OwnAccess::Alone);
+    auto file = patiently(calls, cancelled, [&] { return calls.openOwn(path, OwnAccess::Alone); });
     if (!file)
     {
         // A drive without locks has no other reader that matters: nobody loses anything if the record goes.
@@ -350,9 +401,9 @@ class NewRecord
         return synced.result == CallResult::NotSupported ? CallAnswer{} : synced;
     }
 
-    CallAnswer moveTo(const QString& path, IfExists exists)
+    CallAnswer moveTo(const QString& path, IfExists exists, const std::atomic_bool* cancelled)
     {
-        auto answer = tryWays(path, exists);
+        auto answer = tryWays(path, exists, cancelled);
         // A network drive can lose the answer of a rename that worked.
         const bool gone = m_Calls.present(m_Path) == std::optional(false);
         if (!answer.done() && gone)
@@ -366,28 +417,32 @@ class NewRecord
         if (answer.done() || gone)
         {
             m_Path.clear();
+            m_File.reset(); // On Windows, nobody can read the record while it is open here.
         }
         return answer;
     }
 
   private:
-    CallAnswer tryWays(const QString& path, IfExists exists)
+    CallAnswer tryWays(const QString& path, IfExists exists, const std::atomic_bool* cancelled)
     {
         const auto other = [](const CallAnswer& answer)
         {
             return answer.result == CallResult::NotSupported || answer.result == CallResult::Blocked;
         };
-        auto answer = m_Calls.rename(*m_File, m_Path, path, exists);
+        auto answer =
+            patiently(m_Calls,
+                      cancelled,
+                      [&]
+                      {
+                          const auto renamed = m_Calls.rename(*m_File, m_Path, path, exists);
+                          return other(renamed) && m_Calls.hasOlderWays() ? m_Calls.plainRename(*m_File, m_Path, path, exists) : renamed;
+                      });
         if (m_Calls.hasOlderWays())
         {
             if (other(answer))
             {
-                answer = m_Calls.plainRename(*m_File, m_Path, path, exists);
-            }
-            if (other(answer))
-            {
                 m_File.reset();
-                answer = m_Calls.renameByName(m_Path, path, exists);
+                answer = patiently(m_Calls, cancelled, [&] { return m_Calls.renameByName(m_Path, path, exists); });
             }
         }
         else if (answer.result == CallResult::NotSupported && exists == IfExists::Refuse && m_Calls.present(path) == std::optional(false))
@@ -424,9 +479,10 @@ QString leftoverRecordPath(const QString& target)
     return QDir(info.path()).filePath(name.toUtf8().size() <= MAX_NAME_BYTES ? name : info.completeBaseName() + COMPACT_SUFFIX);
 }
 
-std::expected<LeftoverRecord, LeftoverRecordError> readLeftoverRecord(ReplacementCalls& calls, const QString& target)
+std::expected<LeftoverRecord, LeftoverRecordError>
+readLeftoverRecord(ReplacementCalls& calls, const QString& target, const std::atomic_bool* cancelled)
 {
-    const auto bytes = readRecord(calls, target);
+    const auto bytes = readRecord(calls, target, cancelled);
     if (!bytes)
     {
         return std::unexpected(bytes.error());
@@ -434,11 +490,13 @@ std::expected<LeftoverRecord, LeftoverRecordError> readLeftoverRecord(Replacemen
     return *bytes ? decode(target, **bytes) : noRecord(target);
 }
 
-std::expected<void, LeftoverRecordError>
-changeLeftoverRecord(ReplacementCalls& calls, const QString& target, const std::function<void(LeftoverEntries&)>& change)
+std::expected<void, LeftoverRecordError> changeLeftoverRecord(ReplacementCalls& calls,
+                                                              const QString& target,
+                                                              const std::function<void(LeftoverEntries&)>& change,
+                                                              const std::atomic_bool* cancelled)
 {
     const auto path = leftoverRecordPath(target);
-    const auto old = readRecord(calls, target);
+    const auto old = readRecord(calls, target, cancelled);
     if (!old)
     {
         return std::unexpected(old.error());
@@ -457,7 +515,7 @@ changeLeftoverRecord(ReplacementCalls& calls, const QString& target, const std::
     }
     if (entries.empty())
     {
-        const auto removed = *old ? deleteRecord(calls, path, **old) : CallAnswer{};
+        const auto removed = *old ? deleteRecord(calls, path, **old, cancelled) : CallAnswer{};
         return removed.done() ? std::expected<void, LeftoverRecordError>{} : std::unexpected(notWritten(target, removed));
     }
     if (entries == before)
@@ -473,7 +531,7 @@ changeLeftoverRecord(ReplacementCalls& calls, const QString& target, const std::
     auto answer = written.write();
     if (answer.done())
     {
-        answer = written.moveTo(path, *old ? IfExists::Replace : IfExists::Refuse);
+        answer = written.moveTo(path, *old ? IfExists::Replace : IfExists::Refuse, cancelled);
     }
     if (!answer.done())
     {
@@ -492,7 +550,7 @@ std::expected<void, LeftoverRecordError> forgetLeftover(ReplacementCalls& calls,
                                             target,
                                             [&name](LeftoverEntries& entries)
                                             { std::erase_if(entries, [&name](const auto& entry) { return entry.name == name; }); });
-        if (changed || attempt == ATTEMPTS)
+        if (changed || changed.error().busy || attempt == ATTEMPTS)
         {
             return changed;
         }

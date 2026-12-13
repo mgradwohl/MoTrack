@@ -2213,6 +2213,9 @@ the note. No command uses them. What the design left open:
   where the user may not write, the files are uncertain. A version-8 save waits up to half a second for the lock. Today's
   saves do not wait: they can still be refused in the moment in which a leftover is kept or deleted, or in which a look
   removes the lock file of a killed save.
+- **A record that is in use is tried again** for up to half a second, when it is read and when it is replaced. This happens
+  on Windows, while another MoTrack writes or reads it. After that, the look only says that it is busy, and a save is
+  refused as busy. Neither says that the file should be moved.
 - **A file is complete** if it opens with a right checksum and without any damage. Its media is not read. A file with
   MoTrack's start and a list of contents that is not valid otherwise was changed by somebody, and is uncertain. An empty
   file is uncertain too.
