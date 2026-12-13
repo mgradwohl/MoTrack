@@ -324,8 +324,8 @@ is a movie whose indexer reports unsupported formats. A `.zip` is a Tracker expe
   the batch summary, and canceling it stops only that file. **Open images…** is not checked: it builds a new image-sequence
   experiment with the chosen timing, which has no save destination until it is saved under a new name.
 - **Problems and notices.** Missing files, folders, web links, failed opens and unreadable archive member
-  projects (an incomplete import) are problems. Skipped unsafe archive members and copies a standard save
-  omits are notices: the file opened. Both are listed under the file's name in one window-modal summary
+  projects (an incomplete import) are problems. Skipped unsafe archive members
+  are notices: the file opened. Both are listed under the file's name in one window-modal summary
   after the batch, without a nested event loop, because the batch's next open replaces the status
   message. Canceling a requested
   open stops its remaining requested files; files chosen in the menu meanwhile stay queued. Batches wait while a save, revert or close prompt runs its nested
