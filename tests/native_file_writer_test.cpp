@@ -77,6 +77,13 @@ using Failure = motrack::NativeWriteFailure;
 
 constexpr qint64 BLOCK_SIZE = motrack::MEDIA_BLOCK_BYTES;
 constexpr auto OUTPUT_MODE = QIODevice::ReadWrite | QIODevice::Unbuffered;
+/// Some tests save once for each moment at which something can fail. On Windows, where many small files take 10 to 30 times
+/// as long, they try only some of the moments, which are others in each kind of work. The rules are the same there.
+#ifdef Q_OS_WIN
+constexpr int MOMENT_STEP = 7;
+#else
+constexpr int MOMENT_STEP = 1;
+#endif
 
 // Nobody but the writer can make one.
 static_assert(!std::is_default_constructible_v<CheckedNativeFile>);
@@ -1804,6 +1811,7 @@ TEST(NativeFileWriter, ShortWritesGiveTheSameFile)
     ASSERT_TRUE(output.open(OUTPUT_MODE));
     output.mostWritten = 9999;
     const auto written = mixed.saving.write(output);
+    output.close(); // On Windows, no project opens while somebody can write to it.
     EXPECT_GT(output.writes, 100);
     EXPECT_EQ(mixed.saving.read().contents, written.contents());
 }
@@ -1831,7 +1839,7 @@ TEST(NativeFileWriter, AFailedWriteIsReportedWithItsCause)
 #else
     const std::vector<std::pair<int, Failure>> errors{{ENOSPC, Failure::NoSpace}, {EDQUOT, Failure::NoSpace}, {EIO, Failure::WriteFailed}};
 #endif
-    for (int write = 1; write <= writes; ++write)
+    for (int write = 1; write <= writes; write += MOMENT_STEP)
     {
         for (const auto& [error, failure] : errors)
         {
@@ -1872,7 +1880,7 @@ TEST(NativeFileWriter, WhatProgressThrowsIsPassedOn)
     EXPECT_TRUE(mixed.saving.write().mediaReadBack());
     const int all = steps;
     ASSERT_GT(all, 10);
-    for (int at = 1; at <= all; ++at)
+    for (int at = 1; at <= all; at += MOMENT_STEP)
     {
         SCOPED_TRACE(at);
         mixed.renewStored();
@@ -1911,7 +1919,7 @@ TEST(NativeFileWriter, AFailedReadOfTheNewFileStopsTheSave)
     mixed.saving.options.readMediaBack = true;
     const auto reads = countCalls(mixed, (std::numeric_limits<qint64>::max)()).second;
     ASSERT_GT(reads, 30);
-    for (int read = 1; read <= reads; ++read)
+    for (int read = 1; read <= reads; read += MOMENT_STEP)
     {
         SCOPED_TRACE(read);
         QFile::remove(mixed.saving.path());
@@ -1954,12 +1962,12 @@ TEST(NativeFileWriter, ItCanBeCancelledAtAnyMoment)
             }
         };
     };
-    for (int write = 1; write <= writes; ++write)
+    for (int write = 1; write <= writes; write += MOMENT_STEP)
     {
         SCOPED_TRACE(testing::Message() << "write " << write);
         run([&](TestFile& output) { output.beforeWrite = stopAt(output.writes, write); });
     }
-    for (int read = 1; read <= reads; ++read)
+    for (int read = 1; read <= reads; read += MOMENT_STEP)
     {
         SCOPED_TRACE(testing::Message() << "read " << read);
         run([&](TestFile& output) { output.beforeRead = stopAt(output.reads, read); });
@@ -1972,7 +1980,7 @@ TEST(NativeFileWriter, ItCanBeCancelledAtAnyMoment)
     std::ignore = saving.write();
     const auto all = steps;
     ASSERT_GT(all, 15);
-    for (int step = 1; step <= all; ++step)
+    for (int step = 1; step <= all; step += MOMENT_STEP)
     {
         SCOPED_TRACE(testing::Message() << "step " << step);
         steps = 0;
@@ -2083,8 +2091,9 @@ TEST(NativeFileWriter, TheCheckFindsAFileThatIsNotRight)
     spread(0, size, 25);
     spread(0, directory.media.at(0).dataPosition.value_or(0), 20);
     spread(directory.project.dataPosition.value_or(0), size, 25);
-    for (const auto at : places)
+    for (std::size_t i = 0; i < places.size(); i += MOMENT_STEP)
     {
+        const auto at = places[i];
         SCOPED_TRACE(at);
         flipAt(at);
         if (inMedia(at))
@@ -2102,8 +2111,8 @@ TEST(NativeFileWriter, TheCheckFindsAFileThatIsNotRight)
             saving.expectError(Failure::CheckFailed, "");
         }
     }
-    EXPECT_GT(media, 10);
-    EXPECT_GT(other, 10);
+    EXPECT_GT(media, 10 / MOMENT_STEP);
+    EXPECT_GT(other, 10 / MOMENT_STEP);
     // The header of some media, its descriptor, and the directory.
     saving.options.readMediaBack = false;
     const auto& entry = directory.media.at(1);

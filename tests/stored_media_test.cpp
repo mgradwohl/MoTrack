@@ -1578,6 +1578,7 @@ void saveTwice(Project& project, const std::vector<QString>& paths)
         QFile output(project.path);
         ASSERT_TRUE(output.open(QIODevice::ReadWrite | QIODevice::Unbuffered));
         const auto written = motrack::writeNativeFile(output, save, options);
+        output.close(); // On Windows, no project opens while somebody can write to it.
         project.saveId = written.contents().saveId;
         project.media.clear();
         for (const auto& reference : written.experiments().at(0).stored.value_or(references))
