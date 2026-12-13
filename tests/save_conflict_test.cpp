@@ -8,7 +8,8 @@
 // - Only about time: syncLocalFile before the last comparison.
 // - Not possible with the drives and rights of every test machine: a missing file only counts as absent if its folder
 //   can be asked; a drive that gives no times has no stamp; another spelling of a saved file on a drive that ignores
-//   case.
+//   case; a write error of the sync before a replacement (isWriteError and the flush have tests, but not that fsync
+//   reports one, nor that both writers then refuse).
 // - Not tested: a protection refusal goes before a conflict that a pair has at the same time; the opened state is only
 //   recorded for a source that is also a save path.
 
@@ -1273,6 +1274,30 @@ TEST_F(SaveConflict, ThereIsNoConsentIfSomebodyElseFinishedTheInterruptedSave)
     EXPECT_DOUBLE_EQ(mass(path("shared.motrack")), 12);
 }
 
+TEST_F(SaveConflict, AProjectThatIsOpenedAgainDidNotStartTheInterruptedSave)
+{
+    const auto file = path("lab.trk");
+    motrack::DocumentSession session;
+    session.replace(motrack::importTrackerDocument(file), file);
+    const auto save = [&](const motrack::PairedSaveObserver& observer)
+    {
+        const auto checkpoint = session.saveCheckpoint();
+        const auto result = motrack::writePairedDocuments(file, session.document, file, nullptr, observer, {.targets = checkpoint.targets});
+        return session.completePairedSave(checkpoint, result);
+    };
+    ASSERT_EQ(save(
+                  [](auto progress)
+                  {
+                      if (progress == PairedSaveProgress::RecoveryRecorded)
+                          throw std::runtime_error("Interrupted.");
+                  }),
+              SaveOutcome::Partial);
+    EXPECT_FALSE(session.saveCheckpoint().othersSave);
+    session.replace(motrack::importTrackerDocument(file), file);
+    ASSERT_EQ(save({}), SaveOutcome::Partial);
+    EXPECT_TRUE(session.saveCheckpoint().othersSave);
+}
+
 TEST_F(SaveConflict, ASessionKnowsWhichInterruptedSaveIsItsOwn)
 {
     const auto interrupt = [](auto progress)
@@ -1302,6 +1327,16 @@ TEST_F(SaveConflict, ASessionKnowsWhichInterruptedSaveIsItsOwn)
     EXPECT_EQ(session.recover(), SaveOutcome::Partial);
     EXPECT_TRUE(session.recovered.empty());
     EXPECT_EQ(session.othersSave(), (QStringList{"shared.trk", "shared.motrack"}));
+
+    // Two saves of one session, and the one that was stopped by the other one ends first.
+    Session busy(path("lab.trk"));
+    const auto own = busy.begin();
+    const auto second = busy.begin();
+    const auto interrupted = motrack::writeWorkspacePair(own, path("busy.trk"), interrupt);
+    const auto blocked = motrack::writeWorkspacePair(second, path("busy.trk"));
+    ASSERT_EQ(busy.model.completePairedSave(second, blocked), SaveOutcome::Partial);
+    ASSERT_EQ(busy.model.completePairedSave(own, interrupted), SaveOutcome::Partial);
+    EXPECT_FALSE(busy.othersSave());
 
     // Nobody can say whose a damaged record is.
     Session later(path("lab.trk"));
@@ -1781,8 +1816,8 @@ TEST_F(SaveConflict, TheWindowSaysWhoseInterruptedSaveWouldBeReplaced)
                 EXPECT_EQ(answer.standard, QMessageBox::Cancel);
             }
             {
-                AnswerRecovery answer(false); // This name has the same companion, on every drive.
-                saveAs(*view, "saveTrackerProject", path(name + suffix.toUpper()));
+                AnswerRecovery answer(false); // On some drives, these are the same files, and nothing can tell before they exist.
+                saveAs(*view, "saveTrackerProject", path(name.toUpper() + suffix));
                 EXPECT_TRUE(answer.text.contains("replaces it")) << answer.text.toStdString();
             }
             EXPECT_EQ(files(), before);
@@ -1866,6 +1901,21 @@ TEST_F(SaveConflict, TheOrdinaryQuestionIsForAnInterruptedSaveOfThisWindow)
         EXPECT_TRUE(answer.text.startsWith("Recover the saved files")) << answer.text.toStdString();
         EXPECT_EQ(answer.standard, QMessageBox::Yes);
     }
+}
+
+TEST_F(SaveConflict, TheQuestionIsCautiousIfNobodyCanSayWhoseTheInterruptedSaveIs)
+{
+    const auto shared = path("shared.trk");
+    interruptOther(path("lab.trk"), shared, 11);
+    for (const auto& file : files().filter("motrack-save.json") + files().filter("shared!"))
+        put(path(file), "damaged");
+    const auto view = edited(path("lab.trk"), false);
+    EXPECT_FALSE(view->saveTrackerProject(shared));
+    AnswerRecovery answer(true);
+    EXPECT_FALSE(view->saveCurrentWorkspace());
+    EXPECT_TRUE(answer.text.contains("an interrupted save of " + QLocale().createSeparatedList({"shared.trk", "shared.motrack"}) + ". "))
+        << answer.text.toStdString();
+    EXPECT_EQ(answer.standard, QMessageBox::Cancel);
 }
 
 TEST_F(SaveConflict, TheAnswerAboutAnInterruptedSaveDoesNotCoverNewerWork)
