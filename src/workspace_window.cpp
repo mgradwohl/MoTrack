@@ -743,16 +743,13 @@ void WorkspaceWindow::continueTabset()
 QStringList WorkspaceWindow::companionNotes(const OrderedOpens& queue) const
 {
     QStringList notes;
-    const auto open = openSourceFiles();
     for (const auto& [file, companion] : queue.companions)
     {
-        // Asked at the end, because a nested tabset or another window command can have opened it meanwhile.
-        if (queue.listed.contains(tabsetTargetKey(companion, {})) ||
-            std::ranges::any_of(open, [&](const auto& source) { return QFileInfo(source.second) == QFileInfo(companion); }))
+        if (queue.listed.contains(tabsetTargetKey(companion, {}))) // A nested tabset can have listed it later.
             continue;
         const auto name = QFileInfo(file).fileName();
         const bool repeated =
-            std::ranges::count_if(queue.companions, [&](const auto& other) { return QFileInfo(other.first).fileName() == name; }) > 1;
+            std::ranges::count_if(queue.opened, [&](const auto& other) { return QFileInfo(other).fileName() == name; }) > 1;
         notes.push_back(tr("%1: %2 is next to it and may have newer work.")
                             .arg(repeated ? QDir::toNativeSeparators(file) : name, QFileInfo(companion).fileName()));
     }
@@ -767,7 +764,16 @@ void WorkspaceWindow::checkTabsetFile(OrderedOpens& pending, const QString& file
     try
     {
         m_TabsetChecks.setFuture(QtConcurrent::run(&m_Context->services()->requestPool(),
-                                                   [file, sources = openSourceFiles()] { return checkRequestedFile(file, sources, {}); }));
+                                                   [file, sources = openSourceFiles()]
+                                                   {
+                                                       auto result = checkRequestedFile(file, sources, {});
+                                                       // No note about a project that is open. The file system can be slow, so ask here.
+                                                       if (!result.companion.isEmpty() &&
+                                                           checkRequestedFile(result.companion, sources, {}).state ==
+                                                               RequestedFileState::AlreadyOpen)
+                                                           result.companion.clear();
+                                                       return result;
+                                                   }));
     }
     catch (...)
     {
@@ -822,6 +828,7 @@ void WorkspaceWindow::applyTabsetFileCheck(std::uint64_t check, const QString& f
     {
         pending.checked = file; // Any other answer opens it; opening reports a file that has gone.
         // The tabset decides what opens, so this is only said at the end (maintainer decision of 2026-12-13, #469).
+        pending.opened.insert(file);
         const std::pair found{file, result.companion};
         if (m_AskAboutCompanions && !found.second.isEmpty() && !pending.companions.contains(found))
             pending.companions.push_back(found);

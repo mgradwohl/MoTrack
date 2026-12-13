@@ -571,8 +571,8 @@ TEST(WorkspaceTabset, OneNoteNamesTheFilesWithAMoTrackProjectNextToThem)
     {
         ASSERT_TRUE(QDir(temporary.path()).mkdir(folder));
         ASSERT_TRUE(QFile::copy(temporary.filePath("one.trk"), temporary.filePath(folder + "/lab.trk")));
-        touch(folder + "/lab.motrack");
     }
+    touch("b/lab.motrack");
     touch("broken.trk");
     const auto same = temporary.filePath("same.trk");
     writeTabset(same,
@@ -587,13 +587,29 @@ TEST(WorkspaceTabset, OneNoteNamesTheFilesWithAMoTrackProjectNextToThem)
         ASSERT_NE(box, nullptr);
         EXPECT_EQ(box->text(), "Some files listed in same.trk were not opened.");
         const auto lines = box->informativeText().split('\n');
-        ASSERT_EQ(lines.size(), 4) << box->informativeText().toStdString();
+        ASSERT_EQ(lines.size(), 3) << box->informativeText().toStdString();
         EXPECT_TRUE(lines[0].startsWith("broken.trk: ")) << lines[0].toStdString();
         EXPECT_TRUE(lines[1].startsWith("same.trk is open.")) << lines[1].toStdString();
-        for (int i = 0; i < 2; ++i)
-            EXPECT_TRUE(lines[2 + i].contains(QDir::toNativeSeparators(i == 0 ? "/a/lab.trk: " : "/b/lab.trk: ")))
-                << lines[2 + i].toStdString();
+        EXPECT_TRUE(lines[2].contains(QDir::toNativeSeparators("/b/lab.trk: "))) << lines[2].toStdString();
         dismiss(window, box);
+    }
+    // Nothing is said about a project that is open already.
+    {
+        motrack::MainWindow editor;
+        ASSERT_TRUE(editor.loadProject(temporary.filePath("two.trk")));
+        ASSERT_TRUE(editor.saveWorkspace(temporary.filePath("two.motrack"), true));
+        motrack::WorkspaceWindow window;
+        window.show();
+        ASSERT_TRUE(window.openProject(temporary.filePath("two.motrack")).has_value());
+        ASSERT_TRUE(QTest::qWaitFor([&] { return tabs(window)->count() == 1; }, 20000));
+        ASSERT_TRUE(openTabset(window, set, 4));
+        auto* box = problems(window);
+        ASSERT_NE(box, nullptr);
+        EXPECT_EQ(box->informativeText(),
+                  "one.trk: one.motrack is next to it and may have newer work.\n"
+                  "three.trk: three.motrack is next to it and may have newer work.");
+        dismiss(window, box);
+        ASSERT_TRUE(QFile::remove(temporary.filePath("two.motrack")));
     }
     motrack::WorkspaceWindow unattended;
     unattended.setCompanionQuestion(false);

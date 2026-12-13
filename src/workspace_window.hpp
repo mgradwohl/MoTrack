@@ -174,7 +174,8 @@ class WorkspaceWindow final : public QMainWindow
         std::optional<QString> checked; // files.front().path once its check found it is not open yet.
         /// Files with a `.motrack` next to them, and that one.
         QList<std::pair<QString, QString>> companions;
-        QSet<QUuid> partial; // Archives this queue opened showing only their listed members.
+        QSet<QString> opened; // Paths of the files that this queue opened.
+        QSet<QUuid> partial;  // Archives this queue opened showing only their listed members.
     };
     /// The documents of an opened source that `queue`'s current request shows: every one, or the listed member's.
     /// The others are hidden, keeping their records for the archive's saves.
@@ -187,7 +188,7 @@ class WorkspaceWindow final : public QMainWindow
     /// Queue the resolved files of a tabset that the queue's current request turned out to be, ahead of the
     /// remaining files, and record the others as problems. No prompts: they run only for the tabset the user opened.
     void expandInPlace(OrderedOpens& queue, const std::vector<TabsetItem>& items);
-    /// What the summary says about the queue's `companions` that are neither listed nor open.
+    /// What the summary says about the queue's `companions` that are not listed.
     [[nodiscard]] QStringList companionNotes(const OrderedOpens& queue) const;
     void checkTabsetFile(OrderedOpens& pending, const QString& file);
     void applyTabsetFileCheck(std::uint64_t check, const QString& file, const RequestedFileCheck& result);
