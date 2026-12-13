@@ -189,10 +189,14 @@ prepareWorkspaceInput(const QString& path, const std::atomic_bool* cancelled, co
                                      .tabset =
                                          [&](const QString& file)
                                      {
-                                         // Protected since `reading`, and its entries are not read yet.
+                                         // Protected since `reading`, and its entries are not read yet. It was not the last
+                                         // one there if it was listed before, as a link with the name of an archive.
+                                         const auto place = detail::filePlace(file);
+                                         if (result.tabsetListed.empty() || result.tabsetListed.back().place != place)
+                                             reading(file);
                                          result.tabsetFiles.push_back(readSourceTarget(file, file, cancelled));
                                          hasRead(result.tabsetFiles.back());
-                                         result.tabsetListed.pop_back();
+                                         std::erase_if(result.tabsetListed, [&](const auto& listed) { return listed.place == place; });
                                      }};
             result.tabset = expandTrackerTabset(physical, QDir::currentPath(), cancelled, nested);
             checkCancellation(cancelled);

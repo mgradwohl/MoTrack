@@ -731,6 +731,26 @@ TEST_F(TrackerOnlySave, EveryFileOfATabsetIsAnOriginalAtEachLevel)
         window, document, path("renamed.trk"), motrack::localFileStamp(path("renamed.trk")) ? Status::Original : Status::PossiblyOriginal);
 }
 
+/// A tabset can be listed first as an archive, through a link. It must not take the place of the file that was listed last.
+TEST_F(TrackerOnlySave, ATabsetThatWasListedBeforeHidesNoOtherFile)
+{
+    ASSERT_TRUE(QFile::copy(path("lab.trk"), path("second.trk")));
+    ASSERT_TRUE(motrack::saveTrackerTabset(path("inner.trk"), std::vector{motrack::tabsetEntry(path("lab.trk"), path("."))}).has_value());
+    if (!symbolicLink(path("inner.trk"), path("z.trz")))
+        GTEST_SKIP() << "No links can be made here.";
+    const std::vector entries{motrack::tabsetMemberEntry(path("z.trz"), "x.trk", path(".")),
+                              motrack::tabsetEntry(path("second.trk"), path(".")),
+                              motrack::tabsetEntry(path("inner.trk"), path("."))};
+    ASSERT_TRUE(motrack::saveTrackerTabset(path("outer.trk"), entries).has_value());
+    Window window;
+    auto input = motrack::prepareWorkspaceInput(path("outer.trk"), nullptr, window.model.files());
+    EXPECT_EQ(input.tabsetFiles.size(), 2); // outer.trk and inner.trk
+    (void)motrack::adoptWorkspaceTabset(window.model, input);
+    input = {};
+    for (const auto* name : {"outer.trk", "inner.trk", "second.trk", "lab.trk"})
+        EXPECT_EQ(window.model.files()->check(path(name)), motrack::SessionFile::Original) << name;
+}
+
 TEST_F(TrackerOnlySave, ATabsetThatIsNestedTooDeepIsAnOriginalToo)
 {
     const auto name = [&](int level)
