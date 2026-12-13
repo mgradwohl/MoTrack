@@ -484,7 +484,8 @@ any work and again directly before the replacement.
   (`OpeningFile`), and waits for a replacement that has already begun. So it reads either the old file, which then stays,
   or the new one. If the open fails or is cancelled, this ends.
 - **A [tabset](#tracker-tabsets) is an original** from when it is opened until the session ends, also after its projects
-  are closed, and so are the tabsets that it lists. `WorkspaceContext` does this with the states that its worker read.
+  are closed, and so are all files that it lists, at every level: tabsets with their state, projects and archives by name until they
+  open. Each one is registered before the expansion reads it. `WorkspaceContext` does this with the states that its worker read.
   `WorkspaceSession::addOriginal` is for any other such file. It never asks the file system. With only a path, a file that
   is moved away later is not recognized.
   **Save tabset as…** uses another writer and can still replace an opened tabset.

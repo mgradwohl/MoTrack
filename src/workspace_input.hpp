@@ -35,6 +35,8 @@ struct PreparedWorkspaceInput
     std::optional<std::vector<TabsetItem>> tabset{};
     /// The files of the tabset and of the tabsets in it, as they were when they were read.
     std::vector<KnownTarget> tabsetFiles{};
+    /// The other files that they list. They are opened later, one by one, so only their names are known.
+    QStringList tabsetListed{};
     /// Protects the files from this session's Tracker writer until the input is adopted or dropped.
     std::vector<std::unique_ptr<const OpeningFile>> opening{};
 };
@@ -65,8 +67,8 @@ prepareWorkspaceImages(const QStringList& paths, double frameRate, const std::at
 [[nodiscard]] WorkspaceSession::OpenedSource adoptWorkspaceInput(WorkspaceSession& workspace,
                                                                  PreparedWorkspaceInput& incoming,
                                                                  WorkspaceActivation activation = WorkspaceActivation::SelectNew);
-/// The same for a tabset, which has no source. Its files are originals until the session ends, also after its projects
-/// are closed. Returns its items.
+/// The same for a tabset, which has no source. Its files and the files that it lists are originals until the session
+/// ends, also if they never open or are closed. Returns its items.
 [[nodiscard]] std::vector<TabsetItem> adoptWorkspaceTabset(WorkspaceSession& workspace, PreparedWorkspaceInput& incoming);
 
 } // namespace motrack

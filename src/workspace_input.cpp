@@ -12,7 +12,6 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QImageReader>
-#include <QSet>
 
 #include <algorithm>
 #include <cmath>
@@ -167,15 +166,23 @@ prepareWorkspaceInput(const QString& path, const std::atomic_bool* cancelled, co
         if (isTrackerTabsetFile(physical))
         {
             // XML.getUserDirectory() is the JVM's launch directory; the process working directory is its analogue.
-            result.tabset = expandTrackerTabset(physical, QDir::currentPath(), cancelled);
             result.tabsetFiles.push_back(std::move(opened));
-            QSet<QString> listed{physical};
-            for (const auto& item : *result.tabset)
-                if (!listed.contains(item.tabset))
-                {
-                    listed.insert(item.tabset);
-                    result.tabsetFiles.push_back(readSourceTarget(item.tabset, item.tabset, cancelled));
-                }
+            const TabsetFiles nested{.reading =
+                                         [&](const QString& file)
+                                     {
+                                         if (result.tabsetListed.contains(file))
+                                             return;
+                                         reading(file);
+                                         result.tabsetListed.append(file);
+                                     },
+                                     .tabset =
+                                         [&](const QString& file)
+                                     {
+                                         // Protected since `reading`, and its entries are not read yet.
+                                         result.tabsetFiles.push_back(readSourceTarget(file, file, cancelled));
+                                         result.tabsetListed.removeOne(file);
+                                     }};
+            result.tabset = expandTrackerTabset(physical, QDir::currentPath(), cancelled, nested);
             checkCancellation(cancelled);
             return result;
         }
@@ -286,6 +293,8 @@ std::vector<TabsetItem> adoptWorkspaceTabset(WorkspaceSession& workspace, Prepar
     if (!incoming.tabset)
         throw ProjectError("This workspace input is no tabset.");
     for (const auto& file : incoming.tabsetFiles)
+        workspace.addOriginal(file);
+    for (const auto& file : incoming.tabsetListed)
         workspace.addOriginal(file);
     incoming.opening.clear();
     return std::move(*incoming.tabset);

@@ -1,5 +1,6 @@
 #include "session_files.hpp"
 
+#include "filesystem_path.hpp"
 #include "local_media_path.hpp"
 #include "protected_originals.hpp"
 
@@ -7,7 +8,9 @@
 
 #include <algorithm>
 #include <array>
+#include <filesystem>
 #include <optional>
+#include <system_error>
 #include <tuple>
 #include <utility>
 
@@ -16,11 +19,39 @@ namespace motrack
 namespace
 {
 
-/// Whether two places are one file. The names decide if a file is missing, or if the drive cannot say it: some network
-/// drives take all files for the same one.
+/// Nothing if the drive does not say it clearly: Qt also says that a file is missing if its folder cannot be read.
+std::optional<bool> exists(const QString& path)
+{
+    const QFileInfo info(path);
+    if (info.exists() || info.isSymLink())
+    {
+        return true;
+    }
+    std::error_code error;
+    const auto type = std::filesystem::symlink_status(toFilesystemPath(path), error).type();
+    return type == std::filesystem::file_type::not_found ? std::optional(false) : std::nullopt;
+}
+
+/// Whether there is a file at `path` and none at `other`, so that the drive takes the names for different ones. The
+/// second look at `path` is for a file that is removed between the two questions.
+bool existsAlone(const QString& path, const QString& other)
+{
+    return exists(path) == std::optional(true) && exists(other) == std::optional(false) && exists(path) == std::optional(true);
+}
+
+/// Whether two places are one file. Names that only differ in case or Unicode normalization count as one if both files
+/// are missing, or if the drive cannot say it: some network drives take all files for the same one.
 bool isOneFile(const QString& first, const QString& second)
 {
-    return first == second || equivalentLocalFiles(first, second).value_or(detail::couldBeOnePlace(first, second));
+    if (first == second)
+    {
+        return true;
+    }
+    if (const auto same = equivalentLocalFiles(first, second))
+    {
+        return *same;
+    }
+    return detail::couldBeOnePlace(first, second) && !existsAlone(first, second) && !existsAlone(second, first);
 }
 
 SessionFile compareOriginal(const QString& place,

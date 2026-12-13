@@ -5,9 +5,9 @@
 //   save paths of a group when it joins the session, which its SaveTargets know too.
 // - Only if the session does not accept an input that was read: WorkspaceContext ends its protection at once.
 // - Only about time: syncLocalFile before the last comparison, and the comparison before the replacement permit.
-// - Only possible with another thread or program at one exact moment: cancelling while a file is read for a check, and a
+// - Only possible with another thread or program at one exact moment: cancelling while a file is read for a check, a file
+//   that is removed between two questions about its name (existsAlone), and a
 //   file that another program puts in place between the replacement and its stamp.
-// - Only possible with another thread at one exact moment: that the writer keeps SessionFiles::replacing.
 // - Only on drives that ignore case: what the session wrote, under another spelling of its name.
 
 #include "filesystem_path.hpp"
@@ -21,6 +21,7 @@
 #include "workspace_services.hpp"
 #include "workspace_session.hpp"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -677,6 +678,167 @@ TEST_F(TrackerOnlySave, AnOpenedTabsetIsAnOriginalUntilTheSessionEnds)
     EXPECT_TRUE(input.opening.empty());
     motrack::PreparedWorkspaceInput none;
     EXPECT_THROW((void)motrack::adoptWorkspaceTabset(session, none), motrack::ProjectError);
+}
+
+TEST_F(TrackerOnlySave, EveryFileOfATabsetIsAnOriginalAtEachLevel)
+{
+    const auto list = [&](const QString& tabset, const QStringList& listed)
+    {
+        std::vector<motrack::TabsetEntry> entries;
+        for (const auto& file : listed)
+            entries.push_back(motrack::tabsetEntry(path(file), path(".")));
+        return motrack::saveTrackerTabset(path(tabset), entries).has_value();
+    };
+    ASSERT_TRUE(QFile::copy(path("lab.trk"), path("second.trk")));
+    put(path("broken.trk"), "<?xml version=\"1.0\"?>\n<object class=\"org.opensourcephysics.cabrillo.tracker.TFrame\">\n<property");
+    const std::vector archived{motrack::tabsetMemberEntry(
+        path("group.trz"), required(motrack::trackerArchiveProjectNames(path("group.trz"))).values().front(), path("."))};
+    // outer > middle > inner > deep, which are one entry each, and beside them every other kind of tabset.
+    ASSERT_TRUE(list("empty.trk", {}));
+    ASSERT_TRUE(motrack::saveTrackerTabset(path("member.trk"), archived).has_value());
+    ASSERT_TRUE(list("deep.trk", {"lab.trk", "outer.trk", "empty.trk", "empty.trk", "broken.trk", "member.trk"}));
+    ASSERT_TRUE(list("inner.trk", {"deep.trk"}));
+    ASSERT_TRUE(list("middle.trk", {"inner.trk"}));
+    ASSERT_TRUE(list("outer.trk", {"middle.trk"}));
+    const QStringList tabsets{"outer.trk", "middle.trk", "inner.trk", "deep.trk", "empty.trk", "broken.trk", "member.trk"};
+
+    Window window;
+    const auto document = window.open(path("second.trk"));
+    auto input = motrack::prepareWorkspaceInput(path("outer.trk"), nullptr, window.model.files());
+    EXPECT_EQ(input.tabsetFiles.size(), static_cast<std::size_t>(tabsets.size()));
+    EXPECT_EQ(input.tabsetListed.size(), 2); // lab.trk and group.trz
+    const auto expectOriginals = [&]
+    {
+        for (const auto& name : tabsets + QStringList{"lab.trk"})
+            expectRefused(window, document, path(name), Status::Original);
+        EXPECT_EQ(window.model.files()->check(path("group.trz")), motrack::SessionFile::Original);
+    };
+    expectOriginals(); // While it is opened,
+    (void)motrack::adoptWorkspaceTabset(window.model, input);
+    expectOriginals(); // and then, before any of its projects opens.
+    move(path("middle.trk"), path("renamed.trk"));
+    expectRefused(
+        window, document, path("renamed.trk"), motrack::localFileStamp(path("renamed.trk")) ? Status::Original : Status::PossiblyOriginal);
+}
+
+TEST_F(TrackerOnlySave, ATabsetThatIsNestedTooDeepIsAnOriginalToo)
+{
+    const auto name = [&](int level)
+    {
+        return path(QString("level%1.trk").arg(level));
+    };
+    put(name(motrack::MAX_TABSET_DEPTH + 1), "not read");
+    for (int level = motrack::MAX_TABSET_DEPTH; level >= 0; --level)
+        ASSERT_TRUE(motrack::saveTrackerTabset(name(level), std::vector{motrack::tabsetEntry(name(level + 1), path("."))}).has_value());
+    Window window;
+    auto input = motrack::prepareWorkspaceInput(name(0), nullptr, window.model.files());
+    EXPECT_EQ(input.tabsetFiles.size(), static_cast<std::size_t>(motrack::MAX_TABSET_DEPTH) + 1);
+    (void)motrack::adoptWorkspaceTabset(window.model, input);
+    for (int level = 0; level <= motrack::MAX_TABSET_DEPTH; ++level)
+        EXPECT_EQ(window.model.files()->check(name(level)), motrack::SessionFile::Original) << level;
+    EXPECT_EQ(window.model.files()->check(name(motrack::MAX_TABSET_DEPTH + 1)), motrack::SessionFile::None);
+}
+
+TEST_F(TrackerOnlySave, ATabsetReportsEachFileBeforeItReadsIt)
+{
+    const auto list = [&](const QString& tabset, const QString& file)
+    {
+        EXPECT_TRUE(motrack::saveTrackerTabset(path(tabset), std::vector{motrack::tabsetEntry(path(file), path("."))}).has_value());
+    };
+    list("inner.trk", "lab.trk");
+    list("outer.trk", "inner.trk");
+    // What is in the file when it is reported is what is read.
+    const auto expand = [&](const motrack::TabsetFiles& files)
+    {
+        return motrack::expandTrackerTabset(path("outer.trk"), {}, nullptr, files);
+    };
+    const auto plain = bytes(path("lab.trk"));
+    const auto tabset = bytes(path("inner.trk"));
+    const auto isInner = [](const QString& file)
+    {
+        return QFileInfo(file).fileName() == "inner.trk";
+    };
+    const auto probed = expand({.reading = [&](const QString& file)
+                                {
+                                    if (isInner(file))
+                                        put(file, plain);
+                                }});
+    ASSERT_EQ(probed.size(), 1U);
+    EXPECT_TRUE(isInner(probed.front().file)); // A project now.
+    put(path("inner.trk"), tabset);
+    const auto parsed = expand({.tabset = [&](const QString&) { list("inner.trk", "missing.trk"); }});
+    ASSERT_EQ(parsed.size(), 1U);
+    EXPECT_EQ(parsed.front().status, motrack::TabsetItemStatus::Missing);
+    // An archive is read to find the member.
+    const auto member = required(motrack::trackerArchiveProjectNames(path("group.trz"))).values().front();
+    ASSERT_TRUE(motrack::saveTrackerTabset(path("outer.trk"), std::vector{motrack::tabsetMemberEntry(path("group.trz"), member, path("."))})
+                    .has_value());
+    EXPECT_EQ(expand({}).front().status, motrack::TabsetItemStatus::Resolved);
+    EXPECT_EQ(expand({.reading = [&](const QString& file) { put(file, "no archive"); }}).front().status,
+              motrack::TabsetItemStatus::Missing);
+}
+
+TEST_F(TrackerOnlySave, NamesThatDifferInCaseAreOtherFilesWhereTheDriveSaysSo)
+{
+    if (QFile::exists(path("LAB.trk")))
+        GTEST_SKIP() << "This drive ignores case.";
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    window.setMass(document, 42);
+    EXPECT_EQ(window.write(document, path("Lab.trk"), {}).status, Status::Saved);
+    EXPECT_EQ(window.write(document, path("b.trk"), {}).status, Status::Saved);
+    EXPECT_EQ(window.write(document, path("B.trk"), {}).status, Status::Saved);
+    ASSERT_EQ(window.pair(document, path("pair.trk")), SaveOutcome::Saved);
+    EXPECT_EQ(window.write(document, path("Pair.trk"), {}).status, Status::Saved);
+    ASSERT_TRUE(QFile::remove(path("pair.trk")));
+    EXPECT_EQ(window.write(document, path("Pair.trk"), {}).status, Status::Saved);
+    // If both are missing, nothing shows it.
+    ASSERT_TRUE(QFile::remove(path("Pair.trk")));
+    expectRefused(window, document, path("PAIR.trk"), Status::SessionFile);
+}
+
+// The writer rereads a large target as its last step, because its time changes at the last check. A file that is opened
+// meanwhile must wait. Without SessionFiles::replacing, the open sees the old bytes and they are gone afterwards.
+TEST_F(TrackerOnlySave, AFileThatIsOpenedDuringTheReplacementIsNotReplacedAfterwards)
+{
+    constexpr qsizetype LARGE = qsizetype{24} << 20;
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    const auto head = [](const QString& target)
+    {
+        QFile file(target);
+        return file.open(QIODevice::ReadOnly) ? file.read(8) : QByteArray{};
+    };
+    for (const int delay : {1, 3, 6})
+    {
+        const auto target = path(QString("export%1.trk").arg(delay));
+        put(target, QByteArray(LARGE, 'x'));
+        std::promise<void> written;
+        std::future<bool> kept;
+        at(target,
+           [&]
+           {
+               {
+                   QFile file(target);
+                   ASSERT_TRUE(file.open(QIODevice::ReadWrite));
+                   ASSERT_TRUE(file.setFileTime(QDateTime::currentDateTimeUtc().addSecs(-60), QFileDevice::FileModificationTime));
+               }
+               kept = std::async(std::launch::async,
+                                 [&, delay, done = written.get_future()]() mutable
+                                 {
+                                     std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+                                     const motrack::OpeningFile opening(window.model.files(), target);
+                                     const auto before = head(target);
+                                     done.wait();
+                                     return !before.isEmpty() && before == head(target);
+                                 });
+           });
+        const auto result = window.write(document, target, CHOSEN);
+        written.set_value();
+        ASSERT_TRUE(kept.valid());
+        EXPECT_TRUE(kept.get()) << delay;
+        EXPECT_TRUE(result.status == Status::Saved || result.status == Status::Original) << result.diagnostic.toStdString();
+    }
 }
 
 TEST_F(TrackerOnlySave, AFileStaysAnOriginalAfterItWasClosedUntilTheSessionEnds)
