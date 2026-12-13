@@ -528,7 +528,9 @@ bool isContainer(QIODevice& input, const std::atomic_bool* cancelled)
 {
     const QByteArrayView name("save");
     const auto start = detail::readPart(input, 0, LOCAL_BYTES + name.size(), cancelled);
-    if (start.size() == LOCAL_BYTES + name.size() && number<quint32>(start, 0) == LOCAL_SIGNATURE && start.endsWith(name))
+    // With the length of the name, because the first file of another ZIP can be `save.txt`.
+    if (start.size() == LOCAL_BYTES + name.size() && number<quint32>(start, 0) == LOCAL_SIGNATURE &&
+        number<quint16>(start, 26) == name.size() && start.endsWith(name))
     {
         return true;
     }
