@@ -450,6 +450,50 @@ the file again is part of that time. Exports of copies, tabsets and measurements
 
 Tests: `SaveConflict*.*`.
 
+### Writing only the Tracker file
+
+`beginTrackerSave(document, options)`, `writeWorkspaceTracker(request, path)` on the save worker and
+`completeTrackerSave(request)` write the `.trk` of a project, or the `.trz` of an archive document or a whole group, and
+no `.motrack` ([#469](https://github.com/mgradwohl/MoTrack/issues/469)). **No command uses them yet.** The file has the
+same bytes as the Tracker file of a [pair](paired-saving.md), because both use the same code. It is replaced in one step
+under the same destination lock, without a recovery record. The file is a copy: no path, checkpoint, changed mark, paired
+state or Revert baseline changes, whatever the result is. The operation counts as one of the two pending ones.
+
+`TrackerSaveResult::status` says why nothing was replaced. `SessionFiles` holds what the session knows for it. The
+requests share it with the session, so a writer also sees a project that was opened after its request. It is asked before
+any work and again directly before the replacement.
+
+- **Original.** The file was opened in this session, also if its project was closed since: a `.trk`, `.trz`, `.zip` or
+  `.motrack`, or the archive that an old `.motrack` names. A new session, as in another window, starts without any. MoTrack never changes it, also not with consent. Links, hard links, other spellings, a new
+  name, and its old place after it was moved all count, and it does not matter where the project was saved since.
+- **PossiblyOriginal.** Nobody can say that it is not such a file. That is a file with the original's bytes when the
+  original is no longer in its place with them, one with its identity but other bytes, or one that cannot be read. A copy
+  beside the original is no original. Neither is a file that this session wrote and nobody touched since. Without file
+  stamps, some drives cannot show this, and such a file is refused.
+- **SessionFile.** A project of this session saves to it or did, also if that save has not been completed yet.
+- **Conflict.** As in [Files that changed](#files-that-changed), with the same consent. The session remembers what it
+  wrote for all its projects, so any of them replaces such a file without a question while it is unchanged. Without
+  `nameChosen`, an existing file that the session did not write is a conflict too, because nobody was asked about it.
+- **Opened later.** If a project is opened from a file that the session wrote, the file is an original, and the session
+  forgets that it wrote it. It stays an original after that project is closed, until the session ends.
+- **Others.** `Protected` (with `refusal`), `Damaged`, `Busy`, `PendingRecovery`, `Cancelled`, and `Failed` with a
+  diagnostic, also for a name that does not end in `.trk` or `.trz` as the project needs. A `.zip` is never written.
+- **A `.motrack` with the same name beside it** is not read or changed. After a successful write, `nativeBeside` names it,
+  because opening the Tracker file later will ask about it.
+- **While a file is opened,** it is an original too. `prepareWorkspaceInput` registers it before it reads it
+  (`OpeningFile`), and waits for a replacement that has already begun. So it reads either the old file, which then stays,
+  or the new one. The file itself counts too, so it is still found after
+  it is renamed. If the open fails or is cancelled, this ends. The writer keeps opens waiting until the session has recorded
+  what it wrote.
+- **A [tabset](#tracker-tabsets) is an original** from when it is opened until the session ends, also after its projects
+  are closed, and so are all files that it lists, at every level: tabsets with their state, projects and archives by place and file stamp until
+  they open. Each one is registered before the expansion reads it. `WorkspaceContext` does this with the states that its worker read.
+  `WorkspaceSession::addOriginal` is for any other such file. It never asks the file system. With only a path, a file that
+  is moved away later is not recognized.
+  **Save tabset as…** uses another writer and can still replace an opened tabset.
+
+Tests: `TrackerOnlySave.*`.
+
 ### Recovery and damaged projects
 
 `beginRecovery` captures the currently observed journal path and transaction without copying all

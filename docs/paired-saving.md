@@ -44,6 +44,10 @@ plus recovery record. Do not silently mark the pair saved or roll back a newer e
 Final validation clears an output's current flag if it changed or cannot be read; cancellation or
 cleanup failure preserves independently confirmed successful output status.
 
+[Writing only the Tracker file](workspace-sessions.md#writing-only-the-tracker-file) uses the same preparation, the same
+destination lock and the same copy to the destination, but no companion and no recovery record. It is refused while a
+record is pending for its name.
+
 ## Recovery and ownership
 
 Recovery validates the record format, filename relationships, size bounds, staged contents and

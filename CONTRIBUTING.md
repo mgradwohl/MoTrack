@@ -214,7 +214,7 @@ targets depend on, but no tests. If they come close to their time limit again, u
 this runs alongside the platform build and Tracker acceptance jobs, giving each workload its own time budget as the reference corpus grows. The final
 coverage job waits for both the build and contributor-setup matrices to pass before combining reports.
 
-The workspace executable runs in sixteen complementary CTest groups. General UI cases run in
+The workspace executable runs in seventeen complementary CTest groups. General UI cases run in
 `workspace`; `workspace_shell` runs the `WorkspaceShell.*` save/revert flows
 ([#283](https://github.com/mgradwohl/MoTrack/issues/283)); `workspace_tabset` runs the `WorkspaceTabset.*` tabset
 open/save flows, which left `workspace` too close to its budget; `workspace_saving` runs `PairedWorkspace.*` and
@@ -223,11 +223,11 @@ open/save flows, which left `workspace` too close to its budget; `workspace_savi
 runs `NonAsciiRoundTrip.*` and `WorkspaceLocale.*`, `desktop_launch` runs `DesktopLaunch.*` (which also starts the
 real `motrack` executable), `menu_open` runs the `MenuOpen.*` cases that choose files through the real File menu
 dialogs, `track_ui` runs the `TrackUi.*` cases of the track list and its selection, `save_conflicts`,
-`save_conflict_pairs` and `save_conflict_recovery` partition `SaveConflict*.*`, and the two session groups
+`save_conflict_pairs` and `save_conflict_recovery` partition `SaveConflict*.*`, `tracker_only_save` runs `TrackerOnlySave.*`, and the two session groups
 partition `DocumentSession.*`.
 `document_session_journals` includes names matching `*Journal*`; `document_session` uses the complementary
 negative filter. Every current or future session case therefore runs exactly once. Each group retains
-a 60-second timeout, and ordinary CTest/coverage collection runs all sixteen groups. This separates the
+a 60-second timeout, and ordinary CTest/coverage collection runs all seventeen groups. This separates the
 real-file journal matrices whose cumulative runtime caused the intermittent Windows timeout in
 [#137](https://github.com/mgradwohl/MoTrack/issues/137), without retries or omitted cases.
 
