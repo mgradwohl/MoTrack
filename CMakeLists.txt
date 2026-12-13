@@ -358,7 +358,7 @@ if(BUILD_TESTING)
     )
     FetchContent_MakeAvailable(googletest)
 
-    add_executable(motrack_tests tests/save_names_test.cpp tests/workspace_session_test.cpp tests/workspace_sets_test.cpp tests/workspace_set_saving_test.cpp tests/archive_group_session_test.cpp tests/archive_group_save_test.cpp tests/archive_group_test.cpp tests/paired_save_test.cpp tests/protected_originals_test.cpp tests/protected_writers_test.cpp tests/workspace_storage_test.cpp tests/legacy_project_test.cpp tests/measurements_test.cpp tests/native_checksum_test.cpp tests/native_container_test.cpp tests/native_protection_test.cpp tests/native_document_test.cpp tests/native_envelope_test.cpp tests/native_file_writer_test.cpp tests/native_leftovers_test.cpp tests/native_replacement_test.cpp tests/native_sources_test.cpp tests/track_edits_test.cpp tests/typed_session_test.cpp
+    add_executable(motrack_tests tests/save_names_test.cpp tests/workspace_session_test.cpp tests/workspace_sets_test.cpp tests/workspace_set_saving_test.cpp tests/archive_group_session_test.cpp tests/archive_group_save_test.cpp tests/archive_group_test.cpp tests/paired_save_test.cpp tests/protected_originals_test.cpp tests/protected_writers_test.cpp tests/workspace_storage_test.cpp tests/legacy_project_test.cpp tests/measurements_test.cpp tests/media_locations_test.cpp tests/native_checksum_test.cpp tests/native_container_test.cpp tests/native_protection_test.cpp tests/native_document_test.cpp tests/native_envelope_test.cpp tests/native_file_writer_test.cpp tests/native_leftovers_test.cpp tests/native_replacement_test.cpp tests/native_sources_test.cpp tests/track_edits_test.cpp tests/typed_session_test.cpp
         tests/tracker_archive_test.cpp tests/tracker_archive_writer_test.cpp tests/tracker_compose_test.cpp tests/tracker_image_package_test.cpp tests/tracker_movie_package_test.cpp tests/tracker_references_test.cpp tests/tracker_tabset_test.cpp tests/tracker_writer_test.cpp
         tests/science/decimal_conversion_test.cpp tests/science/expression_reference_test.cpp tests/science/expression_test.cpp tests/science/java_math_test.cpp
         tests/osp_java_text_test.cpp tests/osp_source_test.cpp tests/source_edits_test.cpp tests/osp_render_test.cpp tests/osp_corpus_test.cpp
@@ -435,7 +435,7 @@ if(BUILD_TESTING)
     target_compile_definitions(motrack_tests PRIVATE MOTRACK_MOTION_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/tests/science/motion-reference.json")
     # Test signals must round like the Java oracle's (see motrack_motion above).
     set_source_files_properties(${motrack_motion_tests} PROPERTIES COMPILE_OPTIONS "${MOTRACK_JAVA_FP_OPTIONS}")
-    add_executable(motrack_corpus_probe tests/corpus_probe.cpp tests/drive_report.cpp)
+    add_executable(motrack_corpus_probe tests/corpus_probe.cpp tests/corpus_edits.cpp tests/drive_report.cpp)
     target_compile_definitions(motrack_corpus_probe PRIVATE MOTRACK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     add_dependencies(motrack_tests motrack_corpus_probe)
     target_compile_definitions(motrack_tests PRIVATE MOTRACK_CORPUS_PROBE="$<TARGET_FILE:motrack_corpus_probe>")

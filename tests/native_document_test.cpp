@@ -14,6 +14,7 @@
 #include "model/descriptors.hpp"
 #include "model/document_dump.hpp"
 #include "model/document_history.hpp"
+#include "model/track_rows.hpp"
 #include "native_files.hpp"
 #include "native_version5.hpp"
 #include "protected_originals.hpp"
@@ -139,14 +140,19 @@ const ObjectSlot& named(const TrackerDocument& document, std::string_view name)
     throw std::runtime_error("The test document has no object named " + std::string(name));
 }
 
-TrackerDocument withMark(const TrackerDocument& document, std::string_view name, std::int32_t frame, std::optional<Mark> mark)
+TrackerDocument withMark(const TrackerDocument& document, ObjectId track, std::int32_t frame, std::optional<Mark> mark)
 {
-    auto command = motrack::model::setMark(document, named(document, name).id, frame, mark);
+    auto command = motrack::model::setMark(document, track, frame, mark);
     if (!command)
     {
         throw std::runtime_error("A test mark was refused: " + command.error().message);
     }
     return applied(document, *command);
+}
+
+TrackerDocument withMark(const TrackerDocument& document, std::string_view name, std::int32_t frame, std::optional<Mark> mark)
+{
+    return withMark(document, named(document, name).id, frame, mark);
 }
 
 TrackerDocument withScalar(const TrackerDocument& document, ObjectId id, std::string_view field, CommandValue value)
@@ -746,6 +752,153 @@ TEST(NativeDocument, KeepsIdentitiesTheLowWaterMarkAndRemovedObjectsAcrossReopen
     EXPECT_FALSE(reread.project.graph().contains(massB.id));
     // The counter never rewinds: the next track takes a value above the removed and the created ones.
     EXPECT_EQ(reread.project.nextObjectId(), removed.project.nextObjectId());
+}
+
+TEST(NativeDocument, DeletedTracksThatOthersNameStayDeletedAfterAReopenAndLaterEdits)
+{
+    // Other parts of these files, which Tracker wrote, name the point masses: plots and their guests, table columns, and
+    // the members of a center of mass. After a reopen, a new track with the name of a deleted one is another track.
+    struct File
+    {
+        const char* name;
+        std::vector<std::string> masses;
+    };
+    const std::vector<File> files{{.name = "plot-guests.trk", .masses = {"mass A", "mass B", "mass C"}},
+                                  {.name = "table-default-format-owners.trk", .masses = {"mass A", "mass B", "mass C"}},
+                                  {.name = "center-of-mass.trk", .masses = {"mass A", "mass B"}}};
+    const QTemporaryDir temporary;
+    const auto path = temporary.filePath("deleted.motrack");
+    const auto reopen = [&](const WorkspaceDocument& document)
+    {
+        motrack::writeWorkspaceDocument(path, document);
+        auto reopened = motrack::readWorkspaceDocument(path);
+        EXPECT_EQ(reopened.project, document.project);
+        return reopened;
+    };
+    for (const auto& file : files)
+    {
+        const auto original = motrack::importTrackerDocument(fixture((std::string("../corpus/fixtures/") + file.name).c_str())).project;
+        for (unsigned removed = 1; removed < 1U << file.masses.size(); ++removed)
+        {
+            SCOPED_TRACE(std::string(file.name) + ' ' + std::to_string(removed));
+            auto document = motrack::importTrackerDocument(fixture((std::string("../corpus/fixtures/") + file.name).c_str()));
+            std::vector<ObjectId> deleted;
+            std::vector<std::string> live;
+            std::string reused;
+            for (std::size_t mass = 0; mass < file.masses.size(); ++mass)
+            {
+                const auto& name = file.masses[mass];
+                const auto id = named(document.project, name).id;
+                if ((removed & (1U << mass)) == 0)
+                {
+                    live.push_back("survivor of " + name);
+                    document.project = withScalar(document.project, id, "name", live.back());
+                    continue;
+                }
+                document.project = applied(document.project, motrack::model::Remove{.object = id});
+                deleted.push_back(id);
+                reused = name;
+            }
+            document = reopen(document);
+
+            // The later edit: a new point mass with the name of a deleted one, and a mark.
+            const auto created = required(motrack::model::createTrack(document.project, Family::PointMass, reused));
+            for (const auto id : deleted)
+            {
+                EXPECT_LT(id.value, created.object.id.value);
+            }
+            document.project = applied(document.project, created);
+            document.project = withMark(document.project, created.object.id, 4, Mark{.x = 40.0, .y = 41.0});
+            live.push_back(reused);
+            document = reopen(document);
+
+            std::vector<std::string> listed;
+            for (const auto& mass : motrack::legacyProject(document.project).pointMasses)
+            {
+                listed.push_back(mass.name);
+            }
+            EXPECT_EQ(listed, live);
+            const auto& graph = document.project.graph();
+            EXPECT_TRUE(graph.referencesTo(created.object.id).empty());
+            for (const auto id : deleted)
+            {
+                ASSERT_NE(document.project.object(id), nullptr);
+                EXPECT_EQ(document.project.object(id)->state, ObjectState::Removed);
+                EXPECT_FALSE(graph.contains(id));
+                EXPECT_EQ(graph.referencesTo(id), original.graph().referencesTo(id)); // They still mean the deleted track.
+            }
+            // The original file stays, and so does the place in it that each track comes from: what its names mean.
+            EXPECT_EQ(document.project.baseline()->bytes(), original.baseline()->bytes());
+            for (const auto& object : original.objects())
+            {
+                ASSERT_NE(document.project.object(object.id), nullptr);
+                EXPECT_EQ(document.project.object(object.id)->binding, object.binding);
+            }
+            EXPECT_FALSE(document.project.object(created.object.id)->binding);
+        }
+    }
+    const auto center = motrack::importTrackerDocument(fixture("../corpus/fixtures/center-of-mass.trk")).project;
+    EXPECT_FALSE(center.graph().referencesTo(named(center, "mass A").id).empty()); // So the comparison above compares something.
+}
+
+TEST(NativeDocument, ListsTheTracksOfTheFileFirstAndThenCreatedOnesInTheOrderOfTheirCreation)
+{
+    // baseline.trk saves mass A, the axes, a vector and mass B, in this order. Names that sort the other way show that
+    // the order does not follow them. The track list shows tools, here the axes, after the other tracks.
+    auto document = baseline();
+    const auto vector = std::ranges::find(document.project.objects(), Family::Vector, &ObjectSlot::family);
+    ASSERT_NE(vector, document.project.objects().end());
+    document.project = applied(document.project, motrack::model::Remove{.object = vector->id});
+    for (const auto* name : {"z first created", "a second created"})
+    {
+        document.project = applied(document.project, required(motrack::model::createTrack(document.project, Family::PointMass, name)));
+    }
+    const auto check = [](const TrackerDocument& project)
+    {
+        std::vector<std::string> rows;
+        for (const auto& row : motrack::model::trackRows(project))
+        {
+            rows.push_back(row.label);
+        }
+        EXPECT_EQ(rows, (std::vector<std::string>{"mass A", "mass B", "z first created", "a second created", "axes"}));
+        std::vector<std::string> masses;
+        for (const auto& mass : motrack::legacyProject(project).pointMasses)
+        {
+            masses.push_back(mass.name);
+        }
+        EXPECT_EQ(masses, (std::vector<std::string>{"mass A", "mass B", "z first created", "a second created"}));
+    };
+    check(document.project);
+    const QTemporaryDir temporary;
+    const auto path = temporary.filePath("order.motrack");
+    motrack::writeWorkspaceDocument(path, document);
+    check(motrack::readWorkspaceDocument(path).project);
+}
+
+TEST(NativeDocument, LockedAxesStayLockedAfterImportAndReopen)
+{
+    const QByteArray saved = R"(<property name="locked" type="boolean">false</property>)";
+    const auto original = readBytes(fixture("native/baseline.trk"));
+    ASSERT_EQ(original.count(saved), 1);
+    const QTemporaryDir temporary;
+    const auto input = temporary.filePath("axes.trk");
+    const auto native = temporary.filePath("axes.motrack");
+    const auto locked = [](const TrackerDocument& project)
+    {
+        const auto& state = std::get<motrack::model::CoordinatesState>(*project.singleton(Role::Coordinates)->value);
+        return state.locked ? std::optional(*state.locked) : std::nullopt;
+    };
+    for (const bool value : {false, true})
+    {
+        SCOPED_TRACE(value);
+        auto xml = original;
+        xml.replace(saved, value ? R"(<property name="locked" type="boolean">true</property>)" : saved);
+        ASSERT_TRUE(writeBytes(input, xml));
+        const auto document = motrack::importTrackerDocument(input);
+        EXPECT_EQ(locked(document.project), std::optional(value));
+        motrack::writeWorkspaceDocument(native, document);
+        EXPECT_EQ(locked(motrack::readWorkspaceDocument(native).project), std::optional(value));
+    }
 }
 
 TEST(NativeDocument, AnElementThatLostItsBaselineNodeStaysUnbound)

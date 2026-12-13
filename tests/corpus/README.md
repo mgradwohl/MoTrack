@@ -340,6 +340,8 @@ python tools/corpus.py reference --java /path/to/jdk-17/bin/java
 python tools/corpus.py session --java /path/to/jdk-17/bin/java
 python tools/corpus.py roundtrip --probe build/coverage/motrack_corpus_probe --java /path/to/jdk-17/bin/java
 python tools/corpus.py compose-check --probe build/coverage/motrack_corpus_probe
+python tools/corpus.py native-check --probe build/coverage/motrack_corpus_probe
+python tools/corpus.py resave-check --probe build/coverage/motrack_corpus_probe   # after session
 python tools/corpus.py state-oracle --java /path/to/jdk-17/bin/java
 python tools/corpus.py state-check --probe build/coverage/motrack_corpus_probe
 python tools/corpus.py expression-oracle --java /path/to/jdk-17/bin/java
@@ -367,6 +369,30 @@ comparison of its own exports, including those of Tracker-authored inputs (`firs
 `clip-boundary`). With `MOTRACK_COMPOSE_REPORT` naming a file, the probe appends one JSON line per composition.
 `compose-check` writes its exports to a temporary directory under the checkout's `build` directory, never into the
 cache, and is a required step of the CI build on Linux, macOS and Windows; `roundtrip` runs on Linux CI.
+
+`native-check` proves that MoTrack reads Tracker files and keeps every value in a `.motrack` file. It needs no Java and
+writes no Tracker file. It is a required CI step on Linux, macOS and Windows. For every case, once without an edit and
+once for each edit in `NATIVE_EDITS` of [`corpus_native.py`](../../tools/corpus_native.py):
+
+1. The probe opens the file as the application does and makes the edit
+   ([`corpus_edits.cpp`](../corpus_edits.cpp)). It undoes every step, which must give the original project, and redoes
+   every step, which must give the edited project.
+2. It saves the project with the application's own save and reads it back. A project from an archive is saved with all
+   its experiments, and its first experiment is also saved alone.
+3. The check deletes the Tracker file and moves the folder. A second process opens the saved projects. Every value must
+   be the one that was saved, digit by digit.
+4. The check compares the result with the expected values of the corpus, which do not come from MoTrack: marks,
+   vectors, clip, calibration, tracks, selected track, references between tracks, key frames, frame times, media
+   contents, and the original Tracker bytes.
+
+The check fails if a case is missing, or if the probe knows an edit that no case has. To check another native format,
+add it to `nativeFormat` in the probe and to `NATIVE_FORMATS`.
+
+`resave-check` proves that MoTrack reads what Tracker itself writes. `session` keeps every file that Tracker saved, and
+two tabsets that Tracker saved, under `reports/tracker-output` in the cache. `resave-check` reads them with MoTrack and
+compares them with the expected values, also the selected track and the key frames that Tracker wrote. At least one
+point mass must have key frames. It needs no Java, but it needs the output of a `session` run with the same
+manifest, and fails without it. CI runs it on Linux.
 
 Every export of the round trip also takes the **native route** (O5, slice B2.5;
 [design](../../docs/tracker-document.md#5-oracles-and-tests)): the probe saves the document as native version 7
@@ -452,7 +478,8 @@ and output directory. Save and reopen each get a fresh JVM/private home, a 30-se
 deadline inside the 45-second subprocess limit, and a 256 MiB heap. This avoids collisions between
 Tracker's static drawing/snapping registries when distinct application windows reuse panel IDs.
 Snapshots must agree before saving, immediately after saving, and after the separate process reopens. Temporary compiled classes,
-preferences and Java-resaved experiments are removed on success or failure; successful comparison
+preferences and Java-resaved experiments are removed on success or failure, except the copies that a successful
+`session` run keeps for `resave-check`; successful comparison
 reports remain under the cache's `reports` directory. MoTrack itself does not use Java at runtime.
 
 The protractor manifest independently records its selected `mass B`, plot/table selections for all

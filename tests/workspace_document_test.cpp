@@ -24,6 +24,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QScopeGuard>
 #include <QStatusBar>
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
@@ -33,6 +34,13 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#ifndef _WIN32
+#include <locale.h> // NOLINT(modernize-deprecated-headers) - POSIX newlocale/uselocale
+#ifdef __APPLE__
+#include <xlocale.h>
+#endif
+#endif
 
 namespace
 {
@@ -1475,6 +1483,82 @@ TEST(WorkspaceDocument, RefusesNativeWritesThroughAliasesIntoOwnedArchiveDirecto
     EXPECT_TRUE(QFileInfo(validAlias).isSymLink());
     EXPECT_EQ(readBytes(payload->sourcePath()), originalBytes);
     EXPECT_EQ(readBytes(attachment), retained);
+}
+#endif
+
+TEST(WorkspaceDocument, RefusesANativeSaveWhenItsOwnArchiveWasReplaced)
+{
+    // A project must never store another archive than the one that it opened, also if that one is as valid.
+    const QTemporaryDir temporary;
+    const auto original = temporary.filePath("original.trz");
+    const auto native = temporary.filePath("saved.motrack");
+    ASSERT_TRUE(
+        motrack::test::writeArchive(original, {{.name = "selected.trk", .bytes = boundXml()}, {.name = "media.bin", .bytes = "first"}}));
+    const auto payload = std::make_shared<motrack::TrackerArchive>(motrack::TrackerArchive::open(original));
+    auto document = motrack::importTrackerDocument(payload->projectPath("selected.trk"));
+    document.archivePayload = payload;
+    document.archiveMember = "selected.trk";
+    motrack::writeWorkspaceDocument(native, document);
+    const auto saved = readBytes(native);
+    const auto originalBytes = readBytes(payload->sourcePath());
+    const auto expectRefused = [&]
+    {
+        EXPECT_THROW(motrack::writeWorkspaceDocument(native, document), motrack::ProjectError);
+        EXPECT_EQ(readBytes(native), saved);
+    };
+
+    ASSERT_TRUE(QFile::remove(payload->sourcePath()));
+    ASSERT_TRUE(motrack::test::writeArchive(payload->sourcePath(),
+                                            {{.name = "selected.trk", .bytes = boundXml()}, {.name = "media.bin", .bytes = "other"}}));
+    ASSERT_EQ(motrack::TrackerArchive::open(payload->sourcePath()).projects(), payload->projects());
+    expectRefused();
+    ASSERT_TRUE(QFile::remove(payload->sourcePath()));
+#ifndef Q_OS_WIN
+    // A link is refused too, also to the same bytes: another program can change them.
+    const auto external = temporary.filePath("external.trz");
+    ASSERT_TRUE(writeBytes(external, originalBytes));
+    ASSERT_TRUE(QFile::link(external, payload->sourcePath()));
+    expectRefused();
+    EXPECT_EQ(readBytes(external), originalBytes);
+    ASSERT_TRUE(QFile::remove(payload->sourcePath()));
+#endif
+
+    ASSERT_TRUE(writeBytes(payload->sourcePath(), originalBytes));
+    motrack::writeWorkspaceDocument(native, document);
+    const auto reopened = motrack::readWorkspaceDocument(native);
+    ASSERT_TRUE(reopened.archivePayload);
+    EXPECT_EQ(readBytes(reopened.archivePayload->sourcePath()), originalBytes);
+}
+
+#ifndef Q_OS_WIN
+TEST(WorkspaceDocument, SavesAndOpensAnArchiveProjectInTheCLocale)
+{
+    // libarchive converts names through the locale of the thread. A process without MoTrack's locale setup has "C".
+    const auto callerLocale = newlocale(LC_ALL_MASK, "C", static_cast<locale_t>(nullptr));
+    ASSERT_NE(callerLocale, static_cast<locale_t>(nullptr));
+    const auto previousLocale = uselocale(callerLocale);
+    const auto restoreLocale = qScopeGuard(
+        [callerLocale, previousLocale]
+        {
+            static_cast<void>(uselocale(previousLocale));
+            freelocale(callerLocale);
+        });
+    const QTemporaryDir temporary;
+    const auto original = temporary.filePath(QString::fromUtf8("paquete é 😀.trz"));
+    const auto native = temporary.filePath(QString::fromUtf8("nativo é 😀.motrack"));
+    const auto member = QString::fromUtf8("支持/é.trk");
+    ASSERT_TRUE(motrack::test::writeArchive(original, {{.name = "支持/é.trk", .bytes = boundXml()}}));
+    const auto payload = std::make_shared<motrack::TrackerArchive>(motrack::TrackerArchive::open(original));
+    auto document = motrack::importTrackerDocument(payload->projectPath(member));
+    document.archivePayload = payload;
+    document.archiveMember = member.toStdString();
+    motrack::writeWorkspaceDocument(native, document);
+    const auto reopened = motrack::readWorkspaceDocument(native);
+    EXPECT_EQ(reopened.project, document.project);
+    EXPECT_EQ(reopened.archiveMember, document.archiveMember);
+    ASSERT_TRUE(reopened.archivePayload);
+    EXPECT_EQ(readBytes(reopened.archivePayload->projectPath(member)), boundXml());
+    EXPECT_EQ(uselocale(static_cast<locale_t>(nullptr)), callerLocale);
 }
 #endif
 

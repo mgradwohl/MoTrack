@@ -34,8 +34,8 @@ MAX_XML_BYTES = 32 * 1024 * 1024
 REFERENCE_VERSION_VARIABLE = "MOTRACK_REFERENCE_VERSION"
 
 # Commands that check the reference corpus; kernel oracles register themselves below with @kernel_oracle.
-CORPUS_COMMANDS = ["fetch", "verify", "reference", "check", "session", "roundtrip", "compose-check", "xml-oracle", "library-oracle",
-                   "state-oracle", "state-check", "state-diff"]
+CORPUS_COMMANDS = ["fetch", "verify", "reference", "check", "session", "roundtrip", "compose-check",
+                   "native-check", "resave-check", "xml-oracle", "library-oracle", "state-oracle", "state-check", "state-diff"]
 # Kernel oracle commands -> the name of their check function. Each oracle is defined as
 # `check_<x>_oracle(manifest, cache, java, *, record=False)` and registered where it is defined, so a new
 # kernel adds no lines to main().
@@ -3162,6 +3162,13 @@ def roundtrip_cases(manifest):
     return cases
 
 
+def native_module():
+    """tools/corpus_native.py, which uses this module; share one instance when this one runs as a script."""
+    sys.modules.setdefault("corpus", sys.modules[__name__])
+    import corpus_native
+    return corpus_native
+
+
 def check_sessions(manifest, cache, java, probe=None, *, abstract_socket=False):
     if sys.platform != "linux":
         raise ValueError("Session checks currently require Linux with Xvfb")
@@ -3181,6 +3188,9 @@ def check_sessions(manifest, cache, java, probe=None, *, abstract_socket=False):
           composition_report(compositions if probe else None),
           native_route_report(native_routes if probe else None)):
         root = Path(temporary)
+        # `resave-check` reads later what Tracker saves here. A round trip reads its own files at once.
+        native = native_module()
+        kept = None if probe else native.TrackerOutput(manifest, cache, root / "kept")
         classes = root / "classes"
         classes.mkdir()
         jar = cache / manifest["reference"]["file"]
@@ -3206,6 +3216,9 @@ def check_sessions(manifest, cache, java, probe=None, *, abstract_socket=False):
             java_home.mkdir(parents=True)
             if case.get("session_archive_tabs"):
                 check_archive_tabs(case, manifest, cache, java_path, classes, jar, output, display, probe, mode)
+                if kept:
+                    for index in range(len(case["session_archive_tabs"])):
+                        kept.add(f"{case['id']}-{index}.trk", output / f"tracker-resaved-{index}.trk")
                 continue
             project = project_path(case, cache)
             archive_input = (local_fixture_path(case) if "local_file" in case else cache / "fixtures" / case["file"]) if case.get("session_archive") else None
@@ -3479,8 +3492,14 @@ def check_sessions(manifest, cache, java, probe=None, *, abstract_socket=False):
             else:
                 saved_report, suffix = report, "-session.json"
                 print(f"{case['id']}: passed (Tracker application load/save/reopen; MoTrack export untested)")
+            if kept:
+                kept.add(f"{case['id']}.trk", output / "tracker-resaved.trk")
             (reports / (case["id"] + suffix)).write_text(
                 json.dumps(saved_report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        if kept:
+            if native.has_tabsets(manifest):
+                native.save_tracker_tabsets(manifest, cache, java_path, classes, kept.folder, display)
+            kept.publish()
     if probe:
         read_composition_report(compositions, "roundtrip", required=False)
         read_native_route_report(native_routes, "roundtrip", required=False)
@@ -6064,7 +6083,8 @@ def main():
     parser.add_argument("--java", help="Java 17+ JDK executable (reference, session, roundtrip, state-oracle and *-oracle "
                                        "commands; optional for library-census)")
     parser.add_argument("--probe", help="Built motrack_corpus_probe executable "
-                                        "(check/roundtrip/compose-check/xml-oracle/state-check/library-census commands)")
+                                        "(check/roundtrip/compose-check/native-check/resave-check/xml-oracle/state-check/"
+                                        "library-census commands)")
     parser.add_argument("--record", action="store_true", help="Explicitly replace committed Java baselines for review")
     parser.add_argument("--reports", type=Path, help="Report directory for xml-oracle/library-oracle (default: CACHE/reports/COMMAND)")
     parser.add_argument("--library-extra", type=Path, help="Directory of further documents for library-oracle (not committed)")
@@ -6085,7 +6105,8 @@ def main():
         parser.error("--library-extra is only valid for the library-oracle command")
     if args.o2_only and args.command != "xml-oracle":
         parser.error("--o2-only is only valid for the xml-oracle command")
-    if args.command in {"check", "roundtrip", "compose-check", "xml-oracle", "library-oracle", "state-check", "library-census"} and not args.probe:
+    if args.command in {"check", "roundtrip", "compose-check", "native-check", "resave-check", "xml-oracle", "library-oracle", "state-check",
+                        "library-census"} and not args.probe:
         parser.error(f"{args.command} requires --probe")
     if (args.command == "state-diff") != bool(args.dumps) or (args.dumps and len(args.dumps) != 2):
         parser.error("state-diff takes exactly two dump files; other commands take none")
@@ -6124,6 +6145,9 @@ def main():
                        abstract_socket=args.xvfb_abstract_socket)
     elif args.command == "compose-check":
         check_compositions(manifest, cache, args.probe)
+    elif args.command in {"native-check", "resave-check"}:
+        native = native_module()
+        (native.check_native if args.command == "native-check" else native.check_resaves)(manifest, cache, args.probe)
     elif args.command == "xml-oracle":
         check_xml_oracle(manifest, cache, args.java, args.probe, args.reports, args.o2_only)
     elif args.command == "library-oracle":

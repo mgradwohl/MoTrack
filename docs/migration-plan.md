@@ -579,7 +579,8 @@ archive tabs. Check that no byte of the original file or its media has changed. 
 reading a ZIP is insufficient.
 
 Until #470 and #473, a change that affects the Tracker writers still needs today's checks, including the Java
-round trip.
+round trip. `native-check` and `resave-check` ([description](../tests/corpus/README.md#run-the-checks)) prove reading and
+`.motrack` without the writers, and stay after them.
 
 Cover point masses and independent vectors first, alongside unsupported objects that must survive.
 Include multiple Tracker versions, variable frame rates, calibration keyframes, Unicode and relocated

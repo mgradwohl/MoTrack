@@ -69,7 +69,8 @@ add to the merge requirements above and waive none of them.
   no CI. Review critical-path, numerical and file-format changes before opening the PR. Do not push work in
   progress to a branch with an open PR; each push cancels its run and starts another.
 - **Check locally first:** the `dev` workflow, formatting, text checks and clang-tidy on changed files. Model,
-  writer and native-format changes also run `compose-check` and `state-check`, and the Java round trip on Linux.
+  writer and native-format changes also run `compose-check`, `native-check` and `state-check`, and the Java round
+  trip on Linux.
 - **A green run must still apply to current `main`.** Compare what `main` changed since the merge base with the
   PR. If they share no files, library, CMake target or interface, merge on the existing run. Otherwise merge
   `main` into the branch, build and test the result locally, push once and merge on that run. Do not update an
