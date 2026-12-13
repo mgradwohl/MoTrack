@@ -18,6 +18,8 @@ namespace motrack
 
 /// `tracker/<n>.trz`, one for each source at most.
 inline constexpr int MAX_CONTAINER_ARCHIVES = 256;
+/// All of them together. Each one can have MAX_TRACKER_ARCHIVE_BYTES.
+inline constexpr qint64 MAX_CONTAINER_ARCHIVE_BYTES = qint64{2} * 1024 * 1024 * 1024;
 /// `media/<n>`. Media that was left out has a number too, so this also limits `n`.
 inline constexpr int MAX_CONTAINER_MEDIA = 20'000;
 /// About 200 bytes for each possible entry. The pinned libarchive needs less than 110.
@@ -39,7 +41,8 @@ struct ContainerEntry
     qint64 size = 0;   ///< In bytes, from the directory.
     quint32 crc32 = 0; ///< From the directory. Only `save` and `project.json` were or will be compared with it here.
     /// Where the content starts in the file. Empty if the entry is damaged: its local header or data descriptor does not
-    /// match the directory, or could not be read.
+    /// match the directory, or could not be read. **This does not prove that the content is right,** or even that it
+    /// starts here: some damage looks like a longer header. Only the checksums in the envelope show that.
     std::optional<qint64> dataPosition;
 };
 

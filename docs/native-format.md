@@ -1749,8 +1749,13 @@ and its name and extra lengths say where the data starts. libarchive writes entr
 so their local sizes and CRC-32 are 0, and the real values follow the data (measured on Linux with the pinned version).
 With that flag, the descriptor must match the directory; without it, the local header must. A local header or descriptor
 that does not match damages only its entry: a media file is then [damaged](#damaged-media), an archive stops its source,
-and `save` or `project.json` refuses the file. Between the entries there may be only these descriptors. The same
-libarchive wrote and read a 4.55 GB file with an entry that starts after 4 GiB.
+and `save` or `project.json` refuses the file. Between the entries there may be only these descriptors. Up to 65,535
+other bytes after an entry also damage only that entry, because one wrong bit in its header can look the same. More than
+that refuses the file, as does anything that the directory alone shows to be wrong. The same libarchive wrote and read a
+4.55 GB file with an entry that starts after 4 GiB.
+
+The ZIP has no comments and ends with its end record. By default, libarchive fills the last block of 10,240 bytes with
+zeros after it, so the writer must call `archive_write_set_bytes_in_last_block(writer, 1)`.
 
 ### Envelope
 
@@ -1823,7 +1828,7 @@ measurements of time and memory:
 | Sources; experiments | 256; 4,096 | A tabset's 256 files; an archive's 4,096 members. |
 | Media files | 20,000 | New. An image sequence has one for each picture. |
 | Each archive | 544 MiB, 512 MiB extracted | As today. |
-| All archives | 2 GiB, and 2 GiB extracted | New. They are extracted to temporary space when the file opens. The free space is checked first. |
+| All archives | 2 GiB, and 2 GiB extracted | New. Larger ones refuse the file. They are extracted to temporary space when the file opens. The free space is checked first. |
 | A media file, and the whole file | None of their own | The disk and checked 64-bit positions limit them, and the block table in `project.json`: less than 512 GiB of media. |
 
 ### Reading media

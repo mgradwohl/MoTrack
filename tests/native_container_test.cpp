@@ -2,6 +2,7 @@
 
 #include "archive_fixture.hpp"
 #include "legacy_project.hpp"
+#include "tracker_archive.hpp"
 #include "utf8_thread_locale.hpp"
 #include "workspace_storage.hpp"
 
@@ -808,20 +809,8 @@ TEST(NativeContainer, RefusesOverlapsAndUnexplainedBytes)
         expectRefused(
             {
                 {.name = "bytes before the first entry", .before = [](Zip& zip) { zip.before = "x"; }, .after = {}, .message = UNEXPLAINED},
-                {.name = "a byte after an entry",
-                 .before = [](Zip& zip) { zip.members[MEDIA].after = "x"; },
-                 .after = {},
-                 .message = UNEXPLAINED},
-                {.name = "a byte after the last entry",
-                 .before = [](Zip& zip) { zip.members.back().after = "x"; },
-                 .after = {},
-                 .message = UNEXPLAINED},
                 {.name = "many bytes after an entry",
                  .before = [](Zip& zip) { zip.members[MEDIA].after = QByteArray(100'000, 'x'); },
-                 .after = {},
-                 .message = UNEXPLAINED},
-                {.name = "bytes before the directory",
-                 .before = [](Zip& zip) { zip.beforeDirectory = QByteArray(100, 'x'); },
                  .after = {},
                  .message = UNEXPLAINED},
                 {.name = "the same position twice",
@@ -848,7 +837,7 @@ TEST(NativeContainer, RefusesOverlapsAndUnexplainedBytes)
                 {.name = "a position where the directory starts",
                  .before = {},
                  .after = [](Zip& zip) { zip.members[MEDIA].offset = zip.offset; },
-                 .message = UNEXPLAINED},
+                 .message = OVERLAP},
                 {.name = "a position outside of the file",
                  .before = {},
                  .after = [](Zip& zip) { zip.members[MEDIA].offset = 0x7fffffff; },
@@ -892,12 +881,6 @@ TEST(NativeContainer, RefusesOverlapsAndUnexplainedBytes)
     zip.members[MEDIA].after = QByteArray(0xffff, 'x');
     EXPECT_FALSE(read(seal(zip)).media.front().dataPosition);
     zip.members[MEDIA].after += 'x';
-    EXPECT_NE(refusal(seal(zip)).find(UNEXPLAINED), std::string::npos);
-    // Nor does a wrong descriptor explain more than its own length.
-    zip = sample(Descriptor::LongSigned);
-    zip.members[MEDIA].descriptor = QByteArray(24, 'x');
-    EXPECT_FALSE(read(seal(zip)).media.front().dataPosition);
-    zip.members[MEDIA].after = "x";
     EXPECT_NE(refusal(seal(zip)).find(UNEXPLAINED), std::string::npos);
 }
 
@@ -978,6 +961,67 @@ TEST(NativeContainer, AWrongLocalHeaderDamagesOnlyItsEntry)
             damage.change(zip.members[index]);
             EXPECT_NE(refusal(seal(zip)).find(PROJECT_DAMAGED), std::string::npos);
         }
+    }
+}
+
+TEST(NativeContainer, AFewOtherBytesDamageOnlyTheEntryBeforeThem)
+{
+    for (const auto form : {Descriptor::None, Descriptor::Short, Descriptor::ShortSigned, Descriptor::LongSigned})
+    {
+        for (const auto* bytes : {"x", "thirty bytes, 24 are the limit"})
+        {
+            auto zip = sample(form);
+            zip.members[MEDIA].after = bytes;
+            const auto directory = read(seal(zip));
+            EXPECT_FALSE(directory.media[0].dataPosition);
+            EXPECT_TRUE(directory.archives[0].dataPosition);
+            zip = sample(form);
+            zip.members.back().after = bytes; // Between project.json and the directory.
+            EXPECT_NE(refusal(seal(zip)).find(PROJECT_DAMAGED), std::string::npos);
+        }
+    }
+}
+
+TEST(NativeContainer, OneWrongBitBesideTheContentDamagesOnlyItsEntry)
+{
+    for (const auto form : {Descriptor::None, Descriptor::Short, Descriptor::ShortSigned, Descriptor::LongSigned})
+    {
+        auto zip = sample(form);
+        // As libarchive writes them: times and owner, and for large files an empty ZIP64 field.
+        zip.members[MEDIA].local.extra = extraField(0x5455, "times") + extraField(0x7875, "an owner") + zip64Field({});
+        const auto valid = seal(zip);
+        const auto device = write(valid);
+        ASSERT_TRUE(device->seek(0));
+        const auto bytes = device->readAll();
+        const auto first = static_cast<qsizetype>(valid.members[MEDIA].offset);
+        const auto last = static_cast<qsizetype>(valid.members[PROJECT_JSON].offset);
+        const auto content = bytes.indexOf("a movie", first);
+        ASSERT_GT(content, first);
+        int damaged = 0;
+        for (auto at = first; at < last; ++at)
+        {
+            if (at >= content && at < content + 7)
+            {
+                continue;
+            }
+            for (int bit = 0; bit < 8; ++bit)
+            {
+                SCOPED_TRACE(std::to_string(at - first) + " " + std::to_string(bit));
+                auto changed = bytes;
+                changed[at] = static_cast<char>(changed[at] ^ (1 << bit));
+                SparseDevice file;
+                file.add(changed);
+                ASSERT_TRUE(file.open(QIODevice::ReadOnly | QIODevice::Unbuffered));
+                const auto directory = motrack::readContainerDirectory(file);
+                EXPECT_EQ(contentAt(file, directory.archives[0]), "an archive");
+                EXPECT_EQ(motrack::readContainerProject(file, directory), PROJECT);
+                // Some fields mean nothing here, such as the time.
+                const auto found = contentAt(file, directory.media[0]);
+                EXPECT_TRUE(found == "damaged" || found == "a movie") << found.toStdString();
+                damaged += found == "damaged" ? 1 : 0;
+            }
+        }
+        EXPECT_GT(damaged, 100);
     }
 }
 
@@ -1209,6 +1253,26 @@ TEST(NativeContainer, LimitsTheBytesOfTheDirectory)
     const auto device = write(sized(motrack::MAX_CONTAINER_DIRECTORY_BYTES + 1));
     EXPECT_NE(refusal(*device).find("list of contents is too large"), std::string::npos);
     EXPECT_EQ(device->reads, 1);
+}
+
+TEST(NativeContainer, LimitsTheTrackerFiles)
+{
+    const auto sized = [](const std::vector<qint64>& sizes)
+    {
+        Zip zip{.members = {member("save", SAVE_ID), member("project.json", PROJECT)}};
+        for (std::size_t i = 0; i < sizes.size(); ++i)
+        {
+            zip.members.push_back(
+                member("tracker/" + QByteArray::number(i) + ".trz", "x", Descriptor::ShortSigned, static_cast<quint64>(sizes[i]) - 1));
+        }
+        return refusal(seal(zip));
+    };
+    constexpr qint64 EACH = motrack::MAX_TRACKER_ARCHIVE_BYTES;
+    constexpr qint64 REST = motrack::MAX_CONTAINER_ARCHIVE_BYTES - (3 * EACH);
+    EXPECT_EQ(sized({EACH}), "");
+    EXPECT_NE(sized({EACH + 1}).find("Tracker files inside are too large"), std::string::npos);
+    EXPECT_EQ(sized({EACH, EACH, EACH, REST}), "");
+    EXPECT_NE(sized({EACH, EACH, EACH, REST + 1}).find("Tracker files inside are too large"), std::string::npos);
 }
 
 TEST(NativeContainer, LimitsTheProject)

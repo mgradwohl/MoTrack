@@ -1,6 +1,7 @@
 #include "native_container.hpp"
 
 #include "legacy_project.hpp"
+#include "tracker_archive.hpp"
 #include "workspace_storage.hpp"
 
 #include <QByteArrayView>
@@ -53,6 +54,7 @@ constexpr qsizetype BLOCK_BYTES = qsizetype{1024} * 1024;
 
 constexpr std::string_view DAMAGED_DIRECTORY = "its list of contents is damaged or incomplete";
 constexpr std::string_view TOO_MANY = "it has too many files inside";
+constexpr std::string_view ARCHIVES_TOO_LARGE = "the Tracker files inside are too large";
 constexpr std::string_view ENCRYPTED = "a file inside is encrypted";
 constexpr std::string_view OVERLAP = "the files inside overlap";
 constexpr std::string_view UNREADABLE = "it could not be read";
@@ -392,7 +394,8 @@ std::vector<QByteArray> descriptors(quint32 crc, quint64 size)
 }
 
 /// Where the content of an entry starts, or nothing if only this entry is damaged. `room` is what the directory leaves
-/// for the extra fields of the local header and for the descriptor. Throws if other bytes are in it.
+/// for the extra fields of the local header and for the descriptor. Other bytes in it are damage too, because one wrong
+/// bit in the length of the extra fields looks the same. Throws only if the directory alone shows an error.
 std::optional<quint64> findData(QIODevice& input, const DirectoryEntry& item, quint64 room, const std::atomic_bool* cancelled)
 {
     const bool hasDescriptor = (item.flags & DESCRIPTOR_FLAG) != 0;
@@ -424,28 +427,17 @@ std::optional<quint64> findData(QIODevice& input, const DirectoryEntry& item, qu
     const auto after = room - extraSize;
     if (!hasDescriptor)
     {
-        if (number<quint32>(*header, 14) != item.entry.crc32 || stored != item.size || size != item.size)
-        {
-            return std::nullopt;
-        }
-        require(after == 0, UNEXPLAINED);
-        return position;
+        const bool matches = number<quint32>(*header, 14) == item.entry.crc32 && stored == item.size && size == item.size;
+        return matches && after == 0 ? std::optional(position) : std::nullopt;
     }
-    // The header's own sizes and CRC-32 mean nothing then. The descriptor has the real ones.
-    const auto found = readAt(input, position + item.size, static_cast<qsizetype>(std::min(after, MAX_DESCRIPTOR_BYTES)), cancelled);
-    if (!found)
+    if (after > MAX_DESCRIPTOR_BYTES)
     {
         return std::nullopt;
     }
-    const auto correct = descriptors(item.entry.crc32, item.size);
-    if (after <= MAX_DESCRIPTOR_BYTES && std::ranges::contains(correct, *found))
-    {
-        return position;
-    }
-    // A wrong descriptor damages only its entry. Bytes after a correct one, or more than any has, are something else.
-    require(after <= MAX_DESCRIPTOR_BYTES && std::ranges::none_of(correct, [&found](const auto& form) { return found->startsWith(form); }),
-            UNEXPLAINED);
-    return std::nullopt;
+    // The header's own sizes and CRC-32 mean nothing then. The descriptor has the real ones.
+    const auto found = readAt(input, position + item.size, static_cast<qsizetype>(after), cancelled);
+    const bool matches = found && std::ranges::contains(descriptors(item.entry.crc32, item.size), *found);
+    return matches ? std::optional(position) : std::nullopt;
 }
 
 /// Checks that the entries fill the file up to the directory, and finds the content of each one. There are at least two.
@@ -514,6 +506,18 @@ ContainerDirectory readContainerDirectory(QIODevice& input, const std::atomic_bo
         return std::ranges::count(entries, kind, [](const DirectoryEntry& item) { return item.entry.kind; });
     };
     require(count(ContainerEntryKind::Save) == 1 && count(ContainerEntryKind::ProjectJson) == 1, "its project data is missing");
+
+    quint64 archiveBytes = 0;
+    for (const auto& item : entries)
+    {
+        if (item.entry.kind == ContainerEntryKind::Archive)
+        {
+            // Compared before it is added, so the sum cannot overflow.
+            require(item.size <= MAX_TRACKER_ARCHIVE_BYTES, ARCHIVES_TOO_LARGE);
+            archiveBytes += item.size;
+            require(archiveBytes <= MAX_CONTAINER_ARCHIVE_BYTES, ARCHIVES_TOO_LARGE);
+        }
+    }
 
     locateEntries(input, entries, range.offset, cancelled);
     std::ranges::sort(entries, {}, order);
