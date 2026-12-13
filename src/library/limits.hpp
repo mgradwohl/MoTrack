@@ -7,9 +7,9 @@
 /// Bounds of the Library Browser (slice I6). Each group names the row of the table in docs/library-browser.md,
 /// section 4, "Limits", that its values come from, or says where else they come from, and the slice that enforces
 /// them. Byte counts are binary (MiB and GiB), as in the design. The slice that enforces a
-/// bound fixes it with tests at the boundary; only the access policy's and the HTML page's bounds are enforced by code
-/// that exists today. The download bounds and the cache budget are the values the maintainer decided (the design's open
-/// question 10) and the defaults of the settings that Preferences (I8) is to offer.
+/// bound fixes it with tests at the boundary; the bounds of slices that do not exist yet are not enforced by code. The download bounds and
+/// the cache budget are the values the maintainer decided (the design's open question 10) and the defaults of the settings that Preferences
+/// (I8) is to offer.
 namespace motrack::library::limits
 {
 
