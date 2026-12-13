@@ -7,6 +7,7 @@
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QLabel>
+#include <QPointer>
 #include <QPushButton>
 #include <QStatusBar>
 #include <QVBoxLayout>
@@ -339,6 +340,50 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
                              : viewModified() ? tr("MoTrack copy saved. Save the Tracker project to keep both files current.")
                                               : tr("Project saved."));
     return true;
+}
+
+std::optional<TrackerSaveResult> MainWindow::writeBoundTracker(const QString& path, std::vector<TargetConflict> consent)
+{
+    const auto workspace = m_Workspace;
+    auto pending = workspace->session().beginTrackerSave(m_WorkspaceDocument, {.consent = std::move(consent), .nameChosen = true});
+    if (!pending)
+    {
+        statusBar()->showMessage(tr("The workspace already has two pending saves. Wait for one to finish."));
+        return std::nullopt;
+    }
+    const auto request = std::make_shared<WorkspaceTrackerRequest>(std::move(*pending));
+    m_SaveCancelled = request->operation.cancelled;
+    m_Saving = true;
+    const QPointer<MainWindow> window(this);
+    QEventLoop loop;
+    connect(this, &QObject::destroyed, &loop, &QEventLoop::quit);
+    auto* progress = saveProgress(this, tr("Saving Tracker project"), tr("Saving the Tracker file…"), m_SaveCancelled);
+    QFutureWatcher<TrackerSaveResult> watcher;
+    connect(&watcher, &QFutureWatcher<TrackerSaveResult>::finished, &loop, &QEventLoop::quit);
+    watcher.setFuture(QtConcurrent::run(m_SavePool,
+                                        [request, path]
+                                        {
+                                            try
+                                            {
+                                                return writeWorkspaceTracker(*request, path);
+                                            }
+                                            catch (const std::exception& error)
+                                            {
+                                                TrackerSaveResult failed;
+                                                failed.diagnostic = QString::fromUtf8(error.what());
+                                                return failed;
+                                            }
+                                        }));
+    loop.exec();
+    auto result = watcher.result(); // Waits for the worker if the window was closed.
+    const bool ours = workspace->session().completeTrackerSave(*request);
+    if (!window)
+        return std::nullopt;
+    delete progress;
+    finishSaving();
+    if (!ours)
+        return std::nullopt;
+    return result;
 }
 
 } // namespace motrack

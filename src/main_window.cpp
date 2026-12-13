@@ -2837,6 +2837,8 @@ bool MainWindow::chooseTrackerPath()
         statusBar()->showMessage(LostDataText::damagedExport()); // Before the file dialog: nothing would be written.
         return false;
     }
+    if (m_Workspace)
+        return exportTrackerFile();
     const auto checkpoint = viewCheckpoint();
     const bool archive = static_cast<bool>(viewDocument().archivePayload);
     const auto suffix = archive ? QStringLiteral("trz") : QStringLiteral("trk");
@@ -2851,6 +2853,97 @@ bool MainWindow::chooseTrackerPath()
     if (!path || checkpoint.identity != viewCheckpoint().identity)
         return false;
     return saveTrackerWithRecoveryPrompt(*path, true);
+}
+
+bool MainWindow::exportTrackerFile()
+{
+    const QPointer<MainWindow> window(this); // Each dialog and each save runs an event loop, which can close the window.
+    const auto identity = viewCheckpoint().identity;
+    const auto gone = [&window, &identity]
+    {
+        return !window || window->viewCheckpoint().identity != identity;
+    };
+    const bool archive = static_cast<bool>(viewDocument().archivePayload);
+    const auto suffix = archive ? QStringLiteral("trz") : QStringLiteral("trk");
+    for (;;)
+    {
+        // An opened file is never replaced, so a free name is offered.
+        const auto path = chooseSaveFile(this,
+                                         tr("Save Tracker project"),
+                                         suggestedSavePath(viewSourcePath(), suffix),
+                                         archive ? tr("Tracker archives (*.trz)") : tr("Tracker projects (*.trk)"),
+                                         suffix);
+        if (!path || gone())
+            return false;
+        std::vector<TargetConflict> consent;
+        auto result = writeBoundTracker(*path, {});
+        bool otherName = false;
+        while (result && result->status == TrackerSaveStatus::Conflict)
+        {
+            const auto choice = askAboutChangedFiles(result->conflicts);
+            if (gone())
+                return false;
+            otherName = choice == QMessageBox::Save;
+            if (choice != QMessageBox::Yes && choice != QMessageBox::Retry)
+                break;
+            consent = choice == QMessageBox::Yes ? result->conflicts : std::vector<TargetConflict>{};
+            result = writeBoundTracker(*path, consent);
+        }
+        if (otherName)
+            continue;
+        if (!result || gone())
+            return false;
+        const auto name = QFileInfo(*path).fileName();
+        QString refusal;
+        switch (result->status)
+        {
+        case TrackerSaveStatus::Saved:
+            statusBar()->showMessage(
+                result->nativeBeside.isEmpty()
+                    ? tr("%1 saved for Tracker. Your MoTrack project is not changed.").arg(name)
+                    : tr("%1 saved for Tracker. %2 is next to it, so MoTrack asks which one to open when you open %1.")
+                          .arg(name, QFileInfo(result->nativeBeside).fileName()));
+            return true;
+        case TrackerSaveStatus::Conflict: // The user cancelled the question.
+        case TrackerSaveStatus::Cancelled:
+            statusBar()->showMessage(tr("Save canceled. Existing files were kept."));
+            return false;
+        case TrackerSaveStatus::Damaged:
+            statusBar()->showMessage(LostDataText::damagedExport());
+            return false;
+        case TrackerSaveStatus::Busy:
+            statusBar()->showMessage(
+                tr("Another save is using this destination. Wait for it to finish and retry, or save a copy elsewhere."));
+            return false;
+        case TrackerSaveStatus::Failed:
+            statusBar()->showMessage(tr("Could not save the Tracker project: %1").arg(result->diagnostic));
+            return false;
+        case TrackerSaveStatus::Original:
+            refusal = tr("%1 was opened in MoTrack, and MoTrack never changes a Tracker file that you open.").arg(name);
+            break;
+        case TrackerSaveStatus::PossiblyOriginal:
+            refusal = tr("MoTrack cannot check whether %1 is a file that you opened, so it does not replace it.").arg(name);
+            break;
+        case TrackerSaveStatus::SessionFile:
+            refusal = tr("An open project is saved in %1.").arg(name);
+            break;
+        case TrackerSaveStatus::PendingRecovery:
+            refusal = tr("%1 belongs to a save that was interrupted and is not finished.").arg(name);
+            break;
+        case TrackerSaveStatus::Protected:
+            refusal = LostDataText::refusedDestination(result->refusal.value_or(DestinationCheck::Protected), *path);
+            break;
+        }
+        const auto again = askSaveQuestion(this,
+                                           tr("Choose another name"),
+                                           refusal + ' ' + tr("Save the Tracker file under another name."),
+                                           QMessageBox::Save | QMessageBox::Cancel,
+                                           QMessageBox::Save,
+                                           "trackerNameQuestion",
+                                           {{QMessageBox::Save, tr("Save as…")}});
+        if (again != QMessageBox::Save || gone())
+            return false;
+    }
 }
 
 bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path, bool nameChosen)
