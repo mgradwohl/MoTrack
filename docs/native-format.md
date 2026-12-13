@@ -2153,5 +2153,9 @@ depend on the drive run on ext4, NTFS and APFS, and not only on `tmpfs`.
 - **Nothing is measured on macOS.** On Linux, the rename during playback and a full disk are open. On Windows, MoTrack's
   real readers, large files and the rights and attributes of the replaced file are.
 - **Network and cloud folders and power cuts are not tested.** FAT and exFAT must be, before the writer merges.
+- **Media that can never be read:** the writer refuses media and Tracker files that the system could not read, because
+  that is no proof of damage. If the error stays, no save of that project would be possible, also to another file. But
+  [new work can always be saved](#damaged-media). So step 5 must offer, after another failed try, to save without that
+  media to another file, as for damaged media.
 - **For #469's poll:** all texts, saving damaged media "as it is" (besides leaving it out), leaving out the original
   file name, and which file the window uses after several experiments were saved together.
