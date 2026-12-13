@@ -1355,14 +1355,24 @@ void replaceTrackerFile(const QString& physical,
             requireFree(files, physical, cancelled);
         target.requireUnchanged(cancelled);
         require(output.commit(), "Could not replace the Tracker file.");
-    }
-    try
-    {
-        files.saved(target.written(prepared, replacement));
-    }
-    catch (...) // NOLINT(bugprone-empty-catch)
-    {
-        // The file is saved. If the session does not remember that, the next save over it asks.
+        try
+        {
+            notify(observer, PairedSaveProgress::StandardSaved);
+        }
+        catch (...) // NOLINT(bugprone-empty-catch)
+        {
+            // The file is saved, whatever its observer does.
+        }
+        try
+        {
+            // Still with `replacing`: if the new file could be opened before this, it would be taken for the session's own
+            // file again after it became an original.
+            files.saved(target.written(prepared, replacement));
+        }
+        catch (...) // NOLINT(bugprone-empty-catch)
+        {
+            // The file is saved. If the session does not remember that, the next save over it asks.
+        }
     }
 }
 
@@ -1451,14 +1461,6 @@ TrackerSaveResult writeTrackerSnapshot(const QString& path,
     const auto native = saved.absoluteDir().filePath(saved.completeBaseName() + ".motrack");
     if (present(native))
         result.nativeBeside = native;
-    try
-    {
-        notify(observer, PairedSaveProgress::StandardSaved);
-    }
-    catch (...) // NOLINT(bugprone-empty-catch)
-    {
-        // The file is saved, whatever its observer does.
-    }
     return result;
 }
 

@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <shared_mutex>
+#include <span>
 
 namespace motrack
 {
@@ -107,17 +108,20 @@ enum class DestinationCheck : std::uint8_t
 /// too. This is the same for `requireUnprotectedDestination` and `ReplacementPermit`.
 [[nodiscard]] DestinationCheck checkDestination(const QString& path, const std::atomic_bool* cancelled = nullptr);
 
-/// The same question for a file that a project was opened from and that nothing is wrong with (SessionFiles). Such a file
+/// The same question for files that were opened and that nothing is wrong with (SessionFiles). Such a file
 /// is not listed for the whole process, and the rules for what could be it are less strict:
 /// - A copy of it is Different while the file itself is still in its place. Otherwise an archive that was saved without
 ///   edits, which has the same bytes, could never be saved again.
 /// - The identity alone only makes a file Unknown: file systems give the id of a deleted file to a new one.
 /// - `written` is the stamp of the file that the session put at `path`, if it did. With it, its own file is not taken for
 ///   the original for one of these reasons. It still is if it is in the original's place.
-[[nodiscard]] DestinationCheck checkOpenedFile(const QString& path,
-                                               const ProtectedOriginal& opened,
-                                               const std::optional<LocalFileStamp>& written = std::nullopt,
-                                               const std::atomic_bool* cancelled = nullptr);
+///
+/// The answer for the file that counts most. The destination is read at most once for all of them, and no file after a
+/// Protected one is compared.
+[[nodiscard]] DestinationCheck checkOpenedFiles(const QString& path,
+                                                std::span<const ProtectedOriginal> opened,
+                                                const std::optional<LocalFileStamp>& written = std::nullopt,
+                                                const std::atomic_bool* cancelled = nullptr);
 
 namespace detail
 {
@@ -209,7 +213,8 @@ namespace detail
 enum class ProtectionStep : std::uint8_t
 {
     Checking, ///< A destination will be checked. A permit has not been taken yet.
-    Listed    ///< `protectOriginal` has listed the file and will read it.
+    Listed,   ///< `protectOriginal` has listed the file and will read it.
+    Reading   ///< `readFileContents` will read the whole file.
 };
 using ProtectionObserver = void (*)(ProtectionStep step, const QString& path);
 /// Only for tests: called on the thread of each step, until it is set to null. It may call `protectOriginal` at

@@ -276,6 +276,7 @@ std::optional<FileContents> readFileContents(const QString& path, const std::ato
     {
         return std::nullopt;
     }
+    observe(detail::ProtectionStep::Reading, path);
     const auto before = stamp ? localFileStamp(input) : std::nullopt;
     const auto size = input.size();
     QCryptographicHash hash(QCryptographicHash::Sha256);
@@ -461,17 +462,31 @@ DestinationCheck checkDestination(const QString& path, const std::atomic_bool* c
     return result;
 }
 
-DestinationCheck checkOpenedFile(const QString& path,
-                                 const ProtectedOriginal& opened,
-                                 const std::optional<LocalFileStamp>& written,
-                                 const std::atomic_bool* cancelled)
+DestinationCheck checkOpenedFiles(const QString& path,
+                                  std::span<const ProtectedOriginal> opened,
+                                  const std::optional<LocalFileStamp>& written,
+                                  const std::atomic_bool* cancelled)
 {
+    if (opened.empty())
+    {
+        return DestinationCheck::Different;
+    }
     const auto physical = detail::filePlace(path);
     if (physical.isEmpty() || isCancelled(cancelled))
     {
         return DestinationCheck::Unknown;
     }
-    return Destination(physical, cancelled).checkOpened(opened, written);
+    Destination destination(physical, cancelled);
+    auto result = DestinationCheck::Different;
+    for (const auto& original : opened)
+    {
+        result = (std::max)(result, destination.checkOpened(original, written)); // The values are in order of importance.
+        if (result == DestinationCheck::Protected)
+        {
+            break;
+        }
+    }
+    return result;
 }
 
 DestinationCheckCancelled::DestinationCheckCancelled() : ProjectError("Checking the destination was cancelled.")

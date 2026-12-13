@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <filesystem>
+#include <iterator>
 #include <optional>
 #include <system_error>
 #include <tuple>
@@ -54,18 +55,37 @@ bool isOneFile(const QString& first, const QString& second)
     return detail::couldBeOnePlace(first, second) && !existsAlone(first, second) && !existsAlone(second, first);
 }
 
-SessionFile compareOriginal(const QString& place,
-                            const KnownTarget& file,
-                            const std::optional<LocalFileStamp>& written,
-                            const std::atomic_bool* cancelled)
+SessionFile compareUnread(const QString& place, const UnreadFile& file, const std::optional<LocalFileStamp>& written)
 {
-    const ProtectedOriginal original{.physicalPath = file.place.isEmpty() ? detail::filePlace(file.path) : file.place,
-                                     .contents =
-                                         file.state.kind == TargetState::Kind::File ? std::optional(file.state.contents) : std::nullopt,
-                                     .native = std::nullopt,
-                                     .isNative = false,
-                                     .identity = file.stamp ? std::optional(file.stamp->identity) : std::nullopt};
-    switch (checkOpenedFile(place, original, written, cancelled))
+    if (isOneFile(place, detail::filePlace(file.place)))
+    {
+        return SessionFile::Original;
+    }
+    const auto found = file.stamp ? localFileStamp(place) : std::nullopt;
+    if (!found || found->identity != file.stamp->identity || found == written)
+    {
+        return SessionFile::None;
+    }
+    // Renaming can change the third time. With other values, it can be changed, or a new file with the id of a deleted one.
+    return found->size == file.stamp->size && found->modified == file.stamp->modified ? SessionFile::Original
+                                                                                      : SessionFile::PossiblyOriginal;
+}
+
+ProtectedOriginal asOriginal(const KnownTarget& file)
+{
+    return {.physicalPath = file.place.isEmpty() ? detail::filePlace(file.path) : file.place,
+            .contents = file.state.kind == TargetState::Kind::File ? std::optional(file.state.contents) : std::nullopt,
+            .native = std::nullopt,
+            .isNative = false,
+            .identity = file.stamp ? std::optional(file.stamp->identity) : std::nullopt};
+}
+
+SessionFile compareOriginals(const QString& place,
+                             const std::vector<ProtectedOriginal>& originals,
+                             const std::optional<LocalFileStamp>& written,
+                             const std::atomic_bool* cancelled)
+{
+    switch (checkOpenedFiles(place, originals, written, cancelled))
     {
     case DestinationCheck::Different:
         return SessionFile::None;
@@ -81,12 +101,28 @@ SessionFile compareOriginal(const QString& place,
 
 } // namespace
 
+UnreadFile unreadFile(const QString& path)
+{
+    return {.place = detail::filePlace(path), .stamp = localFileStamp(path)};
+}
+
 OpeningFile::OpeningFile(std::shared_ptr<SessionFiles> files, const QString& path) : m_Files(std::move(files))
 {
-    auto place = detail::filePlace(path);
     const std::unique_lock waitForReplacements(m_Files->m_Replacements);
+    auto file = unreadFile(path); // With the lock, so that it is not the file before a replacement.
     const std::scoped_lock lock(m_Files->m_Mutex);
-    m_Files->m_Openings.push_back({.owner = this, .place = std::move(place)});
+    m_Files->m_Openings.push_back({.owner = this, .file = std::move(file), .read = std::nullopt});
+    ++m_Files->m_Generation;
+}
+
+void OpeningFile::read(const KnownTarget& file)
+{
+    if (file.state.kind != TargetState::Kind::File)
+    {
+        return; // Otherwise it could be any file, so nothing could be saved meanwhile.
+    }
+    const std::scoped_lock lock(m_Files->m_Mutex);
+    std::ranges::find(m_Files->m_Openings, this, &SessionFiles::Opening::owner)->read = file;
     ++m_Files->m_Generation;
 }
 
@@ -107,13 +143,18 @@ void SessionFiles::openedForSession(const std::vector<KnownTarget>& files)
     ++m_Generation;
 }
 
-void SessionFiles::openedForSession(const QString& path)
+void SessionFiles::openedForSession(const UnreadFile& file)
 {
-    const auto name = QFileInfo(path).absoluteFilePath();
-    const std::scoped_lock lock(m_Mutex);
-    if (!m_OriginalNames.contains(name) && std::ranges::none_of(m_Originals, [&](const auto& known) { return known.place == name; }))
+    const auto adds = [&file](const QString& place, const std::optional<LocalFileStamp>& stamp)
     {
-        m_OriginalNames.append(name);
+        return place != file.place || (file.stamp && stamp != file.stamp);
+    };
+    const std::scoped_lock lock(m_Mutex);
+    m_Written.forget(model::SaveTarget::Tracker, {.path = file.place, .place = file.place, .state = {}, .stamp = file.stamp});
+    if (std::ranges::all_of(m_Unread, [&](const auto& known) { return adds(known.place, known.stamp); }) &&
+        std::ranges::all_of(m_Originals, [&](const auto& known) { return adds(known.place, known.stamp); }))
+    {
+        m_Unread.push_back(file);
         ++m_Generation;
     }
 }
@@ -181,31 +222,45 @@ SessionFile SessionFiles::check(const QString& path, const std::atomic_bool* can
         return SessionFile::PossiblyOriginal;
     }
     // The file system is asked without the lock, because a network drive can take long to answer.
-    const auto [sources, originals, names, openings] = [&]
+    const auto [sources, originals, unread, openings] = [&]
     {
         const std::scoped_lock lock(m_Mutex);
-        return std::tuple(m_Sources, m_Originals, m_OriginalNames, m_Openings);
+        return std::tuple(m_Sources, m_Originals, m_Unread, m_Openings);
     }();
-    // Nothing is known about the contents of these, so only their places count.
-    if (std::ranges::any_of(openings, [&](const auto& opening) { return isOneFile(place, opening.place); }) ||
-        std::ranges::any_of(names, [&](const auto& name) { return isOneFile(place, detail::filePlace(name)); }))
-    {
-        return SessionFile::Original;
-    }
     const auto own = m_Written.files(model::SaveTarget::Tracker);
     const auto ownFile = std::ranges::find_if(own, [&](const auto& file) { return isOneFile(place, file.place); });
     const auto written = ownFile == own.end() ? std::nullopt : ownFile->stamp;
+    // First what needs no reading.
     auto result = SessionFile::None;
-    for (const auto& file : originals)
+    for (const auto& file : unread)
     {
-        result = (std::max)(result, compareOriginal(place, file, written, cancelled));
+        result = (std::max)(result, compareUnread(place, file, written)); // In order of importance.
+    }
+    std::vector<ProtectedOriginal> known;
+    for (const auto& opening : openings)
+    {
+        result = (std::max)(result, compareUnread(place, opening.file, std::nullopt)); // Also a file that the session wrote.
+        if (opening.read)
+        {
+            known.push_back(asOriginal(*opening.read));
+        }
+    }
+    if (result == SessionFile::Original)
+    {
+        return result;
+    }
+    std::ranges::transform(originals, std::back_inserter(known), asOriginal);
+    for (const auto& source : sources)
+    {
+        std::ranges::transform(source.originals, std::back_inserter(known), asOriginal);
+    }
+    result = (std::max)(result, compareOriginals(place, known, written, cancelled));
+    if (result == SessionFile::Original)
+    {
+        return result;
     }
     for (const auto& source : sources)
     {
-        for (const auto& file : source.originals)
-        {
-            result = (std::max)(result, compareOriginal(place, file, written, cancelled)); // In order of importance.
-        }
         const bool saves =
             std::ranges::any_of(source.saves, [&](const auto& save) { return isOneFile(place, detail::filePlace(save)); }) ||
             std::ranges::any_of(std::array{model::SaveTarget::Native, model::SaveTarget::Tracker},

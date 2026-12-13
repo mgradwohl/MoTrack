@@ -35,10 +35,10 @@ struct PreparedWorkspaceInput
     std::optional<std::vector<TabsetItem>> tabset{};
     /// The files of the tabset and of the tabsets in it, as they were when they were read.
     std::vector<KnownTarget> tabsetFiles{};
-    /// The other files that they list. They are opened later, one by one, so only their names are known.
-    QStringList tabsetListed{};
+    /// The other files that they list. They are opened later, one by one, so their contents are not known.
+    std::vector<UnreadFile> tabsetListed{};
     /// Protects the files from this session's Tracker writer until the input is adopted or dropped.
-    std::vector<std::unique_ptr<const OpeningFile>> opening{};
+    std::vector<std::unique_ptr<OpeningFile>> opening{};
 };
 
 /// Whether prepareWorkspaceInput reads @p path as a project, decided by its suffix in any letter case: `.trk`,

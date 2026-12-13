@@ -8,6 +8,7 @@
 // - Only possible with another thread or program at one exact moment: cancelling while a file is read for a check, a file
 //   that is removed between two questions about its name (existsAlone), and a
 //   file that another program puts in place between the replacement and its stamp.
+// - The same for releasing SessionFiles::replacing between StandardSaved and the record of the write.
 // - Only on drives that ignore case: what the session wrote, under another spelling of its name.
 
 #include "filesystem_path.hpp"
@@ -465,7 +466,16 @@ TEST_F(TrackerOnlySave, AnArchiveThatAnOldNativeFileNamesIsAnOriginalToo)
     old.remove("archiveMember");
     put(path("old.motrack"), QJsonDocument(old).toJson());
     Window window;
-    EXPECT_EQ(motrack::prepareWorkspaceInput(path("old.motrack"), nullptr, window.model.files()).opening.size(), 2U);
+    {
+        const auto input = motrack::prepareWorkspaceInput(path("old.motrack"), nullptr, window.model.files());
+        EXPECT_EQ(input.opening.size(), 2U);
+        // Without file stamps, the bytes that were read show it.
+        motrack::detail::hideFileIdentities(true);
+        move(path("archive.trz"), path("renamed.trz"));
+        EXPECT_EQ(window.model.files()->check(path("renamed.trz")), motrack::SessionFile::PossiblyOriginal);
+        move(path("renamed.trz"), path("archive.trz"));
+        motrack::detail::hideFileIdentities(false);
+    }
     const auto opened = window.open(path("old.motrack"));
     expectRefused(window, opened, path("old.motrack"), Status::Original);
     expectRefused(window, opened, path("archive.trz"), Status::Original);
@@ -946,7 +956,7 @@ TEST_F(TrackerOnlySave, AFileIsAnOriginalWhileItIsOpened)
         expectRefused(window, document, target, Status::Original);
         if (hardLink(target, path("hard.trk")))
             expectRefused(window, document, path("hard.trk"), Status::Original);
-        // Only its place counts, so other files stay free.
+        // Other files stay free.
         EXPECT_EQ(window.write(document, path("other.trk")).status, Status::Saved);
         EXPECT_EQ(window.write(document, path("other.trk")).status, Status::Saved);
         auto second = motrack::prepareWorkspaceInput(path("other.trk"), nullptr, files);
@@ -971,6 +981,164 @@ TEST_F(TrackerOnlySave, AFileIsAnOriginalWhileItIsOpened)
     window.setMass(document, 42);
     EXPECT_EQ(window.write(document, target, CHOSEN).status, Status::Original);
     EXPECT_EQ(bytes(target), content);
+}
+
+TEST_F(TrackerOnlySave, AFileThatIsBeingOpenedIsFoundAfterItWasRenamed)
+{
+    const auto list = [&](const QString& tabset, const std::vector<motrack::TabsetEntry>& entries)
+    {
+        ASSERT_TRUE(motrack::saveTrackerTabset(path(tabset), entries).has_value());
+    };
+    ASSERT_TRUE(QFile::copy(path("lab.trk"), path("second.trk")));
+    ASSERT_TRUE(QFile::copy(path("group.trz"), path("listed.trz")));
+    list("inner.trk", {motrack::tabsetEntry(path("second.trk"), path(".")), motrack::tabsetEntry(path("listed.trz"), path("."))});
+    list("outer.trk", {motrack::tabsetEntry(path("inner.trk"), path("."))});
+    put(path("unrelated.trk"), "unrelated");
+    const bool stamps = motrack::localFileStamp(path("lab.trk")).has_value();
+    motrack::WorkspaceSession session;
+    const auto& files = session.files();
+    const auto moved = [&](const QString& name)
+    {
+        move(path(name), path("renamed"));
+        const auto result = files->check(path("renamed"));
+        move(path("renamed"), path(name));
+        EXPECT_EQ(files->check(path("unrelated.trk")), motrack::SessionFile::None);
+        return result;
+    };
+    const auto expected = stamps ? motrack::SessionFile::Original : motrack::SessionFile::PossiblyOriginal;
+    for (const QString name : {"lab.trk", "group.trz", "outer.trk"})
+    {
+        auto input = motrack::prepareWorkspaceInput(path(name), nullptr, files);
+        EXPECT_EQ(moved(name), expected) << name.toStdString();
+        // Without file stamps, the bytes that were read still show it.
+        motrack::detail::hideFileIdentities(true);
+        EXPECT_EQ(moved(name), motrack::SessionFile::PossiblyOriginal) << name.toStdString();
+        if (input.tabset)
+            EXPECT_EQ(moved("inner.trk"), motrack::SessionFile::PossiblyOriginal);
+        motrack::detail::hideFileIdentities(false);
+        if (!input.tabset || !stamps)
+            continue;
+        for (const QString listed : {"inner.trk", "second.trk", "listed.trz"})
+            EXPECT_EQ(moved(listed), expected) << listed.toStdString();
+        (void)motrack::adoptWorkspaceTabset(session, input);
+        for (const QString listed : {"outer.trk", "inner.trk", "second.trk", "listed.trz"}) // They have not opened yet.
+            EXPECT_EQ(moved(listed), expected) << listed.toStdString();
+    }
+    EXPECT_EQ(moved("lab.trk"), motrack::SessionFile::None); // It was dropped.
+
+    if (!stamps)
+        GTEST_SKIP() << "This drive gives no complete stamp.";
+    // Before anything was read, and after another program changed it.
+    motrack::OpeningFile opening(files, path("lab.trk"));
+    EXPECT_EQ(moved("lab.trk"), motrack::SessionFile::Original);
+    // Reading it failed, which says nothing about other files. Otherwise a writer has to look again.
+    const auto generation = files->generation();
+    opening.read({.path = path("lab.trk"), .place = path("lab.trk"), .state = {.kind = motrack::TargetState::Kind::Unchecked}});
+    EXPECT_EQ(moved("lab.trk"), motrack::SessionFile::Original);
+    EXPECT_EQ(files->generation(), generation);
+    opening.read(motrack::readSourceTarget(path("lab.trk"), path("lab.trk")));
+    EXPECT_NE(files->generation(), generation);
+    move(path("lab.trk"), path("renamed.trk"));
+    {
+        QFile file(path("renamed.trk"));
+        ASSERT_TRUE(file.open(QIODevice::Append));
+        file.write("\n");
+    }
+    EXPECT_EQ(files->check(path("renamed.trk")), motrack::SessionFile::PossiblyOriginal);
+}
+
+TEST_F(TrackerOnlySave, AListedFileThatTheSessionWroteIsAnOriginalUnderItsOtherName)
+{
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    const auto target = path("export.trk");
+    ASSERT_EQ(window.write(document, target).status, Status::Saved);
+    if (!motrack::localFileStamp(target) || !hardLink(target, path("hard.trk")))
+        GTEST_SKIP() << "This drive has no hard links or gives no complete stamp.";
+    const auto& files = window.model.files();
+    const auto listed = motrack::unreadFile(path("hard.trk"));
+    {
+        const motrack::OpeningFile opening(files, path("hard.trk"));
+        ASSERT_TRUE(QFile::remove(path("hard.trk")));
+        // With the stamp that it has now, as on a drive where removing a link does not change it.
+        files->saved(motrack::readSourceTarget(target, target));
+        EXPECT_EQ(files->check(target), motrack::SessionFile::Original);
+    }
+    EXPECT_EQ(files->check(target), motrack::SessionFile::None);
+    files->openedForSession(listed);
+    EXPECT_EQ(files->check(target), motrack::SessionFile::Original);
+    const auto generation = files->generation();
+    files->openedForSession(listed);
+    EXPECT_EQ(files->generation(), generation);
+}
+
+// The new file is opened through a second name as soon as it is there. That must wait until the session has recorded the
+// write, because opening it ends the record.
+TEST_F(TrackerOnlySave, AFileThatIsOpenedDirectlyAfterTheReplacementIsAnOriginal)
+{
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    const auto target = path("export.trk");
+    const auto link = path("hard.trk");
+    const auto& files = window.model.files();
+    std::future<motrack::PreparedWorkspaceInput> opening;
+    const auto adopt = [&]
+    {
+        auto input = opening.get();
+        (void)motrack::adoptWorkspaceInput(window.model, input);
+        EXPECT_TRUE(QFile::remove(link));
+    };
+    const auto request = required(window.model.beginTrackerSave(document, CHOSEN));
+    const auto result = motrack::writeWorkspaceTracker(
+        request,
+        target,
+        [&](motrack::PairedSaveProgress progress)
+        {
+            if (progress != motrack::PairedSaveProgress::StandardSaved || !motrack::localFileStamp(target) || !hardLink(target, link))
+                return;
+            opening = std::async(std::launch::async, [&] { return motrack::prepareWorkspaceInput(link, nullptr, files); });
+            if (opening.wait_for(std::chrono::milliseconds(150)) == std::future_status::ready)
+                adopt(); // Only without the rule.
+        });
+    EXPECT_TRUE(window.model.completeTrackerSave(request));
+    ASSERT_EQ(result.status, Status::Saved);
+    if (opening.valid())
+        adopt();
+    else if (!motrack::localFileStamp(target) || window.model.sources().size() == 1)
+        GTEST_SKIP() << "This drive has no hard links or gives no complete stamp.";
+    window.setMass(document, 42);
+    expectRefused(window, document, target, Status::Original);
+}
+
+TEST_F(TrackerOnlySave, ACheckReadsTheDestinationOnce)
+{
+    motrack::SessionFiles files;
+    for (int i = 0; i < 4; ++i)
+    {
+        const auto file = path(QString("original%1.trk").arg(i));
+        put(file, QByteArray(100, static_cast<char>('a' + i)));
+        files.openedForSession(std::vector{motrack::readSourceTarget(file, QFileInfo(file).canonicalFilePath())});
+    }
+    files.opened(
+        QUuid::createUuid(), {motrack::readSourceTarget(path("lab.trk"), path("lab.trk"))}, std::make_shared<motrack::SaveTargets>());
+    put(path("target.trk"), QByteArray(100, 'z'));
+    put(path("copy.trk"), bytes(path("lab.trk")));
+    static int reads = 0;
+    const auto count = [&](const QString& name)
+    {
+        reads = 0;
+        checkedFile = name;
+        motrack::detail::setProtectionObserver(
+            [](motrack::detail::ProtectionStep step, const QString& file)
+            { reads += step == motrack::detail::ProtectionStep::Reading && QFileInfo(file).fileName() == checkedFile ? 1 : 0; });
+        const auto result = files.check(path(name));
+        motrack::detail::setProtectionObserver(nullptr);
+        return std::pair(result, reads);
+    };
+    EXPECT_EQ(count("target.trk"), std::pair(motrack::SessionFile::None, 1));
+    EXPECT_EQ(count("copy.trk"), std::pair(motrack::SessionFile::None, 1));
+    // The first one settles it, so the others are not compared.
+    EXPECT_EQ(count("original0.trk"), std::pair(motrack::SessionFile::Original, 0));
 }
 
 TEST_F(TrackerOnlySave, OpeningAFileWaitsForItsReplacement)
@@ -1396,18 +1564,18 @@ TEST_F(TrackerOnlySave, TheIdentityOfADeletedFileCanBelongToANewOne)
     const motrack::ProtectedOriginal other{
         .physicalPath = path("gone.trk"), .contents = motrack::FileContents{.size = 1, .sha256 = "x"}, .identity = stamp->identity};
     const motrack::ProtectedOriginal same{.physicalPath = path("gone.trk"), .contents = contents, .identity = stamp->identity};
-    EXPECT_EQ(motrack::checkOpenedFile(file, other), DestinationCheck::Unknown);
-    EXPECT_EQ(motrack::checkOpenedFile(file, same), DestinationCheck::Protected);
+    EXPECT_EQ(motrack::checkOpenedFiles(file, {&other, 1}), DestinationCheck::Unknown);
+    EXPECT_EQ(motrack::checkOpenedFiles(file, {&same, 1}), DestinationCheck::Protected);
     // The session wrote this file itself.
-    EXPECT_EQ(motrack::checkOpenedFile(file, other, stamp), DestinationCheck::Different);
-    EXPECT_EQ(motrack::checkOpenedFile(file, same, stamp), DestinationCheck::Different);
+    EXPECT_EQ(motrack::checkOpenedFiles(file, {&other, 1}, stamp), DestinationCheck::Different);
+    EXPECT_EQ(motrack::checkOpenedFiles(file, {&same, 1}, stamp), DestinationCheck::Different);
     // Somebody changed it after that. It is still no original, unless it now holds the same bytes.
     auto earlier = *stamp;
     earlier.changed.front() -= 1;
-    EXPECT_EQ(motrack::checkOpenedFile(file, other, earlier), DestinationCheck::Different);
-    EXPECT_EQ(motrack::checkOpenedFile(file, same, earlier), DestinationCheck::SameContents);
+    EXPECT_EQ(motrack::checkOpenedFiles(file, {&other, 1}, earlier), DestinationCheck::Different);
+    EXPECT_EQ(motrack::checkOpenedFiles(file, {&same, 1}, earlier), DestinationCheck::SameContents);
     const std::atomic_bool cancelled{true};
-    EXPECT_EQ(motrack::checkOpenedFile(file, other, stamp, &cancelled), DestinationCheck::Unknown);
+    EXPECT_EQ(motrack::checkOpenedFiles(file, {&other, 1}, stamp, &cancelled), DestinationCheck::Unknown);
 }
 
 } // namespace

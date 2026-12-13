@@ -364,12 +364,12 @@ void WorkspaceSession::moveDocument(QUuid id, std::size_t position)
 
 void WorkspaceSession::addOriginal(const QString& path)
 {
-    m_Files->openedForSession(path);
+    m_Files->openedForSession(UnreadFile{.place = QFileInfo(path).absoluteFilePath()});
 }
 
 void WorkspaceSession::addOriginal(const KnownTarget& file)
 {
-    m_Files->openedForSession({file});
+    m_Files->openedForSession(std::vector{file});
 }
 
 bool WorkspaceSession::releaseSource(QUuid id, WorkspaceDiscard discard)

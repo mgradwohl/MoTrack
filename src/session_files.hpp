@@ -1,5 +1,6 @@
 #pragma once
 
+#include "local_media_path.hpp"
 #include "save_targets.hpp"
 
 #include <QString>
@@ -11,6 +12,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <vector>
 
@@ -28,7 +30,19 @@ enum class SessionFile : std::uint8_t
 
 class SessionFiles;
 
-/// A file that is being read to open it. Until this is destroyed, the file in its place is an original.
+/// A file that was found to open it, but whose contents are not known. Both its place and the file itself count: a renamed
+/// file keeps its identity, size and time. Without a stamp, it is only found in its place.
+struct UnreadFile
+{
+    QString place;
+    std::optional<LocalFileStamp> stamp{};
+
+    bool operator==(const UnreadFile&) const = default;
+};
+/// This asks the file system.
+[[nodiscard]] UnreadFile unreadFile(const QString& path);
+
+/// A file that is being read to open it. Until this is destroyed, it is an original, also under a new name.
 class OpeningFile
 {
   public:
@@ -38,6 +52,8 @@ class OpeningFile
     OpeningFile& operator=(const OpeningFile&) = delete;
     OpeningFile(OpeningFile&&) = delete;
     OpeningFile& operator=(OpeningFile&&) = delete;
+    /// What was read from it. Then its contents count too, as for an opened file.
+    void read(const KnownTarget& file);
 
   private:
     std::shared_ptr<SessionFiles> m_Files;
@@ -59,9 +75,8 @@ class SessionFiles
     void closed(const QUuid& source);
     /// Files that were opened but belong to no source, as a tabset. They are originals until the session ends.
     void openedForSession(const std::vector<KnownTarget>& files);
-    /// The same if only the name is known. Then only the file in this place counts, and not one that was moved away. It
-    /// adds nothing if a state of the file in this place is known already.
-    void openedForSession(const QString& path);
+    /// The same if its contents are not known. Without a stamp, it adds nothing if more is known of the file in this place.
+    void openedForSession(const UnreadFile& file);
 
     /// How many states of files are kept that no open source has. For tests.
     [[nodiscard]] std::size_t closedOriginals() const;
@@ -70,7 +85,7 @@ class SessionFiles
     [[nodiscard]] SessionFile check(const QString& path, const std::atomic_bool* cancelled = nullptr) const;
     /// Another number than before if `check` could have another answer because of the session itself.
     [[nodiscard]] std::uint64_t generation() const;
-    /// A writer keeps this from its last `generation` until it has replaced the file. Meanwhile, no worker begins to read a
+    /// A writer keeps this from its last `generation` until `saved`, after it has replaced the file. Meanwhile, no worker begins to read a
     /// file to open it (OpeningFile). So an open reads the file either before the writer looks, and then the file is
     /// refused, or after the replacement.
     [[nodiscard]] std::shared_lock<std::shared_mutex> replacing();
@@ -84,7 +99,8 @@ class SessionFiles
     struct Opening
     {
         const OpeningFile* owner;
-        QString place;
+        UnreadFile file;
+        std::optional<KnownTarget> read;
     };
     struct Source
     {
@@ -100,9 +116,10 @@ class SessionFiles
     mutable std::mutex m_Mutex;
     std::vector<Source> m_Sources;
     std::vector<KnownTarget> m_Originals; ///< Of no open source. Each state of a file is there once.
-    QStringList m_OriginalNames;          ///< The same, if only the name is known.
+    std::vector<UnreadFile> m_Unread;     ///< The same, if the contents are not known.
     std::vector<Opening> m_Openings;
-    std::shared_mutex m_Replacements; ///< Taken before m_Mutex.
+    /// Taken before the other locks. Only a worker waits for it, because only OpeningFile takes it alone.
+    std::shared_mutex m_Replacements;
     std::uint64_t m_Generation = 0;
     SaveTargets m_Written; ///< It has a lock of its own.
 };

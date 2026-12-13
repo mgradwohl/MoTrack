@@ -185,7 +185,8 @@ struct TrackerSaveOptions
 /// companion and no recovery record. A document is written as .trk, and one from an archive as .trz. It changes no session,
 /// and `files` only remembers what was written.
 /// Worker only. `files` is asked before any work and again directly before the replacement. `cancelled` counts until then.
-/// The observer gets StandardPrepared and, after the replacement, StandardSaved.
+/// The observer gets StandardPrepared and, directly after the replacement, StandardSaved. Then no file can begin to open
+/// (SessionFiles::replacing), so it must not wait for that.
 [[nodiscard]] TrackerSaveResult writeTrackerFile(const QString& path,
                                                  const WorkspaceDocument& document,
                                                  const QString& mediaProjectPath,
