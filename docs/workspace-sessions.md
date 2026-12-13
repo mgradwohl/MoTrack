@@ -424,7 +424,7 @@ never describes newer content than what was opened. After a save, it comes from 
     writer would accept consent here, but the window does not offer it: it cannot say whose work would be lost.
 
   The agreement is for one save. If the file changes while the question is open, the window asks again. `saveWorkspace`
-  and `saveTrackerProject` themselves never ask: they fail and say why in the status bar.
+  itself never asks: it fails and says why in the status bar.
 - **What is compared.** Only the content. Writing the same bytes or a new time is no change. The session's own path
   counts through links and other spellings, also if a link leads to another file now. Save As to a file that the session
   never opened or saved compares nothing, as the file dialog has asked already. After Save As, the session still knows
@@ -449,7 +449,7 @@ never describes newer content than what was opened. After a save, it comes from 
   default. If the save goes to other files, it replaces nothing of that work, and the ordinary question stays.
 - **The windows no longer save pairs or finish them** ([#469](https://github.com/mgradwohl/MoTrack/issues/469)), so the
   questions above are gone. The session and the library still have the code, until
-  [#470](https://github.com/mgradwohl/MoTrack/issues/470) removes it. If a save finds a recovery record, it writes nothing
+  [#471](https://github.com/mgradwohl/MoTrack/issues/471) removes it. If a save finds a recovery record, it writes nothing
   and says to use another name.
 
 This is no lock against other programs. One that writes between the last comparison and the replacement, which is one

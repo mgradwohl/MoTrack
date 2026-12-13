@@ -1555,7 +1555,7 @@ bool WorkspaceWindow::revertDocument(QUuid document)
     auto& session = context->session();
     if (!session.canRestoreSavedDocument(document))
     {
-        statusBar()->showMessage(tr("Cannot revert while a save is pending or the saved files need recovery or a fresh paired save."));
+        statusBar()->showMessage(tr("Cannot revert while a save is pending."));
         return false;
     }
     setBusy(true);

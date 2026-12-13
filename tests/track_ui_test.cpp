@@ -350,7 +350,7 @@ TEST(TrackUi, AFamilyAllowsWhatTheEnablementTableSays)
     }
 }
 
-TEST(TrackUi, ARowSaysThatADeletedTargetBlocksExport)
+TEST(TrackUi, ARowSaysThatItsTargetWasDeleted)
 {
     Owner owner(mixed());
     TrackListModel rows;

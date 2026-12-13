@@ -185,6 +185,26 @@ TEST_F(SaveConflictQuestion, AChangeWhileTheQuestionIsOpenIsAskedAboutAgain)
     EXPECT_TRUE(window.isWindowModified());
 }
 
+TEST_F(SaveConflictQuestion, AnAnswerDoesNotCountForAProjectOpenedWhileTheQuestionWasOpen)
+{
+    ASSERT_TRUE(QFile::copy(path("native.motrack"), path("other.motrack")));
+    motrack::MainWindow window;
+    ASSERT_NO_FATAL_FAILURE(open(window, "native.motrack"));
+    changeOutside(path("native.motrack"));
+    const auto kept = bytes(path("native.motrack"));
+    const auto other = bytes(path("other.motrack"));
+    Answers answers({QMessageBox::Yes});
+    answers.whileOpen = [&]
+    {
+        ASSERT_NO_FATAL_FAILURE(open(window, "other.motrack"));
+    };
+    EXPECT_FALSE(window.saveCurrentWorkspace());
+    EXPECT_EQ(answers.texts, QStringList{CHANGED});
+    EXPECT_EQ(bytes(path("native.motrack")), kept);
+    EXPECT_EQ(bytes(path("other.motrack")), other);
+    EXPECT_TRUE(window.isWindowModified());
+}
+
 TEST_F(SaveConflictQuestion, SaveAsKeepsTheOtherWork)
 {
     motrack::MainWindow window;

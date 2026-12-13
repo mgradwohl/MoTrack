@@ -126,6 +126,7 @@
     <message><source>%1 is next to this Tracker file and may have newer work. Which one do you want to open?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此 Tracker 檔案旁邊有 %1，其中可能有較新的工作。您要開啟哪一個？</translation></message>
     <message><source>Open %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">開啟 %1</translation></message>
     <message><source>Saved projects keep them unchanged; their names may show the author's folder or user names.</source><translation type="unfinished"></translation></message>
+    <message><source>Cannot revert while a save is pending.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">儲存尚待完成時，無法還原。</translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>

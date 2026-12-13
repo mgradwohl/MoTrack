@@ -126,6 +126,7 @@
     <message><source>%1 is next to this Tracker file and may have newer work. Which one do you want to open?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Поруч із цим файлом Tracker є %1, у якому може бути новіша робота. Який файл відкрити?</translation></message>
     <message><source>Open %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Відкрити %1</translation></message>
     <message><source>Saved projects keep them unchanged; their names may show the author's folder or user names.</source><translation type="unfinished"></translation></message>
+    <message><source>Cannot revert while a save is pending.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Неможливо скасувати зміни, поки триває збереження.</translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>

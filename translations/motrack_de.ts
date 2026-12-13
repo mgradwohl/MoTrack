@@ -865,6 +865,11 @@
         <source>Saved projects keep them unchanged; their names may show the author's folder or user names.</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>Cannot revert while a save is pending.</source>
+        <translatorcomment>Machine translation; review before marking finished.</translatorcomment>
+        <translation type="unfinished">Zurücksetzen ist nicht möglich, solange ein Speichervorgang aussteht.</translation>
+    </message>
 </context>
 
 <context>

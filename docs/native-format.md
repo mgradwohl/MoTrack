@@ -1612,12 +1612,6 @@ A group keeps these limits after its damaged member is replaced with a whole one
   shares were not tested. If MoTrack cannot tell that an existing file is different, it refuses to replace it, which
   can also refuse a file that is not the original.
 
-**A related limit of paired saves, also for undamaged projects:** before MoTrack replaces a `.motrack` companion
-that nobody chose, it asks. It looks for the companion when the user chooses the Tracker file, and the save records
-both files a little later. A companion that another program creates between these two steps is replaced without a
-question, unless it is protected. If one appears after both files were recorded and before the save replaces
-anything, the save stops.
-
 **Time and space.** Protecting a file reads it three more times: to hash it, to compare it, and to hash it again. It
 extracts nothing, so it needs no temporary space. These times are for one project with a 500 MiB archive, close to
 the 512 MiB limit for extracted members. It ran in a debug build on one Linux PC with an SSD, and most of the file
