@@ -43,13 +43,14 @@ inline quint32 crcOf(const QByteArray& bytes)
 }
 
 /// A seekable file in memory. Only some pieces are stored, and all other bytes are 0. So it can be larger than 4 GiB on
-/// every platform. It counts the reads, and can do something at each one.
+/// every platform. It counts the reads and their bytes, and can do something at each one.
 class SparseDevice final : public QIODevice
 {
   public:
     std::map<qint64, QByteArray> pieces;
     qint64 length = 0;
     int reads = 0;
+    qint64 bytesRead = 0;
     std::function<bool(int)> onRead; ///< Gets the number of the read, from 1. False makes it fail.
     bool sequential = false;
 
@@ -84,6 +85,7 @@ class SparseDevice final : public QIODevice
         {
             return 0;
         }
+        bytesRead += count;
         std::memset(data, 0, static_cast<std::size_t>(count));
         auto piece = pieces.upper_bound(start);
         if (piece != pieces.begin())

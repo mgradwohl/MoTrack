@@ -1952,8 +1952,23 @@ opens on its own:
   media, because opening the project again can succeed.
 
 **Protection must not read gigabytes.** Version 7 reads a protected file three more times. For version 8, the protection
-covers the directory, `project.json` and the archives in this way, and the media only by its records. A destination that
-cannot be told apart is refused, as today.
+covers the directory, `project.json` and the archives in this way, and the media only by its records
+(`protectNativeFile`):
+
+- It compares the size of the file, the save ID, the name, size and CRC-32 of each entry, `project.json`, and the content
+  of each archive. **So two files that differ only in the content or the headers of their media count as the same, and
+  neither replaces the other.** That is safe, and a protected file is also found after more of its media is damaged. The
+  positions and the unused fields of the ZIP do not count either. An archive with a wrong header counts as "its header is
+  wrong", because nobody knows where it starts.
+- **The file must still be the one that was opened.** The reader keeps what it read (`NativeSources::contents`), and the
+  protection starts only if the file still matches it. An archive that was not read then is not compared. So damaged media
+  that is found much later can start the protection too. If the file does not match, another program changed it: it is not
+  protected, and the window says that it changed. Damage to more of the media does not count as a change here.
+- A destination that cannot be told apart is refused, as today. So is every other existing file that has the same size
+  and that the system cannot read.
+- If the system cannot read an archive again, the file cannot be protected, and the project does not open.
+- All other files are protected and compared by all of their bytes, as today. That includes a file with a damaged
+  directory, which never opens.
 
 ### Saving
 
@@ -1994,7 +2009,9 @@ file. Remote media is never downloaded for a copy. It counts as missing.
    the drive.
 4. **This is the last point where the student can cancel.**
 5. **Check that the target is still the file that this project was opened from or last saved to**
-   ([#255](https://github.com/mgradwohl/MoTrack/issues/255)): the same checksum, save ID and media records. If it is
+   ([#255](https://github.com/mgradwohl/MoTrack/issues/255)): the same checksum, save ID and media records. The
+   comparison of a [protected file](#damaged-sources) can do this without reading media (`matchNativeContents`), but an
+   archive that was not read before makes the answer uncertain. If it is
    not, or that is uncertain, the save stops and asks: replace it, save elsewhere or cancel. "Replace" starts the checks
    again. The permit is never held while the window waits for an answer. Directly before the next step, the path must
    still lead to the checked file. The process holds its `ReplacementPermit` from here to step 7.
@@ -2125,7 +2142,7 @@ the student.
 | Step | Content | After |
 | --- | --- | --- |
 | 1 | #481: name the newer version for unknown entries (done) | — |
-| 2 | Version 8's envelope and container, with all checks, and protection. No command writes it. The container's reader (2a), the envelope (2b) and the reader of all sources (2c) are done. The protection is not: 2c only says whether a file needs it | 1 |
+| 2 | Version 8's envelope and container, with all checks, and protection. No command writes it. The container's reader (2a), the envelope (2b) and the reader of all sources (2c) are done, and so is the protection (2d). No window uses them yet | 1 |
 | 3 | The media source for movies and images, with block checks and damaged media. The source, and the readers that use it (3a), are done. The windows, the worker's switch to a new version, the reuse of the index and the protection are not (3b) | 2 |
 | 4 | #255's [check for today's saves](workspace-sessions.md#files-that-changed) (done, without the window's question) | — |
 | 5 | The writer, with the replacement on each kind of drive, confirmation and leftovers. No command uses it | 2, 3, 4 |
