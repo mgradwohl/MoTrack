@@ -540,7 +540,7 @@ TEST(NativeLeftovers, EveryCharacterOfTheNameSurvives)
 #ifdef Q_OS_WIN
     names.push_back("half " + QString(QChar(0xd83d)));
 #else
-    names.push_back(R"(back\slash "quoted")");
+    names.emplace_back(R"(back\slash "quoted")");
 #endif
     for (std::size_t i = 0; i < names.size(); ++i)
     {
@@ -1234,7 +1234,7 @@ TEST(NativeLeftovers, AKilledSaveIsFoundAtEveryMoment)
 TEST(NativeLeftovers, ASaveThatIsKilledWhileItWritesLeavesAnIncompleteFile)
 {
     Project project;
-    writeBytes(project.picture, QByteArray(3 * 1024 * 1024, 'p'));
+    writeBytes(project.picture, QByteArray(qsizetype{3} * 1024 * 1024, 'p'));
     Child child;
     child.save(project, QString::number(5 * 512 * 1024), "writing");
     ASSERT_TRUE(child.process.waitForFinished(30'000));

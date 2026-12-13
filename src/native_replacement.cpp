@@ -683,7 +683,12 @@ class NativeSaver
         const auto path = detail::leftoverRecordPath(m_Path);
         if (!m_Recorded.isEmpty() && (m_NameIsForeign || m_Calls.present(QDir(m_Folder).filePath(m_Recorded)) == std::optional(false)))
         {
-            std::ignore = detail::forgetLeftover(m_Calls, m_Path, m_Recorded);
+            try
+            {
+                std::ignore = detail::forgetLeftover(m_Calls, m_Path, m_Recorded);
+            }
+            catch (const std::exception&) // NOLINT(bugprone-empty-catch) The save is finished, whatever happens here.
+            {}
         }
         m_Report.leftoverRecord = m_Calls.present(path) != std::optional(false) ? path : QString();
     }
