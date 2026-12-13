@@ -42,7 +42,7 @@ struct ArchiveRecord
 enum class MediaDamage : std::uint8_t
 {
     None,
-    Record, ///< The digest or the block table is wrong. `blocks` is then empty, so no block passes its check.
+    Record, ///< The digest and the block table do not match, so one of them is wrong. Trust neither alone.
     Entry   ///< The record is right, but `media/<n>` has no `dataPosition`.
 };
 
@@ -50,8 +50,8 @@ enum class MediaDamage : std::uint8_t
 struct MediaRecord
 {
     qint64 size = 0;      ///< In bytes.
-    QByteArray digest;    ///< The identity of the media. Empty if it is unknown, because the file has no valid one.
-    QByteArray blocks;    ///< The SHA-256 of each block, one after the other. Empty with `missing`.
+    QByteArray digest;    ///< The identity of the media, unless `damage` is `Record`. Empty if it is unknown.
+    QByteArray blocks;    ///< The SHA-256 of each block, one after the other. Empty with `missing`, or if it is not a table.
     bool missing = false; ///< The media was left out because it was damaged. The file has no entry for it.
     MediaDamage damage = MediaDamage::None;
 
@@ -63,7 +63,8 @@ struct EnvelopeExperiment
 {
     QUuid id;
     QString member; ///< Exactly as stored, so compare it with `archiveMemberKey`. Empty for a standalone document.
-    /// The version-7 body without `format`, `version` and `checksum`, and without `stored` in its `media`.
+    /// The version-7 body without `format`, `version` and `checksum`, and without `stored` in its `media`. The decoder of
+    /// version 7 needs the first two.
     QJsonObject body;
     /// For each of the document's references, the index of its media record. Nothing if the media is linked or in the
     /// archive.
@@ -121,7 +122,8 @@ struct EnvelopeContents
 ///   source;
 /// - that `stored` has one index for each of the document's references, and that these are names without a folder.
 ///   Otherwise only the source stops;
-/// - `usesEveryMediaRecord`, but only if every document could be read. Otherwise the file is refused;
+/// - `usesEveryMediaRecord`, but only if the checksum matches and every document could be read. Then an unused record
+///   refuses the file. Otherwise it is only a sign of damage, and a save to another file leaves it out;
 /// - each block of the media when it is read, with `matchesMediaBlock`.
 [[nodiscard]] EnvelopeContents
 readNativeEnvelope(const QByteArray& json, const ContainerDirectory& directory, const std::atomic_bool* cancelled = nullptr);
@@ -140,7 +142,10 @@ readNativeEnvelope(const QByteArray& json, const ContainerDirectory& directory, 
 /// The identity of a media file, from its size and the SHA-256 of each block. Throws ProjectError when cancelled.
 [[nodiscard]] QByteArray mediaDigest(qint64 size, QByteArrayView blocks, const std::atomic_bool* cancelled = nullptr);
 
-/// Whether `bytes` are the whole block with this index, from 0. Always false for media without a right block table.
+/// The record of the same media when a save leaves it out. Its digest is unknown if it could be the wrong part.
+[[nodiscard]] MediaRecord mediaLeftOut(const MediaRecord& media);
+
+/// Whether `bytes` are the whole block with this index, from 0. Always false if the record is damaged.
 [[nodiscard]] bool matchesMediaBlock(const MediaRecord& media, qint64 index, QByteArrayView bytes);
 
 } // namespace motrack

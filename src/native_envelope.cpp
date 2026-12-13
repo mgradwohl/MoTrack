@@ -64,7 +64,8 @@ std::optional<std::string> unknownKey(const QJsonObject& object, std::initialize
     {
         if (!std::ranges::contains(allowed, key.key()))
         {
-            return key.key().toStdString();
+            constexpr qsizetype LONGEST = 80; // It can be as long as the file.
+            return key.key().left(LONGEST).toStdString();
         }
     }
     return std::nullopt;
@@ -218,7 +219,6 @@ MediaRecord readMediaRecord(const QJsonValue& value, const std::atomic_bool* can
     if (record.digest.isEmpty() || record.blocks.isEmpty() || mediaDigest(record.size, record.blocks, cancelled) != record.digest)
     {
         record.damage = MediaDamage::Record;
-        record.blocks.clear();
     }
     return record;
 }
@@ -699,9 +699,18 @@ QByteArray mediaDigest(qint64 size, QByteArrayView blocks, const std::atomic_boo
     return digest.result();
 }
 
+MediaRecord mediaLeftOut(const MediaRecord& media)
+{
+    return {.size = media.size,
+            .digest = media.damage == MediaDamage::Record ? QByteArray() : media.digest,
+            .blocks = {},
+            .missing = true,
+            .damage = MediaDamage::None};
+}
+
 bool matchesMediaBlock(const MediaRecord& media, qint64 index, QByteArrayView bytes)
 {
-    if (index < 0 || index >= media.blocks.size() / MEDIA_HASH_BYTES)
+    if (media.damage == MediaDamage::Record || index < 0 || index >= media.blocks.size() / MEDIA_HASH_BYTES)
     {
         return false;
     }

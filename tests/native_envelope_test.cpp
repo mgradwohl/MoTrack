@@ -470,6 +470,24 @@ TEST(NativeEnvelope, AWrongEnvelopeRefusesTheFile)
     expectContains(readRefusal(motrack::detail::sealEnvelopeJson(twice), directoryOf(sample())), "two checksums");
 }
 
+TEST(NativeEnvelope, AMessageHasOnlyTheStartOfALongKey)
+{
+    auto root = objectOf(motrack::writeNativeEnvelope(sample()));
+    root.insert(QString(100'000, 'k'), 1);
+    std::string message;
+    try
+    {
+        const auto json = motrack::detail::sealEnvelopeJson(motrack::detail::nativeJson(root));
+        static_cast<void>(motrack::readNativeEnvelope(json, directoryOf(sample())));
+    }
+    catch (const motrack::ProjectError& error)
+    {
+        message = error.what();
+    }
+    expectContains(message, "unknown key \"kkk");
+    EXPECT_LT(message.size(), 200U);
+}
+
 TEST(NativeEnvelope, AWrongDocumentStopsOnlyItsSource)
 {
     const auto undefined = QJsonValue(QJsonValue::Undefined);
@@ -566,7 +584,6 @@ TEST(NativeEnvelope, WrongMediaDamagesOnlyItself)
         const auto& media = contents.envelope.media;
         EXPECT_EQ(contents.checksum, ChecksumResult::Matches);
         EXPECT_EQ(media[index].damage, MediaDamage::Record);
-        EXPECT_TRUE(media[index].blocks.isEmpty());
         EXPECT_EQ(media[index].size, sample().media[index].size);
         EXPECT_EQ(media[index].missing, sample().media[index].missing);
         EXPECT_FALSE(motrack::matchesMediaBlock(media[index], 0, mediaBytes(300'000).first(motrack::MEDIA_BLOCK_BYTES)));
@@ -645,6 +662,37 @@ TEST(NativeEnvelope, MediaThatWasLeftOutCanHaveAnUnknownDigest)
     two.media.push_back(two.media[1]);
     two.sources.front().experiments.front().stored = std::vector{0, 1, 2};
     expectRoundTrip(two);
+}
+
+TEST(NativeEnvelope, NewWorkCanBeSavedWithoutDamagedMedia)
+{
+    // One wrong digit in the digest, the digest of the other media, a wrong table, and a wrong local header.
+    auto envelope = sample();
+    envelope.media = {recordOf("one"), recordOf("two")};
+    const auto right = QString::fromLatin1(envelope.media[0].digest.toHex());
+    auto wrong = right;
+    wrong[5] = right[5] == '0' ? '1' : '0';
+    const auto other = QString::fromLatin1(envelope.media[1].digest.toHex());
+    const auto otherTable = QString::fromLatin1(envelope.media[1].blocks.toHex());
+    const QJsonValue root = objectOf(motrack::writeNativeEnvelope(envelope));
+    for (const auto& [key, value] : {std::pair{"digest", wrong}, {"digest", other}, {"blocks", otherTable}, {"blocks", QString()}})
+    {
+        const auto json =
+            motrack::detail::sealEnvelopeJson(motrack::detail::nativeJson(changed(root, {"media", "0", key}, value).toObject()));
+        auto contents = motrack::readNativeEnvelope(json, directoryOf(envelope)).envelope;
+        ASSERT_EQ(contents.media[0].damage, MediaDamage::Record);
+        EXPECT_FALSE(motrack::matchesMediaBlock(contents.media[0], 0, "one"));
+        contents.media[0] = motrack::mediaLeftOut(contents.media[0]);
+        EXPECT_TRUE(contents.media[0].missing);
+        EXPECT_TRUE(contents.media[0].digest.isEmpty()); // It could be the wrong part.
+        expectRoundTrip(contents);
+    }
+    auto directory = directoryOf(envelope);
+    directory.media[0].dataPosition.reset();
+    auto contents = motrack::readNativeEnvelope(motrack::writeNativeEnvelope(envelope), directory).envelope;
+    contents.media[0] = motrack::mediaLeftOut(contents.media[0]);
+    EXPECT_EQ(contents.media[0].digest, envelope.media[0].digest); // The record is right.
+    expectRoundTrip(contents);
 }
 
 TEST(NativeEnvelope, TheDirectoryMustHaveTheSameContent)

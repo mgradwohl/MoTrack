@@ -1815,12 +1815,14 @@ For stored media, the document's `references` hold only the original file names,
 those into an archive keep version 7's paths and rules, and a save rebases links as today. The name is the hint for
 FFmpeg and Qt's image readers, and the suggestion for **Save the media as a file…**. Two references with the same size
 and digest share one record, also from different experiments, and keep their own names. A record that no document uses
-is refused, but only if every document could be read.
+refuses the file, but only if the checksum matches and every document could be read. Otherwise one wrong index would do
+the same, so the file opens unverified, and a save to another file leaves the unused media out.
 
 **Checksum.** The form is version 7's, with `MoTrack native checksum 2` and a line feed, and then `B`. `B` has the size
 and SHA-256 of every archive, and the size, digest and block table of every media file, so nothing else is needed. It
-does not prove that the media is unchanged: reading gigabytes before a project opens would take too long. **The media is
-checked block by block when it is read.**
+does not prove that the media is unchanged: reading gigabytes before a project opens would take too long. The CRC-32 of
+`project.json` in the ZIP is not checked, because this checksum says more, and a wrong one does not refuse the file.
+**The media is checked block by block when it is read.**
 
 ### Limits
 
@@ -1882,12 +1884,15 @@ reused across saves, and between experiments with the same media and decoder set
 - **The damaged file is protected from the moment the damage is found,** when it opens, is read or is saved, until the
   project is closed. So a repaired project, and one without the damaged media, is saved to another file.
 - **The student can choose a file to replace the damaged media** only if its size and digest are the same. Any other
-  file is refused. The next save stores it again.
+  file is refused. The next save stores it again. If the digest and the block table do not match, one of them is wrong.
+  The stored media is then still right if it matches either one completely, and so is a replacement.
 - **New work can always be saved.** A normal save stops at a damaged block. The window then also offers to save without
-  the damaged media, to another file. The whole media file is left out, its record stays with `missing`, and all marks,
-  times and results are kept. The window says this clearly, and each time that such a file opens. Later saves keep the
-  record. The same media can be added again later, as above. **Save a portable copy…** is refused until then, as for any
-  missing media. If sources with and without the media are saved together, the stored media is used for both.
+  the damaged media, to another file. The whole media file is left out, its record stays with `missing`, without its
+  digest if that could be the wrong part, and all marks, times and results are kept. If the digest is unknown, the same
+  media can be added again only with a question, because nothing can prove that it is the same. The window says this
+  clearly, and each time that such a file opens. Later saves keep the record. The same media can be added again later,
+  as above. **Save a portable copy…** is refused until then, as for any missing media. If sources with and without the
+  media are saved together, the stored media is used for both.
 
 ### Damaged sources
 
