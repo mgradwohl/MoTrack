@@ -1707,8 +1707,9 @@ export after a version-7 save and reopen) cover the rules above.
 JSON of the [envelope](#envelope) (`src/native_envelope.hpp`), and the reader that opens every source of a file
 (`src/native_sources.hpp`). The movie reader, the index and the image reader can read media from inside such a file
 (`src/stored_media.hpp`). The content of a file can be written into an open temporary file and checked
-(`src/native_file_writer.hpp`), but nothing replaces a file with it. No window uses any of this yet.**
-No build writes version 8, and this one refuses it. It is the design for one
+(`src/native_file_writer.hpp`), and a file can be replaced with it safely (`src/native_replacement.hpp`). No command or
+window uses any of this yet.**
+No command writes version 8, and this one refuses it. It is the design for one
 portable `.motrack` with its media ([#467](https://github.com/mgradwohl/MoTrack/issues/467)) and for several experiments
 in one `.motrack` ([#468](https://github.com/mgradwohl/MoTrack/issues/468)). The measurements and the discussion behind
 it are in #467. "Measured" means only the platform, drive and case of that result.
@@ -2062,6 +2063,31 @@ file. Remote media is never downloaded for a copy. It counts as missing.
    have changed the file.
 8. **Confirm the save** ([below](#confirming-a-save)), and let every reader switch to the new file.
 
+**As built (`saveNativeFile`),** steps 1 to 8 are one function for the save worker, without the switch of the readers and
+without the record of [leftovers](#leftovers). It asks nothing: its report says what happened, and a conflict can be passed
+back as consent. Each call of the system is behind a small interface (`src/native_replacement_calls.hpp`), so that tests
+can let it fail, or let another program act before and after it. What the design left open:
+
+- **The target is opened on every system,** and opened and looked at again in step 5. Until then, its identity cannot go
+  to another file, which matters on FAT. Its number of links is only checked on Windows, because NFS can keep the link of
+  an open file.
+- **The comparison never reads media.** If a session knows only the checksum of the whole file, as from today's saves, it
+  reads the whole file. Where the drive gives no identity or time, step 5 reads it once more while it holds the permit.
+- **An existing file that the session does not know** is only replaced if the student chose its name, or agreed to exactly
+  this file, and only if it stays the same during the save. Today's saves do not check that. A target that appears during
+  the save is always a conflict, also with consent, and the repeated save starts from the beginning.
+- **Media is read back** if the save has stored media and the target exists, or if the session knows that it existed. This
+  can be more than needed, because the media can also come from another file.
+- **A complete temporary file is deleted only if the caller says that the session still has the changes.** Otherwise the
+  report says where it is. An unfinished one is always deleted. If nobody can say that a file is the one of this save,
+  it stays, and the report names it.
+- **On Linux and macOS, the new file gets the rights (mode) of the old one,** as today, and is private until then. Owner,
+  access lists and attributes are not copied.
+- If a rename reports an error but the names or the content show that it worked, it counts as done. If the temporary name
+  is gone and nobody can say what the target is, the result is "unclear" and never "nothing was replaced". The next save
+  then accepts both the old file and its own.
+- A temporary file that could still be there is always named, also if it could not be checked.
+
 The first error is kept with its cause when it happens. Measured on Linux: after a failed write, `QSaveFile` only said
 "Unknown error" at the end.
 
@@ -2073,11 +2099,18 @@ which of these ways is used:
 
 - Without deletion on close, or where it cannot be turned off again, MoTrack uses an ordinary temporary file, with the
   rules for [leftovers](#leftovers). Otherwise, closing the handle could delete the complete new file.
+- As built, the small files of step 1 also show whether the calls do what they say: a file must still be there after its
+  deletion on close was turned off and it was closed, and a rename must really refuse an existing name. **Which errors
+  mean "not supported" is an assumption on Windows** (1, 50 and 87) **and macOS** (`ENOTSUP`, and `EINVAL` and `ENOTTY` for
+  `F_FULLFSYNC`). On Linux they are the ones of the man pages. Any other error stops the save.
 - Without the POSIX rename on Windows, no handle may have the target open, also not MoTrack's own from step 1
   (measured). So, in this order: turn off the deletion on close, if it is used; give back the permit; close the readers
   and wait for them; take the permit again and repeat step 5; close the target's handle; and replace it with the plain
   rename by handle (`FileRenameInfo`). The temporary file's handle stays open, so nobody can change the checked file.
   The number of links cannot be checked then, and the gap below is larger. The window shows the same frame afterwards.
+  As built, the deletion on close is turned off later, directly before the rename. So a crash while MoTrack waits for its
+  readers leaves nothing, unless a rename was tried before: after a blocked one, the deletion is already off, and the
+  complete temporary file stays.
 - If that does not work either, MoTrack also closes the temporary file and calls `MoveFileEx`. Now the temporary file
   can be changed in the gap too, so step 7 opens the new file and checks its content again, with every block of its
   media.
@@ -2120,12 +2153,18 @@ A save has succeeded when the new file has replaced the old one and the checks h
 to write the folder to the drive, where the system can do that.
 
 - **Not supported:** the save counts as saved, as today. Which errors mean this is measured on each system. An unknown
-  error never counts as "not supported".
+  error never counts as "not supported". As built, MoTrack does not ask on Windows, because no call for it was measured
+  there. If the user may save in a folder but not open it, the save counts as saved, with "not possible" as the reason. On Linux, a folder sync worked on ext4, tmpfs, ramfs and overlayfs.
 - **A real error:** the new file stays and nothing is undone. The window says that the project was saved but that the
   drive could not confirm it, and the project stays marked as changed until a later save is confirmed. The new file is
   still the one that the next save expects at the target, so that save does not report a foreign change.
 
 ### Leftovers
+
+**Not implemented yet.** Until then, a save whose process is killed leaves its temporary file, and nothing finds it: on
+Linux and macOS always, and on Windows where the drive has no deletion on close, or after it was turned off. A crash during
+step 1 can leave up to two files of 30 bytes, and one between the two steps of a new target without its own rename leaves
+an empty target.
 
 A crash can leave a temporary file of several GB. It has a random name of plain ASCII letters and digits, without the
 project's name. A small record next to the target, `<target name>.motrack-leftover.json`, names the target and lists
@@ -2175,7 +2214,7 @@ the student.
 | 2 | Version 8's envelope and container, with all checks, and protection. No command writes it. The container's reader (2a), the envelope (2b) and the reader of all sources (2c) are done, and so is the protection (2d). No window uses them yet | 1 |
 | 3 | The media source for movies and images, with block checks and damaged media. The source, and the readers that use it (3a), are done. The windows, the worker's switch to a new version, the reuse of the index and the protection are not (3b) | 2 |
 | 4 | #255's [check for today's saves](workspace-sessions.md#files-that-changed) and its question (done) | — |
-| 5 | The writer. No command uses it. The content of a file and its check (5a) are done. The temporary file, the replacement on each kind of drive, confirmation and leftovers (5b) are open | 2, 3, 4 |
+| 5 | The writer. No command uses it. The content of a file and its check (5a), the temporary file, the replacement and the confirmation are done. Leftovers, the switch of the readers and the tests on exFAT, FAT, APFS and network drives (5b) are open | 2, 3, 4 |
 | 6 | The set of sources in the workspace session ([several experiments](workspace-sessions.md#several-experiments-in-one-motrack-design)) | 2 |
 | 7 | **Save the media as a file…** (the copy; its command comes with step 8) | 3 |
 | 8 | The commands and texts, with [#469](https://github.com/mgradwohl/MoTrack/issues/469) (motrackWindows) | 5, 6, 7 |
@@ -2218,9 +2257,12 @@ depend on the drive run on ext4, NTFS and APFS, and not only on `tmpfs`.
 - **Checking a file through the handle that wrote it** (step 3 of a save) works on Linux, also with a file of 1 GiB. It
   is not measured on Windows and macOS.
 - **Nothing is measured on macOS.** On Linux, the rename during playback is open. A full disk was tried there on `tmpfs`: the
-  writer says so and empties the temporary file. On Windows, MoTrack's real readers, large files and the rights and
+  writer says so, the old file stays, and the temporary file is gone. On Windows, MoTrack's real readers, large files and the rights and
   attributes of the replaced file are open.
-- **Network and cloud folders and power cuts are not tested.** FAT and exFAT must be, before the writer merges.
+- **Network and cloud folders and power cuts are not tested.** FAT and exFAT must be, before the writer merges. To
+  measure a drive, run `.\tools\drive-test.ps1 E:` on Windows, or `motrack_corpus_probe --drive-report <folder>` on Linux
+  and macOS. It prints what each call answers, with the error numbers, and the results of whole saves. It writes only into
+  a new folder there, and removes it.
 - **Media that can never be read:** the writer refuses media and Tracker files that the system could not read, because
   that is no proof of damage. If the error stays, no save of that project would be possible, also to another file. But
   [new work can always be saved](#damaged-media). So step 5 must offer, after another failed try, to save without that
