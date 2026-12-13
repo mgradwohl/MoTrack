@@ -29,6 +29,8 @@ namespace motrack
 /// sameLocalFile and tabsetIdentityKey both use it. An id names a file only while it exists: a later file can get the
 /// id of a deleted one, so a stored identity must not stand alone for a file that may have gone since.
 [[nodiscard]] std::optional<QString> localFileIdentity(const QString& path);
+/// The same for the file that is open, also if its path leads to another file by now.
+[[nodiscard]] std::optional<QString> localFileIdentity(const QFileDevice& open);
 /// Which file this is and when it last changed, as the file system says without reading it. Times are in the units of the
 /// platform and only comparable with each other.
 struct LocalFileStamp
@@ -71,4 +73,11 @@ equivalentFiles(const std::optional<QString>& first, const std::optional<QString
 /// Compare existing file identities using the actual filesystem, preserving distinct case/Unicode spellings.
 /// Missing paths compare by their absolute spelling; callers resolve directory aliases first.
 [[nodiscard]] bool sameLocalFile(const QString& first, const QString& second);
+
+namespace detail
+{
+/// Only for tests: with true, every drive answers as a network drive that gives id 0 for each file. So no file has an
+/// identity or a stamp, and the file system takes any two existing files for the same one.
+void hideFileIdentities(bool hide) noexcept;
+} // namespace detail
 } // namespace motrack

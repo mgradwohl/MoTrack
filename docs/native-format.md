@@ -1706,8 +1706,10 @@ export after a version-7 save and reopen) cover the rules above.
 **Only a reader of the [container](#container) exists (`src/native_container.hpp`), the code that reads and makes the
 JSON of the [envelope](#envelope) (`src/native_envelope.hpp`), and the reader that opens every source of a file
 (`src/native_sources.hpp`). The movie reader, the index and the image reader can read media from inside such a file
-(`src/stored_media.hpp`). No window uses any of this yet.**
-No build writes version 8, and this one refuses it. It is the design for one
+(`src/stored_media.hpp`). The content of a file can be written into an open temporary file and checked
+(`src/native_file_writer.hpp`), and a file can be replaced with it safely (`src/native_replacement.hpp`). No command or
+window uses any of this yet.**
+No command writes version 8, and this one refuses it. It is the design for one
 portable `.motrack` with its media ([#467](https://github.com/mgradwohl/MoTrack/issues/467)) and for several experiments
 in one `.motrack` ([#468](https://github.com/mgradwohl/MoTrack/issues/468)). The measurements and the discussion behind
 it are in #467. "Measured" means only the platform, drive and case of that result.
@@ -1819,7 +1821,12 @@ every system can have, with the rules for [archive members](#unsafe-and-non-proj
 UTF-8, and none of the characters U+007F to U+009F, or of those that change the direction of text (U+061C, U+200E, U+200F,
 U+202A to U+202E, U+2066 to U+2069), because they can hide what a file is. So the same file opens everywhere, and a
 message shows the real name. **A writer must shorten or change a name that does not fit** (`isStoredMediaName`). That loses
-nothing that MoTrack needs, because the name is only a hint.
+nothing that MoTrack needs, because the name is only a hint. `storedMediaNames` keeps every name that fits. Otherwise it
+uses the last part of the name, writes `_` for a character that some system refuses, leaves out marks for the direction
+of text and dots and spaces at the end, and writes `_` before the name of a device. A name that is too long loses its
+middle, between whole characters, because its end often has a picture's number. The extension stays. Different media
+entries of one document get different names, also where a system does not distinguish case or Unicode forms: `a (2).png`.
+The extension stays the last part: a second `.png` becomes `media (2).png`.
 Linked references and those into an archive keep version 7's paths and rules, and a save rebases links as today. The name is the hint for
 FFmpeg and Qt's image readers, and the suggestion for **Save the media as a file…**. Two references with the same size
 and digest share one record, also from different experiments, and keep their own names. A record that no document uses
@@ -1831,6 +1838,14 @@ and SHA-256 of every archive, and the size, digest and block table of every medi
 does not prove that the media is unchanged: reading gigabytes before a project opens would take too long. The CRC-32 of
 `project.json` in the ZIP is not checked, because this checksum says more, and a wrong one does not refuse the file.
 **The media is checked block by block when it is read.**
+
+**Finding the same media.** A writer knows a file's digest only after it has read it. So it first reads each local file
+that has the size of another local file, of stored media, or of media that was left out with a known digest. All other
+local files are read only once, for writing. Two paths with the same file identity, size and times are one file and need no
+comparison. Names, sizes and times alone never decide it. The bytes that are written later must give the same record,
+and a file that was only compared must still have its size and time when all media is written. Otherwise, the save stops.
+If a local file and stored media have the same content, the local file's bytes are used, in any order. So a damaged copy in
+the project does not stop a save that also has the intact file.
 
 ### Limits
 
@@ -1952,8 +1967,23 @@ opens on its own:
   media, because opening the project again can succeed.
 
 **Protection must not read gigabytes.** Version 7 reads a protected file three more times. For version 8, the protection
-covers the directory, `project.json` and the archives in this way, and the media only by its records. A destination that
-cannot be told apart is refused, as today.
+covers the directory, `project.json` and the archives in this way, and the media only by its records
+(`protectNativeFile`):
+
+- It compares the size of the file, the save ID, the name, size and CRC-32 of each entry, `project.json`, and the content
+  of each archive. **So two files that differ only in the content or the headers of their media count as the same, and
+  neither replaces the other.** That is safe, and a protected file is also found after more of its media is damaged. The
+  positions and the unused fields of the ZIP do not count either. An archive with a wrong header counts as "its header is
+  wrong", because nobody knows where it starts.
+- **The file must still be the one that was opened.** The reader keeps what it read (`NativeSources::contents`), and the
+  protection starts only if the file still matches it. An archive that was not read then is not compared. So damaged media
+  that is found much later can start the protection too. If the file does not match, another program changed it: it is not
+  protected, and the window says that it changed. Damage to more of the media does not count as a change here.
+- A destination that cannot be told apart is refused, as today. So is every other existing file that has the same size
+  and that the system cannot read.
+- If the system cannot read an archive again, the file cannot be protected, and the project does not open.
+- All other files are protected and compared by all of their bytes, as today. That includes a file with a damaged
+  directory, which never opens.
 
 ### Saving
 
@@ -1988,13 +2018,31 @@ file. Remote media is never downloaded for a copy. It counts as missing.
    replaced before the project opened, or by one with the same size, time, identity and frame times, is not noticed. If
    the size or time changes during the copy, the save stops too. Stored media is copied block by block, and each block
    is checked first. **A damaged block stops the save. MoTrack never makes a new checksum for damaged data.**
+   As built (`writeNativeFile`), everything that can be refused is refused before the first byte is written: the rules and
+   limits of the format, with a `project.json` of the final size, each document, which must reopen as it is, and the session's
+   check of each local file (`LocalMediaCheck`), without which none is copied. Up to 64 local files stay open from this check
+   until they are copied. In a longer image sequence, they are opened again and must have the same size, time and
+   identity. After an error, the temporary file is emptied, so that nobody can take it for a project.
+   **What nothing can find:** on a drive without file identities, a local file that was replaced by another one of the
+   same size with the old time. The save then stores the other file, with right checksums.
 3. **Sync the file and check it through the same handle:** the structure, sizes and positions, and that `project.json`
-   opens as the state that is saved. On Windows, closing the handle would delete the file. Whether the media is also
-   read back in full is decided with measurements of the time; a read from the system's cache does not prove what is on
-   the drive.
+   opens as the state that is saved. On Windows, closing the handle would delete the file. As built, this check uses the
+   reader of all sources, so it extracts the archives once more and needs the temporary space for that. Whether the
+   media is also read back is an option (`readMediaBack`), and a read from the system's cache does not prove what is on the
+   drive. It is off by default. **Step 5b turns it on when the save replaces the only file that holds stored media,** and
+   asks the result for it (`CheckedNativeFile::mediaReadBack`). Measured on Linux (ext4, release build, data in the cache):
+
+   | Media | Without reading back | With reading back |
+   | --- | --- | --- |
+   | One file of 1 GiB | 6.7 s | 12.7 s |
+   | One file of 6 GiB | 54 to 58 s | 80 to 85 s |
+   | 20,000 pictures | 5.0 s | 6.6 s |
+
 4. **This is the last point where the student can cancel.**
 5. **Check that the target is still the file that this project was opened from or last saved to**
-   ([#255](https://github.com/mgradwohl/MoTrack/issues/255)): the same checksum, save ID and media records. If it is
+   ([#255](https://github.com/mgradwohl/MoTrack/issues/255)): the same checksum, save ID and media records. The
+   comparison of a [protected file](#damaged-sources) can do this without reading media (`matchNativeContents`), but an
+   archive that was not read before makes the answer uncertain. If it is
    not, or that is uncertain, the save stops and asks: replace it, save elsewhere or cancel. "Replace" starts the checks
    again. The permit is never held while the window waits for an answer. Directly before the next step, the path must
    still lead to the checked file. The process holds its `ReplacementPermit` from here to step 7.
@@ -2015,6 +2063,31 @@ file. Remote media is never downloaded for a copy. It counts as missing.
    have changed the file.
 8. **Confirm the save** ([below](#confirming-a-save)), and let every reader switch to the new file.
 
+**As built (`saveNativeFile`),** steps 1 to 8 are one function for the save worker, without the switch of the readers and
+without the record of [leftovers](#leftovers). It asks nothing: its report says what happened, and a conflict can be passed
+back as consent. Each call of the system is behind a small interface (`src/native_replacement_calls.hpp`), so that tests
+can let it fail, or let another program act before and after it. What the design left open:
+
+- **The target is opened on every system,** and opened and looked at again in step 5. Until then, its identity cannot go
+  to another file, which matters on FAT. Its number of links is only checked on Windows, because NFS can keep the link of
+  an open file.
+- **The comparison never reads media.** If a session knows only the checksum of the whole file, as from today's saves, it
+  reads the whole file. Where the drive gives no identity or time, step 5 reads it once more while it holds the permit.
+- **An existing file that the session does not know** is only replaced if the student chose its name, or agreed to exactly
+  this file, and only if it stays the same during the save. Today's saves do not check that. A target that appears during
+  the save is always a conflict, also with consent, and the repeated save starts from the beginning.
+- **Media is read back** if the save has stored media and the target exists, or if the session knows that it existed. This
+  can be more than needed, because the media can also come from another file.
+- **A complete temporary file is deleted only if the caller says that the session still has the changes.** Otherwise the
+  report says where it is. An unfinished one is always deleted. If nobody can say that a file is the one of this save,
+  it stays, and the report names it.
+- **On Linux and macOS, the new file gets the rights (mode) of the old one,** as today, and is private until then. Owner,
+  access lists and attributes are not copied.
+- If a rename reports an error but the names or the content show that it worked, it counts as done. If the temporary name
+  is gone and nobody can say what the target is, the result is "unclear" and never "nothing was replaced". The next save
+  then accepts both the old file and its own.
+- A temporary file that could still be there is always named, also if it could not be checked.
+
 The first error is kept with its cause when it happens. Measured on Linux: after a failed write, `QSaveFile` only said
 "Unknown error" at the end.
 
@@ -2026,11 +2099,18 @@ which of these ways is used:
 
 - Without deletion on close, or where it cannot be turned off again, MoTrack uses an ordinary temporary file, with the
   rules for [leftovers](#leftovers). Otherwise, closing the handle could delete the complete new file.
+- As built, the small files of step 1 also show whether the calls do what they say: a file must still be there after its
+  deletion on close was turned off and it was closed, and a rename must really refuse an existing name. **Which errors
+  mean "not supported" is an assumption on Windows** (1, 50 and 87) **and macOS** (`ENOTSUP`, and `EINVAL` and `ENOTTY` for
+  `F_FULLFSYNC`). On Linux they are the ones of the man pages. Any other error stops the save.
 - Without the POSIX rename on Windows, no handle may have the target open, also not MoTrack's own from step 1
   (measured). So, in this order: turn off the deletion on close, if it is used; give back the permit; close the readers
   and wait for them; take the permit again and repeat step 5; close the target's handle; and replace it with the plain
   rename by handle (`FileRenameInfo`). The temporary file's handle stays open, so nobody can change the checked file.
   The number of links cannot be checked then, and the gap below is larger. The window shows the same frame afterwards.
+  As built, the deletion on close is turned off later, directly before the rename. So a crash while MoTrack waits for its
+  readers leaves nothing, unless a rename was tried before: after a blocked one, the deletion is already off, and the
+  complete temporary file stays.
 - If that does not work either, MoTrack also closes the temporary file and calls `MoveFileEx`. Now the temporary file
   can be changed in the gap too, so step 7 opens the new file and checks its content again, with every block of its
   media.
@@ -2073,12 +2153,18 @@ A save has succeeded when the new file has replaced the old one and the checks h
 to write the folder to the drive, where the system can do that.
 
 - **Not supported:** the save counts as saved, as today. Which errors mean this is measured on each system. An unknown
-  error never counts as "not supported".
+  error never counts as "not supported". As built, MoTrack does not ask on Windows, because no call for it was measured
+  there. If the user may save in a folder but not open it, the save counts as saved, with "not possible" as the reason. On Linux, a folder sync worked on ext4, tmpfs, ramfs and overlayfs.
 - **A real error:** the new file stays and nothing is undone. The window says that the project was saved but that the
   drive could not confirm it, and the project stays marked as changed until a later save is confirmed. The new file is
   still the one that the next save expects at the target, so that save does not report a foreign change.
 
 ### Leftovers
+
+**Not implemented yet.** Until then, a save whose process is killed leaves its temporary file, and nothing finds it: on
+Linux and macOS always, and on Windows where the drive has no deletion on close, or after it was turned off. A crash during
+step 1 can leave up to two files of 30 bytes, and one between the two steps of a new target without its own rename leaves
+an empty target.
 
 A crash can leave a temporary file of several GB. It has a random name of plain ASCII letters and digits, without the
 project's name. A small record next to the target, `<target name>.motrack-leftover.json`, names the target and lists
@@ -2125,10 +2211,10 @@ the student.
 | Step | Content | After |
 | --- | --- | --- |
 | 1 | #481: name the newer version for unknown entries (done) | — |
-| 2 | Version 8's envelope and container, with all checks, and protection. No command writes it. The container's reader (2a), the envelope (2b) and the reader of all sources (2c) are done. The protection is not: 2c only says whether a file needs it | 1 |
+| 2 | Version 8's envelope and container, with all checks, and protection. No command writes it. The container's reader (2a), the envelope (2b) and the reader of all sources (2c) are done, and so is the protection (2d). No window uses them yet | 1 |
 | 3 | The media source for movies and images, with block checks and damaged media. The source, and the readers that use it (3a), are done. The windows, the worker's switch to a new version, the reuse of the index and the protection are not (3b) | 2 |
 | 4 | #255's [check for today's saves](workspace-sessions.md#files-that-changed) and its question (done) | — |
-| 5 | The writer, with the replacement on each kind of drive, confirmation and leftovers. No command uses it | 2, 3, 4 |
+| 5 | The writer. No command uses it. The content of a file and its check (5a), the temporary file, the replacement and the confirmation are done. Leftovers, the switch of the readers and the tests on exFAT, FAT, APFS and network drives (5b) are open | 2, 3, 4 |
 | 6 | The set of sources in the workspace session ([several experiments](workspace-sessions.md#several-experiments-in-one-motrack-design)) | 2 |
 | 7 | **Save the media as a file…** (the copy; its command comes with step 8) | 3 |
 | 8 | The commands and texts, with [#469](https://github.com/mgradwohl/MoTrack/issues/469) (motrackWindows) | 5, 6, 7 |
@@ -2168,11 +2254,15 @@ depend on the drive run on ext4, NTFS and APFS, and not only on `tmpfs`.
   4,363 MB/s there. Step 5 needs a decision about a faster one, with its license and packages. The format does not
   change.
 - **The block size** needs several movies, slow drives and all platforms before step 2 fixes it.
-- **Checking a file through the handle that wrote it** (step 3 of a save) is not tested on any system, above all with
-  libarchive and a file larger than its buffers.
-- **Nothing is measured on macOS.** On Linux, the rename during playback and a full disk are open. On Windows, MoTrack's
-  real readers, large files and the rights and attributes of the replaced file are.
-- **Network and cloud folders and power cuts are not tested.** FAT and exFAT must be, before the writer merges.
+- **Checking a file through the handle that wrote it** (step 3 of a save) works on Linux, also with a file of 1 GiB. It
+  is not measured on Windows and macOS.
+- **Nothing is measured on macOS.** On Linux, the rename during playback is open. A full disk was tried there on `tmpfs`: the
+  writer says so, the old file stays, and the temporary file is gone. On Windows, MoTrack's real readers, large files and the rights and
+  attributes of the replaced file are open.
+- **Network and cloud folders and power cuts are not tested.** FAT and exFAT must be, before the writer merges. To
+  measure a drive, run `.\tools\drive-test.ps1 E:` on Windows, or `motrack_corpus_probe --drive-report <folder>` on Linux
+  and macOS. It prints what each call answers, with the error numbers, and the results of whole saves. It writes only into
+  a new folder there, and removes it.
 - **Media that can never be read:** the writer refuses media and Tracker files that the system could not read, because
   that is no proof of damage. If the error stays, no save of that project would be possible, also to another file. But
   [new work can always be saved](#damaged-media). So step 5 must offer, after another failed try, to save without that

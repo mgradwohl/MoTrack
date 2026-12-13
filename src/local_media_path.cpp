@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cerrno>
 #include <filesystem>
@@ -133,9 +134,23 @@ QString physicalLocalFilePath(QString path)
     return error ? QString{} : fromFilesystemPath(normalized);
 }
 
+namespace
+{
+std::atomic_bool& identitiesHidden()
+{
+    static std::atomic_bool instance{false};
+    return instance;
+}
+} // namespace
+
+void detail::hideFileIdentities(bool hide) noexcept
+{
+    identitiesHidden() = hide;
+}
+
 std::optional<QString> fileIdentityKey(std::uint64_t volume, std::uint64_t high, std::uint64_t low)
 {
-    if (volume == 0 || (high == 0 && low == 0))
+    if (volume == 0 || (high == 0 && low == 0) || identitiesHidden())
         return std::nullopt;
     return QStringLiteral("file:%1:%2%3")
         .arg(static_cast<qulonglong>(volume), 0, 16)
@@ -296,6 +311,23 @@ std::optional<QString> localFileIdentity(const QString& path)
 #endif
 }
 
+std::optional<QString> localFileIdentity(const QFileDevice& open)
+{
+    const auto descriptor = open.handle();
+    if (descriptor == -1)
+        return std::nullopt;
+#ifdef Q_OS_WIN
+    // The handle belongs to the open file.
+    const auto handle = std::bit_cast<HANDLE>(_get_osfhandle(descriptor));
+    return handle == INVALID_HANDLE_VALUE ? std::nullopt : handleIdentity(handle);
+#else
+    struct stat status{};
+    if (::fstat(descriptor, &status) != 0)
+        return std::nullopt;
+    return fileIdentityKey(static_cast<std::uint64_t>(status.st_dev), 0, static_cast<std::uint64_t>(status.st_ino));
+#endif
+}
+
 namespace
 {
 /// What std::filesystem::equivalent says, or nothing for an error, as for a missing file.
@@ -327,7 +359,7 @@ std::optional<bool> fileSystemEquivalent(const QString& first, const QString& se
         }
     }
 #endif
-    return error ? std::nullopt : std::optional(equivalent);
+    return error ? std::nullopt : std::optional(equivalent || identitiesHidden());
 }
 } // namespace
 

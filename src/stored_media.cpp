@@ -131,7 +131,7 @@ struct detail::StoredMediaFile
         QByteArray bytes;
         try
         {
-            bytes = readPart(*file, position, std::min(MEDIA_BLOCK_BYTES, record.size - (index * MEDIA_BLOCK_BYTES)));
+            bytes = readPart(*file, position, (std::min)(MEDIA_BLOCK_BYTES, record.size - (index * MEDIA_BLOCK_BYTES)));
         }
         catch (const ContainerReadError&)
         {
@@ -195,6 +195,11 @@ const QString& StoredMedia::name() const noexcept
     return m_Name;
 }
 
+const MediaRecord& StoredMedia::record() const noexcept
+{
+    return m_Record;
+}
+
 MediaFailure StoredMedia::failure() const noexcept
 {
     return m_Failure;
@@ -207,7 +212,7 @@ qint64 StoredMedia::readData(char* data, qint64 maximum)
         return -1;
     }
     const auto from = pos();
-    const auto count = std::min(maximum, m_Record.size - from);
+    const auto count = (std::min)(maximum, m_Record.size - from);
     qint64 done = 0;
     while (done < count)
     {
@@ -220,7 +225,7 @@ qint64 StoredMedia::readData(char* data, qint64 maximum)
             return -1;
         }
         const auto offset = at % MEDIA_BLOCK_BYTES;
-        const auto part = std::min(count - done, block->size() - offset);
+        const auto part = (std::min)(count - done, block->size() - offset);
         std::memcpy(data + done, block->constData() + offset, static_cast<std::size_t>(part));
         done += part;
     }
@@ -264,7 +269,12 @@ OpenedStoredMedia openMedia(std::unique_ptr<QFile> file,
         {
             opened->directory = readContainerDirectory(input, cancelled);
             result.saveId = opened->directory.saveId;
-            envelope = readNativeEnvelope(readContainerProject(input, opened->directory, cancelled), opened->directory, cancelled).envelope;
+            const auto json = readContainerProject(input, opened->directory, cancelled);
+            envelope = readNativeEnvelope(json, opened->directory, cancelled).envelope;
+            if (result.saveId != saveId)
+            {
+                result.newContents = describeNativeContents(opened->directory, input.size(), detail::digestOf(json, cancelled));
+            }
         }
         catch (const ContainerReadError&)
         {
@@ -303,6 +313,7 @@ OpenedStoredMedia openMedia(std::unique_ptr<QFile> file,
     {
         result.state = StoredMediaState::Changed;
         result.media.clear();
+        result.newContents.reset();
         return std::move(result);
     };
     bool damaged = false;

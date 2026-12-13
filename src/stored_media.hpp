@@ -1,6 +1,7 @@
 #pragma once
 
 #include "media_failure.hpp"
+#include "native_contents.hpp"
 #include "native_envelope.hpp"
 
 #include <QByteArray>
@@ -12,6 +13,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -52,6 +54,8 @@ class StoredMedia final : public QIODevice
     [[nodiscard]] qint64 size() const override;
     /// The original file name. It is a hint for the format, and is never a path.
     [[nodiscard]] const QString& name() const noexcept;
+    /// Its record in the project file. Without digest and blocks if the media could not be read from the start.
+    [[nodiscard]] const MediaRecord& record() const noexcept;
     /// Why reading failed. Check it after a decoder has finished, because a decoder can hide a failed read.
     [[nodiscard]] MediaFailure failure() const noexcept;
 
@@ -96,6 +100,9 @@ struct OpenedStoredMedia
     /// The save ID that the file has now, or nil if it could not be read or the file is no version-8 project. `Damaged`
     /// and `Unreadable` do not say whether it is another version, but this does.
     QUuid saveId;
+    /// Only if the file is another version than the expected one: what `protectNativeFile` needs if its media is damaged.
+    /// For the same version, use the contents from the opening of the project.
+    std::optional<NativeContents> newContents;
     /// Why the project file was refused, in the words of its reader. Empty for other states.
     std::string refusal;
     /// Empty, or one for each expected media file, in order. One that is damaged or unreadable has that failure from the
