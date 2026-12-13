@@ -434,7 +434,7 @@ if(BUILD_TESTING)
     target_compile_definitions(motrack_tests PRIVATE MOTRACK_MOTION_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/tests/science/motion-reference.json")
     # Test signals must round like the Java oracle's (see motrack_motion above).
     set_source_files_properties(${motrack_motion_tests} PROPERTIES COMPILE_OPTIONS "${MOTRACK_JAVA_FP_OPTIONS}")
-    add_executable(motrack_corpus_probe tests/corpus_probe.cpp tests/drive_report.cpp)
+    add_executable(motrack_corpus_probe tests/corpus_probe.cpp tests/corpus_edits.cpp tests/drive_report.cpp)
     target_compile_definitions(motrack_corpus_probe PRIVATE MOTRACK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     add_dependencies(motrack_tests motrack_corpus_probe)
     target_compile_definitions(motrack_tests PRIVATE MOTRACK_CORPUS_PROBE="$<TARGET_FILE:motrack_corpus_probe>")

@@ -214,6 +214,10 @@ targets depend on, but no tests. If they come close to their time limit again, u
 this runs alongside the platform build and Tracker acceptance jobs, giving each workload its own time budget as the reference corpus grows. The final
 coverage job waits for both the build and contributor-setup matrices to pass before combining reports.
 
+Run the checks of the [reference corpus](tests/corpus/README.md#run-the-checks) for a change to importing, the model or
+saving. `native-check` opens every corpus case, makes every edit, saves `.motrack` and opens it again. It takes about 10
+seconds on Linux and needs no Java. `resave-check` reads what Tracker saved during `session` (Linux). Both are required in CI.
+
 The workspace executable runs in complementary CTest groups. General UI cases run in
 `workspace`; `workspace_archives` runs `BoundWorkspace.*` and `WorkspaceInput.*`
 ([#527](https://github.com/mgradwohl/MoTrack/issues/527)); `workspace_shell` runs the `WorkspaceShell.*` save/revert flows

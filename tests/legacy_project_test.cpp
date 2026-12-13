@@ -239,6 +239,42 @@ TEST(LegacyProject, ReadsCalibrationAndKeepsMarksWhenCalibrationIsUnsupported)
     EXPECT_FALSE(empty.calibration.has_value());
 }
 
+TEST(LegacyProject, RefusesACalibrationWithAMissingOrUnusableValue)
+{
+    const auto calibrated = [](std::string_view angle, std::string_view scale)
+    {
+        return motrack::parseLegacyProject(projectXml(
+            R"(<property name="coords"><object class="org.opensourcephysics.media.core.ImageCoordSystem"><property name="framedata">)"
+            R"(<property name="[0]"><object><property name="xorigin" type="double">0</property>)"
+            R"(<property name="yorigin" type="double">0</property>)" +
+            std::string(angle) + R"(<property name="xscale" type="double">)" + std::string(scale) +
+            R"(</property><property name="yscale" type="double">1</property></object></property></property></object></property>)"));
+    };
+    constexpr std::string_view ANGLE = R"(<property name="angle" type="double">0</property>)";
+    EXPECT_TRUE(calibrated(ANGLE, "1").calibration.has_value());
+    EXPECT_FALSE(calibrated("", "1").calibration.has_value());
+    EXPECT_FALSE(calibrated(ANGLE, "NaN").calibration.has_value());
+}
+
+TEST(LegacyProject, ReadsMarkupInAUnitLabelAsText)
+{
+    // OSP's reader takes the text up to "</property>" as it is.
+    const auto label = [](std::string_view text)
+    {
+        // Written out: the layout helper would drop the markup.
+        return "<object class=\"org.opensourcephysics.cabrillo.tracker.TrackerPanel\">\n"
+               "    <property name=\"length_unit\" type=\"string\">" +
+               std::string(text) + "</property>\n</object>\n";
+    };
+    for (const auto* text : {"m<!-- keep unit -->", "<!-- keep unit -->m", "m<?unit keep?>"})
+    {
+        SCOPED_TRACE(text);
+        EXPECT_EQ(motrack::parseLegacyProject(label(text)).lengthUnit, text);
+    }
+    // A CDATA section that does not end directly before "</property>" never ends for OSP, so the file is refused.
+    EXPECT_THROW(static_cast<void>(motrack::parseLegacyProject(label("<![CDATA[m]]><!-- keep unit -->"))), motrack::ProjectError);
+}
+
 TEST(LegacyProject, RejectsInvalidMarks)
 {
     const std::string position = "<object><property name='x'>1</property>"
