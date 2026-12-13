@@ -1,6 +1,7 @@
 #include "drive_report.hpp"
 
 #include "filesystem_path.hpp"
+#include "legacy_project.hpp"
 #include "local_media_path.hpp"
 #include "native_replacement.hpp"
 #include "native_replacement_calls.hpp"
@@ -13,9 +14,10 @@
 #include <QFileInfo>
 #include <QStorageInfo>
 #include <QSysInfo>
-#include <QTemporaryDir>
+#include <QUuid>
 
 #include <cstdio>
+#include <exception>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -266,7 +268,8 @@ void tryCalls(const QString& folder)
     print("Sync of the folder", calls.syncFolder(folder));
 #ifdef Q_OS_WIN
     // MoTrack does not use this call. This finds out whether it could.
-    const auto path = QDir::toNativeSeparators(folder).toStdWString();
+    const auto native = QDir::toNativeSeparators(folder);
+    const auto path = (native.startsWith(R"(\\)") ? native : R"(\\?\)" + native).toStdWString(); // Also beyond MAX_PATH.
     const auto handle = CreateFileW(path.c_str(),
                                     GENERIC_READ | GENERIC_WRITE,
                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -366,32 +369,13 @@ std::shared_ptr<StoredMedia> openReader(const QString& project)
     return opened.media.empty() ? nullptr : std::shared_ptr<StoredMedia>(std::move(opened.media.front()));
 }
 
-} // namespace
-
-int reportDrive(const QString& folder)
+void tryDrive(const QString& base)
 {
-    const QStorageInfo drive(folder);
-    if (!QFileInfo(folder).isDir())
-    {
-        std::fputs("Name a drive or a folder that exists.\n", stderr);
-        return 1;
-    }
-    print("MOTRACK DRIVE REPORT 1");
-    print("System: " + QSysInfo::prettyProductName() + ", " + QSysInfo::kernelVersion() + ", " + QSysInfo::currentCpuArchitecture());
-    print("File system: " + QString::fromUtf8(drive.fileSystemType()) + ", block " + QString::number(drive.blockSize()));
-    QTemporaryDir temporary(QDir(folder).filePath("motrack-drive-test-XXXXXX"));
-    if (!temporary.isValid())
-    {
-        std::fputs(("A test folder cannot be created: " + temporary.errorString() + '\n').toUtf8().constData(), stderr);
-        return 1;
-    }
-    const auto base = QFileInfo(temporary.path()).canonicalFilePath();
     const auto calls = base + "/calls";
     const auto saves = base + "/saves";
     if (!QDir(base).mkdir("calls") || !QDir(base).mkdir("saves"))
     {
-        std::fputs("The test folder cannot be used.\n", stderr);
-        return 1;
+        throw ProjectError("The test folder cannot be used.");
     }
     print("--- Single calls");
     tryCalls(calls);
@@ -400,22 +384,52 @@ int reportDrive(const QString& folder)
     writeFile(picture, "a picture");
     trySave("Save a new project", saves, picture);
     trySave("Save over it", saves, picture);
+    auto reader = openReader(saves + "/project.motrack");
+    trySave("Save with open reader", saves, picture, &reader);
+    if (reader)
     {
-        auto reader = openReader(saves + "/project.motrack");
-        trySave("Save with open reader", saves, picture, &reader);
-        if (reader)
-        {
-            print("    the old reader still reads the old picture: " + yesNo(reader->readAll() == "a picture"));
-        }
+        print("    the old reader still reads the old picture: " + yesNo(reader->readAll() == "a picture"));
     }
-    const bool gone = temporary.remove();
+}
+
+} // namespace
+
+int reportDrive(const QString& folder)
+{
+    print("MOTRACK DRIVE REPORT 2");
+    // Without this check, an empty name would mean the current folder.
+    const auto place = QFileInfo(folder).canonicalFilePath();
+    if (folder.isEmpty() || place.isEmpty() || !QFileInfo(place).isDir())
+    {
+        print("STOPPED: name a drive or a folder that exists.");
+        return 1;
+    }
+    const QStorageInfo drive(place);
+    print("System: " + QSysInfo::prettyProductName() + ", " + QSysInfo::kernelVersion() + ", " + QSysInfo::currentCpuArchitecture());
+    print("File system: " + QString::fromUtf8(drive.fileSystemType()) + ", block " + QString::number(drive.blockSize()));
+    const auto name = "motrack-drive-test-" + QUuid::createUuid().toString(QUuid::Id128).first(12);
+    const auto base = QDir(place).filePath(name);
+    // Before anything is written: if this program is killed, somebody can find its folder.
+    print("Test folder: " + name);
+    if (!QDir(place).mkdir(name))
+    {
+        print("STOPPED: the test folder cannot be created.");
+        return 1;
+    }
+    bool finished = false;
+    try
+    {
+        tryDrive(base);
+        finished = true;
+    }
+    catch (const std::exception& error)
+    {
+        print("STOPPED: " + QString::fromUtf8(error.what()).replace(base, "(test folder)"));
+    }
+    const bool gone = QDir(base).removeRecursively();
     print("The test folder is gone: " + yesNo(gone));
-    if (!gone)
-    {
-        print("Please delete it yourself: " + QFileInfo(base).fileName());
-    }
     print("END OF REPORT");
-    return 0;
+    return finished ? 0 : 1;
 }
 
 } // namespace motrack::test

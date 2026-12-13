@@ -1609,6 +1609,75 @@ TEST(NativeReplacement, AForeignFileInPlaceOfTheClosedOneIsNotMoved)
     EXPECT_TRUE(report.temporaryUnchecked);
 }
 
+/// Reading the closed file again can take long. A target that changes meanwhile must be noticed.
+TEST(NativeReplacement, TheTargetIsLookedAtAfterTheClosedFile)
+{
+    Saving saving(Drive::ByName);
+    saving.openOld();
+    const auto missing = saving.calls.answer;
+    int tries = 0;
+    int questions = 0;
+    saving.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
+    {
+        return event.call == Call::ByName && event.path == saving.target && ++tries == 1
+                   ? std::optional(HookedCalls::failure(CallResult::Exists))
+                   : missing(event);
+    };
+    saving.calls.asked = [&](const QString&)
+    {
+        // The first question is about what the failed call did, and the second one belongs to the new reading.
+        if (tries == 1 && ++questions == 2)
+        {
+            replaceOutside(saving.target, foreignBytes());
+        }
+    };
+    const auto report = saving.save();
+    EXPECT_GE(questions, 2);
+    saving.expectConflict(report, TargetChange::Changed, foreignBytes());
+}
+
+/// Beyond MAX_PATH, Windows needs another form of the path. Otherwise a file that is there looks like a missing one.
+TEST(NativeReplacement, WorksWithLongPaths)
+{
+    for (const auto drive : drives())
+    {
+        SCOPED_TRACE(static_cast<int>(drive));
+        Saving saving(drive);
+        const auto folder = saving.base + '/' + QString(120, 'a') + '/' + QString(120, 'b') + '/' + QString(60, 'c');
+        ASSERT_TRUE(QDir().mkpath(folder));
+        saving.target = folder + "/My project.motrack";
+        ASSERT_GT(saving.target.size(), 300);
+        for (int i = 0; i < 2; ++i)
+        {
+            const auto report = saving.save();
+            ASSERT_EQ(report.outcome, Outcome::Saved) << Saving::describe(report);
+            EXPECT_TRUE(saving.isSaved(report));
+        }
+        const auto content = bytesOf(saving.target);
+        const auto missing = saving.calls.answer;
+        saving.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
+        {
+            const bool renames = event.call == Call::Rename || event.call == Call::PlainRename || event.call == Call::ByName;
+            return renames && event.path == saving.target && !missing(event) ? std::optional(HookedCalls::failure(CallResult::Blocked))
+                                                                             : missing(event);
+        };
+        saving.options.sessionHasChanges = {};
+        const auto report = saving.save();
+        EXPECT_EQ(report.outcome, Outcome::Failed) << Saving::describe(report);
+        EXPECT_EQ(bytesOf(saving.target), content);
+        EXPECT_FALSE(report.temporaryFile.isEmpty());
+        EXPECT_TRUE(report.temporaryComplete);
+        EXPECT_FALSE(report.temporaryUnchecked);
+
+        auto& calls = systemReplacementCalls();
+        EXPECT_EQ(calls.present(report.temporaryFile), std::optional(true));
+        EXPECT_EQ(calls.present(folder + "/none"), std::optional(false));
+        // Not every system deletes such a path with the folder for the test.
+        EXPECT_TRUE(calls.removeByName(report.temporaryFile).done());
+        EXPECT_TRUE(calls.removeByName(saving.target).done());
+    }
+}
+
 #ifndef Q_OS_WIN
 /// A scanner blocks both the rename and the look at the file afterwards.
 TEST(NativeReplacement, AClosedFileThatCannotBeReadIsReported)
@@ -1705,6 +1774,10 @@ TEST(NativeReplacement, TheDriveReportNamesEachCallAndCleansUp)
     {
         EXPECT_TRUE(text.contains(part)) << part << '\n' << text.toStdString();
     }
+    // If the program is killed, its folder can be found.
+    const auto name = text.indexOf("Test folder: motrack-drive-test-");
+    EXPECT_GE(name, 0);
+    EXPECT_LT(name, text.indexOf("--- Single calls"));
     EXPECT_FALSE(text.contains(folder.path())); // The report can be sent to others.
     EXPECT_EQ(QDir(folder.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot), QStringList{"other"});
 }

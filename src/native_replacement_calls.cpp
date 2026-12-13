@@ -255,6 +255,14 @@ class SystemCalls final : public ReplacementCalls
     {
         return answerOf(DeleteFileW(extended(path).c_str()));
     }
+    std::optional<bool> present(const QString& path) override
+    {
+        if (GetFileAttributesW(extended(path).c_str()) != INVALID_FILE_ATTRIBUTES)
+        {
+            return true;
+        }
+        return isOneOf(MISSING, static_cast<int>(GetLastError())) ? std::optional(false) : std::nullopt;
+    }
     CallAnswer syncFolder(const QString& /*path*/) override
     {
         // No call for this was measured on Windows. So MoTrack does not try one, and does not say that it did.
@@ -416,6 +424,15 @@ class SystemCalls final : public ReplacementCalls
     CallAnswer removeByName(const QString& path) override
     {
         return answerOf(::unlink(toFilesystemPath(path).c_str()));
+    }
+    std::optional<bool> present(const QString& path) override
+    {
+        struct stat status{};
+        if (::lstat(toFilesystemPath(path).c_str(), &status) == 0)
+        {
+            return true;
+        }
+        return errno == ENOENT || errno == ENOTDIR ? std::optional(false) : std::nullopt;
     }
     CallAnswer syncFolder(const QString& path) override
     {

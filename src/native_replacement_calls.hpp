@@ -102,6 +102,9 @@ class ReplacementCalls
     [[nodiscard]] virtual CallAnswer remove(QFile& file, const QString& path) = 0;
     /// Deletes a closed file. The caller has checked which one it is.
     [[nodiscard]] virtual CallAnswer removeByName(const QString& path) = 0;
+    /// Whether anything has this name, also a link that leads nowhere. Nothing if the system cannot say it, which Qt takes for
+    /// "no". `std::filesystem` would say "no" for a path beyond MAX_PATH on Windows.
+    [[nodiscard]] virtual std::optional<bool> present(const QString& path) = 0;
     /// Writes the names in a folder to the drive.
     [[nodiscard]] virtual CallAnswer syncFolder(const QString& path) = 0;
 };

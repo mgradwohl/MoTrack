@@ -1,6 +1,5 @@
 #include "native_replacement.hpp"
 
-#include "filesystem_path.hpp"
 #include "local_media_path.hpp"
 #include "native_contents.hpp"
 #include "native_replacement_calls.hpp"
@@ -16,10 +15,8 @@
 #include <algorithm>
 #include <exception>
 #include <expected>
-#include <filesystem>
 #include <memory>
 #include <string>
-#include <system_error>
 #include <tuple>
 #include <utility>
 #include <variant>
@@ -44,24 +41,6 @@ constexpr int ATTEMPTS = 3;
 bool isCancelled(const std::atomic_bool* cancelled)
 {
     return cancelled != nullptr && cancelled->load();
-}
-
-/// Whether anything has this name. Nothing if the system cannot say it, which QFileInfo takes for "no".
-std::optional<bool> present(const QString& path)
-{
-    std::error_code error;
-    const auto type = std::filesystem::symlink_status(toFilesystemPath(path), error).type();
-    if (type == std::filesystem::file_type::not_found)
-    {
-        return false;
-    }
-    return type == std::filesystem::file_type::none ? std::nullopt : std::optional(true);
-}
-
-/// Only a clear answer means that it is gone.
-bool couldBePresent(const QString& path)
-{
-    return present(path) != std::optional(false);
 }
 
 /// Only plain letters and digits, and nothing of the project's name. No device has such a long name.
@@ -742,8 +721,7 @@ class NativeSaver
     CallAnswer moveToTarget(ReplacementWay way, IfExists exists)
     {
         using enum ReplacementWay;
-        // If it was closed for an earlier try, only its content can tell.
-        if (m_Temporary.file ? m_Temporary.inPlace() == std::optional(false) : way != ByName || !hasOurContent(m_Temporary.path))
+        if (m_Temporary.inPlace() == std::optional(false))
         {
             return {.result = CallResult::Failed, .error = 0, .cause = {}}; // Its name does not lead to the checked file any more.
         }
@@ -807,6 +785,12 @@ class NativeSaver
         return m_File && readNativeContents(path) == m_File->contents();
     }
 
+    /// Only a clear answer means that it is gone.
+    [[nodiscard]] bool couldBePresent(const QString& path) const
+    {
+        return m_Calls.present(path) != std::optional(false);
+    }
+
     enum class Moved : std::uint8_t
     {
         No,
@@ -816,7 +800,7 @@ class NativeSaver
     /// After a call that said anything but "done". Network drives can lose an answer, or repeat a call that worked.
     Moved whereIsIt()
     {
-        if (!m_Moving || present(m_Temporary.path) == std::optional(true))
+        if (!m_Moving || m_Calls.present(m_Temporary.path) == std::optional(true))
         {
             return Moved::No;
         }
@@ -897,6 +881,13 @@ class NativeSaver
                 catch (const ProtectedDestinationError& error)
                 {
                     refuseProtected(error);
+                    return;
+                }
+                // If it was closed for an earlier try, only its content can tell. This can take long, so it comes before the last
+                // look at the target.
+                if (!m_Temporary.file && (!couldBePresent(m_Temporary.path) || !hasOurContent(m_Temporary.path)))
+                {
+                    fail(Step::Replace, "The temporary project file cannot be recognised any more.", firstError.value_or(CallAnswer{}));
                     return;
                 }
                 if (!look(nullptr) || !accept())

@@ -57,6 +57,7 @@ class HookedCalls final : public detail::ReplacementCalls
     std::function<void(const CallEvent&)> before;
     std::function<std::optional<detail::CallAnswer>(const CallEvent&)> answer;
     std::function<void(const CallEvent&)> after;
+    std::function<void(const QString&)> asked; ///< Before each question whether a name is in use.
     /// What each call answered, for a report.
     std::function<void(const CallEvent&, const detail::CallAnswer&)> said;
     std::vector<CallEvent> log;
@@ -208,6 +209,15 @@ class HookedCalls final : public detail::ReplacementCalls
     detail::CallAnswer removeByName(const QString& path) override
     {
         return run(Call::RemoveByName, path, [&] { return system().removeByName(path); });
+    }
+    /// No event of its own, because it changes nothing.
+    std::optional<bool> present(const QString& path) override
+    {
+        if (asked)
+        {
+            asked(path);
+        }
+        return system().present(path);
     }
     detail::CallAnswer syncFolder(const QString& path) override
     {
