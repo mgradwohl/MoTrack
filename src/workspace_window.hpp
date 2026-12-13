@@ -65,7 +65,7 @@ class WorkspaceWindow final : public QMainWindow
     void openFiles(RequestedFiles requested);
     /// Open a file chosen with Open project… or Open video… through that entry point. It joins the requested files'
     /// queue and gets their checks, so a file an open source owns is selected, with a status message, instead of
-    /// opened a second time whose later save would replace the first (#255). It waits for an input slot, a tabset
+    /// opened a second time with edits that compete with the first (#255). It waits for an input slot, a tabset
     /// that is opening and any save, revert or close prompt. Until it starts opening, a pending "Checking…" entry
     /// shows it and Cancel selected open drops it. Its problems are shown in the status bar, as for menu opens,
     /// rather than in the batch summary, and canceling it stops only this file.
