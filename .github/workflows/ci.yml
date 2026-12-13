@@ -514,6 +514,8 @@ jobs:
           clang-format --version
           clang-tidy --version
           cmake --preset dev -DMOTRACK_BUILD_BENCHMARKS=ON
-          cmake --build --preset dev --parallel 2
+          cmake --build --preset dev --parallel "$(nproc)"
           git ls-files -z -- '*.cpp' '*.hpp' | xargs -0 clang-format --dry-run --Werror
-          git ls-files -z -- 'src/*.cpp' 'tests/*.cpp' 'benchmarks/*.cpp' | xargs -0 -n 1 -P 2 clang-tidy -p build/dev
+          # One worker for each core. The largest files need about 800 MB each, and the runner has 16 GB (#529).
+          nproc
+          git ls-files -z -- 'src/*.cpp' 'tests/*.cpp' 'benchmarks/*.cpp' | xargs -0 -n 1 -P "$(nproc)" clang-tidy -p build/dev
