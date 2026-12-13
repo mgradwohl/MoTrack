@@ -152,6 +152,7 @@ DialogScript::Step chooseFile(QString path)
         auto* dialog = qobject_cast<QFileDialog*>(widget);
         if (!dialog)
             return false;
+        dialog->setOption(QFileDialog::DontConfirmOverwrite); // Its question has no name that a script could expect.
         dialog->selectFile(path);
         // QFileDialog::accept is protected; dispatch through the public QDialog slot.
         static_cast<QDialog*>(dialog)->accept();
