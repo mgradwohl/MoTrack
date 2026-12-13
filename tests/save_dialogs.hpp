@@ -13,7 +13,7 @@ namespace motrack::test
 class AcceptOfferedNames
 {
   public:
-    AcceptOfferedNames()
+    AcceptOfferedNames() // The timer writes `names`, so no object of this class may be const.
     {
         QObject::connect(&m_Timer,
                          &QTimer::timeout,

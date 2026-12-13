@@ -298,7 +298,7 @@ TEST(CameraCapture, SavesEachRecordingAutomaticallyAndOpensItWithCameraFrameTime
     ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 2; }));
     EXPECT_NE(dialog.lastSavedRecording(), saved);
     EXPECT_EQ(QDir(folder).entryList(QDir::Files).size(), 2);
-    const DiscardAnswers answers({});
+    DiscardAnswers answers({});
     dialog.reject();
     EXPECT_EQ(answers.count(), 0u);
     ASSERT_TRUE(QTest::qWaitFor([&] { return !capture.dialog; }));
@@ -372,14 +372,14 @@ TEST(CameraCapture, ClosingAsksToKeepOrDiscardAnUnsavedRecording)
         const auto folder = QFileInfo(capture.dialog->temporaryRecording()).absolutePath();
         ASSERT_TRUE(QDir(folder).exists());
         {
-            const DiscardAnswers answers({QMessageBox::Cancel});
+            DiscardAnswers answers({QMessageBox::Cancel});
             child<QPushButton>(*capture.dialog, "captureCancel")->click();
             EXPECT_EQ(answers.count(), 1u);
         }
         EXPECT_EQ(capture.dialog->state(), State::Recording);
         EXPECT_TRUE(QDir(folder).exists());
         {
-            const DiscardAnswers answers({QMessageBox::Discard});
+            DiscardAnswers answers({QMessageBox::Discard});
             child<QPushButton>(*capture.dialog, "captureCancel")->click();
             EXPECT_EQ(answers.count(), 1u);
         }
@@ -396,7 +396,7 @@ TEST(CameraCapture, ClosingAsksToKeepOrDiscardAnUnsavedRecording)
         QSignalSpy opened(capture.window->context().get(), &motrack::WorkspaceContext::inputOpened);
         record(*capture.dialog, *capture.camera, 3);
         {
-            const DiscardAnswers answers({QMessageBox::Save});
+            DiscardAnswers answers({QMessageBox::Save});
             child<QPushButton>(*capture.dialog, "captureCancel")->click();
             EXPECT_EQ(answers.count(), 1u);
         }
@@ -410,21 +410,21 @@ TEST(CameraCapture, ClosingAsksToKeepOrDiscardAnUnsavedRecording)
         QSignalSpy opened(capture.window->context().get(), &motrack::WorkspaceContext::inputOpened);
         record(*capture.dialog, *capture.camera, 3);
         {
-            const DiscardAnswers answers({QMessageBox::Cancel});
+            DiscardAnswers answers({QMessageBox::Cancel});
             EXPECT_FALSE(capture.window->close());
             EXPECT_EQ(answers.count(), 1u);
         }
         EXPECT_TRUE(capture.window->isVisible());
         EXPECT_EQ(capture.dialog->state(), State::Recording);
         {
-            const DiscardAnswers answers({QMessageBox::Save});
+            DiscardAnswers answers({QMessageBox::Save});
             EXPECT_FALSE(capture.window->close());
             EXPECT_EQ(answers.count(), 1u);
         }
         EXPECT_TRUE(capture.window->statusBar()->currentMessage().contains("recording is kept"));
         ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1 && !capture.dialog; }));
         EXPECT_EQ(capture.window->context()->session().sources().size(), 1u);
-        const DiscardAnswers answers({});
+        DiscardAnswers answers({});
         EXPECT_TRUE(capture.window->close());
         EXPECT_EQ(answers.count(), 0u);
     }
@@ -435,7 +435,7 @@ TEST(CameraCapture, ClosingAsksToKeepOrDiscardAnUnsavedRecording)
         record(*capture.dialog, *capture.camera, 3);
         const auto folder = QFileInfo(capture.dialog->temporaryRecording()).absolutePath();
         {
-            const DiscardAnswers answers({QMessageBox::Discard});
+            DiscardAnswers answers({QMessageBox::Discard});
             EXPECT_TRUE(capture.window->close());
             EXPECT_EQ(answers.count(), 1u);
         }
@@ -470,7 +470,7 @@ TEST(CameraCapture, ClosingAsksToKeepOrDiscardAnUnsavedRecording)
                 QTest::keyRelease(capture.dialog.data(), Qt::Key_Escape);
         };
         {
-            const DiscardAnswers answers({QMessageBox::Cancel});
+            DiscardAnswers answers({QMessageBox::Cancel});
             escape();
             EXPECT_EQ(answers.count(), 1u);
         }
@@ -478,7 +478,7 @@ TEST(CameraCapture, ClosingAsksToKeepOrDiscardAnUnsavedRecording)
         EXPECT_EQ(capture.dialog->state(), State::Recorded);
         EXPECT_TRUE(QFileInfo::exists(clip));
         {
-            const DiscardAnswers answers({QMessageBox::Discard});
+            DiscardAnswers answers({QMessageBox::Discard});
             escape();
             EXPECT_EQ(answers.count(), 1u);
         }
@@ -490,7 +490,7 @@ TEST(CameraCapture, ClosingAsksToKeepOrDiscardAnUnsavedRecording)
         // Nothing to lose: closing while previewing does not ask.
         Capture capture;
         capture.open();
-        const DiscardAnswers answers({});
+        DiscardAnswers answers({});
         capture.dialog->reject();
         EXPECT_EQ(answers.count(), 0u);
         ASSERT_TRUE(QTest::qWaitFor([&] { return !capture.dialog; }));

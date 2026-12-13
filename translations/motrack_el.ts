@@ -125,6 +125,8 @@
     <message><source>%1: %2 is next to it and may have newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: το %2 βρίσκεται δίπλα του και ίσως έχει νεότερη εργασία.</translation></message>
     <message><source>%1 is next to this Tracker file and may have newer work. Which one do you want to open?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Το %1 βρίσκεται δίπλα σε αυτό το αρχείο Tracker και ίσως έχει νεότερη εργασία. Ποιο θέλετε να ανοίξετε;</translation></message>
     <message><source>Open %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Άνοιγμα %1</translation></message>
+    <message><source>Saved projects keep them unchanged; their names may show the author's folder or user names.</source><translation type="unfinished"></translation></message>
+    <message><source>Cannot revert while a save is pending.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Δεν είναι δυνατή η επαναφορά όσο εκκρεμεί μια αποθήκευση.</translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -387,6 +389,9 @@
     <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Αν αντικαταστήσετε το %1, αυτές οι αλλαγές θα χαθούν.</translation></message>
     <message><source>Save &amp;as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Αποθήκευση &amp;ως…</translation></message>
     <message><source>An earlier save of %1 was interrupted. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Μια προηγούμενη αποθήκευση του %1 διακόπηκε. Αποθηκεύστε την εργασία σας με άλλο όνομα.</translation></message>
+    <message><source>MoTrack cannot read the copy of the original Tracker file kept in this project (%1) Its saved measurements are shown unchanged.</source><translation type="unfinished"></translation></message>
+    <message><source>An earlier MoTrack read the Tracker file's frame shift, calibration keys, frame data or mass unit differently, and the measurements it saved could not be updated safely. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
+    <message><source>The links to this project's Tracker tracks could not be restored. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
@@ -506,6 +511,7 @@
     <message><source>Some of this track's data was lost, so it is hidden. Its remaining data stays in the file.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Ορισμένα δεδομένα αυτής της τροχιάς χάθηκαν, οπότε είναι κρυφή. Τα υπόλοιπα δεδομένα της παραμένουν στο αρχείο.</translation></message>
     <message><source>Track with lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Τροχιά με χαμένα δεδομένα</translation></message>
     <message><source>%1 (data lost)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (χαμένα δεδομένα)</translation></message>
+    <message><source>It refers to a deleted track.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Αναφέρεται σε διαγραμμένη τροχιά.</translation></message>
   </context>
   <context>
     <name>LostDataText</name>
@@ -549,6 +555,10 @@
     <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Ένα άλλο πείραμα στο αρχικό αρχείο αυτού του έργου έχασε δεδομένα, οπότε το MoTrack διατηρεί αυτό το αρχείο αμετάβλητο. Η εξαγωγή Tracker δεν είναι διαθέσιμη.</translation></message>
     <message><source>MoTrack keeps the original file, %1, unchanged, so that nothing more of it is lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Το MoTrack διατηρεί το αρχικό αρχείο, %1, αμετάβλητο, ώστε να μη χαθεί τίποτε άλλο από αυτό.</translation></message>
     <message><source>Save asks for a new name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Η αποθήκευση θα ζητήσει νέο όνομα.</translation></message>
+    <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Ένα άλλο πείραμα στο αρχικό αρχείο αυτού του έργου έχασε δεδομένα, οπότε το MoTrack διατηρεί αυτό το αρχείο αμετάβλητο.</translation></message>
+    <message><source>This project's file was changed outside MoTrack, so its values may be wrong.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Το αρχείο αυτού του έργου άλλαξε εκτός MoTrack, οπότε οι τιμές του μπορεί να είναι λανθασμένες.</translation></message>
+    <message><source>Some of this project's saved data was lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Ορισμένα από τα αποθηκευμένα δεδομένα αυτού του έργου χάθηκαν.</translation></message>
+    <message><source>MoTrack cannot restore lost data.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Το MoTrack δεν μπορεί να επαναφέρει χαμένα δεδομένα.</translation></message>
   </context>
   <context>
     <name>Vector</name>
