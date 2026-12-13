@@ -73,10 +73,12 @@ SessionFile compareUnread(const QString& place, const UnreadFile& file, const st
 
 ProtectedOriginal asOriginal(const KnownTarget& file)
 {
+    const bool onlyNative = file.state.native && file.state.contents.sha256.isEmpty(); // As of a version-8 file.
     return {.physicalPath = file.place.isEmpty() ? detail::filePlace(file.path) : file.place,
-            .contents = file.state.kind == TargetState::Kind::File ? std::optional(file.state.contents) : std::nullopt,
-            .native = std::nullopt,
-            .isNative = false,
+            .contents = file.state.kind == TargetState::Kind::File && !onlyNative ? std::optional(file.state.contents) : std::nullopt,
+            .native = file.state.native,
+            .isNative = file.state.native.has_value(),
+            .archivesCanBeUnread = file.state.native.has_value(),
             .identity = file.stamp ? std::optional(file.stamp->identity) : std::nullopt};
 }
 
