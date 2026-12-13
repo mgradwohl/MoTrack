@@ -324,7 +324,7 @@ TEST(WorkspaceShell, ReportsSkippedArchiveMembersOnOpenAndTheirOmissionOnSave)
     const motrack::test::AcceptOfferedNames names;
     editor(window)->findChild<QAction*>("saveTrackerProject")->trigger();
     EXPECT_EQ(names.names, QStringList{"library (2).trz"});
-    const auto saved = window.statusBar()->currentMessage();
+    const auto saved = editor(window)->statusBar()->currentMessage();
     EXPECT_TRUE(saved.contains("omits 1 duplicate member(s) with unsafe names")) << saved.toStdString();
     EXPECT_TRUE(saved.contains("keeps 3 unextracted member(s)")) << saved.toStdString();
     const auto archive = motrack::TrackerArchive::open(temporary.filePath("library (2).trz"));

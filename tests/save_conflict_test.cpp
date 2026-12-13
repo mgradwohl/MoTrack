@@ -1883,38 +1883,36 @@ TEST_F(SaveConflictRecovery, AnEditorNamesTheFileAndWhatHappenedToIt)
     EXPECT_TRUE(message().contains("one.trz has changed since")) << message().toStdString();
 }
 
-TEST_F(SaveConflictRecovery, TheAdviceForARefusedPairKeepsTheWork)
+TEST_F(SaveConflictRecovery, TheAdviceForARefusedSaveKeepsTheWork)
 {
-    const auto standard = path("lab.trk");
+    const auto native = project();
+    const auto standard = bytes(path("lab.trk"));
     motrack::WorkspaceWindow window;
     window.show();
-    ASSERT_TRUE(openProject(window, standard));
-    ASSERT_TRUE(editMass(window, 5));
-    const AgreeToSave answer;
-    ASSERT_TRUE(window.saveAll());
+    ASSERT_TRUE(openProject(window, native));
     ASSERT_TRUE(editMass(window, 6));
-    changeOutside(standard);
-    const auto kept = std::pair(bytes(standard), bytes(path("lab.motrack")));
+    const AgreeToSave answer;
+    changeOutside(native);
+    const auto kept = bytes(native);
     EXPECT_FALSE(window.saveAll());
     const auto message = window.statusBar()->currentMessage();
-    EXPECT_TRUE(message.contains("use Save Tracker project… with another name")) << message.toStdString();
+    EXPECT_TRUE(message.contains("save it under another name")) << message.toStdString();
     auto* tabs = window.findChild<QTabWidget*>("experimentTabs");
     ASSERT_NE(tabs, nullptr);
     auto* view = dynamic_cast<motrack::MainWindow*>(tabs->currentWidget());
     ASSERT_NE(view, nullptr);
-    saveAs(*view, "saveTrackerProject", path("new.trk"));
+    saveAs(*view, "saveWorkspace", path("new.motrack"));
     auto& session = window.context()->session();
     const auto source = session.sources().front();
     EXPECT_FALSE(session.isModified(source));
     EXPECT_DOUBLE_EQ(mass(path("new.motrack")), 6);
-    // Save goes to the new files now.
+    // Save goes to the new file now.
     ASSERT_TRUE(editMass(window, 7));
-    const auto oldStandard = bytes(path("new.trk"));
     EXPECT_TRUE(view->saveCurrentWorkspace());
     EXPECT_FALSE(session.isModified(source));
-    EXPECT_NE(bytes(path("new.trk")), oldStandard);
     EXPECT_DOUBLE_EQ(mass(path("new.motrack")), 7);
-    EXPECT_EQ(std::pair(bytes(standard), bytes(path("lab.motrack"))), kept);
+    EXPECT_EQ(bytes(native), kept);
+    EXPECT_EQ(bytes(path("lab.trk")), standard);
 }
 
 /// Answers the questions about saving, and records the one about an interrupted save.

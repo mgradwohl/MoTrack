@@ -204,6 +204,7 @@ class WorkspaceWindow final : public QMainWindow
     QString m_LastTabset;
     /// Per source, the last file that Save Tracker project… wrote. The session does not know it as a save path (#469).
     QHash<QUuid, MainWindow::ExportedTracker> m_Exported;
+    QHash<QUuid, QSet<QString>> m_OlderExports; ///< The files it wrote before that one.
     /// Files the user closed, by name key, with each one's identity when it closed. Saving over a tabset drops only
     /// unopened entries whose file still has both (see tabsetEntries).
     QHash<QString, std::optional<QString>> m_ClosedFiles;

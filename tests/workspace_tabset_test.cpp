@@ -485,12 +485,12 @@ TEST(WorkspaceTabset, SavingRefusesCancelledSavesOpenProjectFilesAndSetsWithNoth
     ASSERT_TRUE(QFile::copy(fixture("linked-images/linked-images.trk"), experiment));
     EXPECT_FALSE(window.saveTabset(experiment));
     EXPECT_FALSE(motrack::isTrackerTabsetFile(experiment));
-    const auto saved = motrack::TrackerArchive::open(archive);
+    const auto saved = motrack::TrackerArchive::open(temporary.filePath("copy.trz"));
     EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(saved.projectPath(saved.projects().front())).project)
                          .pointMasses.front()
                          .mass,
                      21);
-    EXPECT_TRUE(motrack::readArchiveGroup(temporary.filePath("group.motrack")).members.size() == 2U);
+    EXPECT_FALSE(QFile::exists(temporary.filePath("group.motrack")));
     EXPECT_TRUE(window.saveTabset(set));
     EXPECT_TRUE(QFile::exists(set));
 }
@@ -1025,7 +1025,7 @@ QString memberOf(const motrack::WorkspaceSession& session, QUuid document)
     return member ? QString::fromStdString(*member) : QString{};
 }
 
-TEST(WorkspaceTabset, AnArchiveMemberEntryOpensThatExperimentAloneAndSavesItBackIntoItsArchive)
+TEST(WorkspaceTabset, AnArchiveMemberEntryOpensThatExperimentAloneAndGetsItsNewTrackerFile)
 {
     QTemporaryDir temporary;
     ASSERT_TRUE(temporary.isValid());
@@ -1058,17 +1058,23 @@ TEST(WorkspaceTabset, AnArchiveMemberEntryOpensThatExperimentAloneAndSavesItBack
         // Saving the unchanged set keeps its bytes, the member entry included.
         ASSERT_TRUE(window.saveTabset(set));
         EXPECT_EQ(readBytes(set), bytes);
-        // The member stays editable: Save tabset saves it into its archive and the set still names the member.
+        // The member stays editable: Save tabset writes a new archive, and the entry names the member in that one (#469).
+        const auto original = readBytes(archive);
+        const TabsetEntry renewed{.absolute =
+                                      QDir::fromNativeSeparators(canonical(temporary.path())).toStdString() + "/new.trz!/second.trk",
+                                  .relative = "new.trz!/second.trk"};
         ASSERT_TRUE(editMass(window, 17));
         ASSERT_TRUE(session.isModified(group));
         {
-            DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Yes)});
+            DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Yes), chooseFile(temporary.filePath("new.trz"))});
             ASSERT_TRUE(window.saveTabset(set));
-            EXPECT_EQ(script.handled(), 1U);
+            EXPECT_EQ(script.handled(), 2U);
         }
-        EXPECT_FALSE(session.isModified(group));
-        EXPECT_EQ(readBytes(set), bytes);
-        const auto saved = motrack::TrackerArchive::open(archive);
+        EXPECT_TRUE(session.isModified(group));
+        EXPECT_EQ(readBytes(archive), original);
+        EXPECT_EQ(window.findChild<QMessageBox*>("workspaceTabsetProblems"), nullptr);
+        const auto renewedSet = readBytes(set);
+        const auto saved = motrack::TrackerArchive::open(temporary.filePath("new.trz"));
         EXPECT_EQ(saved.projects(), (QStringList{"experiment.trk", "second.trk"}));
         EXPECT_DOUBLE_EQ(
             motrack::test::reduced(motrack::importTrackerDocument(saved.projectPath("second.trk")).project).pointMasses.front().mass, 17);
@@ -1081,15 +1087,15 @@ TEST(WorkspaceTabset, AnArchiveMemberEntryOpensThatExperimentAloneAndSavesItBack
         const auto edited = motrack::readTrackerTabset(set);
         ASSERT_TRUE(edited.has_value()) << edited.error();
         ASSERT_EQ(edited->entries.size(), 3U);
-        EXPECT_EQ(edited->entries[0], member);
+        EXPECT_EQ(edited->entries[0], renewed);
         EXPECT_TRUE(edited->entries[2].relative.ends_with("secondary-images.trk"));
-        EXPECT_TRUE(readBytes(set).startsWith(bytes.left(bytes.lastIndexOf("    </property>\n</object>"))));
+        EXPECT_TRUE(readBytes(set).startsWith(renewedSet.left(renewedSet.lastIndexOf("    </property>\n</object>"))));
     }
     // Reopened, the set shows the member again, with its saved edit.
     motrack::WorkspaceWindow reopened;
     reopened.show();
     ASSERT_TRUE(openTabset(reopened, set, 3));
-    EXPECT_EQ(tabLabels(reopened)[0], "group.trz \u2014 second.trk");
+    EXPECT_EQ(tabLabels(reopened)[0], "new.trz \u2014 second.trk");
     const auto& session = reopened.context()->session();
     const auto document = session.tabs().front();
     EXPECT_EQ(memberOf(session, document), "second.trk");

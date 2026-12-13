@@ -903,7 +903,13 @@ void WorkspaceWindow::completeTabsetInput(QUuid request, const QList<QUuid>& doc
 
 void WorkspaceWindow::rememberExports(MainWindow& editor, QUuid source)
 {
-    editor.setTrackerExported([this, source](const MainWindow::ExportedTracker& exported) { m_Exported.insert(source, exported); });
+    editor.setTrackerExported(
+        [this, source](const MainWindow::ExportedTracker& exported)
+        {
+            if (const auto before = m_Exported.constFind(source); before != m_Exported.cend())
+                m_OlderExports[source].insert(before->path);
+            m_Exported.insert(source, exported);
+        });
 }
 
 QHash<QUuid, std::uint64_t> WorkspaceWindow::sourceRevisions(QUuid source)
@@ -1173,6 +1179,17 @@ bool WorkspaceWindow::saveTabset(const QString& path)
     files.reserve(references.size());
     for (const auto& [source, file] : references)
         files.push_back(file);
+    // A tabset that lists the opened Tracker file, or an earlier copy, gets the newer one in its place.
+    std::vector<TabsetReplacement> replaced;
+    for (const auto& [source, file] : references)
+    {
+        auto older = m_OlderExports.value(source);
+        older.insert(session.sourcePath(source));
+        older.insert(session.standardSavePath(source));
+        for (const auto& path : std::as_const(older))
+            if (const auto local = localProjectPath(path); !local.isEmpty() && !sameLocalFile(local, file))
+                replaced.push_back({.older = tabsetIdentityKey(local), .file = file});
+    }
     std::vector<TabsetFileKeys> closed;
     closed.reserve(m_ClosedFiles.size());
     for (const auto& [name, identity] : m_ClosedFiles.asKeyValueRange())
@@ -1192,16 +1209,21 @@ bool WorkspaceWindow::saveTabset(const QString& path)
         std::vector<QString> files;
         QString workingDirectory;
         std::vector<TabsetFileKeys> closed;
+        std::vector<TabsetReplacement> replaced;
     };
-    const auto job = std::make_shared<const Job>(
-        Job{.path = physical, .files = std::move(files), .workingDirectory = workingDirectory, .closed = std::move(closed)});
+    const auto job = std::make_shared<const Job>(Job{.path = physical,
+                                                     .files = std::move(files),
+                                                     .workingDirectory = workingDirectory,
+                                                     .closed = std::move(closed),
+                                                     .replaced = std::move(replaced)});
     watcher.setFuture(QtConcurrent::run(&context->services()->savePool(),
                                         [job]
                                         {
                                             TabsetSave result;
                                             try
                                             {
-                                                result = saveTrackerTabsetFiles(job->path, job->files, job->workingDirectory, job->closed);
+                                                result = saveTrackerTabsetFiles(
+                                                    job->path, job->files, job->workingDirectory, job->closed, job->replaced);
                                             }
                                             catch (...)
                                             {
@@ -2135,6 +2157,7 @@ bool WorkspaceWindow::releaseSource(QUuid source, WorkspaceDiscard discard)
     {
         m_Unreadable.remove(source);
         m_Exported.remove(source);
+        m_OlderExports.remove(source);
         // Saving over a tabset drops the entries of files the user closed, and keeps those that did not open.
         for (const auto& keys : closing)
             m_ClosedFiles.insert(keys.name, keys.identity);
