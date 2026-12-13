@@ -328,6 +328,40 @@ TEST(WorkspaceInput, CompleteImageAndMovieArchivesKeepAllMembersAndSourceAfterOr
     }
 }
 
+// Only a changed or damaged file has such a reference, because MoTrack saves the names of archive members (#535).
+TEST(WorkspaceInput, AGroupNeverOpensMediaOutsideItsArchive)
+{
+    const QTemporaryDir temporary;
+    const auto movie = temporary.filePath("private.mp4");
+    ASSERT_TRUE(QFile::copy(QString::fromUtf8(MOTRACK_FIXTURES) + "/vfr.mp4", movie));
+    auto tracker = motrack::prepareWorkspaceInput(fixture("linked-images/multitab-images.trz"));
+    ASSERT_TRUE(tracker.group);
+    const auto whole = tracker.group->prepareSave().snapshot;
+    ASSERT_EQ(whole.members.size(), 2U);
+    const auto path = temporary.filePath("group.motrack");
+    for (const std::size_t changed : {std::size_t{0}, std::size_t{1}})
+    {
+        for (const auto& reference : {movie, "../../" + QFileInfo(movie).fileName(), QString()})
+        {
+            SCOPED_TRACE(reference.toStdString());
+            auto group = whole;
+            auto& project = group.members.at(changed).document.project;
+            project = motrack::model::resolveArchiveMedia(project, {reference.toStdString()});
+            motrack::writeArchiveGroup(path, group);
+            const auto opened = motrack::prepareWorkspaceInput(path);
+            ASSERT_TRUE(opened.group);
+            const auto members = opened.group->prepareSave().snapshot.members;
+            ASSERT_EQ(members.size(), 2U);
+            EXPECT_EQ(members.at(changed).document.project.media().references, std::vector<std::string>{""});
+            EXPECT_FALSE(members.at(changed).document.movie);
+            EXPECT_TRUE(members.at(changed).document.movieFrameTimes.empty());
+            // The other experiment keeps its pictures.
+            EXPECT_EQ(members.at(1 - changed).document.project.media().references,
+                      whole.members.at(1 - changed).document.project.media().references);
+        }
+    }
+}
+
 // The linked-image experiment and its four frames as archive members.
 std::vector<motrack::test::ArchiveEntry> imageExperiment(const QByteArray& xml)
 {
