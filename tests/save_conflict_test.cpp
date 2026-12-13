@@ -45,6 +45,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -1581,7 +1582,7 @@ TEST_F(SaveConflict, AGroupStartsWithTheCurrentFilesOfTheSessionThatJoinsIt)
     const auto file = path("group.trz");
     const auto native = path("group.motrack");
     const auto original = bytes(file);
-    enum Saver
+    enum Saver : std::uint8_t
     {
         First,        // Before the group starts with it.
         Second,       // Before it joins the group.
@@ -1618,6 +1619,43 @@ TEST_F(SaveConflict, AGroupStartsWithTheCurrentFilesOfTheSessionThatJoinsIt)
             QFile::remove(native);
         }
     }
+}
+
+TEST_F(SaveConflictRecovery, AGroupAlsoKnowsAnInterruptedSaveOfADocumentThatJoinsIt)
+{
+    const auto file = path("group.trz");
+    const auto archive = std::make_shared<const motrack::TrackerArchive>(motrack::TrackerArchive::open(file));
+    auto first = groupMember(file, archive, "experiment.trk");
+    auto second = groupMember(file, archive, "second.trk");
+    ASSERT_TRUE(first->history.setPointMassValue(first->document.project, 0, 8));
+    ASSERT_EQ(saveMember(*first, file), SaveOutcome::Saved);
+    motrack::ArchiveGroupSession group;
+    (void)group.promote(first);
+
+    // The user agrees that the second one replaces that file, and somebody else finishes its interrupted save.
+    const auto checkpoint = second->saveCheckpoint();
+    const auto save = [&](std::vector<TargetConflict> consent, const motrack::PairedSaveObserver& observer)
+    {
+        return motrack::writePairedDocuments(
+            file, second->document, file, nullptr, observer, {.targets = checkpoint.targets, .consent = std::move(consent)});
+    };
+    const auto refused = save({}, {});
+    ASSERT_EQ(refused.conflicts.size(), 1U);
+    const auto interrupted = save(refused.conflicts,
+                                  [](auto progress)
+                                  {
+                                      if (progress == PairedSaveProgress::RecoveryRecorded)
+                                          throw std::runtime_error("Interrupted.");
+                                  });
+    ASSERT_EQ(second->completePairedSave(checkpoint, interrupted), SaveOutcome::Partial);
+    const auto pending = second->saveCheckpoint();
+    const auto record = second->recoveryPath();
+    ASSERT_EQ(motrack::recoverPairedDocuments(record).status, PairedSaveStatus::Saved);
+    ASSERT_EQ(second->completePairedRecovery(
+                  pending, record, motrack::recoverPairedDocuments(record, nullptr, {}, pending.recoveryTransactions.value(record))),
+              SaveOutcome::Recovered);
+    (void)group.append(second);
+    EXPECT_EQ(saveGroup(group, file).status, PairedSaveStatus::Saved);
 }
 
 TEST_F(SaveConflict, WhatWasWrittenLastCountsIfTwoSessionsKnowOneFile)
@@ -1893,7 +1931,9 @@ class AnswerRecovery
                              auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
                              if (!dialog)
                                  return;
-                             const bool recovery = dialog->windowTitle() == "Finish interrupted save?";
+                             // By its text, because a message box has no window title on macOS.
+                             const bool recovery = dialog->text().startsWith("Recover the saved files") ||
+                                                   dialog->text().contains("left an interrupted save of");
                              if (recovery)
                              {
                                  text = dialog->text();
