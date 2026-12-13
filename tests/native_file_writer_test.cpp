@@ -1400,7 +1400,7 @@ TEST(NativeFileWriter, EqualNamesGetANumber)
 TEST(NativeFileWriter, ManyLongNamesNeedLittleTime)
 {
     std::vector<QString> names;
-    constexpr int COUNT = 6000;
+    constexpr int COUNT = MOMENT_STEP == 1 ? 6000 : 2000; // The debug library of Windows needs 15 s for 6000.
     names.reserve(COUNT + 1);
     for (int i = 0; i < COUNT; ++i)
     {
@@ -2358,7 +2358,8 @@ TEST(ContainerWriter, SizesAndPositionsCanNeedMoreThan32Bits)
             writer.end();
             add("media/1", "behind it");
             add("project.json", "{}");
-            EXPECT_EQ(writer.finish(), file.device->length);
+            const auto length = writer.finish(); // It writes, so it must come before the other length is read.
+            EXPECT_EQ(length, file.device->length);
             entries = writer.entries();
         }
         auto& device = *file.device;
