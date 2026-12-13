@@ -423,6 +423,11 @@ TEST(WorkspaceSetSaving, AMemberThatJoinsItsGroupIsSavedWithTheSet)
     EXPECT_EQ(saving.sets.completeSave(*request, saving.elsewhere, report), SaveOutcome::Saved);
     EXPECT_EQ(motrack::prepareNativeSet(saving.elsewhere).sources.at(0).experiments.size(), 2U);
     EXPECT_EQ(saving.session.activeDocument(), added);
+    // It also stays the selected tab of its set while another project is active.
+    saving.session.showDocument(saving.document(Stored));
+    const auto again = saving.sets.beginSave(opened.set);
+    ASSERT_TRUE(again);
+    EXPECT_EQ(again->content.view.selected, again->content.sources.at(0).experiments.at(1).id);
 }
 
 TEST(WorkspaceSetSaving, TheSelectedTabIsRememberedWhileAnotherProjectIsActive)
