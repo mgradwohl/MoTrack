@@ -1004,6 +1004,10 @@ TEST(DesktopLaunch, OnlyATrackerFileHasACompanionAndNobodyIsAskedInASmokeTest)
         EXPECT_EQ(canonical(motrack::nativeCompanion(folder.filePath(name))), canonical(native)) << name;
     for (const auto* name : {"lab.motrack", "lab.mov", "lab.png", "lab.1.trk"})
         EXPECT_EQ(motrack::nativeCompanion(folder.filePath(name)), QString{}) << name;
+    // Save accepts the extension in any letter case.
+    const auto other = copied(fixture("point-mass.trk"), folder, "run.trk");
+    const auto shouted = nativeCopy(folder, "run.MOTRACK");
+    EXPECT_TRUE(QFileInfo(motrack::nativeCompanion(other)) == QFileInfo(shouted)); // Windows accepts both spellings.
     const auto result = runSmokeLaunch({tracker}, folder.path());
     EXPECT_EQ(result.exitCode, 0) << result.errors.toStdString();
     EXPECT_EQ(result.opened, canonicalPaths({tracker}));

@@ -57,6 +57,14 @@ TEST_F(SaveNames, NeverOffersAFileThatExistsOrTheNameOfAnotherProject)
     EXPECT_EQ(offered("run.mov"), "run (2).motrack");
 }
 
+TEST_F(SaveNames, ExtensionsCountInAnyLetterCase)
+{
+    create({"Lab.zip", "Lab.TRK", "Run.TRK", "Solo.Motrack", "Solo.trk"});
+    EXPECT_EQ(offered("Lab.zip"), "Lab (2).motrack"); // Lab.motrack would look like the companion of Lab.TRK.
+    EXPECT_EQ(offered("Run.TRK"), "Run.motrack");
+    EXPECT_EQ(offered("Solo.trk"), "Solo (2).motrack");
+}
+
 TEST_F(SaveNames, ATrackerFileNeverGetsTheNameOfTheOpenedOne)
 {
     create({"Lab.trk", "Pack.zip"});

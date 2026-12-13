@@ -5,6 +5,7 @@
 #include "workspace_window.hpp"
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFileInfo>
 #include <QFileOpenEvent>
 #include <QImageReader>
@@ -73,8 +74,19 @@ QString nativeCompanion(const QString& path)
     if (!isWorkspaceProjectPath(path) || path.endsWith(suffix, Qt::CaseInsensitive))
         return {};
     const QFileInfo file(path);
-    const auto companion = file.absoluteDir().filePath(file.completeBaseName() + suffix);
-    return QFileInfo(companion).isFile() ? companion : QString{};
+    auto companion = file.absoluteDir().filePath(file.completeBaseName() + suffix);
+    if (QFileInfo(companion).isFile())
+        return companion;
+    // Save also accepts Lab.MOTRACK. Where names respect case, only the folder shows that file.
+    QDirIterator names(file.absolutePath(), QDir::Files | QDir::Hidden | QDir::System);
+    while (names.hasNext())
+    {
+        names.next();
+        if (const auto found = names.fileInfo();
+            found.completeBaseName() == file.completeBaseName() && found.fileName().endsWith(suffix, Qt::CaseInsensitive))
+            return found.absoluteFilePath();
+    }
+    return {};
 }
 
 QString launchFilePath(const QString& path, const QString& workingDirectory)

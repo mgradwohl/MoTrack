@@ -172,8 +172,13 @@ class WorkspaceWindow final : public QMainWindow
         QStringList notices;            // Files that opened with a limitation, such as B1's stale-link recovery.
         std::uint64_t check = 0;        // The request-worker check of files.front() that is running, if any.
         std::optional<QString> checked; // files.front().path once its check found it is not open yet.
-        /// Files with a `.motrack` next to them, and that one.
-        QList<std::pair<QString, QString>> companions;
+        struct Companion
+        {
+            QString file;
+            QString path; // The `.motrack` next to it.
+            QString key;  // Its tabsetTargetKey, from the worker, because the file system can be slow.
+        };
+        QList<Companion> companions;
         QSet<QString> opened; // Paths of the files that this queue opened.
         QSet<QUuid> partial;  // Archives this queue opened showing only their listed members.
     };

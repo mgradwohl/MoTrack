@@ -743,9 +743,9 @@ void WorkspaceWindow::continueTabset()
 QStringList WorkspaceWindow::companionNotes(const OrderedOpens& queue) const
 {
     QStringList notes;
-    for (const auto& [file, companion] : queue.companions)
+    for (const auto& [file, companion, key] : queue.companions)
     {
-        if (queue.listed.contains(tabsetTargetKey(companion, {}))) // A nested tabset can have listed it later.
+        if (queue.listed.contains(key)) // A nested tabset can have listed it later.
             continue;
         const auto name = QFileInfo(file).fileName();
         const bool repeated =
@@ -772,6 +772,8 @@ void WorkspaceWindow::checkTabsetFile(OrderedOpens& pending, const QString& file
                                                            checkRequestedFile(result.companion, sources, {}).state ==
                                                                RequestedFileState::AlreadyOpen)
                                                            result.companion.clear();
+                                                       if (!result.companion.isEmpty())
+                                                           result.companionKey = tabsetTargetKey(result.companion, {});
                                                        return result;
                                                    }));
     }
@@ -829,9 +831,9 @@ void WorkspaceWindow::applyTabsetFileCheck(std::uint64_t check, const QString& f
         pending.checked = file; // Any other answer opens it; opening reports a file that has gone.
         // The tabset decides what opens, so this is only said at the end (maintainer decision of 2026-12-13, #469).
         pending.opened.insert(file);
-        const std::pair found{file, result.companion};
-        if (m_AskAboutCompanions && !found.second.isEmpty() && !pending.companions.contains(found))
-            pending.companions.push_back(found);
+        if (m_AskAboutCompanions && !result.companion.isEmpty() &&
+            !std::ranges::contains(pending.companions, file, &OrderedOpens::Companion::file))
+            pending.companions.push_back({.file = file, .path = result.companion, .key = result.companionKey});
     }
     continueTabset();
 }
