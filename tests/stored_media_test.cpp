@@ -8,8 +8,10 @@
 #include "faulty_movies.hpp"
 #include "image_sequence.hpp"
 #include "legacy_project.hpp"
+#include "model/commands.hpp"
 #include "movie_worker.hpp"
 #include "native_envelope.hpp"
+#include "native_file_writer.hpp"
 #include "video_reader.hpp"
 #include "video_reader_detail.hpp"
 
@@ -1548,6 +1550,91 @@ TEST(StoredMediaImages, OneFileIsAMovieOrAPicture)
     EXPECT_EQ(found->readStep(0).value_or(motrack::ImageFrame{}).image, QImage::fromData(png));
     EXPECT_TRUE(sequence(2));
     EXPECT_FALSE(motrack::ImageSequence::open({}, std::vector<std::unique_ptr<StoredMedia>>()));
+}
+
+/// Saves local files in a new project, and then everything again from that project. Returns the second one.
+void saveTwice(Project& project, const std::vector<QString>& paths)
+{
+    std::vector<motrack::StoredReference> references;
+    motrack::NativeSave save;
+    for (const auto& path : paths)
+    {
+        references.push_back({.media = static_cast<int>(references.size()), .name = path});
+        save.media.emplace_back(motrack::LocalMedia{.path = path});
+    }
+    motrack::WorkspaceDocument document;
+    document.project = motrack::model::resolveArchiveMedia({}, std::vector<std::string>(paths.size(), "old"));
+    save.destination = project.path;
+    save.sources.emplace_back(
+        motrack::StandaloneToSave{.id = numbered(1), .document = document, .mediaProjectPath = {}, .inside = references});
+    save.view.shown = {numbered(1)};
+    const motrack::NativeWriteOptions options{.checkLocal = [](int, const QString&, QFileDevice&)
+                                              { return motrack::LocalMediaAnswer::Same; },
+                                              .readMediaBack = true,
+                                              .progress = {}};
+    for (const auto* name : {"first", "second"})
+    {
+        project.path = project.folder->filePath(name);
+        QFile output(project.path);
+        ASSERT_TRUE(output.open(QIODevice::ReadWrite | QIODevice::Unbuffered));
+        const auto written = motrack::writeNativeFile(output, save, options);
+        project.saveId = written.contents().saveId;
+        project.media.clear();
+        for (const auto& reference : written.experiments().at(0).stored.value_or(references))
+        {
+            project.media.push_back({.record = written.media().at(static_cast<std::size_t>(reference.media)), .name = reference.name});
+        }
+        auto opened = project.open();
+        ASSERT_EQ(opened.state, StoredMediaState::SameVersion);
+        save.media.clear();
+        for (auto& media : opened.media)
+        {
+            save.media.emplace_back(motrack::MediaInProject{.media = std::move(media)});
+        }
+    }
+}
+
+TEST(StoredMediaWriter, SavedMoviesGiveTheSameResultsAsTheirOwnFiles)
+{
+    QTemporaryDir folder;
+    const auto large = folder.filePath("large.mp4");
+    ASSERT_NO_THROW(writeMovie(large, {.name = "", .muxer = "mp4", .encoder = "mpeg4", .bFrames = 2}));
+    std::vector<QString> paths{large, fixture("vfr.mp4"), large};
+    for (const auto& file : QDir(fixture("media")).entryInfoList(QDir::Files, QDir::Name))
+        if (file.suffix() != "md" && file.fileName() != "SHA256SUMS")
+            paths.push_back(file.filePath());
+    Project project;
+    ASSERT_NO_FATAL_FAILURE(saveTwice(project, paths));
+    for (std::size_t index = 0; index < paths.size(); ++index)
+    {
+        SCOPED_TRACE(paths[index].toStdString());
+        EXPECT_EQ(project.media[index].name, index == 2 ? "large (2).mp4" : QFileInfo(paths[index]).fileName());
+        expectSameMovie([&] { return std::make_unique<VideoReader>(project.open(index)); },
+                        [&] { return std::make_unique<VideoReader>(paths[index]); });
+    }
+}
+
+TEST(StoredMediaWriter, SavedPicturesAreTheSame)
+{
+    QTemporaryDir folder;
+    std::vector<QString> paths;
+    for (int number = 0; number < 12; ++number)
+    {
+        // Two folders with the same names.
+        ASSERT_TRUE(QDir(folder.path()).mkpath(number < 6 ? "one" : "two"));
+        paths.push_back(folder.filePath(QString(number < 6 ? "one/%1.png" : "two/%1.png").arg(number % 6)));
+        QFile file(paths.back());
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        ASSERT_GT(file.write(encoded(picture(40, 30, number), "png")), 0);
+    }
+    Project project;
+    ASSERT_NO_FATAL_FAILURE(saveTwice(project, paths));
+    EXPECT_EQ(project.media.at(6).name, "0 (2).png");
+    const auto stored = motrack::ImageSequence::open({}, project.open().media);
+    ASSERT_TRUE(stored);
+    ASSERT_EQ(stored->stepCount(), 12);
+    for (int step = 0; step < 12; ++step)
+        EXPECT_EQ(stored->readStep(step).value_or(motrack::ImageFrame{}).image, QImage(paths[static_cast<std::size_t>(step)]));
 }
 
 } // namespace

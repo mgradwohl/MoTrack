@@ -594,6 +594,11 @@ FileContents TrackerArchive::sourceContents() const
     return {.size = QFileInfo(sourcePath()).size(), .sha256 = sourceDigest()};
 }
 
+ExtractionRoom TrackerArchive::announced(qint64 mostPaths, const std::atomic_bool* cancelled) const
+{
+    return m_Source->announced(mostPaths, cancelled);
+}
+
 const QByteArray& TrackerArchive::sourceDigest() const
 {
     return m_Source->digest();
