@@ -39,7 +39,7 @@ struct ContainerEntry
     ContainerEntryKind kind = ContainerEntryKind::Save;
     int index = 0;     ///< The `n` of an archive or a media file, otherwise 0.
     qint64 size = 0;   ///< In bytes, from the directory.
-    quint32 crc32 = 0; ///< From the directory. Only `save` and `project.json` were or will be compared with it here.
+    quint32 crc32 = 0; ///< From the directory. Only `save` is compared with it here.
     /// Where the content starts in the file. Empty if the entry is damaged: its local header or data descriptor does not
     /// match the directory, or could not be read. **This does not prove that the content is right,** or even that it
     /// starts here: some damage looks like a longer header. Only the checksums in the envelope show that.
@@ -66,8 +66,9 @@ struct ContainerDirectory
 /// does not match its CRC-32, and when cancelled.
 [[nodiscard]] QUuid readContainerSaveId(QIODevice& input, const ContainerDirectory& directory, const std::atomic_bool* cancelled = nullptr);
 
-/// The bytes of `project.json`, after a check of their CRC-32. It does not parse them. Throws ProjectError, also when
-/// cancelled.
+/// The bytes of `project.json`. It neither parses them nor checks their CRC-32: the envelope has a better checksum, and
+/// after damage the project can often still be read, as unverified. Throws ProjectError if the bytes cannot be read, and
+/// when cancelled.
 [[nodiscard]] QByteArray
 readContainerProject(QIODevice& input, const ContainerDirectory& directory, const std::atomic_bool* cancelled = nullptr);
 

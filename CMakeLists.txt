@@ -59,7 +59,7 @@ target_include_directories(motrack_library PUBLIC src)
 target_link_libraries(motrack_library PUBLIC motrack_osp)
 
 # The Library Browser's services (docs/library-browser.md §3): the transport over Qt Network. No Qt Gui or Widgets.
-add_library(motrack_library_service STATIC src/library_service/library_error.cpp src/library_service/qt_transport.cpp src/library_service/transport.cpp)
+add_library(motrack_library_service STATIC src/library_service/cache_store.cpp src/library_service/library_error.cpp src/library_service/qt_transport.cpp src/library_service/transport.cpp)
 target_link_libraries(motrack_library_service PUBLIC motrack_library Qt6::Core Qt6::Network)
 set_target_properties(motrack_library_service PROPERTIES AUTOMOC ON)
 target_compile_definitions(motrack_library_service PRIVATE MOTRACK_VERSION="${PROJECT_VERSION}")
@@ -73,7 +73,7 @@ add_library(motrack_model STATIC src/model/calibration_view.cpp src/model/clip_v
 target_include_directories(motrack_model PUBLIC src)
 target_link_libraries(motrack_model PUBLIC motrack_osp motrack_dependencies PRIVATE Qt6::Core)
 
-add_library(motrack_project STATIC src/archive_group.cpp src/archive_group_session.cpp src/document_session.cpp src/legacy_project.cpp src/legacy_view.cpp src/local_media_path.cpp src/protected_originals.cpp src/paired_save.cpp src/save_state.cpp src/save_observation.cpp src/save_targets.cpp src/lost_data_text.cpp src/measurements.cpp src/missing_data.cpp src/native_checksum.cpp src/native_container.cpp src/native_document.cpp src/track_edits.cpp src/track_identity.cpp
+add_library(motrack_project STATIC src/archive_group.cpp src/archive_group_session.cpp src/document_session.cpp src/legacy_project.cpp src/legacy_view.cpp src/local_media_path.cpp src/protected_originals.cpp src/paired_save.cpp src/save_state.cpp src/save_observation.cpp src/save_targets.cpp src/lost_data_text.cpp src/measurements.cpp src/missing_data.cpp src/native_checksum.cpp src/native_container.cpp src/native_document.cpp src/native_envelope.cpp src/track_edits.cpp src/track_identity.cpp
     src/tracker_archive.cpp src/tracker_archive_writer.cpp src/tracker_compose.cpp src/tracker_references.cpp src/tracker_rename.cpp src/tracker_tabset.cpp src/tracker_writer.cpp src/workspace_document.cpp src/workspace_session.cpp src/workspace_storage.cpp)
 target_include_directories(motrack_project PUBLIC src)
 # Tracker import/export reads and patches XML through motrack_osp only; QtXml is a test diagnostic dependency.
@@ -352,7 +352,7 @@ if(BUILD_TESTING)
     )
     FetchContent_MakeAvailable(googletest)
 
-    add_executable(motrack_tests tests/workspace_session_test.cpp tests/archive_group_session_test.cpp tests/archive_group_save_test.cpp tests/archive_group_test.cpp tests/paired_save_test.cpp tests/protected_originals_test.cpp tests/protected_writers_test.cpp tests/workspace_storage_test.cpp tests/legacy_project_test.cpp tests/measurements_test.cpp tests/native_checksum_test.cpp tests/native_container_test.cpp tests/native_document_test.cpp tests/track_edits_test.cpp tests/typed_session_test.cpp
+    add_executable(motrack_tests tests/workspace_session_test.cpp tests/archive_group_session_test.cpp tests/archive_group_save_test.cpp tests/archive_group_test.cpp tests/paired_save_test.cpp tests/protected_originals_test.cpp tests/protected_writers_test.cpp tests/workspace_storage_test.cpp tests/legacy_project_test.cpp tests/measurements_test.cpp tests/native_checksum_test.cpp tests/native_container_test.cpp tests/native_document_test.cpp tests/native_envelope_test.cpp tests/track_edits_test.cpp tests/typed_session_test.cpp
         tests/tracker_archive_test.cpp tests/tracker_archive_writer_test.cpp tests/tracker_compose_test.cpp tests/tracker_image_package_test.cpp tests/tracker_movie_package_test.cpp tests/tracker_references_test.cpp tests/tracker_tabset_test.cpp tests/tracker_writer_test.cpp
         tests/science/decimal_conversion_test.cpp tests/science/expression_reference_test.cpp tests/science/expression_test.cpp tests/science/java_math_test.cpp
         tests/osp_java_text_test.cpp tests/osp_source_test.cpp tests/source_edits_test.cpp tests/osp_render_test.cpp tests/osp_corpus_test.cpp
@@ -397,7 +397,8 @@ if(BUILD_TESTING)
         "archive_sessions|ArchiveGroupSession.*:ArchiveGroupSave.*"
         "paired_sessions|WorkspaceSession.*:PairedSave.*"
         "curve_fit|CurveFit.*:CurveFitReference.*"
-        "native_checksum|NativeChecksum.*")
+        "native_checksum|NativeChecksum.*"
+        "native_envelope|NativeEnvelope.*")
     set(motrack_grouped_suites "")
     foreach(group IN LISTS motrack_test_groups)
         string(REPLACE "|" ";" group "${group}")
@@ -428,7 +429,7 @@ if(BUILD_TESTING)
     target_compile_definitions(motrack_tests PRIVATE MOTRACK_CORPUS_PROBE="$<TARGET_FILE:motrack_corpus_probe>")
     target_link_libraries(motrack_corpus_probe PRIVATE motrack_osp motrack_library motrack_project motrack_input motrack_image_package motrack_media motrack_locale)
     # The library services need an event loop and a loopback server: their own executable, without the Internet.
-    add_executable(motrack_library_service_tests tests/library_service/main.cpp tests/library_service/fetcher_test.cpp
+    add_executable(motrack_library_service_tests tests/library_service/main.cpp tests/library_service/cache_store_test.cpp tests/library_service/fetcher_test.cpp
         tests/library_service/qt_transport_test.cpp)
     target_include_directories(motrack_library_service_tests PRIVATE tests)
     target_link_libraries(motrack_library_service_tests PRIVATE motrack_library_service motrack_locale GTest::gtest Qt6::Test)

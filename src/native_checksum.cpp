@@ -24,20 +24,33 @@ constexpr qsizetype START_SIZE = PREFIX.size() + DIGEST_SIZE + SUFFIX.size();
 static_assert(START_SIZE - 1 == NATIVE_CHECKSUM_BYTES);
 constexpr qsizetype BLOCK_BYTES = qsizetype{1024} * 1024;
 
-/// The digest of the JSON object whose bytes after its "{" are `rest`. The text before the object has a fixed start
-/// and one of two forms of fixed length, so two different pairs of an archive and an object never give the same input.
-QByteArray checksum(QByteArrayView rest, const TrackerArchive* archive, const std::atomic_bool* cancelled)
+/// What the digest of a version-7 file covers before its JSON object. It has a fixed start and one of two forms of fixed
+/// length, so two different pairs of an archive and an object never give the same input.
+QByteArray version7Start(const TrackerArchive* archive)
+{
+    return "MoTrack native checksum 1\n" + (archive != nullptr ? archive->sourceDigest().toHex() : QByteArray("none")) + '\n';
+}
+
+/// The same for version 8. Its JSON object has the digests of the archives and of the media.
+constexpr QByteArrayView VERSION_8_START("MoTrack native checksum 2\n");
+
+void requireRunning(const std::atomic_bool* cancelled)
+{
+    if (cancelled != nullptr && cancelled->load())
+    {
+        throw ProjectError("The check of the project's checksum was canceled.");
+    }
+}
+
+/// The digest of `start` and the JSON object whose bytes after its "{" are `rest`.
+QByteArray checksum(QByteArrayView start, QByteArrayView rest, const std::atomic_bool* cancelled)
 {
     QCryptographicHash digest(QCryptographicHash::Sha256);
-    digest.addData(QByteArrayView("MoTrack native checksum 1\n"));
-    digest.addData(archive != nullptr ? archive->sourceDigest().toHex() : QByteArray("none"));
-    digest.addData(QByteArrayView("\n{"));
+    digest.addData(start);
+    digest.addData(QByteArrayView("{"));
     for (qsizetype at = 0; at < rest.size(); at += BLOCK_BYTES)
     {
-        if (cancelled != nullptr && cancelled->load())
-        {
-            throw ProjectError("The check of the project's checksum was canceled.");
-        }
+        requireRunning(cancelled);
         digest.addData(rest.sliced(at, std::min(BLOCK_BYTES, rest.size() - at)));
     }
     return digest.result().toHex();
@@ -56,9 +69,7 @@ std::optional<QByteArrayView> storedChecksum(QByteArrayView json)
     return valid ? std::optional(digest) : std::nullopt;
 }
 
-} // namespace
-
-QByteArray sealNativeJson(const QByteArray& json, const TrackerArchive* archive, const std::atomic_bool* cancelled)
+QByteArray seal(const QByteArray& json, QByteArrayView start, const std::atomic_bool* cancelled)
 {
     // An object with at least one member, so that a comma can follow the checksum.
     if (json.size() <= 2 || !json.startsWith("{\"") || json.size() > MAX_WORKSPACE_JSON_BYTES - NATIVE_CHECKSUM_BYTES)
@@ -66,11 +77,43 @@ QByteArray sealNativeJson(const QByteArray& json, const TrackerArchive* archive,
         throw ProjectError("This project cannot be saved: its data is too large or is not a native document.");
     }
     const auto rest = QByteArrayView(json).sliced(1);
-    const auto digest = checksum(rest, archive, cancelled);
+    const auto digest = checksum(start, rest, cancelled);
     QByteArray result;
     result.reserve(json.size() + NATIVE_CHECKSUM_BYTES);
     result.append(PREFIX).append(digest).append(SUFFIX).append(rest);
     return result;
+}
+
+/// Checks the checksum of the exact bytes `json`, and removes it from `object`, which was parsed from them.
+ChecksumResult takeChecksum(QByteArrayView json, QJsonObject& object, QByteArrayView start, const std::atomic_bool* cancelled)
+{
+    const auto stored = storedChecksum(json);
+    // Qt keeps one value of a repeated key, which need not be the first.
+    if (stored && object.value("checksum").toString() != QString::fromLatin1(*stored))
+    {
+        throw ProjectError("Invalid MoTrack project: the document has two checksums.");
+    }
+    object.remove("checksum");
+    return stored && checksum(start, json.sliced(START_SIZE), cancelled) == *stored ? ChecksumResult::Matches
+                                                                                    : ChecksumResult::DoesNotMatch;
+}
+
+} // namespace
+
+QByteArray sealNativeJson(const QByteArray& json, const TrackerArchive* archive, const std::atomic_bool* cancelled)
+{
+    return seal(json, version7Start(archive), cancelled);
+}
+
+QByteArray sealEnvelopeJson(const QByteArray& json, const std::atomic_bool* cancelled)
+{
+    return seal(json, VERSION_8_START, cancelled);
+}
+
+ChecksumResult takeEnvelopeChecksum(const QByteArray& json, QJsonObject& object, const std::atomic_bool* cancelled)
+{
+    requireRunning(cancelled); // Also without a checksum, which needs no work.
+    return takeChecksum(json, object, VERSION_8_START, cancelled);
 }
 
 NativeContents parseNativeStorage(const WorkspaceStorage& storage, const std::atomic_bool* cancelled)
@@ -93,23 +136,7 @@ NativeContents parseNativeStorage(const WorkspaceStorage& storage, const std::at
         }
         return result;
     }
-    const QByteArrayView json(storage.json);
-    const auto stored = storedChecksum(json);
-    if (stored)
-    {
-        // Qt keeps one value of a repeated key, which need not be the first.
-        if (object.value("checksum").toString() != QString::fromLatin1(*stored))
-        {
-            throw ProjectError("Invalid MoTrack project: the document has two checksums.");
-        }
-        result.checksum = checksum(json.sliced(START_SIZE), storage.archive.get(), cancelled) == *stored ? ChecksumResult::Matches
-                                                                                                         : ChecksumResult::DoesNotMatch;
-    }
-    else
-    {
-        result.checksum = ChecksumResult::DoesNotMatch;
-    }
-    object.remove("checksum");
+    result.checksum = takeChecksum(storage.json, object, version7Start(storage.archive.get()), cancelled);
     return result;
 }
 

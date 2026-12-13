@@ -3,6 +3,7 @@
 #include "library/access_policy.hpp"
 #include "library_service/transport.hpp"
 
+#include <QStringList>
 #include <gtest/gtest.h>
 
 #include <mutex>
@@ -13,6 +14,10 @@
 
 namespace motrack::library_service::testing
 {
+
+/// The cache tests run this program again as another process that shares a cache folder: `--cache-writer <folder>
+/// <number>` stores entries and `--cache-crash <folder>` ends while it holds the lock. Returns the exit code.
+int runCacheProcess(const QStringList& arguments);
 
 /// The target the policy allows for `text` named by `origin`; fails the test when it does not.
 inline library::CheckedTarget allowedTarget(const std::string& text,
