@@ -419,7 +419,15 @@ never describes newer content than what was opened. After a save, it comes from 
 - **Consent.** `beginSave(document, conflicts)` repeats a save after the user agreed. It replaces only a file that is
   still exactly as it was found, or one that is again as the session knows it. A pair needs consent for every file in
   the list. A file that cannot be read has no such state, so no consent replaces it: try again, or save somewhere else.
-  The window does not ask for consent yet.
+  Every save command of the window asks (`MainWindow::saveOrAsk`), also Save All and the questions on closing:
+  - **Changed:** Replace, Save as…, or Cancel, which is the default.
+  - **Deleted or moved:** Save, which is the default, Save as…, or Cancel.
+  - **Cannot be read:** Try again, Save as…, or Cancel, which is the default.
+  - **Could not be checked when it was opened, but can be read now:** Save as…, or Cancel, which is the default. The
+    writer would accept consent here, but the window does not offer it: it cannot say whose work would be lost.
+
+  The agreement is for one save. If the file changes while the question is open, the window asks again. `saveWorkspace`
+  and `saveTrackerProject` themselves never ask: they fail and say why in the status bar.
 - **What is compared.** Only the content. Writing the same bytes or a new time is no change. The session's own path
   counts through links and other spellings, also if a link leads to another file now. Save As to a file that the session
   never opened or saved compares nothing, as the file dialog has asked already. After Save As, the session still knows

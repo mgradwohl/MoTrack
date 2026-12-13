@@ -182,7 +182,9 @@ QMessageBox::StandardButton askSaveQuestion(QWidget* parent,
                                             const QString& title,
                                             const QString& text,
                                             QMessageBox::StandardButtons buttons,
-                                            QMessageBox::StandardButton defaultButton)
+                                            QMessageBox::StandardButton defaultButton,
+                                            const QString& name = {},
+                                            const std::vector<std::pair<QMessageBox::StandardButton, QString>>& labels = {})
 {
     bool ownerAlive = true;
     bool dialogAlive = true;
@@ -192,6 +194,9 @@ QMessageBox::StandardButton askSaveQuestion(QWidget* parent,
     dialog->setTextFormat(Qt::PlainText);
     QObject::connect(dialog, &QObject::destroyed, &lifetime, [&dialogAlive] { dialogAlive = false; });
     dialog->setDefaultButton(defaultButton);
+    dialog->setObjectName(name);
+    for (const auto& [button, label] : labels)
+        dialog->button(button)->setText(label);
     static_cast<void>(dialog->exec());
     const auto result = ownerAlive && dialogAlive ? dialog->standardButton(dialog->clickedButton()) : QMessageBox::Cancel;
     if (dialogAlive)
@@ -2592,7 +2597,7 @@ bool MainWindow::chooseWorkspacePath()
     const auto path = chooseSaveFile(this, tr("Save MoTrack project"), {}, tr("MoTrack projects (*.motrack)"), "motrack");
     if (!path || checkpoint.identity != viewCheckpoint().identity)
         return false;
-    return saveWorkspace(*path, true);
+    return saveOrAsk(false, [this, path = *path] { return saveWorkspace(path, true); });
 }
 
 void MainWindow::commitTypedInput()
@@ -2612,7 +2617,84 @@ bool MainWindow::saveCurrentWorkspace()
                                      .arg(QFileInfo(viewSourcePath()).fileName()));
         return chooseTrackerPath();
     }
-    return viewNativeSavePath().isEmpty() ? chooseWorkspacePath() : saveWorkspace(viewNativeSavePath());
+    return viewNativeSavePath().isEmpty() ? chooseWorkspacePath()
+                                          : saveOrAsk(false, [this] { return saveWorkspace(viewNativeSavePath()); });
+}
+
+bool MainWindow::saveOrAsk(bool paired, const std::function<bool()>& save)
+{
+    const QPointer<MainWindow> window(this); // A save and a question both run an event loop, which can close the window.
+    for (;;)
+    {
+        m_RefusedTargets.clear();
+        const bool saved = save();
+        if (!window)
+            return false;
+        m_SaveConsent.clear(); // Also when the save ended before it used it: it was for that one only.
+        if (saved)
+            return true;
+        if (m_RefusedTargets.empty())
+            return false;
+        const auto refused = std::exchange(m_RefusedTargets, {});
+        const auto has = [&refused](TargetChange change)
+        {
+            return std::ranges::contains(refused, change, &TargetConflict::change);
+        };
+        const auto unreadable = [](const TargetConflict& conflict)
+        {
+            return conflict.found.kind == TargetState::Kind::Unchecked;
+        };
+        QStringList text;
+        QStringList changed;
+        for (const auto& conflict : refused)
+        {
+            const auto name = QFileInfo(conflict.path).fileName();
+            if (conflict.change == TargetChange::Changed)
+                changed.push_back(name);
+            text.push_back(
+                conflict.change == TargetChange::Changed ? tr("%1 was changed by another window or program since you opened it.").arg(name)
+                : conflict.change == TargetChange::Deleted ? tr("%1 was deleted or moved since you opened it.").arg(name)
+                : unreadable(conflict)
+                    ? tr("MoTrack cannot read %1, so it cannot check whether it has newer work.").arg(name)
+                    : tr("MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.").arg(name));
+        }
+        // Nobody can say what would be lost in a file that cannot be read, so that one is never replaced.
+        const bool replaceable = !has(TargetChange::Unchecked);
+        // A file that could not be read when it was opened stays unknown, so another try cannot help.
+        const bool retry =
+            !replaceable && std::ranges::all_of(refused,
+                                                [&unreadable](const auto& conflict)
+                                                { return conflict.change != TargetChange::Unchecked || unreadable(conflict); });
+        const bool loses = has(TargetChange::Changed);
+        if (!replaceable)
+            text.push_back(tr("Save your work under another name."));
+        else if (loses)
+            text.push_back(refused.size() == 1   ? tr("Replacing it loses those changes.")
+                           : changed.size() == 1 ? tr("Replacing %1 loses those changes.").arg(changed.front())
+                                                 : tr("Replacing them loses those changes."));
+        else
+            text.push_back(tr("Save it there again?"));
+        const auto checkpoint = viewCheckpoint();
+        std::vector<std::pair<QMessageBox::StandardButton, QString>> labels{{QMessageBox::Save, tr("Save as…")}};
+        const auto again = replaceable ? QMessageBox::Yes : retry ? QMessageBox::Retry : QMessageBox::NoButton;
+        if (again != QMessageBox::NoButton)
+            labels.emplace_back(again, retry ? tr("Try again") : loses ? tr("Replace") : tr("Save"));
+        const auto choice = askSaveQuestion(this,
+                                            tr("Project changed elsewhere"),
+                                            text.join(' '),
+                                            QMessageBox::Save | QMessageBox::Cancel | again,
+                                            replaceable && !loses ? again : QMessageBox::Cancel, // Nothing is lost where no file is.
+                                            "changedFileQuestion",
+                                            labels);
+        if (!window || checkpoint.identity != viewCheckpoint().identity)
+            return false;
+        if (choice == QMessageBox::Save)
+            return paired ? chooseTrackerPath() : chooseWorkspacePath();
+        if (again == QMessageBox::NoButton || choice != again)
+            return false;
+        if (replaceable)
+            m_SaveConsent = refused;
+    }
 }
 
 bool MainWindow::saveWorkspace(const QString& path, bool nameChosen)
@@ -2629,6 +2711,7 @@ bool MainWindow::saveWorkspace(const QString& path, bool nameChosen)
         return false;
     }
     auto document = viewDocument();
+    auto consent = std::exchange(m_SaveConsent, {});
     // Keep the synchronous result used by Save-before-close, but let the GUI paint and process worker
     // completions. User input is deferred while the owned snapshot is validated and serialized off-thread.
     const auto checkpoint = viewCheckpoint();
@@ -2652,6 +2735,7 @@ bool MainWindow::saveWorkspace(const QString& path, bool nameChosen)
         [path,
          cancelled,
          nameChosen,
+         consent = std::move(consent),
          targets = checkpoint.targets,
          sourcePath = m_MediaProjectPath,
          document = std::move(document)]() mutable -> SaveResult
@@ -2662,7 +2746,8 @@ bool MainWindow::saveWorkspace(const QString& path, bool nameChosen)
                     return {};
                 refreshWorkspaceMediaLocations(document, sourcePath);
                 rebaseWorkspaceMedia(document, sourcePath, path);
-                return {.save = writeNativeDocument(path, document, cancelled.get(), {}, {.targets = targets, .nameChosen = nameChosen})};
+                return {.save = writeNativeDocument(
+                            path, document, cancelled.get(), {}, {.targets = targets, .consent = consent, .nameChosen = nameChosen})};
             }
             catch (const SaveDestinationError& error)
             {
@@ -2691,6 +2776,7 @@ bool MainWindow::saveWorkspace(const QString& path, bool nameChosen)
     }
     if (outcome == SaveOutcome::Failed)
     {
+        m_RefusedTargets = result.save.conflicts;
         statusBar()->showMessage(
             result.refusal                   ? LostDataText::refusedDestination(*result.refusal, path)
             : !result.save.conflicts.empty() ? changedTargets(result.save.conflicts, false)
@@ -2827,7 +2913,13 @@ bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path, bool nameCho
     const auto current = viewCheckpoint();
     if (checkpoint.identity != current.identity || checkpoint.recoveryTransactions != current.recoveryTransactions)
         return false;
-    return saveTrackerProject(destination, recovery, nameChosen);
+    // A repeated save must not finish another interrupted save, which nobody asked about.
+    return saveOrAsk(true,
+                     [this, destination, recovery, nameChosen, agreed = current.recoveryTransactions]
+                     {
+                         const bool sameSave = viewCheckpoint().recoveryTransactions == agreed;
+                         return saveTrackerProject(destination, recovery && sameSave, nameChosen);
+                     });
 }
 
 bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending, bool nameChosen)
@@ -2854,6 +2946,7 @@ bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending, bo
         std::optional<PairedSaveResult> saved;
     };
     auto checkpoint = viewCheckpoint();
+    auto consent = std::exchange(m_SaveConsent, {});
     m_SaveCancelled = std::make_shared<std::atomic_bool>(false);
     const auto cancelled = m_SaveCancelled;
     bool alive = true;
@@ -2889,6 +2982,7 @@ bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending, bo
          pending,
          cancelled,
          nameChosen,
+         consent = std::move(consent),
          expectedTransaction = checkpoint.recoveryTransactions.value(pending),
          targets = checkpoint.targets,
          sourcePath = m_MediaProjectPath,
@@ -2902,8 +2996,8 @@ bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending, bo
                 if (result.recovery->status != PairedSaveStatus::Saved && result.recovery->status != PairedSaveStatus::RecoveryNotNeeded)
                     return result;
             }
-            result.saved =
-                writePairedDocuments(path, document, sourcePath, cancelled.get(), {}, {.targets = targets, .nameChosen = nameChosen});
+            result.saved = writePairedDocuments(
+                path, document, sourcePath, cancelled.get(), {}, {.targets = targets, .consent = consent, .nameChosen = nameChosen});
             return result;
         }));
     // The modal progress window permits cancellation while ordinary document input stays blocked.
@@ -2949,6 +3043,7 @@ bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending, bo
     }
     if (outcome == SaveOutcome::Failed)
     {
+        m_RefusedTargets = saved.conflicts;
         const auto refusal = LostDataText::pairedRefusal(saved);
         statusBar()->showMessage(saved.status == PairedSaveStatus::Cancelled
                                      ? (result.recovery && result.recovery->status == PairedSaveStatus::Saved
