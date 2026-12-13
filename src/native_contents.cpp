@@ -45,7 +45,7 @@ QByteArray archiveDigest(QIODevice& input, const ContainerEntry& entry, const st
     QCryptographicHash digest(QCryptographicHash::Sha256);
     for (qint64 at = 0; at < entry.size; at += READ_BYTES)
     {
-        const auto wanted = std::min(READ_BYTES, entry.size - at);
+        const auto wanted = (std::min)(READ_BYTES, entry.size - at);
         const auto bytes = detail::readPart(input, *entry.dataPosition + at, wanted, cancelled);
         if (bytes.size() != wanted)
         {

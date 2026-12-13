@@ -346,7 +346,7 @@ class SourceReader
         const auto end = at + entry.size;
         const auto next = [&]
         {
-            const auto size = std::min(READ_BYTES, end - at);
+            const auto size = (std::min)(READ_BYTES, end - at);
             auto bytes = detail::readPart(m_Input, at, size, m_Cancelled);
             if (bytes.size() != size)
             {
@@ -410,7 +410,7 @@ class SourceReader
             {
                 work.copy = copyArchive(work.index);
                 const auto announced = work.copy->announced(m_Reading.extractedPaths, m_Cancelled);
-                if (announced.bytes > std::min(m_Reading.archiveExtractedBytes, MAX_TRACKER_EXTRACTED_BYTES))
+                if (announced.bytes > (std::min)(m_Reading.archiveExtractedBytes, MAX_TRACKER_EXTRACTED_BYTES))
                 {
                     refuse("its Tracker file is too large when it is extracted.");
                 }
