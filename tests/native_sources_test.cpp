@@ -490,7 +490,7 @@ TEST(NativeSources, OpensAFileWithEveryKindOfSource)
         EXPECT_EQ(opened.saveId, numbered(0));
         EXPECT_EQ(opened.view, project.envelope.view);
         EXPECT_EQ(opened.media, project.envelope.media);
-        EXPECT_EQ(opened.projectDigest, sha256(motrack::writeNativeEnvelope(project.envelope)));
+        EXPECT_EQ(opened.contents.projectDigest, sha256(motrack::writeNativeEnvelope(project.envelope)));
         EXPECT_TRUE(opened.verified);
         EXPECT_FALSE(opened.mustProtect);
         ASSERT_EQ(opened.sources.size(), 4U);
@@ -1668,6 +1668,108 @@ TEST(NativeSources, StopsWhenCancelled)
     cancelled = true;
     EXPECT_THROW(std::ignore = motrack::readNativeSources("absent", &cancelled), motrack::ProjectError);
     EXPECT_EQ(refusalOf([&] { std::ignore = motrack::readNativeSources("absent", &cancelled); }), "Opening the project was canceled.");
+}
+
+/// Writes the file of a project, and reads it as a window does.
+NativeSources openAt(const QString& path, const Project& project)
+{
+    {
+        QFile file(path);
+        const auto bytes = project.device()->readAll();
+        EXPECT_TRUE(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size());
+    }
+    return motrack::readNativeSources(path);
+}
+
+TEST(NativeSources, ADamagedFileIsProtectedWithEachOfItsDocuments)
+{
+    const QTemporaryDir folder;
+    const auto path = folder.filePath("lab.motrack");
+    const auto trz = multitab();
+    const auto archivePath = folder.filePath("source.trz");
+    {
+        QFile file(archivePath);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly) && file.write(trz) == trz.size());
+    }
+    const auto archive = motrack::TrackerArchive::open(archivePath);
+    ASSERT_GE(archive.projects().size(), 2);
+    const auto first = archive.projects().at(0);
+    const auto second = archive.projects().at(1);
+    Project project;
+    project.add(linkedBody());
+    project.addGroup(trz, {{first, memberBody(archive, first)}, {second, memberBody(archive, second)}});
+    project.add(archivedBody(), {}, archiveWith(EXPERIMENT_BYTES));
+    {
+        auto opened = openAt(path, project);
+        EXPECT_FALSE(motrack::protectNativeSources(path, opened));
+        EXPECT_FALSE(documentOf(opened.sources.at(0)).protectedOriginal);
+        EXPECT_EQ(motrack::checkDestination(path), motrack::DestinationCheck::Different);
+    }
+    // The last archive has other bytes than its record. The digest is of these bytes.
+    project.zip = [](Zip& zip)
+    {
+        entryOf(zip, "tracker/1.trz").content[5] ^= 1;
+    };
+    auto opened = openAt(path, project);
+    EXPECT_TRUE(opened.mustProtect);
+    expectProblem(opened.sources.at(2), Kind::Refused, "damaged");
+    auto damaged = project.archives[1];
+    damaged[5] = static_cast<char>(damaged[5] ^ 1);
+    EXPECT_EQ(opened.contents.archiveDigests, (std::vector{sha256(trz), sha256(damaged)}));
+    const auto now = motrack::readNativeContents(path);
+    ASSERT_TRUE(now);
+    EXPECT_EQ(opened.contents, *now);
+
+    auto original = motrack::protectNativeSources(path, opened);
+    ASSERT_TRUE(original);
+    EXPECT_EQ(documentOf(opened.sources.at(0)).protectedOriginal, original);
+    for (const auto& member : std::get<ArchiveGroup>(opened.sources.at(1).content).members)
+    {
+        EXPECT_EQ(member.document.protectedOriginal, original);
+    }
+    EXPECT_THROW(motrack::requireUnprotectedDestination(path), motrack::ProtectedDestinationError);
+    original.reset();
+    EXPECT_EQ(motrack::checkDestination(path), motrack::DestinationCheck::Protected); // A document keeps it.
+    opened = {};
+    EXPECT_EQ(motrack::checkDestination(path), motrack::DestinationCheck::Different);
+}
+
+TEST(NativeSources, DamagedMediaThatIsFoundLaterProtectsTheFile)
+{
+    const QTemporaryDir folder;
+    const auto path = folder.filePath("lab.motrack");
+    const auto bytes = mediaBytes(motrack::MEDIA_BLOCK_BYTES + 100);
+    Project project;
+    project.add(bodyWithMedia({"a.png"}), std::vector{project.addMedia(bytes)});
+    project.zip = [](Zip& zip)
+    {
+        auto& content = entryOf(zip, "media/0").content;
+        content[content.size() - 1] ^= 1;
+    };
+    auto opened = openAt(path, project);
+    EXPECT_FALSE(opened.mustProtect); // Nobody has read the media.
+    EXPECT_FALSE(motrack::protectNativeSources(path, opened));
+    const auto stored =
+        motrack::openStoredMedia(path, opened.saveId, std::vector<motrack::ExpectedMedia>{{.record = opened.media.at(0), .name = "a.png"}});
+    EXPECT_EQ(stored.state, motrack::StoredMediaState::SameVersion);
+    EXPECT_FALSE(stored.newContents);
+    EXPECT_EQ(stored.media.at(0)->readAll().size(), 0);
+    ASSERT_EQ(stored.media.at(0)->failure(), motrack::MediaFailure::Damaged);
+    // While the media is still open.
+    const auto original = motrack::protectNativeFile(path, opened.contents);
+    EXPECT_EQ(motrack::checkDestination(path), motrack::DestinationCheck::Protected);
+}
+
+TEST(NativeSources, AnArchiveThatWasNotReadHasNoDigest)
+{
+    auto project = projectWithArchives(1);
+    const auto opened = project.read({.freeSpace = [] { return 0; }, .copied = {}, .extracted = {}});
+    expectProblem(opened.sources.at(0), Kind::Unreadable, "free space");
+    EXPECT_EQ(opened.contents.archiveDigests, std::vector<QByteArray>(1));
+    const auto now = motrack::readNativeContents(*project.device());
+    EXPECT_NE(opened.contents, now);
+    EXPECT_TRUE(motrack::matchesNativeContents(opened.contents, now));
+    EXPECT_FALSE(motrack::matchesNativeContents(now, opened.contents));
 }
 
 } // namespace

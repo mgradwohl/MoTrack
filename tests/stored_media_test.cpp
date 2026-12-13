@@ -1131,6 +1131,11 @@ TEST(StoredMedia, SaysIfTheFileHasAnotherVersion)
     ASSERT_EQ(opened.media.size(), 1U);
     EXPECT_EQ(opened.media[0]->readAll(), bytes);
     EXPECT_EQ(opened.media[0]->name(), "media");
+    // With this, the new version can be protected if its media is damaged.
+    const auto now = motrack::readNativeContents(project.path);
+    ASSERT_TRUE(now && opened.newContents);
+    EXPECT_EQ(opened.newContents, *now);
+    EXPECT_EQ(now->saveId, numbered(5));
     opened.media.clear(); // On Windows, nobody can write to the open file.
 
     // Other media, with another and with the same save ID. The second file has media of the same size.
@@ -1143,6 +1148,7 @@ TEST(StoredMedia, SaysIfTheFileHasAnotherVersion)
         EXPECT_EQ(opened.state, StoredMediaState::Changed);
         EXPECT_EQ(opened.saveId, saveId);
         EXPECT_TRUE(opened.media.empty());
+        EXPECT_FALSE(opened.newContents);
     }
 
     // The media was left out, but its record is still there.

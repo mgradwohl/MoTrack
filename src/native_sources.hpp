@@ -2,7 +2,9 @@
 
 #include "archive_group.hpp"
 #include "missing_data.hpp"
+#include "native_contents.hpp"
 #include "native_envelope.hpp"
+#include "protected_originals.hpp"
 #include "tracker_archive.hpp"
 #include "workspace_document.hpp"
 
@@ -12,6 +14,7 @@
 
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <variant>
@@ -71,12 +74,12 @@ struct NativeSources
     EnvelopeView view; ///< It can name experiments that could not be opened.
     std::vector<MediaRecord> media;
     std::vector<NativeSource> sources; ///< As in the file. At least one, but maybe none could be opened.
-    /// SHA-256 of the exact bytes of `project.json`. With it, the same bytes can be recognized also if they are damaged.
-    QByteArray projectDigest;
+    /// What this open read, to recognize the file later, also if it is damaged. An archive that was not read has no digest.
+    NativeContents contents;
     /// Whether the checksum matches. If not, every document is `Verification::FoundUnverified`.
     bool verified = false;
-    /// Whether this open found damage, so that MoTrack must not replace the file. This does not protect it yet. A source or
-    /// media that could only not be read does not count, but no file may be written without it either.
+    /// Whether this open found damage, so that MoTrack must not replace the file. This does not protect it: see `protectNativeSources`. A
+    /// source or media that could only not be read does not count, but no file may be written without it either.
     bool mustProtect = false;
 };
 
@@ -91,6 +94,12 @@ struct NativeSources
 /// directory, `save` and `project.json` are read again through the same handle. If only other bytes changed, and the
 /// system does not show it in the file's time, nothing can tell the two apart.
 [[nodiscard]] NativeSources readNativeSources(const QString& path, const std::atomic_bool* cancelled = nullptr);
+
+/// Protects the file if `opened` says so, and gives every document its copy of the protection. Otherwise it does nothing and
+/// returns null. `opened` must come from `path`, and the errors are those of `protectNativeFile`. Run it on a worker, before
+/// anything else uses the documents. Keep the result too: maybe no document could be opened.
+[[nodiscard]] std::shared_ptr<const ProtectedOriginal>
+protectNativeSources(const QString& path, NativeSources& opened, const std::atomic_bool* cancelled = nullptr);
 
 /// Whether a document can have this name for stored media: a file name without a folder that every system can have, and
 /// that shows what it is. The rules are those for the members of Tracker archives, with at most 255 bytes of UTF-8 and

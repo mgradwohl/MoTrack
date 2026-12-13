@@ -8,7 +8,6 @@
 #include "stored_media.hpp"
 #include "workspace_document_codec.hpp"
 
-#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -82,17 +81,6 @@ QDateTime changeTime(QIODevice& input)
     return file != nullptr && again.open(file->handle(), QIODevice::ReadOnly | QIODevice::Unbuffered, QFileDevice::DontCloseHandle)
                ? again.fileTime(QFileDevice::FileModificationTime)
                : QDateTime();
-}
-
-QByteArray digestOf(QByteArrayView bytes, const std::atomic_bool* cancelled)
-{
-    QCryptographicHash digest(QCryptographicHash::Sha256);
-    for (qsizetype at = 0; at < bytes.size(); at += READ_BYTES)
-    {
-        requireRunning(cancelled);
-        digest.addData(bytes.sliced(at, std::min(READ_BYTES, bytes.size() - at)));
-    }
-    return digest.result();
 }
 
 /// The first text of a list, or nothing.
@@ -218,8 +206,8 @@ class SourceReader
             // If it was refused before, every other answer than the same one is a change.
             const auto now = changed ? ContainerDirectory() : readContainerDirectory(m_Input, m_Cancelled);
             changed = changed || !sameDirectory(now, m_Directory) ||
-                      (!m_Result.projectDigest.isEmpty() &&
-                       digestOf(readContainerProject(m_Input, now, m_Cancelled), m_Cancelled) != m_Result.projectDigest);
+                      (!m_Result.contents.projectDigest.isEmpty() &&
+                       detail::digestOf(readContainerProject(m_Input, now, m_Cancelled), m_Cancelled) != m_Result.contents.projectDigest);
         }
         catch (const ContainerReadError&)
         {
@@ -239,7 +227,7 @@ class SourceReader
     void readEnvelope()
     {
         const auto json = readContainerProject(m_Input, m_Directory, m_Cancelled);
-        m_Result.projectDigest = digestOf(json, m_Cancelled);
+        m_Result.contents = describeNativeContents(m_Directory, m_Size, detail::digestOf(json, m_Cancelled));
         auto contents = readNativeEnvelope(json, m_Directory, m_Cancelled);
         m_Checksum = contents.checksum;
         m_Envelope = std::move(contents.envelope);
@@ -369,6 +357,7 @@ class SourceReader
             return bytes;
         };
         auto copy = std::make_shared<const TrackerArchiveCopy>(next, entry.size, m_Cancelled);
+        m_Result.contents.archiveDigests[index] = copy->digest();
         if (copy->digest() != m_Envelope.archives[index].sha256)
         {
             refuse("its Tracker file is damaged.");
@@ -619,6 +608,30 @@ NativeSources readNativeSources(const QString& path, const std::atomic_bool* can
                                      : "The project file could not be opened.");
     }
     return detail::readNativeSources(**file, {}, cancelled);
+}
+
+std::shared_ptr<const ProtectedOriginal> protectNativeSources(const QString& path, NativeSources& opened, const std::atomic_bool* cancelled)
+{
+    if (!opened.mustProtect)
+    {
+        return nullptr;
+    }
+    auto original = protectNativeFile(path, opened.contents, cancelled);
+    for (auto& source : opened.sources)
+    {
+        if (auto* const document = std::get_if<WorkspaceDocument>(&source.content))
+        {
+            document->protectedOriginal = original;
+        }
+        else if (auto* const group = std::get_if<ArchiveGroup>(&source.content))
+        {
+            for (auto& member : group->members)
+            {
+                member.document.protectedOriginal = original;
+            }
+        }
+    }
+    return original;
 }
 
 } // namespace motrack

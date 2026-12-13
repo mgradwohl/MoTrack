@@ -264,7 +264,12 @@ OpenedStoredMedia openMedia(std::unique_ptr<QFile> file,
         {
             opened->directory = readContainerDirectory(input, cancelled);
             result.saveId = opened->directory.saveId;
-            envelope = readNativeEnvelope(readContainerProject(input, opened->directory, cancelled), opened->directory, cancelled).envelope;
+            const auto json = readContainerProject(input, opened->directory, cancelled);
+            envelope = readNativeEnvelope(json, opened->directory, cancelled).envelope;
+            if (result.saveId != saveId)
+            {
+                result.newContents = describeNativeContents(opened->directory, input.size(), detail::digestOf(json, cancelled));
+            }
         }
         catch (const ContainerReadError&)
         {
@@ -303,6 +308,7 @@ OpenedStoredMedia openMedia(std::unique_ptr<QFile> file,
     {
         result.state = StoredMediaState::Changed;
         result.media.clear();
+        result.newContents.reset();
         return std::move(result);
     };
     bool damaged = false;
