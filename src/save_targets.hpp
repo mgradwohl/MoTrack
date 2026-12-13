@@ -2,6 +2,7 @@
 
 #include "local_media_path.hpp"
 #include "model/document_history.hpp"
+#include "native_contents.hpp"
 #include "protected_originals.hpp"
 
 #include <QString>
@@ -28,7 +29,11 @@ struct TargetState
         File
     };
     Kind kind = Kind::Unchecked;
-    FileContents contents = {}; ///< Only for a file.
+    /// Only for a file. Empty if only `native` is known: such a state is never equal to one that a version-7 save finds, so
+    /// that save stops.
+    FileContents contents = {};
+    /// Only for a version-8 file that `saveNativeFile` read or wrote. Its media is not part of it.
+    std::optional<NativeContents> native = {};
 
     bool operator==(const TargetState&) const = default;
 };

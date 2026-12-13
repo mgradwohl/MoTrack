@@ -311,6 +311,23 @@ std::optional<QString> localFileIdentity(const QString& path)
 #endif
 }
 
+std::optional<QString> localFileIdentity(const QFileDevice& open)
+{
+    const auto descriptor = open.handle();
+    if (descriptor == -1)
+        return std::nullopt;
+#ifdef Q_OS_WIN
+    // The handle belongs to the open file.
+    const auto handle = std::bit_cast<HANDLE>(_get_osfhandle(descriptor));
+    return handle == INVALID_HANDLE_VALUE ? std::nullopt : handleIdentity(handle);
+#else
+    struct stat status{};
+    if (::fstat(descriptor, &status) != 0)
+        return std::nullopt;
+    return fileIdentityKey(static_cast<std::uint64_t>(status.st_dev), 0, static_cast<std::uint64_t>(status.st_ino));
+#endif
+}
+
 namespace
 {
 /// What std::filesystem::equivalent says, or nothing for an error, as for a missing file.
