@@ -2,9 +2,9 @@
 //
 // Each rule was turned off once to see that a test fails. These were not noticed:
 // - Redundant, so nothing is lost without them: matching a known file by its place (sameLocalFile also compares the
-//   paths); a new SaveTargets for each opened document (callers also start with a new SaveState); the comparison of a
-//   pair just before the replacement permit, which only keeps reading large files out of the permit; the early refusal
-//   of links in PairTargets::requireKnown, which later steps repeat.
+//   paths); new SaveTargets and no recorded files for each opened document (callers also start with a new SaveState);
+//   the comparison of a pair just before the replacement permit, which only keeps reading large files out of the
+//   permit; the early refusal of links in PairTargets::requireKnown, which later steps repeat.
 // - Only about time: syncLocalFile before the last comparison.
 // - Not possible with the drives and rights of every test machine: a missing file only counts as absent if its folder
 //   can be asked; a drive that gives no times has no stamp; another spelling of a saved file on a drive that ignores
