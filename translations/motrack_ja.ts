@@ -361,10 +361,11 @@
     <message><source>Delete %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 の削除</translation></message>
     <message><source>&amp;Undo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 を元に戻す(&amp;U)</translation></message>
     <message><source>&amp;Redo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 をやり直し(&amp;R)</translation></message>
-    <message><source>%1 has changed since it was opened or last saved here.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was deleted or moved since it was opened or last saved here.</source><translation type="unfinished"></translation></message>
-    <message><source>MoTrack could not check whether %1 has changed since it was opened or last saved here.</source><translation type="unfinished"></translation></message>
-    <message><source>This save replaced no file. To keep your work, save it under another name.</source><translation type="unfinished"></translation></message>
+    <message><source>%1 has changed since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 は、ここで開いた後または最後に保存した後に変更されています。</translation></message>
+    <message><source>%1 was deleted or moved since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 は、ここで開いた後または最後に保存した後に削除または移動されています。</translation></message>
+    <message><source>MoTrack could not check whether %1 has changed since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 が、ここで開いた後または最後に保存した後に変更されたかどうかを MoTrack で確認できませんでした。</translation></message>
+    <message><source>This save replaced no file. To keep your work, save it under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">この保存ではどのファイルも置き換えられていません。作業内容を残すには、別の名前で保存してください。</translation></message>
+    <message><source>This save replaced no file. To keep your work, use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">この保存ではどのファイルも置き換えられていません。作業内容を残すには、[Tracker プロジェクトを保存…] を使用して別の名前で保存してください。</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

@@ -226,10 +226,11 @@
     <message><source>Delete %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Supprimer %1</translation></message>
     <message><source>&amp;Undo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;Annuler : %1</translation></message>
     <message><source>&amp;Redo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;Rétablir : %1</translation></message>
-    <message><source>%1 has changed since it was opened or last saved here.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was deleted or moved since it was opened or last saved here.</source><translation type="unfinished"></translation></message>
-    <message><source>MoTrack could not check whether %1 has changed since it was opened or last saved here.</source><translation type="unfinished"></translation></message>
-    <message><source>This save replaced no file. To keep your work, save it under another name.</source><translation type="unfinished"></translation></message>
+    <message><source>%1 has changed since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 a changé depuis son ouverture ou son dernier enregistrement ici.</translation></message>
+    <message><source>%1 was deleted or moved since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 a été supprimé ou déplacé depuis son ouverture ou son dernier enregistrement ici.</translation></message>
+    <message><source>MoTrack could not check whether %1 has changed since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack n’a pas pu vérifier si %1 a changé depuis son ouverture ou son dernier enregistrement ici.</translation></message>
+    <message><source>This save replaced no file. To keep your work, save it under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Cet enregistrement n’a remplacé aucun fichier. Pour conserver votre travail, enregistrez-le sous un autre nom.</translation></message>
+    <message><source>This save replaced no file. To keep your work, use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Cet enregistrement n’a remplacé aucun fichier. Pour conserver votre travail, utilisez Enregistrer le projet Tracker… avec un autre nom.</translation></message>
   </context>
   <context>
     <name>PositionPlot</name>

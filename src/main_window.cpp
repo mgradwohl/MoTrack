@@ -2570,7 +2570,7 @@ bool MainWindow::chooseWorkspacePath()
     const auto path = chooseSaveFile(this, tr("Save MoTrack project"), {}, tr("MoTrack projects (*.motrack)"), "motrack");
     if (!path || checkpoint.identity != viewCheckpoint().identity)
         return false;
-    return saveWorkspace(*path);
+    return saveWorkspace(*path, true);
 }
 
 void MainWindow::commitTypedInput()
@@ -2593,10 +2593,10 @@ bool MainWindow::saveCurrentWorkspace()
     return viewNativeSavePath().isEmpty() ? chooseWorkspacePath() : saveWorkspace(viewNativeSavePath());
 }
 
-bool MainWindow::saveWorkspace(const QString& path)
+bool MainWindow::saveWorkspace(const QString& path, bool nameChosen)
 {
     if (m_Workspace)
-        return saveBoundWorkspace(path, false);
+        return saveBoundWorkspace(path, false, false, nameChosen);
     if (m_Saving)
     {
         return false;
@@ -2627,8 +2627,12 @@ bool MainWindow::saveWorkspace(const QString& path)
     connect(&watcher, &QFutureWatcher<SaveResult>::finished, &loop, &QEventLoop::quit);
     watcher.setFuture(QtConcurrent::run(
         m_SavePool,
-        [path, cancelled, targets = checkpoint.targets, sourcePath = m_MediaProjectPath, document = std::move(document)]() mutable
-            -> SaveResult
+        [path,
+         cancelled,
+         nameChosen,
+         targets = checkpoint.targets,
+         sourcePath = m_MediaProjectPath,
+         document = std::move(document)]() mutable -> SaveResult
         {
             try
             {
@@ -2636,7 +2640,7 @@ bool MainWindow::saveWorkspace(const QString& path)
                     return {};
                 refreshWorkspaceMediaLocations(document, sourcePath);
                 rebaseWorkspaceMedia(document, sourcePath, path);
-                return {.save = writeNativeDocument(path, document, cancelled.get(), {}, {.targets = targets})};
+                return {.save = writeNativeDocument(path, document, cancelled.get(), {}, {.targets = targets, .nameChosen = nameChosen})};
             }
             catch (const SaveDestinationError& error)
             {
@@ -2667,7 +2671,7 @@ bool MainWindow::saveWorkspace(const QString& path)
     {
         statusBar()->showMessage(
             result.refusal                   ? LostDataText::refusedDestination(*result.refusal, path)
-            : !result.save.conflicts.empty() ? changedTargets(result.save.conflicts)
+            : !result.save.conflicts.empty() ? changedTargets(result.save.conflicts, false)
             : result.conflict == SaveDestinationConflict::PendingRecovery
                 ? tr("An interrupted paired save needs recovery. Use Save Tracker project for this destination, or save a copy elsewhere.")
             : result.conflict == SaveDestinationConflict::Busy
@@ -2696,7 +2700,7 @@ bool MainWindow::saveWorkspace(const QString& path)
     return true;
 }
 
-QString MainWindow::changedTargets(const std::vector<TargetConflict>& conflicts)
+QString MainWindow::changedTargets(const std::vector<TargetConflict>& conflicts, bool paired)
 {
     if (conflicts.empty())
         return {};
@@ -2717,7 +2721,8 @@ QString MainWindow::changedTargets(const std::vector<TargetConflict>& conflicts)
             break;
         }
     }
-    text.push_back(tr("This save replaced no file. To keep your work, save it under another name."));
+    text.push_back(paired ? tr("This save replaced no file. To keep your work, use Save Tracker project… with another name.")
+                          : tr("This save replaced no file. To keep your work, save it under another name."));
     return text.join(' ');
 }
 
@@ -2752,10 +2757,10 @@ bool MainWindow::chooseTrackerPath()
                                      suffix);
     if (!path || checkpoint.identity != viewCheckpoint().identity)
         return false;
-    return saveTrackerWithRecoveryPrompt(*path);
+    return saveTrackerWithRecoveryPrompt(*path, true);
 }
 
-bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path)
+bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path, bool nameChosen)
 {
     if (m_Saving)
         return false;
@@ -2789,13 +2794,13 @@ bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path)
     const auto current = viewCheckpoint();
     if (checkpoint.identity != current.identity || checkpoint.recoveryTransactions != current.recoveryTransactions)
         return false;
-    return saveTrackerProject(destination, recovery);
+    return saveTrackerProject(destination, recovery, nameChosen);
 }
 
-bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending)
+bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending, bool nameChosen)
 {
     if (m_Workspace)
-        return saveBoundWorkspace(path, true, recoverPending);
+        return saveBoundWorkspace(path, true, recoverPending, nameChosen);
     if (m_Saving)
         return false;
     const auto suffix = viewDocument().archivePayload ? QStringLiteral(".trz") : QStringLiteral(".trk");
@@ -2850,6 +2855,7 @@ bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending)
         [path,
          pending,
          cancelled,
+         nameChosen,
          expectedTransaction = checkpoint.recoveryTransactions.value(pending),
          targets = checkpoint.targets,
          sourcePath = m_MediaProjectPath,
@@ -2862,7 +2868,12 @@ bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending)
                 if (result.recovery->status != PairedSaveStatus::Saved && result.recovery->status != PairedSaveStatus::RecoveryNotNeeded)
                     return result;
             }
-            result.saved = writePairedDocuments(path, document, sourcePath, cancelled.get(), {}, {.targets = targets});
+            result.saved = writePairedDocuments(path,
+                                                document,
+                                                sourcePath,
+                                                cancelled.get(),
+                                                {},
+                                                {.targets = targets, .nameChosen = nameChosen, .afterRecovery = !pending.isEmpty()});
             return result;
         }));
     // The modal progress window permits cancellation while ordinary document input stays blocked.
@@ -2914,7 +2925,7 @@ bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending)
                                             ? tr("Interrupted save recovered. Saving the current edits was canceled.")
                                             : tr("Save canceled. Existing files were kept."))
                                  : !refusal.isEmpty()       ? refusal
-                                 : !saved.conflicts.empty() ? changedTargets(saved.conflicts)
+                                 : !saved.conflicts.empty() ? changedTargets(saved.conflicts, true)
                                                             : tr("Could not save the Tracker project: %1").arg(saved.diagnostic));
         return false;
     }

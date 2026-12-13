@@ -361,10 +361,11 @@
     <message><source>Delete %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Ta bort %1</translation></message>
     <message><source>&amp;Undo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;Ångra: %1</translation></message>
     <message><source>&amp;Redo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Gö&amp;r om: %1</translation></message>
-    <message><source>%1 has changed since it was opened or last saved here.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was deleted or moved since it was opened or last saved here.</source><translation type="unfinished"></translation></message>
-    <message><source>MoTrack could not check whether %1 has changed since it was opened or last saved here.</source><translation type="unfinished"></translation></message>
-    <message><source>This save replaced no file. To keep your work, save it under another name.</source><translation type="unfinished"></translation></message>
+    <message><source>%1 has changed since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 har ändrats sedan den öppnades eller senast sparades här.</translation></message>
+    <message><source>%1 was deleted or moved since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 har tagits bort eller flyttats sedan den öppnades eller senast sparades här.</translation></message>
+    <message><source>MoTrack could not check whether %1 has changed since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack kunde inte kontrollera om %1 har ändrats sedan den öppnades eller senast sparades här.</translation></message>
+    <message><source>This save replaced no file. To keep your work, save it under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Den här sparningen ersatte ingen fil. Spara ditt arbete under ett annat namn för att behålla det.</translation></message>
+    <message><source>This save replaced no file. To keep your work, use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Den här sparningen ersatte ingen fil. Använd ”Spara Tracker-projekt…” med ett annat namn för att behålla ditt arbete.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

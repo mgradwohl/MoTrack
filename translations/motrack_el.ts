@@ -361,10 +361,11 @@
     <message><source>Delete %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Διαγραφή %1</translation></message>
     <message><source>&amp;Undo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;Αναίρεση: %1</translation></message>
     <message><source>&amp;Redo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;Επανάληψη: %1</translation></message>
-    <message><source>%1 has changed since it was opened or last saved here.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was deleted or moved since it was opened or last saved here.</source><translation type="unfinished"></translation></message>
-    <message><source>MoTrack could not check whether %1 has changed since it was opened or last saved here.</source><translation type="unfinished"></translation></message>
-    <message><source>This save replaced no file. To keep your work, save it under another name.</source><translation type="unfinished"></translation></message>
+    <message><source>%1 has changed since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Το %1 έχει αλλάξει από τότε που ανοίχτηκε ή αποθηκεύτηκε τελευταία φορά εδώ.</translation></message>
+    <message><source>%1 was deleted or moved since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Το %1 διαγράφηκε ή μετακινήθηκε από τότε που ανοίχτηκε ή αποθηκεύτηκε τελευταία φορά εδώ.</translation></message>
+    <message><source>MoTrack could not check whether %1 has changed since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Το MoTrack δεν μπόρεσε να ελέγξει αν το %1 έχει αλλάξει από τότε που ανοίχτηκε ή αποθηκεύτηκε τελευταία φορά εδώ.</translation></message>
+    <message><source>This save replaced no file. To keep your work, save it under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Αυτή η αποθήκευση δεν αντικατέστησε κανένα αρχείο. Για να κρατήσετε την εργασία σας, αποθηκεύστε την με άλλο όνομα.</translation></message>
+    <message><source>This save replaced no file. To keep your work, use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Αυτή η αποθήκευση δεν αντικατέστησε κανένα αρχείο. Για να κρατήσετε την εργασία σας, χρησιμοποιήστε την Αποθήκευση έργου Tracker… με άλλο όνομα.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

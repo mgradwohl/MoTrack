@@ -361,10 +361,11 @@
     <message><source>Delete %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Suprimeix %1</translation></message>
     <message><source>&amp;Undo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;Desfés: %1</translation></message>
     <message><source>&amp;Redo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">&amp;Refés: %1</translation></message>
-    <message><source>%1 has changed since it was opened or last saved here.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was deleted or moved since it was opened or last saved here.</source><translation type="unfinished"></translation></message>
-    <message><source>MoTrack could not check whether %1 has changed since it was opened or last saved here.</source><translation type="unfinished"></translation></message>
-    <message><source>This save replaced no file. To keep your work, save it under another name.</source><translation type="unfinished"></translation></message>
+    <message><source>%1 has changed since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 ha canviat des que es va obrir o desar aquí per última vegada.</translation></message>
+    <message><source>%1 was deleted or moved since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 s'ha suprimit o mogut des que es va obrir o desar aquí per última vegada.</translation></message>
+    <message><source>MoTrack could not check whether %1 has changed since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack no ha pogut comprovar si %1 ha canviat des que es va obrir o desar aquí per última vegada.</translation></message>
+    <message><source>This save replaced no file. To keep your work, save it under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Aquest desament no ha substituït cap fitxer. Per conservar la vostra feina, deseu-la amb un altre nom.</translation></message>
+    <message><source>This save replaced no file. To keep your work, use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Aquest desament no ha substituït cap fitxer. Per conservar la vostra feina, utilitzeu Desa el projecte de Tracker… amb un altre nom.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

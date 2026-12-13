@@ -529,37 +529,39 @@ SaveOutcome WorkspaceSession::completeRecovery(const WorkspaceRecoveryRequest& r
     return outcome;
 }
 
+namespace
+{
+SaveExpectation expectation(const WorkspaceSaveRequest& request, const std::shared_ptr<SaveTargets>& targets)
+{
+    return {.targets = targets, .consent = request.consent, .nameChosen = request.nameChosen, .afterRecovery = request.afterRecovery};
+}
+} // namespace
+
 NativeSaveResult writeWorkspaceNative(const WorkspaceSaveRequest& request, const QString& path, const PairedSaveObserver& observer)
 {
     if (const auto* group = std::get_if<ArchiveGroupSession::SaveRequest>(&request.snapshot))
-        return writeNativeArchiveGroup(path,
-                                       group->snapshot,
-                                       request.operation.cancelled.get(),
-                                       observer,
-                                       {.targets = group->checkpoint.group.targets, .consent = request.consent});
+        return writeNativeArchiveGroup(
+            path, group->snapshot, request.operation.cancelled.get(), observer, expectation(request, group->checkpoint.group.targets));
     const auto& snapshot = std::get<WorkspaceDocumentSnapshot>(request.snapshot);
     auto document = snapshot.document;
     refreshWorkspaceMediaLocations(document, snapshot.mediaProjectPath);
     rebaseWorkspaceMedia(document, snapshot.mediaProjectPath, path);
     return writeNativeDocument(
-        path, document, request.operation.cancelled.get(), observer, {.targets = snapshot.checkpoint.targets, .consent = request.consent});
+        path, document, request.operation.cancelled.get(), observer, expectation(request, snapshot.checkpoint.targets));
 }
 
 PairedSaveResult writeWorkspacePair(const WorkspaceSaveRequest& request, const QString& path, const PairedSaveObserver& observer)
 {
     if (const auto* group = std::get_if<ArchiveGroupSession::SaveRequest>(&request.snapshot))
-        return writePairedArchiveGroup(path,
-                                       group->snapshot,
-                                       request.operation.cancelled.get(),
-                                       observer,
-                                       {.targets = group->checkpoint.group.targets, .consent = request.consent});
+        return writePairedArchiveGroup(
+            path, group->snapshot, request.operation.cancelled.get(), observer, expectation(request, group->checkpoint.group.targets));
     const auto& snapshot = std::get<WorkspaceDocumentSnapshot>(request.snapshot);
     return writePairedDocuments(path,
                                 snapshot.document,
                                 snapshot.mediaProjectPath,
                                 request.operation.cancelled.get(),
                                 observer,
-                                {.targets = snapshot.checkpoint.targets, .consent = request.consent});
+                                expectation(request, snapshot.checkpoint.targets));
 }
 
 PairedSaveResult recoverWorkspacePair(const WorkspaceRecoveryRequest& request, const PairedSaveObserver& observer)

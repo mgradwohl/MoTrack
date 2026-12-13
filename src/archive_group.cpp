@@ -253,7 +253,7 @@ FileContents writeArchiveGroup(const QString& path,
     const auto bytes = detail::sealNativeJson(detail::nativeJson(output), group.archive.get(), cancelled);
     requireReopens(bytes, group, cancelled);
     checkCancellation(cancelled);
-    return writeWorkspaceStorage(path, bytes, group.archive, cancelled, beforeCommit(beforeReplacement));
+    return writeWorkspaceStorage(path, bytes, group.archive, cancelled, {}, beforeReplacement);
 }
 
 } // namespace motrack

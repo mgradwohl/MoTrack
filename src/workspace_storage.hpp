@@ -55,14 +55,14 @@ enum class WorkspaceWriteProgress : std::uint8_t
 
 /// Atomically replace with JSON, or a streamed ZIP retaining the exact owned Tracker archive snapshot.
 /// Optional progress runs synchronously on the writing thread and may set cancellation before the next boundary. If it
-/// throws, nothing is replaced. Returns what was written, from the bytes themselves and not from reading the file again.
+/// throws, nothing is replaced. `beforeReplacement` runs after everything else, also after the replacement permit was
+/// taken, and can stop the replacement by throwing too. Returns what was written, from the bytes themselves and not from reading the file
+/// again.
 FileContents writeWorkspaceStorage(const QString& path,
                                    const QByteArray& json,
                                    const std::shared_ptr<const TrackerArchive>& archive,
                                    const std::atomic_bool* cancelled = nullptr,
-                                   const std::function<void(WorkspaceWriteProgress)>& progress = {});
-
-/// Progress that only calls `beforeReplacement`, if there is one, when the new file is complete.
-[[nodiscard]] std::function<void(WorkspaceWriteProgress)> beforeCommit(std::function<void()> beforeReplacement);
+                                   const std::function<void(WorkspaceWriteProgress)>& progress = {},
+                                   const std::function<void()>& beforeReplacement = {});
 
 } // namespace motrack

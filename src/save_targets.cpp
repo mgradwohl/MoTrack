@@ -16,16 +16,43 @@ namespace motrack
 
 TargetState readTargetState(const QString& path, const std::atomic_bool* cancelled)
 {
-    if (auto contents = readFileContents(path, cancelled))
+    return readTarget(path, cancelled).state;
+}
+
+TargetReading readTarget(const QString& path, const std::atomic_bool* cancelled)
+{
+    TargetReading result;
+    if (auto contents = readFileContents(path, cancelled, &result.stamp))
     {
-        return {.kind = TargetState::Kind::File, .contents = *std::move(contents)};
+        result.state = {.kind = TargetState::Kind::File, .contents = *std::move(contents)};
+        return result;
     }
     // Qt also says that a file does not exist if its drive or folder cannot be read. Only a clear answer means absent.
     const QFileInfo info(path);
     std::error_code error;
     const bool absent = !info.exists() && !info.isSymLink() &&
                         std::filesystem::status(toFilesystemPath(path), error).type() == std::filesystem::file_type::not_found;
-    return {.kind = absent ? TargetState::Kind::Absent : TargetState::Kind::Unchecked};
+    return {.state = {.kind = absent ? TargetState::Kind::Absent : TargetState::Kind::Unchecked}};
+}
+
+TargetReading currentReading(const QString& path, TargetReading earlier, const std::atomic_bool* cancelled)
+{
+    constexpr int ATTEMPTS = 3;
+    for (int attempt = 0; attempt < ATTEMPTS; ++attempt)
+    {
+        const auto before = localFileStamp(path);
+        if (before && before == earlier.stamp)
+        {
+            return earlier;
+        }
+        earlier = readTarget(path, cancelled);
+        // Another file can take the place while this one is read.
+        if (earlier.state.kind != TargetState::Kind::File || !before || localFileStamp(path) == before)
+        {
+            return earlier;
+        }
+    }
+    return {}; // It changes all the time, so nobody can say what would be replaced.
 }
 
 KnownTarget readSourceTarget(const QString& path, const QString& physical, const std::atomic_bool* cancelled)
@@ -47,7 +74,7 @@ SaveTargets::Entries SaveTargets::entries() const
     return m_Entries;
 }
 
-std::vector<TargetState> SaveTargets::known(model::SaveTarget target, const QString& path, const QString& place) const
+std::vector<TargetState> SaveTargets::known(model::SaveTarget target, const QString& path, const QString& place, bool withSeen) const
 {
     std::vector<TargetState> result;
     // The file system is asked without the lock, because a network drive can take long to answer.
@@ -55,7 +82,7 @@ std::vector<TargetState> SaveTargets::known(model::SaveTarget target, const QStr
     for (const auto& entry : all.at(static_cast<std::size_t>(target)))
     {
         // The name counts too: a link that leads somewhere else now still is the session's own path.
-        if (entry.path == path || entry.place == place || sameLocalFile(entry.place, place))
+        if ((withSeen || !entry.onlySeen) && (entry.path == path || entry.place == place || sameLocalFile(entry.place, place)))
         {
             result.push_back(entry.state);
         }
@@ -71,10 +98,27 @@ void SaveTargets::add(model::SaveTarget target, KnownTarget known)
 
 void SaveTargets::saved(model::SaveTarget target, KnownTarget written)
 {
-    std::vector<KnownTarget> only;
-    only.push_back(std::move(written));
+    // Another spelling of the same file. It exists now, so the file system can tell. Asked without the lock, as above.
+    std::vector<QString> places{written.place};
+    for (const auto& entry : entries().at(static_cast<std::size_t>(target)))
+    {
+        if (sameLocalFile(entry.place, written.place))
+        {
+            places.push_back(entry.place);
+        }
+    }
     const std::scoped_lock lock(m_Mutex);
-    m_Entries.at(static_cast<std::size_t>(target)) = std::move(only);
+    auto& own = m_Entries.at(static_cast<std::size_t>(target));
+    std::erase_if(own, [&](const auto& entry) { return std::ranges::find(places, entry.place) != places.end(); });
+    for (auto& entry : own)
+    {
+        // A link that leads somewhere else now: the state stays with the file that it was taken from.
+        if (entry.path == written.path)
+        {
+            entry.path = entry.place;
+        }
+    }
+    own.push_back(std::move(written));
 }
 
 void SaveTargets::adopt(const SaveTargets& other)
@@ -110,13 +154,15 @@ targetConflict(model::SaveTarget target, const QString& path, const std::vector<
     return TargetConflict{.target = target, .path = path, .change = change, .found = found};
 }
 
-bool consented(const std::vector<TargetConflict>& conflicts, const std::vector<TargetConflict>& consent)
+bool consented(const std::vector<TargetConflict>& conflicts, const SaveExpectation& expectation)
 {
     return std::ranges::all_of(conflicts,
                                [&](const auto& conflict)
                                {
+                                   if (expectation.nameChosen && conflict.found.kind == TargetState::Kind::Absent)
+                                       return true;
                                    return conflict.found.kind != TargetState::Kind::Unchecked &&
-                                          std::ranges::any_of(consent,
+                                          std::ranges::any_of(expectation.consent,
                                                               [&](const auto& agreed)
                                                               {
                                                                   return agreed.target == conflict.target && agreed.path == conflict.path &&

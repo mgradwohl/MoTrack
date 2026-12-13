@@ -361,10 +361,11 @@
     <message><source>Delete %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ลบ %1</translation></message>
     <message><source>&amp;Undo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">เลิกทำ %1(&amp;U)</translation></message>
     <message><source>&amp;Redo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ทำอีกครั้ง %1(&amp;R)</translation></message>
-    <message><source>%1 has changed since it was opened or last saved here.</source><translation type="unfinished"></translation></message>
-    <message><source>%1 was deleted or moved since it was opened or last saved here.</source><translation type="unfinished"></translation></message>
-    <message><source>MoTrack could not check whether %1 has changed since it was opened or last saved here.</source><translation type="unfinished"></translation></message>
-    <message><source>This save replaced no file. To keep your work, save it under another name.</source><translation type="unfinished"></translation></message>
+    <message><source>%1 has changed since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 มีการเปลี่ยนแปลงนับตั้งแต่เปิดหรือบันทึกครั้งล่าสุดที่นี่</translation></message>
+    <message><source>%1 was deleted or moved since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 ถูกลบหรือย้ายนับตั้งแต่เปิดหรือบันทึกครั้งล่าสุดที่นี่</translation></message>
+    <message><source>MoTrack could not check whether %1 has changed since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack ไม่สามารถตรวจสอบได้ว่า %1 มีการเปลี่ยนแปลงนับตั้งแต่เปิดหรือบันทึกครั้งล่าสุดที่นี่หรือไม่</translation></message>
+    <message><source>This save replaced no file. To keep your work, save it under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">การบันทึกนี้ไม่ได้แทนที่ไฟล์ใด ๆ หากต้องการเก็บงานของคุณไว้ ให้บันทึกเป็นชื่ออื่น</translation></message>
+    <message><source>This save replaced no file. To keep your work, use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">การบันทึกนี้ไม่ได้แทนที่ไฟล์ใด ๆ หากต้องการเก็บงานของคุณไว้ ให้ใช้ “บันทึกโครงงาน Tracker…” โดยตั้งเป็นชื่ออื่น</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

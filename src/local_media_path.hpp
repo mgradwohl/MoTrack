@@ -2,9 +2,12 @@
 
 #include <QString>
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
+
+class QFileDevice;
 
 namespace motrack
 {
@@ -26,6 +29,26 @@ namespace motrack
 /// sameLocalFile and tabsetIdentityKey both use it. An id names a file only while it exists: a later file can get the
 /// id of a deleted one, so a stored identity must not stand alone for a file that may have gone since.
 [[nodiscard]] std::optional<QString> localFileIdentity(const QString& path);
+/// Which file this is and when it last changed, as the file system says without reading it. Times are in the units of the
+/// platform and only comparable with each other.
+struct LocalFileStamp
+{
+    QString identity; ///< As in localFileIdentity.
+    qint64 size = 0;
+    std::array<qint64, 2> modified{}; ///< A program can set this one back.
+    std::array<qint64, 2> changed{};  ///< The last change of content or attributes: ctime, or ChangeTime on Windows.
+
+    bool operator==(const LocalFileStamp&) const = default;
+};
+/// Empty unless the file system gives every value, so that a missing value never looks like an equal one. Equal stamps
+/// do not prove equal content: see currentReading.
+[[nodiscard]] std::optional<LocalFileStamp> localFileStamp(const QString& path);
+/// The same for the file that is open, also if its path leads to another file by now.
+[[nodiscard]] std::optional<LocalFileStamp> localFileStamp(const QFileDevice& open);
+/// Writes the data of an open file to the drive. An atomic replacement does this itself, right before it renames the
+/// file. Done earlier, it does not lengthen the time between a last check and the replacement. Errors are left to the
+/// replacement.
+void syncLocalFile(QFileDevice& open);
 /// The identity key of a volume serial or device and a 128-bit file id (`high`, `low`). Empty when either is zero:
 /// some network redirectors answer id 0 for every file, and a zero serial does not tell their shares apart, so such
 /// files compare by name rather than all as one file.

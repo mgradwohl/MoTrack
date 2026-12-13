@@ -403,32 +403,41 @@ once paired mode is established, a native-only write cannot clear outstanding Tr
 A session knows the state of the files that it saves to: size and SHA-256, "absent", or "could not be checked"
 (`SaveTargets`, [#255](https://github.com/mgradwohl/MoTrack/issues/255)). These are the native file and, for a pair,
 the Tracker file. The state of a source comes from the open worker. For `.trk` and `.motrack` it is taken before the
-file is read. For `.trz` it is the checksum of the copy that was read. So it never describes newer content than what
-was opened. After a save, it comes from the bytes that were written.
+file is read, so opening one reads the file once more. For `.trz` it is the checksum of the copy that was read. So it
+never describes newer content than what was opened. After a save, it comes from the bytes that were written.
 
-- **The check.** A writer compares under the destination lock before it starts, and again directly before the
-  replacement. If the file changed, was deleted or cannot be checked, the save writes nothing and fails. The changes
-  stay unsaved, and no checkpoint, path or recovery record changes. A pair checks both files before it replaces the
-  first one. If the second file changes after the first was replaced, the save is an interrupted one, as before.
+- **The check.** A writer compares the content under the destination lock before it starts. With it, it takes a stamp
+  from the same open file: identity, size, modification time and change time. Directly before the replacement it
+  compares the stamp of the path, and reads the file again only if that differs or the drive gives no complete stamp.
+  If the file changed, was deleted or cannot be checked, the save writes nothing and fails. The changes stay unsaved,
+  and no checkpoint, path or recovery record changes. A pair checks both files before it replaces the first one. If
+  the second file changes after the first was replaced, the save is an interrupted one, as before.
 - **The result.** `NativeSaveResult::conflicts` and `PairedSaveResult::conflicts` list each such file with the case
-  (`TargetChange`) and what was found. The window names the file and says that nothing was replaced and that the work
-  can be saved under another name. Save All and the close questions treat this as a failed save.
+  (`TargetChange`) and what was found. The window names the file and says that nothing was replaced and how to keep the
+  work: save it under another name, or for a pair use **Save Tracker project…** with another name. (A copy of only the
+  native file leaves a pair unsaved.) Save All and the close questions treat this as a failed save.
 - **Consent.** `beginSave(document, conflicts)` repeats a save after the user agreed. It replaces only a file that is
   still exactly as it was found, or one that is again as the session knows it. A pair needs consent for every file in
   the list. A file that cannot be read has no such state, so no consent replaces it: try again, or save somewhere else.
   The window does not ask for consent yet.
 - **What is compared.** Only the content. Writing the same bytes or a new time is no change. The session's own path
-  counts through links and other spellings, also if a link leads to another file now. Save As to any other file compares
-  nothing, as the file dialog has asked already. After Save As, the earlier file is no target any more.
+  counts through links and other spellings, also if a link leads to another file now. Save As to a file that the session
+  never opened or saved compares nothing, as the file dialog has asked already. After Save As, the session still knows
+  the earlier file. Save As back to it is refused if it changed, because the dialog does not say so. A file that is
+  gone refuses only a plain Save. If the user has just chosen its name in a dialog (`nameChosen`), nothing can be lost.
 - **One session, many writers.** The session and its save requests share the record, and the writer updates it under
   the lock. So a save that waited behind another one of the same source sees what that one wrote. A group takes over
   what an adopted document knows about the same file.
 - **Recovery** is unchanged. After an interrupted save, the session also knows the content that it had prepared, so
   finishing that save is no change, also if another window finishes it. If it finishes the interrupted save of
-  *another* session, the recovered files are that session's work, and its own next save over them is refused.
+  *another* session, the recovered files are that session's work, and its own next save over them is refused. That also
+  holds for a path that the session never knew: what was there when the other save stopped it is recorded. One save may still follow: the window asks whether
+  to recover the files and then to save the current edits to both of them (`afterRecovery`). That answer counts only for
+  that save, and not for a file that the session opened or saved before.
 
-This is no lock against other programs. One that writes in the short time between the last comparison and the
-replacement is not noticed. Exports of copies, tabsets and measurements have no known state.
+This is no lock against other programs. One that writes between the last comparison and the replacement, which is one
+rename, is not noticed. Neither is a change that keeps size and times (see `currentReading`). Without a stamp, reading
+the file again is part of that time. Exports of copies, tabsets and measurements have no known state.
 
 Tests: `SaveConflict.*`.
 

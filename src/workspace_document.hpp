@@ -158,7 +158,7 @@ void rebaseWorkspaceMedia(WorkspaceDocument& document, const QString& sourcePath
 /// Writes atomically. The caller supplies media paths relative to the destination.
 /// Low-level storage only: live-session saves use writeNativeDocument to serialize replacement and observation.
 /// Cancellation is checked before serialization, while streaming archive data and before replacement.
-/// `beforeReplacement` runs on this thread when the new file is complete. If it throws, nothing is replaced.
+/// `beforeReplacement` runs on this thread directly before the replacement. If it throws, nothing is replaced.
 /// Returns what was written, from the bytes themselves and not from reading the file again.
 FileContents writeWorkspaceDocument(const QString& path,
                                     const WorkspaceDocument& document,

@@ -42,7 +42,7 @@ void validateArchiveGroupMembership(const ArchiveGroup& group);
 [[nodiscard]] ArchiveGroup readArchiveGroup(const QString& path, const std::atomic_bool* cancelled = nullptr);
 /// Atomically write every retained member, including records without a visible tab.
 /// Low-level snapshot storage only; coordinated live-session saving is a separate layer.
-/// `beforeReplacement` runs on this thread when the new file is complete. If it throws, nothing is replaced.
+/// `beforeReplacement` runs on this thread directly before the replacement. If it throws, nothing is replaced.
 /// Returns what was written, from the bytes themselves and not from reading the file again.
 FileContents writeArchiveGroup(const QString& path,
                                const ArchiveGroup& group,

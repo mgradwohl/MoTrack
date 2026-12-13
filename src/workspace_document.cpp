@@ -880,7 +880,7 @@ FileContents writeWorkspaceDocument(const QString& path,
     if (cancelled && *cancelled)
         throw ProjectError("Project save canceled.");
     return writeWorkspaceStorage(
-        path, detail::encodeWorkspaceFile(document, cancelled), document.archivePayload, cancelled, beforeCommit(beforeReplacement));
+        path, detail::encodeWorkspaceFile(document, cancelled), document.archivePayload, cancelled, {}, beforeReplacement);
 }
 
 namespace

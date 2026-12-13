@@ -1,5 +1,6 @@
 #pragma once
 
+#include "local_media_path.hpp"
 #include "model/document_history.hpp"
 #include "protected_originals.hpp"
 
@@ -35,12 +36,33 @@ struct TargetState
 /// Reads and hashes the whole file, so never call it on the GUI thread. With `cancelled` set, the answer is Unchecked.
 [[nodiscard]] TargetState readTargetState(const QString& path, const std::atomic_bool* cancelled = nullptr);
 
+/// A state, and the stamp of the file that was read for it. Without a stamp, the file can only be compared by reading it.
+struct TargetReading
+{
+    TargetState state;
+    std::optional<LocalFileStamp> stamp = {};
+};
+
+[[nodiscard]] TargetReading readTarget(const QString& path, const std::atomic_bool* cancelled = nullptr);
+
+/// What is at `path` now, for the last comparison before a replacement. It reads the file again only if its stamp is not
+/// the one of `earlier`, or if the drive gives no complete stamp. So it normally takes no time, also for large files.
+///
+/// Equal stamps miss a change that keeps the size and comes so soon after the last one that the times stay the same:
+/// within some milliseconds on most drives, and up to two seconds on FAT. They also miss one through a program that
+/// sets back the change time, or whose writes the drive has not reported yet (network drives, memory-mapped files).
+/// And nothing notices a change between this answer and the replacement, which is one rename. Where a drive gives no
+/// stamp, that time also includes reading the file.
+[[nodiscard]] TargetReading currentReading(const QString& path, TargetReading earlier, const std::atomic_bool* cancelled = nullptr);
+
 /// A state that a session knows, and where.
 struct KnownTarget
 {
     QString path;  ///< Absolute, as the session names it. It can go through links.
     QString place; ///< Where it led when the state was taken (`detail::filePlace`).
     TargetState state = {};
+    /// The session never opened or saved this file. It only saw it when somebody else's interrupted save stopped it there.
+    bool onlySeen = false;
 };
 
 /// The state of a source, before it is read. Take it before reading and not after: then it never describes content that
@@ -83,11 +105,13 @@ class SaveTargets
     }
     /// The states in which this session may replace a file. Empty if the session knows nothing about it, as for
     /// Save As to another file. `place` is where `path` leads now. This can ask the file system whether two names are
-    /// one file.
-    [[nodiscard]] std::vector<TargetState> known(model::SaveTarget target, const QString& path, const QString& place) const;
+    /// one file. `withSeen`: also states of files that the session has only seen.
+    [[nodiscard]] std::vector<TargetState>
+    known(model::SaveTarget target, const QString& path, const QString& place, bool withSeen = true) const;
     /// One more state that the target can have without a change by somebody else.
     void add(model::SaveTarget target, KnownTarget known);
-    /// The session wrote this. It replaces everything that was known for this target: the session now saves here.
+    /// The session wrote this. It replaces what was known about this file. Other files that the session opened or saved
+    /// keep their states, so that a later Save As back to one of them does not replace work of somebody else.
     void saved(model::SaveTarget target, KnownTarget written);
     /// Adds what another session knows about the same files, when its document joins this session.
     void adopt(const SaveTargets& other);
@@ -107,12 +131,18 @@ struct SaveExpectation
     std::shared_ptr<SaveTargets> targets = {};
     /// The conflicts of a refused save, if the user agreed to replace what was found.
     std::vector<TargetConflict> consent = {};
+    /// The user has just chosen the name in a file dialog. Then a file that is gone refuses nothing, because nothing can
+    /// be lost. A file that changed still does: the dialog asks whether to replace it, but not whose work it holds.
+    bool nameChosen = false;
+    /// The user has just agreed to finish an interrupted save and then to save over its files. So it does not matter that
+    /// this changed a file that the session has only seen. A file that the session opened or saved is still compared.
+    bool afterRecovery = false;
 };
 
 /// The conflict of a target in state `found`, if that is none of the `known` states. An unchecked state is never known.
 [[nodiscard]] std::optional<TargetConflict>
 targetConflict(model::SaveTarget target, const QString& path, const std::vector<TargetState>& known, const TargetState& found);
 /// Whether the user agreed to replace every one of these files as it is now.
-[[nodiscard]] bool consented(const std::vector<TargetConflict>& conflicts, const std::vector<TargetConflict>& consent);
+[[nodiscard]] bool consented(const std::vector<TargetConflict>& conflicts, const SaveExpectation& expectation);
 
 } // namespace motrack

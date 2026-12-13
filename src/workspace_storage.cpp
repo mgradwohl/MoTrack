@@ -506,34 +506,33 @@ protectWorkspaceStorage(const QString& path, const WorkspaceStorage& storage, co
     return original;
 }
 
-std::function<void(WorkspaceWriteProgress)> beforeCommit(std::function<void()> beforeReplacement)
-{
-    if (!beforeReplacement)
-        return {};
-    return [call = std::move(beforeReplacement)](WorkspaceWriteProgress progress)
-    {
-        if (progress == WorkspaceWriteProgress::ReadyToCommit)
-            call();
-    };
-}
-
 FileContents writeWorkspaceStorage(const QString& path,
                                    const QByteArray& json,
                                    const std::shared_ptr<const TrackerArchive>& source,
                                    const std::atomic_bool* cancelled,
-                                   const std::function<void(WorkspaceWriteProgress)>& progress)
+                                   const std::function<void(WorkspaceWriteProgress)>& progress,
+                                   const std::function<void()>& beforeReplacement)
 {
     require((!cancelled || !*cancelled) && json.size() <= MAX_WORKSPACE_JSON_BYTES);
     const auto destination = source ? externalArchiveDestination(path, *source) : path;
     requireUnprotectedDestination(destination, cancelled);
     QSaveFile output(destination);
-    if (!source)
+    const auto commit = [&]
     {
-        require(output.open(QIODevice::WriteOnly) && output.write(json) == json.size());
+        if (beforeReplacement)
+            syncLocalFile(output);
         if (progress)
             progress(WorkspaceWriteProgress::ReadyToCommit);
         const ReplacementPermit permit(destination, cancelled);
-        require((!cancelled || !*cancelled) && output.commit());
+        require(!cancelled || !*cancelled);
+        if (beforeReplacement)
+            beforeReplacement();
+        require(output.commit());
+    };
+    if (!source)
+    {
+        require(output.open(QIODevice::WriteOnly) && output.write(json) == json.size());
+        commit();
         return {.size = json.size(), .sha256 = QCryptographicHash::hash(json, QCryptographicHash::Sha256)};
     }
     require(!QFileInfo(source->sourcePath()).isSymLink());
@@ -555,10 +554,7 @@ FileContents writeWorkspaceStorage(const QString& path,
     writeMember(writer.get(), "tracker/source.trz", payload, payloadSize, cancelled, progress, source->sourceDigest());
     require(archive_write_close(writer.get()) == ARCHIVE_OK);
     writer.reset();
-    if (progress)
-        progress(WorkspaceWriteProgress::ReadyToCommit);
-    const ReplacementPermit permit(destination, cancelled);
-    require((!cancelled || !*cancelled) && output.commit());
+    commit();
     return {.size = hashed.size, .sha256 = hashed.hash.result()};
 }
 

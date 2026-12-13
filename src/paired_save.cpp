@@ -255,20 +255,46 @@ qint64 fileLimit(const QString& name)
     return MAX_NATIVE_BYTES;
 }
 
-std::optional<Fingerprint> fingerprint(const QString& path, const QString& directory, const std::atomic_bool* cancelled)
+/// Whether there is a file that a pair may read here. Throws for anything else than a bounded file or nothing.
+bool requireReadable(const QString& path, const QString& directory, const std::atomic_bool* cancelled)
 {
     checkCancelled(cancelled);
     const QFileInfo info(path);
     require(!info.isSymLink(), "Paired saving cannot replace file aliases.");
     if (!info.exists())
-        return std::nullopt;
+        return false;
     require(info.isFile() && QFileInfo(info.canonicalFilePath()).path() == directory,
             "A paired-save file is outside its physical destination directory.");
     require(info.size() <= fileLimit(info.fileName()), "Paired-save file size limit exceeded.");
+    return true;
+}
+
+std::optional<Fingerprint> fingerprint(const QString& path, const QString& directory, const std::atomic_bool* cancelled)
+{
+    if (!requireReadable(path, directory, cancelled))
+        return std::nullopt;
     auto contents = readFileContents(path, cancelled);
     checkCancelled(cancelled);
     require(contents.has_value(), "Could not read a paired-save file, or it changed while reading.");
     return contents;
+}
+
+/// What was last read in the place of each output.
+using PairReadings = std::array<TargetReading, 2>;
+
+/// The fingerprint of an output that can be in use by other programs. A file is read again only if it changed since
+/// `reading`, which this brings up to date (`currentReading`).
+std::optional<Fingerprint>
+currentFingerprint(const QString& path, const QString& directory, TargetReading& reading, const std::atomic_bool* cancelled)
+{
+    if (!requireReadable(path, directory, cancelled))
+        return std::nullopt;
+    reading = currentReading(path, std::move(reading), cancelled);
+    checkCancelled(cancelled);
+    if (reading.state.kind == TargetState::Kind::Absent)
+        return std::nullopt;
+    require(reading.state.kind == TargetState::Kind::File, "Could not read a paired-save file, or it changed while reading.");
+    return reading.state.contents;
 }
 
 QJsonObject jsonFingerprint(const Fingerprint& value)
@@ -379,13 +405,14 @@ Record readRecord(const QString& path, const QString& directory)
     return result;
 }
 
-std::optional<Fingerprint>
-inspectDestination(const Record& record, std::size_t index, PairedSaveResult& result, const std::atomic_bool* cancelled)
+std::optional<Fingerprint> inspectDestination(
+    const Record& record, std::size_t index, PairedSaveResult& result, PairReadings& readings, const std::atomic_bool* cancelled)
 {
     auto& current = index == 0 ? result.standardCurrent : result.nativeCurrent;
     try
     {
-        const auto actual = fingerprint(QDir(record.directory).filePath(record.outputs[index].name), record.directory, cancelled);
+        const auto actual = currentFingerprint(
+            QDir(record.directory).filePath(record.outputs[index].name), record.directory, readings.at(index), cancelled);
         current = actual == std::optional(record.outputs[index].after);
         return actual;
     }
@@ -401,7 +428,7 @@ inspectDestination(const Record& record, std::size_t index, PairedSaveResult& re
 }
 
 std::array<std::optional<Fingerprint>, 2>
-inspectDestinations(const Record& record, PairedSaveResult& result, const std::atomic_bool* cancelled)
+inspectDestinations(const Record& record, PairedSaveResult& result, PairReadings& readings, const std::atomic_bool* cancelled)
 {
     std::array<std::optional<Fingerprint>, 2> actual{};
     std::exception_ptr firstError;
@@ -409,7 +436,7 @@ inspectDestinations(const Record& record, PairedSaveResult& result, const std::a
     {
         try
         {
-            actual[i] = inspectDestination(record, i, result, cancelled);
+            actual[i] = inspectDestination(record, i, result, readings, cancelled);
         }
         catch (const Cancelled&)
         {
@@ -429,9 +456,10 @@ inspectDestinations(const Record& record, PairedSaveResult& result, const std::a
 void validateDestinations(const Record& record,
                           const std::array<bool, 2>& committed,
                           PairedSaveResult& result,
+                          PairReadings& readings,
                           const std::atomic_bool* cancelled)
 {
-    const auto actual = inspectDestinations(record, result, cancelled);
+    const auto actual = inspectDestinations(record, result, readings, cancelled);
     for (std::size_t i = 0; i < record.outputs.size(); ++i)
     {
         const auto expected = committed[i] ? std::optional(record.outputs[i].after) : record.outputs[i].before;
@@ -453,6 +481,7 @@ void copyAtomic(const Record& record,
                 const Output& entry,
                 const std::array<bool, 2>& committed,
                 PairedSaveResult& result,
+                PairReadings& readings,
                 const std::atomic_bool* cancelled)
 {
     const QDir directory(record.directory);
@@ -476,9 +505,12 @@ void copyAtomic(const Record& record,
     }
     require(copied == entry.after.size && hash.result() == entry.after.sha256, "Prepared paired-save content changed while copying.");
     validateStages(record, committed, cancelled);
-    validateDestinations(record, committed, result, cancelled);
+    syncLocalFile(output);
+    validateDestinations(record, committed, result, readings, cancelled);
     const auto permit = permitReplacement(directory.filePath(entry.name), result, cancelled);
-    checkCancelled(cancelled);
+    // Again, and both of them: each one could change while the other one was read. This compares only their stamps,
+    // where the drive has them.
+    validateDestinations(record, committed, result, readings, cancelled);
     require(output.commit(), "Could not replace a paired-save destination.");
 }
 
@@ -487,13 +519,14 @@ using PairCommitted = std::function<void(std::size_t index, bool replaced)>;
 
 void commitPair(const Record& record,
                 PairedSaveResult& result,
+                PairReadings& readings,
                 const std::atomic_bool* cancelled,
                 const PairedSaveObserver& observer,
                 const PairCommitted& committed = {})
 {
     const QDir directory(record.directory);
     std::array<bool, 2> current{};
-    const auto actual = inspectDestinations(record, result, cancelled);
+    const auto actual = inspectDestinations(record, result, readings, cancelled);
     for (std::size_t i = 0; i < record.outputs.size(); ++i)
     {
         const auto& output = record.outputs[i];
@@ -512,7 +545,10 @@ void commitPair(const Record& record,
         checkCancelled(cancelled);
         const bool replace = !current[i];
         if (replace)
-            copyAtomic(record, record.outputs[i], current, result, cancelled);
+        {
+            copyAtomic(record, record.outputs[i], current, result, readings, cancelled);
+            readings.at(i) = {}; // Another file now.
+        }
         current[i] = true;
         if (committed)
             committed(i, replace);
@@ -529,7 +565,7 @@ void commitPair(const Record& record,
     }
     // A conflict or unreadable output clears its current flag. Cancellation and cleanup errors
     // retain successful output status so callers can distinguish saved data from leftover journals.
-    validateDestinations(record, current, result, cancelled);
+    validateDestinations(record, current, result, readings, cancelled);
     validateStages(record, current, cancelled);
     // Keep the record until cleanup is complete; recovery accepts already committed outputs even
     // if an interruption occurred after deleting one of these stages.
@@ -739,30 +775,48 @@ class PairTargets
     /// Reads what is in the place of both files now, and throws TargetChangedError for files that the session knows
     /// otherwise and that the user did not agree to replace. Both are read before anything is refused, so that one
     /// question can cover them.
-    void requireKnown(Record& record, const std::atomic_bool* cancelled)
+    void requireKnown(Record& record, PairReadings& readings, const std::atomic_bool* cancelled)
     {
         std::vector<TargetConflict> conflicts;
         for (std::size_t i = 0; i < m_Files.size(); ++i)
         {
             auto& file = m_Files[i];
             auto& before = record.outputs[i].before;
-            const auto known =
-                m_Expectation.targets ? m_Expectation.targets->known(file.target, file.path, file.physical) : std::vector<TargetState>{};
+            const auto known = knownStates(file);
             file.known = !known.empty();
             if (!file.known)
             {
-                before = fingerprint(file.physical, record.directory, cancelled);
+                before = currentFingerprint(file.physical, record.directory, readings.at(i), cancelled);
                 continue;
             }
             require(!QFileInfo(file.physical).isSymLink(), "Paired saving cannot replace file aliases.");
-            const auto found = readTargetState(file.physical, cancelled);
+            readings.at(i) = currentReading(file.physical, std::move(readings.at(i)), cancelled);
             checkCancelled(cancelled);
+            const auto& found = readings.at(i).state;
             if (auto conflict = targetConflict(file.target, file.physical, known, found))
                 conflicts.push_back(*std::move(conflict));
             before = found.kind == TargetState::Kind::File ? std::optional(found.contents) : std::nullopt;
         }
-        if (!consented(conflicts, m_Expectation.consent))
+        if (!consented(conflicts, m_Expectation))
             throw TargetChangedError(std::move(conflicts));
+        // Also what the user agreed to replace must fit in a recovery record, or that record could never be read.
+        for (const auto& output : record.outputs)
+            require(!output.before || output.before->size <= fileLimit(output.name), "Paired-save file size limit exceeded.");
+    }
+
+    /// An interrupted save of somebody else is in the way, and this session can get the two paths as its own now. Once
+    /// that save is finished, the files hold work that this session never saw. What is there before it lets the next
+    /// save notice that.
+    void rememberFound(const std::atomic_bool* cancelled) const
+    {
+        for (const auto& file : m_Files)
+        {
+            if (!m_Expectation.targets || !m_Expectation.targets->known(file.target, file.path, file.physical).empty())
+                continue;
+            auto found = readTargetState(file.physical, cancelled);
+            m_Expectation.targets->add(file.target,
+                                       {.path = file.path, .place = file.physical, .state = std::move(found), .onlySeen = true});
+        }
     }
 
     void committed(const Record& record, std::size_t index, bool replaced)
@@ -777,7 +831,7 @@ class PairTargets
     /// After a failure: if it left both files alone and one that the session knows is no longer as `requireKnown` read
     /// it, that is the reason. This takes back the prepared files and the record, which would only block later saves.
     [[nodiscard]] std::vector<TargetConflict>
-    takeBackChanged(const Record& record, PairedSaveResult& result, const std::atomic_bool* cancelled) const
+    takeBackChanged(const Record& record, PairedSaveResult& result, PairReadings& readings, const std::atomic_bool* cancelled) const
     {
         std::vector<TargetConflict> conflicts;
         if (m_Replaced || result.refusal || (!result.recoveryPath.isEmpty() && !isRecorded(record, result)))
@@ -787,10 +841,10 @@ class PairTargets
             const auto& file = m_Files.at(i);
             if (!file.known)
                 continue;
-            const auto& before = record.outputs.at(i).before;
-            const auto expected =
-                before ? TargetState{.kind = TargetState::Kind::File, .contents = *before} : TargetState{.kind = TargetState::Kind::Absent};
-            if (auto conflict = targetConflict(file.target, file.physical, {expected}, readTargetState(file.physical, cancelled)))
+            // The new content of this save is nobody else's work.
+            const std::vector expected{state(file, record.outputs.at(i).before).state, state(file, record.outputs.at(i).after).state};
+            readings.at(i) = currentReading(file.physical, std::move(readings.at(i)), cancelled);
+            if (auto conflict = targetConflict(file.target, file.physical, expected, readings.at(i).state))
                 conflicts.push_back(*std::move(conflict));
         }
         if (conflicts.empty() || (cancelled && cancelled->load()))
@@ -836,6 +890,12 @@ class PairTargets
         bool current = false; ///< It holds the new content.
     };
 
+    [[nodiscard]] std::vector<TargetState> knownStates(const File& file) const
+    {
+        return m_Expectation.targets ? m_Expectation.targets->known(file.target, file.path, file.physical, !m_Expectation.afterRecovery)
+                                     : std::vector<TargetState>{};
+    }
+
     /// Whether the recovery record in `result` is the one of this save.
     static bool isRecorded(const Record& record, const PairedSaveResult& result)
     {
@@ -868,6 +928,7 @@ PairedSaveResult writePairedSnapshot(const QString& standardPath,
     // Both outlive the try block: after a failure, the targets are looked at while nobody else can save there.
     std::optional<DestinationLock> lock;
     std::optional<PairTargets> targets;
+    PairReadings readings;
     try
     {
         checkCancelled(cancelled);
@@ -899,6 +960,7 @@ PairedSaveResult writePairedSnapshot(const QString& standardPath,
         if (present(recoveryPath))
         {
             result.recoveryPath = recoveryPath;
+            PairTargets(expectation, target, result).rememberFound(cancelled);
             result.transactionId = readRecord(recoveryPath, parent).transactionId;
             throw ProjectError("Resolve the previous paired save before replacing either output.");
         }
@@ -910,7 +972,7 @@ PairedSaveResult writePairedSnapshot(const QString& standardPath,
         PreparedSnapshot snapshot = document;
         preparePairSnapshot(record, snapshot, mediaProjectPath, result);
         targets.emplace(expectation, target, result);
-        targets->requireKnown(record, cancelled);
+        targets->requireKnown(record, readings, cancelled);
         QString standard;
         QString native;
         bool retainStages = false;
@@ -942,13 +1004,15 @@ PairedSaveResult writePairedSnapshot(const QString& standardPath,
             throw ProjectError("Prepared native file disappeared.");
         record.outputs[1].after = *nativeFingerprint;
         notify(observer, PairedSaveProgress::NativePrepared);
-        for (auto& output : record.outputs)
+        for (std::size_t i = 0; i < record.outputs.size(); ++i)
         {
+            const auto& output = record.outputs.at(i);
             const auto prepared = fingerprint(directory.filePath(output.stage), parent, cancelled);
             if (!prepared)
                 throw ProjectError("Prepared paired-save file disappeared.");
             require(*prepared == output.after, "A prepared paired-save file changed.");
-            require(fingerprint(directory.filePath(output.name), parent, cancelled) == output.before,
+            const auto found = currentFingerprint(directory.filePath(output.name), parent, readings.at(i), cancelled);
+            require(found == output.before || found == std::optional(output.after),
                     "A destination changed during paired-save preparation.");
         }
         // Again before there is a record, which a later refusal would leave.
@@ -960,8 +1024,12 @@ PairedSaveResult writePairedSnapshot(const QString& standardPath,
         result.recoveryPath = std::move(recoveryPath);
         result.transactionId = record.transactionId;
         notify(observer, PairedSaveProgress::RecoveryRecorded);
-        commitPair(
-            record, result, cancelled, observer, [&](std::size_t index, bool replaced) { targets->committed(record, index, replaced); });
+        commitPair(record,
+                   result,
+                   readings,
+                   cancelled,
+                   observer,
+                   [&](std::size_t index, bool replaced) { targets->committed(record, index, replaced); });
     }
     catch (const Cancelled& error)
     {
@@ -975,7 +1043,7 @@ PairedSaveResult writePairedSnapshot(const QString& standardPath,
     catch (const std::exception& error)
     {
         if (targets)
-            result.conflicts = targets->takeBackChanged(record, result, cancelled);
+            result.conflicts = targets->takeBackChanged(record, result, readings, cancelled);
         failed(result, error, cancelled && cancelled->load());
     }
     if (targets)
@@ -1025,21 +1093,22 @@ NativeSaveResult writeNativeSnapshot(const QString& path,
     require(path.endsWith(".motrack", Qt::CaseInsensitive), "Choose a native project filename.");
     const auto& targets = expectation.targets;
     const auto name = QFileInfo(path).absoluteFilePath();
+    TargetReading reading;
     const auto requireKnown = [&](const QString& physical, const QString& place)
     {
         const auto known = targets ? targets->known(SaveTarget::Native, name, place) : std::vector<TargetState>{};
         if (known.empty())
             return;
-        const auto found = readTargetState(physical, cancelled);
+        reading = currentReading(physical, std::move(reading), cancelled);
         checkCancelled(cancelled);
-        if (auto conflict = targetConflict(SaveTarget::Native, physical, known, found))
-            if (std::vector conflicts{*std::move(conflict)}; !consented(conflicts, expectation.consent))
+        if (auto conflict = targetConflict(SaveTarget::Native, physical, known, reading.state))
+            if (std::vector conflicts{*std::move(conflict)}; !consented(conflicts, expectation))
                 throw TargetChangedError(std::move(conflicts));
     };
     const auto save = [&](const QString& physical)
     {
         const auto place = detail::filePlace(physical);
-        requireKnown(physical, place); // Before the work of writing.
+        requireKnown(physical, place); // Before the work of writing. This reads the file, and the second one normally not.
         const auto written = write(physical, [&] { requireKnown(physical, place); });
         if (targets)
             targets->saved(SaveTarget::Native,
@@ -1141,7 +1210,8 @@ PairedSaveResult recoverPairedDocuments(const QString& recoveryPath,
         require(!expectedTransaction || *expectedTransaction == record.transactionId,
                 "The pending save changed in another instance. Confirm recovery of the new transaction before continuing.");
         require(!present(otherRecordPath(result.recoveryPath)), "Two recovery records claim this project; no output was replaced.");
-        commitPair(record, result, cancelled, observer);
+        PairReadings readings;
+        commitPair(record, result, readings, cancelled, observer);
     }
     catch (const Cancelled& error)
     {
