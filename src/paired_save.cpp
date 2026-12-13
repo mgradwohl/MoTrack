@@ -477,6 +477,29 @@ void validateStages(const Record& record, const std::array<bool, 2>& committed, 
     }
 }
 
+/// Copies a prepared file, and checks that it still holds what was prepared.
+void copyPrepared(const QString& stage, QSaveFile& output, const Fingerprint& prepared, const std::atomic_bool* cancelled)
+{
+    QFile input(stage);
+    require(input.open(QIODevice::ReadOnly), "Could not reopen prepared save content.");
+    require(output.open(QIODevice::WriteOnly), "Could not open the save destination.");
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    std::array<char, BLOCK_BYTES> buffer{};
+    qint64 copied = 0;
+    for (;;)
+    {
+        checkCancelled(cancelled);
+        const auto count = input.read(buffer.data(), BLOCK_BYTES);
+        require(count >= 0 && count <= prepared.size - copied, "Prepared save content changed while copying.");
+        if (count == 0)
+            break;
+        require(output.write(buffer.data(), count) == count, "Could not write the save content.");
+        hash.addData(QByteArrayView(buffer.data(), count));
+        copied += count;
+    }
+    require(copied == prepared.size && hash.result() == prepared.sha256, "Prepared save content changed while copying.");
+}
+
 void copyAtomic(const Record& record,
                 const Output& entry,
                 const std::array<bool, 2>& committed,
@@ -485,25 +508,8 @@ void copyAtomic(const Record& record,
                 const std::atomic_bool* cancelled)
 {
     const QDir directory(record.directory);
-    QFile input(directory.filePath(entry.stage));
-    require(input.open(QIODevice::ReadOnly), "Could not reopen prepared paired-save content.");
     QSaveFile output(directory.filePath(entry.name));
-    require(output.open(QIODevice::WriteOnly), "Could not open a paired-save destination.");
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    std::array<char, BLOCK_BYTES> buffer{};
-    qint64 copied = 0;
-    for (;;)
-    {
-        checkCancelled(cancelled);
-        const auto count = input.read(buffer.data(), BLOCK_BYTES);
-        require(count >= 0 && count <= entry.after.size - copied, "Prepared paired-save content changed while copying.");
-        if (count == 0)
-            break;
-        require(output.write(buffer.data(), count) == count, "Could not write paired-save content.");
-        hash.addData(QByteArrayView(buffer.data(), count));
-        copied += count;
-    }
-    require(copied == entry.after.size && hash.result() == entry.after.sha256, "Prepared paired-save content changed while copying.");
+    copyPrepared(directory.filePath(entry.stage), output, entry.after, cancelled);
     validateStages(record, committed, cancelled);
     require(syncLocalFile(output), "Could not write paired-save content.");
     validateDestinations(record, committed, result, readings, cancelled);
@@ -595,16 +601,21 @@ void validateNativeSnapshot(const WorkspaceDocument& before, const WorkspaceDocu
                 "Prepared native companion did not preserve its source envelope.");
 }
 
-void protectSourceFiles(const Record& record, const WorkspaceDocument& document, const QString& mediaProjectPath)
+/// Refuses a save whose files are, or are among, the ones that the project itself is read from. `outputs` are names in
+/// the physical folder `folder`.
+void protectSourceFiles(const QString& folder,
+                        const QStringList& outputs,
+                        const WorkspaceDocument& document,
+                        const QString& mediaProjectPath)
 {
-    const QDir directory(record.directory);
+    const QDir directory(folder);
     if (document.archivePayload)
     {
         for (const auto& root : {document.archivePayload->root(), QFileInfo(document.archivePayload->sourcePath()).path()})
         {
             const auto physical = QFileInfo(root).canonicalFilePath();
-            require(!physical.isEmpty() && record.directory != physical && !record.directory.startsWith(physical + '/'),
-                    "Paired saving cannot replace its owned archive files.");
+            require(!physical.isEmpty() && folder != physical && !folder.startsWith(physical + '/'),
+                    "Saving cannot replace the archive files that the project is read from.");
         }
     }
     else
@@ -612,9 +623,8 @@ void protectSourceFiles(const Record& record, const WorkspaceDocument& document,
         for (const auto& reference : document.project.media().references)
         {
             const auto media = workspaceMediaPath(document, mediaProjectPath, reference);
-            for (const auto& output : record.outputs)
-                require(media.isEmpty() || !sameLocalFile(media, directory.filePath(output.name)),
-                        "Paired saving cannot overwrite linked media.");
+            for (const auto& output : outputs)
+                require(media.isEmpty() || !sameLocalFile(media, directory.filePath(output)), "Saving cannot overwrite linked media.");
         }
     }
 }
@@ -622,12 +632,17 @@ void protectSourceFiles(const Record& record, const WorkspaceDocument& document,
 QString createStage(const QString& nameTemplate)
 {
     QTemporaryFile file(nameTemplate);
-    require(file.open(), "Could not create a paired-save staging file.");
+    require(file.open(), "Could not create a temporary file in the destination directory.");
     const auto path = file.fileName();
     file.setAutoRemove(false);
     // Destruction releases the native handle. QTemporaryFile::close alone may retain it,
     // preventing an atomic writer from replacing this reserved file on Windows.
     return path;
+}
+
+QString stageTemplate(const QDir& directory, const QString& suffix)
+{
+    return directory.filePath(".motrack-stage-XXXXXX." + suffix);
 }
 
 std::shared_ptr<const QString> observeRecoveryIdentity(const QString& path)
@@ -686,28 +701,34 @@ void withSaveDestinationLock(const QString& path, const std::atomic_bool* cancel
 namespace
 {
 
-void preparePairSnapshot(const Record& record, WorkspaceDocument& snapshot, const QString& mediaProjectPath, PairedSaveResult& result)
+/// Prepares a snapshot for writing it to `outputs`, the Tracker file first.
+void prepareSnapshot(const QString& folder,
+                     const QStringList& outputs,
+                     WorkspaceDocument& snapshot,
+                     const QString& mediaProjectPath,
+                     QHash<QString, QString>& mediaLocations)
 {
     refreshWorkspaceMediaLocations(snapshot, mediaProjectPath);
-    result.mediaLocations = snapshot.mediaLocations;
-    protectSourceFiles(record, snapshot, mediaProjectPath);
+    mediaLocations = snapshot.mediaLocations;
+    protectSourceFiles(folder, outputs, snapshot, mediaProjectPath);
 }
 
-void preparePairSnapshot(const Record& record, const ArchiveGroup& snapshot, const QString&, PairedSaveResult&)
+void prepareSnapshot(
+    const QString& folder, const QStringList& outputs, const ArchiveGroup& snapshot, const QString&, QHash<QString, QString>&)
 {
-    require(record.outputs[0].name.endsWith(".trz", Qt::CaseInsensitive), "Archive groups require a Tracker archive filename.");
+    require(outputs.front().endsWith(".trz", Qt::CaseInsensitive), "Archive groups require a Tracker archive filename.");
     require(snapshot.archive && !snapshot.members.empty(), "Invalid MoTrack archive group.");
     for (const auto& member : snapshot.members)
     {
         require(member.document.archivePayload == snapshot.archive, "Archive group members must share their original source owner.");
-        protectSourceFiles(record, member.document, {});
+        protectSourceFiles(folder, outputs, member.document, {});
     }
 }
 
-void writePairStandard(const QString& path,
-                       const WorkspaceDocument& snapshot,
-                       const QString& mediaProjectPath,
-                       const std::atomic_bool* cancelled)
+void writeStandard(const QString& path,
+                   const WorkspaceDocument& snapshot,
+                   const QString& mediaProjectPath,
+                   const std::atomic_bool* cancelled)
 {
     if (path.endsWith(".trz", Qt::CaseInsensitive))
         writeTrackerArchiveDocument(path, snapshot, cancelled);
@@ -715,7 +736,7 @@ void writePairStandard(const QString& path,
         writeTrackerDocument(path, snapshot, mediaProjectPath);
 }
 
-void writePairStandard(const QString& path, const ArchiveGroup& snapshot, const QString&, const std::atomic_bool* cancelled)
+void writeStandard(const QString& path, const ArchiveGroup& snapshot, const QString&, const std::atomic_bool* cancelled)
 {
     std::vector<WorkspaceDocument> documents;
     documents.reserve(snapshot.members.size());
@@ -723,6 +744,22 @@ void writePairStandard(const QString& path, const ArchiveGroup& snapshot, const 
         documents.push_back(member.document);
     writeTrackerArchiveDocuments(path, documents, cancelled);
 }
+
+/// Writes the Tracker file to `stage`, and returns what was written.
+template <typename Snapshot>
+Fingerprint
+prepareStandard(const QString& stage, const Snapshot& snapshot, const QString& mediaProjectPath, const std::atomic_bool* cancelled)
+{
+    writeStandard(stage, snapshot, mediaProjectPath, cancelled);
+    const auto prepared = fingerprint(stage, QFileInfo(stage).path(), cancelled);
+    if (!prepared)
+        throw ProjectError("Prepared standard file disappeared.");
+    return *prepared;
+}
+
+/// Only standalone documents need a private copy, for their media; groups stay immutable.
+template <typename Snapshot>
+using PreparedSnapshot = std::conditional_t<std::is_same_v<Snapshot, WorkspaceDocument>, Snapshot, const Snapshot&>;
 
 void writePairNative(const QString& path,
                      WorkspaceDocument& snapshot,
@@ -751,16 +788,16 @@ void writePairNative(const QString& path, const ArchiveGroup& snapshot, const QS
     }
 }
 
-void requireComplete(const WorkspaceDocument& document, PairedSaveResult& result)
+void requireComplete(const WorkspaceDocument& document, bool& damaged)
 {
-    result.damaged = result.damaged || hasDamage(document);
+    damaged = damaged || hasDamage(document);
     requireUndamaged(document);
 }
 
-void requireComplete(const ArchiveGroup& group, PairedSaveResult& result)
+void requireComplete(const ArchiveGroup& group, bool& damaged)
 {
     for (const auto& member : group.members)
-        requireComplete(member.document, result);
+        requireComplete(member.document, damaged);
 }
 
 /// The two files of a pair as its session knows them. The outputs of a pair are the Tracker file and then the native one.
@@ -939,7 +976,7 @@ PairedSaveResult writePairedSnapshot(const QString& standardPath,
     try
     {
         checkCancelled(cancelled);
-        requireComplete(document, result);
+        requireComplete(document, result.damaged);
         const QFileInfo target(standardPath);
         require(!target.isSymLink(), "Paired saving cannot replace file aliases.");
         const auto parent = QFileInfo(target.absolutePath()).canonicalFilePath();
@@ -977,10 +1014,8 @@ PairedSaveResult writePairedSnapshot(const QString& standardPath,
         // The companion too: nobody chose its name.
         requireUnprotected(result.standardPath, result, cancelled);
         requireUnprotected(result.nativePath, result, cancelled);
-        // Only standalone documents need a private copy for media rebasing; groups stay immutable.
-        using PreparedSnapshot = std::conditional_t<std::is_same_v<Snapshot, WorkspaceDocument>, Snapshot, const Snapshot&>;
-        PreparedSnapshot snapshot = document;
-        preparePairSnapshot(record, snapshot, mediaProjectPath, result);
+        PreparedSnapshot<Snapshot> snapshot = document;
+        prepareSnapshot(parent, {record.outputs[0].name, record.outputs[1].name}, snapshot, mediaProjectPath, result.mediaLocations);
         targets.emplace(expectation, target, result);
         targets->requireKnown(record, readings, cancelled);
         QString standard;
@@ -997,15 +1032,11 @@ PairedSaveResult writePairedSnapshot(const QString& standardPath,
                         QFile::remove(native);
                 }
             });
-        standard = createStage(directory.filePath(".motrack-stage-XXXXXX." + target.suffix()));
-        native = createStage(directory.filePath(".motrack-stage-XXXXXX.motrack"));
+        standard = createStage(stageTemplate(directory, target.suffix()));
+        native = createStage(stageTemplate(directory, "motrack"));
         record.outputs[0].stage = QFileInfo(standard).fileName();
         record.outputs[1].stage = QFileInfo(native).fileName();
-        writePairStandard(standard, snapshot, mediaProjectPath, cancelled);
-        const auto standardFingerprint = fingerprint(standard, parent, cancelled);
-        if (!standardFingerprint)
-            throw ProjectError("Prepared standard file disappeared.");
-        record.outputs[0].after = *standardFingerprint;
+        record.outputs[0].after = prepareStandard(standard, snapshot, mediaProjectPath, cancelled);
         notify(observer, PairedSaveProgress::StandardPrepared);
         checkCancelled(cancelled);
         writePairNative(native, snapshot, mediaProjectPath, result.nativePath, cancelled);
@@ -1181,6 +1212,277 @@ NativeSaveResult writeNativeArchiveGroup(const QString& path,
                                expectation,
                                [&](const QString& physical, const std::function<void()>& beforeReplacement)
                                { return writeArchiveGroup(physical, group, cancelled, beforeReplacement); });
+}
+
+namespace
+{
+
+class TrackerSaveRefused final : public ProjectError
+{
+  public:
+    TrackerSaveRefused(TrackerSaveStatus status, const char* reason) : ProjectError(reason), m_Status(status)
+    {}
+    [[nodiscard]] TrackerSaveStatus status() const noexcept
+    {
+        return m_Status;
+    }
+
+  private:
+    TrackerSaveStatus m_Status;
+};
+
+bool isFromArchive(const WorkspaceDocument& document)
+{
+    return static_cast<bool>(document.archivePayload);
+}
+
+bool isFromArchive(const ArchiveGroup&)
+{
+    return true;
+}
+
+void requireFree(const SessionFiles& files, const QString& path, const std::atomic_bool* cancelled)
+{
+    const auto use = files.check(path, cancelled);
+    checkCancelled(cancelled);
+    switch (use)
+    {
+    case SessionFile::None:
+        return;
+    case SessionFile::Original:
+        throw TrackerSaveRefused(TrackerSaveStatus::Original,
+                                 "A project that is open was opened from this file. Choose another name or folder.");
+    case SessionFile::SaveTarget:
+        throw TrackerSaveRefused(TrackerSaveStatus::SessionFile,
+                                 "A project that is open saves to this file. Choose another name or folder.");
+    case SessionFile::PossiblyOriginal:
+        break;
+    }
+    throw TrackerSaveRefused(TrackerSaveStatus::PossiblyOriginal,
+                             "This could be the file that an open project was opened from. Choose another name or folder.");
+}
+
+/// The file that is replaced, as the session left it or as it was when the save began.
+class TrackerTarget
+{
+  public:
+    TrackerTarget(QString name, QString physical, const SessionFiles& files, const TrackerSaveOptions& options)
+        : m_Name(std::move(name)), m_Physical(std::move(physical)), m_Place(detail::filePlace(m_Physical)),
+          m_Expected(files.written(m_Name, m_Place)), m_Options{.consent = options.consent, .nameChosen = options.nameChosen}
+    {}
+
+    void begin(const std::atomic_bool* cancelled)
+    {
+        read(cancelled);
+        if (m_Expected.empty())
+        {
+            // The file dialog has asked about a file that the session does not know. Without it, nobody has.
+            m_Expected = {m_Options.nameChosen ? m_Reading.state : TargetState{.kind = TargetState::Kind::Absent}};
+        }
+        requireExpected();
+    }
+
+    void requireUnchanged(const std::atomic_bool* cancelled)
+    {
+        read(cancelled);
+        requireExpected();
+    }
+
+    /// What the session knows about the file after it was replaced. `replacement` is the stamp of the new file before.
+    [[nodiscard]] KnownTarget written(const Fingerprint& contents, const std::optional<LocalFileStamp>& replacement) const
+    {
+        // The change time can be another one now. Another file would also have another identity.
+        auto stamp = localFileStamp(m_Physical);
+        if (!stamp || !replacement || stamp->identity != replacement->identity)
+            stamp.reset();
+        return {
+            .path = m_Name, .place = m_Place, .state = {.kind = TargetState::Kind::File, .contents = contents}, .stamp = std::move(stamp)};
+    }
+
+  private:
+    void read(const std::atomic_bool* cancelled)
+    {
+        m_Reading = currentReading(m_Physical, std::move(m_Reading), cancelled);
+        checkCancelled(cancelled);
+    }
+
+    void requireExpected() const
+    {
+        if (auto conflict = targetConflict(SaveTarget::Tracker, m_Physical, m_Expected, m_Reading.state))
+            if (std::vector conflicts{*std::move(conflict)}; !consented(conflicts, m_Options))
+                throw TargetChangedError(std::move(conflicts));
+    }
+
+    QString m_Name;
+    QString m_Physical;
+    QString m_Place;
+    std::vector<TargetState> m_Expected;
+    SaveExpectation m_Options;
+    TargetReading m_Reading;
+};
+
+/// With the destination locked. An exception always means that nothing was replaced.
+template <typename Snapshot>
+void replaceTrackerFile(const QString& physical,
+                        TrackerTarget& target,
+                        const Snapshot& document,
+                        const QString& mediaProjectPath,
+                        SessionFiles& files,
+                        const std::atomic_bool* cancelled,
+                        const PairedSaveObserver& observer)
+{
+    const QFileInfo info(physical);
+    const QDir directory(info.path());
+    target.begin(cancelled);
+    PreparedSnapshot<Snapshot> snapshot = document;
+    QHash<QString, QString> mediaLocations; // The session does not take them over.
+    prepareSnapshot(info.path(), {info.fileName()}, snapshot, mediaProjectPath, mediaLocations);
+    const auto stage = createStage(stageTemplate(directory, info.suffix()));
+    const auto cleanup = qScopeGuard([&] { QFile::remove(stage); });
+    const auto prepared = prepareStandard(stage, snapshot, mediaProjectPath, cancelled);
+    notify(observer, PairedSaveProgress::StandardPrepared);
+    QSaveFile output(physical);
+    copyPrepared(stage, output, prepared, cancelled);
+    require(syncLocalFile(output), "Could not write the save content.");
+    const auto replacement = localFileStamp(output);
+    const auto generation = files.generation();
+    requireFree(files, physical, cancelled);
+    target.requireUnchanged(cancelled);
+    {
+        const ReplacementPermit permit(physical, cancelled);
+        // Again, because both can change during the other checks. This normally reads no file.
+        if (files.generation() != generation)
+            requireFree(files, physical, cancelled);
+        target.requireUnchanged(cancelled);
+        require(output.commit(), "Could not replace the Tracker file.");
+    }
+    try
+    {
+        files.saved(target.written(prepared, replacement));
+    }
+    catch (...) // NOLINT(bugprone-empty-catch)
+    {
+        // The file is saved. If the session does not remember that, the next save over it asks.
+    }
+}
+
+template <typename Snapshot>
+TrackerSaveResult writeTrackerSnapshot(const QString& path,
+                                       const Snapshot& document,
+                                       const QString& mediaProjectPath,
+                                       SessionFiles& files,
+                                       const TrackerSaveOptions& options,
+                                       const std::atomic_bool* cancelled,
+                                       const PairedSaveObserver& observer)
+{
+    TrackerSaveResult result;
+    const auto refused = [&result](TrackerSaveStatus status, const std::exception& error)
+    {
+        result.status = status;
+        result.diagnostic = QString::fromUtf8(error.what());
+    };
+    bool damaged = false;
+    try
+    {
+        checkCancelled(cancelled);
+        requireComplete(document, damaged);
+        const QFileInfo requested(path);
+        result.path = detail::filePlace(path);
+        require(!result.path.isEmpty(), "Could not resolve the save destination.");
+        // First, so that the reason is also clear for a .zip or .motrack file, a link, or an interrupted save there.
+        checkProtection([&] { requireUnprotectedDestination(path, cancelled); });
+        requireFree(files, path, cancelled);
+        require(!requested.isSymLink(), "A save cannot replace a link to a file.");
+        const auto suffix = requested.suffix();
+        if (isFromArchive(document))
+            require(suffix.compare("trz", Qt::CaseInsensitive) == 0, "A project from a Tracker archive needs a .trz filename.");
+        else
+            require(suffix.compare("trk", Qt::CaseInsensitive) == 0, "This project needs a .trk filename.");
+        withSaveDestinationLock(path,
+                                cancelled,
+                                [&](const QString& destination)
+                                {
+                                    const QFileInfo file(destination);
+                                    // As the pair names it: the folder as the file system spells it.
+                                    const auto physical =
+                                        QDir(QFileInfo(file.absolutePath()).canonicalFilePath()).filePath(file.fileName());
+                                    result.path = physical;
+                                    TrackerTarget target(requested.absoluteFilePath(), physical, files, options);
+                                    replaceTrackerFile(physical, target, document, mediaProjectPath, files, cancelled, observer);
+                                    result.status = TrackerSaveStatus::Saved;
+                                });
+    }
+    catch (const Cancelled&)
+    {
+        refused(TrackerSaveStatus::Cancelled, ProjectError("The save was canceled."));
+    }
+    catch (const DestinationCheckCancelled& error)
+    {
+        refused(TrackerSaveStatus::Cancelled, error);
+    }
+    catch (const TargetChangedError& error)
+    {
+        result.conflicts = error.conflicts();
+        refused(TrackerSaveStatus::Conflict, error);
+    }
+    catch (const TrackerSaveRefused& error)
+    {
+        refused(error.status(), error);
+    }
+    catch (const ProtectedDestinationError& error)
+    {
+        result.refusal = error.reason();
+        refused(TrackerSaveStatus::Protected, error);
+    }
+    catch (const SaveDestinationError& error)
+    {
+        refused(error.conflict() == SaveDestinationConflict::Busy ? TrackerSaveStatus::Busy : TrackerSaveStatus::PendingRecovery, error);
+    }
+    catch (const std::exception& error)
+    {
+        refused(damaged                          ? TrackerSaveStatus::Damaged
+                : cancelled && cancelled->load() ? TrackerSaveStatus::Cancelled
+                                                 : TrackerSaveStatus::Failed,
+                error);
+    }
+    if (result.status != TrackerSaveStatus::Saved)
+        return result;
+    const QFileInfo saved(result.path);
+    const auto native = saved.absoluteDir().filePath(saved.completeBaseName() + ".motrack");
+    if (present(native))
+        result.nativeBeside = native;
+    try
+    {
+        notify(observer, PairedSaveProgress::StandardSaved);
+    }
+    catch (...) // NOLINT(bugprone-empty-catch)
+    {
+        // The file is saved, whatever its observer does.
+    }
+    return result;
+}
+
+} // namespace
+
+TrackerSaveResult writeTrackerFile(const QString& path,
+                                   const WorkspaceDocument& document,
+                                   const QString& mediaProjectPath,
+                                   SessionFiles& files,
+                                   const TrackerSaveOptions& options,
+                                   const std::atomic_bool* cancelled,
+                                   const PairedSaveObserver& observer)
+{
+    return writeTrackerSnapshot(path, document, mediaProjectPath, files, options, cancelled, observer);
+}
+
+TrackerSaveResult writeTrackerFile(const QString& path,
+                                   const ArchiveGroup& group,
+                                   SessionFiles& files,
+                                   const TrackerSaveOptions& options,
+                                   const std::atomic_bool* cancelled,
+                                   const PairedSaveObserver& observer)
+{
+    return writeTrackerSnapshot(path, group, {}, files, options, cancelled, observer);
 }
 
 PairedSaveResult recoverPairedDocuments(const QString& recoveryPath,

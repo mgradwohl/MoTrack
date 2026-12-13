@@ -82,6 +82,18 @@ enum class DestinationCheck : std::uint8_t
 /// answer is Unknown.
 [[nodiscard]] DestinationCheck checkDestination(const QString& path, const std::atomic_bool* cancelled = nullptr);
 
+/// The same question for a file that a project was opened from and that nothing is wrong with (SessionFiles). Such a file
+/// is not listed for the whole process, and the rules for what could be it are less strict:
+/// - A copy of it is Different while the file itself is still in its place. Otherwise an archive that was saved without
+///   edits, which has the same bytes, could never be saved again.
+/// - The identity alone only makes a file Unknown: file systems give the id of a deleted file to a new one.
+/// - `written` is the stamp of the file that the session put at `path`, if it did. With it, its own file is not taken for
+///   the original for one of these reasons. It still is if it is in the original's place.
+[[nodiscard]] DestinationCheck checkOpenedFile(const QString& path,
+                                               const ProtectedOriginal& opened,
+                                               const std::optional<LocalFileStamp>& written = std::nullopt,
+                                               const std::atomic_bool* cancelled = nullptr);
+
 namespace detail
 {
 
@@ -89,6 +101,10 @@ namespace detail
 /// on Windows it gives a missing file backslashes and an existing one slashes. Empty for a path that cannot be
 /// resolved.
 [[nodiscard]] QString filePlace(const QString& path);
+
+/// Whether two names of files that do not exist could be one place. The file system cannot be asked about them, so a
+/// difference in case or Unicode normalization only counts as the same name.
+[[nodiscard]] bool couldBeOnePlace(const QString& first, const QString& second);
 
 /// What is known about one protected file and a destination. Empty answers mean that the file system cannot tell.
 struct DestinationFacts

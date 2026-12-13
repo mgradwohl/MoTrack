@@ -72,7 +72,9 @@ WorkspaceSession::addDocument(std::unique_ptr<DocumentSession>& incoming, const 
     entry->source = source.get();
     OpenedSource result{.source = source->id, .documents = {entry->id}};
     reserveAddition(1);
+    m_Files->opened(source->id, incoming->openedFiles(), incoming->saveCheckpoint().targets);
     source->standalone = std::move(incoming);
+    updateSavePaths(*source);
     m_Sources.push_back(std::move(source));
     m_Documents.push_back(std::move(entry));
     m_Tabs.push_back(result.documents.front());
@@ -97,7 +99,9 @@ WorkspaceSession::OpenedSource WorkspaceSession::addGroup(std::unique_ptr<Archiv
         entries.push_back(std::move(entry));
     }
     reserveAddition(entries.size());
+    m_Files->opened(source->id, incoming->openedFiles(), incoming->m_SaveState.saveCheckpoint(0).targets);
     source->group = std::move(incoming);
+    updateSavePaths(*source);
     m_Sources.push_back(std::move(source));
     for (auto& entry : entries)
     {
@@ -121,6 +125,7 @@ QUuid WorkspaceSession::appendMember(QUuid sourceId, std::unique_ptr<DocumentSes
     m_Documents.push_back(std::move(entry));
     m_Tabs.push_back(id);
     selectAdded(id, activation);
+    m_Files->opened(source.id, source.group->openedFiles(), source.group->m_SaveState.saveCheckpoint(0).targets);
     return id;
 }
 
@@ -367,6 +372,7 @@ bool WorkspaceSession::releaseSource(QUuid id, WorkspaceDiscard discard)
     cancelSourceWork(id);
     std::erase_if(m_Documents, [id](const auto& entry) { return entry->source->id == id; });
     std::erase_if(m_Sources, [id](const auto& source) { return source->id == id; });
+    m_Files->closed(id);
     return true;
 }
 
@@ -426,20 +432,50 @@ void WorkspaceSession::cancelSourceWork(QUuid id)
             cancel(operation.token.cancelled);
 }
 
+std::variant<WorkspaceDocumentSnapshot, ArchiveGroupSession::SaveRequest> WorkspaceSession::snapshot(const Source& source)
+{
+    if (source.group)
+        return source.group->prepareSave();
+    return WorkspaceDocumentSnapshot{.document = source.standalone->document,
+                                     .mediaProjectPath = source.mediaProjectPath,
+                                     .checkpoint = source.standalone->saveCheckpoint()};
+}
+
+std::optional<WorkspaceTrackerRequest> WorkspaceSession::beginTrackerSave(QUuid id, TrackerSaveOptions options)
+{
+    const auto& source = *findDocument(id).source;
+    if (m_Operations.size() >= MAX_PENDING_SAVES)
+        return std::nullopt;
+    WorkspaceTrackerRequest result{
+        .operation = newOperation(source.id), .snapshot = snapshot(source), .files = m_Files, .options = std::move(options)};
+    m_Operations.push_back({.token = result.operation, .kind = OperationKind::TrackerFile});
+    return result;
+}
+
+bool WorkspaceSession::completeTrackerSave(const WorkspaceTrackerRequest& request)
+{
+    if (!operationSource(request.operation, OperationKind::TrackerFile))
+        return false;
+    finishOperation(request.operation);
+    return true;
+}
+
+void WorkspaceSession::updateSavePaths(const Source& source)
+{
+    QStringList paths = source.group ? QStringList{source.group->nativeSavePath(), source.group->standardSavePath()}
+                                     : QStringList{source.standalone->nativeSavePath(), source.standalone->standardSavePath()};
+    paths.removeAll(QString{});
+    m_Files->savesTo(source.id, paths);
+}
+
 std::optional<WorkspaceSaveRequest> WorkspaceSession::beginSave(QUuid id, std::vector<TargetConflict> consent)
 {
     const auto& source = *findDocument(id).source;
     if (m_Operations.size() >= MAX_PENDING_SAVES)
         return std::nullopt;
-    WorkspaceSaveRequest result{.operation = {}, .snapshot = {}, .consent = std::move(consent)};
-    if (source.group)
-        result.snapshot = source.group->prepareSave();
-    else
-        result.snapshot = WorkspaceDocumentSnapshot{.document = source.standalone->document,
-                                                    .mediaProjectPath = source.mediaProjectPath,
-                                                    .checkpoint = source.standalone->saveCheckpoint()};
+    WorkspaceSaveRequest result{.operation = {}, .snapshot = snapshot(source), .consent = std::move(consent)};
     result.operation = newOperation(source.id);
-    m_Operations.push_back({.token = result.operation, .recovery = false});
+    m_Operations.push_back({.token = result.operation, .kind = OperationKind::Save});
     return result;
 }
 
@@ -462,18 +498,16 @@ std::optional<WorkspaceRecoveryRequest> WorkspaceSession::beginRecovery(QUuid id
         result.checkpoint = std::move(checkpoint);
     }
     result.operation = newOperation(source.id);
-    m_Operations.push_back({.token = result.operation, .recovery = true});
+    m_Operations.push_back({.token = result.operation, .kind = OperationKind::Recovery});
     return result;
 }
 
-WorkspaceSession::Source* WorkspaceSession::operationSource(const WorkspaceOperation& token, bool recovery)
+WorkspaceSession::Source* WorkspaceSession::operationSource(const WorkspaceOperation& token, OperationKind kind)
 {
-    const auto found = std::ranges::find_if(m_Operations,
-                                            [&](const auto& op)
-                                            {
-                                                return op.token.source == token.source && op.token.id == token.id &&
-                                                       op.token.cancelled == token.cancelled && op.recovery == recovery;
-                                            });
+    const auto found = std::ranges::find_if(
+        m_Operations,
+        [&](const auto& op)
+        { return op.token.source == token.source && op.token.id == token.id && op.token.cancelled == token.cancelled && op.kind == kind; });
     return found == m_Operations.end() ? nullptr : &findSource(token.source);
 }
 
@@ -485,7 +519,7 @@ void WorkspaceSession::finishOperation(const WorkspaceOperation& token)
 
 SaveOutcome WorkspaceSession::completeSave(const WorkspaceSaveRequest& request, const QString& destination, const NativeSaveResult& result)
 {
-    auto* source = operationSource(request.operation, false);
+    auto* source = operationSource(request.operation, OperationKind::Save);
     if (!source)
         return SaveOutcome::Replaced;
     const auto outcome = source->group
@@ -497,13 +531,14 @@ SaveOutcome WorkspaceSession::completeSave(const WorkspaceSaveRequest& request, 
                                                                 destination,
                                                                 result,
                                                                 &std::get<WorkspaceDocumentSnapshot>(request.snapshot).document.project);
+    updateSavePaths(*source);
     finishOperation(request.operation);
     return outcome;
 }
 
 SaveOutcome WorkspaceSession::completePairedSave(const WorkspaceSaveRequest& request, const PairedSaveResult& result)
 {
-    auto* source = operationSource(request.operation, false);
+    auto* source = operationSource(request.operation, OperationKind::Save);
     if (!source)
         return SaveOutcome::Replaced;
     const auto outcome =
@@ -513,13 +548,14 @@ SaveOutcome WorkspaceSession::completePairedSave(const WorkspaceSaveRequest& req
                       : source->standalone->completePairedSave(std::get<WorkspaceDocumentSnapshot>(request.snapshot).checkpoint,
                                                                result,
                                                                &std::get<WorkspaceDocumentSnapshot>(request.snapshot).document.project);
+    updateSavePaths(*source);
     finishOperation(request.operation);
     return outcome;
 }
 
 SaveOutcome WorkspaceSession::completeRecovery(const WorkspaceRecoveryRequest& request, const PairedSaveResult& result)
 {
-    auto* source = operationSource(request.operation, true);
+    auto* source = operationSource(request.operation, OperationKind::Recovery);
     if (!source)
         return SaveOutcome::Replaced;
     const auto outcome =
@@ -527,6 +563,7 @@ SaveOutcome WorkspaceSession::completeRecovery(const WorkspaceRecoveryRequest& r
             ? source->group->completePairedRecovery(std::get<ArchiveGroupSession::SaveCheckpoint>(request.checkpoint), request.path, result)
             : source->standalone->completePairedRecovery(
                   std::get<DocumentSession::SaveCheckpoint>(request.checkpoint), request.path, result);
+    updateSavePaths(*source);
     finishOperation(request.operation);
     return outcome;
 }
@@ -564,6 +601,15 @@ PairedSaveResult writeWorkspacePair(const WorkspaceSaveRequest& request, const Q
                                 request.operation.cancelled.get(),
                                 observer,
                                 expectation(request, snapshot.checkpoint.targets));
+}
+
+TrackerSaveResult writeWorkspaceTracker(const WorkspaceTrackerRequest& request, const QString& path, const PairedSaveObserver& observer)
+{
+    const auto* cancelled = request.operation.cancelled.get();
+    if (const auto* group = std::get_if<ArchiveGroupSession::SaveRequest>(&request.snapshot))
+        return writeTrackerFile(path, group->snapshot, *request.files, request.options, cancelled, observer);
+    const auto& snapshot = std::get<WorkspaceDocumentSnapshot>(request.snapshot);
+    return writeTrackerFile(path, snapshot.document, snapshot.mediaProjectPath, *request.files, request.options, cancelled, observer);
 }
 
 PairedSaveResult recoverWorkspacePair(const WorkspaceRecoveryRequest& request, const PairedSaveObserver& observer)

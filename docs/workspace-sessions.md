@@ -450,6 +450,42 @@ the file again is part of that time. Exports of copies, tabsets and measurements
 
 Tests: `SaveConflict*.*`.
 
+### Writing only the Tracker file
+
+`beginTrackerSave(document, options)`, `writeWorkspaceTracker(request, path)` on the save worker and
+`completeTrackerSave(request)` write the `.trk` of a project, or the `.trz` of an archive document or a whole group, and
+no `.motrack` ([#469](https://github.com/mgradwohl/MoTrack/issues/469)). **No command uses them yet.** The file has the
+same bytes as the Tracker file of a [pair](paired-saving.md), because both use the same code. It is replaced in one step
+under the same destination lock, without a recovery record. The file is a copy: no path, checkpoint, changed mark, paired
+state or Revert baseline changes, whatever the result is. The operation counts as one of the two pending ones.
+
+`TrackerSaveResult::status` says why nothing was replaced. `SessionFiles` holds what the session knows for it. The
+requests share it with the session, so a writer also sees a project that was opened after its request. It is asked before
+any work and again directly before the replacement.
+
+- **Original.** A project of this session was opened from the file: a `.trk`, `.trz`, `.zip` or `.motrack`, or the archive
+  that an old `.motrack` names. MoTrack never changes it, also not with consent. Links, hard links, other spellings, a new
+  name, and its old place after it was moved all count, and it does not matter where the project was saved since.
+- **PossiblyOriginal.** Nobody can say that it is not such a file. That is a file with the original's bytes when the
+  original is no longer in its place with them, one with its identity but other bytes, or one that cannot be read. A copy
+  beside the original is no original. Neither is a file that this session wrote and nobody touched since. Without file
+  stamps, some drives cannot show this, and such a file is refused.
+- **SessionFile.** A project of this session saves to it or did, also if that save has not been completed yet.
+- **Conflict.** As in [Files that changed](#files-that-changed), with the same consent. The session remembers what it
+  wrote for all its projects, so any of them replaces such a file without a question while it is unchanged. Without
+  `nameChosen`, an existing file that the session did not write is a conflict too, because nobody was asked about it.
+- **Opened later.** If a project is opened from a file that the session wrote, the file is an original, and the session
+  forgets that it wrote it. After that project is closed, somebody has to be asked again.
+- **Others.** `Protected` (with `refusal`), `Damaged`, `Busy`, `PendingRecovery`, `Cancelled`, and `Failed` with a
+  diagnostic, also for a name that does not end in `.trk` or `.trz` as the project needs. A `.zip` is never written.
+- **A `.motrack` with the same name beside it** is not read or changed. After a successful write, `nativeBeside` names it,
+  because opening the Tracker file later will ask about it.
+
+A project that is still being opened is not in the session yet, so its file can be replaced until then. The file of an
+opened [tabset](#tracker-tabsets) is no project either, so only the file dialog asks about it.
+
+Tests: `TrackerOnlySave.*`.
+
 ### Recovery and damaged projects
 
 `beginRecovery` captures the currently observed journal path and transaction without copying all

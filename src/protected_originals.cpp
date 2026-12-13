@@ -91,14 +91,6 @@ bool present(const QString& path)
     return info.exists() || info.isSymLink();
 }
 
-/// Whether two names of files that do not exist could be one place. The file system cannot be asked about them, so a
-/// difference in case only counts as the same name.
-bool couldBeOnePlace(const QString& first, const QString& second)
-{
-    return first.normalized(QString::NormalizationForm_C).compare(second.normalized(QString::NormalizationForm_C), Qt::CaseInsensitive) ==
-           0;
-}
-
 /// A destination and what is known about it, for all protected files. Its contents are read at most once.
 class Destination
 {
@@ -113,7 +105,7 @@ class Destination
         detail::DestinationFacts facts{.samePlace = m_Path == original.physicalPath,
                                        .exists = m_Exists,
                                        .originalInPlace = present(original.physicalPath),
-                                       .couldBeSamePlace = couldBeOnePlace(m_Path, original.physicalPath),
+                                       .couldBeSamePlace = detail::couldBeOnePlace(m_Path, original.physicalPath),
                                        .sameIdentity = m_Identity && m_Identity == original.identity,
                                        .reading = !original.contents};
         // Ask for nothing that cannot change the answer: each question can be slow.
@@ -129,6 +121,36 @@ class Destination
             }
         }
         return detail::checkDestination(facts);
+    }
+
+    [[nodiscard]] DestinationCheck checkOpened(const ProtectedOriginal& opened, const std::optional<LocalFileStamp>& written)
+    {
+        detail::DestinationFacts facts{.samePlace = m_Path == opened.physicalPath,
+                                       .exists = m_Exists,
+                                       .originalInPlace = present(opened.physicalPath),
+                                       .couldBeSamePlace = detail::couldBeOnePlace(m_Path, opened.physicalPath)};
+        if (facts.samePlace || !m_Exists)
+        {
+            return detail::checkDestination(facts);
+        }
+        if (facts.originalInPlace)
+        {
+            facts.sameAsInPlace = isFile(opened.physicalPath);
+        }
+        const bool elsewhere = !facts.originalInPlace || facts.sameAsInPlace == std::optional(false);
+        if (elsewhere && written && localFileStamp(m_Path) == written)
+        {
+            return DestinationCheck::Different;
+        }
+        facts.sameContents = opened.contents ? holds(*opened.contents) : std::nullopt;
+        const bool ownFile = written && m_Identity == written->identity;
+        if (elsewhere && !ownFile && m_Identity && m_Identity == opened.identity)
+        {
+            return facts.sameContents == std::optional(true) ? DestinationCheck::Protected : DestinationCheck::Unknown;
+        }
+        const auto result = detail::checkDestination(facts);
+        const bool copy = result == DestinationCheck::SameContents && readFileContents(opened.physicalPath, m_Cancelled) == opened.contents;
+        return copy ? DestinationCheck::Different : result;
     }
 
   private:
@@ -239,6 +261,12 @@ std::optional<FileContents> readFileContents(const QString& path, const std::ato
     return std::nullopt;
 }
 
+bool detail::couldBeOnePlace(const QString& first, const QString& second)
+{
+    return first.normalized(QString::NormalizationForm_C).compare(second.normalized(QString::NormalizationForm_C), Qt::CaseInsensitive) ==
+           0;
+}
+
 QString detail::filePlace(const QString& path)
 {
     return QDir::fromNativeSeparators(physicalLocalFilePath(path));
@@ -332,6 +360,19 @@ DestinationCheck checkDestination(const QString& path, const std::atomic_bool* c
         result = std::max(result, destination.check(*original)); // The values are in order of importance.
     }
     return result;
+}
+
+DestinationCheck checkOpenedFile(const QString& path,
+                                 const ProtectedOriginal& opened,
+                                 const std::optional<LocalFileStamp>& written,
+                                 const std::atomic_bool* cancelled)
+{
+    const auto physical = detail::filePlace(path);
+    if (physical.isEmpty() || isCancelled(cancelled))
+    {
+        return DestinationCheck::Unknown;
+    }
+    return Destination(physical, cancelled).checkOpened(opened, written);
 }
 
 DestinationCheckCancelled::DestinationCheckCancelled() : ProjectError("Checking the destination was cancelled.")

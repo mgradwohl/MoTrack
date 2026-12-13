@@ -63,6 +63,8 @@ struct KnownTarget
     TargetState state = {};
     /// When a save of this process wrote or prepared it (nextSaveObservation). 0 for a file that was only opened or seen.
     std::uint64_t written = 0;
+    /// The stamp of the file, where the drive gives one. For a source, only its identity says something later.
+    std::optional<LocalFileStamp> stamp = {};
 };
 
 /// The state of a source, before it is read. Take it before reading and not after: then it never describes content that
@@ -108,6 +110,10 @@ class SaveTargets
     /// Takes over what another session knows, when its document joins this session. If both know a file, the one that
     /// wrote it last is right, and what the other one knows is an older version.
     void adopt(const SaveTargets& other);
+    /// The stamp of the file that the session wrote at `place`, if it is known.
+    [[nodiscard]] std::optional<LocalFileStamp> stamp(model::SaveTarget target, const QString& place) const;
+    /// Drops what is known about this file, under any of its names. It does not ask the file system.
+    void forget(model::SaveTarget target, const KnownTarget& file);
 
   private:
     using Entries = std::array<std::vector<KnownTarget>, 2>;

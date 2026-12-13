@@ -118,6 +118,7 @@ PreparedWorkspaceInput prepareWorkspaceInput(const QString& path, const std::ato
     }
     // Before anything is read, so that a later save never takes a newer file for the one that was opened (#255).
     auto opened = readSourceTarget(path, physical, cancelled);
+    std::optional<KnownTarget> referenced; // The Tracker archive that an old native file names instead of holding it.
     checkCancellation(cancelled);
     if (path.endsWith(".motrack", Qt::CaseInsensitive))
     {
@@ -142,6 +143,7 @@ PreparedWorkspaceInput prepareWorkspaceInput(const QString& path, const std::ato
         {
             const auto source = resolveLocalMediaPath(physical, document.archiveReference);
             document.archivePayload = std::make_shared<TrackerArchive>(TrackerArchive::open(source, cancelled));
+            referenced = sourceTarget(source, source, document.archivePayload->sourceContents());
         }
         if (document.archivePayload)
         {
@@ -170,6 +172,8 @@ PreparedWorkspaceInput prepareWorkspaceInput(const QString& path, const std::ato
     prepareMovieMetadata(document, result.mediaProjectPath, cancelled);
     result.document = std::make_unique<DocumentSession>();
     result.document->replace(std::move(document), path, DocumentSourceKind::Project, std::move(opened));
+    if (referenced)
+        result.document->addOpenedFile(*std::move(referenced));
     return result;
 }
 

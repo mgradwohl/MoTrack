@@ -74,6 +74,7 @@ class ArchiveGroupSession
     [[nodiscard]] bool isModified() const;
     [[nodiscard]] bool requiresPairedSave() const;
     [[nodiscard]] const QString& sourcePath() const;
+    [[nodiscard]] const std::vector<KnownTarget>& openedFiles() const noexcept; ///< SaveState::openedFiles
     [[nodiscard]] const QString& nativeSavePath() const;
     [[nodiscard]] const QString& standardSavePath() const;
     [[nodiscard]] const QString& recoveryPath() const;

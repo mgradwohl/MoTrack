@@ -1,0 +1,975 @@
+// Writing only the Tracker file of a project (#469): writeWorkspaceTracker and SessionFiles.
+//
+// Each rule was turned off once to see that a test fails. These were not noticed:
+// - Redundant: the three ways in which SaveTargets::forget finds a file (each test file matches in all of them), and the
+//   save paths of a group when it joins the session, which its SaveTargets know too.
+// - Only about time: syncLocalFile before the last comparison, and the comparison before the replacement permit.
+// - Only possible with another thread or program at one exact moment: cancelling while a file is read for a check, and a
+//   file that another program puts in place between the replacement and its stamp.
+// - Only on drives that ignore case: the stamp of a written file under another spelling of its name.
+
+#include "filesystem_path.hpp"
+#include "native_version5.hpp"
+#include "protected_originals.hpp"
+#include "session_files.hpp"
+#include "tracker_archive.hpp"
+#include "workspace_input.hpp"
+#include "workspace_session.hpp"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTemporaryDir>
+#include <QUuid>
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <ostream>
+#include <stdexcept>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#ifndef Q_OS_WIN
+#include <csignal>
+
+#include <sys/resource.h>
+#endif
+
+namespace motrack
+{
+// For GoogleTest's messages.
+static std::ostream& operator<<(std::ostream& out, TrackerSaveStatus status)
+{
+    return out << "TrackerSaveStatus(" << static_cast<int>(status) << ')';
+}
+} // namespace motrack
+
+namespace
+{
+
+using motrack::DestinationCheck;
+using motrack::PairedSaveProgress;
+using motrack::PairedSaveStatus;
+using motrack::SaveOutcome;
+using motrack::TargetChange;
+using motrack::TrackerSaveOptions;
+using motrack::TrackerSaveResult;
+using Status = motrack::TrackerSaveStatus;
+
+const TrackerSaveOptions CHOSEN{.consent = {}, .nameChosen = true};
+
+QString fixture(const QString& name)
+{
+    return QString::fromUtf8(MOTRACK_FIXTURES) + '/' + name;
+}
+
+QByteArray bytes(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+void put(const QString& path, const QByteArray& data)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size())
+        throw std::runtime_error("Could not write a test file.");
+}
+
+void move(const QString& from, const QString& to)
+{
+    if (!QFile::rename(from, to))
+        throw std::runtime_error("Could not rename a test file.");
+}
+
+/// False if this drive or account cannot make the link.
+bool hardLink(const QString& file, const QString& link)
+{
+    std::error_code error;
+    std::filesystem::create_hard_link(motrack::toFilesystemPath(file), motrack::toFilesystemPath(link), error);
+    return !error;
+}
+
+bool symbolicLink(const QString& file, const QString& link)
+{
+    std::error_code error;
+    std::filesystem::create_symlink(motrack::toFilesystemPath(file), motrack::toFilesystemPath(link), error);
+    return !error;
+}
+
+/// As std::filesystem wants it for a folder, which matters on Windows.
+bool folderLink(const QString& folder, const QString& link)
+{
+    std::error_code error;
+    std::filesystem::create_directory_symlink(motrack::toFilesystemPath(folder), motrack::toFilesystemPath(link), error);
+    return !error;
+}
+
+template <typename Value> Value required(std::optional<Value> value)
+{
+    if (!value)
+        throw std::runtime_error("Expected a value.");
+    return *std::move(value);
+}
+
+/// The projects of one window. Every write goes through the functions that the window uses.
+class Window
+{
+  public:
+    QUuid open(const QString& path)
+    {
+        auto input = motrack::prepareWorkspaceInput(path);
+        return motrack::adoptWorkspaceInput(model, input).documents.front();
+    }
+
+    void close(QUuid document)
+    {
+        const auto source = model.sourceId(document);
+        for (const auto member : model.sourceDocuments(source))
+            model.hideDocument(member);
+        if (!model.releaseSource(source, motrack::WorkspaceDiscard::Confirmed))
+            throw std::runtime_error("Could not close a test project.");
+    }
+
+    void setMass(QUuid document, double mass)
+    {
+        if (!model.history(document).setPointMassValue(model.project(document), 0, mass))
+            throw std::runtime_error("Could not edit a test project.");
+    }
+
+    [[nodiscard]] motrack::WorkspaceTrackerRequest begin(QUuid document, TrackerSaveOptions options = {})
+    {
+        return required(model.beginTrackerSave(document, std::move(options)));
+    }
+
+    TrackerSaveResult
+    write(QUuid document, const QString& path, TrackerSaveOptions options = {}, const motrack::PairedSaveObserver& observer = {})
+    {
+        const auto request = begin(document, std::move(options));
+        auto result = motrack::writeWorkspaceTracker(request, path, observer);
+        if (!model.completeTrackerSave(request))
+            throw std::runtime_error("Expected a pending write.");
+        return result;
+    }
+
+    SaveOutcome pair(QUuid document, const QString& path, const motrack::PairedSaveObserver& observer = {})
+    {
+        const auto request = required(model.beginSave(document));
+        return model.completePairedSave(request, motrack::writeWorkspacePair(request, path, observer));
+    }
+
+    SaveOutcome native(QUuid document, const QString& path)
+    {
+        const auto request = required(model.beginSave(document));
+        return model.completeSave(request, path, motrack::writeWorkspaceNative(request, path));
+    }
+
+    motrack::WorkspaceSession model;
+};
+
+/// Everything that a write must leave alone.
+struct SessionState
+{
+    bool modified;
+    bool paired;
+    bool canRevert;
+    bool canUndo;
+    QString native;
+    QString standard;
+    QString recovery;
+
+    static SessionState of(const motrack::WorkspaceSession& model, QUuid document)
+    {
+        const auto source = model.sourceId(document);
+        return {.modified = model.isModified(source),
+                .paired = model.requiresPairedSave(source),
+                .canRevert = model.canRestoreSavedDocument(document),
+                .canUndo = const_cast<motrack::WorkspaceSession&>(model).history(document).canUndo(),
+                .native = model.nativeSavePath(source),
+                .standard = model.standardSavePath(source),
+                .recovery = model.recoveryPath(source)};
+    }
+    bool operator==(const SessionState&) const = default;
+};
+
+std::function<void()> atCheck;
+QString checkedFile;
+
+class TrackerOnlySave : public testing::Test
+{
+  protected:
+    void SetUp() override
+    {
+        ASSERT_TRUE(m_Directory.isValid());
+        ASSERT_TRUE(QFile::copy(fixture("native/baseline.trk"), path("lab.trk")));
+        ASSERT_TRUE(QFile::copy(fixture("../corpus/fixtures/linked-images/multitab-images.trz"), path("group.trz")));
+    }
+
+    void TearDown() override
+    {
+        motrack::detail::setProtectionObserver(nullptr);
+        atCheck = nullptr;
+        // A failed test could leave it read-only.
+        QFile::setPermissions(m_Directory.path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    }
+
+    [[nodiscard]] QString path(const QString& name) const
+    {
+        return m_Directory.filePath(name);
+    }
+
+    [[nodiscard]] QStringList files() const
+    {
+        return QDir(m_Directory.path()).entryList(QDir::Files | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDir::Name);
+    }
+
+    /// Runs `change` once, at a check of `target` for protected originals. The first one is before any work, the second
+    /// one with the destination locked, and the third one, the default, the last step before the replacement.
+    static void at(const QString& target, std::function<void()> change, int check = 3)
+    {
+        checkedFile = QFileInfo(target).fileName();
+        atCheck = [check, change = std::move(change), count = 0]() mutable
+        {
+            if (++count == check)
+                change();
+        };
+        motrack::detail::setProtectionObserver(
+            [](motrack::detail::ProtectionStep step, const QString& file)
+            {
+                if (step == motrack::detail::ProtectionStep::Checking && QFileInfo(file).fileName() == checkedFile)
+                    atCheck();
+            });
+    }
+
+    /// Refuses, says why, and leaves every file as it is.
+    void expectRefused(Window& window, QUuid document, const QString& target, Status status, const TrackerSaveOptions& options = CHOSEN)
+    {
+        const auto before = files();
+        const auto content = bytes(target);
+        const auto state = SessionState::of(window.model, document);
+        const auto result = window.write(document, target, options);
+        EXPECT_EQ(result.status, status) << target.toStdString() << ": " << result.diagnostic.toStdString();
+        EXPECT_FALSE(result.diagnostic.isEmpty());
+        EXPECT_TRUE(result.nativeBeside.isEmpty());
+        EXPECT_EQ(files(), before);
+        EXPECT_EQ(bytes(target), content);
+        EXPECT_TRUE(SessionState::of(window.model, document) == state);
+    }
+
+  private:
+    QTemporaryDir m_Directory;
+};
+
+void expectConflict(const TrackerSaveResult& result, TargetChange change)
+{
+    EXPECT_EQ(result.status, Status::Conflict) << result.diagnostic.toStdString();
+    ASSERT_EQ(result.conflicts.size(), 1U);
+    EXPECT_EQ(result.conflicts.front().change, change);
+    EXPECT_EQ(result.conflicts.front().target, motrack::model::SaveTarget::Tracker);
+    EXPECT_EQ(result.conflicts.front().path, result.path);
+}
+
+TEST_F(TrackerOnlySave, WritesTheBytesOfThePairAndNoOtherFile)
+{
+    ASSERT_TRUE(QDir(path(".")).mkdir("images"));
+    const auto linked = fixture("../corpus/fixtures/linked-images/");
+    for (const auto& name : QDir(linked + "images").entryList(QDir::Files))
+        ASSERT_TRUE(QFile::copy(linked + "images/" + name, path("images/" + name)));
+    ASSERT_TRUE(QFile::copy(linked + "linked-images.trk", path("linked.trk")));
+    for (const QString source : {"linked.trk", "group.trz"})
+    {
+        SCOPED_TRACE(source.toStdString());
+        const auto suffix = QFileInfo(source).suffix();
+        Window window;
+        const auto document = window.open(path(source));
+        window.setMass(document, 42);
+        const auto state = SessionState::of(window.model, document);
+        const auto before = files();
+        std::vector<PairedSaveProgress> progress;
+        const auto target = path("only." + suffix);
+        const auto result = window.write(document, target, {}, [&](auto step) { progress.push_back(step); });
+        ASSERT_EQ(result.status, Status::Saved) << result.diagnostic.toStdString();
+        EXPECT_EQ(QFileInfo(result.path), QFileInfo(target));
+        EXPECT_TRUE(result.diagnostic.isEmpty());
+        EXPECT_TRUE(result.nativeBeside.isEmpty());
+        EXPECT_EQ(progress, (std::vector{PairedSaveProgress::StandardPrepared, PairedSaveProgress::StandardSaved}));
+        auto expected = before;
+        expected.append("only." + suffix);
+        expected.sort();
+        EXPECT_EQ(files(), expected);
+        EXPECT_TRUE(SessionState::of(window.model, document) == state);
+        ASSERT_EQ(window.pair(document, path("pair." + suffix)), SaveOutcome::Saved);
+        EXPECT_FALSE(bytes(target).isEmpty());
+        EXPECT_EQ(bytes(target), bytes(path("pair." + suffix)));
+        EXPECT_NE(bytes(target), bytes(path(source)));
+        ASSERT_TRUE(QFile::remove(target));
+    }
+}
+
+TEST_F(TrackerOnlySave, LeavesThePairOfTheProjectAndItsUnsavedChangesAlone)
+{
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    const auto mass = window.model.legacyView(document)->pointMasses.front().mass;
+    ASSERT_NE(mass, 42);
+    ASSERT_EQ(window.pair(document, path("pair.trk")), SaveOutcome::Saved);
+    EXPECT_FALSE(window.model.isModified(window.model.sourceId(document)));
+    window.setMass(document, 42);
+    const auto state = SessionState::of(window.model, document);
+    EXPECT_TRUE(state.modified);
+    EXPECT_TRUE(state.paired);
+    EXPECT_TRUE(state.canRevert);
+    ASSERT_EQ(window.write(document, path("copy.trk")).status, Status::Saved);
+    EXPECT_TRUE(SessionState::of(window.model, document) == state);
+    // Revert gives back the pair, and not the copy.
+    window.model.hideDocument(document);
+    ASSERT_TRUE(window.model.restoreSavedDocument(document));
+    EXPECT_DOUBLE_EQ(window.model.legacyView(document)->pointMasses.front().mass, mass);
+}
+
+TEST_F(TrackerOnlySave, RefusesTheOpenedFileOfEveryProject)
+{
+    ASSERT_TRUE(QFile::copy(path("group.trz"), path("packed.zip")));
+    {
+        Window other;
+        ASSERT_EQ(other.native(other.open(path("lab.trk")), path("own.motrack")), SaveOutcome::Saved);
+    }
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    const auto group = window.open(path("group.trz"));
+    (void)window.open(path("packed.zip"));
+    (void)window.open(path("own.motrack"));
+    for (const QString name : {"lab.trk", "group.trz", "packed.zip", "own.motrack"})
+    {
+        expectRefused(window, document, path(name), Status::Original);
+        expectRefused(window, group, path(name), Status::Original, {});
+        for (const QString suffix : {".trk", ".trz"})
+        {
+            if (hardLink(path(name), path("hard-" + name + suffix)))
+                expectRefused(window, suffix == ".trk" ? document : group, path("hard-" + name + suffix), Status::Original);
+            if (symbolicLink(path(name), path("soft-" + name + suffix)))
+                expectRefused(window, suffix == ".trk" ? document : group, path("soft-" + name + suffix), Status::Original);
+        }
+    }
+    // A link to another file is still no target, as for a pair.
+    put(path("other.trk"), "other");
+    if (symbolicLink(path("other.trk"), path("link.trk")))
+        expectRefused(window, document, path("link.trk"), Status::Failed);
+}
+
+TEST_F(TrackerOnlySave, RefusesTheOpenedFileThroughAFolderLinkAndAnotherSpelling)
+{
+    const auto composed = path(QStringLiteral("Müller.trk"));
+    const auto decomposed = path(QStringLiteral("Müller.trk"));
+    move(path("lab.trk"), composed);
+    ASSERT_TRUE(QDir().mkdir(path("elsewhere")));
+    const bool links = folderLink(path("."), path("elsewhere/folder"));
+    Window window;
+    const auto document = window.open(links ? path("elsewhere/folder/Müller.trk") : composed);
+    expectRefused(window, document, composed, Status::Original);
+    if (links)
+        expectRefused(window, document, path("elsewhere/folder/Müller.trk"), Status::Original);
+    for (const auto& spelling : {decomposed, path(QStringLiteral("MÜLLER.TRK"))})
+    {
+        // Only the drive knows whether this is the same file.
+        if (QFileInfo::exists(spelling))
+            expectRefused(window, document, spelling, Status::Original);
+    }
+    // Once the file is gone, nobody can ask the drive, so its place stays free for it.
+    move(composed, path("away.trk"));
+    for (const auto& spelling : {composed, decomposed, path(QStringLiteral("MÜLLER.TRK"))})
+        expectRefused(window, document, spelling, Status::Original);
+}
+
+TEST_F(TrackerOnlySave, RefusesTheOpenedFileAfterItWasMovedAndTheProjectSavedElsewhere)
+{
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    window.setMass(document, 42);
+    ASSERT_EQ(window.native(document, path("elsewhere.motrack")), SaveOutcome::Saved);
+    move(path("lab.trk"), path("renamed.trk"));
+    expectRefused(
+        window, document, path("renamed.trk"), motrack::localFileStamp(path("renamed.trk")) ? Status::Original : Status::PossiblyOriginal);
+    expectRefused(window, document, path("lab.trk"), Status::Original);
+    // Another file in its place does not make the place free.
+    put(path("lab.trk"), "another file");
+    expectRefused(window, document, path("lab.trk"), Status::Original);
+    ASSERT_TRUE(QFile::remove(path("lab.trk")));
+    // It was also changed, so only its identity is left, which could belong to a new file too.
+    QFile changed(path("renamed.trk"));
+    ASSERT_TRUE(changed.open(QIODevice::Append) && changed.write("\n") == 1);
+    changed.close();
+    if (motrack::localFileStamp(path("renamed.trk")))
+        expectRefused(window, document, path("renamed.trk"), Status::PossiblyOriginal);
+    move(path("renamed.trk"), path("lab.trk"));
+    expectRefused(window, document, path("lab.trk"), Status::Original);
+    if (hardLink(path("lab.trk"), path("hard.trk")))
+        expectRefused(window, document, path("hard.trk"), Status::Original);
+}
+
+TEST_F(TrackerOnlySave, ACopyOfTheOpenedFileIsOnlyRefusedWhenItCouldBeTheLastOne)
+{
+    if (!motrack::localFileStamp(path("lab.trk")))
+        GTEST_SKIP() << "This drive gives no complete stamp.";
+    ASSERT_TRUE(QFile::copy(path("lab.trk"), path("copy.trk")));
+    ASSERT_TRUE(QFile::copy(path("lab.trk"), path("second.trk")));
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    EXPECT_EQ(window.write(document, path("copy.trk"), CHOSEN).status, Status::Saved);
+    put(path("lab.trk"), "Another program wrote here.");
+    expectRefused(window, document, path("second.trk"), Status::PossiblyOriginal);
+    ASSERT_TRUE(QFile::remove(path("lab.trk")));
+    expectRefused(window, document, path("second.trk"), Status::PossiblyOriginal);
+}
+
+TEST_F(TrackerOnlySave, WithoutKnownContentsEveryOtherFileCouldBeTheOriginal)
+{
+    Window window;
+    auto session = std::make_unique<motrack::DocumentSession>();
+    session->replace(motrack::importTrackerDocument(path("lab.trk")), path("lab.trk"));
+    const auto document = window.model.addDocument(session, path("lab.trk")).documents.front();
+    expectRefused(window, document, path("lab.trk"), Status::Original);
+    move(path("lab.trk"), path("renamed.trk"));
+    expectRefused(window, document, path("renamed.trk"), Status::PossiblyOriginal);
+    EXPECT_EQ(window.write(document, path("new.trk")).status, Status::Saved);
+}
+
+TEST_F(TrackerOnlySave, AnArchiveThatAnOldNativeFileNamesIsAnOriginalToo)
+{
+    auto document = motrack::importTrackerDocument(fixture("image-sequence.trk"));
+    ASSERT_TRUE(QFile::copy(fixture("archive.trz"), path("archive.trz")));
+    document.archiveReference = "archive.trz";
+    motrack::test::writeVersion5Document(path("old.motrack"), document);
+    auto old = QJsonDocument::fromJson(bytes(path("old.motrack"))).object();
+    old.insert("version", 4);
+    old.remove("embeddedArchive");
+    old.remove("archiveMember");
+    put(path("old.motrack"), QJsonDocument(old).toJson());
+    Window window;
+    const auto opened = window.open(path("old.motrack"));
+    expectRefused(window, opened, path("old.motrack"), Status::Original);
+    expectRefused(window, opened, path("archive.trz"), Status::Original);
+}
+
+TEST_F(TrackerOnlySave, AMemberThatJoinsAGroupBringsItsFile)
+{
+    ASSERT_TRUE(QFile::copy(path("group.trz"), path("twin.trz")));
+    const auto archive = std::make_shared<motrack::TrackerArchive>(motrack::TrackerArchive::open(path("group.trz")));
+    const auto member = [&](const QString& name, const QString& file)
+    {
+        auto document = motrack::importTrackerDocument(archive->projectPath(name));
+        archive->resolveMedia(document.project, name);
+        document.archivePayload = archive;
+        document.archiveMember = name.toStdString();
+        auto session = std::make_unique<motrack::DocumentSession>();
+        session->replace(
+            std::move(document), file, motrack::DocumentSourceKind::Project, motrack::sourceTarget(file, file, archive->sourceContents()));
+        return session;
+    };
+    auto first = member("experiment.trk", path("group.trz"));
+    auto group = std::make_unique<motrack::ArchiveGroupSession>();
+    (void)group->promote(first);
+    Window window;
+    const auto opened = window.model.addGroup(group);
+    const auto document = opened.documents.front();
+    expectRefused(window, document, path("group.trz"), Status::Original);
+    expectRefused(window, document, path("twin.trz"), Status::Conflict, {}); // Not opened yet, but nobody was asked.
+    auto second = member("second.trk", path("twin.trz"));
+    (void)window.model.appendMember(opened.source, second);
+    expectRefused(window, document, path("twin.trz"), Status::Original);
+    expectRefused(window, document, path("group.trz"), Status::Original);
+}
+
+TEST_F(TrackerOnlySave, RemembersWhatItWroteForAllProjectsOfTheSession)
+{
+    ASSERT_TRUE(QFile::copy(path("lab.trk"), path("second.trk")));
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    const auto other = window.open(path("second.trk"));
+    const auto target = path("export.trk");
+    window.setMass(document, 1);
+    ASSERT_EQ(window.write(document, target).status, Status::Saved);
+    window.setMass(other, 2);
+    window.close(document);
+    ASSERT_EQ(window.write(other, target).status, Status::Saved); // Without a question.
+    const auto saved = bytes(target);
+
+    // Another program or window changed it: the question of #255, also if the file dialog was used.
+    put(target, saved + '\n');
+    window.setMass(other, 3);
+    expectRefused(window, other, target, Status::Conflict);
+    const auto refused = window.write(other, target);
+    expectConflict(refused, TargetChange::Changed);
+    EXPECT_EQ(refused.conflicts.front().found, motrack::readTargetState(target));
+    put(target, saved + "\n\n");
+    expectRefused(window, other, target, Status::Conflict, {.consent = refused.conflicts}); // Not what the user agreed to.
+    put(target, saved + '\n');
+    EXPECT_EQ(window.write(other, target, {.consent = refused.conflicts}).status, Status::Saved);
+    EXPECT_EQ(window.write(other, target).status, Status::Saved);
+
+    ASSERT_TRUE(QFile::remove(target));
+    const auto deleted = window.write(other, target);
+    expectConflict(deleted, TargetChange::Deleted);
+    EXPECT_FALSE(QFileInfo::exists(target));
+    EXPECT_EQ(window.write(other, target, CHOSEN).status, Status::Saved); // Nothing can be lost.
+
+    // The memory ends with the session.
+    Window next;
+    expectRefused(next, next.open(path("lab.trk")), target, Status::Conflict, {});
+}
+
+TEST_F(TrackerOnlySave, AFileThatNobodyAskedAboutIsAConflict)
+{
+    const auto target = path("theirs.trk");
+    put(target, "Somebody's work.");
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    const auto refused = window.write(document, target);
+    expectConflict(refused, TargetChange::Changed);
+    EXPECT_EQ(bytes(target), "Somebody's work.");
+    EXPECT_EQ(window.write(document, target, {.consent = refused.conflicts}).status, Status::Saved);
+
+    put(path("chosen.trk"), "Somebody's work.");
+    EXPECT_EQ(window.write(document, path("chosen.trk"), CHOSEN).status, Status::Saved);
+    // Nobody can say anything about what cannot be read.
+    ASSERT_TRUE(QDir().mkdir(path("folder.trk")));
+    expectRefused(window, document, path("folder.trk"), Status::PossiblyOriginal);
+}
+
+TEST_F(TrackerOnlySave, AnArchiveWithoutEditsCanBeWrittenAgain)
+{
+    const auto target = path("export.trz");
+    {
+        // An archive that MoTrack wrote, so that the next copies have the same bytes.
+        Window earlier;
+        ASSERT_EQ(earlier.write(earlier.open(path("group.trz")), target).status, Status::Saved);
+        ASSERT_TRUE(QFile::remove(path("group.trz")));
+        move(target, path("group.trz"));
+    }
+    Window window;
+    const auto group = window.open(path("group.trz"));
+    ASSERT_EQ(window.write(group, target).status, Status::Saved);
+    EXPECT_EQ(bytes(target), bytes(path("group.trz")));
+    if (!motrack::localFileStamp(target))
+        GTEST_SKIP() << "This drive gives no complete stamp.";
+    EXPECT_EQ(window.write(group, target).status, Status::Saved);
+    move(path("group.trz"), path("away.trz"));
+    EXPECT_EQ(window.write(group, target).status, Status::Saved);
+    // The opened file in its place is not the file that was written there.
+    ASSERT_TRUE(QFile::remove(target));
+    move(path("away.trz"), target);
+    expectRefused(window, group, target, Status::Original);
+}
+
+TEST_F(TrackerOnlySave, AWrittenFileThatIsOpenedIsAnOriginalFromThenOn)
+{
+    const auto target = path("export.trk");
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    ASSERT_EQ(window.write(document, target).status, Status::Saved);
+    ASSERT_EQ(window.write(document, target).status, Status::Saved);
+    const auto opened = window.open(target);
+    expectRefused(window, document, target, Status::Original);
+    expectRefused(window, opened, target, Status::Original);
+    window.close(opened);
+    // It was a project of its own, so somebody has to be asked again.
+    expectRefused(window, document, target, Status::Conflict, {});
+    EXPECT_EQ(window.write(document, target, CHOSEN).status, Status::Saved);
+}
+
+TEST_F(TrackerOnlySave, AProjectThatIsOpenedDuringTheWriteIsNotReplaced)
+{
+    for (const bool last : {false, true})
+    {
+        SCOPED_TRACE(last);
+        const auto target = path(last ? "last.trk" : "first.trk");
+        ASSERT_TRUE(QFile::copy(path("lab.trk"), target));
+        const auto content = bytes(target);
+        const auto before = files();
+        Window window;
+        const auto document = window.open(path("lab.trk"));
+        window.setMass(document, 42);
+        if (last)
+            at(target, [&] { (void)window.open(target); });
+        const auto result = window.write(document,
+                                         target,
+                                         CHOSEN,
+                                         [&](auto)
+                                         {
+                                             if (!last)
+                                                 (void)window.open(target);
+                                         });
+        motrack::detail::setProtectionObserver(nullptr);
+        EXPECT_EQ(result.status, Status::Original);
+        EXPECT_EQ(window.model.sources().size(), 2U);
+        EXPECT_EQ(bytes(target), content);
+        EXPECT_EQ(files(), before);
+    }
+}
+
+TEST_F(TrackerOnlySave, RefusesTheFilesThatProjectsSaveTo)
+{
+    ASSERT_TRUE(QFile::copy(path("lab.trk"), path("second.trk")));
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    const auto other = window.open(path("second.trk"));
+    window.setMass(other, 1);
+    ASSERT_EQ(window.write(other, path("copy.trk")).status, Status::Saved);
+    ASSERT_EQ(window.pair(other, path("pair.trk")), SaveOutcome::Saved);
+    ASSERT_EQ(window.native(other, path("own.motrack")), SaveOutcome::Saved);
+    for (const auto saver : {document, other})
+        for (const QString name : {"pair.trk", "pair.motrack", "own.motrack"})
+            expectRefused(window, saver, path(name), Status::SessionFile);
+    if (hardLink(path("own.motrack"), path("hard.trk")))
+        expectRefused(window, other, path("hard.trk"), Status::SessionFile);
+
+    // A save that has written its files, but has not been completed.
+    window.setMass(other, 2);
+    const auto request = required(window.model.beginSave(other));
+    const auto pair = motrack::writeWorkspacePair(request, path("late.trk"));
+    ASSERT_EQ(pair.status, PairedSaveStatus::Saved);
+    expectRefused(window, document, path("late.trk"), Status::SessionFile);
+    EXPECT_EQ(window.model.completePairedSave(request, pair), SaveOutcome::Saved);
+    // And one whose file is gone, under another spelling of its name.
+    ASSERT_TRUE(QFile::remove(path("late.trk")));
+    expectRefused(window, document, path("LATE.trk"), Status::SessionFile);
+    // The copy still belongs to nobody, and a closed project saves to nothing.
+    EXPECT_EQ(window.write(document, path("copy.trk")).status, Status::Saved);
+    window.close(other);
+    EXPECT_EQ(window.write(document, path("pair.trk"), CHOSEN).status, Status::Saved);
+}
+
+TEST_F(TrackerOnlySave, AProjectThatWasSavedBeforeItJoinedTheSessionKeepsItsFiles)
+{
+    auto session = std::make_unique<motrack::DocumentSession>();
+    session->replace(motrack::importTrackerDocument(path("lab.trk")), path("lab.trk"));
+    const auto checkpoint = session->saveCheckpoint();
+    const auto pair = motrack::writePairedDocuments(path("pair.trk"), session->document, path("lab.trk")); // Without SaveTargets.
+    ASSERT_EQ(session->completePairedSave(checkpoint, pair), SaveOutcome::Saved);
+    Window window;
+    const auto document = window.model.addDocument(session, path("lab.trk")).documents.front();
+    expectRefused(window, document, path("pair.trk"), Status::SessionFile);
+
+    // Each of these can change an answer.
+    motrack::SessionFiles files;
+    const auto source = QUuid::createUuid();
+    const auto targets = std::make_shared<motrack::SaveTargets>();
+    const auto start = files.generation();
+    files.opened(source, {}, targets);
+    const auto opened = files.generation();
+    EXPECT_NE(opened, start);
+    files.savesTo(source, {path("new.trk")});
+    EXPECT_NE(files.generation(), opened);
+    EXPECT_EQ(files.check(path("new.trk")), motrack::SessionFile::SaveTarget);
+    files.closed(source);
+    EXPECT_EQ(files.check(path("new.trk")), motrack::SessionFile::None);
+}
+
+TEST_F(TrackerOnlySave, AChangeDirectlyBeforeTheReplacementIsAConflict)
+{
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    const auto known = path("known.trk");
+    ASSERT_EQ(window.write(document, known).status, Status::Saved);
+    const auto chosen = path("chosen.trk");
+    put(chosen, "old");
+    const auto missing = path("missing.trk");
+    for (const auto& target : {known, chosen, missing})
+    {
+        SCOPED_TRACE(target.toStdString());
+        at(target, [&] { put(target, "Another program was faster."); });
+        const auto result = window.write(document, target, CHOSEN);
+        expectConflict(result, TargetChange::Changed);
+        EXPECT_EQ(bytes(target), "Another program was faster.");
+        at(target, [&] { put(target, "And again."); });
+        expectConflict(window.write(document, target, {.consent = result.conflicts}), TargetChange::Changed);
+        EXPECT_EQ(bytes(target), "And again.");
+    }
+    EXPECT_EQ(files(), (QStringList{"chosen.trk", "group.trz", "known.trk", "lab.trk", "missing.trk"}));
+}
+
+TEST_F(TrackerOnlySave, TheOpenedFileMovedToTheTargetDuringTheWriteIsNotReplaced)
+{
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    const auto content = bytes(path("lab.trk"));
+    const auto result = window.write(document, path("new.trk"), CHOSEN, [&](auto) { move(path("lab.trk"), path("new.trk")); });
+    EXPECT_TRUE(result.status == Status::Original || result.status == Status::PossiblyOriginal) << result.diagnostic.toStdString();
+    EXPECT_EQ(bytes(path("new.trk")), content);
+    EXPECT_EQ(files(), (QStringList{"group.trz", "new.trk"}));
+}
+
+TEST_F(TrackerOnlySave, WaitsForAnInterruptedPairAndForOtherSaves)
+{
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    const auto other = window.open(path("group.trz"));
+    {
+        const auto request = required(window.model.beginSave(document));
+        const auto interrupted = motrack::writeWorkspacePair(request,
+                                                             path("pair.trk"),
+                                                             [&](auto step)
+                                                             {
+                                                                 if (step == PairedSaveProgress::StandardSaved)
+                                                                     request.operation.cancelled->store(true);
+                                                             });
+        ASSERT_EQ(interrupted.status, PairedSaveStatus::RecoveryRequired);
+        // Not completed yet. The other file with this name is none that a project saves to.
+        expectRefused(window, other, path("pair.trz"), Status::PendingRecovery);
+        EXPECT_EQ(window.model.completePairedSave(request, interrupted), SaveOutcome::Partial);
+    }
+    expectRefused(window, document, path("pair.trk"), Status::SessionFile);
+    const auto recovery = required(window.model.beginRecovery(document));
+    EXPECT_EQ(window.model.completeRecovery(recovery, motrack::recoverWorkspacePair(recovery)), SaveOutcome::Recovered);
+
+    std::optional<TrackerSaveResult> second;
+    motrack::withSaveDestinationLock(
+        path("busy.trk"), nullptr, [&](const QString&) { second = window.write(document, path("busy.trk"), CHOSEN); });
+    ASSERT_TRUE(second);
+    EXPECT_EQ(second->status, Status::Busy);
+    EXPECT_FALSE(QFileInfo::exists(path("busy.trk")));
+    EXPECT_EQ(window.write(document, path("busy.trk")).status, Status::Saved);
+}
+
+TEST_F(TrackerOnlySave, RefusesADamagedProjectAndAProtectedOriginal)
+{
+    Window window;
+    auto session = std::make_unique<motrack::DocumentSession>();
+    session->replace(motrack::importTrackerDocument(path("lab.trk")), path("lab.trk"));
+    session->document.missingData.push_back(
+        {.object = motrack::model::ObjectId{1}, .className = "a class", .name = {}, .withheld = false, .fields = {}, .kept = {}});
+    const auto damaged = window.model.addDocument(session, path("lab.trk")).documents.front();
+    expectRefused(window, damaged, path("new.trk"), Status::Damaged);
+
+    Window healthy;
+    const auto document = healthy.open(path("group.trz"));
+    put(path("damaged.trz"), "damaged");
+    const auto original = motrack::protectOriginal(path("damaged.trz"));
+    const auto refused = healthy.write(document, path("damaged.trz"), CHOSEN);
+    EXPECT_EQ(refused.status, Status::Protected);
+    EXPECT_EQ(refused.refusal, std::optional(DestinationCheck::Protected));
+    EXPECT_EQ(bytes(path("damaged.trz")), "damaged");
+    // It became protected during the write.
+    put(path("late.trz"), "late");
+    std::shared_ptr<const motrack::ProtectedOriginal> late;
+    at(path("late.trz"), [&] { late = motrack::protectOriginal(path("late.trz")); });
+    EXPECT_EQ(healthy.write(document, path("late.trz"), CHOSEN).status, Status::Protected);
+    EXPECT_EQ(bytes(path("late.trz")), "late");
+}
+
+TEST_F(TrackerOnlySave, CanBeCancelledUntilTheReplacement)
+{
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    const auto target = path("new.trk");
+    const auto before = files();
+    const auto run = [&](const std::function<void(const motrack::WorkspaceTrackerRequest&)>& start, PairedSaveProgress cancelAt)
+    {
+        const auto request = window.begin(document);
+        start(request);
+        const auto result = motrack::writeWorkspaceTracker(request,
+                                                           target,
+                                                           [&](auto step)
+                                                           {
+                                                               if (step == cancelAt)
+                                                                   request.operation.cancelled->store(true);
+                                                           });
+        EXPECT_TRUE(window.model.completeTrackerSave(request));
+        motrack::detail::setProtectionObserver(nullptr);
+        return result.status;
+    };
+    const auto nothing = [](const auto&) {};
+    {
+        // A part of the writer that has its own error for this.
+        const auto request = window.begin(document);
+        const auto result = motrack::writeWorkspaceTracker(request,
+                                                           target,
+                                                           [&](auto)
+                                                           {
+                                                               request.operation.cancelled->store(true);
+                                                               throw std::runtime_error("Stopped.");
+                                                           });
+        EXPECT_EQ(result.status, Status::Cancelled);
+        EXPECT_TRUE(window.model.completeTrackerSave(request));
+    }
+    EXPECT_EQ(run([](const auto& request) { request.operation.cancelled->store(true); }, PairedSaveProgress::NativeSaved),
+              Status::Cancelled);
+    EXPECT_EQ(run(nothing, PairedSaveProgress::StandardPrepared), Status::Cancelled);
+    EXPECT_EQ(run([&](const auto& request) { at(target, [flag = request.operation.cancelled] { flag->store(true); }); },
+                  PairedSaveProgress::NativeSaved),
+              Status::Cancelled);
+    EXPECT_EQ(files(), before);
+    EXPECT_EQ(run(nothing, PairedSaveProgress::StandardSaved), Status::Saved);
+    EXPECT_TRUE(QFileInfo::exists(target));
+}
+
+TEST_F(TrackerOnlySave, KeepsTheFirstErrorAndLeavesNoTemporaryFile)
+{
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    const auto group = window.open(path("group.trz"));
+    for (const QString name : {"new.zip", "new.motrack", "new.trz", "new", ".trk", "missing/new.trk"})
+        expectRefused(window, document, path(name), Status::Failed);
+    for (const QString name : {"new.zip", "new.trk"})
+        expectRefused(window, group, path(name), Status::Failed);
+
+    // The reason names the suffix that the project needs.
+    EXPECT_TRUE(window.write(document, path("new.trz")).diagnostic.contains(".trk"));
+    EXPECT_TRUE(window.write(group, path("new.trk")).diagnostic.contains(".trz"));
+    if (symbolicLink(path("loop.trk"), path("loop.trk")))
+    {
+        expectRefused(window, document, path("loop.trk"), Status::Failed);
+        EXPECT_EQ(motrack::SessionFiles{}.check(path("loop.trk")), motrack::SessionFile::PossiblyOriginal);
+    }
+
+    const auto before = files();
+    const auto failed = window.write(document, path("new.trk"), {}, [](auto) { throw std::runtime_error("The first error."); });
+    EXPECT_EQ(failed.status, Status::Failed);
+    EXPECT_EQ(failed.diagnostic, "The first error.");
+    EXPECT_EQ(files(), before);
+    // After the replacement, an observer changes nothing.
+    EXPECT_EQ(window
+                  .write(document,
+                         path("new.trk"),
+                         {},
+                         [](auto step)
+                         {
+                             if (step == PairedSaveProgress::StandardSaved)
+                                 throw std::runtime_error("Too late.");
+                         })
+                  .status,
+              Status::Saved);
+    // Somebody changed the prepared file.
+    const auto changed = window.write(document,
+                                      path("new.trk"),
+                                      {},
+                                      [&](auto)
+                                      {
+                                          for (const auto& name : files())
+                                              if (name.startsWith(".motrack-stage-"))
+                                                  put(path(name), "changed");
+                                      });
+    EXPECT_EQ(changed.status, Status::Failed);
+    EXPECT_TRUE(bytes(path("new.trk")).startsWith("<"));
+    EXPECT_EQ(files().size(), before.size() + 1);
+}
+
+#ifndef Q_OS_WIN
+TEST_F(TrackerOnlySave, AFullDriveOrAReadOnlyFolderChangesNothing)
+{
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    const auto before = files();
+    {
+        // No file can have more than 1000 bytes now, as on a drive without room.
+        rlimit limit{};
+        ASSERT_EQ(getrlimit(RLIMIT_FSIZE, &limit), 0);
+        auto full = limit;
+        full.rlim_cur = 1000;
+        const auto handler = std::signal(SIGXFSZ, SIG_IGN);
+        ASSERT_EQ(setrlimit(RLIMIT_FSIZE, &full), 0);
+        const auto result = window.write(document, path("new.trk"));
+        ASSERT_EQ(setrlimit(RLIMIT_FSIZE, &limit), 0);
+        std::signal(SIGXFSZ, handler);
+        EXPECT_EQ(result.status, Status::Failed);
+        EXPECT_FALSE(result.diagnostic.isEmpty());
+        EXPECT_EQ(files(), before);
+    }
+    ASSERT_TRUE(QFile::setPermissions(path("."), QFile::ReadOwner | QFile::ExeOwner));
+    if (QFile probe(path("probe")); probe.open(QIODevice::WriteOnly))
+        GTEST_SKIP() << "This account can write everywhere.";
+    expectRefused(window, document, path("new.trk"), Status::Failed);
+}
+#endif
+
+TEST_F(TrackerOnlySave, DoesNotReplaceMediaOfTheProject)
+{
+    ASSERT_TRUE(QDir(path(".")).mkdir("images"));
+    const auto linked = fixture("../corpus/fixtures/linked-images/");
+    for (const auto& name : QDir(linked + "images").entryList(QDir::Files))
+        ASSERT_TRUE(QFile::copy(linked + "images/" + name, path("images/" + name)));
+    ASSERT_TRUE(QFile::copy(linked + "linked-images.trk", path("linked.trk")));
+    const auto image = path("images/" + QDir(path("images")).entryList(QDir::Files).front());
+    if (!hardLink(image, path("image.trk")))
+        GTEST_SKIP() << "This drive has no hard links.";
+    Window window;
+    expectRefused(window, window.open(path("linked.trk")), path("image.trk"), Status::Failed);
+}
+
+TEST_F(TrackerOnlySave, TellsOfANativeFileBesideItAndDoesNotTouchIt)
+{
+    put(path("new.motrack"), "Perhaps newer work.");
+    Window window;
+    const auto document = window.open(path("lab.trk"));
+    const auto result = window.write(document, path("new.trk"));
+    EXPECT_EQ(result.status, Status::Saved);
+    EXPECT_EQ(QFileInfo(result.nativeBeside), QFileInfo(path("new.motrack")));
+    EXPECT_EQ(bytes(path("new.motrack")), "Perhaps newer work.");
+}
+
+TEST_F(TrackerOnlySave, CountsAsAPendingOperationAndALateResultBelongsToNoOtherProject)
+{
+    auto window = std::make_unique<Window>();
+    const auto document = window->open(path("lab.trk"));
+    const auto source = window->model.sourceId(document);
+    window->setMass(document, 1);
+    const auto request = window->begin(document);
+    window->setMass(document, 2); // The request keeps what it captured.
+    EXPECT_TRUE(window->model.hasPendingOperations(source));
+    const auto save = required(window->model.beginSave(document));
+    EXPECT_FALSE(window->model.beginTrackerSave(document));
+    EXPECT_FALSE(window->model.releaseSource(source, motrack::WorkspaceDiscard::Confirmed));
+    EXPECT_EQ(window->model.completeSave(save, {}, {}), SaveOutcome::Failed);
+    // Neither kind of operation can end the other one.
+    const auto again = required(window->model.beginSave(document));
+    EXPECT_FALSE(window->model.completeTrackerSave({.operation = again.operation, .snapshot = again.snapshot, .files = request.files}));
+    EXPECT_EQ(window->model.completeSave({.operation = request.operation, .snapshot = request.snapshot}, {}, {}), SaveOutcome::Replaced);
+    EXPECT_EQ(window->model.completeSave(again, {}, {}), SaveOutcome::Failed);
+    ASSERT_EQ(motrack::writeWorkspaceTracker(request, path("one.trk")).status, Status::Saved);
+    EXPECT_DOUBLE_EQ(motrack::legacyProject(motrack::importTrackerDocument(path("one.trk")).project).pointMasses.front().mass, 1);
+    EXPECT_TRUE(window->model.completeTrackerSave(request));
+    EXPECT_FALSE(window->model.completeTrackerSave(request));
+    EXPECT_FALSE(window->model.hasPendingOperations(source));
+
+    const auto late = window->begin(document);
+    window = std::make_unique<Window>(); // This cancels it.
+    EXPECT_EQ(motrack::writeWorkspaceTracker(late, path("two.trk")).status, Status::Cancelled);
+    const auto next = window->open(path("lab.trk"));
+    const auto state = SessionState::of(window->model, next);
+    EXPECT_FALSE(window->model.completeTrackerSave(late));
+    EXPECT_TRUE(SessionState::of(window->model, next) == state);
+    // What the old session wrote is nothing that the new one knows.
+    expectRefused(*window, next, path("one.trk"), Status::Conflict, {});
+}
+
+TEST_F(TrackerOnlySave, TheIdentityOfADeletedFileCanBelongToANewOne)
+{
+    const auto file = path("lab.trk");
+    const auto stamp = motrack::localFileStamp(file);
+    if (!stamp)
+        GTEST_SKIP() << "This drive gives no complete stamp.";
+    const auto contents = motrack::readFileContents(file);
+    const motrack::ProtectedOriginal other{
+        .physicalPath = path("gone.trk"), .contents = motrack::FileContents{.size = 1, .sha256 = "x"}, .identity = stamp->identity};
+    const motrack::ProtectedOriginal same{.physicalPath = path("gone.trk"), .contents = contents, .identity = stamp->identity};
+    EXPECT_EQ(motrack::checkOpenedFile(file, other), DestinationCheck::Unknown);
+    EXPECT_EQ(motrack::checkOpenedFile(file, same), DestinationCheck::Protected);
+    // The session wrote this file itself.
+    EXPECT_EQ(motrack::checkOpenedFile(file, other, stamp), DestinationCheck::Different);
+    EXPECT_EQ(motrack::checkOpenedFile(file, same, stamp), DestinationCheck::Different);
+    // Somebody changed it after that. It is still no original, unless it now holds the same bytes.
+    auto earlier = *stamp;
+    earlier.changed.front() -= 1;
+    EXPECT_EQ(motrack::checkOpenedFile(file, other, earlier), DestinationCheck::Different);
+    EXPECT_EQ(motrack::checkOpenedFile(file, same, earlier), DestinationCheck::SameContents);
+    const std::atomic_bool cancelled{true};
+    EXPECT_EQ(motrack::checkOpenedFile(file, other, stamp, &cancelled), DestinationCheck::Unknown);
+}
+
+} // namespace
