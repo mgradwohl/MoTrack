@@ -81,8 +81,9 @@ struct SourceProblem
     enum class Kind : std::uint8_t
     {
         Refused,   ///< The content shows it: something is damaged, or this build does not know it.
-        Unreadable ///< **Not damage.** The system could not read the header or descriptor of its archive. Do not protect
-                   ///< the file or call it damaged. Opening it again can succeed.
+        Unreadable ///< **Not damage.** The system could not read its archive, or the header or descriptor of it, or had
+                   ///< no temporary space for it. Do not protect the file or call it damaged. Opening it again can
+                   ///< succeed, unless the reason says that this computer cannot store one of its names.
     };
     Kind kind = Kind::Refused;
     std::string reason;
@@ -134,7 +135,7 @@ struct EnvelopeContents
 /// file: see `EnvelopeSource::problem` and `MediaRecord::damage`. Both also say if the system could not read an entry, and
 /// that is not damage.
 ///
-/// **The caller must still check:**
+/// **The caller must still check** (`readNativeSources` in native_sources.hpp does all but the last):
 /// - the SHA-256 of each archive. A difference marks only its source;
 /// - each document, with the rules of version 7, and a group's members against its archive. A refusal stops only its
 ///   source;

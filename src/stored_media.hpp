@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <expected>
 #include <memory>
 #include <span>
 #include <string>
@@ -112,7 +113,12 @@ struct OpenedStoredMedia
 
 namespace detail
 {
-/// The same for a file that is already open, for example one whose reads fail in a test. `path` leads to it.
+/// Opens a project file for reading, without a buffer. On Windows, others can then read, move, replace and delete the
+/// file, but not write to it, which QFile cannot ask for. There is no second try with more sharing. Elsewhere, nothing can
+/// prevent that others write. The error is `InUse` or `Unreadable`.
+[[nodiscard]] std::expected<std::unique_ptr<QFile>, StoredMediaState> openProjectFile(const QString& path);
+
+/// `openStoredMedia` for a file that is already open, for example one whose reads fail in a test. `path` leads to it.
 [[nodiscard]] OpenedStoredMedia openStoredMedia(std::unique_ptr<QFile> file,
                                                 const QString& path,
                                                 const QUuid& saveId,

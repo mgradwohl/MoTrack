@@ -773,6 +773,7 @@ TEST(NativeContainer, KnowsARefusedProjectFromAnotherKindOfFile)
     // Another ZIP file.
     EXPECT_FALSE(isContainer(false, false, [](Zip& zip) { zip.members = {member("movie.trk", "<object/>")}; }));
     EXPECT_FALSE(isContainer(false, false, [](Zip& zip) { zip.members = {member("project.json", "{}")}; }));
+    EXPECT_FALSE(isContainer(false, false, [](Zip& zip) { zip.members = {member("save.txt", "Saved")}; }));
     // The last one has the name at its place, but nothing else.
     for (const auto* text :
          {"", "short", R"({"format":"MoTrack","version":7,"checksum":"0123456789"})", "Thirty bytes before this name:save"})
