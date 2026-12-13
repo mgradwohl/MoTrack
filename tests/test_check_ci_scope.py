@@ -239,7 +239,8 @@ class WorkflowTest(unittest.TestCase):
     """The workflow is read as lines, because Python has no YAML reader. It must keep its current indentation."""
 
     REQUIRED = {"90% line coverage", "Contributor setup (macos-15)", "Contributor setup (ubuntu-24.04)",
-                "Static analysis (1 of 2)", "Static analysis (2 of 2)", "Tracker loaded-state oracle", "build (macos-15)", "build (ubuntu-24.04)", "build (windows-2025)"}
+                "Static analysis (1 of 2)", "Static analysis (2 of 2)",
+                "Tracker loaded-state oracle", "build (macos-15)", "build (ubuntu-24.04)", "build (windows-2025)"}
     SKIPPED = "steps.scope.outputs.docs_only != 'true'"
     DOCUMENTATION = "steps.scope.outputs.docs_only == 'true'"
     ALWAYS = {"Check text encoding and locale-dependent APIs"}
@@ -285,6 +286,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(parts, [str(part) for part in range(1, len(parts) + 1)])
         self.assertIn(f"Static analysis (${{{{ matrix.part }}}} of {len(parts)})\n", job)
         self.assertIn(f"awk 'NR % {len(parts)} == ${{{{ matrix.part }}}} % {len(parts)}' ", job)
+        self.assertIn("git ls-files -- 'src/*.cpp' 'tests/*.cpp' 'benchmarks/*.cpp' | sort > all-sources.txt\n", job)
 
     def test_no_job_can_be_skipped_or_ignored(self):
         # GitHub reports a job that its own `if` skips as passed, and a skipped matrix under another name.

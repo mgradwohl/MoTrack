@@ -465,10 +465,11 @@ jobs:
       - name: Run clang-tidy
         if: steps.scope.outputs.docs_only != 'true'
         run: |
+          set -o pipefail
           source tools/dev-env.sh
           clang-tidy --version
           cmake --preset dev -DMOTRACK_BUILD_BENCHMARKS=ON
-          # The sources include files that Qt's moc writes. Nothing else of the build is needed.
+          # The sources include files that Qt's moc writes. These targets also build the libraries that they depend on.
           mapfile -t generated < <(ninja -C build/dev -t targets all | sed -n 's/^\([a-z_]*_autogen\): phony$/\1/p')
           cmake --build --preset dev --target "${generated[@]}"
           git ls-files -- 'src/*.cpp' 'tests/*.cpp' 'benchmarks/*.cpp' | sort > all-sources.txt
@@ -479,7 +480,7 @@ jobs:
   setup:
     name: Contributor setup (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Setup with its build and tests takes 8 to 16 minutes on GitHub's runners (#529).
+    # Setup with its build and tests takes 8 to 23 minutes on GitHub's runners (#529).
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -499,7 +500,7 @@ jobs:
           python3 -I -X utf8 tools/check-text-apis.py
           python3 -I -X utf8 -m unittest discover -s tests -p "test_check_*.py"
       - name: Check C++ format for a documentation-only change
-        # The last step, which is skipped then, checks the format and static analysis of every other change.
+        # The last step, which is skipped then, checks the format of every other change.
         if: runner.os == 'Linux' && steps.scope.outputs.docs_only == 'true'
         run: |
           source tools/toolchain.env

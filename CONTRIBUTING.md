@@ -208,10 +208,10 @@ Windows, apt.llvm.org's LLVM 23 with GCC 14's libstdc++ on Ubuntu (whose build j
 `setup-dev.sh`, which ends with the full `check-prereqs.sh`, then builds and tests the developer preset.
 The Ubuntu contributor-setup job then checks the C++ formatting with LLVM 23 and builds the benchmarks. Two jobs of
 their own, "Static analysis (1 of 2)" and "(2 of 2)", run clang-tidy. Each checks every second file, with one process
-for each core. They install the toolchain, but build only the files that Qt's moc writes. If they come close to their
-time limit again, use more parts ([#529](https://github.com/mgradwohl/MoTrack/issues/529)), and change the required
-checks of `main` with them. All of this runs alongside the platform build and Tracker
-acceptance jobs, giving each workload its own time budget as the reference corpus grows. The final
+for each core. They install the toolchain and build the files that Qt's moc writes, with the libraries that those
+targets depend on, but no tests. If they come close to their time limit again, use more parts
+([#529](https://github.com/mgradwohl/MoTrack/issues/529)), and change the required checks of `main` with them. All of
+this runs alongside the platform build and Tracker acceptance jobs, giving each workload its own time budget as the reference corpus grows. The final
 coverage job waits for both the build and contributor-setup matrices to pass before combining reports.
 
 The workspace executable runs in thirteen complementary CTest groups. General UI cases run in
