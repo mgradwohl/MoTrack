@@ -643,7 +643,7 @@ TEST(NativeEnvelope, MediaThatWasLeftOutCanHaveAnUnknownDigest)
     auto two = sample();
     two.media[1].digest.clear();
     two.media.push_back(two.media[1]);
-    two.sources.front().experiments.front().stored->push_back(2);
+    two.sources.front().experiments.front().stored = std::vector{0, 1, 2};
     expectRoundTrip(two);
 }
 
