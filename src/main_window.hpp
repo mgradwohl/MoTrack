@@ -18,6 +18,7 @@
 #include <QCoreApplication>
 #include <QFutureWatcher>
 #include <QMainWindow>
+#include <QMessageBox>
 #include <QPointF>
 #include <QTimer>
 
@@ -153,6 +154,13 @@ class MainWindow final : public QMainWindow
     /// Runs `save`. When it was refused because a file is not as this session knows it, asks what to do, and repeats it
     /// with the user's consent or saves under another name. `paired`: what that other name is for.
     bool saveOrAsk(bool paired, const std::function<bool()>& save);
+    /// Yes: replace these files, or write deleted ones again. Retry: check them again. Save: use another name.
+    QMessageBox::StandardButton askAboutChangedFiles(const std::vector<TargetConflict>& refused);
+    /// Save Tracker project… in a workspace: asks for a name and writes only the Tracker file (#469). The project stays as
+    /// it is, with its unsaved changes. Asks again after a name that it cannot use.
+    bool exportTrackerFile();
+    /// One attempt. `consent`: what the user agreed to replace. Nothing if the window or its project is gone.
+    std::optional<TrackerSaveResult> writeBoundTracker(const QString& path, std::vector<TargetConflict> consent);
     void finishSaving();
     /// Why a save was refused that would have replaced files changed by somebody else (#255), and how to keep the work;
     /// empty without one. A pair must be saved as a pair again: a copy of its native file alone leaves it unsaved.

@@ -2598,6 +2598,59 @@ bool MainWindow::saveCurrentWorkspace()
                                           : saveOrAsk(false, [this] { return saveWorkspace(viewNativeSavePath()); });
 }
 
+QMessageBox::StandardButton MainWindow::askAboutChangedFiles(const std::vector<TargetConflict>& refused)
+{
+    const auto has = [&refused](TargetChange change)
+    {
+        return std::ranges::contains(refused, change, &TargetConflict::change);
+    };
+    const auto unreadable = [](const TargetConflict& conflict)
+    {
+        return conflict.found.kind == TargetState::Kind::Unchecked;
+    };
+    QStringList text;
+    QStringList changed;
+    for (const auto& conflict : refused)
+    {
+        const auto name = QFileInfo(conflict.path).fileName();
+        if (conflict.change == TargetChange::Changed)
+            changed.push_back(name);
+        text.push_back(
+            conflict.change == TargetChange::Changed ? tr("%1 was changed by another window or program since you opened it.").arg(name)
+            : conflict.change == TargetChange::Deleted ? tr("%1 was deleted or moved since you opened it.").arg(name)
+            : unreadable(conflict)
+                ? tr("MoTrack cannot read %1, so it cannot check whether it has newer work.").arg(name)
+                : tr("MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.").arg(name));
+    }
+    // Nobody can say what would be lost in a file that cannot be read, so that one is never replaced.
+    const bool replaceable = !has(TargetChange::Unchecked);
+    // A file that could not be read when it was opened stays unknown, so another try cannot help.
+    const bool retry =
+        !replaceable && std::ranges::all_of(refused,
+                                            [&unreadable](const auto& conflict)
+                                            { return conflict.change != TargetChange::Unchecked || unreadable(conflict); });
+    const bool loses = has(TargetChange::Changed);
+    if (!replaceable)
+        text.push_back(tr("Save your work under another name."));
+    else if (loses)
+        text.push_back(refused.size() == 1   ? tr("Replacing it loses those changes.")
+                       : changed.size() == 1 ? tr("Replacing %1 loses those changes.").arg(changed.front())
+                                             : tr("Replacing them loses those changes."));
+    else
+        text.push_back(tr("Save it there again?"));
+    std::vector<std::pair<QMessageBox::StandardButton, QString>> labels{{QMessageBox::Save, tr("Save as…")}};
+    const auto again = replaceable ? QMessageBox::Yes : retry ? QMessageBox::Retry : QMessageBox::NoButton;
+    if (again != QMessageBox::NoButton)
+        labels.emplace_back(again, retry ? tr("Try again") : loses ? tr("Replace") : tr("Save"));
+    return askSaveQuestion(this,
+                                        tr("Project changed elsewhere"),
+                                        text.join(' '),
+                                        QMessageBox::Save | QMessageBox::Cancel | again,
+                                        replaceable && !loses ? again : QMessageBox::Cancel, // Nothing is lost where no file is.
+                                        "changedFileQuestion",
+                                        labels);
+}
+
 bool MainWindow::saveOrAsk(bool paired, const std::function<bool()>& save)
 {
     const QPointer<MainWindow> window(this); // A save and a question both run an event loop, which can close the window.
@@ -2613,63 +2666,15 @@ bool MainWindow::saveOrAsk(bool paired, const std::function<bool()>& save)
         if (m_RefusedTargets.empty())
             return false;
         const auto refused = std::exchange(m_RefusedTargets, {});
-        const auto has = [&refused](TargetChange change)
-        {
-            return std::ranges::contains(refused, change, &TargetConflict::change);
-        };
-        const auto unreadable = [](const TargetConflict& conflict)
-        {
-            return conflict.found.kind == TargetState::Kind::Unchecked;
-        };
-        QStringList text;
-        QStringList changed;
-        for (const auto& conflict : refused)
-        {
-            const auto name = QFileInfo(conflict.path).fileName();
-            if (conflict.change == TargetChange::Changed)
-                changed.push_back(name);
-            text.push_back(
-                conflict.change == TargetChange::Changed ? tr("%1 was changed by another window or program since you opened it.").arg(name)
-                : conflict.change == TargetChange::Deleted ? tr("%1 was deleted or moved since you opened it.").arg(name)
-                : unreadable(conflict)
-                    ? tr("MoTrack cannot read %1, so it cannot check whether it has newer work.").arg(name)
-                    : tr("MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.").arg(name));
-        }
-        // Nobody can say what would be lost in a file that cannot be read, so that one is never replaced.
-        const bool replaceable = !has(TargetChange::Unchecked);
-        // A file that could not be read when it was opened stays unknown, so another try cannot help.
-        const bool retry =
-            !replaceable && std::ranges::all_of(refused,
-                                                [&unreadable](const auto& conflict)
-                                                { return conflict.change != TargetChange::Unchecked || unreadable(conflict); });
-        const bool loses = has(TargetChange::Changed);
-        if (!replaceable)
-            text.push_back(tr("Save your work under another name."));
-        else if (loses)
-            text.push_back(refused.size() == 1   ? tr("Replacing it loses those changes.")
-                           : changed.size() == 1 ? tr("Replacing %1 loses those changes.").arg(changed.front())
-                                                 : tr("Replacing them loses those changes."));
-        else
-            text.push_back(tr("Save it there again?"));
         const auto checkpoint = viewCheckpoint();
-        std::vector<std::pair<QMessageBox::StandardButton, QString>> labels{{QMessageBox::Save, tr("Save as…")}};
-        const auto again = replaceable ? QMessageBox::Yes : retry ? QMessageBox::Retry : QMessageBox::NoButton;
-        if (again != QMessageBox::NoButton)
-            labels.emplace_back(again, retry ? tr("Try again") : loses ? tr("Replace") : tr("Save"));
-        const auto choice = askSaveQuestion(this,
-                                            tr("Project changed elsewhere"),
-                                            text.join(' '),
-                                            QMessageBox::Save | QMessageBox::Cancel | again,
-                                            replaceable && !loses ? again : QMessageBox::Cancel, // Nothing is lost where no file is.
-                                            "changedFileQuestion",
-                                            labels);
+        const auto choice = askAboutChangedFiles(refused);
         if (!window || checkpoint.identity != viewCheckpoint().identity)
             return false;
         if (choice == QMessageBox::Save)
             return paired ? chooseTrackerPath() : chooseWorkspacePath();
-        if (again == QMessageBox::NoButton || choice != again)
+        if (choice != QMessageBox::Yes && choice != QMessageBox::Retry)
             return false;
-        if (replaceable)
+        if (choice == QMessageBox::Yes)
             m_SaveConsent = refused;
     }
 }
