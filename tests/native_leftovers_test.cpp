@@ -312,7 +312,7 @@ TEST(NativeLeftovers, ALaterSaveKeepsEveryOtherEntry)
 TEST(NativeLeftovers, AFileThatChangesItsIdentityWhenItIsClosedKeepsItsEntry)
 {
     Project project;
-    project.calls.spaceInFile = 100 * 1024 * 1024;
+    project.calls.spaceInFile = qint64{100} * 1024 * 1024;
     int copied = 0;
     project.calls.closed = [&](const QString& path)
     {
@@ -1091,6 +1091,24 @@ TEST(NativeLeftovers, LookingIsNotInTheWayOfASave)
     };
     EXPECT_EQ(motrack::detail::findLeftovers(project.calls, project.target).files.at(0).state, LeftoverState::Complete);
     EXPECT_GE(moments, 3);
+}
+
+/// Another look has the file for a moment.
+TEST(NativeLeftovers, AFileThatIsInUseForAMomentIsTriedAgain)
+{
+    Project project;
+    project.leaveOne();
+    int blocked = 0;
+    project.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
+    {
+        return event.call == Call::OpenOwn && event.path != project.record() && ++blocked <= 2
+                   ? std::optional(HookedCalls::failure(CallResult::Blocked))
+                   : std::nullopt;
+    };
+    const auto found = motrack::detail::findLeftovers(project.calls, project.target);
+    EXPECT_EQ(found.files.at(0).state, LeftoverState::Complete);
+    blocked = 0;
+    EXPECT_TRUE(motrack::detail::deleteLeftover(project.calls, project.target, found.files.at(0)));
 }
 
 TEST(NativeLeftovers, ASaveWaitsAMomentForTheLock)
