@@ -738,6 +738,10 @@ TEST(NativeEnvelope, AWrongChecksumIsAResult)
     // Version 7 has another start of the input.
     const auto version7 = motrack::detail::sealNativeJson("{" + json.sliced(motrack::detail::NATIVE_CHECKSUM_BYTES + 1), nullptr);
     EXPECT_EQ(readSample(version7).checksum, ChecksumResult::DoesNotMatch);
+    // A cancelled check has no result, also without a checksum.
+    const std::atomic_bool cancelled = true;
+    auto object = QJsonObject{{"format", "MoTrack"}};
+    EXPECT_THROW(static_cast<void>(motrack::detail::takeEnvelopeChecksum("{}", object, &cancelled)), motrack::ProjectError);
     // A newer file is refused first, whatever its checksum is.
     auto newer = json;
     newer.replace("\"version\":8", "\"version\":9");
@@ -795,7 +799,7 @@ TEST(NativeEnvelope, TheWriterRefusesWhatBreaksARule)
     };
     constexpr std::string_view NOT_EQUAL = "would not reopen with the same content";
     // The rules of the reader.
-    check([](auto& envelope) { envelope.saveId = {}; }, "its save ID is not valid");
+    check([](auto& envelope) { envelope.saveId = QUuid(); }, "its save ID is not valid");
     check(
         [](auto& envelope)
         {

@@ -34,6 +34,14 @@ QByteArray version7Start(const TrackerArchive* archive)
 /// The same for version 8. Its JSON object has the digests of the archives and of the media.
 constexpr QByteArrayView VERSION_8_START("MoTrack native checksum 2\n");
 
+void requireRunning(const std::atomic_bool* cancelled)
+{
+    if (cancelled != nullptr && cancelled->load())
+    {
+        throw ProjectError("The check of the project's checksum was canceled.");
+    }
+}
+
 /// The digest of `start` and the JSON object whose bytes after its "{" are `rest`.
 QByteArray checksum(QByteArrayView start, QByteArrayView rest, const std::atomic_bool* cancelled)
 {
@@ -42,10 +50,7 @@ QByteArray checksum(QByteArrayView start, QByteArrayView rest, const std::atomic
     digest.addData(QByteArrayView("{"));
     for (qsizetype at = 0; at < rest.size(); at += BLOCK_BYTES)
     {
-        if (cancelled != nullptr && cancelled->load())
-        {
-            throw ProjectError("The check of the project's checksum was canceled.");
-        }
+        requireRunning(cancelled);
         digest.addData(rest.sliced(at, std::min(BLOCK_BYTES, rest.size() - at)));
     }
     return digest.result().toHex();
@@ -107,6 +112,7 @@ QByteArray sealEnvelopeJson(const QByteArray& json, const std::atomic_bool* canc
 
 ChecksumResult takeEnvelopeChecksum(const QByteArray& json, QJsonObject& object, const std::atomic_bool* cancelled)
 {
+    requireRunning(cancelled); // Also without a checksum, which needs no work.
     return takeChecksum(json, object, VERSION_8_START, cancelled);
 }
 
