@@ -134,6 +134,11 @@ class SetReader
                 {
                     group->members[i].document.mediaLocations = stored->locations();
                 }
+                else
+                {
+                    // A reference that names no file of the archive is never looked up on this computer (#535).
+                    group->archive->resolveMedia(group->members[i].document.project, {});
+                }
             }
             result.mediaProjectPath = archiveMediaPath(*group->archive);
             result.group = std::make_unique<ArchiveGroupSession>();

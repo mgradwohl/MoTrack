@@ -276,6 +276,31 @@ TEST(WorkspaceSets, ATrackerFileThatAnExperimentNamesIsOpenedToo)
     EXPECT_FALSE(session.sets().isModified(opened.set));
 }
 
+/// Only a changed or damaged file has such a reference (#535).
+TEST(WorkspaceSets, AGroupNeverOpensMediaOutsideItsArchive)
+{
+    const QTemporaryDir folder;
+    const auto base = QFileInfo(folder.path()).canonicalFilePath();
+    const auto path = base + "/Group.motrack";
+    const auto outside = base + "/private.png";
+    writeAll(outside, "A private picture.");
+    auto group = twoMembers(numbered(0), numbered(1), numbered(2));
+    const auto kept = group.members.at(1).document.project.media().references;
+    auto& project = group.members.at(0).document.project;
+    project = motrack::model::resolveArchiveMedia(std::move(project), {outside.toStdString()});
+    motrack::NativeSave save;
+    save.destination = path;
+    save.sources.emplace_back(motrack::GroupToSave{.group = std::move(group), .inside = {}});
+    const auto written = motrack::saveNativeFile(std::move(save));
+    ASSERT_EQ(written.outcome, motrack::NativeSaveOutcome::Saved) << (written.problem ? written.problem->message : "");
+    WorkspaceSession session;
+    auto prepared = motrack::prepareNativeSet(path);
+    const auto opened = session.sets().adopt(prepared);
+    const auto& documents = opened.sources.at(0).documents;
+    EXPECT_EQ(session.project(documents.at(0)).media().references, std::vector<std::string>{""});
+    EXPECT_EQ(session.project(documents.at(1)).media().references, kept);
+}
+
 TEST(WorkspaceSets, AProjectWithoutAnySourceThatOpensIsRefused)
 {
     const QTemporaryDir folder;
