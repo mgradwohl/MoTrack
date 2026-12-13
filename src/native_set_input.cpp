@@ -136,8 +136,8 @@ class SetReader
             }
             result.mediaProjectPath = archiveMediaPath(*group->archive);
             result.group = std::make_unique<ArchiveGroupSession>();
-            result.group->replace(std::move(*group), m_Result.path);
-            result.group->joinSet(SetContent::HasThis);
+            // With what is known about the file: `appendMember` tells the session the files of the group.
+            result.group->replace(std::move(*group), m_Result.path, ArchiveGroupSource::Native, m_Result.opened.front());
         }
         else
         {
@@ -164,7 +164,6 @@ class SetReader
             }
             result.document = std::make_unique<DocumentSession>();
             result.document->replace(std::move(document), m_Result.path);
-            result.document->joinSet(SetContent::HasThis);
         }
         m_Result.sources.push_back(std::move(result));
     }
@@ -197,9 +196,10 @@ class SetReader
         {
             return true;
         }
+        QString file;
         try
         {
-            const auto file = resolveLocalMediaPath(m_Physical, document.archiveReference);
+            file = resolveLocalMediaPath(m_Physical, document.archiveReference);
             reading(file);
             document.archivePayload = std::make_shared<const TrackerArchive>(TrackerArchive::open(file, m_Cancelled));
             hasRead(sourceTarget(file, file, document.archivePayload->sourceContents()));
@@ -209,6 +209,10 @@ class SetReader
         catch (const ProjectError& error)
         {
             requireRunning(m_Cancelled);
+            if (QFileInfo::exists(file))
+            {
+                m_Result.unread.push_back(unreadFile(file));
+            }
             source.problem = {.kind = SourceProblem::Kind::Unreadable,
                               .reason = std::string("The Tracker file that it needs could not be opened: ") + error.what()};
             return false;

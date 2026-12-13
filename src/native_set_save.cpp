@@ -5,8 +5,12 @@
 #include "session_files.hpp"
 #include "stored_media.hpp"
 
+#include <QFileInfo>
+#include <QHash>
+
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
 #include <optional>
 #include <shared_mutex>
@@ -219,16 +223,24 @@ NativeSaveReport
 detail::writeNativeSetCopy(const SetCopyRequest& request, const QString& path, const SetWriteOptions& options, ReplacementCalls& calls)
 {
     const auto* const cancelled = request.operation.cancelled.get();
-    auto generation = request.files->generation();
-    if (request.files->check(path, cancelled) != SessionFile::None && !cancelled->load())
+    std::optional<std::uint64_t> checkedAt;
+    // Without its folder, nobody can say which file this would be. `saveNativeFile` refuses it with the right reason.
+    if (const auto place = filePlace(path); !place.isEmpty() && QFileInfo(QFileInfo(place).path()).isDir())
     {
-        NativeSaveReport report;
-        report.path = filePlace(path);
-        report.outcome = NativeSaveOutcome::Refused;
-        report.refusal = NativeSaveRefusal::SessionFile;
-        report.problem = {
-            .step = NativeSaveStep::Target, .message = "A project of this window was opened from this file or saves to it.", .cause = {}};
-        return report;
+        checkedAt = request.files->generation();
+        if (const auto file = request.files->check(path, cancelled); file != SessionFile::None && !cancelled->load())
+        {
+            NativeSaveReport report;
+            report.path = place;
+            report.outcome = NativeSaveOutcome::Refused;
+            report.refusal = NativeSaveRefusal::SessionFile;
+            report.problem = {.step = NativeSaveStep::Target,
+                              .message = file == SessionFile::PossiblyOriginal
+                                             ? "This file could be one that a project of this window was opened from."
+                                             : "A project of this window was opened from this file or saves to it.",
+                              .cause = {}};
+            return report;
+        }
     }
     NativeSaveOptions saving;
     saving.writing.progress = options.progress;
@@ -239,7 +251,7 @@ detail::writeNativeSetCopy(const SetCopyRequest& request, const QString& path, c
     {
         auto replacing = request.files->replacing(); // From here on, nobody begins to open the file.
         const auto now = request.files->generation();
-        const bool same = std::exchange(generation, now) == now;
+        const bool same = std::exchange(checkedAt, now) == now;
         return same || request.files->check(path) == SessionFile::None ? std::optional(std::move(replacing)) : std::nullopt;
     };
     return write(request.content, path, saving, calls, cancelled);

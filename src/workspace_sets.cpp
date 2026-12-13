@@ -51,6 +51,7 @@ OpenedSet WorkspaceSets::adopt(PreparedSet& incoming, WorkspaceActivation activa
         auto& source = *sources.emplace_back(std::make_unique<Source>());
         source.id = QUuid::createUuid();
         source.set = set->id;
+        source.groupId = prepared.group ? prepared.group->groupId() : QUuid();
         source.mediaProjectPath = prepared.mediaProjectPath;
         auto& opened = result.sources.emplace_back(WorkspaceSession::OpenedSource{.source = source.id, .documents = {}});
         for (std::size_t i = 0; i < members.size(); ++i)
@@ -92,6 +93,10 @@ OpenedSet WorkspaceSets::adopt(PreparedSet& incoming, WorkspaceActivation activa
     m_Session.m_Tabs.reserve(m_Session.m_Tabs.size() + tabs.size());
     m_Sets.reserve(m_Sets.size() + 1);
     m_Session.m_Files->opened(set->id, set->state.openedFiles(), set->state.saveCheckpoint(0).targets);
+    for (const auto& file : incoming.unread)
+    {
+        m_Session.m_Files->openedForSession(file);
+    }
     if (const auto& path = set->state.nativeSavePath(); !path.isEmpty())
     {
         m_Session.m_Files->savesTo(set->id, {path});
@@ -220,7 +225,6 @@ bool WorkspaceSets::add(QUuid id, QUuid sourceId)
     {
         set.selected = *active;
     }
-    m_Session.updateSavePaths(source);
     return true;
 }
 
@@ -229,9 +233,12 @@ bool WorkspaceSets::remove(QUuid sourceId, WorkspaceDiscard discard)
     const auto& source = m_Session.findSource(sourceId);
     require(!source.set.isNull());
     auto& set = find(source.set);
-    // A save of the set has its own copy of everything, and the membership shows that it is out of date.
+    // A save of the set has its own copy of everything, and the membership shows that it is out of date. A copy is different:
+    // the user could remove the source because the copy has it, and the copy can still fail.
     if (std::ranges::any_of(m_Session.sourceDocuments(sourceId), [this](QUuid document) { return isShown(document); }) ||
-        std::ranges::any_of(m_Session.m_Operations, [&](const auto& operation) { return operation.token.source == sourceId; }) ||
+        std::ranges::any_of(m_Session.m_Operations,
+                            [&](const auto& operation)
+                            { return operation.token.source == sourceId || std::ranges::contains(operation.copied, sourceId); }) ||
         sources(set.id).size() == 1 || (discard != WorkspaceDiscard::Confirmed && WorkspaceSession::ownChanges(source)))
     {
         return false;
@@ -572,7 +579,7 @@ SaveOutcome WorkspaceSets::applySave(Set& set, const SetSaveRequest& request, co
     }
     if (report.outcome == SavedNotConfirmed)
     {
-        set.doubt = (std::max)(set.doubt, report.observation);
+        set.doubt = report.observation; // Not more than two saves are pending, so no third one can lie between two doubts.
     }
     else if (report.observation > set.doubt)
     {

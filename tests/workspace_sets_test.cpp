@@ -4,9 +4,11 @@
 #include "workspace_sets.hpp"
 
 #include "envelope_fixture.hpp"
+#include "filesystem_path.hpp"
 #include "local_media_path.hpp"
 #include "native_set_fixture.hpp"
 #include "native_set_input.hpp"
+#include "paired_save.hpp"
 #include "protected_originals.hpp"
 #include "reduced_documents.hpp"
 #include "session_files.hpp"
@@ -21,10 +23,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -249,6 +253,17 @@ TEST(WorkspaceSets, ATrackerFileThatAnExperimentNamesIsOpenedToo)
         EXPECT_EQ(session.sets().blockingSave(opened.set).size(), 1U);
         EXPECT_EQ(motrack::checkDestination(path), DestinationCheck::Different);
     }
+    {
+        // It is there, but damaged. It can still be the only file with this experiment.
+        writeAll(archive, "No archive.");
+        WorkspaceSession session;
+        auto prepared = motrack::prepareNativeSet(path, nullptr, session.files());
+        EXPECT_EQ(session.files()->check(archive), SessionFile::Original);
+        const auto opened = session.sets().adopt(prepared);
+        EXPECT_EQ(session.sets().stopped(opened.set).size(), 1U);
+        EXPECT_EQ(session.files()->check(archive), SessionFile::Original);
+        ASSERT_TRUE(QFile::remove(archive));
+    }
     ASSERT_TRUE(QFile::copy(setFixture("multitab-images.trz"), archive));
     WorkspaceSession session;
     auto prepared = motrack::prepareNativeSet(path, nullptr, session.files());
@@ -364,6 +379,34 @@ TEST(WorkspaceSets, AdoptingTakesAllSourcesOrNone)
     EXPECT_EQ(lesson.session.sets().sources(second.set).size(), 4U);
 }
 
+TEST(WorkspaceSets, TheSavePathCountsAlsoIfItLeadsToAnotherFileNow)
+{
+    const QTemporaryDir folder;
+    const auto base = QFileInfo(folder.path()).canonicalFilePath();
+    const auto link = base + "/link.motrack";
+    const auto other = base + "/other.motrack";
+    writeAll(base + "/first.motrack", setFileBytes());
+    writeAll(other, "Another file.");
+    std::error_code error;
+    const auto leadTo = [&](const QString& file)
+    {
+        std::filesystem::remove(motrack::toFilesystemPath(link), error);
+        std::filesystem::create_symlink(motrack::toFilesystemPath(file), motrack::toFilesystemPath(link), error);
+        return !error;
+    };
+    if (!leadTo(base + "/first.motrack"))
+    {
+        GTEST_SKIP() << "This user cannot make links here.";
+    }
+    WorkspaceSession session;
+    auto prepared = motrack::prepareNativeSet(link, nullptr, session.files());
+    const auto opened = session.sets().adopt(prepared);
+    EXPECT_EQ(session.sets().savePath(opened.set), link);
+    EXPECT_EQ(session.files()->check(other), SessionFile::None);
+    ASSERT_TRUE(leadTo(other));
+    EXPECT_EQ(session.files()->check(other), SessionFile::SaveTarget);
+}
+
 // ---- A source of a set is only saved and closed with it
 
 TEST(WorkspaceSets, NoOrdinaryFunctionSavesOrClosesOneSourceAlone)
@@ -462,6 +505,29 @@ TEST(WorkspaceSets, AddingAnOpenProjectChangesOnlyTheSet)
     EXPECT_EQ(readAll(setFixture("linked-images.trk")), before);
     // Its file stays one that was opened.
     EXPECT_EQ(session.files()->check(setFixture("linked-images.trk")), SessionFile::Original);
+}
+
+TEST(WorkspaceSets, AProjectWithAnUnfinishedSaveDoesNotJoin)
+{
+    Lesson lesson;
+    auto& session = lesson.session;
+    const auto other = lesson.openOther();
+    const auto save = session.beginSave(other.documents.front());
+    ASSERT_TRUE(save);
+    const auto record = lesson.base + "/.saved.motrack-save.json";
+    const motrack::PairedSaveResult interrupted{.status = motrack::PairedSaveStatus::RecoveryRequired,
+                                                .standardPath = lesson.base + "/saved.trk",
+                                                .nativePath = lesson.base + "/saved.motrack",
+                                                .recoveryPath = record,
+                                                .observedRecoveryPath = record,
+                                                .standardCurrent = true,
+                                                .nativeCurrent = false};
+    EXPECT_EQ(session.completePairedSave(*save, interrupted), motrack::SaveOutcome::Partial);
+    EXPECT_FALSE(session.hasPendingOperations(other.source));
+    EXPECT_FALSE(session.sets().add(lesson.set(), other.source));
+    EXPECT_FALSE(session.sets().setOf(other.source));
+    EXPECT_EQ(session.recoveryPath(other.source), record); // It can still be finished.
+    EXPECT_FALSE(session.sets().isModified(lesson.set()));
 }
 
 TEST(WorkspaceSets, RemovingIsASeparateStepThatTheFileDoesNotHaveYet)

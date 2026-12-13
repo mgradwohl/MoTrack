@@ -701,7 +701,8 @@ with its revision, and the sources that could not be opened. Sources without a s
   for users is in `prepareWorkspaceInput`,** where a `.motrack` is read: it still refuses version 8 with the same message.
   `WorkspaceContext` must then adopt a set too, and its `inputOpened` tells only one source today.
 - **Damaged sources** are in `stopped`. The file is then protected, and the set has no save path. A Tracker file that an
-  experiment only names, and that cannot be opened, counts as "could not be read".
+  experiment only names, and that cannot be opened, counts as "could not be read". It also stays a file of the session, so
+  no export replaces it.
 - **Stored media** is in `storedMedia(document)`: the project file, the save ID and the records, as `openStoredMedia` needs
   them. The references of such a document are only names. A file with the same name beside the project is never used.
 - **A source of a set** is never saved or closed alone: `beginSave` throws, and `releaseSource` refuses. Its changed mark and

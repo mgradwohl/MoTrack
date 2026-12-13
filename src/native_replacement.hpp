@@ -57,7 +57,7 @@ enum class NativeSaveRefusal : std::uint8_t
     ReadOnly,
     InUse,       ///< Another program has it open for writing. Only on Windows.
     Unopenable,  ///< It exists, but cannot be opened, or is no file.
-    SessionFile, ///< A project of this session was opened from it or saves to it (`mayReplace`).
+    SessionFile, ///< A project of this session was, or could have been, opened from it, or saves to it (`mayReplace`).
     Project      ///< The project itself cannot be written like this (`NativeWriteFailure::Refused`).
 };
 

@@ -1,12 +1,15 @@
 // Saving the set of sources of one version-8 file (#468): only what the file surely has is marked as saved, no source is
 // lost, and a copy changes nothing in the session.
 
+#include "filesystem_path.hpp"
 #include "native_set_fixture.hpp"
 #include "native_set_input.hpp"
 #include "native_set_save.hpp"
+#include "paired_save.hpp"
 #include "protected_originals.hpp"
 #include "reduced_documents.hpp"
 #include "replacement_calls.hpp"
+#include "save_observation.hpp"
 #include "session_files.hpp"
 #include "stored_media.hpp"
 #include "tracker_archive.hpp"
@@ -22,6 +25,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <iterator>
@@ -29,6 +33,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -47,6 +52,7 @@ using motrack::SessionFile;
 using motrack::SetSaveOptions;
 using motrack::SetSaveRequest;
 using motrack::WorkspaceActivation;
+using motrack::WorkspaceDiscard;
 using motrack::WorkspaceSession;
 using motrack::detail::CallAnswer;
 
@@ -239,6 +245,42 @@ TEST(WorkspaceSetSaving, TheExperimentsKeepTheirIds)
     EXPECT_EQ(motrack::prepareNativeSet(saving.path).sources.size(), 5U);
 }
 
+TEST(WorkspaceSetSaving, AGroupThatWasOpenBeforeTakesNoIdFromTheSet)
+{
+    const QTemporaryDir folder;
+    const auto path = folder.filePath("Lesson.motrack");
+    writeAll(path, setFileBytes());
+    WorkspaceSession session;
+    auto same = std::make_unique<motrack::ArchiveGroupSession>();
+    same->replace(twoMembers(numbered(0), numbered(FirstMember), numbered(SecondMember)),
+                  setFixture("multitab-images.trz"),
+                  motrack::ArchiveGroupSource::Tracker);
+    const auto before = session.addGroup(same);
+    auto prepared = motrack::prepareNativeSet(path, nullptr, session.files());
+    const auto opened = session.sets().adopt(prepared);
+    ASSERT_TRUE(session.sets().add(opened.set, before.source));
+    const auto request = session.sets().beginSave(opened.set);
+    ASSERT_TRUE(request);
+    int found = 0;
+    for (const auto& source : request->content.sources)
+    {
+        if (source.source == opened.sources.at(0).source)
+        {
+            ++found;
+            EXPECT_EQ(source.groupId, numbered(0));
+            EXPECT_EQ(source.experiments.at(0).id, numbered(FirstMember));
+        }
+        else if (source.source == before.source)
+        {
+            ++found;
+            EXPECT_NE(source.groupId, numbered(0));
+            EXPECT_FALSE(source.groupId.isNull());
+            EXPECT_NE(source.experiments.at(0).id, numbered(FirstMember));
+        }
+    }
+    EXPECT_EQ(found, 2);
+}
+
 // ---- What happens during a save
 
 TEST(WorkspaceSetSaving, AnEditDuringTheSaveStaysUnsaved)
@@ -353,12 +395,28 @@ TEST(WorkspaceSetSaving, AMemberThatJoinsItsGroupIsSavedWithTheSet)
     document.archivePayload = archive;
     document.archiveMember = "second.trk";
     auto incoming = std::make_unique<motrack::DocumentSession>();
-    incoming->replace(std::move(document), setFixture("multitab-images.trz"));
+    const auto file = setFixture("multitab-images.trz");
+    incoming->replace(std::move(document), file, motrack::DocumentSourceKind::Project, motrack::readSourceTarget(file, file));
+    // It was saved as a pair before, which a set never does.
+    EXPECT_EQ(incoming->completePairedSave(incoming->saveCheckpoint(),
+                                           {.status = motrack::PairedSaveStatus::Saved,
+                                            .standardPath = saving.base + "/pair.trz",
+                                            .nativePath = saving.base + "/pair.motrack",
+                                            .standardCurrent = true,
+                                            .nativeCurrent = true,
+                                            .observation = motrack::nextSaveObservation()}),
+              SaveOutcome::Saved);
+    ASSERT_TRUE(incoming->requiresPairedSave());
     const auto added = saving.session.appendMember(opened.sources.at(0).source, incoming);
     EXPECT_TRUE(saving.sets.changes(opened.set).membership);
     EXPECT_FALSE(saving.session.requiresPairedSave(opened.sources.at(0).source));
     EXPECT_TRUE(saving.session.standardSavePath(opened.sources.at(0).source).isEmpty());
     EXPECT_FALSE(saving.session.isModified(group));
+    // The session still knows which files it has opened, so it does not take any other file for one of them.
+    const auto unused = saving.base + "/Unused.motrack";
+    writeAll(unused, "Another file.");
+    EXPECT_EQ(saving.session.files()->check(unused), SessionFile::None);
+    EXPECT_EQ(saving.session.files()->check(saving.elsewhere), SessionFile::Original);
     const auto request = saving.sets.beginSave(opened.set);
     ASSERT_TRUE(request);
     const auto report = saving.write(*request, saving.elsewhere);
@@ -471,6 +529,40 @@ TEST(WorkspaceSetSaving, AfterSaveAsToAnotherFolderTheMediaIsStillFound)
     EXPECT_EQ(motrack::workspaceMediaPath(again.document(document), again.mediaProjectPath(document), after), linked);
 }
 
+/// The folder was found when the project was opened. After a save, this must not depend on the name again.
+TEST(WorkspaceSetSaving, LinkedMediaIsFoundWithoutTheNameThatTheProjectWasOpenedBy)
+{
+    Saving saving;
+    const auto folder = saving.base + "/videos";
+    const auto link = saving.base + "/link";
+    ASSERT_TRUE(QDir(saving.base).mkpath("videos/images"));
+    ASSERT_TRUE(QFile::copy(setFixture("linked-images.trk"), folder + "/project.trk"));
+    const QDir images(setFixture("images"));
+    for (const auto& name : images.entryList(QDir::Files))
+    {
+        ASSERT_TRUE(QFile::copy(images.filePath(name), folder + "/images/" + name));
+    }
+    std::error_code error;
+    std::filesystem::create_directory_symlink(motrack::toFilesystemPath(folder), motrack::toFilesystemPath(link), error);
+    if (error)
+    {
+        GTEST_SKIP() << "This user cannot make links here.";
+    }
+    const auto file = link + "/project.trk";
+    auto project = motrack::importTrackerDocument(file);
+    motrack::retainWorkspaceMediaLocations(project, file);
+    auto incoming = std::make_unique<motrack::DocumentSession>();
+    incoming->replace(std::move(project), file);
+    const auto other = saving.session.addDocument(incoming, file);
+    ASSERT_TRUE(saving.sets.add(saving.opened.set, other.source));
+    EXPECT_EQ(saving.save(NativeSaveOutcome::Saved), SaveOutcome::Saved);
+    ASSERT_TRUE(std::filesystem::remove(motrack::toFilesystemPath(link)));
+    const auto document = other.documents.front();
+    const auto reference = saving.session.project(document).media().references.at(0);
+    const auto found = motrack::workspaceMediaPath(saving.session.document(document), saving.session.mediaProjectPath(document), reference);
+    EXPECT_TRUE(QFileInfo::exists(found)) << found.toStdString();
+}
+
 // ---- Saves that did not work, or that nobody can be sure of
 
 TEST(WorkspaceSetSaving, AFailedOrCancelledSaveMarksNothing)
@@ -482,11 +574,19 @@ TEST(WorkspaceSetSaving, AFailedOrCancelledSaveMarksNothing)
     saving.failReplacement();
     EXPECT_EQ(saving.save(NativeSaveOutcome::Failed), SaveOutcome::Failed);
     saving.calls.answer = {};
-    const auto request = saving.begin();
+    auto request = saving.begin();
     request.operation.cancelled->store(true);
-    const auto report = saving.write(request, saving.path);
+    auto report = saving.write(request, saving.path);
     EXPECT_EQ(report.outcome, NativeSaveOutcome::Cancelled);
     EXPECT_EQ(saving.sets.completeSave(request, saving.path, report), SaveOutcome::Failed);
+    // Also while the stored media is opened. What is wrong with that file does not matter any more.
+    writeAll(saving.path, "Somebody else's file.");
+    request = saving.begin();
+    request.operation.cancelled->store(true);
+    report = saving.write(request, saving.path);
+    EXPECT_EQ(report.outcome, NativeSaveOutcome::Cancelled) << (report.problem ? report.problem->message : "");
+    EXPECT_EQ(saving.sets.completeSave(request, saving.path, report), SaveOutcome::Failed);
+    writeAll(saving.path, setFileBytes());
     EXPECT_EQ(saving.sets.changes(saving.opened.set), before);
     EXPECT_EQ(saving.session.storedMedia(saving.document(Stored)), stored);
     EXPECT_EQ(readAll(saving.path), setFileBytes());
@@ -780,6 +880,32 @@ TEST(WorkspaceSetSaving, ACopyOfEverythingChangesNothingInTheSession)
     EXPECT_EQ(storedBytes(again, opened.sources[4].documents[0]), storedPicture());
 }
 
+/// The user can remove it because the copy has it. If the copy fails, only the session still has the edits.
+TEST(WorkspaceSetSaving, ASourceStaysWhileItIsCopied)
+{
+    Saving saving;
+    auto& session = saving.session;
+    saving.setMass(saving.document(Hidden), 5);
+    const auto source = saving.opened.sources[3].source;
+    const auto other = saving.openOther();
+    session.hideDocument(other.documents.front());
+    for (const bool everything : {false, true})
+    {
+        SCOPED_TRACE(everything);
+        const auto copy = everything ? saving.sets.beginCopy() : saving.sets.beginCopy(saving.document(Hidden));
+        ASSERT_TRUE(copy);
+        EXPECT_FALSE(saving.sets.remove(source, WorkspaceDiscard::Confirmed));
+        if (everything)
+        {
+            EXPECT_FALSE(session.releaseSource(other.source, WorkspaceDiscard::Confirmed));
+        }
+        EXPECT_EQ(massIn(session, saving.document(Hidden)), 5);
+        EXPECT_TRUE(saving.sets.completeCopy(*copy));
+    }
+    EXPECT_TRUE(saving.sets.remove(source, WorkspaceDiscard::Confirmed));
+    EXPECT_TRUE(session.releaseSource(other.source));
+}
+
 TEST(WorkspaceSetSaving, ACopyOfOneExperimentHasItsWholeGroup)
 {
     Saving saving;
@@ -833,6 +959,14 @@ TEST(WorkspaceSetSaving, ACopyNeverReplacesAFileOfTheSession)
     EXPECT_EQ(report.outcome, NativeSaveOutcome::Refused);
     EXPECT_EQ(report.refusal, NativeSaveRefusal::SessionFile);
     EXPECT_EQ(readAll(saving.path), setFileBytes());
+
+    // A place that cannot be has nothing to do with the projects. Nothing can be below a file.
+    for (const auto& impossible : {saving.base + "/missing/Copy.motrack", saving.path + "/below/Copy.motrack"})
+    {
+        report = copyTo(impossible, {.nameChosen = true});
+        EXPECT_EQ(report.outcome, NativeSaveOutcome::Refused) << impossible.toStdString();
+        EXPECT_EQ(report.refusal, NativeSaveRefusal::InvalidTarget) << impossible.toStdString();
+    }
 
     // Any other existing file needs an answer, as with every save.
     writeAll(saving.elsewhere, setFileBytes());

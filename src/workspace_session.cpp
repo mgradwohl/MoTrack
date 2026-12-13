@@ -414,7 +414,7 @@ void WorkspaceSession::addOriginal(const KnownTarget& file)
 bool WorkspaceSession::releaseSource(QUuid id, WorkspaceDiscard discard)
 {
     if (!findSource(id).set.isNull() || std::ranges::any_of(m_Tabs, [&](QUuid tab) { return sourceId(tab) == id; }) ||
-        std::ranges::any_of(m_Operations, [id](const auto& op) { return op.token.source == id; }) ||
+        std::ranges::any_of(m_Operations, [id](const auto& op) { return op.token.source == id || std::ranges::contains(op.copied, id); }) ||
         (discard != WorkspaceDiscard::Confirmed && isModified(id)))
         return false;
     cancelSourceWork(id);

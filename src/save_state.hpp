@@ -25,7 +25,7 @@ enum class DocumentSourceKind : std::uint8_t
 /// Whether the file of a set (WorkspaceSets) has what a document or group holds when that joins the set.
 enum class SetContent : std::uint8_t
 {
-    HasThis,  ///< It was just read from there.
+    HasThis,  ///< A group that is in the set already got a member. What was saved stays saved.
     LacksThis ///< It joins from another file. So it is unsaved until the set is saved.
 };
 

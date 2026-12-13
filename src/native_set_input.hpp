@@ -72,6 +72,9 @@ struct PreparedSet
     EnvelopeView view;                      ///< It can name experiments that could not be opened.
     /// The file as it was read, and then the Tracker files that its experiments name instead of holding them.
     std::vector<KnownTarget> opened;
+    /// Tracker files that experiments name, and that are there but could not be opened. They can be the only ones with those
+    /// experiments, so the session must not replace them either.
+    std::vector<UnreadFile> unread;
     /// Set if the file is damaged, so MoTrack must not replace it.
     std::shared_ptr<const ProtectedOriginal> original;
     /// Protects the files from this session's Tracker writer until the set is adopted or dropped.
