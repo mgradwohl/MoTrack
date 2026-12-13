@@ -306,12 +306,11 @@ is a movie whose indexer reports unsupported formats. A `.zip` is a Tracker expe
   file, counts as no identity, so such files compare by name rather than as one file. `sameLocalFile` and the
   tabset's `tabsetIdentityKey` use the same identity. A repeat of an earlier request in the batch is skipped, as in
   Tracker. A source is identified by the file it was opened from and by its native and standard save
-  destinations, so a file saved with Save As or a paired save also names it. Such a file is selected, and
+  destinations, so a file saved with Save As also names it. Such a file is selected, and
   a hidden view shown (after any modal prompt), instead of opening a second copy whose edits would
   compete with the first ([#255](https://github.com/mgradwohl/MoTrack/issues/255)). The tabset queue checks each
   file the same way before opening it, whether the tabset was requested or opened from the menu: an open
-  file's tab is reused (and selected if it is the first listed experiment), and a saved tabset still lists
-  it. A check blocked by an unresponsive share cannot be interrupted: closing the window stops the batch and
+  file's tab is reused (and selected if it is the first listed experiment). A check blocked by an unresponsive share cannot be interrupted: closing the window stops the batch and
   ignores the check's late answer, but its worker waits for the file system.
 - **Files chosen in the menu.** **Open project…** and **Open video…** queue their file with the entry point
   the user chose, so it opens as a project or a movie whatever its suffix. It gets the same check, but
@@ -619,7 +618,7 @@ anything changes. A tabset MoTrack cannot read is not replaced.
   where the archive is listed.
 - For an entry naming an archive member, Tracker opens only that member and saves its tab by the archive's path
   (`TrackerPanel.openedFromPath`), so its resave reopens every member; MoTrack keeps the `archive!/member` entry. MoTrack
-  opens the whole archive with the other members hidden, so that the member saves back into it.
+  opens the whole archive with the other members hidden, so that the member is saved with all of it.
 - Tracker reads a member path only after a lowercase archive extension such as `.trz`, `.zip` or `.jar`
   (`ResourceLoader.isZipEntry`). On Windows `java.io.File` turns `!/` into `!\`, but the lookup is retried through
   the tabset's folder with forward slashes, so Tracker 6.3.5 finds such entries there too (checked with headless calls
@@ -635,11 +634,7 @@ entry reuse, `basepath`, relative paths on each platform, resolution order, nest
 cancellation, atomic writes and Unicode paths. Desktop tests cover ordered opening of a movie, an experiment and an
 archive with selection and independent histories; locating and skipping missing files, including a located tabset; two
 tabsets arriving together; a listed file that fails, with B1's diagnostic; a native file with reset Tracker links;
-canceling partway; destroying the window during a prompt; Yes/No/Cancel for unsaved changes; saving an unchanged set
-back byte for byte and adding a tab; keeping entries of files that failed to open or were not found and dropping one
-the user closed, but not one saved over since it closed; listing a file as last saved; saving refused while any file opens, including one started during a
-save prompt; Tracker's `.trk` name; refusal to replace open project files, an unopened experiment or an unreadable
-tabset; unsupported sources; and saving then reopening after the whole folder moves. In Linux CI the pinned Tracker
+canceling partway; destroying the window during a prompt; and the note about files with a `.motrack` next to them. In Linux CI the pinned Tracker
 opens MoTrack's tabset through its normal loader after the folder is moved (so only relative paths resolve), must load
 all three experiments in order with their independently expected masses and samples, and writes its own tabset.
 MoTrack must resolve that to the same two files after everything moves again and save the same files over it without

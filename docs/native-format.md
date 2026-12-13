@@ -1033,9 +1033,8 @@ The existing 512 MiB total extracted-media and bounded archive/index/decoded-pix
 
 `writeTrackerMoviePackageCopy` uses the same destination lock and pending-recovery refusal as image
 export. The desktop's former **Export portable archive…** command selected the movie adapter for indexed linked
-MOV imports, runs it on the bounded save worker, and retains the session's current title, save destinations,
-checkpoints, dirty state and undo/redo history. The copied archive has no automatic native companion;
-opening it enables the existing paired Save workflow, including a native companion when requested.
+MOV imports, ran it on the bounded save worker, and retained the session's current title, save destinations,
+checkpoints, dirty state and undo/redo history. The copied archive has no automatic native companion.
 
 Native tests cover source/native reopen and removal, relocation, complete movie bytes, clip edits,
 subsequent embedded native saving and archive resave, stale timing, corrupt sources, unsupported schemas,

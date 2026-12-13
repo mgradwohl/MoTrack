@@ -722,18 +722,41 @@ void WorkspaceWindow::continueTabset()
         (void)showDocument(*finished.select);
     const auto name = QFileInfo(finished.tabset).fileName();
     statusBar()->showMessage(tr("Opened tabset %1.").arg(name));
-    if (const auto all = finished.problems + finished.notices + finished.companions; !all.isEmpty())
+    auto lines = finished.problems + finished.notices;
+    const auto companions = companionNotes(finished);
+    const auto besides = tr("%1 is open. Some of its files have a MoTrack project next to them, which you can open yourself.").arg(name);
+    if (!lines.isEmpty() && !companions.isEmpty())
+        lines.push_back(besides); // The heading is about the lines above.
+    if (const auto all = lines + companions; !all.isEmpty())
         showProblems(this,
-                     !finished.problems.isEmpty() ? tr("Some files listed in %1 were not opened.").arg(name)
-                     : !finished.notices.isEmpty()
-                         ? tr("Some projects listed in %1 cannot be saved as Tracker files.").arg(name)
-                         : tr("%1 is open. Some of its files have a MoTrack project next to them, which you can open yourself.").arg(name),
+                     !finished.problems.isEmpty()  ? tr("Some files listed in %1 were not opened.").arg(name)
+                     : !finished.notices.isEmpty() ? tr("Some projects listed in %1 cannot be saved as Tracker files.").arg(name)
+                                                   : besides,
                      all,
                      "workspaceTabsetProblems");
     QTimer::singleShot(0, this, &WorkspaceWindow::beginQueuedTabset);
     if (m_Requested)
         QTimer::singleShot(0, this, &WorkspaceWindow::continueRequestedFiles);
     Q_EMIT tabsetFinished(finished.tabset);
+}
+
+QStringList WorkspaceWindow::companionNotes(const OrderedOpens& queue) const
+{
+    QStringList notes;
+    const auto open = openSourceFiles();
+    for (const auto& [file, companion] : queue.companions)
+    {
+        // Asked at the end, because a nested tabset or another window command can have opened it meanwhile.
+        if (queue.listed.contains(tabsetTargetKey(companion, {})) ||
+            std::ranges::any_of(open, [&](const auto& source) { return QFileInfo(source.second) == QFileInfo(companion); }))
+            continue;
+        const auto name = QFileInfo(file).fileName();
+        const bool repeated =
+            std::ranges::count_if(queue.companions, [&](const auto& other) { return QFileInfo(other.first).fileName() == name; }) > 1;
+        notes.push_back(tr("%1: %2 is next to it and may have newer work.")
+                            .arg(repeated ? QDir::toNativeSeparators(file) : name, QFileInfo(companion).fileName()));
+    }
+    return notes;
 }
 
 void WorkspaceWindow::checkTabsetFile(OrderedOpens& pending, const QString& file)
@@ -799,13 +822,9 @@ void WorkspaceWindow::applyTabsetFileCheck(std::uint64_t check, const QString& f
     {
         pending.checked = file; // Any other answer opens it; opening reports a file that has gone.
         // The tabset decides what opens, so this is only said at the end (maintainer decision of 2026-12-13, #469).
-        if (m_AskAboutCompanions && !result.companion.isEmpty() && !pending.listed.contains(tabsetTargetKey(result.companion, {})))
-        {
-            const auto note =
-                tr("%1: %2 is next to it and may have newer work.").arg(QFileInfo(file).fileName(), QFileInfo(result.companion).fileName());
-            if (!pending.companions.contains(note))
-                pending.companions.push_back(note);
-        }
+        const std::pair found{file, result.companion};
+        if (m_AskAboutCompanions && !found.second.isEmpty() && !pending.companions.contains(found))
+            pending.companions.push_back(found);
     }
     continueTabset();
 }
@@ -817,7 +836,7 @@ QList<QUuid> WorkspaceWindow::shownDocuments(OrderedOpens& queue,
 {
     if (queue.currentMember.isEmpty())
         return documents;
-    // The archive opens whole, so the member stays editable and saves back into it; the other members are hidden, as
+    // The archive opens whole, so the member stays editable and is saved with all of it; the other members are hidden, as
     // Tracker opens only the listed member, and stay in the Experiments menu.
     auto& session = m_Context->session();
     const auto member = memberDocument({documents.begin(), documents.end()}, queue.currentMember);

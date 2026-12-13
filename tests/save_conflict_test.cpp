@@ -1842,6 +1842,27 @@ TEST_F(SaveConflictRecovery, SaveAllAndCloseKeepAWindowWhoseFileChanged)
     }
 }
 
+TEST_F(SaveConflictRecovery, ANameThatLeadsToAnotherKindOfFileNeverReplacesIt)
+{
+    motrack::MainWindow window;
+    ASSERT_TRUE(window.loadProject(path("lab.trk")));
+    ASSERT_TRUE(motrack::test::editMass(window, 5));
+    put(path("clip.mp4"), "a video");
+    for (const QString target : {"lab.trk", "clip.mp4"})
+    {
+        SCOPED_TRACE(target.toStdString());
+        const auto link = path(target + ".motrack");
+        std::error_code error;
+        std::filesystem::create_symlink(motrack::toFilesystemPath(path(target)), motrack::toFilesystemPath(link), error);
+        if (error)
+            GTEST_SKIP() << "This system does not allow links: " << error.message();
+        const auto before = bytes(path(target));
+        EXPECT_FALSE(window.saveWorkspace(link, true));
+        EXPECT_EQ(bytes(path(target)), before);
+        EXPECT_TRUE(window.isWindowModified());
+    }
+}
+
 TEST_F(SaveConflictRecovery, AnEditorNamesTheFileAndWhatHappenedToIt)
 {
     const auto native = project();
