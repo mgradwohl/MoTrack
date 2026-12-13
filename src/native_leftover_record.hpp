@@ -77,6 +77,7 @@ readLeftoverRecord(ReplacementCalls& calls, const QString& target, const std::at
 
 /// Reads the record, changes its entries, and replaces it safely. The new one is on the drive then, as far as the drive can
 /// say it. It has the target's name of today. Without entries, the record is deleted. **The caller holds the target's lock.**
+/// If another program changes the record meanwhile, it starts anew with what is there, so `change` can run more than once.
 [[nodiscard]] std::expected<void, LeftoverRecordError> changeLeftoverRecord(ReplacementCalls& calls,
                                                                             const QString& target,
                                                                             const std::function<void(LeftoverEntries&)>& change,

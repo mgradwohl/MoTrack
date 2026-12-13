@@ -310,11 +310,26 @@ readRecord(ReplacementCalls& calls, const QString& target, const std::atomic_boo
     return bytes;
 }
 
-/// A small file that nobody else has a reason to open. Empty if it cannot be read.
-QByteArray contentOf(ReplacementCalls& calls, const QString& path)
+/// A small file that nobody else has a reason to open.
+std::expected<QByteArray, CallAnswer> contentOf(ReplacementCalls& calls, const QString& path)
 {
     const auto file = calls.openOwn(path, OwnAccess::Read);
-    return file ? (*file)->read(MAX_LEFTOVER_RECORD_BYTES + 1) : QByteArray();
+    if (!file)
+    {
+        return std::unexpected(file.error());
+    }
+    auto bytes = (*file)->read(MAX_LEFTOVER_RECORD_BYTES + 1);
+    if ((*file)->error() != QFileDevice::NoError)
+    {
+        return std::unexpected(CallAnswer{.result = CallResult::Failed, .error = 0, .cause = (*file)->errorString()});
+    }
+    return bytes;
+}
+
+/// Whether this is surely the file with these bytes, or with only the first of them.
+bool isOurs(const std::expected<QByteArray, CallAnswer>& content, const QByteArray& bytes)
+{
+    return content && !content->isEmpty() && bytes.startsWith(*content);
 }
 
 CallAnswer deleteRecord(ReplacementCalls& calls, const QString& path, const QByteArray& known, const std::atomic_bool* cancelled)
@@ -377,7 +392,8 @@ class NewRecord
             return;
         }
         m_File.reset();
-        if (m_Calls.present(m_Path) != std::optional(false) && m_Bytes.startsWith(contentOf(m_Calls, m_Path)))
+        // Without identities, only the content shows which file it is. An empty one could be somebody else's, so it stays.
+        if (m_Calls.present(m_Path) != std::optional(false) && isOurs(contentOf(m_Calls, m_Path), m_Bytes))
         {
             std::ignore = m_Calls.removeByName(m_Path);
         }
@@ -401,9 +417,10 @@ class NewRecord
         return synced.result == CallResult::NotSupported ? CallAnswer{} : synced;
     }
 
-    CallAnswer moveTo(const QString& path, IfExists exists, const std::atomic_bool* cancelled)
+    /// Replaces the record only while it still has the bytes of `old`, or makes it if there was none.
+    CallAnswer moveTo(const QString& path, const std::optional<QByteArray>& old, const std::atomic_bool* cancelled)
     {
-        auto answer = tryWays(path, exists, cancelled);
+        auto answer = tryWays(path, old, cancelled);
         // A network drive can lose the answer of a rename that worked.
         const bool gone = m_Calls.present(m_Path) == std::optional(false);
         if (!answer.done() && gone)
@@ -421,10 +438,32 @@ class NewRecord
         }
         return answer;
     }
+    /// Somebody else has changed or deleted the record since it was read.
+    [[nodiscard]] bool foundAnother() const
+    {
+        return m_FoundAnother;
+    }
 
   private:
-    CallAnswer tryWays(const QString& path, IfExists exists, const std::atomic_bool* cancelled)
+    /// Directly before each try. No system has a rename that checks the content, so a change after this look is not seen.
+    CallAnswer check(const QString& path, const std::optional<QByteArray>& old)
     {
+        if (!old)
+        {
+            return {};
+        }
+        const auto now = contentOf(m_Calls, path);
+        if (!now && now.error().result == CallResult::Blocked)
+        {
+            return now.error();
+        }
+        m_FoundAnother = now ? *now != *old : now.error().result == CallResult::Missing;
+        return now && !m_FoundAnother ? CallAnswer{} : CallAnswer{.result = CallResult::Failed, .error = 0, .cause = {}};
+    }
+
+    CallAnswer tryWays(const QString& path, const std::optional<QByteArray>& old, const std::atomic_bool* cancelled)
+    {
+        const auto exists = old ? IfExists::Replace : IfExists::Refuse;
         const auto other = [](const CallAnswer& answer)
         {
             return answer.result == CallResult::NotSupported || answer.result == CallResult::Blocked;
@@ -434,6 +473,10 @@ class NewRecord
                       cancelled,
                       [&]
                       {
+                          if (auto checked = check(path, old); !checked.done())
+                          {
+                              return checked;
+                          }
                           const auto renamed = m_Calls.rename(*m_File, m_Path, path, exists);
                           return other(renamed) && m_Calls.hasOlderWays() ? m_Calls.plainRename(*m_File, m_Path, path, exists) : renamed;
                       });
@@ -442,7 +485,13 @@ class NewRecord
             if (other(answer))
             {
                 m_File.reset();
-                answer = patiently(m_Calls, cancelled, [&] { return m_Calls.renameByName(m_Path, path, exists); });
+                answer = patiently(m_Calls,
+                                   cancelled,
+                                   [&]
+                                   {
+                                       auto checked = check(path, old);
+                                       return checked.done() ? m_Calls.renameByName(m_Path, path, exists) : checked;
+                                   });
             }
         }
         else if (answer.result == CallResult::NotSupported && exists == IfExists::Refuse && m_Calls.present(path) == std::optional(false))
@@ -458,6 +507,7 @@ class NewRecord
     QString m_Path; ///< Empty once it is gone.
     std::unique_ptr<QFile> m_File;
     CallAnswer m_Answer;
+    bool m_FoundAnother = false;
 };
 
 } // namespace
@@ -490,10 +540,15 @@ readLeftoverRecord(ReplacementCalls& calls, const QString& target, const std::at
     return *bytes ? decode(target, **bytes) : noRecord(target);
 }
 
-std::expected<void, LeftoverRecordError> changeLeftoverRecord(ReplacementCalls& calls,
-                                                              const QString& target,
-                                                              const std::function<void(LeftoverEntries&)>& change,
-                                                              const std::atomic_bool* cancelled)
+namespace
+{
+
+/// With `again`, it starts anew if somebody else has changed the record. Then nothing was replaced.
+std::expected<void, LeftoverRecordError> changeOnce(ReplacementCalls& calls,
+                                                    const QString& target,
+                                                    const std::function<void(LeftoverEntries&)>& change,
+                                                    const std::atomic_bool* cancelled,
+                                                    bool& again)
 {
     const auto path = leftoverRecordPath(target);
     const auto old = readRecord(calls, target, cancelled);
@@ -531,15 +586,34 @@ std::expected<void, LeftoverRecordError> changeLeftoverRecord(ReplacementCalls& 
     auto answer = written.write();
     if (answer.done())
     {
-        answer = written.moveTo(path, *old ? IfExists::Replace : IfExists::Refuse, cancelled);
+        answer = written.moveTo(path, *old, cancelled);
     }
     if (!answer.done())
     {
+        again = written.foundAnother();
         return std::unexpected(notWritten(target, std::move(answer)));
     }
     // An error here matters only for a power cut, and is no reason to refuse every save on such a drive.
     std::ignore = calls.syncFolder(folderOf(target));
     return {};
+}
+
+} // namespace
+
+std::expected<void, LeftoverRecordError> changeLeftoverRecord(ReplacementCalls& calls,
+                                                              const QString& target,
+                                                              const std::function<void(LeftoverEntries&)>& change,
+                                                              const std::atomic_bool* cancelled)
+{
+    for (int attempt = 1;; ++attempt)
+    {
+        bool again = false;
+        auto changed = changeOnce(calls, target, change, cancelled, again);
+        if (changed || !again || attempt == ATTEMPTS)
+        {
+            return changed;
+        }
+    }
 }
 
 std::expected<void, LeftoverRecordError> forgetLeftover(ReplacementCalls& calls, const QString& target, const QString& name)

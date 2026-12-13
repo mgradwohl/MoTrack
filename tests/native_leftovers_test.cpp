@@ -531,6 +531,86 @@ TEST(NativeLeftovers, ARecordOfSomebodyElseSurvivesTheLastMoment)
     EXPECT_EQ(bytesOf(project.record()), "somebody else");
 }
 
+/// The same with a record that was there before. An added entry is kept, and something else stops the save.
+TEST(NativeLeftovers, AChangeOfAnExistingRecordDuringTheSaveIsKept)
+{
+    for (const bool damaged : {false, true})
+    {
+        SCOPED_TRACE(damaged);
+        Project project;
+        const auto left = project.leaveOne();
+        ASSERT_FALSE(left.isEmpty());
+        const QByteArray other(26, 'q');
+        writeBytes(project.base + "/project/" + other, "x");
+        bool done = false;
+        project.calls.before = [&](const CallEvent& event)
+        {
+            // The new record is complete, and it only has to get its name.
+            if (event.call == Call::Sync && event.path.endsWith(".json") && !std::exchange(done, true))
+            {
+                auto record = bytesOf(project.record());
+                const auto files = record.indexOf('[');
+                ASSERT_GE(files, 0);
+                record.insert(files + 1, QByteArray(someEntry()).replace("abcdefghijklmnopqrstuvwxyz", other) + ", ");
+                writeBytes(project.record(), damaged ? QByteArray("somebody else") : record);
+            }
+        };
+        const auto report = project.save();
+        project.calls.before = {};
+        EXPECT_TRUE(done);
+        if (damaged)
+        {
+            EXPECT_EQ(report.refusal, NativeSaveRefusal::Leftovers);
+            EXPECT_EQ(bytesOf(project.record()), "somebody else");
+            continue;
+        }
+        EXPECT_EQ(report.outcome, Outcome::Saved);
+        const auto record = bytesOf(project.record());
+        EXPECT_TRUE(record.contains(other));
+        EXPECT_TRUE(record.contains(QFileInfo(left).fileName().toUtf8()));
+    }
+}
+
+/// On a drive that cannot say which file it is, only the content can: an empty or unreadable file may be somebody else's.
+TEST(NativeLeftovers, AFileThatCannotBeRecognizedIsNotDeletedInsteadOfTheNewRecord)
+{
+    for (const bool unreadable : {false, true})
+    {
+        SCOPED_TRACE(unreadable);
+        Project project;
+        QString name;
+        project.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
+        {
+            const CallAnswer failed{.result = CallResult::Failed, .error = 0, .cause = {}};
+            if (event.call == Call::Sync && event.path.endsWith(".json"))
+            {
+                name = event.path;
+                return failed;
+            }
+            if (name.isEmpty() || event.path != name)
+            {
+                return std::nullopt;
+            }
+            if (event.call == Call::Remove)
+            {
+                return failed;
+            }
+            if (event.call == Call::OpenOwn)
+            {
+                if (unreadable)
+                {
+                    return failed;
+                }
+                writeBytes(name, "");
+            }
+            return std::nullopt;
+        };
+        EXPECT_EQ(project.save().outcome, Outcome::Failed);
+        ASSERT_FALSE(name.isEmpty());
+        EXPECT_TRUE(QFileInfo::exists(name));
+    }
+}
+
 TEST(NativeLeftovers, AFullRecordStopsTheSave)
 {
     Project project;
