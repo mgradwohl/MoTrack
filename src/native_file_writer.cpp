@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <exception>
 #include <limits>
 #include <tuple>
 #include <utility>
@@ -127,14 +128,30 @@ QString shortened(const QString& text, qsizetype most)
         return text;
     }
     const auto places = cuts(text, KEPT_END_BYTES);
-    const auto tail = std::ranges::find_if(
-        places, [&](qsizetype at) { return byteCount(QStringView(text).sliced(at)) <= (std::min)(KEPT_END_BYTES, most / 4); });
-    const auto end = text.sliced(tail == places.end() ? text.size() : *tail);
-    const auto room = most - byteCount(end) - byteCount(QStringView(&ELLIPSIS, 1));
-    qsizetype head = 0;
+    const auto all = byteCount(text);
+    const auto room = [&](qsizetype end)
+    {
+        return most - end - byteCount(QStringView(&ELLIPSIS, 1));
+    };
+    // Each step counts only its own part, so that a name of any length takes linear time.
+    qsizetype tail = 0;
+    qsizetype endBytes = all;
     for (const auto at : places)
     {
-        if (byteCount(QStringView(text).first(at)) > room)
+        if (endBytes <= (std::min)(KEPT_END_BYTES, most / 4))
+        {
+            break;
+        }
+        endBytes -= byteCount(QStringView(text).sliced(tail, at - tail));
+        tail = at;
+    }
+    const auto end = text.sliced(tail);
+    qsizetype head = 0;
+    qsizetype headBytes = 0;
+    for (const auto at : places)
+    {
+        headBytes += byteCount(QStringView(text).sliced(head, at - head));
+        if (headBytes > room(endBytes))
         {
             break;
         }
@@ -148,16 +165,18 @@ struct NameParts
     QString base;
     QString extension; ///< With its dot.
 
+    /// A name that is only an extension gets a readable start before the addition.
     [[nodiscard]] QString with(const QString& addition) const
     {
-        return shortened(base, LONGEST_NAME_BYTES - byteCount(addition) - byteCount(extension)) + addition + extension;
+        const auto start = base.isEmpty() && !addition.isEmpty() ? QStringLiteral("media") : base;
+        return shortened(start, LONGEST_NAME_BYTES - byteCount(addition) - byteCount(extension)) + addition + extension;
     }
 };
 
 NameParts partsOf(const QString& name)
 {
     const auto dot = name.lastIndexOf('.');
-    const auto extension = dot > 0 ? name.sliced(dot) : QString();
+    const auto extension = dot >= 0 ? name.sliced(dot) : QString();
     if (extension.contains(' ') || byteCount(extension) > LONGEST_EXTENSION_BYTES)
     {
         return {.base = name, .extension = {}};
@@ -231,6 +250,18 @@ struct LocalLook
     {}
     bool operator==(const LocalLook&) const = default;
 };
+
+/// Whether both paths name one file, or could. Without file identities, the system can take any two existing files for
+/// one, so only the paths count there. They are compared without case, because the drive can ignore it.
+bool couldBeSameFile(const QString& first, const QString& second)
+{
+    const auto key = [](const QString& path)
+    {
+        return physicalLocalFilePath(path).normalized(QString::NormalizationForm_C).toCaseFolded();
+    };
+    const auto answer = equivalentLocalFiles(first, second);
+    return answer ? *answer : key(first) == key(second);
+}
 
 /// One used entry of `NativeSave::media`.
 struct Item
@@ -417,6 +448,16 @@ class FileWriter
         }
     }
 
+    [[nodiscard]] bool readsMediaBack() const noexcept
+    {
+        return m_Options.readMediaBack;
+    }
+    /// What `progress` threw, if it did.
+    [[nodiscard]] const std::exception_ptr& thrown() const noexcept
+    {
+        return m_Thrown;
+    }
+
     [[nodiscard]] std::vector<MediaRecord> takeMedia()
     {
         return std::move(m_Envelope.media);
@@ -432,10 +473,11 @@ class FileWriter
         {
             for (auto& experiment : source.experiments)
             {
-                result.push_back({.id = experiment.id,
-                                  .references = experiment.document.project.media().references,
-                                  .stored = std::move(experiment.inside),
-                                  .mediaLocations = std::move(experiment.document.mediaLocations)});
+                result.push_back(
+                    {.id = experiment.id,
+                     .references = experiment.document.project.media().references,
+                     .stored = experiment.inside,
+                     .mediaLocations = experiment.inside ? QHash<QString, QString>() : std::move(experiment.document.mediaLocations)});
             }
         }
         return result;
@@ -455,11 +497,24 @@ class FileWriter
         m_Done += bytes;
         report();
     }
-    void report() const
+    void report()
     {
+        if (m_Thrown)
+        {
+            std::rethrow_exception(m_Thrown);
+        }
         if (m_Options.progress)
         {
-            m_Options.progress(m_Done, m_Total);
+            try
+            {
+                m_Options.progress(m_Done, m_Total);
+            }
+            catch (...)
+            {
+                // The readers in between can make another error of it, or go on with the next archive.
+                m_Thrown = std::current_exception();
+                throw;
+            }
         }
     }
 
@@ -553,8 +608,12 @@ class FileWriter
             // The reader takes the member's bytes from the archive, so the extracted ones must still be the same.
             if (source.archive && experiment.document.archiveMember)
             {
-                require(source.archive->memberMatchesSource(QString::fromStdString(*experiment.document.archiveMember), m_Cancelled),
-                        "the temporary copy of a Tracker file changed.");
+                const auto member = QString::fromStdString(*experiment.document.archiveMember);
+                std::ignore = source.archive->projectPath(member); // It refuses a name that is not in the archive.
+                if (!source.archive->memberMatchesSource(member, m_Cancelled))
+                {
+                    failArchive();
+                }
             }
             auto body = detail::encodeNativeDocument(experiment.document);
             std::optional<WorkspaceDocument> alone;
@@ -629,7 +688,7 @@ class FileWriter
 
     [[noreturn]] static void failArchive()
     {
-        throw NativeWriteError(Failure::ArchiveUnreadable, "The temporary copy of a Tracker file could not be read.");
+        throw NativeWriteError(Failure::ArchiveUnreadable, "The temporary copy of a Tracker file could not be read, or changed.");
     }
 
     void prepareArchives()
@@ -728,7 +787,7 @@ class FileWriter
         {
             fail(item, Failure::Refused, "cannot be copied, because nothing checks that it is still the same file.");
         }
-        if (sameLocalFile(path, m_Destination))
+        if (couldBeSameFile(path, m_Destination))
         {
             fail(item, Failure::Refused, "cannot be replaced by the project that it belongs to.");
         }
@@ -771,13 +830,17 @@ class FileWriter
 
     static void prepareStored(Item& item)
     {
-        failStored(item);
         item.record = item.stored->record();
         item.size = item.record.size;
+        if (!item.known())
+        {
+            failStored(item);
+            fail(item, Failure::Refused, "has no valid record.");
+        }
         item.record.damage = MediaDamage::None; // It could be opened, so its record and its entry are right.
     }
 
-    /// Throws if the device has failed.
+    /// Throws if the device has failed. If it failed before the save, this is asked only when its bytes are needed.
     static void failStored(const Item& item)
     {
         switch (item.stored->failure())
@@ -911,14 +974,19 @@ class FileWriter
                 }
             }
         }
-        // Stored content goes before a record without any.
+        // A local file was just read completely, but stored media can turn out to be damaged. A record without any content
+        // comes last. So the order of the input does not decide whether the save works.
+        const auto rankOf = [](const Item& item)
+        {
+            return item.local != nullptr ? 0 : (item.stored != nullptr ? 1 : 2);
+        };
         QHash<std::pair<qint64, QByteArray>, std::size_t> contents;
-        for (const bool missing : {false, true})
+        for (const int rank : {0, 1, 2})
         {
             for (std::size_t i = 0; i < m_Items.size(); ++i)
             {
                 auto& item = m_Items[i];
-                if (item.twin || !item.known() || item.record.missing != missing)
+                if (item.twin || !item.known() || rankOf(item) != rank)
                 {
                     continue;
                 }
@@ -930,7 +998,7 @@ class FileWriter
                     continue;
                 }
                 item.source = *first;
-                if (!missing)
+                if (!item.record.missing)
                 {
                     advance(m_Options.readMediaBack ? 2 * item.size : item.size); // It is not written.
                 }
@@ -941,6 +1009,13 @@ class FileWriter
             if (item.twin)
             {
                 item.source = m_Items[item.source].source;
+            }
+        }
+        for (std::size_t i = 0; i < m_Items.size(); ++i)
+        {
+            if (m_Items[i].stored != nullptr && m_Items[i].source == i)
+            {
+                failStored(m_Items[i]);
             }
         }
     }
@@ -1114,6 +1189,7 @@ class FileWriter
     bool m_Began = false;
     qint64 m_Done = 0;
     qint64 m_Total = 0;
+    std::exception_ptr m_Thrown;
     NativeEnvelope m_Envelope;
     std::vector<PreparedSource> m_Sources; ///< As `m_Envelope.sources`.
     std::vector<std::shared_ptr<const TrackerArchive>> m_Archives;
@@ -1161,7 +1237,13 @@ std::vector<StoredReference> storedMediaNames(std::span<const StoredReference> r
             others.push_back(i);
         }
     }
+    // The next number to try for each name without its number. Long names that differ only in the part that is cut share
+    // it. How much is cut depends on the count of digits, so each count has its own.
     QHash<QString, int> numbers;
+    const auto numbered = [](const NameParts& parts, int number)
+    {
+        return parts.with(" (" + QString::number(number) + ')');
+    };
     for (const auto i : others)
     {
         auto& [index, name] = result[i];
@@ -1170,15 +1252,21 @@ std::vector<StoredReference> storedMediaNames(std::span<const StoredReference> r
             continue;
         }
         const auto parts = partsOf(name);
-        auto& number = numbers[archive_members::memberKey(name)];
-        number = (std::max)(number, 1);
-        QString next;
-        do
+        bool found = false;
+        for (int first = 1; !found; first *= 10)
         {
-            ++number;
-            next = parts.with(" (" + QString::number(number) + ')');
-        } while (!take(next, index));
-        name = next;
+            auto& number = numbers[archive_members::memberKey(numbered(parts, first))];
+            number = (std::max)({number, first, 2});
+            for (; !found && number < 10 * first; ++number)
+            {
+                auto next = numbered(parts, number);
+                if (take(next, index))
+                {
+                    name = std::move(next);
+                    found = true;
+                }
+            }
+        }
     }
     return result;
 }
@@ -1195,6 +1283,7 @@ struct detail::NativeFileAccess
         result.m_Media = writer.takeMedia();
         result.m_Experiments = writer.takeExperiments();
         result.m_RecordOf = writer.takeRecordOf();
+        result.m_MediaReadBack = writer.readsMediaBack();
         return result;
     }
 };
@@ -1213,6 +1302,10 @@ CheckedNativeFile detail::writeNativeFile(QFileDevice& output,
     catch (...)
     {
         writer.abandon();
+        if (writer.thrown())
+        {
+            std::rethrow_exception(writer.thrown());
+        }
         throw;
     }
 }

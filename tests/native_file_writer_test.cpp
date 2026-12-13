@@ -12,6 +12,7 @@
 #include "container_fixture.hpp"
 #include "container_writer.hpp"
 #include "envelope_fixture.hpp"
+#include "filesystem_path.hpp"
 #include "legacy_project.hpp"
 #include "local_media_path.hpp"
 #include "model/commands.hpp"
@@ -27,6 +28,8 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
@@ -35,11 +38,13 @@
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
+#include <filesystem>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -161,6 +166,7 @@ class TestFile final : public QFile
     int failRead = 0;
     int fullError = 0; ///< What the system says about it.
     int callsAfterFailure = 0;
+    int errorWithCount = 0; ///< The number of the write after which the file has an error, though all bytes were written.
 
   protected:
     qint64 writeData(const char* data, qint64 size) override
@@ -184,7 +190,12 @@ class TestFile final : public QFile
             }
             return -1;
         }
-        return QFile::writeData(data, (std::min)(size, mostWritten));
+        const auto count = QFile::writeData(data, (std::min)(size, mostWritten));
+        if (writes == errorWithCount)
+        {
+            EXPECT_FALSE(rename(fileName())); // It only sets the error.
+        }
+        return count;
     }
     qint64 readData(char* data, qint64 size) override
     {
@@ -441,6 +452,7 @@ TEST(NativeFileWriter, AFileWithEveryKindOfMediaOpensAsItWasGiven)
     EXPECT_EQ(written.experiments()[0].references, documentOf(opened, 0).project.media().references);
     EXPECT_EQ(written.experiments()[1].references, std::vector<std::string>{"linked.png"});
     EXPECT_EQ(written.experiments()[3].id, mixed.group.members[1].id);
+    EXPECT_FALSE(written.mediaReadBack());
 
     const auto media = saving.openMedia({{.media = 0, .name = {}}, {.media = 1, .name = {}}, {.media = 2, .name = {}}});
     ASSERT_EQ(media.state, motrack::StoredMediaState::SameVersion);
@@ -502,6 +514,17 @@ TEST(NativeFileWriter, LinksFollowTheDestination)
     saving.expectError(Failure::Refused, "cannot overwrite linked media");
 }
 
+/// Otherwise a session could open the old file for media that the project now has.
+TEST(NativeFileWriter, StoredMediaHasNoPlaceOnTheComputer)
+{
+    Saving saving;
+    auto document = documentWith({"movie.avi"});
+    document.mediaLocations.insert("movie.avi", saving.folder.filePath("elsewhere/movie.avi"));
+    const auto media = saving.addFile("movie.avi", "movie");
+    saving.add(document, std::vector<StoredReference>{{.media = media, .name = "movie.avi"}});
+    EXPECT_TRUE(saving.write().experiments().at(0).mediaLocations.isEmpty());
+}
+
 TEST(NativeFileWriter, AProjectCannotReplaceMediaThatItCopies)
 {
     Saving saving;
@@ -510,6 +533,40 @@ TEST(NativeFileWriter, AProjectCannotReplaceMediaThatItCopies)
     saving.save.destination = saving.folder.filePath("movie.avi");
     saving.expectError(Failure::Refused, "\"movie.avi\" cannot be replaced", movie);
     EXPECT_EQ(bytesOf(saving.folder.filePath("movie.avi")), "movie");
+}
+
+/// Another name of the destination is the same file.
+TEST(NativeFileWriter, AProjectCannotReplaceAHardLinkOfItsMedia)
+{
+    Saving saving;
+    const auto movie = saving.addFile("movie.avi", "movie");
+    saving.addStored({{.media = movie, .name = "movie.avi"}});
+    std::error_code error;
+    std::filesystem::create_hard_link(
+        motrack::toFilesystemPath(saving.folder.filePath("movie.avi")), motrack::toFilesystemPath(saving.save.destination), error);
+    if (error)
+    {
+        GTEST_SKIP() << "No hard links here: " << error.message();
+    }
+    saving.expectError(Failure::Refused, "\"movie.avi\" cannot be replaced", movie);
+}
+
+/// There, the system takes any two existing files for one.
+TEST(NativeFileWriter, AnExistingProjectCanBeSavedOnADriveWithoutFileIdentities)
+{
+    motrack::detail::hideFileIdentities(true);
+    const auto restore = qScopeGuard([] { motrack::detail::hideFileIdentities(false); });
+    Saving saving;
+    const auto movie = saving.addFile("movie.avi", "movie");
+    saving.addStored({{.media = movie, .name = "movie.avi"}});
+    writeBytes(saving.save.destination, "the project so far");
+    EXPECT_EQ(saving.write().media(), std::vector{recordOf("movie")});
+    // Only the paths tell the files apart. The drive can ignore case.
+    for (const auto* name : {"movie.avi", "./MOVIE.avi"})
+    {
+        saving.save.destination = saving.folder.filePath(name);
+        saving.expectError(Failure::Refused, "\"movie.avi\" cannot be replaced", movie);
+    }
 }
 
 /// The values and times of a document do not depend on where its media is.
@@ -662,6 +719,19 @@ TEST(NativeFileWriter, MediaIsReadASecondTimeOnlyToCompareIt)
     EXPECT_EQ(reads.bytes.value("twin"), 3 * size);
 }
 
+TEST(NativeFileWriter, TheSameFileAsACopyHasTheContentOfTheFirst)
+{
+    Saving saving;
+    const auto bytes = content(BLOCK_SIZE + 5, 1);
+    const auto first = saving.addFile("first.avi", bytes);
+    const auto copy = saving.addFile("copy.avi", bytes);
+    const auto copyAgain = saving.addMedia(saving.save.media.at(static_cast<std::size_t>(copy)));
+    saving.addStored({{.media = first, .name = "a"}, {.media = copy, .name = "b"}, {.media = copyAgain, .name = "c"}});
+    const auto written = saving.write();
+    EXPECT_EQ(written.recordOf(), (std::vector<std::optional<int>>{0, 0, 0}));
+    EXPECT_EQ(written.media(), std::vector{recordOf(bytes)});
+}
+
 TEST(NativeFileWriter, MediaThatWasLeftOutCanComeBack)
 {
     const auto bytes = content(BLOCK_SIZE + 9, 1);
@@ -767,6 +837,19 @@ TEST(NativeFileWriter, TheSessionDecidesWhetherALocalFileIsTheSame)
     saving.expectError(Failure::MediaUncertain, "No index.", a);
     saving.options.checkLocal = {};
     saving.expectError(Failure::Refused, "nothing checks", a);
+}
+
+TEST(NativeFileWriter, ALocalFileWithoutATimeCannotBeChecked)
+{
+    Saving saving;
+    const auto media = saving.addFile("a.avi", "bytes");
+    saving.addStored({{.media = media, .name = "a.avi"}});
+    // The system can say nothing about a file that is not open.
+    saving.writing.openLocal = [](const QString& path)
+    {
+        return std::make_unique<QFile>(path);
+    };
+    saving.expectError(Failure::MediaUncertain, "\"a.avi\" has no time", media);
 }
 
 TEST(NativeFileWriter, ALocalFileThatCannotBeReadStopsTheSave)
@@ -997,6 +1080,20 @@ struct Takeover
         EXPECT_TRUE(file.open(QIODevice::ReadOnly | QIODevice::Unbuffered));
         return motrack::readContainerDirectory(file).media.at(0).dataPosition.value_or(0);
     }
+    /// Changes one byte. The file keeps its time.
+    void damage(int block) const
+    {
+        QFile file(earlier.path());
+        ASSERT_TRUE(file.open(QIODevice::ReadWrite | QIODevice::Unbuffered));
+        const auto time = QFileInfo(file).lastModified();
+        const auto at = position() + (block * BLOCK_SIZE) + 50;
+        ASSERT_TRUE(file.seek(at));
+        char byte = 0;
+        ASSERT_TRUE(file.getChar(&byte));
+        ASSERT_TRUE(file.seek(at));
+        ASSERT_TRUE(file.putChar(static_cast<char>(byte ^ 1)));
+        ASSERT_TRUE(file.setFileTime(time, QFileDevice::FileModificationTime));
+    }
 };
 
 TEST(NativeFileWriter, StoredMediaKeepsItsRecord)
@@ -1012,6 +1109,38 @@ TEST(NativeFileWriter, StoredMediaKeepsItsRecord)
     EXPECT_EQ(saving.openMedia({{.media = 0, .name = {}}}).media.at(0)->readAll(), takeover.bytes);
 }
 
+/// The local file has the right bytes, so nobody needs the damaged ones.
+TEST(NativeFileWriter, AnIntactLocalFileReplacesDamagedStoredMedia)
+{
+    for (const bool storedFirst : {true, false})
+    {
+        for (const bool known : {true, false})
+        {
+            SCOPED_TRACE(testing::Message() << "stored first " << storedFirst << ", damage known " << known);
+            Takeover takeover;
+            takeover.saving.save.media.at(0) = {}; // On Windows, nobody can write to the file while it is open.
+            takeover.damage(1);
+            const auto stored = takeover.open();
+            if (known)
+            {
+                std::ignore = stored->readAll();
+                ASSERT_EQ(stored->failure(), motrack::MediaFailure::Damaged);
+            }
+            Saving saving;
+            const auto addMedia = [&](bool fromProject)
+            {
+                const auto media =
+                    fromProject ? saving.addMedia(motrack::MediaInProject{.media = stored}) : saving.addFile("local.avi", takeover.bytes);
+                saving.addStored({{.media = media, .name = "movie.avi"}});
+            };
+            addMedia(storedFirst);
+            addMedia(!storedFirst);
+            EXPECT_EQ(saving.write().media(), std::vector{recordOf(takeover.bytes)});
+            EXPECT_EQ(saving.openMedia({{.media = 0, .name = {}}}).media.at(0)->readAll(), takeover.bytes);
+        }
+    }
+}
+
 TEST(NativeFileWriter, ADamagedBlockStopsTheSave)
 {
     for (int block = 0; block < 4; ++block)
@@ -1019,18 +1148,7 @@ TEST(NativeFileWriter, ADamagedBlockStopsTheSave)
         SCOPED_TRACE(block);
         Takeover takeover;
         takeover.saving.save.media.at(0) = {}; // On Windows, nobody can write to the file while it is open.
-        {
-            QFile file(takeover.earlier.path());
-            ASSERT_TRUE(file.open(QIODevice::ReadWrite | QIODevice::Unbuffered));
-            const auto time = QFileInfo(file).lastModified();
-            const auto at = takeover.position() + (block * BLOCK_SIZE) + 50;
-            ASSERT_TRUE(file.seek(at));
-            char byte = 0;
-            ASSERT_TRUE(file.getChar(&byte));
-            ASSERT_TRUE(file.seek(at));
-            ASSERT_TRUE(file.putChar(static_cast<char>(byte ^ 1)));
-            ASSERT_TRUE(file.setFileTime(time, QFileDevice::FileModificationTime));
-        }
+        takeover.damage(block);
         takeover.saving.save.media.at(0) = motrack::MediaInProject{.media = takeover.open()};
         // Not even a block before it stays in the new file.
         takeover.saving.expectError(Failure::MediaDamaged, "\"movie.avi\" is damaged", takeover.media);
@@ -1064,6 +1182,26 @@ TEST(NativeFileWriter, StoredMediaThatCannotBeReadIsNotDamaged)
 
     takeover.saving.save.media.at(0) = motrack::MediaInProject{.media = {}};
     takeover.saving.expectError(Failure::Refused, "\"movie.avi\" is not open", takeover.media);
+}
+
+/// It has no checksums, so an equal local file cannot be known.
+TEST(NativeFileWriter, StoredMediaThatNeverOpenedStopsTheSaveFirst)
+{
+    for (const auto& [why, failure] : {std::pair(motrack::MediaFailure::Unreadable, Failure::MediaUnreadable),
+                                       std::pair(motrack::MediaFailure::Damaged, Failure::MediaDamaged)})
+    {
+        Takeover takeover;
+        takeover.saving.save.media.at(0) =
+            motrack::MediaInProject{.media = std::make_shared<motrack::StoredMedia>(qint64{5}, "movie.avi", why)};
+        takeover.saving.addStored({{.media = takeover.saving.addFile("local.avi", "bytes"), .name = "local.avi"}});
+        bool compared = false;
+        takeover.saving.options.progress = [&](qint64, qint64)
+        {
+            compared = true;
+        };
+        takeover.saving.expectError(failure, "\"movie.avi\"", takeover.media);
+        EXPECT_FALSE(compared);
+    }
 }
 
 TEST(NativeFileWriter, StoredMediaWhoseProjectChangedIsNotDamaged)
@@ -1212,8 +1350,32 @@ TEST(NativeFileWriter, EqualNamesGetANumber)
     const auto changed = motrack::storedMediaNames(same);
     EXPECT_EQ(changed[1], same[0]);
     EXPECT_EQ(changed[2].name, "a (2).png");
+    // The extension stays at the end, also if there is nothing else.
+    EXPECT_EQ(namesFor({".png", ".png", "media (2).png", ".PNG"}),
+              (std::vector<std::string>{".png", "media (3).png", "media (2).png", "media (4).PNG"}));
     // As many as a file can have.
     std::ignore = namesFor(std::vector<QString>(5000, "picture.png"));
+}
+
+/// Long names that are equal as soon as they get a number: each number is tried for all of them together, and not again
+/// for each name.
+TEST(NativeFileWriter, ManyLongNamesNeedLittleTime)
+{
+    std::vector<QString> names;
+    constexpr int COUNT = 6000;
+    names.reserve(COUNT + 1);
+    for (int i = 0; i < COUNT; ++i)
+    {
+        // Pairs of equal names. A name without a number keeps these four digits, and one with a number loses them.
+        names.push_back(QString(184, 'x') + QString::number(1000 + (i / 2)) + QString(100, 'y') + ".png");
+    }
+    names.push_back(QString(300'000, 'z') + ".png");
+    QElapsedTimer timer;
+    timer.start();
+    const auto result = namesFor(names);
+    // A search from 1 for each name takes minutes.
+    EXPECT_LT(timer.elapsed(), 20'000);
+    EXPECT_EQ(result.size(), names.size());
 }
 
 TEST(NativeFileWriter, ANameOnlyChangesTheName)
@@ -1313,17 +1475,15 @@ TEST(NativeFileWriter, InputThatBreaksARuleIsRefusedBeforeWriting)
          },
          .reason = "was not left out",
          .media = 1},
-        {.name = "a Tracker file whose temporary copy changed",
+        {.name = "a Tracker file that is not in the archive",
          .change =
              [](Saving& saving)
          {
-             const auto archive = openArchive(multitabPath());
-             const auto path = archive->projectPath("second.trk");
-             QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-             writeBytes(path, bytesOf(path) + "\n");
-             saving.add(memberOf(archive, "second.trk"));
+             auto document = memberOf(openArchive(multitabPath()), "second.trk");
+             document.archiveMember = "absent.trk";
+             saving.add(document);
          },
-         .reason = "temporary copy"},
+         .reason = ""},
         {.name = "a reference to a member with an unsafe name",
          .change =
              [](Saving& saving)
@@ -1364,6 +1524,15 @@ TEST(NativeFileWriter, InputThatBreaksARuleIsRefusedBeforeWriting)
              saving.add(document);
          },
          .reason = "not finite"},
+        {.name = "bindings that a file of this document cannot hold",
+         .change =
+             [](Saving& saving)
+         {
+             auto document = linkedDocument();
+             document.staleBindings = QJsonObject{{"trackOrdinals", QJsonArray{1}}}; // Its bindings are not stale.
+             saving.add(document);
+         },
+         .reason = "an experiment would not reopen"},
         {.name = "times that would not reopen",
          .change =
              [](Saving& saving)
@@ -1574,6 +1743,27 @@ TEST(NativeFileWriter, AnArchiveThatChangedStopsTheSave)
     saving.expectError(Failure::ArchiveUnreadable, "Tracker file");
 }
 
+TEST(NativeFileWriter, AnExtractedTrackerFileMustStillBeTheSame)
+{
+    for (const bool absent : {false, true})
+    {
+        const auto archive = openArchive(multitabPath());
+        Saving saving;
+        saving.add(memberOf(archive, "second.trk"));
+        const auto path = archive->projectPath("second.trk");
+        QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        if (absent)
+        {
+            ASSERT_TRUE(QFile::remove(path));
+        }
+        else
+        {
+            writeBytes(path, bytesOf(path) + "\n");
+        }
+        saving.expectError(Failure::ArchiveUnreadable, "temporary copy of a Tracker file");
+    }
+}
+
 // ---- Failures while writing and checking
 
 TEST(NativeFileWriter, ShortWritesGiveTheSameFile)
@@ -1624,6 +1814,63 @@ TEST(NativeFileWriter, AFailedWriteIsReportedWithItsCause)
             mixed.saving.expectError(output, failure, "The test says no.");
             EXPECT_EQ(output.callsAfterFailure, 0) << "It went on after the error.";
         }
+    }
+}
+
+TEST(NativeFileWriter, AnErrorCountsAlsoIfBytesWereWritten)
+{
+    Mixed mixed;
+    TestFile output(mixed.saving.path());
+    ASSERT_TRUE(output.open(OUTPUT_MODE));
+    output.mostWritten = 100'000;
+    output.errorWithCount = 2;
+    mixed.saving.expectError(output, Failure::WriteFailed, "could not be written");
+    EXPECT_EQ(output.writes, 2) << "It went on after the error.";
+}
+
+/// Also while the new file is read, where the readers would make another error of it.
+TEST(NativeFileWriter, WhatProgressThrowsIsPassedOn)
+{
+    Mixed mixed;
+    mixed.saving.options.readMediaBack = true;
+    int steps = 0;
+    mixed.saving.options.progress = [&](qint64, qint64)
+    {
+        ++steps;
+    };
+    EXPECT_TRUE(mixed.saving.write().mediaReadBack());
+    const int all = steps;
+    ASSERT_GT(all, 10);
+    for (int at = 1; at <= all; ++at)
+    {
+        SCOPED_TRACE(at);
+        mixed.renewStored();
+        QFile::remove(mixed.saving.path());
+        QFile output(mixed.saving.path());
+        ASSERT_TRUE(output.open(OUTPUT_MODE));
+        steps = 0;
+        mixed.saving.options.progress = [&](qint64, qint64)
+        {
+            if (++steps == at)
+            {
+                throw motrack::ProjectError("The callback says no.");
+            }
+        };
+        try
+        {
+            std::ignore = mixed.saving.write(output);
+            ADD_FAILURE() << "It was written.";
+        }
+        catch (const NativeWriteError& error)
+        {
+            ADD_FAILURE() << error.what();
+        }
+        catch (const motrack::ProjectError& error)
+        {
+            EXPECT_STREQ(error.what(), "The callback says no.");
+        }
+        EXPECT_EQ(steps, at);
+        EXPECT_EQ(output.size(), 0);
     }
 }
 
@@ -1916,6 +2163,20 @@ TEST(NativeFileWriter, TheCheckComparesEveryPart)
                 });
 }
 
+/// The documents, the records and the media stay the same. Only which media an experiment shows is another.
+TEST(NativeFileWriter, TheCheckFindsSwappedMedia)
+{
+    Saving saving;
+    const auto a = saving.addFile("a.png", "one picture");
+    const auto b = saving.addFile("b.png", "another picture");
+    saving.addStored({{.media = a, .name = "a.png"}, {.media = b, .name = "b.png"}});
+    saving.writing.written = [&]
+    {
+        changeProject(saving.path(), [](QString& json) { json.replace("[0,1]", "[1,0]"); });
+    };
+    saving.expectError(Failure::CheckFailed, "its experiments");
+}
+
 TEST(NativeFileWriter, TheCheckNeedsTemporarySpaceForArchives)
 {
     Saving saving;
@@ -1979,6 +2240,31 @@ TEST(ContainerWriter, AnEntryHasExactlyItsSize)
     incomplete.write("ab");
     EXPECT_THROW(incomplete.end(), motrack::detail::ContainerWriteError);
 }
+
+#ifdef Q_OS_LINUX
+/// A file with Qt's buffer first writes when it is flushed. This device is always full.
+TEST(ContainerWriter, AFailedFlushIsAnError)
+{
+    QFile file("/dev/full");
+    if (!file.open(QIODevice::WriteOnly))
+    {
+        GTEST_SKIP() << "There is no /dev/full.";
+    }
+    motrack::detail::ContainerWriter writer(file);
+    writer.begin("save", 2);
+    writer.write("ab");
+    writer.end();
+    try
+    {
+        std::ignore = writer.finish();
+        ADD_FAILURE() << "It was written.";
+    }
+    catch (const motrack::detail::ContainerWriteError& error)
+    {
+        EXPECT_TRUE(error.full()) << error.what();
+    }
+}
+#endif
 
 /// Keeps only the writes that are not all zeros, so that a file of many GiB needs no space and little time.
 class SparseFile final : public QFile

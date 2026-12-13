@@ -1825,6 +1825,7 @@ uses the last part of the name, writes `_` for a character that some system refu
 of text and dots and spaces at the end, and writes `_` before the name of a device. A name that is too long loses its
 middle, between whole characters, because its end often has a picture's number. The extension stays. Different media
 entries of one document get different names, also where a system does not distinguish case or Unicode forms: `a (2).png`.
+The extension stays the last part: a second `.png` becomes `media (2).png`.
 Linked references and those into an archive keep version 7's paths and rules, and a save rebases links as today. The name is the hint for
 FFmpeg and Qt's image readers, and the suggestion for **Save the media as a file…**. Two references with the same size
 and digest share one record, also from different experiments, and keep their own names. A record that no document uses
@@ -1842,6 +1843,8 @@ that has the size of another local file, of stored media, or of media that was l
 local files are read only once, for writing. Two paths with the same file identity, size and times are one file and need no
 comparison. Names, sizes and times alone never decide it. The bytes that are written later must give the same record,
 and a file that was only compared must still have its size and time when all media is written. Otherwise, the save stops.
+If a local file and stored media have the same content, the local file's bytes are used, in any order. So a damaged copy in
+the project does not stop a save that also has the intact file.
 
 ### Limits
 
@@ -2019,13 +2022,21 @@ file. Remote media is never downloaded for a copy. It counts as missing.
    check of each local file (`LocalMediaCheck`), without which none is copied. Up to 64 local files stay open from this check
    until they are copied. In a longer image sequence, they are opened again and must have the same size, time and
    identity. After an error, the temporary file is emptied, so that nobody can take it for a project.
+   **What nothing can find:** on a drive without file identities, a local file that was replaced by another one of the
+   same size with the old time. The save then stores the other file, with right checksums.
 3. **Sync the file and check it through the same handle:** the structure, sizes and positions, and that `project.json`
    opens as the state that is saved. On Windows, closing the handle would delete the file. As built, this check uses the
    reader of all sources, so it extracts the archives once more and needs the temporary space for that. Whether the
    media is also read back is an option (`readMediaBack`), and a read from the system's cache does not prove what is on the
-   drive. Measured on Linux (ext4, debug build, data in the cache): a save with one media file of 1 GiB took 5.5 to 6.0 s,
-   and 9.8 to 11.1 s with reading it back. With 20,000 pictures of 20 KB, it took 5.2 and 6.5 s. Without it, the check took
-   less than 0.3 s in both cases.
+   drive. It is off by default. **Step 5b turns it on when the save replaces the only file that holds stored media,** and
+   asks the result for it (`CheckedNativeFile::mediaReadBack`). Measured on Linux (ext4, release build, data in the cache):
+
+   | Media | Without reading back | With reading back |
+   | --- | --- | --- |
+   | One file of 1 GiB | 6.7 s | 12.7 s |
+   | One file of 6 GiB | 54 to 58 s | 80 to 85 s |
+   | 20,000 pictures | 5.0 s | 6.6 s |
+
 4. **This is the last point where the student can cancel.**
 5. **Check that the target is still the file that this project was opened from or last saved to**
    ([#255](https://github.com/mgradwohl/MoTrack/issues/255)): the same checksum, save ID and media records. The

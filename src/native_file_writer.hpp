@@ -106,7 +106,8 @@ struct NativeWriteOptions
     /// checked. The bytes can come from the system's cache, so this does not prove what is on the drive.
     bool readMediaBack = false;
     /// Called on this thread with bytes. `total` never changes, `done` never gets smaller, and both are equal at the end. It counts
-    /// each reading and writing of archives and media, but not `project.json`. It may set the cancellation.
+    /// each reading and writing of archives and media, but not `project.json`. It may set the cancellation. What it throws
+    /// stops the save and is passed on as it is, also a ProjectError.
     std::function<void(qint64 done, qint64 total)> progress;
 };
 
@@ -159,7 +160,7 @@ struct WrittenExperiment
     QUuid id;
     std::vector<std::string> references;                ///< Links relative to the destination, or the stored names.
     std::optional<std::vector<StoredReference>> stored; ///< Here, the index is the one in `CheckedNativeFile::media`.
-    QHash<QString, QString> mediaLocations;             ///< As in `NativeSaveResult`.
+    QHash<QString, QString> mediaLocations;             ///< As in `NativeSaveResult`. Empty for stored media.
 };
 
 namespace detail
@@ -192,6 +193,13 @@ class CheckedNativeFile
         return m_RecordOf;
     }
 
+    /// Whether every block of the media was read again from the new file and matched. Otherwise wrong bytes of media in the
+    /// new file would not be known. A file that replaces the only copy of stored media needs this.
+    [[nodiscard]] bool mediaReadBack() const noexcept
+    {
+        return m_MediaReadBack;
+    }
+
   private:
     friend struct detail::NativeFileAccess;
     CheckedNativeFile() = default;
@@ -200,17 +208,23 @@ class CheckedNativeFile
     std::vector<MediaRecord> m_Media;
     std::vector<WrittenExperiment> m_Experiments;
     std::vector<std::optional<int>> m_RecordOf;
+    bool m_MediaReadBack = false;
 };
 
 /// Writes a version-8 file with a new save ID into `output`, and then opens it through the same handle with the readers of
 /// this build. `output` must be an empty regular file that is open for reading and writing, without Qt's buffer, and that
 /// nobody else uses. Run it on a worker. The memory for media is bounded by one block and the block tables.
 ///
-/// Throws NativeWriteError with the first error, and other exceptions of the callbacks. **After an error the content of
+/// Throws NativeWriteError with the first error, or what a callback threw (see there). **After an error the content of
 /// `output` is undefined.** If anything was written, this tries to empty the file, so that nobody takes it for a project.
 ///
 /// Media is found to be the same only by its content. Local files with the size of other media are read once before
-/// anything is written, unless the file system says that two paths are the same file. All other media is read once.
+/// anything is written, unless the file system says that two paths are the same file. All other media is read once. If a
+/// local file has the same content as stored media, its bytes are used, so damage of the stored media does not matter.
+///
+/// **What nothing can find:** on a drive without file identities, a local file that was replaced by another one of the same
+/// size with the old time. The save then stores the other file, with right checksums. If that happens between the
+/// comparison with equal media and the copy, the digest shows it.
 [[nodiscard]] CheckedNativeFile writeNativeFile(QFileDevice& output,
                                                 const NativeSave& save,
                                                 const NativeWriteOptions& options = {},
@@ -219,8 +233,8 @@ class CheckedNativeFile
 /// The names under which a document stores its media, one for each reference. A name that `isStoredMediaName` accepts
 /// stays as it is. Otherwise only its last part is used, characters that a system refuses become "_", marks for the
 /// direction of text and dots and spaces at the end go, a device name gets "_" at its start, and a long name loses its
-/// middle, but never its extension. Different media gets different names, also where case does not count, by a number at
-/// the end. The result depends only on the input, and is its own result.
+/// middle, but never its extension. Different media gets different names, also where case does not count, by a number
+/// before the extension. The result depends only on the input, and is its own result.
 [[nodiscard]] std::vector<StoredReference> storedMediaNames(std::span<const StoredReference> references);
 
 namespace detail
