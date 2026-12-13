@@ -1067,7 +1067,7 @@ class FileWriter
     /// are checked before anything is written.
     void rehearse()
     {
-        m_Envelope.saveId = QUuid::createUuid();
+        m_Envelope.saveId = m_Writing.saveId.value_or(QUuid::createUuid());
         m_Envelope.view = m_Save.view;
         qint64 digits = 0;
         for (const auto index : m_Stored)

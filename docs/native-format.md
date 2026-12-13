@@ -2063,8 +2063,8 @@ file. Remote media is never downloaded for a copy. It counts as missing.
    have changed the file.
 8. **Confirm the save** ([below](#confirming-a-save)), and let every reader switch to the new file.
 
-**As built (`saveNativeFile`),** steps 1 to 8 are one function for the save worker, without the switch of the readers and
-without the record of [leftovers](#leftovers). It asks nothing: its report says what happened, and a conflict can be passed
+**As built (`saveNativeFile`),** steps 1 to 8 are one function for the save worker, without the switch of the readers. Its
+temporary file is in the record of [leftovers](#leftovers). It asks nothing: its report says what happened, and a conflict can be passed
 back as consent. Each call of the system is behind a small interface (`src/native_replacement_calls.hpp`), so that tests
 can let it fail, or let another program act before and after it. What the design left open:
 
@@ -2094,7 +2094,8 @@ The first error is kept with its cause when it happens. Measured on Linux: after
 #### Drives without these calls
 
 USB sticks with exFAT or FAT are a main use of a portable copy, and nothing is measured there yet. **The writer must
-work on them, and step 5 of the work does not merge before that was tested.** The check in step 1 of a save decides
+work on them.** The maintainer decided on 2026-12-13 that the writer could merge without this test, because no command uses
+it. The test on a USB stick must come before the first command that saves such files (step 8). The check in step 1 of a save decides
 which of these ways is used:
 
 - Without deletion on close, or where it cannot be turned off again, MoTrack uses an ordinary temporary file, with the
@@ -2161,11 +2162,6 @@ to write the folder to the drive, where the system can do that.
 
 ### Leftovers
 
-**Not implemented yet.** Until then, a save whose process is killed leaves its temporary file, and nothing finds it: on
-Linux and macOS always, and on Windows where the drive has no deletion on close, or after it was turned off. A crash during
-step 1 can leave up to two files of 30 bytes, and one between the two steps of a new target without its own rename leaves
-an empty target.
-
 A crash can leave a temporary file of several GB. It has a random name of plain ASCII letters and digits, without the
 project's name. A small record next to the target, `<target name>.motrack-leftover.json`, names the target and lists
 each temporary file with its `saveId`. An entry is written and synced before its temporary file is made, and removed
@@ -2186,6 +2182,54 @@ regular file whose first entry is `save` with the recorded `saveId`, and no othe
 - **Delete…**, which asks again and checks the file again.
 
 The note shows both times and sizes, and never says which file is newer. In every uncertain case, nothing is deleted.
+
+**As built (`saveNativeFile` and `src/native_leftovers.hpp`),** the record, the look and the three actions exist, without
+the note. No command uses them. What the design left open:
+
+- **The record** is JSON with `format` (`MoTrackLeftovers`), `version` (1), `target` and `files`. Each file has `name`,
+  `saveId` and, if it was kept, `kept`. All characters other than plain ASCII are written as `\uXXXX`. A file name is
+  exactly 26 small letters and digits, so it can never be a path. Anything else, an unknown key, more than 64 files or
+  64 KiB, a link or a folder makes the record unusable. Then every save to that target stops, and its error names the file
+  and says that the student can move it to another folder, because it only lists temporary files. The report gives the
+  window the path and the reason.
+- **A record with the name of another target is used,** for example when the student renamed a project together with its
+  record. The next save keeps its entries and writes the new name. This is safe, because each file shows by its `saveId`
+  whose it is, and a running save to the old name is looked for too.
+- **The compact name** is the target's name with `!left` instead of `.motrack`, and not the `!` of paired saves, whose
+  record would block saves.
+- **The order:** the save first reads the record, before any work. It writes the entry after the small files of step 1, and
+  on every drive, also where the system deletes the temporary file by itself. The new record is written to its own
+  temporary file (a random name with `.json`), synced and renamed. An error in syncing the folder does not stop the save.
+  The entry goes after step 8. If that fails, or after a crash, it stays without a file, which does no harm: the next save
+  removes entries whose files are surely gone. The record goes with its last entry.
+- **A running save is recognized by locks,** and never by a process ID alone. The target's lock is held during the whole
+  save. The temporary file also has a lock of its own: `flock` on Linux and macOS, and on Windows it is open without
+  sharing. The system ends both kinds if the process is killed. On Linux and macOS, a file is opened for writing to check
+  its lock, where the user may do that, because NFS needs it. Nothing is written. If a drive has no such lock, its files
+  are uncertain.
+- **The look is in no save's way.** It reads the record and then only checks that there is no lock file of a save. Without
+  one, the saves that wrote the entries are over, and no later save writes to their files. If there is one, the look tries
+  to take the lock for a moment, because a killed save leaves its lock file. Where that is not possible, as in a folder
+  where the user may not write, the files are uncertain. A version-8 save waits up to half a second for the lock. Today's
+  saves do not wait: they can still be refused in the moment in which a leftover is kept or deleted, or in which a look
+  removes the lock file of a killed save.
+- **A record that is in use is tried again** for up to half a second, when it is read and when it is replaced. This happens
+  on Windows, while another MoTrack writes or reads it. After that, the look only says that it is busy, and a save is
+  refused as busy. Neither says that the file should be moved.
+- **A file is complete** if it opens with a right checksum and without any damage. Its media is not read. A file with
+  MoTrack's start and a list of contents that is not valid otherwise was changed by somebody, and is uncertain. An empty
+  file is uncertain too.
+- **Keep** also remembers the time of the file. If size and time are the same, the checksum is not computed again, because
+  that could take a minute at each opening. If only the time differs, it is.
+- **Delete** opens the file so that no other MoTrack can use it, checks it again completely, and then compares size, time
+  and identity once more under the target's lock. Windows deletes the open file itself. On Linux and macOS, another
+  program can still replace the name between this check and the deletion. Without file identities, nothing is deleted.
+- **Open as a copy** holds the file until the copy is saved, so that no other MoTrack deletes it. The entry stays. The
+  window must then call the deletion.
+
+**What stays:** a crash can leave small files that no record names: up to two of 30 bytes from step 1, and one unfinished
+record. A crash between the two steps of a new target without its own rename leaves an empty target. If the student
+renames the target but not its record, nothing finds the file until a project has the old name again.
 
 ### Several experiments
 
@@ -2214,10 +2258,10 @@ the student.
 | 2 | Version 8's envelope and container, with all checks, and protection. No command writes it. The container's reader (2a), the envelope (2b) and the reader of all sources (2c) are done, and so is the protection (2d). No window uses them yet | 1 |
 | 3 | The media source for movies and images, with block checks and damaged media. The source, and the readers that use it (3a), are done. The windows, the worker's switch to a new version, the reuse of the index and the protection are not (3b) | 2 |
 | 4 | #255's [check for today's saves](workspace-sessions.md#files-that-changed) and its question (done) | — |
-| 5 | The writer. No command uses it. The content of a file and its check (5a), the temporary file, the replacement and the confirmation are done. Leftovers, the switch of the readers and the tests on exFAT, FAT, APFS and network drives (5b) are open | 2, 3, 4 |
+| 5 | The writer. No command uses it. The content of a file and its check (5a), the temporary file, the replacement, the confirmation and the record of leftovers are done. The switch of the readers (5b) is open, and so are the tests on APFS and network drives. The test on exFAT and FAT32 must come before step 8 | 2, 3, 4 |
 | 6 | The set of sources in the workspace session ([several experiments](workspace-sessions.md#several-experiments-in-one-motrack-design)). Opening, the membership, closing, saving and copies are done. No window or command uses them yet | 2 |
 | 7 | **Save the media as a file…** (the copy; its command comes with step 8) | 3 |
-| 8 | The commands and texts, with [#469](https://github.com/mgradwohl/MoTrack/issues/469) (motrackWindows) | 5, 6, 7 |
+| 8 | The commands and texts, **only after the writer was tested on a USB stick with exFAT and FAT32,** with [#469](https://github.com/mgradwohl/MoTrack/issues/469) (motrackWindows) | 5, 6, 7 |
 
 ### Tests
 
@@ -2259,7 +2303,8 @@ depend on the drive run on ext4, NTFS and APFS, and not only on `tmpfs`.
 - **Nothing is measured on macOS.** On Linux, the rename during playback is open. A full disk was tried there on `tmpfs`: the
   writer says so, the old file stays, and the temporary file is gone. On Windows, MoTrack's real readers, large files and the rights and
   attributes of the replaced file are open.
-- **Network and cloud folders and power cuts are not tested.** FAT and exFAT must be, before the writer merges. To
+- **Network and cloud folders and power cuts are not tested.** FAT32 and exFAT must be, on a USB stick,
+  before the first command that saves one-file projects (step 8). To
   measure a drive, run `.\tools\drive-test.ps1 E:` on Windows, or `motrack_corpus_probe --drive-report <folder>` on Linux
   and macOS. It prints what each call answers, with the error numbers, and the results of whole saves. It writes only into
   a new folder there, and removes it.

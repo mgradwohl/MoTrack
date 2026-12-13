@@ -2,6 +2,7 @@
 
 #include "local_media_path.hpp"
 #include "native_contents.hpp"
+#include "native_leftover_record.hpp"
 #include "native_replacement_calls.hpp"
 #include "paired_save.hpp"
 #include "save_observation.hpp"
@@ -10,7 +11,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QRandomGenerator>
+#include <QThread>
+#include <QUuid>
 
 #include <algorithm>
 #include <exception>
@@ -38,30 +40,21 @@ using Step = NativeSaveStep;
 /// How often something is tried again that another program can get in the way of.
 constexpr int ATTEMPTS = 3;
 
+/// Another MoTrack can have the target's lock for a moment, when it keeps or deletes a leftover. So a save waits half a second.
+constexpr int LOCK_WAITS = 20;
+constexpr unsigned long LOCK_WAIT_MS = 25;
+
 bool isCancelled(const std::atomic_bool* cancelled)
 {
     return cancelled != nullptr && cancelled->load();
 }
 
-/// Only plain letters and digits, and nothing of the project's name. No device has such a long name.
-QString randomName()
-{
-    constexpr QLatin1StringView CHARACTERS("abcdefghijklmnopqrstuvwxyz0123456789");
-    constexpr int LENGTH = 26;
-    QString name;
-    for (int i = 0; i < LENGTH; ++i)
-    {
-        name += CHARACTERS.at(QRandomGenerator::system()->bounded(static_cast<int>(CHARACTERS.size())));
-    }
-    return name;
-}
-
-/// A new file next to the target. `path` gets its name.
+/// A small new file next to the target, for a moment. `path` gets its name.
 detail::OpenedFile createRandom(ReplacementCalls& calls, const QString& folder, ReplacementCalls::NewFile kind, QString& path)
 {
     for (int attempt = 1;; ++attempt)
     {
-        path = QDir(folder).filePath(randomName());
+        path = QDir(folder).filePath(detail::randomTemporaryName());
         auto file = calls.create(path, kind);
         if (file || file.error().result != CallResult::Exists || attempt == ATTEMPTS)
         {
@@ -233,7 +226,7 @@ class DriveProbe
             {
                 return std::unexpected(refused);
             }
-            auto moved = rename(way, files, QDir(m_Folder).filePath(randomName()), IfExists::Refuse);
+            auto moved = rename(way, files, QDir(m_Folder).filePath(detail::randomTemporaryName()), IfExists::Refuse);
             if (!moved.done())
             {
                 return std::unexpected(moved);
@@ -418,27 +411,42 @@ class NativeSaver
         std::exception_ptr thrown;
         try
         {
-            // It also refuses a protected target and one that an interrupted paired save still needs.
-            withSaveDestinationLock(path,
-                                    m_Cancelled,
-                                    [&](const QString& target)
-                                    {
-                                        locked = true;
-                                        if (!isProject(target)) // The link leads elsewhere by now.
-                                        {
-                                            refuseTarget();
-                                            return;
-                                        }
-                                        try
-                                        {
-                                            saveTo(target);
-                                        }
-                                        catch (...)
-                                        {
-                                            thrown = std::current_exception();
-                                        }
-                                        settle();
-                                    });
+            const auto save = [&](const QString& target)
+            {
+                locked = true;
+                if (!isProject(target)) // The link leads elsewhere by now.
+                {
+                    refuseTarget();
+                    return;
+                }
+                try
+                {
+                    saveTo(target);
+                }
+                catch (...)
+                {
+                    thrown = std::current_exception();
+                }
+                settle();
+                finishRecord();
+            };
+            for (int waits = 0;; ++waits)
+            {
+                try
+                {
+                    // It also refuses a protected target and one that an interrupted paired save still needs.
+                    withSaveDestinationLock(path, m_Cancelled, save);
+                    break;
+                }
+                catch (const SaveDestinationError& error)
+                {
+                    if (locked || error.conflict() != SaveDestinationConflict::Busy || waits == LOCK_WAITS)
+                    {
+                        throw;
+                    }
+                    QThread::msleep(LOCK_WAIT_MS); // The next try notices a cancellation.
+                }
+            }
         }
         catch (const SaveDestinationError& error)
         {
@@ -517,7 +525,7 @@ class NativeSaver
         m_Folder = QFileInfo(m_Path).path();
         m_Place = detail::filePlace(m_Path);
         m_Save.destination = m_Path;
-        if (!goesOn() || !look(m_Cancelled) || !accept() || !findWays() || !goesOn() || !writeTemporary() || !goesOn())
+        if (!goesOn() || !look(m_Cancelled) || !accept() || !checkRecord() || !findWays() || !goesOn() || !writeTemporary() || !goesOn())
         {
             return; // That was the last point where the save can be cancelled.
         }
@@ -671,24 +679,104 @@ class NativeSaver
                 std::ranges::any_of(knownStates(), [](const TargetState& state) { return state.kind == TargetState::Kind::File; }));
     }
 
+    // ---- The record of leftovers. Its entry is on the drive before the temporary file is created.
+
+    bool failRecord(const detail::LeftoverRecordError& error)
+    {
+        if (error.busy)
+        {
+            return goesOn() && refuse(NativeSaveRefusal::Busy, error.message, error.answer);
+        }
+        m_Report.recordProblem = error.unusable;
+        return error.unusable ? refuse(NativeSaveRefusal::Leftovers, error.message, error.answer)
+                              : fail(Step::Record, error.message, error.answer);
+    }
+
+    /// Before any work: a record that cannot be used stops the save.
+    bool checkRecord()
+    {
+        const auto found = detail::readLeftoverRecord(m_Calls, m_Path, m_Cancelled);
+        return found ? true : failRecord(found.error());
+    }
+
+    /// Also removes the entries of files that are surely gone, for example because Windows has deleted them on close.
+    bool record(const QString& name, const QUuid& saveId)
+    {
+        const auto changed = detail::changeLeftoverRecord(
+            m_Calls,
+            m_Path,
+            [&](detail::LeftoverEntries& entries)
+            {
+                std::erase_if(entries,
+                              [this](const detail::LeftoverEntry& entry)
+                              { return m_Calls.present(QDir(m_Folder).filePath(entry.name)) == std::optional(false); });
+                entries.push_back({.name = name, .saveId = saveId});
+            },
+            m_Cancelled);
+        return changed ? true : failRecord(changed.error());
+    }
+
+    /// The entry stays while the file could still be there. An entry without a file does no harm.
+    void finishRecord()
+    {
+        const auto path = detail::leftoverRecordPath(m_Path);
+        if (!m_Recorded.isEmpty() && (m_NameIsForeign || m_Calls.present(QDir(m_Folder).filePath(m_Recorded)) == std::optional(false)))
+        {
+            try
+            {
+                std::ignore = detail::forgetLeftover(m_Calls, m_Path, m_Recorded);
+            }
+            catch (const std::exception&) // NOLINT(bugprone-empty-catch) The save is finished, whatever happens here.
+            {}
+        }
+        m_Report.leftoverRecord = m_Calls.present(path) != std::optional(false) ? path : QString();
+    }
+
+    bool createTemporary()
+    {
+        for (int attempt = 1;; ++attempt)
+        {
+            m_Recorded = detail::randomTemporaryName();
+            m_SaveId = QUuid::createUuid();
+            if (!record(m_Recorded, m_SaveId))
+            {
+                return false;
+            }
+            const auto path = QDir(m_Folder).filePath(m_Recorded);
+            auto file = m_Calls.create(path, {.deletedOnClose = m_Ways.deletesOnClose, .privately = m_Old != nullptr});
+            if (file)
+            {
+                m_Temporary.path = path;
+                m_Temporary.file = std::move(*file);
+                m_Temporary.deletedOnClose = m_Ways.deletesOnClose;
+                // The target's lock shows a running save too. This one also counts if the target has another name by now.
+                std::ignore = m_Calls.claim(*m_Temporary.file);
+                return true;
+            }
+            const bool taken = file.error().result == CallResult::Exists;
+            m_NameIsForeign = taken;
+            if (!taken || attempt == ATTEMPTS)
+            {
+                return fail(Step::Create, "The new project file could not be created.", file.error());
+            }
+            std::ignore = detail::forgetLeftover(m_Calls, m_Path, m_Recorded);
+            m_NameIsForeign = false;
+        }
+    }
+
     bool writeTemporary()
     {
         auto writing = m_Options.writing;
         writing.readMediaBack = writing.readMediaBack || needsMediaReadBack();
-        // **The record of leftovers (the next part of #467) belongs here.** Its entry must be on the drive before the file is
-        // created, so the name must be chosen before. `finish` and `settle` know when the file is gone.
-        auto file =
-            createRandom(m_Calls, m_Folder, {.deletedOnClose = m_Ways.deletesOnClose, .privately = m_Old != nullptr}, m_Temporary.path);
-        if (!file)
+        if (!createTemporary())
         {
-            m_Temporary.path.clear();
-            return fail(Step::Create, "The new project file could not be created.", file.error());
+            return false;
         }
-        m_Temporary.file = std::move(*file);
-        m_Temporary.deletedOnClose = m_Ways.deletesOnClose;
+        auto content = m_Writing;
+        content.saveId = m_SaveId;
         try
         {
-            m_File = detail::writeNativeFile(*m_Temporary.file, m_Save, writing, m_Writing, m_Cancelled);
+            m_File = detail::writeNativeFile(*m_Temporary.file, m_Save, writing, content, m_Cancelled);
         }
         catch (const NativeWriteError& error)
         {
@@ -1164,14 +1252,18 @@ class NativeSaver
         {
             std::ignore = m_Calls.removeByName(m_Temporary.path);
         }
+        // Only while the file is open, another identity shows that the name belongs to somebody else. Some drives can give a
+        // file another one after it was closed.
+        const auto named = own ? localFileIdentity(m_Temporary.path) : std::nullopt;
+        m_NameIsForeign = named && named != own;
         file.reset();
-        const auto now = localFileIdentity(m_Temporary.path);
-        if (!couldBePresent(m_Temporary.path) || (own && now && now != own))
+        if (m_NameIsForeign || !couldBePresent(m_Temporary.path))
         {
             return; // It is gone, or the name belongs to somebody else.
         }
         // From here on, it could be there. So it is reported, also if nobody can say what it is.
-        const bool ours = own ? now == own : !m_Temporary.complete || hasOurContent(m_Temporary.path);
+        const bool ours = (own && localFileIdentity(m_Temporary.path) == own) ||
+                          (m_Temporary.complete ? hasOurContent(m_Temporary.path) : !own.has_value());
         m_Report.temporaryFile = m_Temporary.path;
         m_Report.temporaryComplete = ours && m_Temporary.complete;
         m_Report.temporaryUnchecked = !ours;
@@ -1193,6 +1285,9 @@ class NativeSaver
     TargetReading m_Reading;
     std::optional<TargetState> m_First; ///< What the target was when the save started.
     TemporaryFile m_Temporary;
+    QString m_Recorded; ///< The name in the record. Empty before the first entry.
+    QUuid m_SaveId;
+    bool m_NameIsForeign = false; ///< The file with that name is surely not the one of this save.
     std::optional<CheckedNativeFile> m_File;
     std::optional<int> m_LinksBefore;
     bool m_Synced = false;

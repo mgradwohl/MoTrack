@@ -25,6 +25,8 @@ namespace motrack::test
 enum class Call : std::uint8_t
 {
     Create,
+    Claim,
+    OpenOwn,
     Keep,
     OpenTarget,
     ReadOnly,
@@ -43,7 +45,7 @@ struct CallEvent
 {
     Call call = Call::Create;
     int number = 0; ///< From 1.
-    QString path;   ///< For a rename, the new name. Empty if the call has only an open file.
+    QString path;   ///< For a rename, the new name. For `Sync`, the name with which the file was made. Otherwise empty without a path.
 };
 
 /// The calls of this system, with a hook before and after each one. `answer` can replace a call by what it would say.
@@ -58,6 +60,8 @@ class HookedCalls final : public detail::ReplacementCalls
     std::function<std::optional<detail::CallAnswer>(const CallEvent&)> answer;
     std::function<void(const CallEvent&)> after;
     std::function<void(const QString&)> asked; ///< Before each question whether a name is in use.
+    std::function<void()> paused;              ///< Instead of each wait for a file that is in use.
+    int pauses = 0;
     /// What each call answered, for a report.
     std::function<void(const CallEvent&, const detail::CallAnswer&)> said;
     std::vector<CallEvent> log;
@@ -65,11 +69,12 @@ class HookedCalls final : public detail::ReplacementCalls
     bool keepOnlySaysSo = false; ///< The deletion on close stays on, though the call says that it worked.
     bool noRefusal = false;      ///< There is no rename that must not replace anything.
     detail::CallResult lostAnswer = detail::CallResult::Failed;
-    QString loseAnswerFor;          ///< The first rename to this name works, and says that it failed.
-    bool ignoresRefusal = false;    ///< A rename replaces a file that it should not.
-    int foreignReaders = 0;         ///< They do not let the target be replaced.
-    qint64 spaceInFile = -1;        ///< So many bytes fit into each new file.
-    std::optional<int> madeUpLinks; ///< For the next answers of `links`, and one less each time.
+    QString loseAnswerFor;                      ///< The first rename to this name works, and says that it failed.
+    bool ignoresRefusal = false;                ///< A rename replaces a file that it should not.
+    int foreignReaders = 0;                     ///< They do not let the target be replaced.
+    qint64 spaceInFile = -1;                    ///< So many bytes fit into each new file.
+    std::function<void(const QString&)> closed; ///< With `spaceInFile`: directly after a new file was closed, with its first name.
+    std::optional<int> madeUpLinks;             ///< For the next answers of `links`, and one less each time.
 
     detail::OpenedFile create(const QString& path, NewFile kind) override
     {
@@ -84,6 +89,26 @@ class HookedCalls final : public detail::ReplacementCalls
         {
             result = limited(path, std::move(*result));
         }
+        if (result)
+        {
+            m_CreatedAs[result->get()] = path;
+        }
+        end(event);
+        return result;
+    }
+    detail::CallAnswer claim(QFile& file) override
+    {
+        return run(Call::Claim, {}, [&] { return system().claim(file); });
+    }
+    detail::OpenedFile openOwn(const QString& path, detail::OwnAccess access) override
+    {
+        const auto event = begin(Call::OpenOwn, path);
+        if (auto error = instead(event))
+        {
+            return std::unexpected(*error);
+        }
+        auto result = system().openOwn(path, access);
+        tell(event, result);
         end(event);
         return result;
     }
@@ -143,7 +168,7 @@ class HookedCalls final : public detail::ReplacementCalls
     }
     detail::CallAnswer sync(QFile& file) override
     {
-        return run(Call::Sync, {}, [&] { return system().sync(file); });
+        return run(Call::Sync, m_CreatedAs[&file], [&] { return system().sync(file); });
     }
     detail::CallAnswer rename(QFile& file, const QString& from, const QString& to, detail::IfExists exists) override
     {
@@ -218,6 +243,15 @@ class HookedCalls final : public detail::ReplacementCalls
             asked(path);
         }
         return system().present(path);
+    }
+    /// Without a real wait. The other side acts in `paused`.
+    void pause(int /*milliseconds*/) override
+    {
+        ++pauses;
+        if (paused)
+        {
+            paused();
+        }
     }
     detail::CallAnswer syncFolder(const QString& path) override
     {
@@ -296,8 +330,22 @@ class HookedCalls final : public detail::ReplacementCalls
     class LimitedFile final : public QFile
     {
       public:
-        LimitedFile(const QString& path, std::unique_ptr<QFile> file, qint64 space) : QFile(path), m_File(std::move(file)), m_Space(space)
+        LimitedFile(const QString& path, std::unique_ptr<QFile> file, qint64 space, std::function<void(const QString&)> closed)
+            : QFile(path), m_Path(path), m_File(std::move(file)), m_Space(space), m_Closed(std::move(closed))
         {}
+        ~LimitedFile() override
+        {
+            QFile::close();
+            m_File.reset();
+            if (m_Closed)
+            {
+                m_Closed(m_Path);
+            }
+        }
+        LimitedFile(const LimitedFile&) = delete;
+        LimitedFile& operator=(const LimitedFile&) = delete;
+        LimitedFile(LimitedFile&&) = delete;
+        LimitedFile& operator=(LimitedFile&&) = delete;
 
       protected:
         qint64 writeData(const char* data, qint64 size) override
@@ -312,8 +360,10 @@ class HookedCalls final : public detail::ReplacementCalls
         }
 
       private:
+        QString m_Path;
         std::unique_ptr<QFile> m_File; ///< Owns the handle.
         qint64 m_Space;
+        std::function<void(const QString&)> m_Closed;
     };
 
     static detail::ReplacementCalls& system()
@@ -414,7 +464,7 @@ class HookedCalls final : public detail::ReplacementCalls
     [[nodiscard]] detail::OpenedFile limited(const QString& path, std::unique_ptr<QFile> file) const
     {
         const int descriptor = file->handle();
-        auto result = std::make_unique<LimitedFile>(path, std::move(file), spaceInFile);
+        auto result = std::make_unique<LimitedFile>(path, std::move(file), spaceInFile, closed);
         if (!result->open(descriptor, QIODevice::ReadWrite | QIODevice::Unbuffered, QFileDevice::DontCloseHandle))
         {
             return std::unexpected(failure());
@@ -423,6 +473,7 @@ class HookedCalls final : public detail::ReplacementCalls
     }
 
     NewFiles m_New;
+    std::map<const QFile*, QString> m_CreatedAs; ///< A file that is open by its descriptor does not know its name.
     QString m_Target;
     std::shared_ptr<int> m_OpenTargets = std::make_shared<int>(0);
 };
