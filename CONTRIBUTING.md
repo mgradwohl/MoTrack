@@ -206,9 +206,11 @@ CI installs the [pinned toolchain](#pinned-toolchain) from `tools/toolchain.env`
 Windows, apt.llvm.org's LLVM 23 with GCC 14's libstdc++ on Ubuntu (whose build job also runs
 `tools/check-prereqs.sh --tools-only`), and Apple Clang on macOS. Each contributor-setup job runs
 `setup-dev.sh`, which ends with the full `check-prereqs.sh`, then builds and tests the developer preset.
-The Ubuntu contributor-setup job runs the full C++ formatting and static-analysis checks with LLVM 23 after its
-developer build. It enables and builds the benchmark target before running clang-tidy against
-`build/dev`, with at most two analysis processes. This runs alongside the platform build and Tracker
+The Ubuntu contributor-setup job then checks the C++ formatting with LLVM 23 and builds the benchmarks. Two jobs of
+their own, "Static analysis (1 of 2)" and "(2 of 2)", run clang-tidy. Each checks every second file, with one process
+for each core. They install the toolchain, but build only the files that Qt's moc writes. If they come close to their
+time limit again, use more parts ([#529](https://github.com/mgradwohl/MoTrack/issues/529)), and change the required
+checks of `main` with them. All of this runs alongside the platform build and Tracker
 acceptance jobs, giving each workload its own time budget as the reference corpus grows. The final
 coverage job waits for both the build and contributor-setup matrices to pass before combining reports.
 
@@ -240,7 +242,7 @@ checks, including forks with matching branch names. Main-branch pushes use uniqu
 not canceled by this policy. Required checks still have to pass on the revision being merged.
 
 A pull request into `main` that changes only documentation skips CI's long steps (maintainer decision of
-2026-11-29). The seven required checks still report under their own names. The Ubuntu contributor-setup job still
+2026-11-29). The nine required checks still report under their own names. The Ubuntu contributor-setup job still
 runs the text checks, and it checks the C++ formatting without building anything. In each job,
 `tools/ci_scope.py` compares GitHub's merge of the pull request with `main`. Only the files that the script lists
 count as documentation. A change to any other file, a link or an executable file runs every step, and so does a

@@ -417,10 +417,69 @@ jobs:
           path: reports
       - run: python3 tools/coverage.py check reports/*/coverage.json
         if: steps.scope.outputs.docs_only != 'true'
+  analysis:
+    # Apart from the setup, because clang-tidy alone takes up to 43 minutes on one runner (#529). Each part checks every
+    # second file. Both parts are required checks of main, so change their names there too.
+    name: Static analysis (${{ matrix.part }} of 2)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # tools/ci_scope.py needs the merge commit's parents.
+      - name: Check whether the pull request changes only documentation
+        id: scope
+        run: python3 -I -X utf8 tools/ci_scope.py
+      - name: Restore pinned vcpkg bootstrap
+        if: steps.scope.outputs.docs_only != 'true'
+        id: vcpkg-bootstrap-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            .dev-tools/vcpkg
+            !.dev-tools/vcpkg/buildtrees/**
+            !.dev-tools/vcpkg/packages/**
+            !.dev-tools/vcpkg/installed/**
+            !.dev-tools/vcpkg/downloads/**
+            !.dev-tools/vcpkg/binary-cache/**
+          key: vcpkg-bootstrap-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/media_sdk.py') }}
+      - name: Verify and prepare pinned vcpkg bootstrap
+        if: steps.scope.outputs.docs_only != 'true'
+        shell: bash
+        run: python3 tools/media_sdk.py bootstrap
+      - name: Restore media library binary cache
+        if: steps.scope.outputs.docs_only != 'true'
+        id: media-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .dev-tools/vcpkg-binary-cache
+          key: ffmpeg-sdk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/media_sdk.py') }}
+          restore-keys: ffmpeg-sdk-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install the developer toolchain
+        if: steps.scope.outputs.docs_only != 'true'
+        run: tools/setup-dev.sh
+      - name: Run clang-tidy
+        if: steps.scope.outputs.docs_only != 'true'
+        run: |
+          source tools/dev-env.sh
+          clang-tidy --version
+          cmake --preset dev -DMOTRACK_BUILD_BENCHMARKS=ON
+          # The sources include files that Qt's moc writes. Nothing else of the build is needed.
+          mapfile -t generated < <(ninja -C build/dev -t targets all | sed -n 's/^\([a-z_]*_autogen\): phony$/\1/p')
+          cmake --build --preset dev --target "${generated[@]}"
+          git ls-files -- 'src/*.cpp' 'tests/*.cpp' 'benchmarks/*.cpp' | sort > all-sources.txt
+          awk 'NR % 2 == ${{ matrix.part }} % 2' all-sources.txt > sources.txt
+          echo "$(wc -l < sources.txt) of $(wc -l < all-sources.txt) files on $(nproc) cores"
+          # One worker for each core. The largest files need about 800 MB each, and the runner has 16 GB.
+          tr '\n' '\0' < sources.txt | xargs -0 -n 1 -P "$(nproc)" clang-tidy -p build/dev
   setup:
     name: Contributor setup (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Setup plus the full build and clang-tidy have taken up to 44 minutes on GitHub's runners (#487).
+    # Setup with its build and tests takes 8 to 16 minutes on GitHub's runners (#529).
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -507,15 +566,12 @@ jobs:
         with:
           path: .dev-tools/vcpkg-binary-cache
           key: ${{ steps.media-cache.outputs.cache-primary-key }}
-      - name: Check C++ format and static analysis
+      - name: Check C++ format
         if: runner.os == 'Linux' && steps.scope.outputs.docs_only != 'true'
         run: |
           source tools/dev-env.sh
           clang-format --version
-          clang-tidy --version
+          git ls-files -z -- '*.cpp' '*.hpp' | xargs -0 clang-format --dry-run --Werror
+          # The preset of setup-dev.sh leaves the benchmarks out.
           cmake --preset dev -DMOTRACK_BUILD_BENCHMARKS=ON
           cmake --build --preset dev --parallel "$(nproc)"
-          git ls-files -z -- '*.cpp' '*.hpp' | xargs -0 clang-format --dry-run --Werror
-          # One worker for each core. The largest files need about 800 MB each, and the runner has 16 GB (#529).
-          nproc
-          git ls-files -z -- 'src/*.cpp' 'tests/*.cpp' 'benchmarks/*.cpp' | xargs -0 -n 1 -P "$(nproc)" clang-tidy -p build/dev

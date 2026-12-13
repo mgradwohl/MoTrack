@@ -539,7 +539,7 @@ Labels on the issues show the agent. Order matters, because **students must not 
 | 7 | [#472](https://github.com/mgradwohl/MoTrack/issues/472): allow edits that were refused only because of Tracker | motrackLinux | 6 |
 
 B3.3 and B3.4 continue as planned, except that B3.4b was dropped (maintainer decision of 2026-12-12): the export's save
-checks are not converted to the typed document, because step 6 deletes them. **The seven required CI checks, their names and the 90% coverage gate do not change.**
+checks are not converted to the typed document, because step 6 deletes them. **No required CI check is removed or weakened for this, and the 90% coverage gate does not change.**
 What students can choose, such as copied or linked media by default, is decided by the maintainer in the designs of
 steps 2 and 3.
 
