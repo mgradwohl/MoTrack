@@ -2110,8 +2110,7 @@ WorkspaceDocument detail::decodeNativeDocument(const QJsonObject& input,
     for (const auto& feature : readArray(input.value("requires"), "the required features are not a list."))
     {
         // This build implements no optional feature, so any entry names something only a newer MoTrack can keep valid.
-        throw ProjectError("This project needs a newer MoTrack: it requires the feature \"" +
-                           readString(feature, "a required feature is not a string.") + "\". Open it with that version.");
+        throw missingFeatureError(readString(feature, "a required feature is not a string."));
     }
     WorkspaceDocument result;
     Body body;
