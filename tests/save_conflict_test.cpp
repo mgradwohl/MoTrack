@@ -1,0 +1,1018 @@
+// A save never silently replaces what another window, process or program wrote (#255).
+
+#include "filesystem_path.hpp"
+#include "inspector_input.hpp"
+#include "main_window.hpp"
+#include "protected_originals.hpp"
+#include "reduced_documents.hpp"
+#include "tracker_archive.hpp"
+#include "workspace_input.hpp"
+#include "workspace_window.hpp"
+
+#include <QApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QMessageBox>
+#include <QProcess>
+#include <QPushButton>
+#include <QSignalSpy>
+#include <QStatusBar>
+#include <QTabWidget>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTimer>
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+namespace
+{
+
+using motrack::PairedSaveProgress;
+using motrack::PairedSaveStatus;
+using motrack::SaveOutcome;
+using motrack::TargetChange;
+using motrack::TargetConflict;
+using motrack::TargetState;
+using SaveTarget = motrack::model::SaveTarget;
+using Kind = motrack::TargetState::Kind;
+
+QString fixture(const QString& name)
+{
+    return QString::fromUtf8(MOTRACK_FIXTURES) + "/../corpus/fixtures/linked-images/" + name;
+}
+
+QByteArray bytes(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+
+void put(const QString& path, const QByteArray& data)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size())
+        throw std::runtime_error("Could not write a test file.");
+}
+
+/// Another program changes the file: still the same project, with one byte more.
+void changeOutside(const QString& path)
+{
+    put(path, bytes(path) + '\n');
+}
+
+TargetState fileState(const QString& path)
+{
+    const auto contents = motrack::readFileContents(path);
+    if (!contents)
+        throw std::runtime_error("Could not read a test file.");
+    return {.kind = Kind::File, .contents = *contents};
+}
+
+/// One session with one open source, as a window or another process has it.
+class Session
+{
+  public:
+    explicit Session(const QString& path)
+    {
+        auto input = motrack::prepareWorkspaceInput(path);
+        const auto opened = motrack::adoptWorkspaceInput(model, input);
+        source = opened.source;
+        document = opened.documents.front();
+    }
+
+    void setMass(double mass)
+    {
+        if (!model.history(document).setPointMassValue(model.project(document), 0, mass))
+            throw std::runtime_error("Could not edit the test project.");
+    }
+
+    [[nodiscard]] motrack::WorkspaceSaveRequest begin(std::vector<TargetConflict> consent = {})
+    {
+        auto request = model.beginSave(document, std::move(consent));
+        if (!request)
+            throw std::runtime_error("Expected a free save slot.");
+        return *std::move(request);
+    }
+
+    SaveOutcome native(const QString& path, std::vector<TargetConflict> consent = {})
+    {
+        const auto request = begin(std::move(consent));
+        const auto result = motrack::writeWorkspaceNative(request, path);
+        conflicts = result.conflicts;
+        return model.completeSave(request, path, result);
+    }
+
+    SaveOutcome pair(const QString& path, std::vector<TargetConflict> consent = {}, const motrack::PairedSaveObserver& observer = {})
+    {
+        const auto request = begin(std::move(consent));
+        last = motrack::writeWorkspacePair(request, path, observer);
+        conflicts = last.conflicts;
+        return model.completePairedSave(request, last);
+    }
+
+    SaveOutcome recover()
+    {
+        const auto request = model.beginRecovery(document);
+        if (!request)
+            throw std::runtime_error("Expected an interrupted save.");
+        return model.completeRecovery(*request, motrack::recoverWorkspacePair(*request));
+    }
+
+    [[nodiscard]] bool modified() const
+    {
+        return model.isModified(source);
+    }
+
+    motrack::WorkspaceSession model;
+    QUuid source;
+    QUuid document;
+    std::vector<TargetConflict> conflicts;
+    motrack::PairedSaveResult last;
+};
+
+std::function<void(const QString&)> beforeCheck;
+
+class SaveConflict : public testing::Test
+{
+  protected:
+    void SetUp() override
+    {
+        ASSERT_TRUE(m_Directory.isValid());
+        ASSERT_TRUE(QDir(m_Directory.path()).mkdir("images"));
+        for (const auto& name : QDir(fixture("images")).entryList(QDir::Files))
+            ASSERT_TRUE(QFile::copy(fixture("images/" + name), path("images/" + name)));
+        ASSERT_TRUE(QFile::copy(fixture("linked-images.trk"), path("lab.trk")));
+        ASSERT_TRUE(QFile::copy(fixture("multitab-images.trz"), path("group.trz")));
+    }
+
+    void TearDown() override
+    {
+        motrack::detail::setProtectionObserver(nullptr);
+        beforeCheck = nullptr;
+    }
+
+    [[nodiscard]] QString path(const QString& name) const
+    {
+        return m_Directory.filePath(name);
+    }
+
+    /// A native project in its own file, without a Tracker file beside it.
+    [[nodiscard]] QString project(const QString& name = "lab-native.motrack") const
+    {
+        Session source(path("lab.trk"));
+        if (source.native(path(name)) != SaveOutcome::Saved)
+            throw std::runtime_error("Could not prepare a native project.");
+        return path(name);
+    }
+
+    [[nodiscard]] QString groupProject(const QString& name = "group-native.motrack") const
+    {
+        Session source(path("group.trz"));
+        if (source.native(path(name)) != SaveOutcome::Saved)
+            throw std::runtime_error("Could not prepare a native group.");
+        return path(name);
+    }
+
+    [[nodiscard]] QStringList files() const
+    {
+        return QDir(m_Directory.path()).entryList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot, QDir::Name);
+    }
+
+    [[nodiscard]] static double mass(const QString& native)
+    {
+        return motrack::test::reduced(motrack::readWorkspaceDocument(native).project).pointMasses.front().mass;
+    }
+
+    /// Runs `change` when the writer of `target` starts, which is after its first check and before its last one.
+    static void whileWriting(const QString& target, std::function<void()> change)
+    {
+        beforeCheck = [name = QFileInfo(target).fileName(), change = std::move(change), count = 0](const QString& file) mutable
+        {
+            if (QFileInfo(file).fileName() == name && ++count == 2)
+                change();
+        };
+        motrack::detail::setProtectionObserver(
+            [](motrack::detail::ProtectionStep step, const QString& file)
+            {
+                if (step == motrack::detail::ProtectionStep::Checking)
+                    beforeCheck(file);
+            });
+    }
+
+    static void
+    expectConflict(const Session& session, SaveTarget target, const QString& path, TargetChange change, const TargetState& found)
+    {
+        ASSERT_EQ(session.conflicts.size(), 1U);
+        const auto& conflict = session.conflicts.front();
+        EXPECT_EQ(conflict.target, target);
+        EXPECT_EQ(QFileInfo(conflict.path).fileName(), QFileInfo(path).fileName());
+        EXPECT_EQ(conflict.change, change);
+        EXPECT_EQ(conflict.found, found);
+    }
+
+  private:
+    QTemporaryDir m_Directory;
+};
+
+TEST_F(SaveConflict, TheLaterOfTwoSessionsIsRefusedUntilItAgreesToReplaceWhatWasFound)
+{
+    const auto file = project();
+    Session first(file);
+    Session second(file);
+    first.setMass(11);
+    second.setMass(22);
+    ASSERT_EQ(first.native(file), SaveOutcome::Saved);
+    const auto saved = bytes(file);
+    const auto before = files();
+    EXPECT_EQ(second.native(file), SaveOutcome::Failed);
+    expectConflict(second, SaveTarget::Native, file, TargetChange::Changed, fileState(file));
+    EXPECT_EQ(bytes(file), saved);
+    EXPECT_EQ(files(), before);
+    EXPECT_TRUE(second.modified());
+    EXPECT_EQ(second.model.nativeSavePath(second.source), file);
+    EXPECT_EQ(second.native(file), SaveOutcome::Failed); // Asking again changes nothing.
+
+    // An outdated consent: the first session saved once more meanwhile.
+    const auto outdated = second.conflicts;
+    first.setMass(12);
+    ASSERT_EQ(first.native(file), SaveOutcome::Saved);
+    EXPECT_EQ(second.native(file, outdated), SaveOutcome::Failed);
+    expectConflict(second, SaveTarget::Native, file, TargetChange::Changed, fileState(file));
+    EXPECT_DOUBLE_EQ(mass(file), 12);
+
+    EXPECT_EQ(second.native(file, second.conflicts), SaveOutcome::Saved);
+    EXPECT_FALSE(second.modified());
+    EXPECT_DOUBLE_EQ(mass(file), 22);
+    // Now the first one is the later one. The second one goes on without a question.
+    first.setMass(13);
+    EXPECT_EQ(first.native(file), SaveOutcome::Failed);
+    second.setMass(23);
+    EXPECT_EQ(second.native(file), SaveOutcome::Saved);
+}
+
+TEST_F(SaveConflict, ASaveOfAnotherProcessIsNoticed)
+{
+    const auto file = project();
+    Session session(file);
+    session.setMass(11);
+    QProcess child;
+    child.start(QString::fromUtf8(MOTRACK_CORPUS_PROBE), {"--save-mass", file, "22"});
+    ASSERT_TRUE(child.waitForFinished(30000));
+    ASSERT_EQ(child.exitCode(), 0) << child.readAllStandardError().toStdString();
+    EXPECT_EQ(session.native(file), SaveOutcome::Failed);
+    expectConflict(session, SaveTarget::Native, file, TargetChange::Changed, fileState(file));
+    EXPECT_DOUBLE_EQ(mass(file), 22);
+    EXPECT_TRUE(session.modified());
+}
+
+TEST_F(SaveConflict, ReportsAChangedADeletedAndAnUnreadableFile)
+{
+    for (const bool group : {false, true})
+    {
+        SCOPED_TRACE(group);
+        const auto file = group ? groupProject() : project();
+        Session session(file);
+        session.setMass(5);
+        changeOutside(file);
+        const auto changed = bytes(file);
+        EXPECT_EQ(session.native(file), SaveOutcome::Failed);
+        expectConflict(session, SaveTarget::Native, file, TargetChange::Changed, fileState(file));
+        EXPECT_EQ(bytes(file), changed);
+
+        ASSERT_TRUE(QFile::remove(file));
+        EXPECT_EQ(session.native(file), SaveOutcome::Failed);
+        expectConflict(session, SaveTarget::Native, file, TargetChange::Deleted, {.kind = Kind::Absent});
+        EXPECT_FALSE(QFile::exists(file));
+
+        // A folder cannot be read as a file, also not by an administrator.
+        ASSERT_TRUE(QDir().mkdir(file));
+        EXPECT_EQ(session.native(file), SaveOutcome::Failed);
+        expectConflict(session, SaveTarget::Native, file, TargetChange::Unchecked, {});
+        // Nobody can agree to replace something unknown.
+        EXPECT_EQ(session.native(file, session.conflicts), SaveOutcome::Failed);
+        expectConflict(session, SaveTarget::Native, file, TargetChange::Unchecked, {});
+        EXPECT_TRUE(QFileInfo(file).isDir());
+        ASSERT_TRUE(QDir().rmdir(file));
+
+        EXPECT_TRUE(session.modified());
+        EXPECT_EQ(session.native(file), SaveOutcome::Failed);
+        EXPECT_EQ(session.native(file, session.conflicts), SaveOutcome::Saved); // Agreed: the file is gone.
+        EXPECT_FALSE(session.modified());
+    }
+}
+
+TEST_F(SaveConflict, ARefusedSaveDoesNoWork)
+{
+    const auto file = project();
+    Session session(file);
+    changeOutside(file);
+    bool started = false;
+    whileWriting(file, [&] { started = true; });
+    EXPECT_EQ(session.native(file), SaveOutcome::Failed);
+    EXPECT_FALSE(started);
+    EXPECT_EQ(session.native(file, session.conflicts), SaveOutcome::Saved);
+}
+
+TEST_F(SaveConflict, ComparesAgainDirectlyBeforeTheReplacement)
+{
+    for (const bool group : {false, true})
+    {
+        for (const bool deleted : {false, true})
+        {
+            SCOPED_TRACE(group ? "group" : "document");
+            SCOPED_TRACE(deleted);
+            const auto file = group ? groupProject() : project();
+            Session session(file);
+            session.setMass(5);
+            const auto before = files();
+            whileWriting(file,
+                         [&]
+                         {
+                             if (deleted)
+                                 QFile::remove(file);
+                             else
+                                 put(file, "from another program");
+                         });
+            EXPECT_EQ(session.native(file), SaveOutcome::Failed);
+            motrack::detail::setProtectionObserver(nullptr);
+            ASSERT_EQ(session.conflicts.size(), 1U);
+            EXPECT_EQ(session.conflicts.front().change, deleted ? TargetChange::Deleted : TargetChange::Changed);
+            EXPECT_EQ(bytes(file), deleted ? QByteArray() : QByteArray("from another program"));
+            auto expected = before;
+            if (deleted)
+                expected.removeAll(QFileInfo(file).fileName());
+            EXPECT_EQ(files(), expected);
+            EXPECT_TRUE(session.modified());
+        }
+    }
+}
+
+TEST_F(SaveConflict, AConsentIsOutdatedByAChangeDuringItsOwnSave)
+{
+    const auto file = project();
+    Session session(file);
+    session.setMass(5);
+    changeOutside(file);
+    ASSERT_EQ(session.native(file), SaveOutcome::Failed);
+    whileWriting(file, [&] { changeOutside(file); });
+    EXPECT_EQ(session.native(file, session.conflicts), SaveOutcome::Failed);
+    expectConflict(session, SaveTarget::Native, file, TargetChange::Changed, fileState(file));
+}
+
+TEST_F(SaveConflict, AFileThatCouldNotBeReadWhenItWasOpenedIsUncheckedButCanBeAgreedTo)
+{
+    const auto file = project();
+    auto document = motrack::readWorkspaceDocument(file);
+    motrack::DocumentSession session;
+    session.replace(std::move(document), file, motrack::DocumentSourceKind::Project, motrack::KnownTarget{.path = file, .place = file});
+    const auto save = [&](const std::vector<TargetConflict>& consent)
+    {
+        return motrack::writeNativeDocument(
+            file, session.document, nullptr, {}, {.targets = session.saveCheckpoint().targets, .consent = consent});
+    };
+    const auto refused = save({});
+    ASSERT_EQ(refused.conflicts.size(), 1U);
+    EXPECT_FALSE(refused.saved);
+    EXPECT_EQ(refused.conflicts.front().change, TargetChange::Unchecked);
+    EXPECT_EQ(refused.conflicts.front().found, fileState(file)); // It can be read now, so this is a state to agree to.
+    EXPECT_TRUE(save(refused.conflicts).saved);
+}
+
+TEST_F(SaveConflict, APairChecksBothFilesBeforeItReplacesOne)
+{
+    const auto standard = path("lab.trk");
+    const auto native = path("lab.motrack");
+    for (const bool changeStandard : {false, true})
+    {
+        for (const bool changeNative : {false, true})
+        {
+            if (!changeStandard && !changeNative)
+                continue;
+            SCOPED_TRACE(changeStandard);
+            SCOPED_TRACE(changeNative);
+            Session session(standard);
+            session.setMass(5);
+            ASSERT_EQ(session.pair(standard), SaveOutcome::Saved);
+            session.setMass(6);
+            if (changeStandard)
+                changeOutside(standard);
+            if (changeNative)
+                changeOutside(native);
+            const auto bytesBefore = std::pair(bytes(standard), bytes(native));
+            const auto before = files();
+            EXPECT_EQ(session.pair(standard), SaveOutcome::Failed);
+            EXPECT_EQ(session.last.status, PairedSaveStatus::Failed);
+            const auto conflicts = session.conflicts;
+            ASSERT_EQ(conflicts.size(), (changeStandard ? 1U : 0U) + (changeNative ? 1U : 0U)); // All of them at once.
+            EXPECT_EQ(conflicts.front().target, changeStandard ? SaveTarget::Tracker : SaveTarget::Native);
+            EXPECT_EQ(conflicts.back().target, changeNative ? SaveTarget::Native : SaveTarget::Tracker);
+            EXPECT_EQ(std::pair(bytes(standard), bytes(native)), bytesBefore);
+            EXPECT_EQ(files(), before);
+            EXPECT_TRUE(session.modified());
+            EXPECT_TRUE(session.model.recoveryPath(session.source).isEmpty());
+            if (conflicts.size() == 2)
+            {
+                EXPECT_EQ(session.pair(standard, {conflicts.front()}), SaveOutcome::Failed); // Consent for only one.
+                EXPECT_EQ(session.conflicts.size(), 2U);
+            }
+            EXPECT_EQ(session.pair(standard, conflicts), SaveOutcome::Saved);
+            EXPECT_FALSE(session.modified());
+            EXPECT_DOUBLE_EQ(mass(native), 6);
+        }
+    }
+}
+
+TEST_F(SaveConflict, ASecondWindowCannotReplaceTheFirstPairOfAnImportedProject)
+{
+    for (const QString name : {"lab", "group"})
+    {
+        SCOPED_TRACE(name.toStdString());
+        const auto standard = path(name == "lab" ? "lab.trk" : "group.trz");
+        Session first(standard);
+        Session second(standard);
+        first.setMass(11);
+        second.setMass(22);
+        ASSERT_EQ(first.pair(standard), SaveOutcome::Saved);
+        const auto saved = std::pair(bytes(standard), bytes(path(name + ".motrack")));
+        EXPECT_EQ(second.pair(standard), SaveOutcome::Failed);
+        expectConflict(second, SaveTarget::Tracker, standard, TargetChange::Changed, fileState(standard));
+        EXPECT_EQ(std::pair(bytes(standard), bytes(path(name + ".motrack"))), saved);
+        EXPECT_EQ(second.pair(standard, second.conflicts), SaveOutcome::Saved);
+        EXPECT_EQ(first.pair(standard), SaveOutcome::Failed);
+        EXPECT_EQ(first.conflicts.size(), 2U);
+    }
+}
+
+TEST_F(SaveConflict, AChangeWhileAPairIsPreparedLeavesNoRecordAndNoPreparedFiles)
+{
+    const auto standard = path("lab.trk");
+    const auto native = path("lab.motrack");
+    double edited = 10;
+    using enum PairedSaveProgress;
+    for (const auto moment : {StandardPrepared, NativePrepared, RecoveryRecorded})
+    {
+        for (const auto& target : {standard, native})
+        {
+            for (const int change : {0, 1, 2})
+            {
+                SCOPED_TRACE(static_cast<int>(moment));
+                SCOPED_TRACE(target.toStdString());
+                SCOPED_TRACE(change);
+                Session session(standard);
+                ASSERT_EQ(session.pair(standard), SaveOutcome::Saved);
+                const auto kept = bytes(target);
+                session.setMass(++edited);
+                const auto before = files();
+                const auto disturb = [&](PairedSaveProgress progress)
+                {
+                    if (progress != moment)
+                        return;
+                    QFile::remove(target);
+                    if (change == 1)
+                        put(target, "from another program");
+                    if (change == 2)
+                        QDir().mkdir(target);
+                };
+                EXPECT_EQ(session.pair(standard, {}, disturb), SaveOutcome::Failed);
+                EXPECT_EQ(session.last.status, PairedSaveStatus::Failed);
+                ASSERT_EQ(session.conflicts.size(), 1U);
+                EXPECT_EQ(session.conflicts.front().target, target == standard ? SaveTarget::Tracker : SaveTarget::Native);
+                EXPECT_EQ(session.conflicts.front().change,
+                          change == 0   ? TargetChange::Deleted
+                          : change == 1 ? TargetChange::Changed
+                                        : TargetChange::Unchecked);
+                EXPECT_TRUE(session.modified());
+                EXPECT_TRUE(session.model.recoveryPath(session.source).isEmpty());
+                auto expected = before;
+                if (change != 1)
+                    expected.removeAll(QFileInfo(target).fileName());
+                EXPECT_EQ(files(), expected);
+                if (change == 2)
+                    ASSERT_TRUE(QDir().rmdir(target));
+                put(target, kept);
+                EXPECT_EQ(session.pair(standard), SaveOutcome::Saved); // The known file is back: no question is needed.
+            }
+        }
+    }
+}
+
+TEST_F(SaveConflict, AChangeBetweenTheTwoReplacementsStaysAnInterruptedSave)
+{
+    const auto standard = path("lab.trk");
+    const auto native = path("lab.motrack");
+    Session session(standard);
+    ASSERT_EQ(session.pair(standard), SaveOutcome::Saved);
+    const auto known = bytes(native);
+    session.setMass(6);
+    EXPECT_EQ(session.pair(standard,
+                           {},
+                           [&](auto progress)
+                           {
+                               if (progress == PairedSaveProgress::StandardSaved)
+                                   changeOutside(native);
+                           }),
+              SaveOutcome::Partial);
+    EXPECT_EQ(session.last.status, PairedSaveStatus::RecoveryRequired);
+    EXPECT_TRUE(session.conflicts.empty()); // One file was replaced, so this is no refused save.
+    EXPECT_EQ(session.recover(), SaveOutcome::Partial);
+    put(native, known);
+    EXPECT_EQ(session.recover(), SaveOutcome::Recovered);
+    EXPECT_EQ(session.pair(standard), SaveOutcome::Saved);
+}
+
+TEST_F(SaveConflict, APairWhoseTrackerFileStaysTheSameReplacedNothingUntilItsNativeFileIs)
+{
+    const auto standard = path("lab.trk");
+    const auto native = path("lab.motrack");
+    for (const auto moment : {PairedSaveProgress::RecoveryRecorded, PairedSaveProgress::StandardSaved})
+    {
+        SCOPED_TRACE(static_cast<int>(moment));
+        Session session(standard);
+        ASSERT_EQ(session.pair(standard), SaveOutcome::Saved);
+        const auto same = bytes(standard);
+        ASSERT_EQ(session.pair(standard), SaveOutcome::Saved);
+        ASSERT_EQ(bytes(standard), same);
+        put(native, "not the native file"); // So that it must be replaced, after an agreement.
+        ASSERT_EQ(session.pair(standard), SaveOutcome::Failed);
+        const auto before = files();
+        EXPECT_EQ(session.pair(standard,
+                               session.conflicts,
+                               [&](auto progress)
+                               {
+                                   if (progress == moment)
+                                       changeOutside(native);
+                               }),
+                  SaveOutcome::Failed);
+        EXPECT_FALSE(session.last.standardCurrent);
+        expectConflict(session, SaveTarget::Native, native, TargetChange::Changed, fileState(native));
+        EXPECT_EQ(files(), before);
+        ASSERT_TRUE(QFile::remove(native));
+    }
+}
+
+TEST_F(SaveConflict, SaveTrackerProjectChecksTheNativeFileOfTheSession)
+{
+    const auto native = project("experiment.motrack");
+    const auto standard = path("experiment.trk");
+    Session session(native);
+    session.setMass(6);
+    changeOutside(native);
+    EXPECT_EQ(session.pair(standard), SaveOutcome::Failed);
+    expectConflict(session, SaveTarget::Native, native, TargetChange::Changed, fileState(native));
+    EXPECT_FALSE(QFile::exists(standard));
+    EXPECT_TRUE(session.model.standardSavePath(session.source).isEmpty());
+    EXPECT_EQ(session.pair(standard, session.conflicts), SaveOutcome::Saved);
+    ASSERT_TRUE(QFile::remove(standard));
+    EXPECT_EQ(session.pair(standard), SaveOutcome::Failed);
+    expectConflict(session, SaveTarget::Tracker, standard, TargetChange::Deleted, {.kind = Kind::Absent});
+}
+
+TEST_F(SaveConflict, SavingAgainMovingBetweenPathsAndTouchingFilesAreNoChanges)
+{
+    for (const bool group : {false, true})
+    {
+        SCOPED_TRACE(group);
+        const auto file = group ? groupProject("a.motrack") : project("a.motrack");
+        const auto other = path("b.motrack");
+        Session session(file);
+        session.setMass(5);
+        EXPECT_EQ(session.native(file), SaveOutcome::Saved);
+        EXPECT_EQ(session.native(file), SaveOutcome::Saved);
+        put(file, bytes(file)); // The same content, with a new time.
+        QFile touched(file);
+        ASSERT_TRUE(touched.open(QIODevice::ReadWrite));
+        ASSERT_TRUE(touched.setFileTime(QDateTime::currentDateTime().addDays(-3), QFileDevice::FileModificationTime));
+        touched.close();
+        EXPECT_EQ(session.native(file), SaveOutcome::Saved);
+
+        // Save As over a file that the session does not know, after the question of the file dialog.
+        put(other, "unrelated");
+        EXPECT_EQ(session.native(other), SaveOutcome::Saved);
+        EXPECT_EQ(session.native(other), SaveOutcome::Saved);
+        // The first file is no target any more. What happens to it is no change of a target.
+        ASSERT_TRUE(QFile::remove(file));
+        EXPECT_EQ(session.native(file), SaveOutcome::Saved);
+        changeOutside(other);
+        EXPECT_EQ(session.native(other), SaveOutcome::Saved);
+        // Save As to the current path is checked.
+        changeOutside(other);
+        EXPECT_EQ(session.native(other), SaveOutcome::Failed);
+        ASSERT_TRUE(QFile::remove(other));
+    }
+}
+
+TEST_F(SaveConflict, PairsAndNativeCopiesOfOneSessionAreNoConflicts)
+{
+    for (const QString name : {"lab", "group"})
+    {
+        SCOPED_TRACE(name.toStdString());
+        const QString suffix = name == "lab" ? ".trk" : ".trz";
+        Session session(path(name + suffix));
+        session.setMass(5);
+        EXPECT_EQ(session.pair(path(name + suffix)), SaveOutcome::Saved);
+        EXPECT_EQ(session.pair(path(name + suffix)), SaveOutcome::Saved);
+        EXPECT_EQ(session.pair(path("moved" + suffix)), SaveOutcome::Saved);
+        EXPECT_EQ(session.native(path("copy.motrack")), SaveOutcome::Saved);
+        session.setMass(6);
+        EXPECT_EQ(session.native(path("moved.motrack")), SaveOutcome::Saved);
+        EXPECT_EQ(session.pair(path("moved" + suffix)), SaveOutcome::Saved);
+        EXPECT_EQ(session.pair(path(name + suffix)), SaveOutcome::Saved);
+        EXPECT_FALSE(session.modified());
+    }
+}
+
+TEST_F(SaveConflict, ASaveThatWaitsBehindAnotherOneOfItsSessionSeesWhatThatOneWrote)
+{
+    const auto file = groupProject();
+    Session session(file);
+    session.setMass(5);
+    const auto first = session.begin();
+    session.setMass(6);
+    const auto second = session.begin(); // As from another tab of the group, before the first one has ended.
+    const auto written = motrack::writeWorkspaceNative(first, file);
+    const auto writtenAgain = motrack::writeWorkspaceNative(second, file);
+    EXPECT_TRUE(written.saved);
+    EXPECT_TRUE(writtenAgain.saved);
+    EXPECT_TRUE(writtenAgain.conflicts.empty());
+    EXPECT_EQ(session.model.completeSave(second, file, writtenAgain), SaveOutcome::Saved);
+    EXPECT_EQ(session.model.completeSave(first, file, written), SaveOutcome::Superseded);
+    EXPECT_EQ(session.native(file), SaveOutcome::Saved);
+}
+
+TEST_F(SaveConflict, ARestoredExperimentStillKnowsItsFile)
+{
+    for (const bool group : {false, true})
+    {
+        SCOPED_TRACE(group);
+        const auto file = group ? groupProject() : project();
+        Session session(file);
+        session.setMass(5);
+        ASSERT_EQ(session.native(file), SaveOutcome::Saved);
+        session.setMass(6);
+        session.model.hideDocument(session.document);
+        ASSERT_TRUE(session.model.restoreSavedDocument(session.document));
+        session.setMass(7);
+        EXPECT_EQ(session.native(file), SaveOutcome::Saved);
+        changeOutside(file);
+        EXPECT_EQ(session.native(file), SaveOutcome::Failed);
+    }
+}
+
+TEST_F(SaveConflict, LinksAndOtherSpellingsNameTheSameFile)
+{
+    const auto file = project();
+    ASSERT_TRUE(QDir(path({})).mkdir("sub"));
+    const auto spelled = path("sub/../lab-native.motrack");
+    Session session(spelled);
+    session.setMass(5);
+    EXPECT_EQ(session.native(file), SaveOutcome::Saved);
+    EXPECT_EQ(session.native(spelled), SaveOutcome::Saved);
+    changeOutside(file);
+    EXPECT_EQ(session.native(spelled), SaveOutcome::Failed);
+    EXPECT_EQ(session.native(spelled, session.conflicts), SaveOutcome::Saved);
+
+    // Where names ignore case, another spelling is the same file and must be checked too.
+    const auto upper = path("LAB-NATIVE.motrack");
+    if (QFile::exists(upper))
+    {
+        EXPECT_EQ(session.native(upper), SaveOutcome::Saved);
+        changeOutside(file);
+        EXPECT_EQ(session.native(upper), SaveOutcome::Failed);
+        EXPECT_EQ(session.native(upper, session.conflicts), SaveOutcome::Saved);
+    }
+
+    std::error_code error;
+    const auto link = path("link.motrack");
+    std::filesystem::create_symlink(motrack::toFilesystemPath(file), motrack::toFilesystemPath(link), error);
+    if (error)
+        GTEST_SKIP() << "This system does not allow links: " << error.message();
+    Session linked(link);
+    linked.setMass(6);
+    EXPECT_EQ(linked.native(link), SaveOutcome::Saved);
+    EXPECT_EQ(linked.native(file), SaveOutcome::Saved);
+    EXPECT_EQ(linked.native(link), SaveOutcome::Saved);
+    EXPECT_TRUE(QFileInfo(link).isSymLink());
+    changeOutside(file);
+    EXPECT_EQ(linked.native(link), SaveOutcome::Failed);
+    EXPECT_EQ(linked.native(link, linked.conflicts), SaveOutcome::Saved);
+    // The link leads to another file now, which this session never opened.
+    const auto unrelated = path("unrelated.motrack");
+    put(unrelated, "unrelated");
+    ASSERT_TRUE(QFile::remove(link));
+    std::filesystem::create_symlink(motrack::toFilesystemPath(unrelated), motrack::toFilesystemPath(link), error);
+    ASSERT_FALSE(error);
+    EXPECT_EQ(linked.native(link), SaveOutcome::Failed);
+    EXPECT_EQ(bytes(unrelated), "unrelated");
+}
+
+TEST_F(SaveConflict, ASecondNameOfTheSameFileIsCheckedToo)
+{
+    const auto file = project();
+    const auto second = path("second-name.motrack");
+    std::error_code error;
+    std::filesystem::create_hard_link(motrack::toFilesystemPath(file), motrack::toFilesystemPath(second), error);
+    if (error)
+        GTEST_SKIP() << "This file system has no hard links: " << error.message();
+    Session session(file);
+    changeOutside(second); // In place, so both names still lead to one file.
+    ASSERT_EQ(bytes(file), bytes(second));
+    EXPECT_EQ(session.native(second), SaveOutcome::Failed);
+}
+
+TEST_F(SaveConflict, AConsentIsForOneFile)
+{
+    const TargetState found{.kind = Kind::File, .contents = {.size = 1, .sha256 = "x"}};
+    const TargetConflict conflict{.target = SaveTarget::Native, .path = "/a", .change = TargetChange::Changed, .found = found};
+    EXPECT_TRUE(motrack::consented({}, {}));
+    EXPECT_TRUE(motrack::consented({conflict}, {conflict}));
+    auto other = conflict;
+    other.path = "/b";
+    EXPECT_FALSE(motrack::consented({conflict}, {other}));
+    other = conflict;
+    other.target = SaveTarget::Tracker;
+    EXPECT_FALSE(motrack::consented({conflict}, {other}));
+}
+
+TEST_F(SaveConflict, AnInterruptedSaveOfTheSessionIsNoChangeAfterItWasFinished)
+{
+    using enum PairedSaveProgress;
+    const auto standard = path("lab.trk");
+    for (const auto moment : {RecoveryRecorded, StandardSaved, NativeSaved})
+    {
+        for (const bool byAnother : {false, true})
+        {
+            SCOPED_TRACE(static_cast<int>(moment));
+            SCOPED_TRACE(byAnother);
+            Session session(standard);
+            session.setMass(5);
+            ASSERT_EQ(session.pair(standard), SaveOutcome::Saved);
+            session.setMass(6);
+            ASSERT_EQ(session.pair(standard,
+                                   {},
+                                   [&](auto progress)
+                                   {
+                                       if (progress == moment)
+                                           throw std::runtime_error("Interrupted.");
+                                   }),
+                      SaveOutcome::Partial);
+            if (byAnother)
+                ASSERT_EQ(motrack::recoverPairedDocuments(session.last.recoveryPath).status, PairedSaveStatus::Saved);
+            ASSERT_EQ(session.recover(), SaveOutcome::Recovered);
+            EXPECT_EQ(session.pair(standard), SaveOutcome::Saved);
+            EXPECT_FALSE(session.modified());
+            session.setMass(7);
+            changeOutside(path("lab.motrack"));
+            EXPECT_EQ(session.pair(standard), SaveOutcome::Failed);
+            EXPECT_EQ(session.conflicts.size(), 1U);
+            ASSERT_TRUE(QFile::remove(path("lab.motrack")));
+        }
+    }
+}
+
+TEST_F(SaveConflict, FinishingAnotherSessionsInterruptedSaveDoesNotMakeItsWorkReplaceable)
+{
+    const auto standard = path("lab.trk");
+    Session first(standard);
+    Session second(standard);
+    first.setMass(11);
+    second.setMass(22);
+    ASSERT_EQ(first.pair(standard,
+                         {},
+                         [](auto progress)
+                         {
+                             if (progress == PairedSaveProgress::RecoveryRecorded)
+                                 throw std::runtime_error("Interrupted.");
+                         }),
+              SaveOutcome::Partial);
+    ASSERT_EQ(second.pair(standard), SaveOutcome::Partial);
+    ASSERT_EQ(second.recover(), SaveOutcome::Recovered);
+    EXPECT_EQ(second.pair(standard), SaveOutcome::Failed);
+    expectConflict(second, SaveTarget::Tracker, standard, TargetChange::Changed, fileState(standard));
+    EXPECT_DOUBLE_EQ(mass(path("lab.motrack")), 11);
+}
+
+TEST_F(SaveConflict, AGroupKnowsWhatItsAdoptedDocumentsOpenedAndSaved)
+{
+    const auto file = path("group.trz");
+    for (const int change : {0, 1, 2}) // Nothing, a save of the second member before it joined, or another program.
+    {
+        SCOPED_TRACE(change);
+        const auto archive = std::make_shared<const motrack::TrackerArchive>(motrack::TrackerArchive::open(file));
+        const auto member = [&](const QString& name)
+        {
+            auto document = motrack::importTrackerDocument(archive->projectPath(name));
+            archive->resolveMedia(document.project, name);
+            document.archivePayload = archive;
+            document.archiveMember = name.toStdString();
+            auto session = std::make_unique<motrack::DocumentSession>();
+            session->replace(std::move(document),
+                             file,
+                             motrack::DocumentSourceKind::Project,
+                             motrack::sourceTarget(file, QFileInfo(file).canonicalFilePath(), archive->sourceContents()));
+            return session;
+        };
+        const auto savePair = [&](motrack::DocumentSession& session, const QString& target)
+        {
+            const auto checkpoint = session.saveCheckpoint();
+            const auto result = motrack::writePairedDocuments(target, session.document, file, nullptr, {}, {.targets = checkpoint.targets});
+            return session.completePairedSave(checkpoint, result);
+        };
+        auto first = member("experiment.trk");
+        auto second = member("second.trk");
+        // The first one saves somewhere else before. The group still saves to the archive that was opened.
+        ASSERT_EQ(savePair(*first, path("elsewhere.trz")), SaveOutcome::Saved);
+        motrack::ArchiveGroupSession group;
+        (void)group.promote(first);
+        if (change == 1)
+        {
+            ASSERT_TRUE(second->history.setPointMassValue(second->document.project, 0, 9));
+            ASSERT_EQ(savePair(*second, file), SaveOutcome::Saved);
+        }
+        (void)group.append(second);
+        if (change == 2)
+            changeOutside(file);
+        const auto request = group.prepareSave();
+        const auto result =
+            motrack::writePairedArchiveGroup(file, request.snapshot, nullptr, {}, {.targets = request.checkpoint.group.targets});
+        EXPECT_EQ(group.completePairedSave(request.checkpoint, result), change == 2 ? SaveOutcome::Failed : SaveOutcome::Saved);
+        EXPECT_EQ(result.conflicts.size(), change == 2 ? 1U : 0U);
+    }
+}
+
+TEST_F(SaveConflict, TheRecordedStatesAreTheBytesThatWereReadOrWritten)
+{
+    const auto native = project();
+    const auto group = groupProject();
+    for (const auto& file : {path("lab.trk"), path("group.trz"), native, group})
+    {
+        SCOPED_TRACE(file.toStdString());
+        Session session(file);
+        const auto request = session.begin();
+        const auto* grouped = std::get_if<motrack::ArchiveGroupSession::SaveRequest>(&request.snapshot);
+        const auto targets =
+            grouped ? grouped->checkpoint.group.targets : std::get<motrack::WorkspaceDocumentSnapshot>(request.snapshot).checkpoint.targets;
+        const auto target = file.endsWith(".motrack") ? SaveTarget::Native : SaveTarget::Tracker;
+        const auto place = motrack::detail::filePlace(file);
+        EXPECT_EQ(targets->known(target, file, place), std::vector{fileState(file)});
+        if (target == SaveTarget::Native)
+        {
+            session.setMass(8);
+            const auto edited = session.begin();
+            ASSERT_TRUE(motrack::writeWorkspaceNative(edited, file).saved);
+            EXPECT_EQ(targets->known(target, file, place), std::vector{fileState(file)});
+        }
+    }
+    // A ZIP is opened like an archive, but it is never a target.
+    ASSERT_TRUE(QFile::copy(path("group.trz"), path("group.zip")));
+    Session zip(path("group.zip"));
+    EXPECT_TRUE(zip.model.standardSavePath(zip.source).isEmpty());
+    changeOutside(path("group.zip"));
+    EXPECT_EQ(zip.pair(path("from-zip.trz")), SaveOutcome::Saved);
+}
+
+TEST_F(SaveConflict, ACancelledSaveIsNoConflict)
+{
+    const auto file = project();
+    Session session(file);
+    changeOutside(file);
+    const auto request = session.begin();
+    *request.operation.cancelled = true;
+    EXPECT_ANY_THROW((void)motrack::writeWorkspaceNative(request, file));
+    const std::atomic_bool cancelled{true};
+    EXPECT_EQ(motrack::readTargetState(file, &cancelled).kind, Kind::Unchecked);
+    EXPECT_EQ(motrack::readTargetState(path("missing.motrack")).kind, Kind::Absent);
+    EXPECT_EQ(motrack::readTargetState(path("missing/folder/lab.motrack")).kind, Kind::Absent);
+}
+
+bool openProject(motrack::WorkspaceWindow& window, const QString& path)
+{
+    QSignalSpy opened(window.context().get(), &motrack::WorkspaceContext::inputOpened);
+    return window.openProject(path).has_value() && QTest::qWaitFor([&] { return opened.count() == 1; });
+}
+
+bool editMass(motrack::WorkspaceWindow& window, double mass)
+{
+    auto* tabs = window.findChild<QTabWidget*>("experimentTabs");
+    auto* view = tabs ? dynamic_cast<motrack::MainWindow*>(tabs->currentWidget()) : nullptr;
+    return view && motrack::test::editMass(*view, mass);
+}
+
+/// Answers Save when a window asks whether to close, and Yes when it asks whether to replace a MoTrack companion.
+class AgreeToSave
+{
+  public:
+    AgreeToSave()
+    {
+        QObject::connect(
+            &m_Timer,
+            &QTimer::timeout,
+            []
+            {
+                if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                    dialog->button(dialog->objectName() == "workspaceCloseQuestion" ? QMessageBox::Save : QMessageBox::Yes)->click();
+            });
+        m_Timer.start(1);
+    }
+
+  private:
+    QTimer m_Timer;
+};
+
+TEST_F(SaveConflict, SaveAllAndCloseKeepAWindowWhoseFileChanged)
+{
+    for (const QString name : {"lab-native.motrack", "lab.trk"})
+    {
+        SCOPED_TRACE(name.toStdString());
+        const auto file = name == "lab.trk" ? path(name) : project(name);
+        motrack::WorkspaceWindow first;
+        motrack::WorkspaceWindow second;
+        first.show();
+        second.show();
+        ASSERT_TRUE(openProject(first, file));
+        ASSERT_TRUE(openProject(second, file));
+        ASSERT_TRUE(editMass(first, 11));
+        ASSERT_TRUE(editMass(second, 22));
+        const AgreeToSave answer;
+        ASSERT_TRUE(first.saveAll());
+        const auto saved = bytes(file);
+        EXPECT_FALSE(second.saveAll());
+        const auto message = second.statusBar()->currentMessage();
+        EXPECT_TRUE(message.contains(name + " has changed since it was opened or last saved")) << message.toStdString();
+        EXPECT_TRUE(message.contains("This save replaced no file")) << message.toStdString();
+        const auto source = second.context()->session().sources().front();
+        EXPECT_TRUE(second.context()->session().isModified(source));
+        EXPECT_FALSE(second.closeSource(source));
+        EXPECT_FALSE(second.close());
+        EXPECT_TRUE(second.isVisible());
+        EXPECT_EQ(second.context()->session().sources().size(), 1U);
+        EXPECT_TRUE(second.context()->session().isModified(source));
+        EXPECT_EQ(bytes(file), saved);
+        EXPECT_TRUE(first.saveAll());
+    }
+}
+
+TEST_F(SaveConflict, AnEditorNamesTheFileAndWhatHappenedToIt)
+{
+    const auto native = project();
+    motrack::MainWindow window;
+    ASSERT_TRUE(window.loadProject(native));
+    ASSERT_TRUE(motrack::test::editMass(window, 5));
+    ASSERT_TRUE(window.saveWorkspace(native));
+    ASSERT_TRUE(window.saveWorkspace(native));
+    ASSERT_TRUE(motrack::test::editMass(window, 6));
+    const auto message = [&]
+    {
+        return window.statusBar()->currentMessage();
+    };
+    changeOutside(native);
+    EXPECT_FALSE(window.saveWorkspace(native));
+    EXPECT_TRUE(message().contains("lab-native.motrack has changed since")) << message().toStdString();
+    ASSERT_TRUE(QFile::remove(native));
+    EXPECT_FALSE(window.saveWorkspace(native));
+    EXPECT_TRUE(message().contains("lab-native.motrack was deleted or moved")) << message().toStdString();
+    ASSERT_TRUE(QDir().mkdir(native));
+    EXPECT_FALSE(window.saveWorkspace(native));
+    EXPECT_TRUE(message().contains("could not check whether lab-native.motrack")) << message().toStdString();
+    EXPECT_TRUE(window.isWindowModified());
+    ASSERT_TRUE(window.saveWorkspace(path("kept.motrack")));
+    EXPECT_FALSE(window.isWindowModified());
+
+    ASSERT_TRUE(window.loadProject(path("lab.trk")));
+    ASSERT_TRUE(motrack::test::editMass(window, 7));
+    changeOutside(path("lab.trk"));
+    EXPECT_FALSE(window.saveTrackerProject(path("lab.trk")));
+    EXPECT_TRUE(message().contains("lab.trk has changed since")) << message().toStdString();
+    EXPECT_TRUE(window.isWindowModified());
+    EXPECT_FALSE(QFile::exists(path("lab.motrack")));
+}
+
+TEST_F(SaveConflict, ABoundPairReportsBothFiles)
+{
+    auto input = motrack::prepareWorkspaceInput(path("lab.trk"));
+    auto workspace = std::make_shared<motrack::WorkspaceContext>();
+    const auto opened = motrack::adoptWorkspaceInput(workspace->session(), input);
+    motrack::MainWindow view(workspace, opened.documents.front());
+    ASSERT_TRUE(motrack::test::editMass(view, 5));
+    ASSERT_TRUE(view.saveTrackerProject(path("lab.trk")));
+    ASSERT_TRUE(motrack::test::editMass(view, 6));
+    changeOutside(path("lab.trk"));
+    ASSERT_TRUE(QFile::remove(path("lab.motrack")));
+    EXPECT_FALSE(view.saveTrackerProject(path("lab.trk")));
+    const auto message = view.statusBar()->currentMessage();
+    EXPECT_TRUE(message.contains("lab.trk has changed since")) << message.toStdString();
+    EXPECT_TRUE(message.contains("lab.motrack was deleted or moved")) << message.toStdString();
+    EXPECT_TRUE(view.isWindowModified());
+}
+
+} // namespace

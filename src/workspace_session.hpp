@@ -60,6 +60,8 @@ struct WorkspaceSaveRequest
 {
     WorkspaceOperation operation;
     std::variant<WorkspaceDocumentSnapshot, ArchiveGroupSession::SaveRequest> snapshot;
+    /// The conflicts of an earlier refused save that the user agreed to replace (TargetConflict::found).
+    std::vector<TargetConflict> consent = {};
 };
 
 struct WorkspaceRecoveryRequest
@@ -153,7 +155,8 @@ class WorkspaceSession
     /// At most two pending save/recovery operations across this workspace; busy returns nullopt
     /// before copying models. Capture only when ready to dispatch. Every request needs a completion,
     /// including failed/cancelled work, so its source cannot be destroyed while a write is outstanding.
-    [[nodiscard]] std::optional<WorkspaceSaveRequest> beginSave(QUuid document);
+    /// `consent`: the `conflicts` of the save that this one repeats, after the user agreed to replace those files.
+    [[nodiscard]] std::optional<WorkspaceSaveRequest> beginSave(QUuid document, std::vector<TargetConflict> consent = {});
     [[nodiscard]] std::optional<WorkspaceRecoveryRequest> beginRecovery(QUuid document);
     [[nodiscard]] SaveOutcome completeSave(const WorkspaceSaveRequest& request, const QString& destination, const NativeSaveResult& result);
     [[nodiscard]] SaveOutcome completePairedSave(const WorkspaceSaveRequest& request, const PairedSaveResult& result);

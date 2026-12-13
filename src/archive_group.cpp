@@ -218,7 +218,10 @@ void requireReopens(const QByteArray& bytes, const ArchiveGroup& group, const st
 
 } // namespace
 
-void writeArchiveGroup(const QString& path, const ArchiveGroup& group, const std::atomic_bool* cancelled)
+FileContents writeArchiveGroup(const QString& path,
+                               const ArchiveGroup& group,
+                               const std::atomic_bool* cancelled,
+                               const std::function<void()>& beforeReplacement)
 {
     validateMembership(group, cancelled);
     QJsonObject output{{"format", "MoTrack"},
@@ -250,7 +253,7 @@ void writeArchiveGroup(const QString& path, const ArchiveGroup& group, const std
     const auto bytes = detail::sealNativeJson(detail::nativeJson(output), group.archive.get(), cancelled);
     requireReopens(bytes, group, cancelled);
     checkCancellation(cancelled);
-    writeWorkspaceStorage(path, bytes, group.archive, cancelled);
+    return writeWorkspaceStorage(path, bytes, group.archive, cancelled, beforeCommit(beforeReplacement));
 }
 
 } // namespace motrack

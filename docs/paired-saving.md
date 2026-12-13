@@ -22,7 +22,9 @@ The standard file remains usable by Tracker without reading the companion.
 
 1. Resolve the existing physical destination directory; reject output-file aliases, colliding
    destinations, media/source-payload overwrites and an unresolved prior save for the same stem.
-2. Acquire a cooperative per-stem lock. Capture bounded content fingerprints of existing outputs.
+2. Acquire a cooperative per-stem lock. Capture bounded content fingerprints of existing outputs. If the session
+   knows an output and it [changed](workspace-sessions.md#files-that-changed), refuse the save. A change that is
+   noticed later, but before the first replacement, also refuses it and removes its recovery record.
 3. Prepare both complete outputs in private temporary files in the destination directory. Keeping
    their parent equal to the final parent preserves relative linked-media paths. Rebase a native
    snapshot through the same adapter used by ordinary native Save. Validate both staged outputs.

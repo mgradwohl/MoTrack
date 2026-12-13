@@ -619,6 +619,11 @@ QString TrackerArchive::sourcePath() const
     return m_SourceDirectory.filePath("source.trz");
 }
 
+FileContents TrackerArchive::sourceContents() const
+{
+    return {.size = QFileInfo(sourcePath()).size(), .sha256 = sourceDigest()};
+}
+
 const QByteArray& TrackerArchive::sourceDigest() const
 {
     return m_SourceDigest;

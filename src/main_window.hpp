@@ -149,6 +149,8 @@ class MainWindow final : public QMainWindow
     bool chooseArchivePath();
     bool saveTrackerWithRecoveryPrompt(const QString& path);
     void finishSaving();
+    /// Why a save was refused that would have replaced files changed by somebody else (#255); empty without one.
+    [[nodiscard]] static QString changedTargets(const std::vector<TargetConflict>& conflicts);
     /// `withheld`: tracks with lost data that the file leaves out, which only the window can report.
     bool saveCsv(const QString& path, const std::string& csv, int withheld = 0);
     /// Brings every view to the live document. After an undo or redo, `replayed` is what the step affected, so that a

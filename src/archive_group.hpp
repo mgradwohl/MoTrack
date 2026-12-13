@@ -5,6 +5,7 @@
 #include <QUuid>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -41,6 +42,11 @@ void validateArchiveGroupMembership(const ArchiveGroup& group);
 [[nodiscard]] ArchiveGroup readArchiveGroup(const QString& path, const std::atomic_bool* cancelled = nullptr);
 /// Atomically write every retained member, including records without a visible tab.
 /// Low-level snapshot storage only; coordinated live-session saving is a separate layer.
-void writeArchiveGroup(const QString& path, const ArchiveGroup& group, const std::atomic_bool* cancelled = nullptr);
+/// `beforeReplacement` runs on this thread when the new file is complete. If it throws, nothing is replaced.
+/// Returns what was written, from the bytes themselves and not from reading the file again.
+FileContents writeArchiveGroup(const QString& path,
+                               const ArchiveGroup& group,
+                               const std::atomic_bool* cancelled = nullptr,
+                               const std::function<void()>& beforeReplacement = {});
 
 } // namespace motrack

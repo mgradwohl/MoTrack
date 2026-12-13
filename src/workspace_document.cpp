@@ -872,11 +872,15 @@ void rebaseWorkspaceMedia(WorkspaceDocument& document, const QString& sourcePath
     }
 }
 
-void writeWorkspaceDocument(const QString& path, const WorkspaceDocument& document, const std::atomic_bool* cancelled)
+FileContents writeWorkspaceDocument(const QString& path,
+                                    const WorkspaceDocument& document,
+                                    const std::atomic_bool* cancelled,
+                                    const std::function<void()>& beforeReplacement)
 {
     if (cancelled && *cancelled)
         throw ProjectError("Project save canceled.");
-    writeWorkspaceStorage(path, detail::encodeWorkspaceFile(document, cancelled), document.archivePayload, cancelled);
+    return writeWorkspaceStorage(
+        path, detail::encodeWorkspaceFile(document, cancelled), document.archivePayload, cancelled, beforeCommit(beforeReplacement));
 }
 
 namespace

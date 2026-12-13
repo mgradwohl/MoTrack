@@ -313,7 +313,9 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
         const auto refusal =
             result.refusal ? LostDataText::refusedDestination(*result.refusal, path) : LostDataText::pairedRefusal(result.pair);
         statusBar()->showMessage(
-            !refusal.isEmpty() ? refusal
+            !refusal.isEmpty()                 ? refusal
+            : !result.native.conflicts.empty() ? changedTargets(result.native.conflicts)
+            : !result.pair.conflicts.empty()   ? changedTargets(result.pair.conflicts)
             : result.conflict == SaveDestinationConflict::PendingRecovery
                 ? tr("An interrupted paired save needs recovery. Use Save Tracker project for this destination, or save a copy elsewhere.")
             : result.conflict == SaveDestinationConflict::Busy

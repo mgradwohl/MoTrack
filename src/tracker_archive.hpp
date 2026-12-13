@@ -2,6 +2,7 @@
 
 #include "legacy_project.hpp"
 #include "model/tracker_document.hpp"
+#include "protected_originals.hpp"
 
 #include <QByteArray>
 #include <QHash>
@@ -78,6 +79,8 @@ class TrackerArchive
     [[nodiscard]] QString sourcePath() const;
     /// Immutable SHA-256 of the exact compressed bytes captured at import.
     [[nodiscard]] const QByteArray& sourceDigest() const;
+    /// Its size with that digest: the bytes of the original file that were read, also if the file changed since.
+    [[nodiscard]] FileContents sourceContents() const;
     /// Archive-order names of members skipped because their names are unsafe. They are never extracted;
     /// their bytes stay in the source snapshot, and standard saves copy them except omittedOnSave().
     [[nodiscard]] const QStringList& skippedMembers() const;

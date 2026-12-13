@@ -322,14 +322,28 @@ bool holdsStorage(const QString& path, const WorkspaceStorage& storage, const st
     return input.open(QIODevice::ReadOnly) && input.read(storage.json.size() + 1) == storage.json;
 }
 
+/// The new file, and the checksum of what was written to it. libarchive writes a stored ZIP from front to back.
+struct HashedOutput
+{
+    QSaveFile& file;
+    QCryptographicHash hash{QCryptographicHash::Sha256};
+    qint64 size = 0;
+};
+
 la_ssize_t writeBlock(archive*, void* context, const void* data, std::size_t size)
 {
     if (!std::in_range<qint64>(size))
     {
         return -1;
     }
-    auto& output = *static_cast<QSaveFile*>(context);
-    return static_cast<la_ssize_t>(output.write(static_cast<const char*>(data), static_cast<qint64>(size)));
+    auto& output = *static_cast<HashedOutput*>(context);
+    const auto written = output.file.write(static_cast<const char*>(data), static_cast<qint64>(size));
+    if (written > 0)
+    {
+        output.hash.addData(QByteArrayView(static_cast<const char*>(data), written));
+        output.size += written;
+    }
+    return static_cast<la_ssize_t>(written);
 }
 
 void writeMember(archive* writer,
@@ -492,11 +506,22 @@ protectWorkspaceStorage(const QString& path, const WorkspaceStorage& storage, co
     return original;
 }
 
-void writeWorkspaceStorage(const QString& path,
-                           const QByteArray& json,
-                           const std::shared_ptr<const TrackerArchive>& source,
-                           const std::atomic_bool* cancelled,
-                           const std::function<void(WorkspaceWriteProgress)>& progress)
+std::function<void(WorkspaceWriteProgress)> beforeCommit(std::function<void()> beforeReplacement)
+{
+    if (!beforeReplacement)
+        return {};
+    return [call = std::move(beforeReplacement)](WorkspaceWriteProgress progress)
+    {
+        if (progress == WorkspaceWriteProgress::ReadyToCommit)
+            call();
+    };
+}
+
+FileContents writeWorkspaceStorage(const QString& path,
+                                   const QByteArray& json,
+                                   const std::shared_ptr<const TrackerArchive>& source,
+                                   const std::atomic_bool* cancelled,
+                                   const std::function<void(WorkspaceWriteProgress)>& progress)
 {
     require((!cancelled || !*cancelled) && json.size() <= MAX_WORKSPACE_JSON_BYTES);
     const auto destination = source ? externalArchiveDestination(path, *source) : path;
@@ -509,7 +534,7 @@ void writeWorkspaceStorage(const QString& path,
             progress(WorkspaceWriteProgress::ReadyToCommit);
         const ReplacementPermit permit(destination, cancelled);
         require((!cancelled || !*cancelled) && output.commit());
-        return;
+        return {.size = json.size(), .sha256 = QCryptographicHash::hash(json, QCryptographicHash::Sha256)};
     }
     require(!QFileInfo(source->sourcePath()).isSymLink());
     QFile payload(source->sourcePath());
@@ -521,10 +546,11 @@ void writeWorkspaceStorage(const QString& path,
     // hdrcharset needs a UTF-8 thread LC_CTYPE on POSIX (MoTrack's libarchive has no iconv); on Windows it is
     // what sets the UTF-8 flag. The locale scope outlives the writer.
     const ScopedUtf8ThreadLocale utf8Names;
+    HashedOutput hashed{.file = output};
     std::unique_ptr<archive, decltype(&archive_write_free)> writer(archive_write_new(), &archive_write_free);
     require(writer && archive_write_set_format_zip(writer.get()) == ARCHIVE_OK &&
             archive_write_set_options(writer.get(), "zip:compression=store,zip:hdrcharset=UTF-8") == ARCHIVE_OK &&
-            archive_write_open(writer.get(), &output, nullptr, &writeBlock, nullptr) == ARCHIVE_OK);
+            archive_write_open(writer.get(), &hashed, nullptr, &writeBlock, nullptr) == ARCHIVE_OK);
     writeMember(writer.get(), "project.json", metadata, json.size(), cancelled, progress);
     writeMember(writer.get(), "tracker/source.trz", payload, payloadSize, cancelled, progress, source->sourceDigest());
     require(archive_write_close(writer.get()) == ARCHIVE_OK);
@@ -533,6 +559,7 @@ void writeWorkspaceStorage(const QString& path,
         progress(WorkspaceWriteProgress::ReadyToCommit);
     const ReplacementPermit permit(destination, cancelled);
     require((!cancelled || !*cancelled) && output.commit());
+    return {.size = hashed.size, .sha256 = hashed.hash.result()};
 }
 
 } // namespace motrack
