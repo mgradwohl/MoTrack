@@ -886,6 +886,15 @@ TEST(StoredMedia, ADamagedRecordNeverGivesOtherMedia)
     }
 }
 
+/// The record of media that could not be read when the project opened is right, so another try finds the media.
+TEST(StoredMedia, MediaThatCouldNotBeReadIsLookedUpAgain)
+{
+    Project project;
+    ASSERT_NO_FATAL_FAILURE(writeProject(project, {{.name = "media", .bytes = "bytes"}}));
+    project.media[0].record.damage = motrack::MediaDamage::Unreadable;
+    EXPECT_EQ(project.open(0)->readAll(), "bytes");
+}
+
 TEST(StoredMedia, OneFailedReadWhileOpeningIsNeverDamage)
 {
     Project project;

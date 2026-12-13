@@ -1860,7 +1860,8 @@ apply to it, and `AVSEEK_SIZE` is its length. No read or seek can leave it. As b
   (size and digest) is in the new version, it is opened there, and the frame number, time and selection stay. Otherwise
   the window says that the file changed, and nothing continues by itself. The same applies if the file is now of another
   kind, for example of version 7, or changes while it is opened. Media whose own record is damaged is never looked up,
-  because its digest can be the one of other media.
+  because its digest can be the one of other media. It gives "damaged" even if another project is in this place now, and
+  the save ID that comes with the result tells the two cases apart.
 - **An error from the system is not damage.** If a read fails while the file is opened, also of one media file's local
   header or descriptor, the result is "could not be read", and the file is not protected. Another try can succeed.
 - **Each block is checked before FFmpeg or Qt gets any of its bytes.** The last few checked blocks are kept for one
@@ -1917,13 +1918,18 @@ hexadecimal, damages only its media, and a wrong SHA-256 of an archive only its 
 opens on its own:
 
 - A document that version 7 would refuse, also for a `requires` entry, one whose `stored` has a wrong count or index, or
-  an archive that cannot be read, stops only its source. So does an unknown key in a source or member, or a wrong or
+  an archive that is damaged, stops only its source. So does an unknown key in a source or member, or a wrong or
   repeated member name. The others open, and the window names the one that did not, and why.
 - If the checksum does not match, every document is treated as [unverified](#checksum), because the checksum cannot say
   what changed. An archive whose SHA-256 differs from its record marks only its source.
-- **While a source did not open, the file is protected like any [damaged original](#missing-data) and cannot be saved
-  over.** The experiments that opened can be saved to another file. The window says which ones are not in it.
+- **While a source did not open for such a reason, the file is protected like any [damaged original](#missing-data) and
+  cannot be saved over.** The experiments that opened can be saved to another file. The window says which ones are not
+  in it.
 - [Damaged media](#damaged-media) is not a damaged source.
+- **An archive or media file whose local header or descriptor the system could not read is not damaged.** The reader
+  reports it as "could not be read" (`SourceProblem::Kind::Unreadable`, `MediaDamage::Unreadable`). Its source or media
+  stays stopped, but the file is not protected because of it. No file is written from this state, also not without that
+  media, because opening the project again can succeed.
 
 **Protection must not read gigabytes.** Version 7 reads a protected file three more times. For version 8, the protection
 covers the directory, `project.json` and the archives in this way, and the media only by its records. A destination that
