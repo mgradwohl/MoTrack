@@ -200,18 +200,22 @@ MediaRecord readMediaRecord(const QJsonValue& value, const std::atomic_bool* can
     record.size = readSize(object.value("size"), "the size of a media file is not valid.");
     require(object.value("blockSize").toDouble() == static_cast<double>(MEDIA_BLOCK_BYTES),
             "the block size of a media file is not supported.");
-    record.digest = bytesOfHex(readString(object.value("digest"), "the digest of a media file is not a string."), MEDIA_HASH_BYTES);
     record.missing = object.contains("missing");
+    const auto digest = object.value("digest");
+    // The digest of media that was left out can be unknown, because the damage was in the digest.
+    if (!record.missing || !digest.isNull())
+    {
+        record.digest = bytesOfHex(readString(digest, "the digest of a media file is not a string."), MEDIA_HASH_BYTES);
+    }
     require(!record.missing || object.value("missing").toBool(), "the mark of a media file that was left out is not valid.");
     require(!record.missing || !object.contains("blocks"), "a media file that was left out has a block table.");
-    bool valid = !record.digest.isEmpty();
-    if (!record.missing)
+    if (record.missing)
     {
-        const auto digits = readString(object.value("blocks"), "the block table of a media file is not a string.");
-        record.blocks = bytesOfHex(digits, mediaBlockCount(record.size) * MEDIA_HASH_BYTES);
-        valid = valid && !record.blocks.isEmpty() && mediaDigest(record.size, record.blocks, cancelled) == record.digest;
+        return record; // Nothing of it is left to be damaged.
     }
-    if (!valid)
+    record.blocks = bytesOfHex(readString(object.value("blocks"), "the block table of a media file is not a string."),
+                               mediaBlockCount(record.size) * MEDIA_HASH_BYTES);
+    if (record.digest.isEmpty() || record.blocks.isEmpty() || mediaDigest(record.size, record.blocks, cancelled) != record.digest)
     {
         record.damage = MediaDamage::Record;
         record.blocks.clear();
@@ -231,8 +235,8 @@ std::vector<MediaRecord> readMedia(const QJsonValue& value, const std::atomic_bo
         requireRunning(cancelled);
         auto record = readMediaRecord(entry, cancelled);
         // A wrong digest can look like the one of another file. It damages only its own media.
-        require(record.damage != MediaDamage::None || identities.emplace(record.size, record.digest).second,
-                "two media records are for the same file.");
+        const bool known = record.damage == MediaDamage::None && !record.digest.isEmpty();
+        require(!known || identities.emplace(record.size, record.digest).second, "two media records are for the same file.");
         result.push_back(std::move(record));
     }
     return result;
@@ -521,6 +525,10 @@ QJsonObject mediaObject(const MediaRecord& record)
     QJsonObject object{{"size", QString::number(record.size)}, {"blockSize", MEDIA_BLOCK_BYTES}, {"digest", hexText(record.digest)}};
     if (record.missing)
     {
+        if (record.digest.isEmpty())
+        {
+            object.insert("digest", QJsonValue::Null);
+        }
         object.insert("missing", true);
     }
     else

@@ -599,7 +599,6 @@ TEST(NativeEnvelope, WrongMediaDamagesOnlyItself)
     };
     check({"media.0.digest", almostDigits(digest)}, 0);
     check({"media.0.blocks", almostDigits(table)}, 0);
-    check({"media.1.digest", digest.left(63)}, 1); // It was left out, and now nothing can identify it.
 
     // A digest that looks like the one of another file with the same size.
     auto envelope = sample();
@@ -626,6 +625,26 @@ TEST(NativeEnvelope, WrongMediaDamagesOnlyItself)
     // With both, the record's damage is the one that matters, because no block can be checked.
     const auto both = motrack::readNativeEnvelope(sampleWith({{"media.0.digest", otherDigest}}), directory);
     EXPECT_EQ(both.envelope.media[0].damage, MediaDamage::Record);
+}
+
+TEST(NativeEnvelope, MediaThatWasLeftOutCanHaveAnUnknownDigest)
+{
+    // The damage was in the digest. New work can still be saved, with this record.
+    for (const QJsonValue& digest : {QJsonValue(QJsonValue::Null), QJsonValue(""), QJsonValue(QString(64, 'g'))})
+    {
+        auto expected = sample();
+        expected.media[1].digest.clear();
+        const auto contents = readSample(sampleWith({{"media.1.digest", digest}}));
+        EXPECT_TRUE(contents.envelope == expected) << digest.toString().toStdString();
+        EXPECT_TRUE(motrack::writeNativeEnvelope(contents.envelope).contains(R"("digest":null,"missing":true)"));
+        expectRoundTrip(contents.envelope);
+    }
+    // Two of them can be different media.
+    auto two = sample();
+    two.media[1].digest.clear();
+    two.media.push_back(two.media[1]);
+    two.sources.front().experiments.front().stored->push_back(2);
+    expectRoundTrip(two);
 }
 
 TEST(NativeEnvelope, TheDirectoryMustHaveTheSameContent)
@@ -758,7 +777,8 @@ TEST(NativeEnvelope, TheWriterRefusesWhatBreaksARule)
     // What would be read back as something else.
     check([](auto& envelope) { envelope.media[0].digest = sha256("other"); }, NOT_EQUAL);
     check([](auto& envelope) { envelope.media[0].blocks.chop(32); }, NOT_EQUAL);
-    check([](auto& envelope) { envelope.media[1].digest.clear(); }, NOT_EQUAL);
+    check([](auto& envelope) { envelope.media[0].digest.clear(); }, NOT_EQUAL);
+    check([](auto& envelope) { envelope.media[1].digest.chop(1); }, NOT_EQUAL);
     check([](auto& envelope) { envelope.media[1].blocks = sha256("video"); }, NOT_EQUAL);
     check([](auto& envelope) { envelope.sources[0].experiments[0].member = "a.trk"; }, NOT_EQUAL);
     check([](auto& envelope) { envelope.sources[0].experiments[0].stored = std::vector{0, 1, 2}; }, NOT_EQUAL);

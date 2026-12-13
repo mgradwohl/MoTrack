@@ -50,7 +50,7 @@ enum class MediaDamage : std::uint8_t
 struct MediaRecord
 {
     qint64 size = 0;      ///< In bytes.
-    QByteArray digest;    ///< The identity of the media. Empty if the file has no valid one.
+    QByteArray digest;    ///< The identity of the media. Empty if it is unknown, because the file has no valid one.
     QByteArray blocks;    ///< The SHA-256 of each block, one after the other. Empty with `missing`.
     bool missing = false; ///< The media was left out because it was damaged. The file has no entry for it.
     MediaDamage damage = MediaDamage::None;
