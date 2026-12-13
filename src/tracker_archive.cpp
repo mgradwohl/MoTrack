@@ -659,6 +659,10 @@ std::vector<std::string> TrackerArchive::resolvedMedia(const std::vector<std::st
     auto resolved = references;
     for (auto& reference : resolved)
     {
+        if (reference.empty())
+        {
+            continue; // Media that an import did not find. It names no member, also not a skipped `./`.
+        }
         auto value = QString::fromStdString(reference).replace('\\', '/');
         const auto separator = value.lastIndexOf("!/");
         // Local and URL paths are never opened; such a path can only match a skipped member below.
