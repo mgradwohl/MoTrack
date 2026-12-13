@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <shared_mutex>
 #include <string>
@@ -107,6 +108,8 @@ struct NativeSaveReport
     /// The file could be there, but could not be checked: it could not be read, or its content is another one now. It can
     /// still be the only copy of the changes.
     bool temporaryUnchecked = false;
+    /// Only from `writeNativeSet`, after a save that left out unreadable sources: protects the file that still has them.
+    std::shared_ptr<const ProtectedOriginal> original;
     /// An empty file was left in the target's place, because nobody can say that it is still the one of this save.
     bool emptyFileLeft = false;
 

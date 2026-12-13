@@ -206,53 +206,127 @@ std::function<bool()> stillOpen(const std::weak_ptr<const void>& session)
     };
 }
 
+/// Keeps a save away from the files of this session: before any work, and again directly before the replacement.
+class SessionFilesGuard
+{
+  public:
+    SessionFilesGuard(std::shared_ptr<SessionFiles> files, QString path, bool alsoSaveTargets)
+        : m_Files(std::move(files)), m_Path(std::move(path)), m_AlsoSaveTargets(alsoSaveTargets)
+    {}
+
+    /// Nothing if the save may go on.
+    std::optional<NativeSaveReport> look(const std::atomic_bool* cancelled)
+    {
+        const auto place = detail::filePlace(m_Path);
+        // Without its folder, nobody can say which file this would be. `saveNativeFile` refuses it with the right reason.
+        if (place.isEmpty() || !QFileInfo(QFileInfo(place).path()).isDir())
+        {
+            return std::nullopt;
+        }
+        m_CheckedAt = m_Files->generation();
+        const auto file = m_Files->check(m_Path, cancelled);
+        if (mayReplace(file) || cancelled->load())
+        {
+            return std::nullopt;
+        }
+        NativeSaveReport report;
+        report.path = place;
+        report.outcome = NativeSaveOutcome::Refused;
+        report.refusal = NativeSaveRefusal::SessionFile;
+        report.problem = {.step = NativeSaveStep::Target,
+                          .message = file == SessionFile::PossiblyOriginal
+                                         ? "This file could be one that a project of this window was opened from."
+                                         : "A project of this window was opened from this file or saves to it.",
+                          .cause = {}};
+        return report;
+    }
+    /// As NativeSaveOptions::mayReplace.
+    std::optional<std::shared_lock<std::shared_mutex>> lookAgain()
+    {
+        auto replacing = m_Files->replacing(); // From here on, nobody begins to open the file.
+        const auto now = m_Files->generation();
+        const bool same = std::exchange(m_CheckedAt, now) == now;
+        return same || mayReplace(m_Files->check(m_Path)) ? std::optional(std::move(replacing)) : std::nullopt;
+    }
+
+  private:
+    [[nodiscard]] bool mayReplace(SessionFile file) const
+    {
+        return file == SessionFile::None || (!m_AlsoSaveTargets && file == SessionFile::SaveTarget);
+    }
+
+    std::shared_ptr<SessionFiles> m_Files;
+    QString m_Path;
+    bool m_AlsoSaveTargets; ///< Whether a file that a project only saves to is refused too.
+    std::optional<std::uint64_t> m_CheckedAt;
+};
+
+/// Nothing if the file is another one by now, or gone. Then it does not have the sources any more, and the user must still be
+/// able to save the others.
+std::shared_ptr<const ProtectedOriginal> protectOnlyCopy(const KnownTarget& opened, const std::atomic_bool* cancelled)
+{
+    try
+    {
+        return opened.state.native ? protectNativeFile(opened.place, *opened.state.native, cancelled) : nullptr;
+    }
+    catch (const ProjectError&)
+    {
+        return nullptr; // Also if it was cancelled, which `write` notices.
+    }
+}
+
 } // namespace
 
 NativeSaveReport
 detail::writeNativeSet(const SetSaveRequest& request, const QString& path, const SetWriteOptions& options, ReplacementCalls& calls)
 {
+    const auto* const cancelled = request.operation.cancelled.get();
     NativeSaveOptions saving;
     saving.writing.progress = options.progress;
     saving.expectation = {.targets = request.checkpoint.targets, .consent = request.consent, .nameChosen = request.nameChosen};
     saving.closeReaders = options.closeReaders;
     saving.sessionHasChanges = stillOpen(request.session);
-    return write(request.content, path, saving, calls, request.operation.cancelled.get());
+    if (request.leftOut.empty())
+    {
+        return write(request.content, path, saving, calls, cancelled);
+    }
+    // A file that this set alone saves to is fine: an earlier try can have ended there without a clear answer.
+    SessionFilesGuard guard(request.files, path, false);
+    if (auto refused = guard.look(cancelled))
+    {
+        if (refused->problem)
+        {
+            refused->problem->message += " The new file would not have " + experimentNames(request.leftOut) + ". Choose another name.";
+        }
+        return *std::move(refused);
+    }
+    saving.mayReplace = [&guard]
+    {
+        return guard.lookAgain();
+    };
+    auto original = protectOnlyCopy(request.opened, cancelled);
+    auto report = write(request.content, path, saving, calls, cancelled);
+    report.original = std::move(original);
+    return report;
 }
 
 NativeSaveReport
 detail::writeNativeSetCopy(const SetCopyRequest& request, const QString& path, const SetWriteOptions& options, ReplacementCalls& calls)
 {
     const auto* const cancelled = request.operation.cancelled.get();
-    std::optional<std::uint64_t> checkedAt;
-    // Without its folder, nobody can say which file this would be. `saveNativeFile` refuses it with the right reason.
-    if (const auto place = filePlace(path); !place.isEmpty() && QFileInfo(QFileInfo(place).path()).isDir())
+    SessionFilesGuard guard(request.files, path, true);
+    if (auto refused = guard.look(cancelled))
     {
-        checkedAt = request.files->generation();
-        if (const auto file = request.files->check(path, cancelled); file != SessionFile::None && !cancelled->load())
-        {
-            NativeSaveReport report;
-            report.path = place;
-            report.outcome = NativeSaveOutcome::Refused;
-            report.refusal = NativeSaveRefusal::SessionFile;
-            report.problem = {.step = NativeSaveStep::Target,
-                              .message = file == SessionFile::PossiblyOriginal
-                                             ? "This file could be one that a project of this window was opened from."
-                                             : "A project of this window was opened from this file or saves to it.",
-                              .cause = {}};
-            return report;
-        }
+        return *std::move(refused);
     }
     NativeSaveOptions saving;
     saving.writing.progress = options.progress;
     saving.expectation = {.targets = {}, .consent = request.consent, .nameChosen = request.nameChosen};
     saving.sessionHasChanges = stillOpen(request.session);
     saving.closeReaders = options.closeReaders;
-    saving.mayReplace = [&]() -> std::optional<std::shared_lock<std::shared_mutex>>
+    saving.mayReplace = [&guard]
     {
-        auto replacing = request.files->replacing(); // From here on, nobody begins to open the file.
-        const auto now = request.files->generation();
-        const bool same = std::exchange(checkedAt, now) == now;
-        return same || request.files->check(path) == SessionFile::None ? std::optional(std::move(replacing)) : std::nullopt;
+        return guard.lookAgain();
     };
     return write(request.content, path, saving, calls, cancelled);
 }

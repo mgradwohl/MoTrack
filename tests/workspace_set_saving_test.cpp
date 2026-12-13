@@ -794,38 +794,263 @@ TEST(WorkspaceSetSaving, ADamagedFileIsNeverReplacedButTheOthersCanBeSavedElsewh
     EXPECT_EQ(motrack::checkDestination(saving.path), motrack::DestinationCheck::Protected);
 }
 
-TEST(WorkspaceSetSaving, ASourceThatCouldOnlyNotBeReadStopsTheSave)
+motrack::detail::SourceReading withoutSpace()
 {
     motrack::detail::SourceReading reading;
     reading.freeSpace = []
     {
         return std::optional<qint64>(0);
     };
-    Saving saving(setFileBytes(), reading);
-    ASSERT_EQ(saving.sets.stopped(saving.opened.set).size(), 1U);
-    EXPECT_EQ(saving.sets.blockingSave(saving.opened.set).size(), 1U);
-    const auto refusal = [](const std::function<void()>& work) -> std::string
+    return reading;
+}
+
+/// The group of this project could not be read, because the drive was full.
+struct Incomplete : Saving
+{
+    Incomplete() : Saving(setFileBytes(), withoutSpace())
+    {
+        setMass(edited(), 5);
+    }
+    [[nodiscard]] QUuid edited() const
+    {
+        return opened.sources.at(2).documents.at(0);
+    }
+    /// What the user agrees to.
+    [[nodiscard]] SetSaveOptions leaveOut() const
+    {
+        SetSaveOptions options{.nameChosen = true};
+        std::ranges::transform(sets.blockingSave(opened.set), std::back_inserter(options.leaveOut), &motrack::StoppedSource::id);
+        return options;
+    }
+    void expectUnchanged(const motrack::SetChanges& before)
+    {
+        EXPECT_EQ(sets.changes(opened.set), before);
+        EXPECT_EQ(sets.savePath(opened.set), path);
+        EXPECT_EQ(sets.stopped(opened.set).size(), 1U);
+        EXPECT_THROW(std::ignore = sets.beginSave(opened.set), motrack::UnreadableSourcesError);
+        EXPECT_EQ(readAll(path), setFileBytes());
+        EXPECT_EQ(motrack::checkDestination(path), motrack::DestinationCheck::Different); // So it can be opened and saved again.
+    }
+};
+
+TEST(WorkspaceSetSaving, ASourceThatCouldOnlyNotBeReadStopsTheSave)
+{
+    Incomplete saving;
+    const auto blocking = saving.sets.blockingSave(saving.opened.set);
+    ASSERT_EQ(blocking.size(), 1U);
+    const auto refuses = [&](std::vector<QUuid> leaveOut)
     {
         try
         {
-            work();
+            std::ignore = saving.sets.beginSave(saving.opened.set, {.nameChosen = true, .leaveOut = std::move(leaveOut)});
         }
-        catch (const motrack::ProjectError& error)
+        catch (const motrack::UnreadableSourcesError& error)
         {
-            return error.what();
+            EXPECT_EQ(error.sources().size(), 1U);
+            return std::string(error.what()).contains("experiment.trk, second.trk");
         }
-        return "no error";
+        return false;
     };
-    const auto save = refusal([&] { std::ignore = saving.sets.beginSave(saving.opened.set); });
-    const auto all = refusal([&] { std::ignore = saving.sets.beginCopy(); });
-    for (const auto& message : {save, all})
+    EXPECT_TRUE(refuses({}));
+    // Only for exactly what the user saw, also after the project was opened again.
+    EXPECT_TRUE(refuses({QUuid::createUuid()}));
+    EXPECT_TRUE(refuses({blocking.front().id, QUuid::createUuid()}));
+    const auto again = saving.open(saving.path, withoutSpace());
+    EXPECT_TRUE(refuses({saving.sets.blockingSave(again.set).at(0).id}));
+
+    // A copy of everything would miss it too. A copy of one experiment does not.
+    EXPECT_EQ(saving.sets.missingForCopy().size(), 2U);
+    try
     {
-        EXPECT_NE(message.find("experiment.trk, second.trk"), std::string::npos) << message;
+        std::ignore = saving.sets.beginCopy();
+        ADD_FAILURE() << "This copy is not complete.";
     }
-    EXPECT_EQ(saving.sets.missingForCopy().size(), 1U);
-    const auto copy = saving.sets.beginCopy(saving.opened.sources.front().documents.front());
+    catch (const motrack::ProjectError& error)
+    {
+        EXPECT_TRUE(std::string(error.what()).contains("experiment.trk, second.trk")) << error.what();
+    }
+    const auto copy = saving.sets.beginCopy(saving.edited());
     ASSERT_TRUE(copy);
     EXPECT_TRUE(saving.sets.completeCopy(*copy));
+}
+
+TEST(WorkspaceSetSaving, WithConsentTheOthersAreSavedUnderANewName)
+{
+    Incomplete saving;
+    const auto request = saving.begin(saving.leaveOut());
+    auto report = saving.write(request, saving.elsewhere);
+    ASSERT_EQ(report.outcome, NativeSaveOutcome::Saved) << (report.problem ? report.problem->message : "");
+    EXPECT_EQ(saving.sets.completeSave(request, saving.elsewhere, report), SaveOutcome::Saved);
+    report = {}; // Only the session protects the old file now.
+    EXPECT_EQ(saving.sets.savePath(saving.opened.set), saving.elsewhere);
+    EXPECT_TRUE(saving.sets.stopped(saving.opened.set).empty());
+    EXPECT_FALSE(saving.sets.isModified(saving.opened.set));
+    EXPECT_EQ(motrack::prepareNativeSet(saving.elsewhere).sources.size(), 3U);
+    EXPECT_EQ(storedBytes(saving.session, saving.edited()), storedPicture());
+
+    // From now on, the set is complete, and saves to its new file without a question.
+    saving.setMass(saving.edited(), 6);
+    const auto next = saving.begin();
+    const auto nextReport = saving.write(next, saving.elsewhere);
+    EXPECT_EQ(saving.sets.completeSave(next, saving.elsewhere, nextReport), SaveOutcome::Saved);
+    const auto copy = saving.sets.beginCopy();
+    ASSERT_TRUE(copy);
+    EXPECT_TRUE(saving.sets.completeCopy(*copy));
+
+    // The old file has the only copy of the group now. Nothing replaces it until the session ends.
+    const auto back = saving.begin({.nameChosen = true});
+    const auto refused = saving.write(back, saving.path);
+    EXPECT_EQ(refused.outcome, NativeSaveOutcome::Refused);
+    EXPECT_EQ(refused.refusal, NativeSaveRefusal::Protected);
+    EXPECT_EQ(saving.sets.completeSave(back, saving.path, refused), SaveOutcome::Failed);
+    while (!saving.session.tabs().empty())
+    {
+        saving.session.hideDocument(saving.session.tabs().front());
+    }
+    ASSERT_TRUE(saving.sets.release(saving.opened.set));
+    EXPECT_EQ(motrack::checkDestination(saving.path), motrack::DestinationCheck::Protected);
+    EXPECT_EQ(saving.session.files()->check(saving.path), SessionFile::Original);
+    EXPECT_EQ(readAll(saving.path), setFileBytes());
+    saving.owner.reset();
+    EXPECT_EQ(motrack::checkDestination(saving.path), motrack::DestinationCheck::Different);
+}
+
+TEST(WorkspaceSetSaving, TheConsentIsNeverForTheSameFile)
+{
+    Incomplete saving;
+    const auto before = saving.sets.changes(saving.opened.set);
+    const auto expectRefused = [&](const QString& path)
+    {
+        const auto request = saving.begin(saving.leaveOut());
+        const auto report = saving.write(request, path);
+        EXPECT_EQ(report.outcome, NativeSaveOutcome::Refused);
+        EXPECT_EQ(report.refusal, NativeSaveRefusal::SessionFile);
+        ASSERT_TRUE(report.problem);
+        EXPECT_TRUE(report.problem->message.contains("experiment.trk, second.trk")) << report.problem->message;
+        EXPECT_EQ(saving.sets.completeSave(request, path, report), SaveOutcome::Failed);
+    };
+    expectRefused(saving.path);
+    std::error_code error;
+    std::filesystem::create_symlink(motrack::toFilesystemPath(saving.path), motrack::toFilesystemPath(saving.elsewhere), error);
+    if (!error)
+    {
+        expectRefused(saving.elsewhere);
+        EXPECT_TRUE(QFile::remove(saving.elsewhere));
+    }
+    saving.expectUnchanged(before);
+
+    // Also if somebody begins to open the chosen file during the save.
+    writeAll(saving.elsewhere, "Another file.");
+    std::unique_ptr<motrack::OpeningFile> opening;
+    saving.calls.before = [&](const CallEvent& event)
+    {
+        if (event.call == Call::Sync && !opening)
+        {
+            opening = std::make_unique<motrack::OpeningFile>(saving.session.files(), saving.elsewhere);
+        }
+    };
+    const auto request = saving.begin(saving.leaveOut());
+    const auto report = saving.write(request, saving.elsewhere);
+    EXPECT_EQ(report.refusal, NativeSaveRefusal::SessionFile);
+    EXPECT_EQ(saving.sets.completeSave(request, saving.elsewhere, report), SaveOutcome::Failed);
+    EXPECT_EQ(readAll(saving.elsewhere), "Another file.");
+}
+
+TEST(WorkspaceSetSaving, AFailedSaveUnderANewNameChangesNothing)
+{
+    Incomplete saving;
+    const auto before = saving.sets.changes(saving.opened.set);
+    const auto complete = [&](NativeSaveOutcome expected, bool cancel)
+    {
+        const auto request = saving.begin(saving.leaveOut());
+        request.operation.cancelled->store(cancel);
+        auto report = saving.write(request, saving.elsewhere);
+        EXPECT_EQ(report.outcome, expected);
+        EXPECT_EQ(saving.sets.completeSave(request, saving.elsewhere, report), SaveOutcome::Failed);
+    };
+    complete(NativeSaveOutcome::Cancelled, true);
+    saving.expectUnchanged(before);
+    const auto isReplacement = [&](const CallEvent& event)
+    {
+        const bool renames = event.call == Call::Rename || event.call == Call::PlainRename || event.call == Call::ByName;
+        return renames && event.path == saving.elsewhere;
+    };
+    saving.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
+    {
+        return isReplacement(event) ? std::optional(HookedCalls::failure()) : std::nullopt;
+    };
+    complete(NativeSaveOutcome::Failed, false);
+    saving.expectUnchanged(before);
+    saving.calls.answer = {};
+
+    // Nobody can say what the new file is. The file of the set is as it was, and the same name can be tried again.
+    {
+        const auto request = saving.begin(saving.leaveOut());
+        auto report = saving.write(request, saving.elsewhere);
+        ASSERT_TRUE(report.replaced());
+        report.outcome = NativeSaveOutcome::SavedNotAsExpected;
+        EXPECT_EQ(saving.sets.completeSave(request, saving.elsewhere, report), SaveOutcome::Failed);
+    }
+    saving.expectUnchanged(before);
+    {
+        const auto request = saving.begin(saving.leaveOut());
+        NativeSaveReport report;
+        report.outcome = NativeSaveOutcome::Unclear;
+        EXPECT_EQ(saving.sets.completeSave(request, saving.elsewhere, report), SaveOutcome::Failed);
+    }
+    saving.expectUnchanged(before);
+    const auto request = saving.begin(saving.leaveOut());
+    const auto report = saving.write(request, saving.elsewhere);
+    EXPECT_EQ(report.outcome, NativeSaveOutcome::Saved) << (report.problem ? report.problem->message : "");
+    EXPECT_EQ(saving.sets.completeSave(request, saving.elsewhere, report), SaveOutcome::Saved);
+}
+
+TEST(WorkspaceSetSaving, EditsDuringASaveUnderANewNameGoToTheNewFileNext)
+{
+    for (const bool confirmed : {true, false})
+    {
+        SCOPED_TRACE(confirmed);
+        Incomplete saving;
+        if (!confirmed)
+        {
+            saving.failConfirmation();
+        }
+        const auto request = saving.begin(saving.leaveOut());
+        const auto report = saving.write(request, saving.elsewhere);
+        saving.calls.answer = {};
+        saving.setMass(saving.edited(), 8);
+        EXPECT_EQ(saving.sets.completeSave(request, saving.elsewhere, report), SaveOutcome::Stale);
+        EXPECT_EQ(saving.sets.savePath(saving.opened.set), saving.elsewhere);
+        EXPECT_EQ(saving.unconfirmed(), !confirmed);
+        EXPECT_EQ(saving.sets.changes(saving.opened.set).documents, std::vector{saving.edited()});
+        const auto next = saving.begin(); // Without any consent.
+        const auto nextReport = saving.write(next, saving.elsewhere);
+        EXPECT_EQ(saving.sets.completeSave(next, saving.elsewhere, nextReport), SaveOutcome::Saved);
+        EXPECT_EQ(readAll(saving.path), setFileBytes());
+    }
+}
+
+/// Then nobody has the unreadable sources any more, but the user still has the others.
+TEST(WorkspaceSetSaving, TheOthersCanBeSavedIfTheOldFileIsGone)
+{
+    const QTemporaryDir folder;
+    const auto path = QFileInfo(folder.path()).canonicalFilePath() + "/Lesson.motrack";
+    motrack::NativeSave save;
+    save.destination = path;
+    save.sources.emplace_back(
+        motrack::GroupToSave{.group = twoMembers(numbered(0), numbered(FirstMember), numbered(SecondMember)), .inside = {}});
+    const auto linked = setFixture("linked-images.trk");
+    save.sources.emplace_back(motrack::StandaloneToSave{
+        .id = numbered(Linked), .document = motrack::importTrackerDocument(linked), .mediaProjectPath = linked, .inside = {}});
+    ASSERT_EQ(motrack::saveNativeFile(std::move(save)).outcome, NativeSaveOutcome::Saved);
+    Saving saving(readAll(path), withoutSpace());
+    ASSERT_TRUE(QFile::remove(saving.path));
+    const auto blocking = saving.sets.blockingSave(saving.opened.set);
+    ASSERT_EQ(blocking.size(), 1U);
+    const auto request = saving.begin({.nameChosen = true, .leaveOut = {blocking.front().id}});
+    const auto report = saving.write(request, saving.elsewhere);
+    EXPECT_EQ(report.outcome, NativeSaveOutcome::Saved) << (report.problem ? report.problem->message : "");
+    EXPECT_EQ(saving.sets.completeSave(request, saving.elsewhere, report), SaveOutcome::Saved);
 }
 
 TEST(WorkspaceSetSaving, DamagedMediaStopsTheSave)

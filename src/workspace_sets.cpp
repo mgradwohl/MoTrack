@@ -11,6 +11,7 @@
 #include <iterator>
 #include <string>
 #include <tuple>
+#include <utility>
 
 namespace motrack
 {
@@ -117,6 +118,12 @@ OpenedSet WorkspaceSets::adopt(PreparedSet& incoming, WorkspaceActivation activa
     incoming.opening.clear(); // The session knows the files now.
     return result;
 }
+
+UnreadableSourcesError::UnreadableSourcesError(std::vector<StoppedSource> sources)
+    : ProjectError("These experiments could not be read, and saving would lose them: " + experimentNames(sources) +
+                   ". Open the project again, or save the other experiments under a new name."),
+      m_Sources(std::move(sources))
+{}
 
 // ---- What a set is
 
@@ -324,18 +331,6 @@ bool WorkspaceSets::release(QUuid id, const std::optional<SetChanges>& agreed)
 namespace
 {
 
-std::string namesOf(const std::vector<StoppedSource>& sources)
-{
-    QStringList names;
-    for (const auto& source : sources)
-    {
-        std::ranges::transform(source.names,
-                               std::back_inserter(names),
-                               [](const QString& name) { return name.isEmpty() ? QStringLiteral("(no name)") : name; });
-    }
-    return names.join(QStringLiteral(", ")).toStdString();
-}
-
 /// The IDs of one file. Each one is used once there.
 class FileIds
 {
@@ -471,10 +466,10 @@ std::vector<StoppedSource> WorkspaceSets::blockingSave(QUuid set) const
 std::optional<SetSaveRequest> WorkspaceSets::beginSave(QUuid id, SetSaveOptions options)
 {
     const auto& set = find(id);
-    if (const auto blocking = blockingSave(id); !blocking.empty())
+    auto leftOut = blockingSave(id);
+    if (!leftOut.empty() && !std::ranges::is_permutation(leftOut, options.leaveOut, {}, &StoppedSource::id))
     {
-        throw ProjectError("These experiments could not be read, and saving would lose them: " + namesOf(blocking) +
-                           ". Open the project again.");
+        throw UnreadableSourcesError(std::move(leftOut));
     }
     if (m_Session.isBusy())
     {
@@ -496,6 +491,9 @@ std::optional<SetSaveRequest> WorkspaceSets::beginSave(QUuid id, SetSaveOptions 
                           .checkpoint = set.state.saveCheckpoint(set.membership),
                           .consent = std::move(options.consent),
                           .nameChosen = options.nameChosen,
+                          .leftOut = std::move(leftOut),
+                          .opened = set.state.openedFiles().front(),
+                          .files = m_Session.m_Files,
                           .session = m_Alive};
     m_Session.m_Operations.push_back({.token = result.operation, .kind = WorkspaceSession::OperationKind::Set});
     return result;
@@ -528,21 +526,22 @@ SaveOutcome WorkspaceSets::completeSave(const SetSaveRequest& request, const QSt
 SaveOutcome WorkspaceSets::applySave(Set& set, const SetSaveRequest& request, const QString& destination, const NativeSaveReport& report)
 {
     using enum NativeSaveOutcome;
-    const bool good = report.replaced() && report.observation != 0 && (report.outcome == Saved || report.outcome == SavedNotConfirmed);
-    if (report.replaced() && report.observation != 0 && report.observation < set.saved)
+    const auto* const file = report.file ? &*report.file : nullptr;
+    if (file && report.observation != 0 && report.observation < set.saved)
     {
         return SaveOutcome::Superseded;
     }
-    if (!good)
+    if (!file || report.observation == 0 || (report.outcome != Saved && report.outcome != SavedNotConfirmed))
     {
-        if (report.replaced() || report.outcome == Unclear)
+        // A save that leaves sources out never goes to a file of the set. So then, the set is as it was.
+        if ((file || report.outcome == Unclear) && request.leftOut.empty())
         {
             // Maybe the file is not what anybody thinks. Saves that were written before this moment do not change that.
             set.doubt = nextSaveObservation();
         }
-        if (report.replaced())
+        if (file)
         {
-            switchMedia(request, report, report.path); // The old file is gone. A copy elsewhere is better than this one.
+            switchMedia(request, *file, report.path, true); // The old file is gone. A copy elsewhere is better than this one.
         }
         return SaveOutcome::Failed;
     }
@@ -551,10 +550,16 @@ SaveOutcome WorkspaceSets::applySave(Set& set, const SetSaveRequest& request, co
         set.state.completeSave(request.checkpoint, set.membership, destination, {.saved = true, .observation = report.observation});
     set.savedMembership = update.native == SaveChange::Saved ? std::optional(set.membership) : std::nullopt;
     set.saved = report.observation;
-    set.saveId = report.file->contents().saveId;
-    switchMedia(request, report);
+    set.saveId = file->contents().saveId;
+    // The new file does not have them, so they are no part of the set any more. The user agreed to that.
+    std::erase_if(set.stopped, [&](const auto& source) { return std::ranges::contains(request.leftOut, source.id, &StoppedSource::id); });
+    if (report.original)
+    {
+        m_OnlyCopies.push_back(report.original);
+    }
+    switchMedia(request, *file, report.path, false);
     QHash<QUuid, const WrittenExperiment*> written;
-    for (const auto& experiment : report.file->experiments())
+    for (const auto& experiment : file->experiments())
     {
         written.insert(experiment.id, &experiment);
     }
@@ -588,9 +593,8 @@ SaveOutcome WorkspaceSets::applySave(Set& set, const SetSaveRequest& request, co
     return isModified(set.id) ? SaveOutcome::Stale : SaveOutcome::Saved;
 }
 
-void WorkspaceSets::switchMedia(const SetSaveRequest& request, const NativeSaveReport& report, const QString& only)
+void WorkspaceSets::switchMedia(const SetSaveRequest& request, const CheckedNativeFile& file, const QString& path, bool onlyFromThere)
 {
-    const auto& file = *report.file;
     QHash<QUuid, const WrittenExperiment*> written;
     for (const auto& experiment : file.experiments())
     {
@@ -604,12 +608,12 @@ void WorkspaceSets::switchMedia(const SetSaveRequest& request, const NativeSaveR
             const auto* const saved = written.value(experiment.id);
             // A save that was begun before another one was complete is still the newer file, so its older pointer says nothing.
             if (found == m_Session.m_Documents.end() || !(*found)->stored || !saved || !saved->stored ||
-                (!only.isEmpty() && (*found)->stored->projectFile != only))
+                (onlyFromThere && (*found)->stored->projectFile != path))
             {
                 continue;
             }
             auto next = std::make_shared<StoredDocumentMedia>();
-            next->projectFile = report.path;
+            next->projectFile = path;
             next->saveId = file.contents().saveId;
             next->references.reserve(saved->stored->size());
             for (const auto& reference : *saved->stored)
@@ -662,7 +666,7 @@ std::optional<SetCopyRequest> WorkspaceSets::beginCopy(SetSaveOptions options)
     require(!m_Session.m_Sources.empty());
     if (const auto missing = missingForCopy(); !missing.empty())
     {
-        throw ProjectError("These experiments could not be opened, so a copy would miss them: " + namesOf(missing) + ".");
+        throw ProjectError("These experiments could not be opened, so a copy would miss them: " + experimentNames(missing) + ".");
     }
     std::vector<const Source*> all;
     std::ranges::transform(m_Session.m_Sources, std::back_inserter(all), [](const auto& source) { return source.get(); });

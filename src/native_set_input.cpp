@@ -8,6 +8,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QStringList>
 
 #include <algorithm>
 #include <iterator>
@@ -222,6 +223,7 @@ class SetReader
     void stop(NativeSource& source, const SourceProblem& problem)
     {
         auto& stopped = m_Result.stopped.emplace_back();
+        stopped.id = QUuid::createUuid();
         std::ranges::transform(source.experiments, std::back_inserter(stopped.names), &NativeExperiment::name);
         stopped.problem = problem;
         stopped.missing = std::move(source.missing);
@@ -249,6 +251,18 @@ class SetReader
 };
 
 } // namespace
+
+std::string experimentNames(const std::vector<StoppedSource>& sources)
+{
+    QStringList names;
+    for (const auto& source : sources)
+    {
+        std::ranges::transform(source.names,
+                               std::back_inserter(names),
+                               [](const QString& name) { return name.isEmpty() ? QStringLiteral("(no name)") : name; });
+    }
+    return names.join(QStringLiteral(", ")).toStdString();
+}
 
 QHash<QString, QString> StoredDocumentMedia::locations() const
 {

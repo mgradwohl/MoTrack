@@ -724,12 +724,18 @@ with its revision, and the sources that could not be opened. Sources without a s
   what the file surely has. An edit, an added or a removed source since then stays unsaved. If the drive could not confirm
   the save, or nobody can say what is in the file, the set stays changed until a later save is confirmed. After a save,
   `storedMedia` gives a new pointer, and the readers must open the media again when it changes.
-- **What stops a save.** If a source could only not be read (its Tracker file is missing, or the drive is full),
-  `beginSave` refuses, also for another file: opening the project again can give the source back. If a source is damaged,
-  the others can be saved to another file, and the original stays protected. Stored media that is damaged also stops a save. Only
-  `blockingSave` decides about the sources, and only `missingForCopy` about a copy of everything.
+- **What stops a save** (maintainer decision of 2026-12-13). If a source could only not be read (its Tracker file is missing,
+  or the drive is full), the set is never saved to the same file: opening the project again can give the source back.
+  `beginSave` throws `UnreadableSourcesError`, which names the experiments. After a warning that the new file will not have
+  them, the others can be saved **under a new name**, with `SetSaveOptions::leaveOut`. This consent counts only for exactly
+  these sources and never for a file that a project of the session was opened from. After a good save, the set belongs to the
+  new file, without these sources, and the next save needs no consent. The old file has their only copy, so it is protected
+  until the session ends, also if it is opened again. After any other result, the set is as it was.
+- **Damaged sources.** If a source is damaged, the others can be saved to another file, and the original stays protected.
+  Stored media that is damaged also stops a save.
 - **Copies.** `beginCopy()` writes everything that is open into one new file, and `beginCopy(document)` one experiment or
-  its archive group. Nothing in the session changes. If a source could not be opened, there is no copy of everything. A copy
+  its archive group. Nothing in the session changes. If a source could not be opened, a copy of everything is refused and names
+  it (maintainer decision of 2026-12-13). A copy
   never replaces a file that a project of the session uses. A project that is open twice gets new IDs in the copy.
 
 Still to do with the commands: the readers' switch to the new file and the protection when damaged media is found later

@@ -14,6 +14,7 @@
 #include <atomic>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace motrack
@@ -43,10 +44,13 @@ struct StoredDocumentMedia
 /// A source of the file that could not be opened.
 struct StoppedSource
 {
+    QUuid id;                   ///< Of this opening, and in no file. It names the source in `SetSaveOptions::leaveOut`.
     std::vector<QString> names; ///< Of its experiments, for messages. A name can be empty (NativeExperiment::name).
     SourceProblem problem;
     std::vector<MissingData> missing;
 };
+/// The names of all their experiments, for a message.
+[[nodiscard]] std::string experimentNames(const std::vector<StoppedSource>& sources);
 
 struct PreparedSetSource
 {

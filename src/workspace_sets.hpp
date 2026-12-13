@@ -75,6 +75,10 @@ struct SetSaveRequest
     SaveState::Checkpoint checkpoint; ///< With the membership as its revision. The sources have their own ones.
     std::vector<TargetConflict> consent;
     bool nameChosen = false;
+    /// Sources that the new file will not have, with the user's consent. Then it must be no file of the session.
+    std::vector<StoppedSource> leftOut;
+    KnownTarget opened; ///< The file that the set was opened from. With `leftOut`, only this one has those sources.
+    std::shared_ptr<SessionFiles> files;
     std::weak_ptr<const void> session; ///< Ends with the session, and the unsaved changes with it.
 };
 
@@ -94,6 +98,23 @@ struct SetSaveOptions
     /// The conflict of the save that this one repeats, after the user agreed to replace that file (NativeSaveReport).
     std::vector<TargetConflict> consent = {};
     bool nameChosen = false; ///< The user has just chosen the name in a file dialog.
+    /// The user was warned that the new file will not have these sources (StoppedSource::id), and chose another file. It
+    /// counts only if these are exactly the ones of `blockingSave`. Not for copies.
+    std::vector<QUuid> leaveOut = {};
+};
+
+/// A save of a set would lose sources that could not be read.
+class UnreadableSourcesError : public ProjectError
+{
+  public:
+    explicit UnreadableSourcesError(std::vector<StoppedSource> sources);
+    [[nodiscard]] const std::vector<StoppedSource>& sources() const noexcept
+    {
+        return m_Sources;
+    }
+
+  private:
+    std::vector<StoppedSource> m_Sources;
 };
 
 /// The sets of a workspace session (docs/workspace-sessions.md, "Several experiments in one .motrack"). **A set is the
@@ -123,7 +144,8 @@ class WorkspaceSets
     /// The save ID of the file that the set was opened from or last saved to. It can show that the file changed, but never
     /// that two files are the same.
     [[nodiscard]] QUuid saveId(QUuid set) const;
-    /// The sources that could not be opened. They are only in the file that the set was opened from.
+    /// The sources that could not be opened. They are only in the file that the set was opened from. Once the set was saved
+    /// without unreadable ones, they are no part of it any more.
     [[nodiscard]] const std::vector<StoppedSource>& stopped(QUuid set) const;
 
     /// Moves an open source with its histories into the set. Its own file stays as it is, and the source does not save there
@@ -144,12 +166,13 @@ class WorkspaceSets
     /// are changes other than `agreed`, which the user wants to lose. So an edit after the question is never lost.
     [[nodiscard]] bool release(QUuid set, const std::optional<SetChanges>& agreed = {});
 
-    /// The sources that stop every save of the set, also to another file. They could only not be read: their file is not
-    /// damaged, so opening it again can give them back, and a save would lose them. Copies of the single experiments are
-    /// possible. Only this function decides it.
+    /// The sources that stop a save of the set. They could only not be read: their file is not damaged, so opening it again
+    /// can give them back, and a save would lose them. Only a save under a new name is possible, with
+    /// `SetSaveOptions::leaveOut`. Only this function decides which ones they are.
     [[nodiscard]] std::vector<StoppedSource> blockingSave(QUuid set) const;
     /// Captures all sources of the set, also hidden ones. It counts as one of the two pending operations of the session, and
-    /// returns nothing if there are two. Throws if the set cannot be saved. Every request needs `completeSave`.
+    /// returns nothing if there are two. Throws UnreadableSourcesError as `blockingSave` says. Every request needs
+    /// `completeSave`.
     [[nodiscard]] std::optional<SetSaveRequest> beginSave(QUuid set, SetSaveOptions options = {});
     /// Takes over what a save did. `destination` is the path as the user named it. Only what the file surely has now is
     /// marked as saved: not an edit, an added or a removed source since `beginSave`. The answer:
@@ -206,13 +229,16 @@ class WorkspaceSets
     [[nodiscard]] bool isPending(const WorkspaceOperation& operation, WorkspaceSession::OperationKind kind) const;
     [[nodiscard]] SaveOutcome
     applySave(Set& set, const SetSaveRequest& request, const QString& destination, const NativeSaveReport& report);
-    /// Lets the experiments read their stored media from the new file. With `only`, just those that read it from there.
-    void switchMedia(const SetSaveRequest& request, const NativeSaveReport& report, const QString& only = {});
+    /// Lets the experiments read their stored media from the new file. With `onlyFromThere`, just those that read it from
+    /// the same place before.
+    void switchMedia(const SetSaveRequest& request, const CheckedNativeFile& file, const QString& path, bool onlyFromThere);
     /// The session tells which document was selected.
     void selected(QUuid document);
 
     WorkspaceSession& m_Session;
     std::vector<std::unique_ptr<Set>> m_Sets;
+    /// Files with sources that a set was saved without. Nothing may replace them until the session ends.
+    std::vector<std::shared_ptr<const ProtectedOriginal>> m_OnlyCopies;
     std::shared_ptr<const void> m_Alive = std::make_shared<const int>(0);
 };
 
