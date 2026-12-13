@@ -17,7 +17,6 @@
 
 #include <QCoreApplication>
 #include <QFutureWatcher>
-#include <QHash>
 #include <QMainWindow>
 #include <QMessageBox>
 #include <QPointF>
@@ -74,21 +73,9 @@ class MainWindow final : public QMainWindow
     bool saveCurrentWorkspace();
     /// Commits text typed in the inspector that shows no problem, before a command that reads the document.
     void commitTypedInput();
+    /// Writes a Tracker file and its `.motrack`. No command calls it, only tests, until #470 removes the Tracker writers:
+    /// MoTrack opens Tracker files and saves only `.motrack` (#469).
     bool saveTrackerProject(const QString& path, bool recoverPending = false, bool nameChosen = false);
-    /// Save Tracker project… in a workspace: asks for a name and writes only the Tracker file (#469). The project stays as
-    /// it is, with its unsaved changes. Asks again after a name that it cannot use. `again`: write this file, which the
-    /// project wrote before, without asking for a name.
-    bool exportTrackerFile(const QString& again = {});
-    /// A Tracker file that exportTrackerFile wrote, and the revision of each experiment in it.
-    struct ExportedTracker
-    {
-        QString path;
-        QHash<QUuid, std::uint64_t> revisions;
-        /// A tabset save wrote it, so the next one may write it again. Not a copy that the user made on purpose.
-        bool forTabset = false;
-    };
-    void setTrackerExported(std::function<void(const ExportedTracker&)> exported);
-    bool exportTrackerArchive(const QString& path);
     /// Shared services outlive every borrowing view; default construction creates one workspace owner.
     [[nodiscard]] WorkspaceServices& executionServices();
 
@@ -127,7 +114,7 @@ class MainWindow final : public QMainWindow
     /// Finishes the interrupted save, before a save to `replacing` that the user agreed to.
     bool recoverBoundWorkspace(const QString& replacing);
     /// Paired-save success text, naming archive members the standard archive omitted.
-    [[nodiscard]] QString trackerSavedMessage(const QString& saved) const;
+    [[nodiscard]] QString pairedSavedMessage() const;
     struct PreparedProject;
     [[nodiscard]] static PreparedProject prepareProject(const QString& path, const std::atomic_bool* cancelled);
     bool applyProject(const QString& path, PreparedProject prepared, const std::atomic_bool* cancelled);
@@ -162,28 +149,18 @@ class MainWindow final : public QMainWindow
     void cancelMovieOpen();
     void releaseArchive();
     bool chooseWorkspacePath();
-    bool chooseTrackerPath();
-    bool chooseArchivePath();
     bool saveTrackerWithRecoveryPrompt(const QString& path, bool nameChosen = false);
     /// Runs `save`. When it was refused because a file is not as this session knows it, asks what to do, and repeats it
-    /// with the user's consent or saves under another name. `paired`: what that other name is for.
-    bool saveOrAsk(bool paired, const std::function<bool()>& save);
-    /// Finishes the save of both files that keeps `path` from being saved, as MoTrack left it or an earlier version did. The
-    /// project here stays as it is, and what comes into its files counts as a change by somebody else.
-    bool finishInterruptedSave(const QString& path);
+    /// with the user's consent or saves under another name.
+    bool saveOrAsk(const std::function<bool()>& save);
     /// Yes: replace these files, or write deleted ones again. Retry: check them again. Save: use another name.
     QMessageBox::StandardButton askAboutChangedFiles(const std::vector<TargetConflict>& refused);
-    /// One attempt. `consent`: what the user agreed to replace. Nothing if the window or its project is gone.
-    std::optional<TrackerSaveResult> writeBoundTracker(const QString& path, std::vector<TargetConflict> consent);
     void finishSaving();
     /// Why a save was refused that would have replaced files changed by somebody else (#255), and how to keep the work;
     /// empty without one. A pair must be saved as a pair again: a copy of its native file alone leaves it unsaved.
     [[nodiscard]] static QString changedTargets(const std::vector<TargetConflict>& conflicts, bool paired);
     /// Why the last save was refused, until `saveOrAsk` asks about it.
     std::vector<TargetConflict> m_RefusedTargets;
-    std::function<void(const ExportedTracker&)> m_TrackerExported;
-    /// The file of the last save that was refused because an earlier, interrupted one has to be finished first.
-    QString m_InterruptedSave;
     /// What the user agreed to replace. The next save uses it up.
     std::vector<TargetConflict> m_SaveConsent;
     /// `withheld`: tracks with lost data that the file leaves out, which only the window can report.
@@ -245,8 +222,6 @@ class MainWindow final : public QMainWindow
     QAction* m_ExportPlot;
     QAction* m_SaveAs;
     QAction* m_Save;
-    QAction* m_SaveTracker;
-    QAction* m_ExportArchive;
     QAction* m_NewPointMass;
     QAction* m_NewVector;
     QAction* m_RenamePointMass;

@@ -680,17 +680,6 @@ std::array<QString, 2> pairedPaths(const QString& standardPath)
     return {folder.filePath(target.fileName()), folder.filePath(target.completeBaseName() + ".motrack")};
 }
 
-QString interruptedSaveRecord(const QString& path)
-{
-    const auto physical = physicalLocalFilePath(path);
-    if (physical.isEmpty())
-        return {};
-    const QFileInfo target(physical);
-    const auto record = QDir(QFileInfo(target.absolutePath()).canonicalFilePath()).filePath(recordName(target.completeBaseName()));
-    const auto other = otherRecordPath(record);
-    return present(record) ? record : present(other) ? other : QString{};
-}
-
 void withSaveDestinationLock(const QString& path, const std::atomic_bool* cancelled, const std::function<void(const QString&)>& write)
 {
     checkCancelled(cancelled);

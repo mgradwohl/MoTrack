@@ -49,15 +49,9 @@ namespace motrack
 namespace
 {
 
-/// What Save writes for this source: its `.motrack`, and both files only while an interrupted save is finished.
+/// What Save writes for this source.
 QStringList saveDestinations(const WorkspaceSession& session, QUuid source)
 {
-    const auto standard = localProjectPath(session.standardSavePath(source));
-    if (!standard.isEmpty() && session.requiresPairedSave(source))
-    {
-        const QFileInfo file(standard);
-        return {standard, file.dir().filePath(file.completeBaseName() + ".motrack")};
-    }
     const auto native = localProjectPath(session.nativeSavePath(source));
     return native.isEmpty() ? QStringList{} : QStringList{native};
 }
@@ -279,10 +273,6 @@ WorkspaceWindow::WorkspaceWindow(std::shared_ptr<WorkspaceContext> context)
             });
     m_SaveAll = new QAction(tr("Save &all projects"), this);
     m_SaveAll->setObjectName("saveAllProjects");
-    m_SaveTabset = new QAction(tr("Save &tabset as…"), this);
-    m_SaveTabset->setObjectName("saveTrackerTabset");
-    m_SaveTabset->setToolTip(tr("Save a Tracker tabset that reopens all open projects together."));
-    connect(m_SaveTabset, &QAction::triggered, this, [this] { (void)saveTabset(); });
     m_HideView = new QAction(tr("&Hide experiment view"), this);
     m_HideView->setObjectName("hideExperimentView");
     m_HideView->setShortcut(QKeySequence::Close);
@@ -322,7 +312,7 @@ WorkspaceWindow::WorkspaceWindow(std::shared_ptr<WorkspaceContext> context)
     m_EmptyFileMenu = new QMenu(tr("&File"), this);
     m_EmptyFileMenu->addActions(m_OpenActions);
     m_EmptyFileMenu->addSeparator();
-    m_EmptyFileMenu->addActions({m_SaveAll, m_SaveTabset, m_Revert, m_HideView, m_CloseSource, m_Quit});
+    m_EmptyFileMenu->addActions({m_SaveAll, m_Revert, m_HideView, m_CloseSource, m_Quit});
     m_ExperimentsMenu = new QMenu(tr("&Experiments"), this);
     m_ExperimentsMenu->setObjectName("workspaceExperimentsMenu");
     m_ExperimentsMenu->setToolTipsVisible(true);
@@ -378,9 +368,6 @@ WorkspaceWindow::WorkspaceWindow(std::shared_ptr<WorkspaceContext> context)
             {
                 const bool requested = m_Requested && m_Requested->request == request;
                 finishOpen(request);
-                // Reopened files are listed by a saved tabset again.
-                for (const auto& file : sourceLocalFiles(source))
-                    m_ClosedFiles.remove(tabsetNameKey(file));
                 // Kept for the source's lifetime so the Experiments menu can list them, as Tracker keeps a failed tab.
                 if (!unreadable.isEmpty())
                     m_Unreadable.insert(source, unreadable);
@@ -633,7 +620,6 @@ void WorkspaceWindow::beginTabset(const QString& tabset, const std::vector<Tabse
             if (alive)
                 m_TabsetPrompting = false;
         });
-    m_LastTabset = tabset;
     OrderedOpens pending;
     pending.tabset = tabset;
     // Every resolved file is canonical; a located file must not duplicate one of them or another located file.
@@ -648,8 +634,6 @@ void WorkspaceWindow::beginTabset(const QString& tabset, const std::vector<Tabse
         {
             pending.files.push_back({.path = item.file, .member = item.member});
             pending.listed.insert(tabsetTargetKey(item.file, item.member));
-            // A file closed earlier but listed again is not dropped by a later save, even if it fails to open.
-            m_ClosedFiles.remove(tabsetNameKey(item.file));
         }
         else if (item.status != TabsetItemStatus::Missing)
         {
@@ -679,20 +663,11 @@ void WorkspaceWindow::beginTabset(const QString& tabset, const std::vector<Tabse
             if (key.isEmpty())
                 pending.problems.push_back(describeTabsetProblem(item).value_or(listed));
             else if (!resolved.contains(key) && insertNew(pending.listed, key))
-            {
                 pending.files.push_back({.path = canonical});
-                m_ClosedFiles.remove(tabsetNameKey(canonical));
-            }
         }
     }
     m_Tabset = std::move(pending);
     continueTabset();
-}
-
-bool WorkspaceWindow::tabsetOpening() const
-{
-    // A pending open, or a requested file that has not opened yet, may still be a tabset that has not been expanded.
-    return !m_Opening.isEmpty() || m_Tabset.has_value() || !m_ExpandedTabsets.empty() || m_TabsetPrompting || m_Requested.has_value();
 }
 
 void WorkspaceWindow::expandInPlace(OrderedOpens& queue, const std::vector<TabsetItem>& items)
@@ -701,8 +676,6 @@ void WorkspaceWindow::expandInPlace(OrderedOpens& queue, const std::vector<Tabse
     for (const auto& item : items)
         if (item.status == TabsetItemStatus::Resolved)
         {
-            // A file closed earlier but listed again is not dropped by a later save, even if it fails to open.
-            m_ClosedFiles.remove(tabsetNameKey(item.file));
             // Skip files this queue already listed or opened, including earlier tabs.
             if (insertNew(queue.listed, tabsetTargetKey(item.file, item.member)))
                 nested.push_back({.path = item.file, .member = item.member});
@@ -749,11 +722,13 @@ void WorkspaceWindow::continueTabset()
         (void)showDocument(*finished.select);
     const auto name = QFileInfo(finished.tabset).fileName();
     statusBar()->showMessage(tr("Opened tabset %1.").arg(name));
-    if (!finished.problems.isEmpty() || !finished.notices.isEmpty())
+    if (const auto all = finished.problems + finished.notices + finished.companions; !all.isEmpty())
         showProblems(this,
-                     finished.problems.isEmpty() ? tr("Some projects listed in %1 cannot be saved as Tracker files.").arg(name)
-                                                 : tr("Some files listed in %1 were not opened.").arg(name),
-                     finished.problems + finished.notices,
+                     !finished.problems.isEmpty() ? tr("Some files listed in %1 were not opened.").arg(name)
+                     : !finished.notices.isEmpty()
+                         ? tr("Some projects listed in %1 cannot be saved as Tracker files.").arg(name)
+                         : tr("%1 is open. Some of its files have a MoTrack project next to them, which you can open yourself.").arg(name),
+                     all,
                      "workspaceTabsetProblems");
     QTimer::singleShot(0, this, &WorkspaceWindow::beginQueuedTabset);
     if (m_Requested)
@@ -821,7 +796,17 @@ void WorkspaceWindow::applyTabsetFileCheck(std::uint64_t check, const QString& f
             pending.select = shown.front();
     }
     else
+    {
         pending.checked = file; // Any other answer opens it; opening reports a file that has gone.
+        // The tabset decides what opens, so this is only said at the end (maintainer decision of 2026-12-13, #469).
+        if (m_AskAboutCompanions && !result.companion.isEmpty() && !pending.listed.contains(tabsetTargetKey(result.companion, {})))
+        {
+            const auto note =
+                tr("%1: %2 is next to it and may have newer work.").arg(QFileInfo(file).fileName(), QFileInfo(result.companion).fileName());
+            if (!pending.companions.contains(note))
+                pending.companions.push_back(note);
+        }
+    }
     continueTabset();
 }
 
@@ -900,398 +885,6 @@ void WorkspaceWindow::completeTabsetInput(QUuid request, const QList<QUuid>& doc
         m_Tabset->files.clear();
     }
     QTimer::singleShot(0, this, &WorkspaceWindow::continueTabset);
-}
-
-void WorkspaceWindow::rememberExports(MainWindow& editor, QUuid source)
-{
-    editor.setTrackerExported(
-        [this, source](const MainWindow::ExportedTracker& exported)
-        {
-            if (const auto before = m_Exported.constFind(source); before != m_Exported.cend())
-                m_OlderExports[source].insert(before->path);
-            // The file has only this project now.
-            m_Exported.removeIf([&](const auto& other) { return other.value().path == exported.path; });
-            m_Exported.insert(source, exported);
-        });
-}
-
-QString WorkspaceWindow::lastExport(QUuid source) const
-{
-    const auto found = m_Exported.constFind(source);
-    return found != m_Exported.cend() && QFileInfo::exists(found->path) ? localProjectPath(found->path) : QString{};
-}
-
-QHash<QUuid, std::uint64_t> WorkspaceWindow::sourceRevisions(QUuid source)
-{
-    QHash<QUuid, std::uint64_t> revisions;
-    auto& session = m_Context->session();
-    for (const auto document : session.sourceDocuments(source))
-        revisions.insert(document, session.history(document).revision());
-    return revisions;
-}
-
-std::optional<QString> WorkspaceWindow::tabsetReference(QUuid source, QStringList& problems, QStringList& notices, bool& cancelled)
-{
-    auto& session = m_Context->session();
-    const auto name = QFileInfo(session.sourcePath(source)).fileName();
-    const auto exported = [&]
-    {
-        return lastExport(source);
-    };
-    const auto standard = [&]
-    {
-        // The last file that Save Tracker project… wrote is newer than the opened one.
-        if (auto file = exported(); !file.isEmpty())
-            return file;
-        // A .zip experiment is never a save target, but until it is saved as a .trz Tracker lists the .zip itself, the
-        // archive its tabs were opened from (TrackerPanel.openedFromPath, #224).
-        const auto& saved = session.standardSavePath(source);
-        return localProjectPath(saved.isEmpty() && isTrackerZipPath(session.sourcePath(source)) ? session.sourcePath(source) : saved);
-    };
-    // A project that has lost data has no Tracker file and can never get one (DamagedProjectExportError). Its protected
-    // original is not a save path either, so it must not reach the raw-media rule below: its .motrack is no video.
-    if (std::ranges::any_of(session.sourceDocuments(source), [&](QUuid document) { return hasDamage(session.document(document)); }))
-    {
-        problems.push_back(tr("%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker "
-                              "project and cannot be included.")
-                               .arg(name));
-        return std::nullopt;
-    }
-    if (!session.nativeSavePath(source).isEmpty() || !standard().isEmpty())
-    {
-        if (standard().isEmpty())
-        {
-            const auto documents = session.sourceDocuments(source);
-            // B1 reset this native file's stale links to its Tracker source, so Save Tracker project… is refused.
-            if (std::ranges::any_of(documents, [&](QUuid document) { return trackerBindingsReset(session.document(document)); }))
-                problems.push_back(tr("%1: its links to the original Tracker tracks could not be restored, so it cannot be saved as "
-                                      "a Tracker project. Open the original Tracker file again to include it.")
-                                       .arg(name));
-            else
-                problems.push_back(tr("%1: saved only as a MoTrack project. Use Save Tracker project… to include it.").arg(name));
-            return std::nullopt;
-        }
-        // The .motrack file can be saved while the Tracker file has older work (#469).
-        const auto changed = [&]
-        {
-            if (!exported().isEmpty())
-                return m_Exported.value(source).revisions != sourceRevisions(source);
-            return std::ranges::any_of(session.sourceDocuments(source),
-                                       [&](QUuid document) { return session.history(document).isModified(SaveTarget::Tracker); });
-        };
-        if (changed())
-        {
-            const bool update = !exported().isEmpty() && m_Exported.value(source).forTabset;
-            const auto answer = askQuestion(this,
-                                            tr("Save tabset"),
-                                            (update ? tr("%1 does not have your latest changes. Update it for the tabset? Otherwise the "
-                                                         "tabset lists it without those changes.")
-                                                    : tr("%1 does not have your latest changes. Save a new Tracker file for the tabset? "
-                                                         "Otherwise the tabset lists the file without those changes."))
-                                                .arg(QFileInfo(standard()).fileName()),
-                                            QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel,
-                                            QMessageBox::Yes,
-                                            "workspaceTabsetSaveQuestion");
-            if (answer == QMessageBox::Cancel)
-            {
-                cancelled = true;
-                return std::nullopt;
-            }
-            if (answer != QMessageBox::Yes)
-            {
-                // As Tracker lists every tab that has a file, the file is listed as it was last saved.
-                notices.push_back(tr("%1: listed without your latest changes.").arg(QFileInfo(standard()).fileName()));
-                return standard();
-            }
-            // Like Tracker, a failed or canceled component save abandons the whole tabset.
-            if (!withEditor(source,
-                            [again = update ? exported() : QString{}](MainWindow& editor) { return editor.exportTrackerFile(again); }) ||
-                changed())
-            {
-                cancelled = true;
-                return std::nullopt;
-            }
-            if (const auto written = m_Exported.find(source); written != m_Exported.end())
-                written->forTabset = true;
-        }
-        return standard();
-    }
-    // A MoTrack project without a save path is never media, whatever left its paths empty.
-    if (session.sourcePath(source).endsWith(".motrack", Qt::CaseInsensitive))
-    {
-        problems.push_back(tr("%1: saved only as a MoTrack project. Use Save Tracker project… to include it.").arg(name));
-        return std::nullopt;
-    }
-    // Raw media: Tracker records an unchanged video's own path. A sequence needs a saved project instead.
-    if (session.isModified(source))
-    {
-        problems.push_back(tr("%1: changed media must be saved as a Tracker project before it can be included.").arg(name));
-        return std::nullopt;
-    }
-    const auto documents = session.sourceDocuments(source);
-    if (documents.size() != 1 || session.document(documents.front()).project.media().references.size() != 1)
-    {
-        problems.push_back(tr("%1: image sequences must be saved as a Tracker project before they can be included.").arg(name));
-        return std::nullopt;
-    }
-    return localProjectPath(session.sourcePath(source));
-}
-
-QStringList WorkspaceWindow::sourceLocalFiles(QUuid source) const
-{
-    const auto& session = m_Context->session();
-    QStringList files;
-    auto paths = QStringList{session.sourcePath(source), session.standardSavePath(source), session.nativeSavePath(source)};
-    paths.append(m_OlderExports.value(source).values());
-    if (const auto exported = m_Exported.constFind(source); exported != m_Exported.cend())
-        paths.push_back(exported->path);
-    for (const auto& path : std::as_const(paths))
-        if (auto local = localProjectPath(path); !local.isEmpty())
-            files.push_back(std::move(local));
-    return files;
-}
-
-bool WorkspaceWindow::saveTabset(const QString& path)
-{
-    if (m_Busy)
-        return false;
-    // A tabset that is still opening would be saved, possibly over itself, with only the files opened so far. Any open
-    // in progress may turn out to be such a tabset.
-    const auto waitForOpening = tr("Wait until every file has finished opening before saving a tabset.");
-    if (tabsetOpening())
-    {
-        statusBar()->showMessage(waitForOpening);
-        return false;
-    }
-    setBusy(true);
-    refreshLabels();
-    bool alive = true;
-    QObject lifetime;
-    connect(this, &QObject::destroyed, &lifetime, [&] { alive = false; });
-    const auto context = m_Context;
-    auto& session = context->session();
-    const auto offered = m_LastTabset; // Before any prompt, during which another tabset could start opening.
-    const auto finish = [&](const QString& message)
-    {
-        setBusy(false);
-        refreshLabels();
-        if (!message.isEmpty())
-            statusBar()->showMessage(message);
-    };
-    // Tracker lists tabs in order; hidden-only sources follow in workspace order.
-    std::vector<QUuid> ordered;
-    for (const auto document : session.tabs())
-        if (const auto source = session.sourceId(document); std::ranges::find(ordered, source) == ordered.end())
-            ordered.push_back(source);
-    for (const auto source : session.sources())
-        if (std::ranges::find(ordered, source) == ordered.end())
-            ordered.push_back(source);
-    QStringList problems;
-    QStringList notices;
-    std::vector<std::pair<QUuid, QString>> references;
-    QHash<QUuid, QHash<QUuid, std::uint64_t>> listedRevisions;
-    for (const auto source : ordered)
-    {
-        bool cancelled = false;
-        auto file = tabsetReference(source, problems, notices, cancelled);
-        if (!alive)
-            return false;
-        if (cancelled)
-        {
-            finish(tr("Tabset not saved."));
-            return false;
-        }
-        // The prompts and saves above run nested event loops in which an open can begin.
-        if (tabsetOpening())
-        {
-            finish(waitForOpening);
-            return false;
-        }
-        if (file && !file->isEmpty())
-        {
-            listedRevisions.insert(source, sourceRevisions(source));
-            references.emplace_back(source, std::move(*file));
-        }
-    }
-    if (references.empty())
-    {
-        finish(tr("No open project has a saved Tracker file or unchanged video to include in a tabset."));
-        if (!problems.isEmpty())
-            showProblems(this, tr("No tabset was saved."), problems, "workspaceTabsetProblems");
-        return false;
-    }
-    auto destination = path;
-    if (destination.isEmpty())
-    {
-        // The default suffix is applied before the dialog's overwrite confirmation sees the filename.
-        auto* dialog = new QFileDialog(this, tr("Save tabset"), {}, tr("Tracker tabsets (*.trk)"));
-        dialog->setObjectName("workspaceTabsetSaveDialog");
-        dialog->setAcceptMode(QFileDialog::AcceptSave);
-        dialog->setDefaultSuffix("trk");
-        // Offer the tabset opened last, so an edited set is saved back over the file it came from.
-        if (!offered.isEmpty())
-            dialog->selectFile(offered);
-        bool dialogAlive = true;
-        connect(dialog, &QObject::destroyed, &lifetime, [&] { dialogAlive = false; });
-        const bool accepted = dialog->exec() == QDialog::Accepted;
-        if (!alive)
-            return false;
-        if (dialogAlive)
-        {
-            if (accepted && !dialog->selectedFiles().isEmpty())
-                destination = dialog->selectedFiles().front();
-            delete dialog;
-        }
-        if (destination.isEmpty())
-        {
-            finish({});
-            return false;
-        }
-        if (tabsetOpening())
-        {
-            finish(waitForOpening);
-            return false;
-        }
-    }
-    // As Tracker does, a tabset always ends in .trk, so that it reopens as one. A different existing file is not
-    // replaced without being chosen.
-    if (const auto tracker = trackerTabsetPath(destination); tracker != destination)
-    {
-        if (QFileInfo::exists(tracker))
-        {
-            finish(tr("Tabsets end in .trk, and %1 already exists. Choose it to replace it.").arg(QFileInfo(tracker).fileName()));
-            return false;
-        }
-        destination = tracker;
-    }
-    const auto physical = localProjectPath(destination);
-    if (physical.isEmpty())
-    {
-        finish(tr("The tabset folder is unavailable."));
-        return false;
-    }
-    const auto name = QFileInfo(physical).fileName();
-    // Never replace an experiment, companion or media file that belongs to an open source.
-    for (const auto source : session.sources())
-    {
-        auto owned = sourceLocalFiles(source);
-        // A `.motrack` beside the Tracker file can hold its newer work.
-        if (const auto standard = localProjectPath(session.standardSavePath(source)); !standard.isEmpty())
-            owned.push_back(QFileInfo(standard).dir().filePath(QFileInfo(standard).completeBaseName() + ".motrack"));
-        if (std::ranges::any_of(owned, [&](const QString& file) { return !file.isEmpty() && sameLocalFile(file, physical); }))
-        {
-            finish(tr("%1 belongs to an open project. Choose another tabset filename.").arg(name));
-            return false;
-        }
-    }
-    // Edits made after the answer about a file would otherwise be missing from it without a word.
-    const auto sources = session.sources();
-    if (std::ranges::any_of(references,
-                            [&](const auto& reference)
-                            {
-                                return std::ranges::find(sources, reference.first) == sources.end() ||
-                                       listedRevisions.value(reference.first) != sourceRevisions(reference.first);
-                            }))
-    {
-        finish(tr("A project changed while the tabset was being prepared. Save the tabset again."));
-        return false;
-    }
-    std::vector<QString> files;
-    files.reserve(references.size());
-    for (const auto& [source, file] : references)
-        files.push_back(file);
-    // A tabset that lists the opened Tracker file, or an earlier copy, gets the newer one in its place.
-    std::vector<TabsetReplacement> replaced;
-    for (const auto& [source, file] : references)
-    {
-        auto older = m_OlderExports.value(source);
-        older.insert(session.sourcePath(source));
-        older.insert(session.standardSavePath(source));
-        for (const auto& path : std::as_const(older))
-            if (const auto local = localProjectPath(path); !local.isEmpty() && !sameLocalFile(local, file))
-                replaced.push_back({.older = tabsetIdentityKey(local), .file = file});
-    }
-    std::vector<TabsetFileKeys> closed;
-    closed.reserve(m_ClosedFiles.size());
-    for (const auto& [name, identity] : m_ClosedFiles.asKeyValueRange())
-        closed.push_back({.name = name, .identity = identity});
-    const auto workingDirectory = QDir::currentPath();
-    // Reading the existing tabset (up to 32 MiB), resolving its entries and writing run on the save worker. As for a
-    // project save, the window keeps painting while user input waits.
-    statusBar()->showMessage(tr("Saving tabset %1…").arg(name));
-    QEventLoop loop;
-    QFutureWatcher<TabsetSave> watcher;
-    connect(&watcher, &QFutureWatcher<TabsetSave>::finished, &loop, &QEventLoop::quit);
-    connect(this, &QObject::destroyed, &loop, &QEventLoop::quit);
-    // One immutable job, so that copying the task cannot throw.
-    struct Job
-    {
-        QString path;
-        std::vector<QString> files;
-        QString workingDirectory;
-        std::vector<TabsetFileKeys> closed;
-        std::vector<TabsetReplacement> replaced;
-    };
-    const auto job = std::make_shared<const Job>(Job{.path = physical,
-                                                     .files = std::move(files),
-                                                     .workingDirectory = workingDirectory,
-                                                     .closed = std::move(closed),
-                                                     .replaced = std::move(replaced)});
-    watcher.setFuture(QtConcurrent::run(&context->services()->savePool(),
-                                        [job]
-                                        {
-                                            TabsetSave result;
-                                            try
-                                            {
-                                                result = saveTrackerTabsetFiles(
-                                                    job->path, job->files, job->workingDirectory, job->closed, job->replaced);
-                                            }
-                                            catch (...)
-                                            {
-                                                // Nothing that allocates here: the worker must not throw.
-                                                result = TabsetSave{};
-                                            }
-                                            return result;
-                                        }));
-    loop.exec(QEventLoop::ExcludeUserInputEvents);
-    if (!alive)
-        return false;
-    const auto result = watcher.result();
-    switch (result.status)
-    {
-    case TabsetSave::Status::NotTabset:
-        finish(tr("%1 exists and is not a tabset. Choose another filename so it is not replaced.").arg(name));
-        return false;
-    case TabsetSave::Status::Unreadable:
-        finish(tr("%1 is a tabset that MoTrack cannot read (%2). Choose another filename so it is not replaced.")
-                   .arg(name, QString::fromStdString(result.diagnostic)));
-        return false;
-    case TabsetSave::Status::Failed:
-        finish(result.refusal              ? LostDataText::refusedDestination(*result.refusal, job->path)
-               : result.diagnostic.empty() ? tr("Tabset not saved.")
-                                           : tr("Could not save the tabset: %1").arg(QString::fromStdString(result.diagnostic)));
-        return false;
-    case TabsetSave::Status::Saved:
-        break;
-    }
-    const auto listed = [](const TabsetEntry& entry)
-    {
-        return QString::fromStdString(entry.relative);
-    };
-    for (const auto& entry : result.changes.unopened)
-        notices.push_back(tr("%1: not open, so the tabset still lists it as before.").arg(listed(entry)));
-    for (const auto& entry : result.changes.closed)
-        notices.push_back(tr("%1: closed, so the tabset no longer lists it.").arg(listed(entry)));
-    for (const auto& entry : result.changes.repeated)
-        notices.push_back(tr("%1: listed more than once, so one of its entries was removed.").arg(listed(entry)));
-    finish(tr("Saved tabset %1.").arg(name));
-    if (!problems.isEmpty() || !notices.isEmpty())
-        showProblems(this,
-                     problems.isEmpty() ? tr("Saved tabset %1, with notes.").arg(name)
-                                        : tr("Some projects were not included in %1.").arg(name),
-                     problems + notices,
-                     "workspaceTabsetProblems");
-    return true;
 }
 
 void WorkspaceWindow::openFiles(RequestedFiles requested)
@@ -1867,8 +1460,7 @@ void WorkspaceWindow::createView(QUuid document)
         }
     file->insertActions(file->actions().front(), m_OpenActions);
     file->addSeparator();
-    file->addActions({m_SaveAll, m_SaveTabset, m_Revert, m_HideView, m_CloseSource, m_Quit});
-    rememberExports(*editor, m_Context->session().sourceId(document));
+    file->addActions({m_SaveAll, m_Revert, m_HideView, m_CloseSource, m_Quit});
     const QSignalBlocker block(m_Tabs);
     auto* placeholder = m_Pages.value(document);
     const auto index = m_Tabs->indexOf(placeholder);
@@ -2019,7 +1611,6 @@ void WorkspaceWindow::refreshLabels()
     m_CloseSource->setEnabled(!m_Busy && currentDocument().has_value());
     const auto sources = session.sources();
     m_SaveAll->setEnabled(!m_Busy && !sources.empty());
-    m_SaveTabset->setEnabled(!m_Busy && !sources.empty() && !tabsetOpening());
     const auto current = currentDocument();
     setWindowTitle(current ? tr("%1[*] — MoTrack").arg(literalTitleText(documentLabel(*current))) : tr("MoTrack[*]"));
     setWindowModified(std::ranges::any_of(sources, [&session](QUuid source) { return session.isModified(source); }));
@@ -2069,12 +1660,6 @@ bool WorkspaceWindow::saveSource(QUuid source)
                             .arg(destination));
                     return false;
                 }
-    return withEditor(source, [](MainWindow& editor) { return editor.saveCurrentWorkspace(); });
-}
-
-bool WorkspaceWindow::withEditor(QUuid source, const std::function<bool(MainWindow&)>& action)
-{
-    const auto context = m_Context;
     const auto documents = context->session().sourceDocuments(source);
     if (documents.empty())
         return false;
@@ -2097,14 +1682,13 @@ bool WorkspaceWindow::withEditor(QUuid source, const std::function<bool(MainWind
         editor = new MainWindow(context, documents.front());
         editor->setParent(this, Qt::Widget);
         editor->hide();
-        rememberExports(*editor, source);
     }
     bool ownerAlive = true;
     bool editorAlive = true;
     QObject lifetime;
     connect(this, &QObject::destroyed, &lifetime, [&] { ownerAlive = false; });
     connect(editor, &QObject::destroyed, &lifetime, [&] { editorAlive = false; });
-    const bool saved = action(*editor);
+    const bool saved = editor->saveCurrentWorkspace();
     const auto diagnostic = editorAlive ? editor->statusBar()->currentMessage() : QString{};
     if (temporary && editorAlive)
         delete editor;
@@ -2177,20 +1761,9 @@ bool WorkspaceWindow::releaseSource(QUuid source, WorkspaceDiscard discard)
         return false;
     for (const auto document : m_Context->session().sourceDocuments(source))
         removeView(document, false);
-    // Taken while the files are still those the source opened and saved: a later file may get one's id.
-    std::vector<TabsetFileKeys> closing;
-    for (const auto& file : sourceLocalFiles(source))
-        closing.push_back(tabsetFileKeys(file));
     const bool released = m_Context->session().releaseSource(source, discard);
     if (released)
-    {
         m_Unreadable.remove(source);
-        m_Exported.remove(source);
-        m_OlderExports.remove(source);
-        // Saving over a tabset drops the entries of files the user closed, and keeps those that did not open.
-        for (const auto& keys : closing)
-            m_ClosedFiles.insert(keys.name, keys.identity);
-    }
     if (const auto active = currentDocument())
         (void)showDocument(*active);
     refreshMenus();

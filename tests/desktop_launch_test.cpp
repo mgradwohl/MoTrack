@@ -766,42 +766,6 @@ TEST(MenuOpen, SelectsAnOpenMovie)
     EXPECT_EQ(statusMessage(window), QString::fromUtf8("clip ñ.mov is already open."));
 }
 
-TEST(MenuOpen, WaitsDuringASavePromptAndHoldsTheTabsetSave)
-{
-    QTemporaryDir temporary;
-    const auto folder = unicodeFolder(temporary);
-    // Save tabset asks about unsaved Tracker projects, so the edited project is a Tracker file.
-    const auto edited = copied(fixture("point-mass.trk"), folder, QString::fromUtf8("edited ü.trk"));
-    (void)nativeCopy(folder, "chosen during the prompt.motrack");
-    auto context = std::make_shared<motrack::WorkspaceContext>();
-    motrack::WorkspaceWindow window(context);
-    window.show();
-    QSignalSpy finished(&window, &motrack::WorkspaceWindow::filesOpened);
-    window.openFiles({.files = {edited}});
-    (void)nextBatch(finished);
-    ASSERT_TRUE(editMass(window, 5));
-    auto& session = context->session();
-    // A file chosen from the menu while the question runs its nested event loop waits for the question.
-    bool chosen = false;
-    std::size_t sourcesDuringQuestion = 0;
-    ModalQuestion question(
-        "workspaceTabsetSaveQuestion",
-        QMessageBox::No,
-        [&] { chosen = chooseInMenu(window, "workspaceOpenProject", folder.path(), "chosen during the prompt.motrack"); },
-        [&] { sourcesDuringQuestion = session.sources().size(); });
-    const auto tabset = folder.filePath("set.trk");
-    // The chosen file may be a tabset, so the tabset is not saved while it is opening (#169).
-    EXPECT_FALSE(window.saveTabset(tabset));
-    EXPECT_TRUE(question.answered());
-    EXPECT_TRUE(chosen);
-    EXPECT_EQ(sourcesDuringQuestion, 1u);
-    EXPECT_FALSE(QFileInfo::exists(tabset));
-    EXPECT_EQ(statusMessage(window), "Wait until every file has finished opening before saving a tabset.");
-    EXPECT_TRUE(nextBatch(finished, 2).isEmpty());
-    EXPECT_EQ(session.sources().size(), 2u);
-    EXPECT_TRUE(session.isModified(session.sourceId(session.tabs().front())));
-}
-
 TEST(MenuOpen, CancelingARequestedFileKeepsFilesChosenMeanwhileQueued)
 {
     QTemporaryDir temporary;
@@ -1160,11 +1124,10 @@ TEST(DesktopLaunch, ARequestDuringATabsetsMissingFilePromptWaitsForTheTabset)
     EXPECT_EQ(context->session().sources().size(), 1u);
 }
 
-TEST(DesktopLaunch, AMenuTabsetListingAnOpenFileReusesItAndSavesItsEntry)
+TEST(DesktopLaunch, AMenuTabsetListingAnOpenFileReusesIt)
 {
     QTemporaryDir temporary;
     const auto folder = unicodeFolder(temporary);
-    // A saved tabset lists Tracker files, so the projects are Tracker files.
     const auto open = copied(fixture("point-mass.trk"), folder, QString::fromUtf8("already open ü.trk"));
     const auto other = copied(fixture("point-mass.trk"), folder, "other.trk");
     const auto tabset = writeTabset(folder, "listing open.trk", {open, other});
@@ -1184,12 +1147,6 @@ TEST(DesktopLaunch, AMenuTabsetListingAnOpenFileReusesItAndSavesItsEntry)
     EXPECT_EQ(window.currentDocument(), openDocument);
     const auto sources = tabSources(window);
     EXPECT_EQ(QSet<QString>(sources.begin(), sources.end()), (QSet<QString>{canonical(open), canonical(other)}));
-    // A tabset saved now still lists the reused file.
-    const auto saved = folder.filePath("saved set.trk");
-    ASSERT_TRUE(window.saveTabset(saved));
-    const auto written = motrack::readTrackerTabset(saved);
-    ASSERT_TRUE(written.has_value()) << written.error();
-    EXPECT_EQ(written->entries.size(), 2u);
 }
 
 TEST(DesktopLaunch, OneFileIdentityMatchesHardLinksForRequestsAndTabsets)

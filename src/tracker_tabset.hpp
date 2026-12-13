@@ -105,13 +105,6 @@ struct TabsetFileKeys
     friend bool operator==(const TabsetFileKeys&, const TabsetFileKeys&) = default;
 };
 [[nodiscard]] TabsetFileKeys tabsetFileKeys(const QString& canonical);
-/// A listed file that is a newer version of another one, as a Tracker file that was written because the opened one is
-/// never changed (#469).
-struct TabsetReplacement
-{
-    QString older{}; ///< TabsetFileKeys::key of the other file.
-    QString file{};  ///< Canonical.
-};
 /// tabsetFileKeys(canonical).key(), comparing files that exist now.
 [[nodiscard]] QString tabsetIdentityKey(const QString& canonical);
 
@@ -209,8 +202,6 @@ struct TabsetFiles
 ///   exists, and replacing a file by renaming a new one into place changes it, so an entry is dropped only when the
 ///   file it names now has both the closed file's name and identity: a later file that got a deleted file's id, or a
 ///   file saved over since, keeps its entry;
-/// - an entry for a file that `replaced` names stands for its newer version, unless the older file is listed too: it keeps
-///   its place, and its member if it names one, and is rewritten;
 /// so that saving an unchanged set leaves the file unchanged, apart from entries whose relative path no longer finds
 /// their file. Other files get a new tabsetEntry against tabsetBase. `changes` reports every entry that is kept
 /// without being open and every entry that is dropped, so that no change is silent.
@@ -225,8 +216,7 @@ struct TabsetChanges
                                                      const QString& workingDirectory,
                                                      const TrackerTabset* existing = nullptr,
                                                      std::span<const TabsetFileKeys> closed = {},
-                                                     TabsetChanges* changes = nullptr,
-                                                     std::span<const TabsetReplacement> replaced = {});
+                                                     TabsetChanges* changes = nullptr);
 /// TrackerIO.fixXML: a tabset path whose extension is not `.trk` gets `.trk` in place of it ("set.trz" and "Lab 3.5"
 /// become "set.trk" and "Lab 3.trk"), so the saved file reopens as a tabset.
 [[nodiscard]] QString trackerTabsetPath(const QString& path);
@@ -252,8 +242,7 @@ struct TabsetSave
 [[nodiscard]] TabsetSave saveTrackerTabsetFiles(const QString& path,
                                                 std::span<const QString> files,
                                                 const QString& workingDirectory,
-                                                std::span<const TabsetFileKeys> closed = {},
-                                                std::span<const TabsetReplacement> replaced = {});
+                                                std::span<const TabsetFileKeys> closed = {});
 /// Write a tabset atomically: `existing` (read from `path`) edited by renderTrackerTabset, or a new document.
 /// Existing destinations are only replaced after the complete file is staged. Throws ProtectedDestinationError for a
 /// destination that could be the original of a damaged project (see ReplacementPermit).

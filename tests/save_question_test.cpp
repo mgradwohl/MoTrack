@@ -337,23 +337,6 @@ TEST_F(SaveConflictQuestion, APairWithAnUnreadableFileReplacesNeither)
     EXPECT_TRUE(window.isWindowModified());
 }
 
-TEST_F(SaveConflictQuestion, SaveAsOfAPairWritesANewPair)
-{
-    motrack::MainWindow window;
-    ASSERT_NO_FATAL_FAILURE(open(window, "lab.trk"));
-    ASSERT_TRUE(window.saveTrackerProject(path("lab.trk"))) << window.statusBar()->currentMessage().toStdString();
-    ASSERT_TRUE(motrack::test::editMass(window, 8));
-    changeOutside(path("lab.trk"));
-    const auto kept = bytes(path("lab.trk"));
-    const Answers answers({QMessageBox::Save}, path("mine.trk"));
-    EXPECT_TRUE(window.saveCurrentWorkspace()) << window.statusBar()->currentMessage().toStdString();
-    EXPECT_EQ(answers.texts.size(), 1);
-    EXPECT_EQ(bytes(path("lab.trk")), kept);
-    EXPECT_TRUE(QFile::exists(path("mine.trk")));
-    EXPECT_TRUE(QFile::exists(path("mine.motrack")));
-    EXPECT_FALSE(window.isWindowModified());
-}
-
 TEST_F(SaveConflictQuestion, AWindowThatIsGoneDuringTheQuestionWritesNothing)
 {
     auto window = std::make_unique<motrack::MainWindow>();

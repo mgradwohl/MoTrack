@@ -2,7 +2,6 @@
 
 #include "capture_dialog.hpp"
 #include "desktop_launch.hpp"
-#include "main_window.hpp"
 #include "workspace_context.hpp"
 
 #include <QFutureWatcher>
@@ -29,6 +28,8 @@ class QTabWidget;
 namespace motrack
 {
 
+class MainWindow;
+
 /// Desktop owner for retained experiment views. Hiding a view retains edits; closing a source
 /// explicitly resolves its entire archive group's save/discard decision, including hidden members.
 class WorkspaceWindow final : public QMainWindow
@@ -50,9 +51,6 @@ class WorkspaceWindow final : public QMainWindow
     bool revertDocument(QUuid document);
     bool saveAll();
     bool closeSource(QUuid source);
-    /// Write a Tracker tabset listing every open source's saved Tracker file, or its unchanged single movie or
-    /// image, in tab order. Unsaved sources are offered Save/Skip/Cancel first. An empty path asks for one.
-    bool saveTabset(const QString& path = {});
     /// Cameras for Capture from camera; Qt Multimedia's by default. Tests supply cameras without hardware.
     void setCameraSourceFactory(CameraSourceFactory factory);
     /// Opens the capture window, or raises the open one. A clip it saves opens as a new movie experiment.
@@ -119,23 +117,14 @@ class WorkspaceWindow final : public QMainWindow
     /// Returns them too, so a batch of requested files can keep them for its summary.
     [[nodiscard]] ArchiveNotices reportArchiveLimits(const QList<QUuid>& documents, const QList<UnreadableProject>& unreadable);
     bool saveSource(QUuid source);
-    /// Runs `action` in an editor of the source, a temporary one if all its experiments are hidden.
-    bool withEditor(QUuid source, const std::function<bool(MainWindow&)>& action);
-    void rememberExports(MainWindow& editor, QUuid source);
-    /// The last file that Save Tracker project… wrote for the source, if it is still there.
-    [[nodiscard]] QString lastExport(QUuid source) const;
     /// The name of the file that the source is saved in, or of the opened one before its first save.
     [[nodiscard]] QString projectName(QUuid source) const;
-    [[nodiscard]] QHash<QUuid, std::uint64_t> sourceRevisions(QUuid source);
     [[nodiscard]] std::optional<QUuid> requestInput(const QString& path, WorkspaceActivation activation);
     void beginQueuedTabset();
     [[nodiscard]] std::optional<QString> describeTabsetProblem(const TabsetItem& item) const;
     void beginTabset(const QString& tabset, const std::vector<TabsetItem>& items);
     void continueTabset();
     void completeTabsetInput(QUuid request, const QList<QUuid>& documents, const QString& problem, bool cancelled = false);
-    [[nodiscard]] std::optional<QString> tabsetReference(QUuid source, QStringList& problems, QStringList& notices, bool& cancelled);
-    /// The local paths of a source's files (source, standard and native paths) for tabset saving.
-    [[nodiscard]] QStringList sourceLocalFiles(QUuid source) const;
     [[nodiscard]] std::optional<WorkspaceDiscard> confirmSourceClose(QUuid source);
     bool releaseSource(QUuid source, WorkspaceDiscard discard);
 
@@ -147,7 +136,6 @@ class WorkspaceWindow final : public QMainWindow
     QMenu* m_ExperimentsMenu = nullptr;
     QList<QAction*> m_OpenActions;
     QAction* m_SaveAll = nullptr;
-    QAction* m_SaveTabset = nullptr;
     QAction* m_HideView = nullptr;
     QAction* m_Revert = nullptr;
     QAction* m_CloseSource = nullptr;
@@ -184,6 +172,7 @@ class WorkspaceWindow final : public QMainWindow
         QStringList notices;            // Files that opened with a limitation, such as B1's stale-link recovery.
         std::uint64_t check = 0;        // The request-worker check of files.front() that is running, if any.
         std::optional<QString> checked; // files.front().path once its check found it is not open yet.
+        QStringList companions;         // Files with a `.motrack` next to them, which the tabset does not list.
         QSet<QUuid> partial;            // Archives this queue opened showing only their listed members.
     };
     /// The documents of an opened source that `queue`'s current request shows: every one, or the listed member's.
@@ -201,17 +190,7 @@ class WorkspaceWindow final : public QMainWindow
     void applyTabsetFileCheck(std::uint64_t check, const QString& file, const RequestedFileCheck& result);
     /// Each open source with the files it owns: the one it was opened from and its native and standard destinations.
     [[nodiscard]] QList<std::pair<QUuid, QString>> openSourceFiles() const;
-    /// A file or tabset is opening, or a tabset is prompting or opening its files; saving a tabset waits for it.
-    [[nodiscard]] bool tabsetOpening() const;
     std::optional<OrderedOpens> m_Tabset;
-    /// The last tabset opened, offered by Save tabset as… so that an edited set can be saved back over it.
-    QString m_LastTabset;
-    /// Per source, the last file that Save Tracker project… wrote. The session does not know it as a save path (#469).
-    QHash<QUuid, MainWindow::ExportedTracker> m_Exported;
-    QHash<QUuid, QSet<QString>> m_OlderExports; ///< The files it wrote before that one.
-    /// Files the user closed, by name key, with each one's identity when it closed. Saving over a tabset drops only
-    /// unopened entries whose file still has both (see tabsetEntries).
-    QHash<QString, std::optional<QString>> m_ClosedFiles;
     /// Expanded tabsets waiting for their missing-file prompts, which run after the context callback returns.
     struct ExpandedTabset
     {

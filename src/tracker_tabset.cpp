@@ -686,8 +686,7 @@ std::vector<TabsetEntry> tabsetEntries(std::span<const QString> files,
                                        const QString& workingDirectory,
                                        const TrackerTabset* existing,
                                        std::span<const TabsetFileKeys> closed,
-                                       TabsetChanges* changes,
-                                       std::span<const TabsetReplacement> replaced)
+                                       TabsetChanges* changes)
 {
     const auto base = existing ? tabsetBase(*existing, tabsetPath) : QFileInfo(tabsetPath).absolutePath();
     QSet<QString> listed;
@@ -711,11 +710,7 @@ std::vector<TabsetEntry> tabsetEntries(std::span<const QString> files,
     if (existing)
         for (const auto& entry : existing->entries)
         {
-            auto target = resolveTarget(entry, base, workingDirectory, members);
-            if (target)
-                if (const auto key = tabsetIdentityKey(target->file); !listed.contains(key))
-                    if (const auto newer = std::ranges::find(replaced, key, &TabsetReplacement::older); newer != replaced.end())
-                        target->file = newer->file;
+            const auto target = resolveTarget(entry, base, workingDirectory, members);
             const auto keys = target.transform([](const TabsetTarget& found) { return tabsetFileKeys(found.file); });
             named.push_back(keys.transform(&TabsetFileKeys::key).value_or(QString{}));
             const bool member = target && !target->member.isEmpty();
@@ -869,8 +864,7 @@ QString trackerTabsetPath(const QString& path)
 TabsetSave saveTrackerTabsetFiles(const QString& path,
                                   std::span<const QString> files,
                                   const QString& workingDirectory,
-                                  std::span<const TabsetFileKeys> closed,
-                                  std::span<const TabsetReplacement> replaced)
+                                  std::span<const TabsetFileKeys> closed)
 {
     TabsetSave result;
     std::optional<TrackerTabset> existing;
@@ -891,7 +885,7 @@ TabsetSave saveTrackerTabsetFiles(const QString& path,
         existing = std::move(*read);
     }
     const auto* baseline = existing ? &*existing : nullptr;
-    const auto entries = tabsetEntries(files, path, workingDirectory, baseline, closed, &result.changes, replaced);
+    const auto entries = tabsetEntries(files, path, workingDirectory, baseline, closed, &result.changes);
     try
     {
         if (auto written = saveTrackerTabset(path, entries, baseline); !written)

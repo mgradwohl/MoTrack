@@ -452,12 +452,11 @@ if(BUILD_TESTING)
         tests/desktop_launch_test.cpp
         tests/workspace_shell_test.cpp
         tests/save_conflict_test.cpp tests/save_question_test.cpp
-        tests/tracker_only_save_test.cpp tests/tracker_only_command_test.cpp
+        tests/tracker_only_save_test.cpp
         tests/workspace_tabset_test.cpp
         tests/workspace_input_test.cpp
         tests/bound_workspace_test.cpp
         tests/workspace_services_test.cpp
-        tests/image_package_workspace_test.cpp
         tests/paired_workspace_test.cpp
         tests/workspace_test.cpp
         tests/track_ui_test.cpp
@@ -479,7 +478,7 @@ if(BUILD_TESTING)
         MOTRACK_EXECUTABLE="$<TARGET_FILE:motrack>")
     # Keep every case while bounding UI saving, persistence and session groups independently.
     add_test(NAME workspace COMMAND motrack_workspace_tests
-        "--gtest_filter=-PairedWorkspace.*:DocumentSession.*:WorkspaceDocument.*:ImagePackageWorkspace.*:WorkspaceShell.*:UiTranslations.*:CameraCapture.*:NonAsciiRoundTrip.*:WorkspaceLocale.*:DesktopLaunch.*:WorkspaceTabset.*:MenuOpen.*:TrackUi.*:Inspector.*:SaveConflict*.*:TrackerOnlySave*.*:BoundWorkspace.*:WorkspaceInput.*")
+        "--gtest_filter=-PairedWorkspace.*:DocumentSession.*:WorkspaceDocument.*:WorkspaceShell.*:UiTranslations.*:CameraCapture.*:NonAsciiRoundTrip.*:WorkspaceLocale.*:DesktopLaunch.*:WorkspaceTabset.*:MenuOpen.*:TrackUi.*:Inspector.*:SaveConflict*.*:TrackerOnlySave*.*:BoundWorkspace.*:WorkspaceInput.*")
     # Archives and other sources in a workspace: about half the time of the group above (#527).
     add_test(NAME workspace_archives COMMAND motrack_workspace_tests --gtest_filter=BoundWorkspace.*:WorkspaceInput.*)
     # The track list, its selection, what each track allows and the inspector, in their own time budget.
@@ -503,7 +502,7 @@ if(BUILD_TESTING)
     # Files chosen through the real File menu dialogs, in their own time budget.
     add_test(NAME menu_open COMMAND motrack_workspace_tests --gtest_filter=MenuOpen.*)
     add_test(NAME workspace_saving COMMAND motrack_workspace_tests
-        "--gtest_filter=PairedWorkspace.*:ImagePackageWorkspace.*")
+        "--gtest_filter=PairedWorkspace.*")
     # Non-ASCII paths and locale-dependent display, in their own time budget.
     add_test(NAME workspace_text COMMAND motrack_workspace_tests "--gtest_filter=NonAsciiRoundTrip.*:WorkspaceLocale.*")
     add_test(NAME workspace_document COMMAND motrack_workspace_tests --gtest_filter=WorkspaceDocument.*)

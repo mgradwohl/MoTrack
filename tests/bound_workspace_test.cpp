@@ -262,21 +262,7 @@ TEST(BoundWorkspace, ZipExperimentsSaveToANewProjectAndNeverReplaceTheZip)
     EXPECT_EQ(native.archive->sourceDigest(), QCryptographicHash::hash(original, QCryptographicHash::Sha256));
     ASSERT_EQ(native.members.size(), 2u);
     EXPECT_DOUBLE_EQ(motrack::test::reduced(native.members[0].document.project).pointMasses.front().mass, 7);
-
-    // Save Tracker project writes a .trz, as Tracker's archive export does (#224), and changes nothing here (#469).
-    ASSERT_TRUE(editMass(view, 8));
-    const auto saved = fileBytes(own);
-    view.findChild<QAction*>("saveTrackerProject")->trigger();
-    ASSERT_EQ(names.names.size(), 2);
-    EXPECT_TRUE(names.names.back().endsWith(".trz"));
-    const auto standard = motrack::TrackerArchive::open(temporary.filePath(names.names.back()));
-    EXPECT_EQ(standard.projects(), (QStringList{"experiment.trk", "second.trk"}));
-    EXPECT_DOUBLE_EQ(
-        motrack::test::reduced(motrack::importTrackerDocument(standard.projectPath("experiment.trk")).project).pointMasses.front().mass, 8);
-    EXPECT_TRUE(view.isWindowModified());
-    EXPECT_EQ(fileBytes(own), saved);
     EXPECT_EQ(fileBytes(zip), original);
-    EXPECT_EQ(QFileInfo(session.nativeSavePath(source)).canonicalFilePath(), QFileInfo(own).canonicalFilePath());
 }
 
 TEST(BoundWorkspace, ZipExperimentsOfferAFreeNameWhenAnotherProjectHasTheName)
@@ -397,7 +383,7 @@ TEST(BoundWorkspace, MovieIndexesAreOwnedByTheRightRecordAndRejectObsoleteOrInva
     EXPECT_EQ(motrack::readArchiveGroup(saved).members[0].document.movieFrameTimes, (std::vector<double>{0, .125, .25, .375}));
 }
 
-TEST(BoundWorkspace, RefusesExtraSnapshotsAndKeepsExportCopiesSeparateFromSaveCheckpoints)
+TEST(BoundWorkspace, RefusesExtraSnapshotsUntilTheOthersEnd)
 {
     QTemporaryDir temporary;
     auto workspace = std::make_shared<motrack::WorkspaceContext>();
@@ -410,14 +396,9 @@ TEST(BoundWorkspace, RefusesExtraSnapshotsAndKeepsExportCopiesSeparateFromSaveCh
     if (!a.has_value() || !b.has_value())
         FAIL() << "Expected two available snapshots.";
     EXPECT_FALSE(view.saveWorkspace(temporary.filePath("busy.motrack")));
-    EXPECT_FALSE(view.exportTrackerArchive(temporary.filePath("busy.trz")));
     EXPECT_FALSE(QFileInfo::exists(temporary.filePath("busy.motrack")));
     (void)model.completeSave(*a, {}, {});
     (void)model.completeSave(*b, {}, {});
-    const auto before = model.nativeSavePath(source.source);
-    ASSERT_TRUE(view.exportTrackerArchive(temporary.filePath("copy.trz")));
-    EXPECT_TRUE(view.isWindowModified());
-    EXPECT_EQ(model.nativeSavePath(source.source), before);
     ASSERT_TRUE(view.saveWorkspace(temporary.filePath("saved.motrack")));
     EXPECT_FALSE(view.isWindowModified());
 }

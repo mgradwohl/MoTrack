@@ -1992,125 +1992,6 @@ std::unique_ptr<motrack::MainWindow> edited(const QString& source, bool bound)
     return view;
 }
 
-/// Answers questions by their object name, each time the same, and lists them. Others get Cancel.
-class AnswerByName
-{
-  public:
-    explicit AnswerByName(QHash<QString, QMessageBox::StandardButton> answers) : m_Answers(std::move(answers))
-    {
-        QObject::connect(&m_Timer,
-                         &QTimer::timeout,
-                         [this]
-                         {
-                             auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-                             if (!dialog)
-                                 return;
-                             const auto name = dialog->objectName();
-                             asked.push_back(name);
-                             dialog->button(asked.size() > 9 ? QMessageBox::Cancel : m_Answers.value(name, QMessageBox::Cancel))->click();
-                         });
-        m_Timer.start(1);
-    }
-    QStringList asked;
-
-  private:
-    QHash<QString, QMessageBox::StandardButton> m_Answers;
-    QTimer m_Timer;
-};
-
-// Only with what the application offers: an earlier version left the interrupted save (#469).
-TEST_F(SaveConflictRecovery, SaveFinishesAnInterruptedSaveOfAnEarlierVersion)
-{
-    const QString finish = "interruptedSaveQuestion";
-    const QString replace = "changedFileQuestion";
-    int number = 0;
-    for (const auto moment : {PairedSaveProgress::RecoveryRecorded, PairedSaveProgress::StandardSaved})
-    {
-        SCOPED_TRACE(static_cast<int>(moment));
-        const auto name = QString("old%1").arg(number++);
-        const auto tracker = path(name + ".trk");
-        ASSERT_TRUE(QFile::copy(path("lab.trk"), tracker));
-        const auto native = project(name + ".motrack");
-        interruptOther(tracker, tracker, 11, moment);
-        motrack::WorkspaceWindow window;
-        window.show();
-        ASSERT_TRUE(openProject(window, native));
-        ASSERT_TRUE(editMass(window, 5));
-        auto* view = dynamic_cast<motrack::MainWindow*>(window.findChild<QTabWidget*>("experimentTabs")->currentWidget());
-        ASSERT_NE(view, nullptr);
-        auto* save = view->findChild<QAction*>("saveProject");
-        const auto before = files();
-        const auto old = bytes(native);
-        {
-            const AnswerByName answer({});
-            save->trigger();
-            EXPECT_EQ(answer.asked, QStringList{finish});
-        }
-        EXPECT_EQ(files(), before);
-        EXPECT_EQ(bytes(native), old);
-        {
-            // The interrupted work is back, and is not replaced without a question.
-            const AnswerByName answer({{finish, QMessageBox::Yes}});
-            save->trigger();
-            EXPECT_EQ(answer.asked, (QStringList{finish, replace}));
-        }
-        EXPECT_DOUBLE_EQ(mass(native), 11);
-        EXPECT_TRUE(view->isWindowModified());
-        {
-            const AnswerByName answer({{replace, QMessageBox::Yes}});
-            save->trigger();
-            EXPECT_EQ(answer.asked, QStringList{replace});
-        }
-        EXPECT_DOUBLE_EQ(mass(native), 5);
-        EXPECT_FALSE(view->isWindowModified());
-        ASSERT_TRUE(editMass(window, 6));
-        {
-            const AnswerByName answer({});
-            save->trigger();
-            EXPECT_TRUE(answer.asked.isEmpty()) << answer.asked.join(' ').toStdString();
-        }
-        EXPECT_DOUBLE_EQ(mass(native), 6);
-    }
-}
-
-// The user chose the name before the interrupted save put a file there, so that choice does not agree to replace it.
-TEST_F(SaveConflictRecovery, AChosenNameDoesNotReplaceWhatAnInterruptedSaveBringsBack)
-{
-    const QStringList both{"interruptedSaveQuestion", "changedFileQuestion"};
-    for (const bool saveAsCommand : {false, true})
-    {
-        SCOPED_TRACE(saveAsCommand);
-        const auto name = QString("chosen%1").arg(static_cast<int>(saveAsCommand));
-        const auto tracker = path(name + ".trk");
-        const auto native = path(name + ".motrack");
-        ASSERT_TRUE(QFile::copy(path("lab.trk"), tracker));
-        if (saveAsCommand)
-            ASSERT_EQ(project(name + ".motrack"), native);
-        interruptOther(tracker, tracker, 11);
-        motrack::WorkspaceWindow window;
-        window.show();
-        ASSERT_TRUE(openProject(window, saveAsCommand ? path("lab.trk") : tracker));
-        ASSERT_TRUE(editMass(window, 5));
-        auto* view = dynamic_cast<motrack::MainWindow*>(window.findChild<QTabWidget*>("experimentTabs")->currentWidget());
-        ASSERT_NE(view, nullptr);
-        {
-            const AnswerByName answer({{both.front(), QMessageBox::Yes}});
-            saveAs(*view, saveAsCommand ? "saveWorkspace" : "saveProject", native);
-            EXPECT_EQ(answer.asked, both);
-        }
-        EXPECT_DOUBLE_EQ(mass(native), 11);
-        EXPECT_TRUE(view->isWindowModified());
-        {
-            const AnswerByName answer({{both.back(), QMessageBox::Yes}});
-            saveAs(*view, "saveWorkspace", path(name + "-mine.motrack")); // Both are kept.
-            EXPECT_TRUE(answer.asked.isEmpty());
-        }
-        EXPECT_DOUBLE_EQ(mass(path(name + "-mine.motrack")), 5);
-        EXPECT_DOUBLE_EQ(mass(native), 11);
-        EXPECT_FALSE(view->isWindowModified());
-    }
-}
-
 TEST_F(SaveConflictRecovery, TheWindowSaysWhoseInterruptedSaveWouldBeReplaced)
 {
     for (const bool bound : {false, true})
@@ -2147,30 +2028,13 @@ TEST_F(SaveConflictRecovery, TheWindowSaysWhoseInterruptedSaveWouldBeReplaced)
                 EXPECT_TRUE(answer.text.contains("replaces it")) << answer.text.toStdString();
                 EXPECT_EQ(answer.standard, QMessageBox::Cancel);
             }
-            if (!bound) // In a workspace, that command writes only a Tracker file, and never one that a project is saved in.
-            {
-                AnswerRecovery answer(false); // On some drives, these are the same files, and nothing can tell before they exist.
-                saveAs(*view, "saveTrackerProject", path(name.toUpper() + suffix));
-                EXPECT_TRUE(answer.text.contains("replaces it")) << answer.text.toStdString();
-            }
             EXPECT_EQ(files(), before);
             EXPECT_TRUE(view->isWindowModified());
 
             // A MoTrack copy needs no recovery.
             EXPECT_TRUE(view->saveWorkspace(path(name + "-copy.motrack")));
-            // As the question says: another name keeps both. It finishes the other save, so the ordinary question comes.
-            {
-                AnswerRecovery answer(true);
-                const auto mine = path(name + "-mine" + suffix);
-                if (bound)
-                    EXPECT_TRUE(view->saveTrackerProject(mine, true)) << view->statusBar()->currentMessage().toStdString();
-                else
-                {
-                    saveAs(*view, "saveTrackerProject", mine);
-                    EXPECT_TRUE(answer.text.startsWith("Recover the saved files")) << answer.text.toStdString();
-                    EXPECT_EQ(answer.standard, QMessageBox::Yes);
-                }
-            }
+            // As the question says: another name keeps both.
+            EXPECT_TRUE(view->saveTrackerProject(path(name + "-mine" + suffix), true)) << view->statusBar()->currentMessage().toStdString();
             EXPECT_FALSE(view->isWindowModified()) << view->statusBar()->currentMessage().toStdString();
             EXPECT_DOUBLE_EQ(savedMass(native), 11);
             EXPECT_DOUBLE_EQ(savedMass(path(name + "-mine.motrack")), 5);
@@ -2284,7 +2148,7 @@ TEST_F(SaveConflictRecovery, TheQuestionAlsoKnowsTheFilesThroughALinkedFolder)
     const auto view = edited(path("lab.trk"), false);
     EXPECT_FALSE(view->saveTrackerProject(path("link/shared.trk")));
     AnswerRecovery answer(true);
-    saveAs(*view, "saveTrackerProject", path("link/shared.trk"));
+    EXPECT_TRUE(view->saveCurrentWorkspace());
     EXPECT_EQ(answer.standard, QMessageBox::Cancel) << answer.text.toStdString();
     EXPECT_FALSE(view->isWindowModified()) << view->statusBar()->currentMessage().toStdString();
 }
@@ -2414,31 +2278,27 @@ TEST_F(SaveConflictRecovery, ReplaceDoesNotFinishAnotherInterruptedSave)
 
 TEST_F(SaveConflictRecovery, TheFileDialogsMayChooseTheNameOfADeletedFile)
 {
-    const auto check = [&](motrack::MainWindow& window, const QString& file, const char* command, bool paired)
+    const auto check = [&](motrack::MainWindow& window, const QString& file)
     {
         SCOPED_TRACE(file.toStdString());
         ASSERT_TRUE(motrack::test::editMass(window, 5));
         ASSERT_TRUE(QFile::remove(file));
-        EXPECT_FALSE(paired ? window.saveTrackerProject(file) : window.saveWorkspace(file));
+        EXPECT_FALSE(window.saveWorkspace(file));
         EXPECT_FALSE(QFile::exists(file));
-        saveAs(window, command, file);
+        saveAs(window, "saveWorkspace", file);
         EXPECT_TRUE(QFile::exists(file)) << window.statusBar()->currentMessage().toStdString();
         EXPECT_FALSE(window.isWindowModified());
     };
     const auto native = project();
-    const auto original = bytes(path("lab.trk"));
     motrack::MainWindow alone;
     ASSERT_TRUE(alone.loadProject(native));
-    check(alone, native, "saveWorkspace", false);
-    ASSERT_TRUE(alone.loadProject(path("lab.trk")));
-    check(alone, path("lab.trk"), "saveTrackerProject", true);
+    check(alone, native);
 
-    put(path("lab.trk"), original);
     auto workspace = std::make_shared<motrack::WorkspaceContext>();
     auto input = motrack::prepareWorkspaceInput(native);
     const auto opened = motrack::adoptWorkspaceInput(workspace->session(), input);
     motrack::MainWindow bound(workspace, opened.documents.front());
-    check(bound, native, "saveWorkspace", false);
+    check(bound, native);
 }
 
 TEST_F(SaveConflictRecovery, ABoundPairReportsBothFiles)

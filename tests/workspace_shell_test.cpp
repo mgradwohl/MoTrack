@@ -1,4 +1,5 @@
 #include "archive_fixture.hpp"
+#include "archive_group.hpp"
 #include "inspector_input.hpp"
 #include "main_window.hpp"
 #include "reduced_documents.hpp"
@@ -271,7 +272,7 @@ TEST(WorkspaceShell, ReportsStepsSavedWithoutAPosition)
     EXPECT_TRUE(opened.contains("1 saved step(s) without a position were ignored.")) << opened.toStdString();
 }
 
-TEST(WorkspaceShell, ReportsSkippedArchiveMembersOnOpenAndTheirOmissionOnSave)
+TEST(WorkspaceShell, ReportsSkippedArchiveMembersOnOpenAndKeepsThemInTheProject)
 {
     QTemporaryDir temporary;
     const auto directory = fixture("linked-images");
@@ -319,25 +320,14 @@ TEST(WorkspaceShell, ReportsSkippedArchiveMembersOnOpenAndTheirOmissionOnSave)
     EXPECT_TRUE(window.statusBar()->currentMessage().startsWith("Could not read broken.trk: "))
         << window.statusBar()->currentMessage().toStdString();
 
-    // Only a Tracker archive leaves members out, so Save Tracker project says so (#469).
     ASSERT_TRUE(editMass(window, 7));
     const motrack::test::AcceptOfferedNames names;
-    editor(window)->findChild<QAction*>("saveTrackerProject")->trigger();
-    EXPECT_EQ(names.names, QStringList{"library (2).trz"});
-    const auto saved = editor(window)->statusBar()->currentMessage();
-    EXPECT_TRUE(saved.contains("omits 1 duplicate member(s) with unsafe names")) << saved.toStdString();
-    EXPECT_TRUE(saved.contains("keeps 3 unextracted member(s)")) << saved.toStdString();
-    const auto archive = motrack::TrackerArchive::open(temporary.filePath("library (2).trz"));
-    EXPECT_EQ(archive.skippedMembers(),
-              (QStringList{"C:/Users/x/AppData/Local/Temp/tracker1/html/experiment_info.html", "html/Icon\r", "images/Icon\r"}));
-    EXPECT_EQ(archive.projects(), (QStringList{"also-broken.trk", "broken.trk", "experiment.trk"}));
-    EXPECT_DOUBLE_EQ(
-        motrack::test::reduced(motrack::importTrackerDocument(archive.projectPath("experiment.trk")).project).pointMasses.front().mass, 7);
-    EXPECT_TRUE(window.isWindowModified() || window.context()->session().isModified(window.context()->session().sources().front()));
     // Save All from a hidden experiment reports the result of its temporary editor in this window.
     ASSERT_TRUE(window.hideDocument(currentDocument(window)));
     ASSERT_TRUE(window.saveAll());
-    EXPECT_EQ(names.names.back(), "library.motrack");
+    EXPECT_EQ(names.names, QStringList{"library.motrack"});
+    EXPECT_EQ(motrack::readArchiveGroup(temporary.filePath("library.motrack")).archive->sourceDigest(),
+              motrack::TrackerArchive::open(path).sourceDigest());
     EXPECT_EQ(window.statusBar()->currentMessage(), "Project saved.");
     // Closing the project removes its failed entries from the menu.
     ASSERT_TRUE(window.closeSource(window.context()->session().sources().front()));
@@ -426,19 +416,11 @@ TEST(WorkspaceShell, ShowsTextFromFilesExactlyAsWritten)
         EXPECT_EQ(shownToolTip(menu->actions().back()->toolTip()), reason);
     }
 
-    // A tabset lists what it cannot include, here the only project.
-    EXPECT_FALSE(window.saveTabset(temporary.filePath("tabs.trk")));
-    auto* problems = window.findChild<QMessageBox*>("workspaceTabsetProblems");
-    ASSERT_NE(problems, nullptr);
-    EXPECT_TRUE(problems->informativeText().contains(WRITTEN)) << problems->informativeText().toStdString();
-    expectShownAsWritten(*problems, 2);
-    problems->accept();
-
-    // So do files that cannot be opened.
+    // Files that cannot be opened.
     QSignalSpy opened(&window, &motrack::WorkspaceWindow::filesOpened);
     window.openFiles({.files = {temporary.filePath(QString("missing ") + WRITTEN + ".trk")}});
     ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1; }));
-    problems = window.findChild<QMessageBox*>("workspaceRequestedFileProblems");
+    auto* problems = window.findChild<QMessageBox*>("workspaceRequestedFileProblems");
     ASSERT_NE(problems, nullptr);
     EXPECT_TRUE(problems->informativeText().contains(WRITTEN)) << problems->informativeText().toStdString();
     expectShownAsWritten(*problems, 2);
