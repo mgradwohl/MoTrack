@@ -121,6 +121,10 @@
     <message><source>%1 could not be opened.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Không thể mở %1.</translation></message>
     <message><source>%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker project and cannot be included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: một phần dữ liệu đã lưu bị mất hoặc có thể đã bị thay đổi, nên không thể lưu thành dự án Tracker và không thể đưa vào.</translation></message>
     <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform></translation></message>
+    <message><source>%1 is open. Some of its files have a MoTrack project next to them, which you can open yourself.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 đã được mở. Bên cạnh một số tệp có dự án MoTrack mà bạn có thể tự mở.</translation></message>
+    <message><source>%1: %2 is next to it and may have newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: %2 nằm bên cạnh và có thể có công việc mới hơn.</translation></message>
+    <message><source>%1 is next to this Tracker file and may have newer work. Which one do you want to open?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 nằm cạnh tệp Tracker này và có thể có công việc mới hơn. Bạn muốn mở tệp nào?</translation></message>
+    <message><source>Open %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Mở %1</translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -381,6 +385,8 @@
     <message><source>Project changed elsewhere</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Dự án đã bị thay đổi ở nơi khác</translation></message>
     <message><source>MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack không thể kiểm tra %1 khi mở nên không biết tệp có chứa nội dung mới hơn hay không.</translation></message>
     <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Nếu thay thế %1, các thay đổi đó sẽ bị mất.</translation></message>
+    <message><source>Save &amp;as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Lưu t&amp;hành…</translation></message>
+    <message><source>An earlier save of %1 was interrupted. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Lần lưu %1 trước đó đã bị gián đoạn. Hãy lưu công việc của bạn với tên khác.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

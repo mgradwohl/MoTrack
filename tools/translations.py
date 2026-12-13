@@ -117,8 +117,8 @@ BUNDLES = (
 # a catalog only when it adds collisions beyond the English ones.
 MNEMONIC_GROUPS = {
     "menu bar": ("&File", "&Edit", "&View", "&Tracks", "T&ools", "&Experiments"),
-    "File menu": ("&Open project…", "Open &video…", "Open &images…", "&Save project", "Save MoTrack copy &as…",
-                  "Save &Tracker project…", "Export portable &archive…", "&Export measurements…", "Export &plot data…",
+    "File menu": ("&Open project…", "Open &video…", "Open &images…", "&Save project", "Save &as…",
+                  "&Export measurements…", "Export &plot data…",
                   "Save &all projects", "&Revert experiment…", "&Hide experiment view", "Close &project…", "&Quit"),
     "Edit menu": ("&Undo", "&Redo"),
     "View menu": ("Show coordinate &axes", "Zoom &in", "Zoom &out", "&Fit video to view"),

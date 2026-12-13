@@ -1177,6 +1177,8 @@ NativeSaveResult writeNativeSnapshot(const QString& path,
     };
     const auto save = [&](const QString& physical)
     {
+        // The name can be a link to a Tracker file or a video, and the file behind the link is what would be replaced.
+        require(physical.endsWith(".motrack", Qt::CaseInsensitive), "This name leads to a file that is no MoTrack project.");
         const auto place = detail::filePlace(physical);
         requireKnown(physical, place); // Before the work of writing. This reads the file, and the second one normally not.
         const auto written = write(physical, [&] { requireKnown(physical, place); });

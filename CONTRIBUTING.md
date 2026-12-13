@@ -218,8 +218,7 @@ The workspace executable runs in complementary CTest groups. General UI cases ru
 `workspace`; `workspace_archives` runs `BoundWorkspace.*` and `WorkspaceInput.*`
 ([#527](https://github.com/mgradwohl/MoTrack/issues/527)); `workspace_shell` runs the `WorkspaceShell.*` save/revert flows
 ([#283](https://github.com/mgradwohl/MoTrack/issues/283)); `workspace_tabset` runs the `WorkspaceTabset.*` tabset
-open/save flows, which left `workspace` too close to its budget; `workspace_saving` runs `PairedWorkspace.*` and
-`ImagePackageWorkspace.*`, `workspace_document` runs `WorkspaceDocument.*`, `ui_translations` runs
+open/save flows, which left `workspace` too close to its budget; `workspace_saving` runs `PairedWorkspace.*`, `workspace_document` runs `WorkspaceDocument.*`, `ui_translations` runs
 `UiTranslations.*` (every catalog), `camera_capture` runs the fake-camera `CameraCapture.*` cases, `workspace_text`
 runs `NonAsciiRoundTrip.*` and `WorkspaceLocale.*`, `desktop_launch` runs `DesktopLaunch.*` (which also starts the
 real `motrack` executable), `menu_open` runs the `MenuOpen.*` cases that choose files through the real File menu

@@ -42,6 +42,7 @@ try
     window.show();
     if (launch.smokeTest)
     {
+        window.setCompanionQuestion(false); // Nobody is there to answer.
         // The Library Browser needs a TLS backend: a staged build must carry Qt's plugin for it (and, on Linux, find
         // the system's OpenSSL), so the smoke test loads one (docs/library-browser.md §12).
         if (!QSslSocket::supportsSsl())

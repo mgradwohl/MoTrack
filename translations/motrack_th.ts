@@ -121,6 +121,10 @@
     <message><source>%1 could not be opened.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ไม่สามารถเปิด %1 ได้</translation></message>
     <message><source>%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker project and cannot be included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: ข้อมูลที่บันทึกไว้บางส่วนสูญหายหรืออาจถูกเปลี่ยนแปลง จึงบันทึกเป็นโครงงาน Tracker ไม่ได้และรวมไว้ไม่ได้</translation></message>
     <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform></translation></message>
+    <message><source>%1 is open. Some of its files have a MoTrack project next to them, which you can open yourself.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">เปิด %1 แล้ว บางไฟล์มีโครงงาน MoTrack อยู่ข้างๆ ซึ่งคุณเปิดเองได้</translation></message>
+    <message><source>%1: %2 is next to it and may have newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: มี %2 อยู่ข้างๆ และอาจมีงานที่ใหม่กว่า</translation></message>
+    <message><source>%1 is next to this Tracker file and may have newer work. Which one do you want to open?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">มี %1 อยู่ข้างไฟล์ Tracker นี้และอาจมีงานที่ใหม่กว่า คุณต้องการเปิดไฟล์ใด</translation></message>
+    <message><source>Open %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">เปิด %1</translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -381,6 +385,8 @@
     <message><source>Project changed elsewhere</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">โครงการถูกเปลี่ยนแปลงจากที่อื่น</translation></message>
     <message><source>MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack ไม่สามารถตรวจสอบ %1 ได้เมื่อเปิดไฟล์ จึงไม่ทราบว่ามีงานที่ใหม่กว่าหรือไม่</translation></message>
     <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">การแทนที่ %1 จะทำให้การเปลี่ยนแปลงเหล่านั้นสูญหาย</translation></message>
+    <message><source>Save &amp;as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">บันทึกเป็น(&amp;A)…</translation></message>
+    <message><source>An earlier save of %1 was interrupted. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">การบันทึก %1 ก่อนหน้านี้ถูกขัดจังหวะ โปรดบันทึกงานของคุณด้วยชื่ออื่น</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

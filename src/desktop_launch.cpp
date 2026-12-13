@@ -5,6 +5,7 @@
 #include "workspace_window.hpp"
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFileInfo>
 #include <QFileOpenEvent>
 #include <QImageReader>
@@ -64,7 +65,28 @@ RequestedFileCheck checkRequestedFile(const QString& path, const QList<std::pair
     for (const auto& [source, sourcePath] : openSources)
         if (sameLocalFile(path, sourcePath))
             return {.state = RequestedFileState::AlreadyOpen, .source = source};
-    return {.state = RequestedFileState::Open};
+    return {.state = RequestedFileState::Open, .companion = nativeCompanion(path)};
+}
+
+QString nativeCompanion(const QString& path)
+{
+    const auto suffix = QStringLiteral(".motrack");
+    if (!isWorkspaceProjectPath(path) || path.endsWith(suffix, Qt::CaseInsensitive))
+        return {};
+    const QFileInfo file(path);
+    auto companion = file.absoluteDir().filePath(file.completeBaseName() + suffix);
+    if (QFileInfo(companion).isFile())
+        return companion;
+    // Save also accepts Lab.MOTRACK. Where names respect case, only the folder shows that file.
+    QDirIterator names(file.absolutePath(), QDir::Files | QDir::Hidden | QDir::System);
+    while (names.hasNext())
+    {
+        names.next();
+        if (const auto found = names.fileInfo();
+            found.isFile() && found.completeBaseName() == file.completeBaseName() && found.fileName().endsWith(suffix, Qt::CaseInsensitive))
+            return found.absoluteFilePath();
+    }
+    return {};
 }
 
 QString launchFilePath(const QString& path, const QString& workingDirectory)
