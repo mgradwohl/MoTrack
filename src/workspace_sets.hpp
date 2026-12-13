@@ -1,5 +1,6 @@
 #pragma once
 
+#include "native_replacement.hpp"
 #include "native_set_input.hpp"
 #include "save_state.hpp"
 #include "workspace_session.hpp"
@@ -8,9 +9,11 @@
 #include <QUuid>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace motrack
@@ -38,6 +41,59 @@ struct SetChanges
         return !documents.empty() || membership || unconfirmed;
     }
     bool operator==(const SetChanges&) const = default;
+};
+
+/// One experiment of a captured source.
+struct SetExperiment
+{
+    QUuid document;
+    QUuid id; ///< In the file.
+    std::shared_ptr<const StoredDocumentMedia> stored;
+};
+
+struct SetSourceSnapshot
+{
+    QUuid source;
+    QUuid groupId; ///< In the file. Nil for a standalone document.
+    /// A group keeps the IDs that it has in the session here.
+    std::variant<WorkspaceDocumentSnapshot, ArchiveGroupSession::SaveRequest> snapshot;
+    std::vector<SetExperiment> experiments; ///< For a group in the order of its snapshot.
+};
+
+/// Everything that one file gets, as it was at one moment.
+struct SetSnapshot
+{
+    std::vector<SetSourceSnapshot> sources; ///< In the order that the format needs.
+    EnvelopeView view;
+};
+
+/// For `writeNativeSet` (native_set_save.hpp).
+struct SetSaveRequest
+{
+    WorkspaceOperation operation;
+    SetSnapshot content;
+    SaveState::Checkpoint checkpoint; ///< With the membership as its revision. The sources have their own ones.
+    std::vector<TargetConflict> consent;
+    bool nameChosen = false;
+    std::weak_ptr<const void> session; ///< Ends with the session, and the unsaved changes with it.
+};
+
+/// For `writeNativeSetCopy`. Its result says nothing about any project.
+struct SetCopyRequest
+{
+    WorkspaceOperation operation;
+    SetSnapshot content;
+    std::shared_ptr<SessionFiles> files;
+    std::vector<TargetConflict> consent;
+    bool nameChosen = false;
+    std::weak_ptr<const void> session;
+};
+
+struct SetSaveOptions
+{
+    /// The conflict of the save that this one repeats, after the user agreed to replace that file (NativeSaveReport).
+    std::vector<TargetConflict> consent = {};
+    bool nameChosen = false; ///< The user has just chosen the name in a file dialog.
 };
 
 /// The sets of a workspace session (docs/workspace-sessions.md, "Several experiments in one .motrack"). **A set is the
@@ -88,6 +144,34 @@ class WorkspaceSets
     /// are changes other than `agreed`, which the user wants to lose. So an edit after the question is never lost.
     [[nodiscard]] bool release(QUuid set, const std::optional<SetChanges>& agreed = {});
 
+    /// The sources that stop every save of the set, also to another file. They could only not be read: their file is not
+    /// damaged, so opening it again can give them back, and a save would lose them. Copies of the single experiments are
+    /// possible. Only this function decides it.
+    [[nodiscard]] std::vector<StoppedSource> blockingSave(QUuid set) const;
+    /// Captures all sources of the set, also hidden ones. It counts as one of the two pending operations of the session, and
+    /// returns nothing if there are two. Throws if the set cannot be saved. Every request needs `completeSave`.
+    [[nodiscard]] std::optional<SetSaveRequest> beginSave(QUuid set, SetSaveOptions options = {});
+    /// Takes over what a save did. `destination` is the path as the user named it. Only what the file surely has now is
+    /// marked as saved: not an edit, an added or a removed source since `beginSave`. The answer:
+    /// - Saved: the set has no changes any more, unless an older save is in doubt.
+    /// - Stale: the file is replaced and is the set's file now, but the set still has changes, or the drive could not confirm
+    ///   the save (`NativeSaveOutcome::SavedNotConfirmed`).
+    /// - Failed: the set keeps its file and its changes. If the report says that the file could have been replaced
+    ///   (`Unclear`, `SavedNotAsExpected`), it counts as changed until another save is confirmed.
+    /// - Superseded: a later save of the set is already complete. Replaced: the set does not exist any more.
+    [[nodiscard]] SaveOutcome completeSave(const SetSaveRequest& request, const QString& destination, const NativeSaveReport& report);
+
+    /// The sources that a copy of everything would miss, because they could not be opened. Then there is no such copy. Only
+    /// this function decides it.
+    [[nodiscard]] std::vector<StoppedSource> missingForCopy() const;
+    /// Captures every open source, in a set or not and also hidden ones, for one new file. **The session does not change,**
+    /// whatever the result is: no path, no mark and no membership. Otherwise as `beginSave`.
+    [[nodiscard]] std::optional<SetCopyRequest> beginCopy(SetSaveOptions options = {});
+    /// The same for one experiment, or for the whole archive group if it is a member of one.
+    [[nodiscard]] std::optional<SetCopyRequest> beginCopy(QUuid document, SetSaveOptions options = {});
+    /// Ends the operation, after any result. False if it is not pending here.
+    [[nodiscard]] bool completeCopy(const SetCopyRequest& request);
+
   private:
     friend class WorkspaceSession;
     using Source = WorkspaceSession::Source;
@@ -102,19 +186,34 @@ class WorkspaceSets
         std::vector<StoppedSource> stopped;
         std::shared_ptr<const ProtectedOriginal> original; ///< Also if its sources are gone.
         QUuid selected;                                    ///< The document that was last selected.
+        std::uint64_t saved = 0;                           ///< The observation of the last good save.
+        std::uint64_t doubt = 0;                           ///< The one of a save in doubt, until a later one is confirmed.
     };
 
     [[nodiscard]] Set& find(QUuid set);
     [[nodiscard]] const Set& find(QUuid set) const;
     [[nodiscard]] std::vector<const Entry*> entries(QUuid set) const;
     [[nodiscard]] bool isShown(QUuid document) const;
-    [[nodiscard]] bool usesOperation(QUuid set) const;
     void erase(QUuid source);
+    [[nodiscard]] std::vector<const Source*> sourcesInTabOrder(std::vector<const Source*> sources) const;
+    /// `fileId` gives each source and experiment its ID in the file.
+    [[nodiscard]] SetSnapshot capture(const std::vector<const Source*>& sources,
+                                      const std::optional<QUuid>& selected,
+                                      const std::function<QUuid(QUuid wished)>& fileId);
+    [[nodiscard]] std::optional<SetCopyRequest>
+    beginCopy(std::vector<const Source*> sources, const std::optional<QUuid>& selected, SetSaveOptions options);
+    void giveFileIds(QUuid set);
+    [[nodiscard]] bool isPending(const WorkspaceOperation& operation, WorkspaceSession::OperationKind kind) const;
+    [[nodiscard]] SaveOutcome
+    applySave(Set& set, const SetSaveRequest& request, const QString& destination, const NativeSaveReport& report);
+    /// Lets the experiments read their stored media from the new file. With `only`, just those that read it from there.
+    void switchMedia(const SetSaveRequest& request, const NativeSaveReport& report, const QString& only = {});
     /// The session tells which document was selected.
     void selected(QUuid document);
 
     WorkspaceSession& m_Session;
     std::vector<std::unique_ptr<Set>> m_Sets;
+    std::shared_ptr<const void> m_Alive = std::make_shared<const int>(0);
 };
 
 } // namespace motrack

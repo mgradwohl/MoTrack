@@ -1,7 +1,15 @@
 #include "workspace_sets.hpp"
 
+#include "save_observation.hpp"
+
+#include <QHash>
+#include <QSet>
+#include <QStringList>
+
 #include <algorithm>
+#include <atomic>
 #include <iterator>
+#include <string>
 #include <tuple>
 
 namespace motrack
@@ -137,11 +145,6 @@ bool WorkspaceSets::isShown(QUuid document) const
     return std::ranges::contains(m_Session.m_Tabs, document);
 }
 
-bool WorkspaceSets::usesOperation(QUuid set) const
-{
-    return std::ranges::any_of(m_Session.m_Operations, [set](const auto& operation) { return operation.token.source == set; });
-}
-
 void WorkspaceSets::selected(QUuid document)
 {
     if (const auto set = m_Session.findDocument(document).source->set; !set.isNull())
@@ -254,7 +257,7 @@ void WorkspaceSets::erase(QUuid source)
 bool WorkspaceSets::isModified(QUuid id) const
 {
     const auto& set = find(id);
-    return set.savedMembership != set.membership ||
+    return set.savedMembership != set.membership || set.doubt != 0 ||
            std::ranges::any_of(m_Session.m_Sources,
                                [id](const auto& source) { return source->set == id && WorkspaceSession::ownChanges(*source); });
 }
@@ -264,7 +267,7 @@ SetChanges WorkspaceSets::changes(QUuid id) const
     const auto& set = find(id);
     SetChanges result{.documents = {},
                       .membership = set.savedMembership != set.membership,
-                      .unconfirmed = false,
+                      .unconfirmed = set.doubt != 0,
                       .membershipRevision = set.membership,
                       .revisions = {}};
     for (const auto* const entry : entries(id))
@@ -291,7 +294,7 @@ bool WorkspaceSets::isLastView(QUuid document) const
 bool WorkspaceSets::release(QUuid id, const std::optional<SetChanges>& agreed)
 {
     const auto all = sources(id);
-    if (std::ranges::any_of(entries(id), [this](const Entry* entry) { return isShown(entry->id); }) || usesOperation(id) ||
+    if (std::ranges::any_of(entries(id), [this](const Entry* entry) { return isShown(entry->id); }) ||
         std::ranges::any_of(all, [this](QUuid source) { return m_Session.hasPendingOperations(source); }))
     {
         return false;
@@ -306,6 +309,371 @@ bool WorkspaceSets::release(QUuid id, const std::optional<SetChanges>& agreed)
     }
     std::erase_if(m_Sets, [id](const auto& set) { return set->id == id; });
     m_Session.m_Files->closed(id);
+    return true;
+}
+
+// ---- Saving
+
+namespace
+{
+
+std::string namesOf(const std::vector<StoppedSource>& sources)
+{
+    QStringList names;
+    for (const auto& source : sources)
+    {
+        std::ranges::transform(source.names,
+                               std::back_inserter(names),
+                               [](const QString& name) { return name.isEmpty() ? QStringLiteral("(no name)") : name; });
+    }
+    return names.join(QStringLiteral(", ")).toStdString();
+}
+
+/// The IDs of one file. Each one is used once there.
+class FileIds
+{
+  public:
+    void reserve(const QUuid& id)
+    {
+        m_Used.insert(id);
+    }
+    /// The same archive can be open twice, so a wished ID can be used already.
+    QUuid take(QUuid wished)
+    {
+        while (wished.isNull() || m_Used.contains(wished))
+        {
+            wished = QUuid::createUuid();
+        }
+        m_Used.insert(wished);
+        return wished;
+    }
+
+  private:
+    QSet<QUuid> m_Used;
+};
+
+} // namespace
+
+std::vector<const WorkspaceSets::Source*> WorkspaceSets::sourcesInTabOrder(std::vector<const Source*> sources) const
+{
+    QHash<const Source*, std::size_t> first;
+    for (std::size_t i = 0; i < m_Session.m_Tabs.size(); ++i)
+    {
+        const auto* const source = m_Session.findDocument(m_Session.m_Tabs[i]).source;
+        if (!first.contains(source))
+        {
+            first.insert(source, i);
+        }
+    }
+    const auto place = [&](const Source* source)
+    {
+        return first.value(source, m_Session.m_Tabs.size()); // Those without a tab come last, in their old order.
+    };
+    std::ranges::stable_sort(sources, {}, place);
+    return sources;
+}
+
+SetSnapshot WorkspaceSets::capture(const std::vector<const Source*>& sources,
+                                   const std::optional<QUuid>& selected,
+                                   const std::function<QUuid(QUuid wished)>& fileId)
+{
+    SetSnapshot result;
+    QHash<QUuid, QUuid> ids;
+    for (const auto* const source : sourcesInTabOrder(sources))
+    {
+        auto& captured = result.sources.emplace_back(
+            SetSourceSnapshot{.source = source->id, .groupId = {}, .snapshot = WorkspaceSession::snapshot(*source), .experiments = {}});
+        QHash<QUuid, const Entry*> members;
+        for (const auto& entry : m_Session.m_Documents)
+        {
+            if (entry->source == source)
+            {
+                members.insert(entry->member, entry.get());
+            }
+        }
+        const auto add = [&](QUuid member)
+        {
+            const auto& entry = *members.value(member);
+            const auto id = fileId(entry.savedId.isNull() ? member : entry.savedId);
+            ids.insert(entry.id, id);
+            captured.experiments.push_back({.document = entry.id, .id = id, .stored = entry.stored});
+        };
+        if (const auto* const group = std::get_if<ArchiveGroupSession::SaveRequest>(&captured.snapshot))
+        {
+            captured.groupId = fileId(source->groupId.isNull() ? group->snapshot.id : source->groupId);
+            for (const auto& member : group->snapshot.members)
+            {
+                add(member.id);
+            }
+        }
+        else
+        {
+            add({});
+        }
+    }
+    for (const auto tab : m_Session.m_Tabs)
+    {
+        if (const auto id = ids.constFind(tab); id != ids.cend())
+        {
+            result.view.shown.push_back(*id);
+        }
+    }
+    if (!result.view.shown.empty())
+    {
+        const bool shown = selected && isShown(*selected) && ids.contains(*selected);
+        result.view.selected = shown ? ids.value(*selected) : result.view.shown.front();
+    }
+    return result;
+}
+
+void WorkspaceSets::giveFileIds(QUuid set)
+{
+    FileIds ids;
+    const auto all = entries(set);
+    for (const auto* const entry : all)
+    {
+        ids.reserve(entry->savedId);
+        ids.reserve(entry->source->groupId);
+    }
+    for (const auto& entry : m_Session.m_Documents)
+    {
+        if (entry->source->set != set)
+        {
+            continue;
+        }
+        if (entry->savedId.isNull())
+        {
+            entry->savedId = ids.take(entry->member);
+        }
+        if (entry->source->group && entry->source->groupId.isNull())
+        {
+            entry->source->groupId = ids.take(entry->source->group->groupId());
+        }
+    }
+}
+
+std::vector<StoppedSource> WorkspaceSets::blockingSave(QUuid set) const
+{
+    std::vector<StoppedSource> result;
+    std::ranges::copy_if(find(set).stopped,
+                         std::back_inserter(result),
+                         [](const StoppedSource& source) { return source.problem.kind == SourceProblem::Kind::Unreadable; });
+    return result;
+}
+
+std::optional<SetSaveRequest> WorkspaceSets::beginSave(QUuid id, SetSaveOptions options)
+{
+    const auto& set = find(id);
+    if (const auto blocking = blockingSave(id); !blocking.empty())
+    {
+        throw ProjectError("These experiments could not be read, and saving would lose them: " + namesOf(blocking) +
+                           ". Open the project again.");
+    }
+    if (m_Session.isBusy())
+    {
+        return std::nullopt;
+    }
+    giveFileIds(id);
+    std::vector<const Source*> all;
+    for (const auto& source : m_Session.m_Sources)
+    {
+        if (source->set == id)
+        {
+            all.push_back(source.get());
+        }
+    }
+    const auto active = m_Session.m_Active;
+    const bool own = active && m_Session.findDocument(*active).source->set == id;
+    SetSaveRequest result{.operation = {.source = id, .id = QUuid::createUuid(), .cancelled = std::make_shared<std::atomic_bool>(false)},
+                          .content = capture(all, own ? *active : set.selected, [](QUuid saved) { return saved; }),
+                          .checkpoint = set.state.saveCheckpoint(set.membership),
+                          .consent = std::move(options.consent),
+                          .nameChosen = options.nameChosen,
+                          .session = m_Alive};
+    m_Session.m_Operations.push_back({.token = result.operation, .kind = WorkspaceSession::OperationKind::Set});
+    return result;
+}
+
+bool WorkspaceSets::isPending(const WorkspaceOperation& operation, WorkspaceSession::OperationKind kind) const
+{
+    return std::ranges::any_of(m_Session.m_Operations,
+                               [&](const auto& pending)
+                               {
+                                   return pending.kind == kind && pending.token.id == operation.id &&
+                                          pending.token.source == operation.source && pending.token.cancelled == operation.cancelled;
+                               });
+}
+
+SaveOutcome WorkspaceSets::completeSave(const SetSaveRequest& request, const QString& destination, const NativeSaveReport& report)
+{
+    if (!isPending(request.operation, WorkspaceSession::OperationKind::Set))
+    {
+        return SaveOutcome::Replaced;
+    }
+    auto& set = find(request.operation.source); // It cannot be released while its save is pending.
+    const auto outcome = applySave(set, request, destination, report);
+    const auto& path = set.state.nativeSavePath();
+    m_Session.m_Files->savesTo(set.id, path.isEmpty() ? QStringList{} : QStringList{path});
+    m_Session.finishOperation(request.operation);
+    return outcome;
+}
+
+SaveOutcome WorkspaceSets::applySave(Set& set, const SetSaveRequest& request, const QString& destination, const NativeSaveReport& report)
+{
+    using enum NativeSaveOutcome;
+    const bool good = report.replaced() && report.observation != 0 && (report.outcome == Saved || report.outcome == SavedNotConfirmed);
+    if (report.replaced() && report.observation != 0 && report.observation < set.saved)
+    {
+        return SaveOutcome::Superseded;
+    }
+    if (!good)
+    {
+        if (report.replaced() || report.outcome == Unclear)
+        {
+            // Maybe the file is not what anybody thinks. Saves that were written before this moment do not change that.
+            set.doubt = nextSaveObservation();
+        }
+        if (report.replaced())
+        {
+            switchMedia(request, report, report.path); // The old file is gone. A copy elsewhere is better than this one.
+        }
+        return SaveOutcome::Failed;
+    }
+
+    const auto update =
+        set.state.completeSave(request.checkpoint, set.membership, destination, {.saved = true, .observation = report.observation});
+    set.savedMembership = update.native == SaveChange::Saved ? std::optional(set.membership) : std::nullopt;
+    set.saved = report.observation;
+    set.saveId = report.file->contents().saveId;
+    switchMedia(request, report);
+    QHash<QUuid, const WrittenExperiment*> written;
+    for (const auto& experiment : report.file->experiments())
+    {
+        written.insert(experiment.id, &experiment);
+    }
+    for (const auto& captured : request.content.sources)
+    {
+        const auto found = std::ranges::find(m_Session.m_Sources, captured.source, [](const auto& source) { return source->id; });
+        if (found == m_Session.m_Sources.end())
+        {
+            continue; // It was removed meanwhile.
+        }
+        NativeSaveResult result{.saved = true, .observation = report.observation};
+        if (const auto* const group = std::get_if<ArchiveGroupSession::SaveRequest>(&captured.snapshot))
+        {
+            std::ignore = (*found)->group->completeSave(group->checkpoint, destination, result, &group->snapshot);
+            continue;
+        }
+        const auto& document = std::get<WorkspaceDocumentSnapshot>(captured.snapshot);
+        const auto& experiment = captured.experiments.front();
+        const auto stored = m_Session.findDocument(experiment.document).stored;
+        result.mediaLocations = stored ? stored->locations() : written.value(experiment.id)->mediaLocations;
+        std::ignore = (*found)->standalone->completeSave(document.checkpoint, destination, result, &document.document.project);
+    }
+    if (report.outcome == SavedNotConfirmed)
+    {
+        set.doubt = (std::max)(set.doubt, report.observation);
+    }
+    else if (report.observation > set.doubt)
+    {
+        set.doubt = 0;
+    }
+    return isModified(set.id) ? SaveOutcome::Stale : SaveOutcome::Saved;
+}
+
+void WorkspaceSets::switchMedia(const SetSaveRequest& request, const NativeSaveReport& report, const QString& only)
+{
+    const auto& file = *report.file;
+    QHash<QUuid, const WrittenExperiment*> written;
+    for (const auto& experiment : file.experiments())
+    {
+        written.insert(experiment.id, &experiment);
+    }
+    for (const auto& source : request.content.sources)
+    {
+        for (const auto& experiment : source.experiments)
+        {
+            const auto found = std::ranges::find(m_Session.m_Documents, experiment.document, [](const auto& entry) { return entry->id; });
+            const auto* const saved = written.value(experiment.id);
+            // A save that was begun before another one was complete is still the newer file, so its older pointer says nothing.
+            if (found == m_Session.m_Documents.end() || !(*found)->stored || !saved || !saved->stored ||
+                (!only.isEmpty() && (*found)->stored->projectFile != only))
+            {
+                continue;
+            }
+            auto next = std::make_shared<StoredDocumentMedia>();
+            next->projectFile = report.path;
+            next->saveId = file.contents().saveId;
+            next->references.reserve(saved->stored->size());
+            for (const auto& reference : *saved->stored)
+            {
+                next->references.push_back(
+                    {.index = reference.media,
+                     .media = {.record = file.media().at(static_cast<std::size_t>(reference.media)), .name = reference.name}});
+            }
+            (*found)->stored = std::move(next);
+        }
+    }
+}
+
+// ---- Copies
+
+std::vector<StoppedSource> WorkspaceSets::missingForCopy() const
+{
+    std::vector<StoppedSource> result;
+    for (const auto& set : m_Sets)
+    {
+        std::ranges::copy(set->stopped, std::back_inserter(result));
+    }
+    return result;
+}
+
+std::optional<SetCopyRequest>
+WorkspaceSets::beginCopy(std::vector<const Source*> sources, const std::optional<QUuid>& selected, SetSaveOptions options)
+{
+    if (m_Session.isBusy())
+    {
+        return std::nullopt;
+    }
+    FileIds ids;
+    const auto id = QUuid::createUuid(); // No source has it, so the result can complete nothing.
+    SetCopyRequest result{.operation = {.source = id, .id = id, .cancelled = std::make_shared<std::atomic_bool>(false)},
+                          .content = capture(sources, selected, [&](QUuid wished) { return ids.take(wished); }),
+                          .files = m_Session.m_Files,
+                          .consent = std::move(options.consent),
+                          .nameChosen = options.nameChosen,
+                          .session = m_Alive};
+    std::vector<QUuid> copied;
+    std::ranges::transform(sources, std::back_inserter(copied), &Source::id);
+    m_Session.m_Operations.push_back(
+        {.token = result.operation, .kind = WorkspaceSession::OperationKind::SetCopy, .copied = std::move(copied)});
+    return result;
+}
+
+std::optional<SetCopyRequest> WorkspaceSets::beginCopy(SetSaveOptions options)
+{
+    require(!m_Session.m_Sources.empty());
+    if (const auto missing = missingForCopy(); !missing.empty())
+    {
+        throw ProjectError("These experiments could not be opened, so a copy would miss them: " + namesOf(missing) + ".");
+    }
+    std::vector<const Source*> all;
+    std::ranges::transform(m_Session.m_Sources, std::back_inserter(all), [](const auto& source) { return source.get(); });
+    return beginCopy(std::move(all), m_Session.m_Active, std::move(options));
+}
+
+std::optional<SetCopyRequest> WorkspaceSets::beginCopy(QUuid document, SetSaveOptions options)
+{
+    return beginCopy(std::vector<const Source*>{m_Session.findDocument(document).source}, document, std::move(options));
+}
+
+bool WorkspaceSets::completeCopy(const SetCopyRequest& request)
+{
+    if (!isPending(request.operation, WorkspaceSession::OperationKind::SetCopy))
+    {
+        return false;
+    }
+    m_Session.finishOperation(request.operation);
     return true;
 }
 

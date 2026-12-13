@@ -144,6 +144,8 @@ QUuid WorkspaceSession::appendMember(QUuid sourceId, std::unique_ptr<DocumentSes
     m_Documents.push_back(std::move(entry));
     m_Tabs.push_back(id);
     selectAdded(id, activation);
+    if (m_Active == id)
+        m_Sets->selected(id);
     m_Files->opened(source.id, source.group->openedFiles(), source.group->m_SaveState.saveCheckpoint(0).targets);
     return id;
 }
@@ -225,7 +227,15 @@ bool WorkspaceSession::hasPendingOperations(QUuid id) const
     const auto set = findSource(id).set;
     return std::ranges::any_of(m_Operations,
                                [&](const auto& operation)
-                               { return operation.token.source == id || (!set.isNull() && operation.token.source == set); });
+                               {
+                                   return operation.token.source == id || (!set.isNull() && operation.token.source == set) ||
+                                          std::ranges::contains(operation.copied, id);
+                               });
+}
+
+bool WorkspaceSession::isBusy() const noexcept
+{
+    return m_Operations.size() >= MAX_PENDING_SAVES;
 }
 
 bool WorkspaceSession::restoreSavedDocument(QUuid id)
@@ -461,12 +471,12 @@ void WorkspaceSession::stopActivity(QUuid id)
 
 void WorkspaceSession::cancelSourceWork(QUuid id)
 {
-    (void)findSource(id);
+    const auto set = findSource(id).set;
     for (const auto& entry : m_Documents)
         if (entry->source->id == id)
             cancelJobs(entry->id);
     for (const auto& operation : m_Operations)
-        if (operation.token.source == id)
+        if (operation.token.source == id || (!set.isNull() && operation.token.source == set))
             cancel(operation.token.cancelled);
 }
 
@@ -485,7 +495,7 @@ std::optional<WorkspaceTrackerRequest> WorkspaceSession::beginTrackerSave(QUuid 
     // A Tracker file could only name this media, and nobody could find it there.
     if (std::ranges::any_of(m_Documents, [&](const auto& entry) { return entry->source == &source && entry->stored; }))
         throw ProjectError("The media of this experiment is inside the project file, so a Tracker file cannot use it.");
-    if (m_Operations.size() >= MAX_PENDING_SAVES)
+    if (isBusy())
         return std::nullopt;
     WorkspaceTrackerRequest result{
         .operation = newOperation(source.id), .snapshot = snapshot(source), .files = m_Files, .options = std::move(options)};
@@ -513,7 +523,7 @@ std::optional<WorkspaceSaveRequest> WorkspaceSession::beginSave(QUuid id, std::v
 {
     const auto& source = *findDocument(id).source;
     require(source.set.isNull()); // It would write only this source over the file with all of them.
-    if (m_Operations.size() >= MAX_PENDING_SAVES)
+    if (isBusy())
         return std::nullopt;
     WorkspaceSaveRequest result{.operation = {}, .snapshot = snapshot(source), .consent = std::move(consent)};
     result.operation = newOperation(source.id);
@@ -524,7 +534,7 @@ std::optional<WorkspaceSaveRequest> WorkspaceSession::beginSave(QUuid id, std::v
 std::optional<WorkspaceRecoveryRequest> WorkspaceSession::beginRecovery(QUuid id)
 {
     const auto& source = *findDocument(id).source;
-    if (m_Operations.size() >= MAX_PENDING_SAVES || recoveryPath(source.id).isEmpty())
+    if (isBusy() || recoveryPath(source.id).isEmpty())
         return std::nullopt;
     WorkspaceRecoveryRequest result{.operation = {}, .checkpoint = {}, .path = recoveryPath(source.id), .transaction = {}};
     if (source.group)

@@ -62,6 +62,10 @@ class ArchiveGroupSession
     /// Only a set saves this group from now on (DocumentSession::joinSet).
     void joinSet(SetContent content);
 
+    [[nodiscard]] const QUuid& groupId() const noexcept
+    {
+        return m_Id;
+    }
     [[nodiscard]] std::vector<QUuid> memberIds() const;
     [[nodiscard]] const WorkspaceDocument& document(QUuid id) const;
     /// The member's live typed document, edited only through its history. Do not reset history or mutate

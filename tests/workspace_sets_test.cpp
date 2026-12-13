@@ -220,6 +220,47 @@ TEST(WorkspaceSets, ASourceThatCouldNotBeReadDoesNotProtectTheFile)
     EXPECT_EQ(motrack::checkDestination(lesson.path), DestinationCheck::Different);
 }
 
+/// Version 7 could name a Tracker archive instead of holding it, and version 8 takes such an experiment as it is.
+TEST(WorkspaceSets, ATrackerFileThatAnExperimentNamesIsOpenedToo)
+{
+    const QTemporaryDir folder;
+    const auto base = QFileInfo(folder.path()).canonicalFilePath();
+    const auto path = base + "/Named.motrack";
+    const auto archive = base + "/other.trz";
+    motrack::NativeSave save;
+    save.destination = path;
+    auto document = motrack::importTrackerDocument(setFixture("linked-images.trk"));
+    document.archiveReference = "other.trz";
+    save.sources.emplace_back(
+        motrack::StandaloneToSave{.id = numbered(1), .document = std::move(document), .mediaProjectPath = path, .inside = {}});
+    save.sources.emplace_back(motrack::StandaloneToSave{.id = numbered(2),
+                                                        .document = motrack::importTrackerDocument(setFixture("linked-images.trk")),
+                                                        .mediaProjectPath = path,
+                                                        .inside = {}});
+    const auto written = motrack::saveNativeFile(std::move(save));
+    ASSERT_EQ(written.outcome, motrack::NativeSaveOutcome::Saved) << (written.problem ? written.problem->message : "");
+    {
+        WorkspaceSession session;
+        auto prepared = motrack::prepareNativeSet(path, nullptr, session.files());
+        const auto opened = session.sets().adopt(prepared);
+        EXPECT_EQ(opened.sources.size(), 1U);
+        ASSERT_EQ(session.sets().stopped(opened.set).size(), 1U);
+        EXPECT_EQ(session.sets().stopped(opened.set).front().problem.kind, SourceProblem::Kind::Unreadable);
+        EXPECT_EQ(session.sets().blockingSave(opened.set).size(), 1U);
+        EXPECT_EQ(motrack::checkDestination(path), DestinationCheck::Different);
+    }
+    ASSERT_TRUE(QFile::copy(setFixture("multitab-images.trz"), archive));
+    WorkspaceSession session;
+    auto prepared = motrack::prepareNativeSet(path, nullptr, session.files());
+    EXPECT_TRUE(prepared.stopped.empty());
+    EXPECT_EQ(session.files()->check(archive), SessionFile::Original); // While it is being opened.
+    const auto opened = session.sets().adopt(prepared);
+    ASSERT_EQ(opened.sources.size(), 2U);
+    EXPECT_EQ(session.files()->check(archive), SessionFile::Original); // And then as a file of the set.
+    EXPECT_TRUE(session.document(opened.sources[0].documents[0]).archivePayload);
+    EXPECT_FALSE(session.sets().isModified(opened.set));
+}
+
 TEST(WorkspaceSets, AProjectWithoutAnySourceThatOpensIsRefused)
 {
     const QTemporaryDir folder;
@@ -449,6 +490,51 @@ TEST(WorkspaceSets, RemovingIsASeparateStepThatTheFileDoesNotHaveYet)
     EXPECT_FALSE(sets.remove(lesson.source(Stored), WorkspaceDiscard::Confirmed)); // A file needs at least one.
     const auto other = lesson.openOther();
     EXPECT_THROW(std::ignore = sets.remove(other.source), motrack::ProjectError);
+}
+
+TEST(WorkspaceSets, TheDamagedFileStaysProtectedWithoutItsSources)
+{
+    Lesson lesson(withDamagedGroup());
+    auto& sets = lesson.session.sets();
+    const auto other = lesson.openOther();
+    ASSERT_TRUE(sets.add(lesson.set(), other.source));
+    lesson.hideAll();
+    for (const auto& source : lesson.opened.sources)
+    {
+        EXPECT_TRUE(sets.remove(source.source));
+    }
+    EXPECT_EQ(motrack::checkDestination(lesson.path), DestinationCheck::Protected);
+    EXPECT_EQ(sets.stopped(lesson.set()).size(), 1U);
+}
+
+TEST(WorkspaceSets, ASetHasNoMoreSourcesThanAFile)
+{
+    Lesson lesson;
+    auto& sets = lesson.session.sets();
+    const auto file = setFixture("linked-images.trk");
+    const auto document = motrack::importTrackerDocument(file);
+    const auto open = [&]
+    {
+        auto incoming = std::make_unique<motrack::DocumentSession>();
+        incoming->replace(motrack::WorkspaceDocument(document), file);
+        return lesson.session.addDocument(incoming, file, WorkspaceActivation::KeepCurrent).source;
+    };
+    while (sets.sources(lesson.set()).size() < static_cast<std::size_t>(motrack::MAX_ENVELOPE_SOURCES))
+    {
+        ASSERT_TRUE(sets.add(lesson.set(), open()));
+    }
+    const auto last = open();
+    EXPECT_FALSE(sets.add(lesson.set(), last));
+    EXPECT_FALSE(sets.setOf(last));
+}
+
+TEST(WorkspaceSets, CancellingASourceCancelsTheSaveOfItsSet)
+{
+    Lesson lesson;
+    const auto request = lesson.session.sets().beginSave(lesson.set());
+    ASSERT_TRUE(request);
+    lesson.session.cancelSourceWork(lesson.source(Linked));
+    EXPECT_TRUE(request->operation.cancelled->load());
 }
 
 // ---- Closing

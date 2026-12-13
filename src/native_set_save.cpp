@@ -1,0 +1,258 @@
+#include "native_set_save.hpp"
+
+#include "native_replacement_calls.hpp"
+#include "protected_originals.hpp"
+#include "session_files.hpp"
+#include "stored_media.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <iterator>
+#include <optional>
+#include <shared_mutex>
+#include <string>
+#include <utility>
+
+namespace motrack
+{
+namespace
+{
+
+/// The stored media of one project file that the save copies.
+struct MediaFile
+{
+    QString path;
+    QUuid saveId;
+    std::vector<int> saved; ///< For each of them, the index in `NativeSave::media`.
+    std::vector<ExpectedMedia> media;
+};
+
+/// Nothing could be opened, for the whole file.
+NativeSaveProblem cannotOpen(const OpenedStoredMedia& opened)
+{
+    auto failure = NativeWriteFailure::MediaUnreadable;
+    std::string reason = "could not be read.";
+    switch (opened.state)
+    {
+    case StoredMediaState::Changed:
+        failure = NativeWriteFailure::MediaChanged;
+        reason = "is not the one that was opened any more.";
+        break;
+    case StoredMediaState::Damaged:
+        failure = NativeWriteFailure::MediaDamaged;
+        reason = "is damaged. " + opened.refusal;
+        break;
+    case StoredMediaState::InUse:
+        failure = NativeWriteFailure::MediaInUse;
+        reason = "is used by another program.";
+        break;
+    case StoredMediaState::SameVersion:
+    case StoredMediaState::NewVersion:
+    case StoredMediaState::Unreadable:
+        break;
+    }
+    return {.step = NativeSaveStep::Write,
+            .message = "The project file with the stored media " + reason,
+            .cause = {},
+            .error = 0,
+            .writing = failure,
+            .media = {}};
+}
+
+/// Makes the writer's input from what the session captured.
+class SaveInput
+{
+  public:
+    SaveInput(const SetSnapshot& content, const QString& path)
+    {
+        m_Save.destination = path;
+        m_Save.view = content.view;
+        m_Save.sources.reserve(content.sources.size());
+        for (const auto& source : content.sources)
+        {
+            add(source);
+        }
+    }
+
+    /// Opens the stored media, each project file once. Throws ProjectError only when cancelled.
+    std::optional<NativeSaveProblem> openMedia(const std::atomic_bool* cancelled)
+    {
+        for (const auto& file : m_Files)
+        {
+            auto opened = openStoredMedia(file.path, file.saveId, file.media, cancelled);
+            // Another version of the file is as good if it still has the same media. A single damaged or unreadable one
+            // says so when the writer needs its bytes.
+            if (opened.media.size() != file.media.size())
+            {
+                return cannotOpen(opened);
+            }
+            for (std::size_t i = 0; i < file.saved.size(); ++i)
+            {
+                m_Save.media[static_cast<std::size_t>(file.saved[i])] = MediaInProject{.media = std::move(opened.media[i])};
+            }
+        }
+        return std::nullopt;
+    }
+
+    [[nodiscard]] NativeSave take()
+    {
+        return std::move(m_Save);
+    }
+
+  private:
+    void add(const SetSourceSnapshot& source)
+    {
+        if (const auto* const document = std::get_if<WorkspaceDocumentSnapshot>(&source.snapshot))
+        {
+            const auto& experiment = source.experiments.front();
+            m_Save.sources.emplace_back(StandaloneToSave{.id = experiment.id,
+                                                         .document = document->document,
+                                                         .mediaProjectPath = document->mediaProjectPath,
+                                                         .inside = inside(experiment)});
+            return;
+        }
+        GroupToSave result{.group = std::get<ArchiveGroupSession::SaveRequest>(source.snapshot).snapshot, .inside = {}};
+        result.group.id = source.groupId;
+        for (std::size_t i = 0; i < source.experiments.size(); ++i)
+        {
+            result.group.members.at(i).id = source.experiments[i].id;
+            result.inside.push_back(inside(source.experiments[i]));
+        }
+        m_Save.sources.emplace_back(std::move(result));
+    }
+
+    MediaInside inside(const SetExperiment& experiment)
+    {
+        if (!experiment.stored)
+        {
+            return std::nullopt;
+        }
+        std::vector<StoredReference> result;
+        result.reserve(experiment.stored->references.size());
+        for (const auto& reference : experiment.stored->references)
+        {
+            result.push_back({.media = savedIndex(*experiment.stored, reference), .name = reference.media.name});
+        }
+        return result;
+    }
+
+    int savedIndex(const StoredDocumentMedia& stored, const StoredDocumentMedia::Reference& reference)
+    {
+        auto file = std::ranges::find_if(
+            m_Files, [&](const MediaFile& known) { return known.path == stored.projectFile && known.saveId == stored.saveId; });
+        if (file == m_Files.end())
+        {
+            m_Files.push_back({.path = stored.projectFile, .saveId = stored.saveId, .saved = {}, .media = {}});
+            file = std::prev(m_Files.end());
+        }
+        auto& known = m_Known[static_cast<std::size_t>(file - m_Files.begin())];
+        if (const auto found = known.constFind(reference.index); found != known.cend())
+        {
+            return *found;
+        }
+        const auto index = static_cast<int>(m_Save.media.size());
+        known.insert(reference.index, index);
+        if (reference.media.record.missing)
+        {
+            m_Save.media.emplace_back(MediaLeftOut{.record = reference.media.record});
+            return index;
+        }
+        m_Save.media.emplace_back(MediaInProject{}); // Until `openMedia`.
+        file->saved.push_back(index);
+        file->media.push_back(reference.media);
+        return index;
+    }
+
+    NativeSave m_Save;
+    std::vector<MediaFile> m_Files;
+    QHash<std::size_t, QHash<int, int>> m_Known; ///< By file, and then by the index there: the index in `NativeSave::media`.
+};
+
+NativeSaveReport write(const SetSnapshot& content,
+                       const QString& path,
+                       const NativeSaveOptions& options,
+                       detail::ReplacementCalls& calls,
+                       const std::atomic_bool* cancelled)
+{
+    NativeSaveReport report;
+    report.path = detail::filePlace(path);
+    SaveInput input(content, path);
+    try
+    {
+        if (auto problem = input.openMedia(cancelled))
+        {
+            report.problem = std::move(problem);
+            return report;
+        }
+    }
+    catch (const ProjectError&)
+    {
+        report.outcome = NativeSaveOutcome::Cancelled;
+        return report;
+    }
+    return detail::saveNativeFile(input.take(), options, {}, calls, cancelled);
+}
+
+/// A complete temporary file is only deleted while the session still has everything.
+std::function<bool()> stillOpen(const std::weak_ptr<const void>& session)
+{
+    return [session]
+    {
+        return !session.expired();
+    };
+}
+
+} // namespace
+
+NativeSaveReport
+detail::writeNativeSet(const SetSaveRequest& request, const QString& path, const SetWriteOptions& options, ReplacementCalls& calls)
+{
+    NativeSaveOptions saving;
+    saving.writing.progress = options.progress;
+    saving.expectation = {.targets = request.checkpoint.targets, .consent = request.consent, .nameChosen = request.nameChosen};
+    saving.closeReaders = options.closeReaders;
+    saving.sessionHasChanges = stillOpen(request.session);
+    return write(request.content, path, saving, calls, request.operation.cancelled.get());
+}
+
+NativeSaveReport
+detail::writeNativeSetCopy(const SetCopyRequest& request, const QString& path, const SetWriteOptions& options, ReplacementCalls& calls)
+{
+    const auto* const cancelled = request.operation.cancelled.get();
+    auto generation = request.files->generation();
+    if (request.files->check(path, cancelled) != SessionFile::None && !cancelled->load())
+    {
+        NativeSaveReport report;
+        report.path = filePlace(path);
+        report.outcome = NativeSaveOutcome::Refused;
+        report.refusal = NativeSaveRefusal::SessionFile;
+        report.problem = {
+            .step = NativeSaveStep::Target, .message = "A project of this window was opened from this file or saves to it.", .cause = {}};
+        return report;
+    }
+    NativeSaveOptions saving;
+    saving.writing.progress = options.progress;
+    saving.expectation = {.targets = {}, .consent = request.consent, .nameChosen = request.nameChosen};
+    saving.sessionHasChanges = stillOpen(request.session);
+    saving.closeReaders = options.closeReaders;
+    saving.mayReplace = [&]() -> std::optional<std::shared_lock<std::shared_mutex>>
+    {
+        auto replacing = request.files->replacing(); // From here on, nobody begins to open the file.
+        const auto now = request.files->generation();
+        const bool same = std::exchange(generation, now) == now;
+        return same || request.files->check(path) == SessionFile::None ? std::optional(std::move(replacing)) : std::nullopt;
+    };
+    return write(request.content, path, saving, calls, cancelled);
+}
+
+NativeSaveReport writeNativeSet(const SetSaveRequest& request, const QString& path, const SetWriteOptions& options)
+{
+    return detail::writeNativeSet(request, path, options, detail::systemReplacementCalls());
+}
+
+NativeSaveReport writeNativeSetCopy(const SetCopyRequest& request, const QString& path, const SetWriteOptions& options)
+{
+    return detail::writeNativeSetCopy(request, path, options, detail::systemReplacementCalls());
+}
+
+} // namespace motrack

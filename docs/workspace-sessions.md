@@ -711,8 +711,23 @@ with its revision, and the sources that could not be opened. Sources without a s
   last source stays. The order of the tabs and hiding do not mark the set as changed.
 - **Closing.** `isLastView` says when to ask, and `changes` what would be lost. `release` takes this answer back, and refuses
   if anything else changed since the question.
+- **Saving.** `beginSave` captures all sources, `writeNativeSet` writes them on the save worker, and `completeSave` marks only
+  what the file surely has. An edit, an added or a removed source since then stays unsaved. If the drive could not confirm
+  the save, or nobody can say what is in the file, the set stays changed until a later save is confirmed. After a save,
+  `storedMedia` gives a new pointer, and the readers must open the media again when it changes.
+- **What stops a save.** If a source could only not be read (its Tracker file is missing, or the drive is full),
+  `beginSave` refuses, also for another file: opening the project again can give the source back. If a source is damaged,
+  the others can be saved to another file, and the original stays protected. Stored media that is damaged also stops a save. Only
+  `blockingSave` decides about the sources, and only `missingForCopy` about a copy of everything.
+- **Copies.** `beginCopy()` writes everything that is open into one new file, and `beginCopy(document)` one experiment or
+  its archive group. Nothing in the session changes. If a source could not be opened, there is no copy of everything. A copy
+  never replaces a file that a project of the session uses. A project that is open twice gets new IDs in the copy.
 
-Tests: `WorkspaceSets.*`.
+Still to do with the commands: the readers' switch to the new file and the protection when damaged media is found later
+(step 3b), the question for a Save As over the file of another open project, a save that leaves damaged media out, and a copy
+that also stores linked media.
+
+Tests: `WorkspaceSets.*`, `WorkspaceSetSaving.*`.
 
 ## Remaining integration
 

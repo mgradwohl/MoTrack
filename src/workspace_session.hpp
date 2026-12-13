@@ -240,13 +240,17 @@ class WorkspaceSession
     {
         Save,
         Recovery,
-        TrackerFile
+        TrackerFile,
+        Set, ///< A save of a set. Its `WorkspaceOperation::source` is the set.
+        SetCopy
     };
     struct PendingOperation
     {
         WorkspaceOperation token;
         OperationKind kind = OperationKind::Save;
+        std::vector<QUuid> copied = {}; ///< Only for SetCopy: its sources.
     };
+    [[nodiscard]] bool isBusy() const noexcept;
     [[nodiscard]] Entry& findDocument(QUuid id);
     [[nodiscard]] const Entry& findDocument(QUuid id) const;
     [[nodiscard]] Source& findSource(QUuid id);

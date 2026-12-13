@@ -890,6 +890,12 @@ class NativeSaver
                     fail(Step::Replace, "The temporary project file cannot be recognised any more.", firstError.value_or(CallAnswer{}));
                     return;
                 }
+                const auto unused = m_Options.mayReplace ? m_Options.mayReplace() : std::shared_lock<std::shared_mutex>();
+                if (!unused)
+                {
+                    refuse(NativeSaveRefusal::SessionFile, "A project that is open uses this file.");
+                    return;
+                }
                 if (!look(nullptr) || !accept())
                 {
                     return;
