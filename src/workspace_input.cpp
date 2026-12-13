@@ -113,9 +113,12 @@ PreparedWorkspaceInput prepareWorkspaceInput(const QString& path, const std::ato
                           .toStdString());
         result.group = std::make_unique<ArchiveGroupSession>();
         // Validate the complete group once; incremental append revalidates every preceding member.
-        result.group->replace(std::move(group), path, ArchiveGroupSource::Tracker);
+        result.group->replace(std::move(group), path, ArchiveGroupSource::Tracker, sourceTarget(path, physical, archive->sourceContents()));
         return result;
     }
+    // Before anything is read, so that a later save never takes a newer file for the one that was opened (#255).
+    auto opened = readSourceTarget(path, physical, cancelled);
+    checkCancellation(cancelled);
     if (path.endsWith(".motrack", Qt::CaseInsensitive))
     {
         const auto storage = readWorkspaceStorage(physical, cancelled);
@@ -130,7 +133,7 @@ PreparedWorkspaceInput prepareWorkspaceInput(const QString& path, const std::ato
             for (auto& member : group.members)
                 prepareMovieMetadata(member.document, mediaPath, cancelled);
             result.group = std::make_unique<ArchiveGroupSession>();
-            result.group->replace(std::move(group), path);
+            result.group->replace(std::move(group), path, ArchiveGroupSource::Native, std::move(opened));
             return result;
         }
         document = detail::decodeWorkspaceDocument(metadata, storage.archive, contents.checksum);
@@ -166,7 +169,7 @@ PreparedWorkspaceInput prepareWorkspaceInput(const QString& path, const std::ato
         retainWorkspaceMediaLocations(document, physical);
     prepareMovieMetadata(document, result.mediaProjectPath, cancelled);
     result.document = std::make_unique<DocumentSession>();
-    result.document->replace(std::move(document), path);
+    result.document->replace(std::move(document), path, DocumentSourceKind::Project, std::move(opened));
     return result;
 }
 

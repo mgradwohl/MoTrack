@@ -1,6 +1,7 @@
 #pragma once
 
 #include "paired_save.hpp"
+#include "save_targets.hpp"
 #include "track_edits.hpp"
 
 #include <QHash>
@@ -9,6 +10,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 namespace motrack
 {
@@ -78,9 +80,21 @@ class SaveState
         QHash<QString, QString> recoveryTransactions;
         std::uint64_t nativeInvalidation = 0;
         std::uint64_t trackerInvalidation = 0;
+        /// What the session knows about its files. The writer compares with it and updates it (SaveExpectation).
+        std::shared_ptr<SaveTargets> targets = {};
+        /// The files of the interrupted save at recoveryPath(), if this session did not start it. Empty if its record
+        /// could not be read.
+        std::optional<QStringList> othersSave = {};
     };
 
-    void reset(const QString& source, DocumentSourceKind kind = DocumentSourceKind::Project, SaveLimits limits = {});
+    /// `opened`: the state of the source, taken before it was read. Without it, the first save over the source compares
+    /// nothing. A source that is no save path needs none.
+    void reset(const QString& source,
+               DocumentSourceKind kind = DocumentSourceKind::Project,
+               SaveLimits limits = {},
+               std::optional<KnownTarget> opened = std::nullopt);
+    /// A document of `other` joins what this state saves, so this state also knows the files of that session now.
+    void adoptTargets(const SaveState& other);
     /// A project that has lost data joined the group that this state saves. Its native path does not change. A pair
     /// that was already being saved can still set it: that file is complete, and holds the group as it was before.
     void limitToNative() noexcept;
@@ -113,16 +127,18 @@ class SaveState
         std::uint64_t observation;
     };
     void invalidateSaved(SaveTarget target, SaveUpdate& update);
-    void rememberRecovery(const QString& path, const QString& transaction, std::uint64_t observation);
+    void rememberRecovery(const QString& path, const PairedSaveResult& result);
     void forgetRecovery(const QString& path, const QString& transaction, std::uint64_t observation, bool cleared);
     // Tokens retain the identity object, preventing reuse after replacement or destruction, even across sessions.
     std::shared_ptr<const Identity> m_Identity = std::make_shared<const Identity>();
+    std::shared_ptr<SaveTargets> m_Targets = std::make_shared<SaveTargets>();
     bool m_Damaged = false;
     QString m_SourcePath;
     QString m_NativeSavePath;
     QString m_StandardSavePath;
     QStringList m_RecoveryPaths;
     QHash<QString, QList<RecoveryObservation>> m_RecoveryTransactions;
+    QHash<QString, QStringList> m_RecordedFiles; ///< By transaction. Empty for an interrupted save of this session.
     QHash<QString, QHash<QString, std::uint64_t>> m_CompletedRecoveryTransactions;
     QHash<QString, std::uint64_t> m_ClearedRecoveryObservations;
     QHash<QString, std::shared_ptr<const QString>> m_RecoveryLocationIdentities;

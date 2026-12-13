@@ -993,6 +993,18 @@ TEST(PairedWorkspace, ExternalRecoveryChangesRequireReconfirmationBeforeWritingT
             EXPECT_EQ(bytes(second.nativePath), native);
             EXPECT_EQ(bytes(second.recoveryPath), journal);
         }
+        if (!replaced)
+        {
+            // Somebody else finished that save, so nobody agreed to replace what is there now (#255).
+            const auto standard = bytes(target);
+            const auto native = bytes(first.nativePath);
+            EXPECT_FALSE(window.saveTrackerProject(target, true));
+            EXPECT_TRUE(window.isWindowModified());
+            EXPECT_FALSE(QFile::exists(first.recoveryPath));
+            EXPECT_EQ(bytes(target), standard);
+            EXPECT_EQ(bytes(first.nativePath), native);
+            continue;
+        }
         ASSERT_TRUE(window.saveTrackerProject(target, true));
         EXPECT_FALSE(window.isWindowModified());
         EXPECT_FALSE(QFile::exists(first.recoveryPath));
@@ -1046,6 +1058,18 @@ TEST(PairedWorkspace, UnidentifiedJournalsRequireConfirmationAfterRepairOrReplac
             EXPECT_EQ(QFile::exists(first.nativePath), hasNative);
             if (hasNative)
                 EXPECT_EQ(bytes(first.nativePath), native);
+        }
+        if (change == 2)
+        {
+            // Somebody else finished that save, so nobody agreed to replace what is there now (#255).
+            const auto standard = bytes(target);
+            const auto native = bytes(first.nativePath);
+            EXPECT_FALSE(window.saveTrackerProject(target, true));
+            EXPECT_TRUE(window.isWindowModified());
+            EXPECT_FALSE(QFile::exists(first.recoveryPath));
+            EXPECT_EQ(bytes(target), standard);
+            EXPECT_EQ(bytes(first.nativePath), native);
+            continue;
         }
         ASSERT_TRUE(window.saveTrackerProject(target, true));
         EXPECT_FALSE(window.isWindowModified());

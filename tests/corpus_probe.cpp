@@ -1453,6 +1453,15 @@ try
             throw motrack::ProjectError("Could not write the library dump.");
         return 0;
     }
+    if (args.size() == 4 && args[1] == "--save-mass")
+    {
+        // Another running MoTrack that opens a native project, edits it and saves it to the same file.
+        auto document = motrack::readWorkspaceDocument(args[2]);
+        motrack::TrackEdits edits;
+        if (!edits.setPointMassValue(document.project, 0, args[3].toDouble()) || !motrack::writeNativeDocument(args[2], document).saved)
+            throw motrack::ProjectError("Could not edit and save the project.");
+        return 0;
+    }
     if (args.size() == 4 && args[1] == "--interrupt-paired-save")
     {
         // Run only as a short-lived test child: simulate abrupt process loss without destructors.

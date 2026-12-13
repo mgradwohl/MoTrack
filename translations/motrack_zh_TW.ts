@@ -361,6 +361,12 @@
     <message><source>Delete %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">刪除 %1</translation></message>
     <message><source>&amp;Undo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">復原 %1(&amp;U)</translation></message>
     <message><source>&amp;Redo %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">取消復原 %1(&amp;R)</translation></message>
+    <message><source>%1 has changed since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 自在此處開啟或上次儲存後已變更。</translation></message>
+    <message><source>%1 was deleted or moved since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 自在此處開啟或上次儲存後已被刪除或移動。</translation></message>
+    <message><source>MoTrack could not check whether %1 has changed since it was opened or last saved here.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack 無法檢查 %1 自在此處開啟或上次儲存後是否已變更。</translation></message>
+    <message><source>This save replaced no file. To keep your work, save it under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此次儲存未取代任何檔案。若要保留您的工作，請以其他名稱儲存。</translation></message>
+    <message><source>This save replaced no file. To keep your work, use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此次儲存未取代任何檔案。若要保留您的工作，請使用「儲存 Tracker 專案…」並選擇其他名稱。</translation></message>
+    <message><source>Another window or an earlier session left an interrupted save of %1. Finishing it restores that work, and saving then replaces it with your current edits. To keep both, cancel and use Save Tracker project… with another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">另一個視窗或先前的工作階段留下了 %1 的中斷儲存。完成該儲存會還原那些工作，隨後的儲存會以您目前的編輯取代它。若要同時保留兩者，請取消，然後使用「儲存 Tracker 專案…」並選擇其他名稱。</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

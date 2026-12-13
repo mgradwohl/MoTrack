@@ -66,12 +66,13 @@ class MainWindow final : public QMainWindow
     void openMovie(const QString& path);
     bool openImageSequence(const QStringList& paths, double frameRate);
     bool saveMeasurements(const QString& path);
-    bool saveWorkspace(const QString& path);
+    /// `nameChosen`: the user has just chosen `path` in a file dialog (SaveExpectation::nameChosen).
+    bool saveWorkspace(const QString& path, bool nameChosen = false);
     /// Normal Save action, including whole-source paired saving and recovery prompts in a workspace.
     bool saveCurrentWorkspace();
     /// Commits text typed in the inspector that shows no problem, before a command that reads the document.
     void commitTypedInput();
-    bool saveTrackerProject(const QString& path, bool recoverPending = false);
+    bool saveTrackerProject(const QString& path, bool recoverPending = false, bool nameChosen = false);
     bool exportTrackerArchive(const QString& path);
     /// Shared services outlive every borrowing view; default construction creates one workspace owner.
     [[nodiscard]] WorkspaceServices& executionServices();
@@ -107,8 +108,9 @@ class MainWindow final : public QMainWindow
     [[nodiscard]] QString viewStandardSavePath() const;
     [[nodiscard]] QString viewRecoveryPath() const;
     [[nodiscard]] DocumentSession::SaveCheckpoint viewCheckpoint() const;
-    bool saveBoundWorkspace(const QString& path, bool paired, bool recoverPending = false);
-    bool recoverBoundWorkspace();
+    bool saveBoundWorkspace(const QString& path, bool paired, bool recoverPending, bool nameChosen);
+    /// Finishes the interrupted save, before a save to `replacing` that the user agreed to.
+    bool recoverBoundWorkspace(const QString& replacing);
     /// Paired-save success text, naming archive members the standard archive omitted.
     [[nodiscard]] QString pairedSavedMessage() const;
     struct PreparedProject;
@@ -147,8 +149,11 @@ class MainWindow final : public QMainWindow
     bool chooseWorkspacePath();
     bool chooseTrackerPath();
     bool chooseArchivePath();
-    bool saveTrackerWithRecoveryPrompt(const QString& path);
+    bool saveTrackerWithRecoveryPrompt(const QString& path, bool nameChosen = false);
     void finishSaving();
+    /// Why a save was refused that would have replaced files changed by somebody else (#255), and how to keep the work;
+    /// empty without one. A pair must be saved as a pair again: a copy of its native file alone leaves it unsaved.
+    [[nodiscard]] static QString changedTargets(const std::vector<TargetConflict>& conflicts, bool paired);
     /// `withheld`: tracks with lost data that the file leaves out, which only the window can report.
     bool saveCsv(const QString& path, const std::string& csv, int withheld = 0);
     /// Brings every view to the live document. After an undo or redo, `replayed` is what the step affected, so that a

@@ -245,6 +245,8 @@ DocumentSession::SaveCheckpoint WorkspaceSession::documentCheckpoint(QUuid id) c
     checkpoint.recoveryTransactions = source.recoveryTransactions;
     checkpoint.nativeInvalidation = source.nativeInvalidation;
     checkpoint.trackerInvalidation = source.trackerInvalidation;
+    checkpoint.targets = source.targets;
+    checkpoint.othersSave = source.othersSave;
     return checkpoint;
 }
 
@@ -424,12 +426,12 @@ void WorkspaceSession::cancelSourceWork(QUuid id)
             cancel(operation.token.cancelled);
 }
 
-std::optional<WorkspaceSaveRequest> WorkspaceSession::beginSave(QUuid id)
+std::optional<WorkspaceSaveRequest> WorkspaceSession::beginSave(QUuid id, std::vector<TargetConflict> consent)
 {
     const auto& source = *findDocument(id).source;
     if (m_Operations.size() >= MAX_PENDING_SAVES)
         return std::nullopt;
-    WorkspaceSaveRequest result{.operation = {}, .snapshot = {}};
+    WorkspaceSaveRequest result{.operation = {}, .snapshot = {}, .consent = std::move(consent)};
     if (source.group)
         result.snapshot = source.group->prepareSave();
     else
@@ -529,28 +531,50 @@ SaveOutcome WorkspaceSession::completeRecovery(const WorkspaceRecoveryRequest& r
     return outcome;
 }
 
+namespace
+{
+SaveExpectation expectation(const WorkspaceSaveRequest& request, const std::shared_ptr<SaveTargets>& targets)
+{
+    return {.targets = targets, .consent = request.consent, .nameChosen = request.nameChosen};
+}
+} // namespace
+
 NativeSaveResult writeWorkspaceNative(const WorkspaceSaveRequest& request, const QString& path, const PairedSaveObserver& observer)
 {
     if (const auto* group = std::get_if<ArchiveGroupSession::SaveRequest>(&request.snapshot))
-        return writeNativeArchiveGroup(path, group->snapshot, request.operation.cancelled.get(), observer);
+        return writeNativeArchiveGroup(
+            path, group->snapshot, request.operation.cancelled.get(), observer, expectation(request, group->checkpoint.group.targets));
     const auto& snapshot = std::get<WorkspaceDocumentSnapshot>(request.snapshot);
     auto document = snapshot.document;
     refreshWorkspaceMediaLocations(document, snapshot.mediaProjectPath);
     rebaseWorkspaceMedia(document, snapshot.mediaProjectPath, path);
-    return writeNativeDocument(path, document, request.operation.cancelled.get(), observer);
+    return writeNativeDocument(
+        path, document, request.operation.cancelled.get(), observer, expectation(request, snapshot.checkpoint.targets));
 }
 
 PairedSaveResult writeWorkspacePair(const WorkspaceSaveRequest& request, const QString& path, const PairedSaveObserver& observer)
 {
     if (const auto* group = std::get_if<ArchiveGroupSession::SaveRequest>(&request.snapshot))
-        return writePairedArchiveGroup(path, group->snapshot, request.operation.cancelled.get(), observer);
+        return writePairedArchiveGroup(
+            path, group->snapshot, request.operation.cancelled.get(), observer, expectation(request, group->checkpoint.group.targets));
     const auto& snapshot = std::get<WorkspaceDocumentSnapshot>(request.snapshot);
-    return writePairedDocuments(path, snapshot.document, snapshot.mediaProjectPath, request.operation.cancelled.get(), observer);
+    return writePairedDocuments(path,
+                                snapshot.document,
+                                snapshot.mediaProjectPath,
+                                request.operation.cancelled.get(),
+                                observer,
+                                expectation(request, snapshot.checkpoint.targets));
 }
 
 PairedSaveResult recoverWorkspacePair(const WorkspaceRecoveryRequest& request, const PairedSaveObserver& observer)
 {
-    return recoverPairedDocuments(request.path, request.operation.cancelled.get(), observer, request.transaction);
+    const auto* group = std::get_if<ArchiveGroupSession::SaveCheckpoint>(&request.checkpoint);
+    const auto& targets = group ? group->group.targets : std::get<DocumentSession::SaveCheckpoint>(request.checkpoint).targets;
+    return recoverPairedDocuments(request.path,
+                                  request.operation.cancelled.get(),
+                                  observer,
+                                  request.transaction,
+                                  {.targets = targets, .standardPath = request.replacing});
 }
 
 } // namespace motrack

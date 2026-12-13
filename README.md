@@ -120,8 +120,9 @@ experiment's video ([#257](https://github.com/mgradwohl/MoTrack/issues/257)), an
 instead of offering its numbered sequence ([#256](https://github.com/mgradwohl/MoTrack/issues/256));
 use **Open images…** for a sequence. MoTrack has no single-instance mode, as in Tracker: on Windows and
 Linux each double-clicked file starts another MoTrack window, while macOS sends it to the running one.
-Separate windows never share edits. Saves are serialized and atomic, but the later save of the same
-project replaces the earlier one ([#255](https://github.com/mgradwohl/MoTrack/issues/255)).
+Separate windows never share edits. If a project file was changed, deleted or cannot be read since a window opened or
+last saved it, saving there is refused and nothing is replaced. The window keeps its changes, and you can save them
+under another name ([#255](https://github.com/mgradwohl/MoTrack/issues/255)).
 
 Choose Tracks → New vector to create an independent vector track, or select an imported vector in the toolbar. Shift-click the tail, then Shift-click the tip to create or replace its arrow on the current frame and advance one clip step. Escape cancels a pending tail; switching frames, tracks, or tools also cancels it. Shift+Enter copies the preceding arrow to the current frame. Rename track, Delete track, Delete mark on this frame, and Undo/Redo work with vectors as well as point masses. Vector tails and components are saved in image pixels and survive reopening a `.motrack` project. Motion plots and measurement CSV export still cover point masses; dependent vector sums are not yet supported.
 

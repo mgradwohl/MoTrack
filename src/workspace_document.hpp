@@ -6,6 +6,7 @@
 #include "model/tracker_document.hpp"
 #include "movie_cut.hpp"
 #include "protected_originals.hpp"
+#include "save_targets.hpp"
 
 #include <QHash>
 #include <QJsonObject>
@@ -15,6 +16,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -44,6 +46,8 @@ struct NativeSaveResult
     bool saved = false;
     std::uint64_t observation = 0;               // Process-local completion order shared with paired saves.
     QHash<QString, QString> mediaLocations = {}; // Original-reference bindings; never serialized.
+    /// Set when the target is not as the session knows it. Then nothing was written.
+    std::vector<TargetConflict> conflicts = {};
 };
 
 // Holds a TrackerDocument, whose implicit move constructor can throw with MSVC's STL (see there).
@@ -154,6 +158,11 @@ void rebaseWorkspaceMedia(WorkspaceDocument& document, const QString& sourcePath
 /// Writes atomically. The caller supplies media paths relative to the destination.
 /// Low-level storage only: live-session saves use writeNativeDocument to serialize replacement and observation.
 /// Cancellation is checked before serialization, while streaming archive data and before replacement.
-void writeWorkspaceDocument(const QString& path, const WorkspaceDocument& document, const std::atomic_bool* cancelled = nullptr);
+/// `beforeReplacement` runs on this thread directly before the replacement. If it throws, nothing is replaced.
+/// Returns what was written, from the bytes themselves and not from reading the file again.
+FileContents writeWorkspaceDocument(const QString& path,
+                                    const WorkspaceDocument& document,
+                                    const std::atomic_bool* cancelled = nullptr,
+                                    const std::function<void()>& beforeReplacement = {});
 
 } // namespace motrack
