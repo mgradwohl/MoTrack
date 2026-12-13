@@ -545,10 +545,7 @@ void commitPair(const Record& record,
         checkCancelled(cancelled);
         const bool replace = !current[i];
         if (replace)
-        {
             copyAtomic(record, record.outputs[i], current, result, readings, cancelled);
-            readings.at(i) = {}; // Another file now.
-        }
         current[i] = true;
         if (committed)
             committed(i, replace);

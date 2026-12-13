@@ -29,12 +29,14 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -470,6 +472,14 @@ TEST_F(SaveConflict, AStampSavesReadingAFileAgainAndChangesWithIt)
 {
     const auto file = path("data.bin");
     put(file, "first");
+    const auto modified = QDateTime::fromSecsSinceEpoch(1700000000);
+    const auto write = [&](const QByteArray& data)
+    {
+        QFile other(file);
+        return other.open(QIODevice::ReadWrite) && other.write(data) == data.size() && other.flush() &&
+               other.setFileTime(modified, QFileDevice::FileModificationTime);
+    };
+    ASSERT_TRUE(write("first"));
     const auto reading = motrack::readTarget(file);
     EXPECT_EQ(reading.state, fileState(file));
     if (!reading.stamp)
@@ -484,15 +494,22 @@ TEST_F(SaveConflict, AStampSavesReadingAFileAgainAndChangesWithIt)
 
     // The same size and the same modification time, set back by the other program.
     QTest::qSleep(50);
-    const auto modified = QFileInfo(file).lastModified();
-    QFile other(file);
-    ASSERT_TRUE(other.open(QIODevice::ReadWrite));
-    ASSERT_EQ(other.write("other"), 5);
-    ASSERT_TRUE(other.flush());
-    ASSERT_TRUE(other.setFileTime(modified, QFileDevice::FileModificationTime));
-    other.close();
+    ASSERT_TRUE(write("other"));
+    const auto stamp = motrack::localFileStamp(file);
+    ASSERT_TRUE(stamp);
+    EXPECT_EQ(stamp->modified, reading.stamp->modified);
+    EXPECT_NE(stamp->changed, reading.stamp->changed);
     EXPECT_EQ(motrack::currentReading(file, reading).state, fileState(file));
     EXPECT_NE(motrack::currentReading(file, reading).state, reading.state);
+    // Each of the other values.
+    put(path("second.bin"), "longer than the first");
+    const auto second = motrack::localFileStamp(path("second.bin"));
+    ASSERT_TRUE(second);
+    EXPECT_EQ(stamp->size, 5);
+    EXPECT_EQ(second->size, 21);
+    EXPECT_NE(stamp->identity, second->identity);
+    EXPECT_EQ(stamp->identity, motrack::localFileIdentity(file));
+    EXPECT_NE(stamp->modified, second->modified);
 
     ASSERT_TRUE(QFile::remove(file));
     EXPECT_EQ(motrack::currentReading(file, reading).state.kind, Kind::Absent);
@@ -501,6 +518,37 @@ TEST_F(SaveConflict, AStampSavesReadingAFileAgainAndChangesWithIt)
     const std::atomic_bool cancelled{true};
     put(file, "again");
     EXPECT_EQ(motrack::currentReading(file, reading, &cancelled).state.kind, Kind::Unchecked);
+}
+
+TEST_F(SaveConflict, AFileThatChangesWhileItIsReadHasNoStampAndIsNotTrusted)
+{
+    const auto file = path("data.bin");
+    put(file, QByteArray(qsizetype{16} * 1024 * 1024, 'x')); // Reading this takes much longer than one change.
+    if (!motrack::localFileStamp(file))
+        GTEST_SKIP() << "This drive gives no complete stamp.";
+    std::atomic_bool stop{false};
+    std::atomic_int changes{0};
+    std::thread writer(
+        [&]
+        {
+            while (!stop)
+            {
+                QFile other(file);
+                if (other.open(QIODevice::ReadWrite) && other.write(changes % 2 == 0 ? "a" : "b") == 1)
+                    ++changes;
+                other.close();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        });
+    const auto started = QTest::qWaitFor([&] { return changes > 0; });
+    const auto reading = motrack::readTarget(file);
+    const auto current = motrack::currentReading(file, {});
+    stop = true;
+    writer.join();
+    ASSERT_TRUE(started);
+    EXPECT_FALSE(reading.stamp);
+    EXPECT_EQ(current.state.kind, Kind::Unchecked);
+    EXPECT_EQ(motrack::currentReading(file, reading).state, fileState(file)); // It has come to rest.
 }
 
 TEST_F(SaveConflict, AFileBeyondTheLimitOfARecoveryRecordIsNotReplacedByAPair)
@@ -1139,15 +1187,15 @@ TEST_F(SaveConflict, APathTakenOverFromAnotherSessionsInterruptedSaveIsChecked)
 
 TEST_F(SaveConflict, TheAgreementToSaveAfterARecoveryCountsOnceAndNotForOpenedFiles)
 {
-    const auto interrupted = [&](const QString& standard, double value)
+    const auto interrupted = [&](const QString& standard, double value, PairedSaveProgress moment = PairedSaveProgress::RecoveryRecorded)
     {
         Session other(path("lab.trk"));
         other.setMass(value);
         return other.pair(standard,
                           {},
-                          [](auto progress)
+                          [&](auto progress)
                           {
-                              if (progress == PairedSaveProgress::RecoveryRecorded)
+                              if (progress == moment)
                                   throw std::runtime_error("Interrupted.");
                           });
     };
@@ -1178,6 +1226,15 @@ TEST_F(SaveConflict, TheAgreementToSaveAfterARecoveryCountsOnceAndNotForOpenedFi
     EXPECT_EQ(agreed(third, opened, false), SaveOutcome::Failed);
     ASSERT_EQ(third.last.conflicts.size(), 1U);
     EXPECT_EQ(third.last.conflicts.front().target, SaveTarget::Tracker);
+
+    // What the other save has already replaced is no known state of an opened file either.
+    ASSERT_TRUE(QFile::remove(path("lab.motrack")));
+    Session fourth(opened);
+    ASSERT_EQ(interrupted(opened, 13, PairedSaveProgress::StandardSaved), SaveOutcome::Partial);
+    ASSERT_EQ(fourth.pair(opened), SaveOutcome::Partial);
+    ASSERT_EQ(fourth.recover(), SaveOutcome::Recovered);
+    EXPECT_EQ(fourth.pair(opened), SaveOutcome::Failed);
+    EXPECT_EQ(fourth.conflicts.size(), 2U);
 }
 
 TEST_F(SaveConflict, ABoundEditorFinishesAnInterruptedSaveAndThenSavesAsAgreed)
