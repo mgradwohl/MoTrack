@@ -7,9 +7,9 @@
 //   permit; the early refusal of links in PairTargets::requireKnown, which later steps repeat.
 // - Only about time: syncLocalFile before the last comparison.
 // - Not possible with the drives and rights of every test machine: a missing file only counts as absent if its folder
-//   can be asked; a drive that gives no times has no stamp; another spelling of a saved file on a drive that ignores
-//   case; a write error of the sync before a replacement (isWriteError and the flush have tests, but not that fsync
-//   reports one, nor that both writers then refuse).
+//   can be asked; a drive that gives no times has no stamp; another spelling of a saved file, or of one that an agreed
+//   save replaces after a recovery, on a drive that ignores case; a write error of the sync before a replacement
+//   (isWriteError and the flush have tests, but not that fsync reports one, nor that both writers then refuse).
 // - Not tested: a protection refusal goes before a conflict that a pair has at the same time; the opened state is only
 //   recorded for a source that is also a save path.
 
@@ -1951,15 +1951,13 @@ TEST_F(SaveConflictRecovery, TheAnswerStillCountsIfTheSaveAfterTheRecoveryFails)
             interruptOther(file, file, 11, PairedSaveProgress::StandardSaved);
             const auto view = edited(file, bound);
             EXPECT_FALSE(view->saveTrackerProject(file));
+            QAction click; // Lives on the GUI thread, and the save runs on another one.
+            QObject::connect(&click, &QAction::triggered, [&] { view->findChild<QPushButton*>("cancelPairedSave")->click(); });
             const auto stop = [&]
             {
                 if (!cancel)
                     throw std::runtime_error("A passing failure.");
-                const auto click = [&]
-                {
-                    view->findChild<QPushButton*>("cancelPairedSave")->click();
-                };
-                QMetaObject::invokeMethod(view.get(), click, Qt::BlockingQueuedConnection);
+                QMetaObject::invokeMethod(&click, "trigger", Qt::BlockingQueuedConnection);
             };
             // The recovery still has its record during these checks, and the save has none yet.
             beforeCheck = [&, stopped = false](const QString&) mutable
@@ -1986,6 +1984,22 @@ TEST_F(SaveConflictRecovery, TheAnswerStillCountsIfTheSaveAfterTheRecoveryFails)
             EXPECT_DOUBLE_EQ(mass(path(name + ".motrack")), 5);
         }
     }
+}
+
+TEST_F(SaveConflictRecovery, TheQuestionAlsoKnowsTheFilesThroughALinkedFolder)
+{
+    ASSERT_TRUE(QDir().mkdir(path("real")));
+    std::error_code error;
+    std::filesystem::create_directory_symlink(motrack::toFilesystemPath(path("real")), motrack::toFilesystemPath(path("link")), error);
+    if (error)
+        GTEST_SKIP() << "This account or drive cannot make links.";
+    interruptOther(path("lab.trk"), path("real/shared.trk"), 11);
+    const auto view = edited(path("lab.trk"), false);
+    EXPECT_FALSE(view->saveTrackerProject(path("link/shared.trk")));
+    AnswerRecovery answer(true);
+    saveAs(*view, "saveTrackerProject", path("link/shared.trk"));
+    EXPECT_EQ(answer.standard, QMessageBox::Cancel) << answer.text.toStdString();
+    EXPECT_FALSE(view->isWindowModified()) << view->statusBar()->currentMessage().toStdString();
 }
 
 TEST_F(SaveConflictRecovery, TheOrdinaryQuestionIsForAnInterruptedSaveOfThisWindow)
