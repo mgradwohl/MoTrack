@@ -99,8 +99,13 @@ class CloseChoices
                          &QTimer::timeout,
                          [&]
                          {
-                             if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-                                 dialog && dialog->objectName() == "workspaceCloseQuestion")
+                             auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                             if (dialog && dialog->objectName() == "changedFileQuestion")
+                             {
+                                 ++changedFiles;
+                                 dialog->button(QMessageBox::Cancel)->click();
+                             }
+                             else if (dialog && dialog->objectName() == "workspaceCloseQuestion")
                              {
                                  const auto choice = m_Next < m_Choices.size() ? m_Choices[m_Next++] : QMessageBox::Cancel;
                                  dialog->button(choice)->click();
@@ -121,6 +126,7 @@ class CloseChoices
     {
         return m_Next;
     }
+    int changedFiles = 0; ///< Questions about a changed file. The answer is always Cancel.
 
   private:
     QTimer m_Timer;
@@ -571,12 +577,17 @@ TEST(WorkspaceShell, PendingSaveRefusesCloseAndSaveFailureRetainsEverySource)
     // A directory at the destination is a real failed save, without modifying permissions.
     ASSERT_TRUE(QFile::remove(temporary.filePath("one.motrack")));
     ASSERT_TRUE(QDir().mkdir(temporary.filePath("one.motrack")));
-    EXPECT_FALSE(window.saveAll());
+    {
+        const CloseChoices choices({});
+        EXPECT_FALSE(window.saveAll());
+        EXPECT_EQ(choices.changedFiles, 1);
+    }
     EXPECT_TRUE(model.isModified(source));
     EXPECT_EQ(tabs(window)->count(), 1);
     {
         CloseChoices choices({QMessageBox::Save});
         EXPECT_FALSE(window.closeSource(source));
+        EXPECT_EQ(choices.changedFiles, 1);
     }
     EXPECT_EQ(model.sources().size(), 1u);
 }
