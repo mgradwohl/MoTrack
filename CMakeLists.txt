@@ -452,7 +452,7 @@ if(BUILD_TESTING)
         tests/desktop_launch_test.cpp
         tests/workspace_shell_test.cpp
         tests/save_conflict_test.cpp tests/save_question_test.cpp
-        tests/tracker_only_save_test.cpp
+        tests/tracker_only_save_test.cpp tests/tracker_only_command_test.cpp
         tests/workspace_tabset_test.cpp
         tests/workspace_input_test.cpp
         tests/bound_workspace_test.cpp
@@ -479,7 +479,7 @@ if(BUILD_TESTING)
         MOTRACK_EXECUTABLE="$<TARGET_FILE:motrack>")
     # Keep every case while bounding UI saving, persistence and session groups independently.
     add_test(NAME workspace COMMAND motrack_workspace_tests
-        "--gtest_filter=-PairedWorkspace.*:DocumentSession.*:WorkspaceDocument.*:ImagePackageWorkspace.*:WorkspaceShell.*:UiTranslations.*:CameraCapture.*:NonAsciiRoundTrip.*:WorkspaceLocale.*:DesktopLaunch.*:WorkspaceTabset.*:MenuOpen.*:TrackUi.*:Inspector.*:SaveConflict*.*:TrackerOnlySave.*:BoundWorkspace.*:WorkspaceInput.*")
+        "--gtest_filter=-PairedWorkspace.*:DocumentSession.*:WorkspaceDocument.*:ImagePackageWorkspace.*:WorkspaceShell.*:UiTranslations.*:CameraCapture.*:NonAsciiRoundTrip.*:WorkspaceLocale.*:DesktopLaunch.*:WorkspaceTabset.*:MenuOpen.*:TrackUi.*:Inspector.*:SaveConflict*.*:TrackerOnlySave*.*:BoundWorkspace.*:WorkspaceInput.*")
     # Archives and other sources in a workspace: about half the time of the group above (#527).
     add_test(NAME workspace_archives COMMAND motrack_workspace_tests --gtest_filter=BoundWorkspace.*:WorkspaceInput.*)
     # The track list, its selection, what each track allows and the inspector, in their own time budget.
@@ -494,7 +494,7 @@ if(BUILD_TESTING)
     add_test(NAME save_conflict_recovery COMMAND motrack_workspace_tests "--gtest_filter=SaveConflict*.*-SaveConflict.*:SaveConflictQuestion.*")
     add_test(NAME save_conflict_question COMMAND motrack_workspace_tests --gtest_filter=SaveConflictQuestion.*)
     # Writing only the Tracker file of a project (#469).
-    add_test(NAME tracker_only_save COMMAND motrack_workspace_tests --gtest_filter=TrackerOnlySave.*)
+    add_test(NAME tracker_only_save COMMAND motrack_workspace_tests "--gtest_filter=TrackerOnlySave*.*")
     # Tabset open/save flows, which drive several files and dialogs each, in their own time budget.
     add_test(NAME workspace_tabset COMMAND motrack_workspace_tests --gtest_filter=WorkspaceTabset.*)
     add_test(NAME camera_capture COMMAND motrack_workspace_tests --gtest_filter=CameraCapture.*)
