@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QImageReader>
+#include <QSet>
 
 #include <algorithm>
 #include <cmath>
@@ -63,13 +64,20 @@ bool isWorkspaceProjectPath(const QString& path)
     return isTrackerArchivePath(path) || path.endsWith(".trk", Qt::CaseInsensitive) || path.endsWith(".motrack", Qt::CaseInsensitive);
 }
 
-PreparedWorkspaceInput prepareWorkspaceInput(const QString& path, const std::atomic_bool* cancelled)
+PreparedWorkspaceInput
+prepareWorkspaceInput(const QString& path, const std::atomic_bool* cancelled, const std::shared_ptr<SessionFiles>& files)
 {
     checkCancellation(cancelled);
     const auto physical = QFileInfo(path).canonicalFilePath();
     if (physical.isEmpty() || !QFileInfo(physical).isFile())
         throw ProjectError("Workspace project file is unavailable.");
     PreparedWorkspaceInput result;
+    const auto reading = [&](const QString& file)
+    {
+        if (files)
+            result.opening.push_back(std::make_unique<const OpeningFile>(files, file));
+    };
+    reading(physical);
     result.mediaProjectPath = physical;
     WorkspaceDocument document;
     // Tracker loads a .zip exactly as a .trz (TrackerIO.AsyncLoader: ResourceLoader.isJarZipTrz → TYPE_TRZ); so does
@@ -142,6 +150,7 @@ PreparedWorkspaceInput prepareWorkspaceInput(const QString& path, const std::ato
         if (!document.archivePayload && !document.archiveReference.empty())
         {
             const auto source = resolveLocalMediaPath(physical, document.archiveReference);
+            reading(source);
             document.archivePayload = std::make_shared<TrackerArchive>(TrackerArchive::open(source, cancelled));
             referenced = sourceTarget(source, source, document.archivePayload->sourceContents());
         }
@@ -159,6 +168,15 @@ PreparedWorkspaceInput prepareWorkspaceInput(const QString& path, const std::ato
         {
             // XML.getUserDirectory() is the JVM's launch directory; the process working directory is its analogue.
             result.tabset = expandTrackerTabset(physical, QDir::currentPath(), cancelled);
+            result.tabsetFiles.push_back(std::move(opened));
+            QSet<QString> listed{physical};
+            for (const auto& item : *result.tabset)
+                if (!listed.contains(item.tabset))
+                {
+                    listed.insert(item.tabset);
+                    result.tabsetFiles.push_back(readSourceTarget(item.tabset, item.tabset, cancelled));
+                }
+            checkCancellation(cancelled);
             return result;
         }
         document = importTrackerDocument(physical);
@@ -257,8 +275,20 @@ adoptWorkspaceInput(WorkspaceSession& workspace, PreparedWorkspaceInput& incomin
 {
     if (incoming.tabset || static_cast<bool>(incoming.document) == static_cast<bool>(incoming.group))
         throw ProjectError("A prepared workspace input requires exactly one source.");
-    return incoming.group ? workspace.addGroup(incoming.group, activation)
-                          : workspace.addDocument(incoming.document, incoming.mediaProjectPath, activation);
+    auto result = incoming.group ? workspace.addGroup(incoming.group, activation)
+                                 : workspace.addDocument(incoming.document, incoming.mediaProjectPath, activation);
+    incoming.opening.clear(); // The session knows the files now.
+    return result;
+}
+
+std::vector<TabsetItem> adoptWorkspaceTabset(WorkspaceSession& workspace, PreparedWorkspaceInput& incoming)
+{
+    if (!incoming.tabset)
+        throw ProjectError("This workspace input is no tabset.");
+    for (const auto& file : incoming.tabsetFiles)
+        workspace.addOriginal(file);
+    incoming.opening.clear();
+    return std::move(*incoming.tabset);
 }
 
 } // namespace motrack

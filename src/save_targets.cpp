@@ -166,13 +166,9 @@ void SaveTargets::adopt(const SaveTargets& other)
     }
 }
 
-std::optional<LocalFileStamp> SaveTargets::stamp(model::SaveTarget target, const QString& place) const
+std::vector<KnownTarget> SaveTargets::files(model::SaveTarget target) const
 {
-    const auto all = entries();
-    const auto& own = all.at(static_cast<std::size_t>(target));
-    const auto found =
-        std::ranges::find_if(own, [&](const auto& entry) { return entry.place == place || sameLocalFile(entry.place, place); });
-    return found == own.end() ? std::nullopt : found->stamp;
+    return entries().at(static_cast<std::size_t>(target));
 }
 
 void SaveTargets::forget(model::SaveTarget target, const KnownTarget& file)

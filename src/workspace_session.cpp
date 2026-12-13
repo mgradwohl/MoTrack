@@ -362,6 +362,16 @@ void WorkspaceSession::moveDocument(QUuid id, std::size_t position)
         std::rotate(m_Tabs.begin() + static_cast<std::ptrdiff_t>(position), found, found + 1);
 }
 
+void WorkspaceSession::addOriginal(const QString& path)
+{
+    m_Files->openedForSession(path);
+}
+
+void WorkspaceSession::addOriginal(const KnownTarget& file)
+{
+    m_Files->openedForSession({file});
+}
+
 bool WorkspaceSession::releaseSource(QUuid id, WorkspaceDiscard discard)
 {
     (void)findSource(id);

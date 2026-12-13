@@ -139,7 +139,7 @@ class Destination
         }
         if (facts.originalInPlace)
         {
-            facts.sameAsInPlace = isFile(opened.physicalPath);
+            facts.sameAsInPlace = isFile(opened.physicalPath, opened.isNative);
         }
         const bool elsewhere = !facts.originalInPlace || facts.sameAsInPlace == std::optional(false);
         if (elsewhere && written && localFileStamp(m_Path) == written)
@@ -153,7 +153,8 @@ class Destination
             return facts.sameContents == std::optional(true) ? DestinationCheck::Protected : DestinationCheck::Unknown;
         }
         const auto result = detail::checkDestination(facts);
-        const bool copy = result == DestinationCheck::SameContents && readFileContents(opened.physicalPath, m_Cancelled) == opened.contents;
+        const bool copy = result == DestinationCheck::SameContents && facts.sameAsInPlace == std::optional(false) &&
+                          readFileContents(opened.physicalPath, m_Cancelled) == opened.contents;
         return copy ? DestinationCheck::Different : result;
     }
 

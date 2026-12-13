@@ -463,8 +463,8 @@ state or Revert baseline changes, whatever the result is. The operation counts a
 requests share it with the session, so a writer also sees a project that was opened after its request. It is asked before
 any work and again directly before the replacement.
 
-- **Original.** A project of this session was opened from the file: a `.trk`, `.trz`, `.zip` or `.motrack`, or the archive
-  that an old `.motrack` names. MoTrack never changes it, also not with consent. Links, hard links, other spellings, a new
+- **Original.** The file was opened in this session, also if its project was closed since: a `.trk`, `.trz`, `.zip` or
+  `.motrack`, or the archive that an old `.motrack` names. A new session, as in another window, starts without any. MoTrack never changes it, also not with consent. Links, hard links, other spellings, a new
   name, and its old place after it was moved all count, and it does not matter where the project was saved since.
 - **PossiblyOriginal.** Nobody can say that it is not such a file. That is a file with the original's bytes when the
   original is no longer in its place with them, one with its identity but other bytes, or one that cannot be read. A copy
@@ -475,14 +475,19 @@ any work and again directly before the replacement.
   wrote for all its projects, so any of them replaces such a file without a question while it is unchanged. Without
   `nameChosen`, an existing file that the session did not write is a conflict too, because nobody was asked about it.
 - **Opened later.** If a project is opened from a file that the session wrote, the file is an original, and the session
-  forgets that it wrote it. After that project is closed, somebody has to be asked again.
+  forgets that it wrote it. It stays an original after that project is closed, until the session ends.
 - **Others.** `Protected` (with `refusal`), `Damaged`, `Busy`, `PendingRecovery`, `Cancelled`, and `Failed` with a
   diagnostic, also for a name that does not end in `.trk` or `.trz` as the project needs. A `.zip` is never written.
 - **A `.motrack` with the same name beside it** is not read or changed. After a successful write, `nativeBeside` names it,
   because opening the Tracker file later will ask about it.
-
-A project that is still being opened is not in the session yet, so its file can be replaced until then. The file of an
-opened [tabset](#tracker-tabsets) is no project either, so only the file dialog asks about it.
+- **While a file is opened,** it is an original too. `prepareWorkspaceInput` registers it before it reads it
+  (`OpeningFile`), and waits for a replacement that has already begun. So it reads either the old file, which then stays,
+  or the new one. If the open fails or is cancelled, this ends.
+- **A [tabset](#tracker-tabsets) is an original** from when it is opened until the session ends, also after its projects
+  are closed, and so are the tabsets that it lists. `WorkspaceContext` does this with the states that its worker read.
+  `WorkspaceSession::addOriginal` is for any other such file. It never asks the file system. With only a path, a file that
+  is moved away later is not recognized.
+  **Save tabset as…** uses another writer and can still replace an opened tabset.
 
 Tests: `TrackerOnlySave.*`.
 

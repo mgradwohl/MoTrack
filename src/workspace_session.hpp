@@ -95,6 +95,20 @@ class WorkspaceSession
         std::vector<QUuid> documents;
     };
 
+    /// For prepareWorkspaceInput, which registers there what it is about to read.
+    [[nodiscard]] const std::shared_ptr<SessionFiles>& files() const noexcept
+    {
+        return m_Files;
+    }
+
+    /// A file that was opened but is no source, as a tabset: the Tracker writer does not replace it until this session
+    /// ends. WorkspaceContext does this already for a tabset that it opens, with the state that its worker read; then this
+    /// changes nothing. Otherwise it only keeps the name, so a file that is moved away is not recognized. Neither function
+    /// asks the file system or waits for it, so both are safe on the GUI thread, also for a network drive.
+    void addOriginal(const QString& path);
+    /// The same with the state of the file from a worker (readSourceTarget), which also finds it under another name.
+    void addOriginal(const KnownTarget& file);
+
     /// Transfer a prepared idle session. All allocations/validation precede ownership transfer.
     /// The media base is the original experiment path (the extracted XML path for an archive member).
     /// Caller must finish old standalone jobs/saves before adoption. Histories and pending journals survive.

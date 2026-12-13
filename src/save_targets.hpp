@@ -110,8 +110,8 @@ class SaveTargets
     /// Takes over what another session knows, when its document joins this session. If both know a file, the one that
     /// wrote it last is right, and what the other one knows is an older version.
     void adopt(const SaveTargets& other);
-    /// The stamp of the file that the session wrote at `place`, if it is known.
-    [[nodiscard]] std::optional<LocalFileStamp> stamp(model::SaveTarget target, const QString& place) const;
+    /// Everything that is known now.
+    [[nodiscard]] std::vector<KnownTarget> files(model::SaveTarget target) const;
     /// Drops what is known about this file, under any of its names. It does not ask the file system.
     void forget(model::SaveTarget target, const KnownTarget& file);
 

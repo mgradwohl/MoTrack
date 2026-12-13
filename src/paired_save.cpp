@@ -1250,8 +1250,7 @@ void requireFree(const SessionFiles& files, const QString& path, const std::atom
     case SessionFile::None:
         return;
     case SessionFile::Original:
-        throw TrackerSaveRefused(TrackerSaveStatus::Original,
-                                 "A project that is open was opened from this file. Choose another name or folder.");
+        throw TrackerSaveRefused(TrackerSaveStatus::Original, "This file was opened in this window. Choose another name or folder.");
     case SessionFile::SaveTarget:
         throw TrackerSaveRefused(TrackerSaveStatus::SessionFile,
                                  "A project that is open saves to this file. Choose another name or folder.");
@@ -1259,7 +1258,7 @@ void requireFree(const SessionFiles& files, const QString& path, const std::atom
         break;
     }
     throw TrackerSaveRefused(TrackerSaveStatus::PossiblyOriginal,
-                             "This could be the file that an open project was opened from. Choose another name or folder.");
+                             "This could be a file that was opened in this window. Choose another name or folder.");
 }
 
 /// The file that is replaced, as the session left it or as it was when the save began.
@@ -1350,6 +1349,7 @@ void replaceTrackerFile(const QString& physical,
     target.requireUnchanged(cancelled);
     {
         const ReplacementPermit permit(physical, cancelled);
+        const auto replacing = files.replacing();
         // Again, because both can change during the other checks. This normally reads no file.
         if (files.generation() != generation)
             requireFree(files, physical, cancelled);

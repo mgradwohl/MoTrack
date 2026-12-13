@@ -151,7 +151,7 @@ enum class TrackerSaveStatus : std::uint8_t
     Cancelled,
     Failed,   ///< For another reason, as for a full drive or an edit that Tracker files cannot hold: `diagnostic`.
     Conflict, ///< The file is not as the session left it, or nobody was asked about it: `conflicts`.
-    Original, ///< A project of this session was opened from this file. MoTrack never changes it.
+    Original, ///< This file was opened in this session, also if it is closed now. MoTrack never changes it.
     /// Nobody can say that this is not such a file.
     PossiblyOriginal,
     SessionFile,    ///< A project of this session saves to this file, or did.
