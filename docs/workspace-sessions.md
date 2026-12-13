@@ -215,8 +215,7 @@ Revert command below restores one member. Persisted view layouts remain unfinish
 Save and Save as write only a `.motrack` file ([#469](https://github.com/mgradwohl/MoTrack/issues/469)). Without one,
 Save, Save All and save-before-close ask for a name and offer `suggestedSavePath`: the source's name in its folder, or
 the next one that no project file has ([#407](https://github.com/mgradwohl/MoTrack/issues/407)). **An opened Tracker file
-is never written.** An interrupted paired save of an earlier version is still
-finished as a pair, after a question. Save All
+is never written.** Save All
 iterates distinct source identities, writes only modified sources, includes hidden member edits and
 stops at the first failure/cancel. Before an aggregate/close save, known destinations are checked
 against other modified sources, including physical file aliases.
@@ -299,7 +298,7 @@ is a movie whose indexer reports unsupported formats. A `.zip` is a Tracker expe
   both slots, the batch waits for a completion instead of reporting a busy workspace. Requests arriving during a batch join it,
   up to 256 files. While any tabset is queued, prompting for a missing file or opening its files, the batch
   waits, so a requested `.trk` tabset's files keep its place; a file the batch had already checked is checked
-  again afterwards. Save tabset waits for requested files.
+  again afterwards.
 - **File checks off the GUI thread.** Before opening, `checkRequestedFile` runs on the services' single
   request worker, because an offline share or sleeping NAS can block any file query: existence, folders
   and file-system identity (`localFileIdentity`: the volume and file id, so case variants, aliases, hard links
@@ -319,7 +318,7 @@ is a movie whose indexer reports unsupported formats. A `.zip` is a Tracker expe
   against the open sources only: a file chosen again is selected (its hidden view shown) if it is open, and
   tried again if an earlier attempt failed ([#338](https://github.com/mgradwohl/MoTrack/issues/338)). The
   status bar says it is already open. Like requested files it waits for a free slot, for a tabset that is
-  opening, and while a save, revert or close prompt runs; Save tabset waits for it. Until it starts opening, a
+  opening, and while a save, revert or close prompt runs. Until it starts opening, a
   pending "Checking …" entry shows it at once, because its check may wait for an unresponsive share or for files
   queued before it; **Cancel selected open** drops it wherever it waits, and the check's late answer is ignored.
   Its problems (missing, failed, canceled) appear in the status bar, as menu opens always have, rather than in
@@ -448,12 +447,10 @@ never describes newer content than what was opened. After a save, it comes from 
 - **The question before it** must say what is replaced. The ordinary one is only for an interrupted save that this
   session itself started. Otherwise, also after a restart, the window says that another window or an earlier session left
   it, and that saving replaces that work. It names the files of the record that the save replaces, and Cancel is the
-  default. If the save goes to other files, it replaces nothing of that work, and the ordinary question stays. 
-  This is the question of an editor without a workspace.
-- **In a workspace,** Save writes only a `.motrack`. If an earlier version left an interrupted save of that file, Save
-  offers to finish it (`MainWindow::finishInterruptedSave`), to use **Save as…**, or to cancel. The session only
-  remembers what was in the place of its `.motrack` before, also for a name that was just chosen. So the usual question
-  about a changed file comes before the current edits replace it.
+  default. If the save goes to other files, it replaces nothing of that work, and the ordinary question stays.
+- **No command starts paired saves any more,** so only tests reach the recovery above, until
+  [#471](https://github.com/mgradwohl/MoTrack/issues/471) removes it. If a save finds such a record, it writes nothing and
+  says to use another name.
 
 This is no lock against other programs. One that writes between the last comparison and the replacement, which is one
 rename, is not noticed. Neither is a change that keeps size and times (see `currentReading`). Without a stamp, reading
@@ -465,9 +462,8 @@ Tests: `SaveConflict*.*`.
 
 `beginTrackerSave(document, options)`, `writeWorkspaceTracker(request, path)` on the save worker and
 `completeTrackerSave(request)` write the `.trk` of a project, or the `.trz` of an archive document or a whole group, and
-no `.motrack` ([#469](https://github.com/mgradwohl/MoTrack/issues/469)). **Save Tracker project…** uses
-them (`MainWindow::exportTrackerFile`): it offers a free name, asks about a conflict as Save does, and says why it needs
-another name for an original, a session file or an unfinished save. The file has the
+no `.motrack` ([#469](https://github.com/mgradwohl/MoTrack/issues/469)). **No command uses them,** because MoTrack does not write Tracker
+files any more. They go with [#470](https://github.com/mgradwohl/MoTrack/issues/470). The file has the
 same bytes as the Tracker file of a [pair](paired-saving.md), because both use the same code. It is replaced in one step
 under the same destination lock, without a recovery record. The file is a copy: no path, checkpoint, changed mark, paired
 state or Revert baseline changes, whatever the result is. The operation counts as one of the two pending ones.
@@ -503,9 +499,8 @@ any work and again directly before the replacement.
   they open. Each one is registered before the expansion reads it. `WorkspaceContext` does this with the states that its worker read.
   `WorkspaceSession::addOriginal` is for any other such file. It never asks the file system. With only a path, a file that
   is moved away later is not recognized.
-  **Save tabset as…** uses another writer and can still replace an opened tabset.
 
-Tests: `TrackerOnlySave.*` for the writer, and `TrackerOnlySaveCommand.*` for the command.
+Tests: `TrackerOnlySave.*`.
 
 ### Recovery and damaged projects
 
@@ -561,7 +556,7 @@ before the first `!/` must end in `.trz`; it resolves in the order above, and a 
 exists and its headers list that `.trk` member, by exact name compared in NFC (`trackerArchiveProjectNames` reads the
 headers alone, within the archive bounds), so the search moves on otherwise, as Tracker's does. A missing archive or
 member is reported and offered for locating like a missing file. The archive opens once, through the ordinary archive
-group, so the member stays editable and saves back into it; only the listed members are shown, at their listed
+group, so the member stays editable and is saved with the whole archive; only the listed members are shown, at their listed
 positions, and the archive's other experiments stay hidden in **Experiments**. A member listed twice opens once, and
 a member after its whole archive is a silent duplicate; the whole archive after some of its members shows the rest
 there. A listed member that cannot be read is reported and its archive stays open with nothing shown.
@@ -572,25 +567,11 @@ such as files the operating system asks to open ([#259](https://github.com/mgrad
 this queue rather than run a second one that competes for the two input slots; a tabset among them then expands in
 place.
 
-**Saving.** **Save tabset as…** lists sources in tab order, followed by hidden-only sources. A source with a
-standard Tracker file is referenced by that file, or by the last one that **Save Tracker project…** wrote for it. If the
-project has changes that this file does not have, also when its `.motrack` is saved, Yes writes a new Tracker file, or
-again the one that the last tabset save wrote (a
-failed or canceled save writes no tabset, as in Tracker), No lists the older file (Tracker lists every tab that has a
-file) with a note, and Cancel stops. In a tabset that is saved over, the new file takes the place of the older one, also
-as `archive!/member` (`TabsetReplacement`). **A nested tabset is not changed,** so one that lists the older file still
-opens it. An unchanged raw single movie or image is referenced by its own path.
-MoTrack-only sources, image sequences and changed raw media are reported as not included, because Tracker could not
-reopen them from one path; so is a native file whose Tracker links were reset, because its Tracker export is refused,
-and a project with damage, whose protected original has no save path but is never listed as media.
-The dialog offers the tabset opened last. As Tracker's `fixXML` does, a name not ending in `.trk` gets `.trk` in
-place of its extension (`set.trz` and `Lab 3.5` become `set.trk` and `Lab 3.trk`); an existing file of that new name
-is not replaced unless it was chosen. The destination may not be an open source's experiment file, companion or raw
-media file, and an existing file that is not a tabset is never replaced. **Save tabset as…** is unavailable while any
-file is opening, since it may turn out to be a tabset, and it checks again after each of its prompts and saves, so a
-set is never saved with only some of its files. If a referenced source changes while prompts are open, nothing is
-written. Reading the existing tabset, resolving its entries and writing run on the save worker while the window
-keeps painting, and the file is staged and committed atomically.
+**Files with a `.motrack` next to them.** The tabset decides what opens, so nothing is asked. One message at the end names
+these files (maintainer decision of 2026-12-13), except where the tabset lists that `.motrack` too.
+
+**Writing.** **No command writes a tabset any more** ([#469](https://github.com/mgradwohl/MoTrack/issues/469)). The
+library still can (`saveTrackerTabsetFiles`), for tests only, until [#470](https://github.com/mgradwohl/MoTrack/issues/470).
 
 A new tabset is written as `XMLControlElement.toString` writes it (LF line breaks, no final one). Saving over an
 existing tabset edits it instead, with the same O8 check as every standard export: each entry that still names its
@@ -667,9 +648,8 @@ must reopen every tab of the edited set, in Tracker's own order, with its data. 
 `!/` spelling, resolution only where the archive lists the member (NFC, exact case, Finder metadata, the absolute
 fallback), expansion duplicates, and saving that keeps member entries in place, reports missing ones, drops them with a
 closed archive and repairs one after the tabset moves alone. Desktop tests open a member entry as that tab alone with
-the archive's other experiment hidden, save the unchanged set byte for byte, save an edit into the archive and add a
-tab, share one archive between member and whole entries, and report missing archives, missing members and an unreadable
-member while keeping their entries. The Linux CI check writes its own set with a member entry: MoTrack must resolve it
+the archive's other experiment hidden, save an edit as `.motrack`, share one archive between member and whole entries, and
+report missing archives, missing members and an unreadable member. The Linux CI check writes its own set with a member entry: MoTrack must resolve it
 and keep it while adding a tab, and after the folder moves Tracker must reopen just that member where it is listed,
 with the other experiments, and save that tab as the archive. `corpus.py check` resolves the published tabset beside
 its archive (copied under their published names from the library cache, or skipped with a note when it is not cached)
@@ -678,8 +658,7 @@ and saves it back byte for byte.
 ## Several experiments in one .motrack (design)
 
 **Not implemented.** This is how the window uses a [version-8 file](native-format.md#version-8-design-not-implemented)
-with more than one source ([#468](https://github.com/mgradwohl/MoTrack/issues/468)). It replaces **Save tabset as…**
-in [#469](https://github.com/mgradwohl/MoTrack/issues/469). Opening Tracker tabsets stays as it is.
+with more than one source ([#468](https://github.com/mgradwohl/MoTrack/issues/468)). Opening Tracker tabsets stays as it is.
 
 **Saving.** One command writes every open source into one `.motrack`: each experiment, archive groups with their
 hidden members, and raw movies and images. It asks for nothing to be saved first, because it stores the present state
