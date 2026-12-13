@@ -93,10 +93,8 @@ class SaveState
                DocumentSourceKind kind = DocumentSourceKind::Project,
                SaveLimits limits = {},
                std::optional<KnownTarget> opened = std::nullopt);
-    /// A document of `other` joins what this state saves, so what that session wrote is no change by somebody else.
+    /// A document of `other` joins what this state saves, so this state also knows the files of that session now.
     void adoptTargets(const SaveState& other);
-    /// The `opened` of `reset`.
-    [[nodiscard]] const std::optional<KnownTarget>& openedSource() const noexcept;
     /// A project that has lost data joined the group that this state saves. Its native path does not change. A pair
     /// that was already being saved can still set it: that file is complete, and holds the group as it was before.
     void limitToNative() noexcept;

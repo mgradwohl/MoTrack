@@ -78,7 +78,7 @@ add_library(motrack_archive_members STATIC src/archive_members.cpp)
 target_include_directories(motrack_archive_members PUBLIC src)
 target_link_libraries(motrack_archive_members PUBLIC Qt6::Core PRIVATE motrack_archive)
 
-add_library(motrack_project STATIC src/archive_group.cpp src/archive_group_session.cpp src/document_session.cpp src/legacy_project.cpp src/legacy_view.cpp src/local_media_path.cpp src/protected_originals.cpp src/paired_save.cpp src/save_state.cpp src/save_observation.cpp src/save_targets.cpp src/lost_data_text.cpp src/measurements.cpp src/missing_data.cpp src/native_checksum.cpp src/native_container.cpp src/native_document.cpp src/native_envelope.cpp src/track_edits.cpp src/track_identity.cpp
+add_library(motrack_project STATIC src/archive_group.cpp src/archive_group_session.cpp src/document_session.cpp src/legacy_project.cpp src/legacy_view.cpp src/local_media_path.cpp src/protected_originals.cpp src/paired_save.cpp src/save_state.cpp src/save_observation.cpp src/save_targets.cpp src/lost_data_text.cpp src/measurements.cpp src/missing_data.cpp src/native_checksum.cpp src/native_container.cpp src/native_document.cpp src/native_envelope.cpp src/stored_media.cpp src/track_edits.cpp src/track_identity.cpp
     src/tracker_archive.cpp src/tracker_archive_writer.cpp src/tracker_compose.cpp src/tracker_references.cpp src/tracker_rename.cpp src/tracker_tabset.cpp src/tracker_writer.cpp src/workspace_document.cpp src/workspace_session.cpp src/workspace_storage.cpp)
 target_include_directories(motrack_project PUBLIC src)
 # Tracker import/export reads and patches XML through motrack_osp only; QtXml is a test diagnostic dependency.
@@ -154,7 +154,8 @@ set_target_properties(motrack_workspace PROPERTIES AUTOMOC ON)
 add_library(motrack_media STATIC src/capture_encoder.cpp src/template_tracker.cpp src/video_reader.cpp)
 target_include_directories(motrack_media PUBLIC src)
 # The index infers the timestamps' precision with the Qt-free motion kernels (#335).
-target_link_libraries(motrack_media PUBLIC Qt6::Gui PRIVATE motrack_ffmpeg motrack_motion)
+# Movies inside a project file come from motrack_project.
+target_link_libraries(motrack_media PUBLIC Qt6::Gui PRIVATE motrack_ffmpeg motrack_motion motrack_project)
 
 # Qt-free port of the Data Tool curve fitter and its minimizers (docs/curve-fitting.md).
 add_library(motrack_fit STATIC src/science/fit/curve_fit.cpp src/science/fit/built_in_fits.cpp src/science/fit/fit_format.cpp
@@ -511,13 +512,15 @@ if(BUILD_TESTING)
     # The supported codec and container matrix (docs/media-formats.md) over the clips in tests/fixtures/media.
     target_sources(motrack_media_tests PRIVATE tests/media_matrix_test.cpp)
     # Failed reads of movie files, in the reader, the index and the movie worker, which is in motrack_workspace.
-    add_executable(motrack_read_error_tests tests/video_read_error_test.cpp)
+    # The second file reads the same movies, and image sequences, from inside project files.
+    add_executable(motrack_read_error_tests tests/video_read_error_test.cpp tests/stored_media_test.cpp)
     target_link_libraries(motrack_read_error_tests PRIVATE motrack_workspace motrack_media motrack_locale motrack_ffmpeg
         GTest::gtest Qt6::Test)
     target_compile_definitions(motrack_read_error_tests PRIVATE
         MOTRACK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
-    add_test(NAME video_read_errors COMMAND motrack_read_error_tests)
-    set_tests_properties(video_read_errors PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_test(NAME video_read_errors COMMAND motrack_read_error_tests "--gtest_filter=-StoredMedia*:*/StoredMedia*")
+    add_test(NAME stored_media COMMAND motrack_read_error_tests "--gtest_filter=StoredMedia*:*/StoredMedia*")
+    set_tests_properties(video_read_errors stored_media PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     # The locale setup and comma-decimal formatting, in their own process: main() starts in a German or French
     # environment where one is installed, and the cases change the process's locales.
     add_executable(motrack_locale_tests tests/app_locale_test.cpp tests/locale_formats_test.cpp)

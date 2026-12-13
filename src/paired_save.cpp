@@ -879,8 +879,12 @@ class PairTargets
             const auto& file = m_Files.at(i);
             if (file.current)
                 continue;
-            m_Expectation.targets->add(file.target, state(file, record.outputs.at(i).before));
-            m_Expectation.targets->add(file.target, state(file, record.outputs.at(i).after));
+            for (const auto& contents : {record.outputs.at(i).before, std::optional(record.outputs.at(i).after)})
+            {
+                auto known = state(file, contents);
+                known.written = nextSaveObservation();
+                m_Expectation.targets->add(file.target, std::move(known));
+            }
         }
     }
 
@@ -1225,7 +1229,7 @@ PairedSaveResult recoverPairedDocuments(const QString& recoveryPath,
         {
             const auto file = result.recorded.at(static_cast<qsizetype>(i));
             if (std::ranges::any_of(agreed, [&](const auto& path) { return sameLocalFile(path, file); }))
-                consent.targets->add(
+                consent.targets->saved(
                     i == 0 ? SaveTarget::Tracker : SaveTarget::Native,
                     {.path = file, .place = file, .state = {.kind = TargetState::Kind::File, .contents = record.outputs.at(i).after}});
         }

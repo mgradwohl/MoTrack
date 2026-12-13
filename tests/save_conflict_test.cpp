@@ -45,6 +45,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -272,6 +273,38 @@ class SaveConflict : public testing::Test
 /// The tests with interrupted saves and with windows. CTest runs them as a group of their own.
 class SaveConflictRecovery : public SaveConflict
 {};
+
+/// One experiment of an archive in a session of its own, as it is before it joins a group.
+std::unique_ptr<motrack::DocumentSession>
+groupMember(const QString& file, const std::shared_ptr<const motrack::TrackerArchive>& archive, const QString& name)
+{
+    auto document = motrack::importTrackerDocument(archive->projectPath(name));
+    archive->resolveMedia(document.project, name);
+    document.archivePayload = archive;
+    document.archiveMember = name.toStdString();
+    auto session = std::make_unique<motrack::DocumentSession>();
+    session->replace(std::move(document),
+                     file,
+                     motrack::DocumentSourceKind::Project,
+                     motrack::sourceTarget(file, QFileInfo(file).canonicalFilePath(), archive->sourceContents()));
+    return session;
+}
+
+SaveOutcome saveMember(motrack::DocumentSession& session, const QString& target)
+{
+    const auto checkpoint = session.saveCheckpoint();
+    const auto result =
+        motrack::writePairedDocuments(target, session.document, session.sourcePath(), nullptr, {}, {.targets = checkpoint.targets});
+    return session.completePairedSave(checkpoint, result);
+}
+
+motrack::PairedSaveResult saveGroup(motrack::ArchiveGroupSession& group, const QString& target)
+{
+    const auto request = group.prepareSave();
+    auto result = motrack::writePairedArchiveGroup(target, request.snapshot, nullptr, {}, {.targets = request.checkpoint.group.targets});
+    (void)group.completePairedSave(request.checkpoint, result);
+    return result;
+}
 
 TEST_F(SaveConflict, TheLaterOfTwoSessionsIsRefusedUntilItAgreesToReplaceWhatWasFound)
 {
@@ -1412,11 +1445,19 @@ TEST_F(SaveConflictRecovery, TheConsentAfterARecoveryAlsoCoversFilesThatTheSessi
             SCOPED_TRACE(name.toStdString());
             SCOPED_TRACE(static_cast<int>(moment));
             const auto opened = path(name);
+            const auto before = bytes(opened);
             Session session(opened);
             interruptOther(opened, opened, moment == PairedSaveProgress::StandardSaved ? 13 : 12, moment);
             ASSERT_EQ(session.pair(opened), SaveOutcome::Partial);
             EXPECT_TRUE(session.othersSave());
             ASSERT_EQ(session.recover(opened), SaveOutcome::Recovered);
+            // The version that the session opened is older now. Somebody puts it back.
+            const auto recovered = bytes(opened);
+            ASSERT_NE(recovered, before);
+            put(opened, before);
+            EXPECT_EQ(session.pair(opened), SaveOutcome::Failed);
+            EXPECT_EQ(session.conflicts.size(), 1U);
+            put(opened, recovered);
             EXPECT_EQ(session.pair(opened), SaveOutcome::Saved);
             ASSERT_TRUE(QFile::remove(path(QFileInfo(name).completeBaseName() + ".motrack")));
         }
@@ -1504,56 +1545,158 @@ TEST_F(SaveConflict, AGroupKnowsWhatItsAdoptedDocumentsOpenedAndSaved)
     {
         SCOPED_TRACE(change);
         const auto archive = std::make_shared<const motrack::TrackerArchive>(motrack::TrackerArchive::open(file));
-        const auto member = [&](const QString& name)
-        {
-            auto document = motrack::importTrackerDocument(archive->projectPath(name));
-            archive->resolveMedia(document.project, name);
-            document.archivePayload = archive;
-            document.archiveMember = name.toStdString();
-            auto session = std::make_unique<motrack::DocumentSession>();
-            session->replace(std::move(document),
-                             file,
-                             motrack::DocumentSourceKind::Project,
-                             motrack::sourceTarget(file, QFileInfo(file).canonicalFilePath(), archive->sourceContents()));
-            return session;
-        };
-        const auto savePair = [&](motrack::DocumentSession& session, const QString& target)
-        {
-            const auto checkpoint = session.saveCheckpoint();
-            const auto result = motrack::writePairedDocuments(target, session.document, file, nullptr, {}, {.targets = checkpoint.targets});
-            return session.completePairedSave(checkpoint, result);
-        };
-        auto first = member("experiment.trk");
-        auto second = member("second.trk");
+        auto first = groupMember(file, archive, "experiment.trk");
+        auto second = groupMember(file, archive, "second.trk");
         // The first one saves somewhere else before. The group still saves to the archive that was opened.
-        ASSERT_EQ(savePair(*first, path("elsewhere.trz")), SaveOutcome::Saved);
+        ASSERT_EQ(saveMember(*first, path("elsewhere.trz")), SaveOutcome::Saved);
         if (change == 3)
         {
             ASSERT_TRUE(first->history.setPointMassValue(first->document.project, 0, 8));
-            ASSERT_EQ(savePair(*first, file), SaveOutcome::Saved);
+            ASSERT_EQ(saveMember(*first, file), SaveOutcome::Saved);
         }
         motrack::ArchiveGroupSession group;
         (void)group.promote(first);
         if (change == 1)
         {
             ASSERT_TRUE(second->history.setPointMassValue(second->document.project, 0, 9));
-            ASSERT_EQ(savePair(*second, file), SaveOutcome::Saved);
+            ASSERT_EQ(saveMember(*second, file), SaveOutcome::Saved);
         }
         (void)group.append(second);
         if (change == 2)
             changeOutside(file);
-        const auto request = group.prepareSave();
-        const auto result =
-            motrack::writePairedArchiveGroup(file, request.snapshot, nullptr, {}, {.targets = request.checkpoint.group.targets});
-        EXPECT_EQ(group.completePairedSave(request.checkpoint, result), change == 2 ? SaveOutcome::Failed : SaveOutcome::Saved);
+        const auto result = saveGroup(group, file);
         EXPECT_EQ(result.conflicts.size(), change == 2 ? 1U : 0U);
-        // The group itself never saved to the other file, so that one is as unknown as any other.
+        EXPECT_EQ(result.status, change == 2 ? PairedSaveStatus::Failed : PairedSaveStatus::Saved);
+        // The group also knows the other file of its first document.
         const auto elsewhere = path("elsewhere.trz");
+        const auto kept = bytes(elsewhere);
         changeOutside(elsewhere);
-        const auto copy = group.prepareSave();
-        EXPECT_TRUE(motrack::writePairedArchiveGroup(elsewhere, copy.snapshot, nullptr, {}, {.targets = copy.checkpoint.group.targets})
-                        .conflicts.empty());
+        EXPECT_EQ(saveGroup(group, elsewhere).conflicts.size(), 1U);
+        put(elsewhere, kept);
+        EXPECT_EQ(saveGroup(group, elsewhere).status, PairedSaveStatus::Saved);
     }
+}
+
+TEST_F(SaveConflict, AGroupStartsWithTheCurrentFilesOfTheSessionThatJoinsIt)
+{
+    const auto file = path("group.trz");
+    const auto native = path("group.motrack");
+    const auto original = bytes(file);
+    enum Saver : std::uint8_t
+    {
+        First,        // Before the group starts with it.
+        Second,       // Before it joins the group.
+        FirstOfGroup, // The second one joins later, and only knows the archive as it was opened.
+    };
+    for (const auto saver : {First, Second, FirstOfGroup})
+    {
+        for (const int change : {0, 1, 2, 3})
+        {
+            SCOPED_TRACE(static_cast<int>(saver));
+            SCOPED_TRACE(change);
+            const auto archive = std::make_shared<const motrack::TrackerArchive>(motrack::TrackerArchive::open(file));
+            auto first = groupMember(file, archive, "experiment.trk");
+            auto second = groupMember(file, archive, "second.trk");
+            auto& saving = saver == Second ? *second : *first;
+            ASSERT_TRUE(saving.history.setPointMassValue(saving.document.project, 0, 8));
+            ASSERT_EQ(saveMember(saving, file), SaveOutcome::Saved);
+            motrack::ArchiveGroupSession group;
+            (void)group.promote(first);
+            if (saver != First)
+                (void)group.append(second);
+            if (change == 1)
+                changeOutside(native);
+            if (change == 2)
+                put(file, original); // Somebody puts back the archive as it was opened.
+            if (change == 3)
+                ASSERT_TRUE(QFile::remove(native));
+            const auto result = saveGroup(group, file);
+            ASSERT_EQ(result.conflicts.size(), change == 0 ? 0U : 1U);
+            EXPECT_EQ(result.status, change == 0 ? PairedSaveStatus::Saved : PairedSaveStatus::Failed);
+            if (change != 0)
+                EXPECT_EQ(result.conflicts.front().target, change == 2 ? SaveTarget::Tracker : SaveTarget::Native);
+            put(file, original);
+            QFile::remove(native);
+        }
+    }
+}
+
+TEST_F(SaveConflictRecovery, AGroupAlsoKnowsAnInterruptedSaveOfADocumentThatJoinsIt)
+{
+    const auto file = path("group.trz");
+    const auto archive = std::make_shared<const motrack::TrackerArchive>(motrack::TrackerArchive::open(file));
+    auto first = groupMember(file, archive, "experiment.trk");
+    auto second = groupMember(file, archive, "second.trk");
+    ASSERT_TRUE(first->history.setPointMassValue(first->document.project, 0, 8));
+    ASSERT_EQ(saveMember(*first, file), SaveOutcome::Saved);
+    motrack::ArchiveGroupSession group;
+    (void)group.promote(first);
+
+    // The user agrees that the second one replaces that file, and somebody else finishes its interrupted save.
+    const auto checkpoint = second->saveCheckpoint();
+    const auto save = [&](std::vector<TargetConflict> consent, const motrack::PairedSaveObserver& observer)
+    {
+        return motrack::writePairedDocuments(
+            file, second->document, file, nullptr, observer, {.targets = checkpoint.targets, .consent = std::move(consent)});
+    };
+    const auto refused = save({}, {});
+    ASSERT_EQ(refused.conflicts.size(), 1U);
+    const auto interrupted = save(refused.conflicts,
+                                  [](auto progress)
+                                  {
+                                      if (progress == PairedSaveProgress::RecoveryRecorded)
+                                          throw std::runtime_error("Interrupted.");
+                                  });
+    ASSERT_EQ(second->completePairedSave(checkpoint, interrupted), SaveOutcome::Partial);
+    const auto pending = second->saveCheckpoint();
+    const auto record = second->recoveryPath();
+    ASSERT_EQ(motrack::recoverPairedDocuments(record).status, PairedSaveStatus::Saved);
+    ASSERT_EQ(second->completePairedRecovery(
+                  pending, record, motrack::recoverPairedDocuments(record, nullptr, {}, pending.recoveryTransactions.value(record))),
+              SaveOutcome::Recovered);
+    (void)group.append(second);
+    EXPECT_EQ(saveGroup(group, file).status, PairedSaveStatus::Saved);
+}
+
+TEST_F(SaveConflict, WhatWasWrittenLastCountsIfTwoSessionsKnowOneFile)
+{
+    const auto file = path("lab.trk");
+    const auto state = [&](const QString& name, const QByteArray& contents)
+    {
+        put(path("contents"), contents);
+        return motrack::KnownTarget{.path = path(name), .place = path(name), .state = fileState(path("contents"))};
+    };
+    const auto known = [&](const motrack::SaveTargets& targets)
+    {
+        return targets.known(SaveTarget::Tracker, file, file);
+    };
+    const auto opened = state("lab.trk", "opened");
+    const auto older = state("lab.trk", "older");
+    const auto newer = state("lab.trk", "newer");
+    motrack::SaveTargets early;
+    motrack::SaveTargets late;
+    motrack::SaveTargets reader;
+    early.saved(SaveTarget::Tracker, older);
+    late.saved(SaveTarget::Tracker, newer);
+    reader.add(SaveTarget::Tracker, opened);
+    late.adopt(early);
+    late.adopt(reader);
+    EXPECT_EQ(known(late), std::vector{newer.state});
+    early.adopt(late);
+    EXPECT_EQ(known(early), std::vector{newer.state});
+
+    // The same file under another name, as another spelling is on some drives.
+    std::error_code error;
+    std::filesystem::create_hard_link(motrack::toFilesystemPath(file), motrack::toFilesystemPath(path("other.trk")), error);
+    if (error)
+        GTEST_SKIP() << "This drive has no hard links.";
+    motrack::SaveTargets other;
+    const auto last = state("other.trk", "last");
+    other.saved(SaveTarget::Tracker, last);
+    early.adopt(other);
+    EXPECT_EQ(known(early), std::vector{last.state});
+    early.adopt(late);
+    EXPECT_EQ(known(early), std::vector{last.state});
 }
 
 TEST_F(SaveConflict, TheRecordedStatesAreTheBytesThatWereReadOrWritten)
@@ -1614,7 +1757,8 @@ bool editMass(motrack::WorkspaceWindow& window, double mass)
     return view && motrack::test::editMass(*view, mass);
 }
 
-/// Runs a menu command that asks for a file name, and chooses `path`.
+/// Runs a menu command that asks for a file name, and chooses `path`. It answers no question, because it would compete
+/// with AgreeToSave or AnswerRecovery for it.
 void saveAs(motrack::MainWindow& window, const char* command, const QString& path)
 {
     QTimer timer;
@@ -1622,8 +1766,7 @@ void saveAs(motrack::MainWindow& window, const char* command, const QString& pat
                      &QTimer::timeout,
                      [&]
                      {
-                         auto* modal = QApplication::activeModalWidget();
-                         if (auto* dialog = qobject_cast<QFileDialog*>(modal))
+                         if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget()))
                          {
                              dialog->setOption(QFileDialog::DontConfirmOverwrite);
                              timer.stop();
@@ -1634,8 +1777,6 @@ void saveAs(motrack::MainWindow& window, const char* command, const QString& pat
                              QMetaObject::invokeMethod(dialog, "accept");
                              timer.start(1);
                          }
-                         else if (auto* question = qobject_cast<QMessageBox*>(modal))
-                             question->button(QMessageBox::Yes)->click();
                      });
     timer.start(1);
     auto* action = window.findChild<QAction*>(command);
@@ -1792,7 +1933,9 @@ class AnswerRecovery
                 auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
                 if (!dialog)
                     return;
-                const bool recovery = dialog->windowTitle() == "Finish interrupted save?";
+                // By its text, because a message box has no window title on macOS.
+                const bool recovery =
+                    dialog->text().startsWith("Recover the saved files") || dialog->text().contains("left an interrupted save of");
                 if (recovery)
                 {
                     text = dialog->text();

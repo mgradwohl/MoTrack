@@ -61,6 +61,8 @@ struct KnownTarget
     QString path;  ///< Absolute, as the session names it. It can go through links.
     QString place; ///< Where it led when the state was taken (`detail::filePlace`).
     TargetState state = {};
+    /// When a save of this process wrote or prepared it (nextSaveObservation). 0 for a file that was only opened or seen.
+    std::uint64_t written = 0;
 };
 
 /// The state of a source, before it is read. Take it before reading and not after: then it never describes content that
@@ -94,30 +96,23 @@ struct TargetConflict
 class SaveTargets
 {
   public:
-    explicit SaveTargets(std::optional<KnownTarget> opened = std::nullopt) : m_Opened(std::move(opened))
-    {}
-    /// The state of the source when it was opened, also if the session saves somewhere else now.
-    [[nodiscard]] const std::optional<KnownTarget>& opened() const noexcept
-    {
-        return m_Opened;
-    }
     /// The states in which this session may replace a file. Empty if the session knows nothing about it, as for
     /// Save As to another file. `place` is where `path` leads now. This can ask the file system whether two names are
     /// one file.
     [[nodiscard]] std::vector<TargetState> known(model::SaveTarget target, const QString& path, const QString& place) const;
     /// One more state that the target can have without a change by somebody else.
     void add(model::SaveTarget target, KnownTarget known);
-    /// The session wrote this. It replaces what was known about this file. Other files that the session opened or saved
-    /// keep their states, so that a later Save As back to one of them does not replace work of somebody else.
+    /// The session wrote this, or agreed to replace it after a recovery. It replaces what was known about this file. Other files that the
+    /// session opened or saved keep their states, so that a later Save As back to one of them does not replace work of somebody else.
     void saved(model::SaveTarget target, KnownTarget written);
-    /// Adds what another session knows about the same files, when its document joins this session.
+    /// Takes over what another session knows, when its document joins this session. If both know a file, the one that
+    /// wrote it last is right, and what the other one knows is an older version.
     void adopt(const SaveTargets& other);
 
   private:
     using Entries = std::array<std::vector<KnownTarget>, 2>;
     [[nodiscard]] Entries entries() const;
 
-    std::optional<KnownTarget> m_Opened;
     mutable std::mutex m_Mutex;
     Entries m_Entries;
 };
