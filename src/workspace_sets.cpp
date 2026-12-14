@@ -659,8 +659,9 @@ std::optional<ProtectionRequest> WorkspaceSets::mediaDamaged(const StoredMediaDa
 {
     std::shared_ptr<DamagedFile> file;
     std::optional<NativeContents> contents;
-    // Nobody here knows this version yet, because its save is not complete or another program wrote it.
-    const bool isNew = damage.newContents && (!damage.saved || !std::ranges::contains(m_Written, damage.saveId));
+    // Nobody here knows this version yet, because its save is not complete or another program wrote it. After its save, the
+    // sets say whether it still counts. The reader can have opened it for a version before that.
+    const bool isNew = damage.newContents && !std::ranges::contains(m_Written, damage.saveId);
     for (const auto& owned : m_Sets)
     {
         auto& set = *owned;
@@ -696,7 +697,8 @@ std::optional<ProtectionRequest> WorkspaceSets::mediaDamaged(const StoredMediaDa
                        : openedFile != opened.end() ? openedFile->state.native
                                                     : damage.newContents;
         }
-        if (current)
+        // Maybe none of its sources has media from there any more, but the next save would still replace the file.
+        if (current || set.saveId == damage.saveId)
         {
             saveElsewhere(set);
             if (set.original && set.original->physicalPath == damage.projectFile)

@@ -19,7 +19,7 @@ bool hasMedia(const MovieFrameRequest& request)
     return request.stored ? request.stored->references.size() == 1 : !request.path.isEmpty();
 }
 
-/// Whether both are the same bytes with the same name. A damaged record proves nothing.
+/// Whether both are the same bytes with the same name. A damaged record proves nothing, and media that was left out has no bytes.
 bool sameMedia(const MovieFrameRequest& request, const std::shared_ptr<const StoredDocumentMedia>& stored, const QString& path)
 {
     if (!request.stored || !stored)
@@ -29,8 +29,9 @@ bool sameMedia(const MovieFrameRequest& request, const std::shared_ptr<const Sto
     const auto& first = request.stored->references.front().media;
     const auto& second = stored->references.front().media;
     return request.stored == stored ||
-           (first.name == second.name && first.record.size == second.record.size && first.record.digest == second.record.digest &&
-            !first.record.digest.isEmpty() && first.record.damage != MediaDamage::Record && second.record.damage != MediaDamage::Record);
+           (first.name == second.name && first.record.missing == second.record.missing && first.record.size == second.record.size &&
+            first.record.digest == second.record.digest && !first.record.digest.isEmpty() && first.record.damage != MediaDamage::Record &&
+            second.record.damage != MediaDamage::Record);
 }
 
 MediaFailure failureOf(const OpenedStoredMedia& opened)
