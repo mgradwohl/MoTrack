@@ -182,6 +182,7 @@ std::shared_ptr<const MovieTimeline> retainMovieTimeline(const StoredDocumentMed
                                                                .frameCount = index.frameCount,
                                                                .presentationTimes = std::move(index.presentationTimes),
                                                                .cut = index.cut,
+                                                               .storedTimes = index.storedTimes,
                                                                .mediaDigest = known.digest,
                                                                .mediaName = known.name});
 }

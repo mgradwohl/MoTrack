@@ -1307,18 +1307,47 @@ void MainWindow::openMovie(const QString& path)
     scheduleMovieIndex(physicalSourcePath(path), true);
 }
 
-void MainWindow::showMovieCut(const std::optional<MovieCut>& cut)
+void MainWindow::showMovieNotes(const std::optional<MovieCut>& cut, StoredTimes times)
 {
-    if (!cut)
+    QStringList texts;
+    QStringList reasons;
+    if (cut)
     {
-        m_MovieNotice->clear();
-        m_MovieNotice->setToolTip({});
-        m_MovieNotice->hide();
-        return;
+        texts << tr("This video seems to be cut short: MoTrack shows its %n complete frame(s).", nullptr, cut->framesKept);
+        reasons << movieCutReason(*cut);
     }
-    const auto text = tr("This video seems to be cut short: MoTrack shows its %n complete frame(s).", nullptr, cut->framesKept);
+    if (times == StoredTimes::Reordered)
+    {
+        texts << tr("MoTrack corrected the frame times of this video.");
+        reasons << tr("The file gives the times at which its frames are decoded, not those at which they are shown. These times are evenly "
+                      "spaced, so MoTrack gave them to the frames in the order in which they are shown.");
+    }
+    else if (times == StoredTimes::Refused)
+    {
+        texts << tr("MoTrack cannot use the frame times of this video.");
+        const auto& document = viewDocument();
+        auto why = tr("They go back or repeat, and nothing shows the right ones.") + QLatin1Char(' ');
+        if (!document.movieFrameTimes.empty())
+            why += tr("MoTrack uses the times that are saved in the experiment.");
+        else if (model::clipTimeline(document.project).frameDurationMs.value_or(0.0) > 0.0)
+            why += tr("MoTrack uses the frame duration of the experiment.");
+        else
+            why += tr("So MoTrack cannot show velocity and acceleration for this video.");
+        reasons << why;
+    }
+    const auto text = texts.join(QLatin1Char(' '));
+    const auto why = reasons.join(QLatin1Char('\n'));
+    m_MovieNotice->setText(text);
+    m_MovieNotice->setToolTip(why);
+    m_MovieNotice->setAccessibleName(text);
+    m_MovieNotice->setAccessibleDescription(why);
+    m_MovieNotice->setVisible(!texts.isEmpty());
+}
+
+QString MainWindow::movieCutReason(const MovieCut& cut)
+{
     QString why;
-    switch (cut->reason)
+    switch (cut.reason)
     {
     case MovieCutReason::FileEndsEarly:
         why = tr("The file ends inside its last frame or before the end that its format promises. A copy or download may have "
@@ -1331,15 +1360,11 @@ void MainWindow::showMovieCut(const std::optional<MovieCut>& cut)
         why = tr("A frame before its last one is missing. The file may end early, or that frame was lost.");
         break;
     }
-    if (cut->framesDropped > 0)
+    if (cut.framesDropped > 0)
     {
-        why += '\n' + tr("%n frame(s) at the end were left out.", nullptr, cut->framesDropped);
+        why += '\n' + tr("%n frame(s) at the end were left out.", nullptr, cut.framesDropped);
     }
-    m_MovieNotice->setText(text);
-    m_MovieNotice->setToolTip(why);
-    m_MovieNotice->setAccessibleName(text);
-    m_MovieNotice->setAccessibleDescription(why);
-    m_MovieNotice->show();
+    return why;
 }
 
 void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
@@ -1368,6 +1393,7 @@ void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
                         return;
                     }
                     const auto cut = index.cut;
+                    const auto storedTimes = index.storedTimes;
                     if (!standalone)
                     {
                         if (!m_Workspace)
@@ -1392,7 +1418,7 @@ void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
                                 m_Session.updateProject(model::adoptMediaExtent(m_Session.document.project, extent));
                         }
                         refreshPlot();
-                        showMovieCut(index.frameCount > 0 ? cut : std::nullopt);
+                        showMovieNotes(index.frameCount > 0 ? cut : std::nullopt, storedTimes);
                         return;
                     }
                     if (index.frameCount == 0)
@@ -1429,7 +1455,7 @@ void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
                     m_Session.document.movieFrameTimes = std::move(index.frameTimes);
                     m_Session.document.movieTimeBase = index.timeBase;
                     activateProject(path);
-                    showMovieCut(cut);
+                    showMovieNotes(cut, storedTimes);
                     statusBar()->showMessage(tr("Opened video with %1 frames.").arg(index.frameCount));
                 });
         });
@@ -1448,7 +1474,8 @@ void MainWindow::activateProject(const QString& path)
 {
     // A view of a workspace document adopts its movie's index, cut included; any other window shows the note when its
     // own index is done.
-    showMovieCut(m_MovieTimeline && m_MovieTimeline->frameCount > 0 ? m_MovieTimeline->cut : std::nullopt);
+    const bool indexed = m_MovieTimeline && m_MovieTimeline->frameCount > 0;
+    showMovieNotes(indexed ? m_MovieTimeline->cut : std::nullopt, indexed ? m_MovieTimeline->storedTimes : StoredTimes::Used);
     stopAutoTracking();
     cancelMeasurement();
     setPlaying(false);

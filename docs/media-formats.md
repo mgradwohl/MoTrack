@@ -137,6 +137,42 @@ flushed ([Tracker #77](https://github.com/OpenSourcePhysics/tracker/issues/77)),
 constant-rate clips here both give the same intervals. This is read from Tracker's source; Tracker was not run
 on the clips.
 
+## Stored times that are wrong
+
+Some programs write the time at which a frame is decoded where the file should have the time at which it is shown. With
+B-frames, the times then go back when the frames are shown in the right order
+([#460](https://github.com/mgradwohl/MoTrack/issues/460)). Five movies of the public OSP library are like this; their metadata
+names VLC 1.1.5. FFmpeg notices it after some frames and guesses other times, which are late by two or three frames.
+
+**The index corrects the times only if all of this is true:**
+
+- The stored times increase from each frame to the next one in the file.
+- But they go back in the order in which the frames are shown. So they cannot be the times at which the frames are shown.
+- The movie was not cut short, and each frame that the reader finds is shown. An edit list can hide some of them.
+- Sorted, they are evenly spaced: all steps are the same, or they differ by one tick of rounding and are at least 10 ticks long.
+
+The first frame shown then gets the earliest stored time, the next one the second, and so on
+(`MovieIndex::storedTimes` is `Reordered`). **Even spacing is needed** because an encoder gives a frame the decoding time of one
+that is shown a few frames earlier or later. With uneven steps, or where a frame is missing, the sorted times could belong to
+the wrong frames.
+
+- **Otherwise no time is kept** if the stored times or the reader's times go back or repeat (`Refused`). That is also so if
+  FFmpeg's guessed times increase: they can be wrong without any other sign. The movie then opens without a time axis.
+- **Two frames with the same stored time** ([#463](https://github.com/mgradwohl/MoTrack/issues/463)) also leave the movie without
+  times. MoTrack cannot be sure when each of them is shown, and from there on, FFmpeg can also change the times of other frames.
+- **No time is kept either if FFmpeg changed a stored time** in another case. If every frame has a stored time and all of them
+  increase, FFmpeg changes none.
+- **The window says both,** next to the note about a movie that was cut short.
+- **Pictures are found by counting.** The reader itself still returns FFmpeg's times, so the index has no times for seeking here.
+  Stepping back in such a movie reads it from its start, as before.
+- **A file that ends inside a group of B-frames can have wrong times at its end** if nothing shows that frames are missing: a
+  Matroska file from a live recording, or an MP4 edit that ends at a key frame. At most as many frames are affected as there are
+  B-frames in a row.
+- **This shows regular times, not a proof of when each frame was recorded.** If the program that wrote the file had already made
+  the times even, nothing in the file shows it.
+
+Tests: `MovieIndexBuilder.*` for the rules, and `MovieFrameTimes.*` for generated MP4, QuickTime and Matroska movies.
+
 ## Files that were cut short
 
 A movie file can stop early: a copy or download was interrupted, or a camera lost power. FFmpeg reads most such
@@ -346,7 +382,7 @@ reader does not rely on FFmpeg to report the failure:
   some formats can give wrong frame numbers or times, and the index can be too short, all without a failed read.** A
   copy that already has its final size, but not all of its data, can also give wrong pictures. A picture that was
   already shown can stay in the cache. Open a movie only when it is complete.
-- **Movies without frame times, and neighboring frames with the same time**
+- **Movies without frame times or with [corrected ones](#stored-times-that-are-wrong), and neighboring frames with the same time**
   ([#463](https://github.com/mgradwohl/MoTrack/issues/463)). There, a time cannot show which frame it is. The worker
   depends on counting. Without a time, it only counts from the start of the file, with a reader that had no failed
   read.

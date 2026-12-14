@@ -39,4 +39,12 @@ struct MovieCut
     int framesDropped = 0;
 };
 
+/// What the index did with the times that the file stores (#460).
+enum class StoredTimes : std::uint8_t
+{
+    Used,      ///< They are right as far as anything shows, or a frame has none.
+    Reordered, ///< They are the times of decoding. The index gives them to the frames in the order in which those are shown.
+    Refused    ///< They go back or repeat, and nothing shows the right ones. The index has no times.
+};
+
 } // namespace motrack

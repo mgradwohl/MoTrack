@@ -19,6 +19,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QFile>
+#include <QLabel>
 #include <QLocale>
 #include <QSlider>
 #include <QStatusBar>
@@ -806,6 +807,136 @@ TEST(MovieWorkerSeek, SteppingBackThroughATransportStreamShowsItsOwnPictures)
             request.timestamp = expected.presentationTime;
             EXPECT_EQ(worker.readFrame(request).image, expected.image) << frame;
         }
+    }
+}
+
+/// Some programs store the times of decoding as those of presentation. With B-frames, they go back (#460).
+TEST(MovieFrameTimes, AMovieThatOnlyHasTimesOfDecodingGetsRightOnes)
+{
+    const QTemporaryDir directory;
+    for (const auto& [muxer, name] : {std::pair{"mp4", "movie.mp4"}, std::pair{"mov", "movie.mov"}, std::pair{"matroska", "movie.mkv"}})
+        for (const int bFrames : {0, 1, 2})
+        {
+            SCOPED_TRACE(testing::Message() << name << " with " << bFrames << " B-frames");
+            const auto path = directory.filePath(name);
+            Movie movie{.name = "OnlyDecodingTimes", .muxer = muxer, .encoder = "mpeg4", .bFrames = bFrames};
+            ASSERT_NO_THROW(writeMovie(path, movie));
+            VideoReader right(path);
+            const auto whole = readAll(right);
+            ASSERT_EQ(whole.size(), static_cast<std::size_t>(FRAMES));
+            const std::atomic_bool cancelled{false};
+            const auto expected = motrack::buildMovieIndex(path, VideoOrientation::Display, cancelled);
+            EXPECT_EQ(expected.storedTimes, motrack::StoredTimes::Used);
+            ASSERT_EQ(expected.frameTimes.size(), whole.size());
+
+            movie.onlyDecodingTimes = true;
+            ASSERT_NO_THROW(writeMovie(path, movie));
+            const auto index = motrack::buildMovieIndex(path, VideoOrientation::Display, cancelled);
+            EXPECT_EQ(index.frameCount, FRAMES);
+            EXPECT_EQ(index.storedTimes, bFrames == 0 ? motrack::StoredTimes::Used : motrack::StoredTimes::Reordered);
+            ASSERT_EQ(index.frameTimes.size(), whole.size());
+            for (std::size_t number = 0; number < whole.size(); ++number)
+                EXPECT_NEAR(index.frameTimes[number], expected.frameTimes[number], 0.0011) << number; // Matroska rounds to 1 ms.
+
+            // As the window does it: without a time, the worker counts from the start.
+            motrack::MovieWorker worker(0);
+            motrack::MovieFrameRequest request{.token = {.document = QUuid::createUuid(),
+                                                         .kind = motrack::WorkspaceJob::Frame,
+                                                         .cancelled = std::make_shared<std::atomic_bool>(false)},
+                                               .media = QUuid::createUuid(),
+                                               .path = path,
+                                               .orientation = VideoOrientation::Display,
+                                               .archive = {}};
+            for (const int frame : {0, 1, 2, 17, 3, FRAMES - 1, 30, 29})
+            {
+                const auto number = static_cast<std::size_t>(frame);
+                request.frame = frame;
+                request.timestamp = number < index.presentationTimes.size() ? std::optional(index.presentationTimes[number]) : std::nullopt;
+                EXPECT_EQ(worker.readFrame(request).image, whole[number].image) << frame;
+            }
+        }
+}
+
+/// The file cannot say when the two frames are shown, and FFmpeg can then change the times of others (#463).
+TEST(MovieFrameTimes, ATimeThatRepeatsLeavesNoTimes)
+{
+    const QTemporaryDir directory;
+    const std::atomic_bool cancelled{false};
+    int written = 0;
+    for (const int bFrames : {0, 1, 2})
+        for (const int repeated : {1, 2, 3, 4, 5, 6, 20, FRAMES - 1})
+        {
+            SCOPED_TRACE(testing::Message() << bFrames << " B-frames, frame " << repeated);
+            const auto path = directory.filePath(QStringLiteral("%1-%2.mp4").arg(bFrames).arg(repeated));
+            Movie movie{.name = "RepeatedTime", .muxer = "mp4", .encoder = "mpeg4", .bFrames = bFrames};
+            movie.repeatedTime = repeated;
+            try
+            {
+                writeMovie(path, movie);
+            }
+            catch (const std::runtime_error&)
+            {
+                continue; // The file cannot show this frame before it is decoded.
+            }
+            ++written;
+            const auto index = motrack::buildMovieIndex(path, VideoOrientation::Display, cancelled);
+            EXPECT_EQ(index.frameCount, FRAMES);
+            EXPECT_EQ(index.storedTimes, motrack::StoredTimes::Refused);
+            EXPECT_TRUE(index.frameTimes.empty());
+        }
+    EXPECT_GE(written, 5);
+}
+
+TEST(MovieFrameTimes, AHiddenFrameLeavesNoTimes)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("movie.mp4");
+    Movie movie{.name = "OnlyDecodingTimes", .muxer = "mp4", .encoder = "mpeg4", .bFrames = 2};
+    movie.onlyDecodingTimes = true;
+    movie.decodingStartsBeforeZero = true;
+    ASSERT_NO_THROW(writeMovie(path, movie));
+    const std::atomic_bool cancelled{false};
+    const auto index = motrack::buildMovieIndex(path, VideoOrientation::Display, cancelled);
+    EXPECT_GT(index.frameCount, 0);
+    EXPECT_LT(index.frameCount, FRAMES); // The edit list hides the start.
+    EXPECT_EQ(index.storedTimes, motrack::StoredTimes::Refused);
+    EXPECT_TRUE(index.frameTimes.empty());
+
+    motrack::MainWindow window;
+    auto* notice = window.findChild<QLabel*>("movieCutNotice");
+    ASSERT_TRUE(notice);
+    window.openMovie(path);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return notice->isVisibleTo(&window); }));
+    EXPECT_EQ(notice->text(), "MoTrack cannot use the frame times of this video.");
+    EXPECT_TRUE(notice->toolTip().contains("cannot show velocity"));
+}
+
+TEST(MovieReadErrorWindow, SaysThatItCorrectedTheFrameTimes)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("movie.mp4");
+    Movie movie{.name = "OnlyDecodingTimes", .muxer = "mp4", .encoder = "mpeg4", .bFrames = 2};
+    movie.onlyDecodingTimes = true;
+    ASSERT_NO_THROW(writeMovie(path, movie));
+    motrack::MainWindow window;
+    auto* notice = window.findChild<QLabel*>("movieCutNotice");
+    ASSERT_TRUE(notice);
+    window.openMovie(path);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return notice->isVisibleTo(&window); }));
+    EXPECT_EQ(notice->text(), "MoTrack corrected the frame times of this video.");
+    EXPECT_TRUE(notice->toolTip().contains("evenly spaced"));
+
+    // A view that takes over the index of its workspace says it too.
+    auto workspace = std::make_shared<motrack::WorkspaceContext>(std::make_shared<motrack::WorkspaceServices>());
+    auto input = motrack::prepareWorkspaceMovie(path);
+    const auto document = motrack::adoptWorkspaceInput(workspace->session(), input).documents.front();
+    for (int view = 0; view < 2; ++view)
+    {
+        motrack::MainWindow bound(workspace, document);
+        auto* note = bound.findChild<QLabel*>("movieCutNotice");
+        ASSERT_TRUE(note);
+        ASSERT_TRUE(QTest::qWaitFor([&] { return note->isVisibleTo(&bound); }));
+        EXPECT_EQ(note->text(), notice->text());
     }
 }
 

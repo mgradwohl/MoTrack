@@ -41,7 +41,8 @@ struct MovieTimeline
     std::vector<std::chrono::nanoseconds> presentationTimes;
     /// Why the movie seems to be cut short, from its index (#415). Never saved: indexing the file again tells it.
     std::optional<MovieCut> cut;
-    QByteArray mediaDigest = {}; ///< Only for a movie inside a project file, with its name there.
+    StoredTimes storedTimes = StoredTimes::Used; ///< Never saved either.
+    QByteArray mediaDigest = {};                 ///< Only for a movie inside a project file, with its name there.
     QString mediaName = {};
 };
 
