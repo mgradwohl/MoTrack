@@ -5,6 +5,7 @@
 #include "inspector_input.hpp"
 #include "main_window.hpp"
 #include "reduced_documents.hpp"
+#include "session_files.hpp"
 #include "workspace_context.hpp"
 #include "workspace_document.hpp"
 #include "workspace_input.hpp"
@@ -409,7 +410,7 @@ class SaveOverOpenProject : public SaveConflictQuestion
     [[nodiscard]] QString target() const
     {
         const auto& session = m_Context->session();
-        return QFileInfo(session.nativeSavePath(session.sourceId(*session.activeDocument()))).fileName();
+        return QFileInfo(session.nativeSavePath(session.sourceId(session.activeDocument().value_or(QUuid{})))).fileName();
     }
 
     std::shared_ptr<motrack::WorkspaceContext> m_Context = std::make_shared<motrack::WorkspaceContext>();
@@ -455,6 +456,61 @@ TEST_F(SaveOverOpenProject, AHiddenExperimentCountsToo)
               QStringList{"other.motrack is still open, but its tab is hidden. Saving over it would replace its saved work. Save your "
                           "work under another name."});
     EXPECT_EQ(bytes(path("other.motrack")), m_Kept);
+}
+
+TEST_F(SaveOverOpenProject, AGroupCountsAsOpenWhileOneOfItsTabsIsShown)
+{
+    const QString archive = QString::fromUtf8(MOTRACK_FIXTURES) + "/../corpus/fixtures/linked-images/multitab-images.trz";
+    auto input = motrack::prepareWorkspaceInput(archive);
+    const auto group = motrack::adoptWorkspaceInput(m_Context->session(), input);
+    ASSERT_EQ(group.documents.size(), 2u);
+    const auto file = path("group.motrack");
+    {
+        motrack::MainWindow editor(m_Context, group.documents.front());
+        ASSERT_TRUE(editor.saveWorkspace(file));
+    }
+    const auto kept = bytes(file);
+    m_Context->session().showDocument(group.documents.back());
+    EXPECT_FALSE(view()->saveWorkspace(file, true));
+    EXPECT_TRUE(view()->statusBar()->currentMessage().startsWith("group.motrack is open in another tab."))
+        << view()->statusBar()->currentMessage().toStdString();
+    for (const auto document : group.documents)
+        m_Context->session().hideDocument(document);
+    EXPECT_FALSE(view()->saveWorkspace(file, true));
+    EXPECT_TRUE(view()->statusBar()->currentMessage().startsWith("group.motrack is still open, but its tab is hidden."))
+        << view()->statusBar()->currentMessage().toStdString();
+    EXPECT_EQ(bytes(file), kept);
+}
+
+TEST_F(SaveOverOpenProject, AProjectThatIsJustBeingOpenedCountsToo)
+{
+    ASSERT_TRUE(view()->saveWorkspace(path("third.motrack"), true));
+    const auto kept = bytes(path("native.motrack")); // No open project saves to it any more.
+    {
+        const motrack::OpeningFile opening(m_Context->session().files(), path("native.motrack"));
+        EXPECT_FALSE(view()->saveWorkspace(path("native.motrack"), true));
+        EXPECT_EQ(view()->statusBar()->currentMessage(),
+                  "native.motrack is just being opened. Saving over it would replace its saved work. Save your work under another name.");
+        EXPECT_EQ(bytes(path("native.motrack")), kept);
+    }
+    EXPECT_TRUE(view()->saveWorkspace(path("native.motrack"), true));
+}
+
+TEST_F(SaveOverOpenProject, TheFirstSaveOfAnImportAsksToo)
+{
+    const auto import = adopt("lab.trk");
+    m_Context->session().showDocument(import.documents.front());
+    motrack::MainWindow editor(m_Context, import.documents.front());
+    Answers answers({QMessageBox::Cancel}, path("other.motrack"));
+    EXPECT_FALSE(editor.saveCurrentWorkspace());
+    EXPECT_EQ(answers.texts, QStringList{IN_TAB});
+    EXPECT_EQ(bytes(path("other.motrack")), m_Kept);
+}
+
+TEST_F(SaveOverOpenProject, AProjectThatIsOpenTwiceStillSavesToItsOwnFile)
+{
+    (void)adopt("native.motrack");
+    EXPECT_TRUE(view()->saveWorkspace(path("native.motrack"), true)) << view()->statusBar()->currentMessage().toStdString();
 }
 
 TEST_F(SaveOverOpenProject, AnotherSpellingOfTheNameIsTheSameFile)

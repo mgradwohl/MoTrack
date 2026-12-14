@@ -6,6 +6,7 @@
 #include "legacy_project.hpp"
 #include "missing_data.hpp"
 #include "model/calibration_view.hpp"
+#include "session_files.hpp"
 #include "template_tracker.hpp"
 #include "track_edits.hpp"
 #include "track_list_model.hpp"
@@ -149,8 +150,8 @@ class MainWindow final : public QMainWindow
     /// Why a save was refused that would have replaced files changed by somebody else (#255), and how to keep the work;
     /// empty without one.
     [[nodiscard]] static QString changedTargets(const std::vector<TargetConflict>& conflicts);
-    /// Why a save to `path` was refused that would have replaced the file of this other open project (#545).
-    [[nodiscard]] QString openElsewhere(QUuid source, const QString& path) const;
+    /// Why a save to `path` was refused that would have replaced the file of this other project (#545).
+    [[nodiscard]] QString openElsewhere(const FileUser& user, const QString& path) const;
     /// That reason, until `saveOrAsk` asks for another name.
     QString m_OpenElsewhere;
     /// Why the last save was refused, until `saveOrAsk` asks about it.

@@ -395,6 +395,7 @@
     <message><source>Project is open</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Proje açık</translation></message>
     <message><source>%1 is still open, but its tab is hidden. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 hâlâ açık, ancak sekmesi gizli. Üzerine kaydetmek, içindeki kaydedilmiş çalışmanın yerini alır. Çalışmanızı başka bir adla kaydedin.</translation></message>
     <message><source>%1 is open in another tab. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 başka bir sekmede açık. Üzerine kaydetmek, içindeki kaydedilmiş çalışmanın yerini alır. Çalışmanızı başka bir adla kaydedin.</translation></message>
+    <message><source>%1 is just being opened. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 şu anda açılıyor. Üzerine kaydetmek, içindeki kaydedilmiş çalışmanın yerini alır. Çalışmanızı başka bir adla kaydedin.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

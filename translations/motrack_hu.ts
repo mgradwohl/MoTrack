@@ -395,6 +395,7 @@
     <message><source>Project is open</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">A projekt meg van nyitva</translation></message>
     <message><source>%1 is still open, but its tab is hidden. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">A(z) %1 még meg van nyitva, de a lapja rejtett. A felülírása lecserélné a benne mentett munkát. Mentse a munkáját más néven.</translation></message>
     <message><source>%1 is open in another tab. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">A(z) %1 egy másik lapon meg van nyitva. A felülírása lecserélné a benne mentett munkát. Mentse a munkáját más néven.</translation></message>
+    <message><source>%1 is just being opened. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">A(z) %1 megnyitása éppen folyamatban van. A felülírása lecserélné a benne mentett munkát. Mentse a munkáját más néven.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

@@ -395,6 +395,7 @@
     <message><source>Project is open</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Dự án đang mở</translation></message>
     <message><source>%1 is still open, but its tab is hidden. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 vẫn đang mở, nhưng thẻ của nó bị ẩn. Lưu đè sẽ thay thế công việc đã lưu trong đó. Hãy lưu công việc của bạn với tên khác.</translation></message>
     <message><source>%1 is open in another tab. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 đang mở trong một thẻ khác. Lưu đè sẽ thay thế công việc đã lưu trong đó. Hãy lưu công việc của bạn với tên khác.</translation></message>
+    <message><source>%1 is just being opened. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 đang được mở. Lưu đè sẽ thay thế công việc đã lưu trong đó. Hãy lưu công việc của bạn với tên khác.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

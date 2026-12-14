@@ -395,6 +395,7 @@
     <message><source>Project is open</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Projekti on avoinna</translation></message>
     <message><source>%1 is still open, but its tab is hidden. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 on yhä avoinna, mutta sen välilehti on piilotettu. Sen päälle tallentaminen korvaisi sen tallennetun työn. Tallenna työsi toisella nimellä.</translation></message>
     <message><source>%1 is open in another tab. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 on avoinna toisessa välilehdessä. Sen päälle tallentaminen korvaisi sen tallennetun työn. Tallenna työsi toisella nimellä.</translation></message>
+    <message><source>%1 is just being opened. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 on juuri avautumassa. Sen päälle tallentaminen korvaisi sen tallennetun työn. Tallenna työsi toisella nimellä.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

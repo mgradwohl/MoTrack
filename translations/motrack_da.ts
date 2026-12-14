@@ -395,6 +395,7 @@
     <message><source>Project is open</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Projektet er åbent</translation></message>
     <message><source>%1 is still open, but its tab is hidden. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 er stadig åben, men fanen er skjult. Hvis du gemmer oven i den, erstattes dens gemte arbejde. Gem dit arbejde under et andet navn.</translation></message>
     <message><source>%1 is open in another tab. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 er åben på en anden fane. Hvis du gemmer oven i den, erstattes dens gemte arbejde. Gem dit arbejde under et andet navn.</translation></message>
+    <message><source>%1 is just being opened. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 er ved at blive åbnet. Hvis du gemmer oven i den, erstattes dens gemte arbejde. Gem dit arbejde under et andet navn.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

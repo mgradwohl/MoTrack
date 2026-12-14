@@ -395,6 +395,7 @@
     <message><source>Project is open</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Projekts ir atvērts</translation></message>
     <message><source>%1 is still open, but its tab is hidden. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 joprojām ir atvērts, bet tā cilne ir paslēpta. Saglabājot tam virsū, tiktu aizstāts tā saglabātais darbs. Saglabājiet savu darbu ar citu nosaukumu.</translation></message>
     <message><source>%1 is open in another tab. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 ir atvērts citā cilnē. Saglabājot tam virsū, tiktu aizstāts tā saglabātais darbs. Saglabājiet savu darbu ar citu nosaukumu.</translation></message>
+    <message><source>%1 is just being opened. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 pašlaik tiek atvērts. Saglabājot tam virsū, tiktu aizstāts tā saglabātais darbs. Saglabājiet savu darbu ar citu nosaukumu.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

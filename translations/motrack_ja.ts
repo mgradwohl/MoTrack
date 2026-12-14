@@ -395,6 +395,7 @@
     <message><source>Project is open</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">プロジェクトは開いています</translation></message>
     <message><source>%1 is still open, but its tab is hidden. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 はまだ開いていますが、タブは非表示です。上書き保存すると、保存済みの作業が置き換えられます。別の名前で作業を保存してください。</translation></message>
     <message><source>%1 is open in another tab. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 は別のタブで開いています。上書き保存すると、保存済みの作業が置き換えられます。別の名前で作業を保存してください。</translation></message>
+    <message><source>%1 is just being opened. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 は開いている途中です。上書き保存すると、保存済みの作業が置き換えられます。別の名前で作業を保存してください。</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

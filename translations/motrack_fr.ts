@@ -254,6 +254,7 @@
     <message><source>Project is open</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Le projet est ouvert</translation></message>
     <message><source>%1 is still open, but its tab is hidden. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 est toujours ouvert, mais son onglet est masqué. L’écraser remplacerait son travail enregistré. Enregistrez votre travail sous un autre nom.</translation></message>
     <message><source>%1 is open in another tab. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 est ouvert dans un autre onglet. L’écraser remplacerait son travail enregistré. Enregistrez votre travail sous un autre nom.</translation></message>
+    <message><source>%1 is just being opened. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 est en cours d’ouverture. L’écraser remplacerait son travail enregistré. Enregistrez votre travail sous un autre nom.</translation></message>
   </context>
   <context>
     <name>PositionPlot</name>

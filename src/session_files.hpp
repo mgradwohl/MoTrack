@@ -59,9 +59,15 @@ class OpeningFile
     std::shared_ptr<SessionFiles> m_Files;
 };
 
+/// Who uses a file that another project wants to replace.
+struct FileUser
+{
+    std::optional<QUuid> source; ///< Nothing while the file is still being opened.
+};
+
 /// The files of all projects in one workspace session, and the Tracker files that the session wrote beside them (#469).
 /// The session and its requests share it, so a writer also sees a project that was opened after its request. It ends
-/// with the session. Any thread may call it. `check`, `savedBy`, `written` and `saved` ask the file system, and
+/// with the session. Any thread may call it. `check`, `otherUser`, `written` and `saved` ask the file system, and
 /// OpeningFile also waits for a replacement. The others do neither, so the GUI thread can call them.
 class SessionFiles
 {
@@ -83,9 +89,11 @@ class SessionFiles
 
     /// With `cancelled` set, the answer says nothing.
     [[nodiscard]] SessionFile check(const QString& path, const std::atomic_bool* cancelled = nullptr) const;
-    /// The open project that saves to this file now, other than `except`: replacing the file would lose its saved work.
-    /// Another spelling of the name or a link to the file counts too. A file that a project was only opened from does not.
-    [[nodiscard]] std::optional<QUuid> savedBy(const QString& path, const QUuid& except) const;
+    /// Who would lose saved work if `source` replaced this file: another project that saves to it now, or one that is just
+    /// being opened from it. Another spelling of the name or a link to the file counts too. A file that a project was only
+    /// opened from does not, and neither does one that `source` itself saves to. To keep the answer true, call
+    /// `replacing` before and hold it until the file is replaced.
+    [[nodiscard]] std::optional<FileUser> otherUser(const QString& path, const QUuid& source) const;
     /// Another number than before if `check` could have another answer because of the session itself.
     [[nodiscard]] std::uint64_t generation() const;
     /// A writer keeps this from its last `generation` until `saved`, after it has replaced the file. Meanwhile, no worker begins to read a

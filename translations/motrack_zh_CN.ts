@@ -395,6 +395,7 @@
     <message><source>Project is open</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">项目已打开</translation></message>
     <message><source>%1 is still open, but its tab is hidden. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 仍处于打开状态，但其标签页已隐藏。覆盖保存会替换其中已保存的工作。请用其他名称保存您的工作。</translation></message>
     <message><source>%1 is open in another tab. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 已在另一个标签页中打开。覆盖保存会替换其中已保存的工作。请用其他名称保存您的工作。</translation></message>
+    <message><source>%1 is just being opened. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">正在打开 %1。覆盖保存会替换其中已保存的工作。请用其他名称保存您的工作。</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

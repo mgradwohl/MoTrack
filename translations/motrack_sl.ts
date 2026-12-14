@@ -395,6 +395,7 @@
     <message><source>Project is open</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Projekt je odprt</translation></message>
     <message><source>%1 is still open, but its tab is hidden. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 je še vedno odprt, vendar je njegov zavihek skrit. Shranjevanje čezenj bi nadomestilo njegovo shranjeno delo. Shranite svoje delo pod drugim imenom.</translation></message>
     <message><source>%1 is open in another tab. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 je odprt na drugem zavihku. Shranjevanje čezenj bi nadomestilo njegovo shranjeno delo. Shranite svoje delo pod drugim imenom.</translation></message>
+    <message><source>%1 is just being opened. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 se pravkar odpira. Shranjevanje čezenj bi nadomestilo njegovo shranjeno delo. Shranite svoje delo pod drugim imenom.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

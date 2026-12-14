@@ -395,6 +395,7 @@
     <message><source>Project is open</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">프로젝트가 열려 있음</translation></message>
     <message><source>%1 is still open, but its tab is hidden. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1이(가) 아직 열려 있지만 탭이 숨겨져 있습니다. 덮어쓰면 그 프로젝트에 저장된 작업이 대체됩니다. 작업을 다른 이름으로 저장하세요.</translation></message>
     <message><source>%1 is open in another tab. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1이(가) 다른 탭에 열려 있습니다. 덮어쓰면 그 프로젝트에 저장된 작업이 대체됩니다. 작업을 다른 이름으로 저장하세요.</translation></message>
+    <message><source>%1 is just being opened. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1을(를) 여는 중입니다. 덮어쓰면 그 프로젝트에 저장된 작업이 대체됩니다. 작업을 다른 이름으로 저장하세요.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

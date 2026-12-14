@@ -203,7 +203,8 @@ If a project file is not as the window last opened or saved it, Save asks before
 
 **Cancel** writes nothing, and the window keeps its changes.
 
-**Save as…** never replaces the file of another project that is open in the same window, also if its tab is hidden. MoTrack
+**Save as…** never replaces the file of another project that is open in the same window, also if its tab is hidden or
+it is just being opened. MoTrack
 names that project and lets you choose another name.
 
 The `.motrack` file refers to a linked video or images and does not contain them, so keep them in place. An archive's media

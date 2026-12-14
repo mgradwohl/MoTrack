@@ -395,6 +395,7 @@
     <message><source>Project is open</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">O projeto está aberto</translation></message>
     <message><source>%1 is still open, but its tab is hidden. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 ainda está aberto, mas o seu separador está oculto. Guardar por cima substituiria o trabalho aí guardado. Guarde o seu trabalho com outro nome.</translation></message>
     <message><source>%1 is open in another tab. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 está aberto noutro separador. Guardar por cima substituiria o trabalho aí guardado. Guarde o seu trabalho com outro nome.</translation></message>
+    <message><source>%1 is just being opened. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 está a ser aberto neste momento. Guardar por cima substituiria o trabalho aí guardado. Guarde o seu trabalho com outro nome.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
