@@ -331,7 +331,7 @@ class MovieIndexBuilder
     std::vector<std::int64_t> m_Stored;
     bool m_AllStored = true;
     std::optional<std::int64_t> m_LastStored;
-    /// A frame's stored time is not later than that of the last frame before it that has one.
+    /// A frame's stored time is not later than that of the last frame before it that has one, or FFmpeg changed it.
     bool m_StoredContradict = false;
     FrameTimeBase m_TimeBase;
     science::TimestampPrecision m_Precision;

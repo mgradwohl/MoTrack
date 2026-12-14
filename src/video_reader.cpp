@@ -2036,7 +2036,9 @@ void detail::MovieIndexBuilder::add(const MovieFrame& frame)
 {
     if (frame.storedTicks)
     {
-        m_StoredContradict = m_StoredContradict || (m_LastStored && *frame.storedTicks <= *m_LastStored);
+        // FFmpeg can also change a time without such a pair, if another frame has none.
+        const bool changed = frame.presentationTicks && frame.presentationTicks != frame.storedTicks;
+        m_StoredContradict = m_StoredContradict || changed || (m_LastStored && *frame.storedTicks <= *m_LastStored);
         m_LastStored = frame.storedTicks;
     }
     if (m_AllStored && frame.storedTicks)

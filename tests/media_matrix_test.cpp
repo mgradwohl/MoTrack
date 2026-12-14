@@ -1696,6 +1696,7 @@ TEST(MovieIndexBuilder, KeepsNoTimeIfTheStoredOnesGoBackAndNothingShowsTheRightO
     expectRefused(builtFromStored({0, 40, 40, 80}, {0, 40, 40, 80}, 4));        // Repeated, but in the right order.
     expectRefused(builtFromStored({20, 20, 40, 60}, increasing, 0));            // FFmpeg's guess hides it (#463).
     expectRefused(builtFromStored({20, std::nullopt, 20, 60}, increasing, 0));
+    expectRefused(builtFromStored({0, std::nullopt, 80, 120}, {0, 40, 81, 120}, 0)); // Changed, although they increase.
 }
 
 // An edit list hides the first two frames of 0 3 1 2 6 4 5 (the number shown, in the order stored). The other times are still

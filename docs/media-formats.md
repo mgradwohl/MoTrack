@@ -159,8 +159,9 @@ the wrong frames.
 - **Otherwise no time is kept** if the stored times or the reader's times go back or repeat (`Refused`). That is also so if
   FFmpeg's guessed times increase: they can be wrong without any other sign. The movie then opens without a time axis.
 - **Two frames with the same stored time** ([#463](https://github.com/mgradwohl/MoTrack/issues/463)) also leave the movie without
-  times. Nothing in the file shows when each of them is shown, and from there on, FFmpeg can also change the times of other frames.
-  FFmpeg never changes a stored time if all of them increase.
+  times. MoTrack cannot be sure when each of them is shown, and from there on, FFmpeg can also change the times of other frames.
+- **No time is kept either if FFmpeg changed a stored time** in another case. If every frame has a stored time and all of them
+  increase, FFmpeg changes none.
 - **The window says both,** next to the note about a movie that was cut short.
 - **Pictures are found by counting.** The reader itself still returns FFmpeg's times, so the index has no times for seeking here.
   Stepping back in such a movie reads it from its start, as before.
