@@ -312,7 +312,7 @@ struct detail::StoredMediaFile
                 return std::unexpected(Refusal{.failure = MediaFailure::Changed});
             }
             auto damage = m_Version.damage();
-            damage.savedFor = m_Version.saved ? document : QUuid();
+            damage.saved = m_Version.saved;
             damage.media = record;
             damage.block = index;
             return std::unexpected(Refusal{.failure = MediaFailure::Damaged, .damage = std::move(damage)});

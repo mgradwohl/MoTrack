@@ -46,9 +46,8 @@ struct StoredMediaDamage
     QUuid saveId;        ///< Of the version that is damaged.
     /// If this is another version than the reader expected: what it holds.
     std::optional<NativeContents> newContents = {};
-    /// If a save of this session wrote that version: the document that this reader belongs to. The session may not have heard
-    /// of the save yet (`WorkspaceSets::completeSave`).
-    QUuid savedFor = {};
+    /// A save of this session wrote that version. The session may not have heard of it yet (`WorkspaceSets::completeSave`).
+    bool saved = false;
     /// The damaged media, and the name that the document gives it. Nothing and empty if the file itself is damaged.
     std::optional<MediaRecord> media = {};
     QString name = {};

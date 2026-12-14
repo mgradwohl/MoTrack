@@ -660,7 +660,7 @@ std::optional<ProtectionRequest> WorkspaceSets::mediaDamaged(const StoredMediaDa
     std::shared_ptr<DamagedFile> file;
     std::optional<NativeContents> contents;
     // Nobody here knows this version yet, because its save is not complete or another program wrote it.
-    const bool isNew = damage.newContents && (damage.savedFor.isNull() || !std::ranges::contains(m_Written, damage.saveId));
+    const bool isNew = damage.newContents && (!damage.saved || !std::ranges::contains(m_Written, damage.saveId));
     for (const auto& owned : m_Sets)
     {
         auto& set = *owned;
@@ -671,14 +671,12 @@ std::optional<ProtectionRequest> WorkspaceSets::mediaDamaged(const StoredMediaDa
         }
         bool current = false;  // The set reads its media from this version.
         bool replaced = false; // It reads from this place, but a save has put another version there.
-        bool saving = false;   // A save to this place is not complete. Then `applySave` takes the save path away.
         for (const auto* const entry : entries(set.id))
         {
             if (entry->stored && entry->stored->projectFile == damage.projectFile)
             {
                 (entry->stored->saveId == damage.saveId || isNew ? current : replaced) = true;
             }
-            saving = saving || (isNew && entry->id == damage.savedFor);
         }
         const auto targets = set.state.saveCheckpoint(0).targets->files(model::SaveTarget::Native);
         const auto isDamaged = [&](const KnownTarget& target)
@@ -688,7 +686,7 @@ std::optional<ProtectionRequest> WorkspaceSets::mediaDamaged(const StoredMediaDa
         const auto& opened = set.state.openedFiles();
         const auto openedFile = std::ranges::find_if(opened, isDamaged);
         const auto target = std::ranges::find_if(targets, isDamaged);
-        if (!current && !saving && (replaced || (openedFile == opened.end() && target == targets.end())))
+        if (!current && (replaced || (openedFile == opened.end() && target == targets.end())))
         {
             continue;
         }
