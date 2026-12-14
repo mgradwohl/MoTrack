@@ -974,9 +974,9 @@ OpenedStoredMedia openMedia(FileVersion version,
             continue;
         }
         const auto place = placeOf(opened.directory, records, found, {record.size, record.digest}, sameVersion);
-        if (place.position)
+        if (place.record && place.position)
         {
-            const auto& own = records.at(static_cast<std::size_t>(place.record.value()));
+            const auto& own = records.at(static_cast<std::size_t>(*place.record));
             result.media.push_back(std::make_unique<StoredMedia>(file, own, file->addSlot(own, *place.position), wanted.name));
         }
         else if (place.failure == MediaFailure::Changed)
