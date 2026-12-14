@@ -138,10 +138,10 @@ struct NativeSaveOptions
     /// once, on this thread, and only if the replacement needs it (on Windows). No permit is held meanwhile, so it
     /// can wait for a reader that is protecting a file. `save` is not used any more then.
     std::function<void()> closeReaders;
-    /// Asked directly before each last look at the target. Without an answer, nothing is replaced. The lock is kept as long
-    /// as the permit: until the target was replaced and checked, or until another try. So no thread waits for one of them
-    /// with the other.
-    std::function<std::optional<std::shared_lock<std::shared_mutex>>()> mayReplace;
+    /// Asked directly before each last look at the target, with the file that would be replaced: `save.destination` can be a
+    /// link that leads elsewhere by now. Without an answer, nothing is replaced. The lock is kept as long as the permit: until
+    /// the target was replaced and checked, or until another try. So no thread waits for one of them with the other.
+    std::function<std::optional<std::shared_lock<std::shared_mutex>>(const QString& target)> mayReplace;
     /// Whether the session surely still has the unsaved changes. Asked after a save that replaced nothing, also a cancelled
     /// one, before a complete temporary file is deleted. Without it, or with "no", the file stays.
     std::function<bool()> sessionHasChanges;

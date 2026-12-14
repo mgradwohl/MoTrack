@@ -386,8 +386,11 @@ void WorkspaceSession::hideDocument(QUuid id)
         return;
     const auto position = static_cast<std::size_t>(found - m_Tabs.begin());
     m_Tabs.erase(found);
-    if (m_Active == id)
-        m_Active = m_Tabs.empty() ? std::nullopt : std::optional(m_Tabs[std::min(position, m_Tabs.size() - 1)]);
+    if (m_Active != id)
+        return;
+    m_Active = m_Tabs.empty() ? std::nullopt : std::optional(m_Tabs[std::min(position, m_Tabs.size() - 1)]);
+    if (m_Active)
+        m_Sets->selected(*m_Active);
 }
 
 void WorkspaceSession::moveDocument(QUuid id, std::size_t position)
@@ -476,7 +479,7 @@ void WorkspaceSession::cancelSourceWork(QUuid id)
         if (entry->source->id == id)
             cancelJobs(entry->id);
     for (const auto& operation : m_Operations)
-        if (operation.token.source == id || (!set.isNull() && operation.token.source == set))
+        if (operation.token.source == id || (!set.isNull() && operation.token.source == set) || std::ranges::contains(operation.copied, id))
             cancel(operation.token.cancelled);
 }
 

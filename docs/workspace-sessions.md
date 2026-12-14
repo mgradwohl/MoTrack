@@ -741,7 +741,9 @@ with its revision, and the sources that could not be opened. Sources without a s
 - **Copies.** `beginCopy()` writes everything that is open into one new file, and `beginCopy(document)` one experiment or
   its archive group. Nothing in the session changes. If a source could not be opened, a copy of everything is refused and names
   it (maintainer decision of 2026-12-13). A copy
-  never replaces a file that a project of the session uses. A project that is open twice gets new IDs in the copy.
+  never replaces a file that a project of the session uses, nor the last file with the contents of one whose original was
+  deleted meanwhile. A project that is open twice gets new IDs in the copy. `cancelSourceWork` for any of its sources cancels
+  the whole copy.
 
 Still to do with the commands: the readers' switch to the new file and the protection when damaged media is found later
 (step 3b), the question for a Save As over the file of another open project, a save that leaves damaged media out, and a copy
