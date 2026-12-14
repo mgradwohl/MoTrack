@@ -7,6 +7,7 @@
 #include "stored_media.hpp"
 
 #include <QString>
+#include <QStringList>
 #include <QUuid>
 
 #include <atomic>
@@ -119,6 +120,9 @@ struct NativeSaveReport
     /// The file could be there, but could not be checked: it could not be read, or its content is another one now. It can
     /// still be the only copy of the changes.
     bool temporaryUnchecked = false;
+    /// Only from `exportPictures` into a folder that was there, if it failed: files in that folder that this copy may have put
+    /// there. Some can be the student's own by now, so MoTrack left them. Never offer to delete them.
+    QStringList uncertainFiles;
     /// Only from `writeNativeSet`, after a save that left out unreadable sources: protects the file that still has them.
     std::shared_ptr<const ProtectedOriginal> original;
     /// Only from `writeNativeSet` and `writeNativeSetCopy`, if damaged stored media stopped the save: for

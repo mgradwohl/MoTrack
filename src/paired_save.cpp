@@ -234,13 +234,34 @@ class DestinationLock
     }
 
   private:
+    /// Whether something of the student has the name of the lock. An empty file can be a lock that is just being made.
+    static bool isNoLock(const QString& path)
+    {
+        if (QFileInfo(path).isDir())
+            return true;
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly))
+            return false;
+        constexpr qint64 LONGEST_NUMBER = 24;
+        const auto start = file.readLine(LONGEST_NUMBER);
+        bool isNumber = false;
+        std::ignore = start.trimmed().toLongLong(&isNumber); // A lock begins with the number of its process.
+        return !start.isEmpty() && !isNumber;
+    }
+
     static void acquire(QLockFile& lock)
     {
         lock.setStaleLockTime(0);
         if (lock.tryLock(0))
             return;
         if (lock.error() == QLockFile::LockFailedError)
+        {
+            if (isNoLock(lock.fileName()))
+                throw ProjectError(
+                    '"' + QFileInfo(lock.fileName()).fileName().toStdString() +
+                    "\" is in the way. MoTrack needs this name for a moment. Move it to another folder, or choose another name.");
             throw SaveDestinationError(SaveDestinationConflict::Busy);
+        }
         throw ProjectError("Could not create the project save lock in the destination directory.");
     }
 
@@ -719,6 +740,14 @@ bool isProjectFileName(const QString& name)
     constexpr std::array ENDINGS{".motrack", ".trk", ".trz"};
     return std::ranges::any_of(ENDINGS,
                                [&name](const char* ending) { return name.endsWith(QLatin1StringView(ending), Qt::CaseInsensitive); });
+}
+
+bool isSaveHelperName(const QString& name)
+{
+    // QLockFile uses .rmlock for a moment, when it removes the lock of a program that has ended.
+    static const QRegularExpression helpers(R"(~(media)?(\.rmlock)?$|\.motrack-leftover\.json$|!left$)",
+                                            QRegularExpression::CaseInsensitiveOption);
+    return name.contains(helpers);
 }
 
 void withSaveDestinationLockOnly(const QString& path, const std::function<void(const QString&)>& work)

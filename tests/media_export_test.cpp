@@ -439,7 +439,12 @@ TEST(MediaExport, OnlyNamesThatEverySystemCanHave)
     Export lesson;
     const auto request = lesson.request(Movie);
     const auto pictures = lesson.request(Pictures);
-    const QStringList names{"a:b.mp4",
+    const QStringList names{"New.mp4~media",
+                            "New.mp4~MEDIA",
+                            "New~",
+                            "New.mp4~media.rmlock",
+                            "New.mp4.motrack-leftover.json",
+                            "a:b.mp4",
                             ".hidden",
                             ".hidden.mp4",
                             "what?.mp4",
@@ -491,6 +496,8 @@ TEST(MediaExport, ASuggestedNameCanAlwaysBeUsed)
     EXPECT_EQ(suggested(".hidden"), "_hidden");
     EXPECT_EQ(suggested(".hidden.mp4"), "_hidden.mp4");
     EXPECT_EQ(suggested(".motrack"), "_motrack");
+    EXPECT_EQ(suggested("film.mp4~"), "film.mp4_");
+    EXPECT_EQ(suggested("film.mp4~media"), "film.mp4~medi_");
     // No ending that a program knows.
     EXPECT_EQ(suggested("a." + QString(250, 'x')), "a." + QString(238, 'x'));
     EXPECT_GT(suggested("a." + QString(245, QChar(0x00e4))).toUtf8().size(), 230);
@@ -727,6 +734,26 @@ TEST(MediaExport, ACopyNeverBlocksAProjectButAnotherCopyToTheSamePlace)
         EXPECT_EQ(motrack::saveDestinationLockPath(base + name), base + "/Throw~");
 }
 
+/// The student's own file or folder has the name that the lock needs.
+TEST(MediaExport, SomethingInPlaceOfTheLockIsNamed)
+{
+    for (const bool folder : {false, true})
+    {
+        SCOPED_TRACE(folder);
+        Export lesson;
+        const auto lock = lesson.out + "/Ball 1.mp4~media";
+        folder ? static_cast<void>(QDir().mkdir(lock)) : writeAll(lock, "my notes");
+        const auto report = lesson.copyTo(lesson.target);
+        EXPECT_EQ(report.outcome, NativeSaveOutcome::Failed);
+        EXPECT_FALSE(report.refusal);
+        ASSERT_TRUE(report.problem);
+        EXPECT_NE(report.problem->message.find("\"Ball 1.mp4~media\" is in the way"), std::string::npos) << report.problem->message;
+        EXPECT_EQ(Export::names(lesson.out), QStringList{"Ball 1.mp4~media"});
+        if (!folder)
+            EXPECT_EQ(readAll(lock), "my notes");
+    }
+}
+
 /// A save can need the project file closed for a moment.
 TEST(MediaExport, AWaitingCopyCanBeCancelled)
 {
@@ -847,10 +874,93 @@ TEST(MediaExport, FilesThatAppearInAnEmptyFolderStay)
                 writeAll(mine, "mine");
         };
         expectRefused(lesson.copyPictures(), NativeSaveRefusal::Exists);
-        EXPECT_EQ(lesson.calls.count(Call::FillFolder), late ? 2 : 0);
+        EXPECT_EQ(lesson.calls.count(Call::FillFolder), late ? 3 : 0); // The last one takes the first picture back.
         EXPECT_EQ(Export::names(lesson.sequence), QStringList{"a.png"});
         EXPECT_EQ(readAll(mine), "mine");
     }
+}
+
+/// The first picture has its name already when the second one cannot get its own. Meanwhile, the student works with the first one.
+TEST(MediaExport, TheRollbackNeverDeletesAFileOfTheStudent)
+{
+    enum Case : std::uint8_t
+    {
+        Overwritten, ///< The same file with other bytes.
+        Replaced,
+        WithoutIdentity, ///< The drive gives no stamps.
+        JustBefore,      ///< After the last look at it.
+        NameTaken        ///< And then somebody uses its name again.
+    };
+    for (const auto what : {Overwritten, Replaced, WithoutIdentity, JustBefore, NameTaken})
+    {
+        SCOPED_TRACE(static_cast<int>(what));
+        Export lesson;
+        QDir(lesson.out).mkdir("Pictures");
+        const auto mine = lesson.sequence + "/b.png"; // The first picture.
+        const auto change = [&]
+        {
+            if (what == Replaced || what == WithoutIdentity)
+                EXPECT_TRUE(QFile::remove(mine));
+            QFile file(mine);
+            EXPECT_TRUE(file.open(QIODevice::ReadWrite));
+            EXPECT_EQ(file.write("mine"), 4);
+        };
+        int moves = 0;
+        lesson.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
+        {
+            if (event.call != Call::FillFolder)
+                return std::nullopt;
+            ++moves;
+            const bool early = what == Overwritten || what == Replaced || what == WithoutIdentity;
+            if (moves == (early ? 2 : 3))
+                change();
+            if (moves == 4 && what == NameTaken)
+                writeAll(mine, "another one");
+            return moves == 2 ? std::optional(HookedCalls::failure()) : std::nullopt;
+        };
+        motrack::detail::hideFileIdentities(what == WithoutIdentity);
+        const auto report = lesson.copyPictures();
+        motrack::detail::hideFileIdentities(false);
+        EXPECT_EQ(report.outcome, NativeSaveOutcome::Failed);
+        if (what == NameTaken)
+        {
+            EXPECT_EQ(readAll(mine), "another one");
+            ASSERT_FALSE(report.temporaryFile.isEmpty());
+            EXPECT_EQ(Export::names(report.temporaryFile), QStringList{"b.png"});
+            EXPECT_TRUE(readAll(report.temporaryFile + "/b.png").startsWith("mine"));
+            continue;
+        }
+        EXPECT_TRUE(readAll(mine).startsWith("mine"));
+        EXPECT_EQ(Export::names(lesson.sequence), QStringList{"b.png"});
+        EXPECT_EQ(report.uncertainFiles, QStringList{mine});
+        EXPECT_TRUE(report.temporaryFile.isEmpty());
+    }
+}
+
+/// For example, FAT can give a file another identity. Here its date changes.
+TEST(MediaExport, ThePicturesThatStayAfterAFailureAreReported)
+{
+    Export lesson;
+    QDir(lesson.out).mkdir("Pictures");
+    int moves = 0;
+    lesson.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
+    {
+        if (event.call != Call::FillFolder || ++moves != 3)
+            return std::nullopt;
+        for (const auto* const name : {"/a.png", "/b.png"})
+        {
+            QFile file(lesson.sequence + name);
+            EXPECT_TRUE(file.open(QIODevice::ReadWrite));
+            EXPECT_TRUE(file.setFileTime(QDateTime::currentDateTime().addDays(-1), QFileDevice::FileModificationTime));
+        }
+        return HookedCalls::failure();
+    };
+    const auto report = lesson.copyPictures();
+    EXPECT_EQ(report.outcome, NativeSaveOutcome::Failed);
+    auto left = report.uncertainFiles;
+    left.sort();
+    EXPECT_EQ(left, (QStringList{lesson.sequence + "/a.png", lesson.sequence + "/b.png"}));
+    EXPECT_EQ(Export::names(lesson.sequence), (QStringList{"a.png", "b.png"}));
 }
 
 /// Somebody creates the folder while the pictures are copied.

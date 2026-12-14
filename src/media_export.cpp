@@ -59,9 +59,9 @@ bool isPossibleTarget(const QString& path)
 {
     const auto name = QFileInfo(path).fileName().toUtf8();
     // A movie with the ending of a project would be taken for a broken one. With a dot at the start, the file would be hidden on
-    // Linux and macOS, and nobody would find it.
+    // Linux and macOS, and nobody would find it. The lock or the record of another copy would be lost or deleted with it.
     return name.size() <= LONGEST_TARGET_NAME && isStoredMediaName(name.toStdString()) && !name.startsWith('.') &&
-           !isProjectFileName(QString::fromUtf8(name));
+           !isSaveHelperName(QString::fromUtf8(name)) && !isProjectFileName(QString::fromUtf8(name));
 }
 
 // ---- The content
@@ -443,6 +443,7 @@ class FolderWriter
     /// With the lock of the target.
     NativeSaveReport write(const std::vector<Picture>& pictures, Progress& progress)
     {
+        m_Pictures = pictures;
         std::exception_ptr thrown;
         try
         {
@@ -473,6 +474,13 @@ class FolderWriter
     }
 
   private:
+    struct Moved
+    {
+        QString path;
+        QString temporary;                   ///< Where it was before.
+        std::optional<LocalFileStamp> stamp; ///< From after the move, because that can change it.
+    };
+
     bool fail(Step step, std::string message, const CallAnswer& answer = {})
     {
         m_Report = failed(m_Path, step, std::move(message), answer);
@@ -594,12 +602,15 @@ class FolderWriter
         for (const auto& from : std::as_const(m_Files))
         {
             const auto to = QDir(m_Path).filePath(QFileInfo(from).fileName());
-            const auto identity = localFileIdentity(from);
             auto moved = patiently([&] { return m_Calls.moveFile(from, to); });
             // As below: a lost answer. Nobody else knows the temporary folder.
             if (!moved.done() && m_Calls.present(from) == std::optional(false) && QFileInfo(to).isFile())
             {
                 moved = {};
+            }
+            if (moved.done() || m_Calls.present(from) != std::optional(true))
+            {
+                m_Moved.push_back({.path = to, .temporary = from, .stamp = localFileStamp(to)});
             }
             if (moved.result == CallResult::Exists)
             {
@@ -615,7 +626,6 @@ class FolderWriter
                      moved);
                 return;
             }
-            m_Moved.emplace_back(to, identity);
         }
         if (!m_Calls.removeFolder(m_Temporary).done() && m_Calls.present(m_Temporary) != std::optional(false))
         {
@@ -696,6 +706,37 @@ class FolderWriter
             m_Files, [this](const QString& file) { return QFileInfo(QDir(m_Path).filePath(QFileInfo(file).fileName())).isFile(); });
     }
 
+    /// The student can have changed or replaced the picture since it got its name. **So nothing is ever deleted under that name:**
+    /// somebody could put another file there after any check. The file goes back into the temporary folder, where only this copy
+    /// puts files, and is deleted if it has the bytes of the picture. Otherwise it gets its name again.
+    void takeBack(const Moved& moved)
+    {
+        if (m_Calls.present(moved.path) == std::optional(false))
+        {
+            return;
+        }
+        const bool changed = moved.stamp && localFileStamp(moved.path) != moved.stamp;
+        if (!changed && patiently([&] { return m_Calls.moveFile(moved.path, moved.temporary); }).done())
+        {
+            const auto name = QFileInfo(moved.path).fileName();
+            const auto picture = std::ranges::find(m_Pictures, name, &Picture::name);
+            if (picture != m_Pictures.end() && hasContent(moved.temporary, picture->media->record(), nullptr))
+            {
+                std::ignore = m_Calls.removeByName(moved.temporary);
+                return;
+            }
+            // If that name is in use again, it stays in the temporary folder, which is reported then.
+            if (!patiently([&] { return m_Calls.moveFile(moved.temporary, moved.path); }).done())
+            {
+                return;
+            }
+        }
+        if (m_Calls.present(moved.path) != std::optional(false))
+        {
+            m_Report.uncertainFiles.push_back(moved.path);
+        }
+    }
+
     /// Deletes only what was created here. A folder with anything else in it stays.
     void settle()
     {
@@ -705,14 +746,9 @@ class FolderWriter
             {
                 std::ignore = m_Calls.removeByName(file);
             }
-            for (const auto& [path, identity] : m_Moved)
+            for (const auto& moved : m_Moved)
             {
-                // If it is another file by now, it belongs to somebody else.
-                if (!identity || localFileIdentity(path) == identity)
-                {
-                    std::ignore = m_Calls.removeByName(path);
-                    m_Report.temporaryFile = m_Calls.present(path) != std::optional(false) ? path : m_Report.temporaryFile;
-                }
+                takeBack(moved);
             }
             std::ignore = m_Calls.removeFolder(m_Temporary);
             if (m_Calls.present(m_Temporary) != std::optional(false))
@@ -737,9 +773,9 @@ class FolderWriter
     QString m_Recorded;
     QString m_Temporary; ///< Empty until it was created.
     QStringList m_Files; ///< All that were created in it.
-    /// The ones that have their place in the student's folder, with their identities.
-    std::vector<std::pair<QString, std::optional<QString>>> m_Moved;
-    bool m_IsThere = false; ///< The student chose an empty folder.
+    std::vector<Picture> m_Pictures;
+    std::vector<Moved> m_Moved; ///< The ones that have, or could have, their place in the student's folder.
+    bool m_IsThere = false;     ///< The student chose an empty folder.
     bool m_Refused = false;
     CallAnswer m_Names;
     bool m_Synced = true;
@@ -811,6 +847,10 @@ QString suggestedMediaName(const StoredDocumentMedia& stored, int reference)
     if (isProjectFileName(name))
     {
         name.replace(name.lastIndexOf('.'), 1, '_');
+    }
+    if (isSaveHelperName(name))
+    {
+        name.back() = '_';
     }
     return name;
 }

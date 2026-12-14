@@ -2271,7 +2271,10 @@ project nor the session. What the design left open:
   so no picture is ever replaced, and no other file gets between them. A new folder is written under a temporary name and
   gets its name when the last picture is in it. **An empty folder stays the student's own,** with its rights: the pictures
   are written into a temporary folder inside it, and get their names when all are complete and checked. If one cannot get
-  its name, the ones before it are deleted again. The stored names stay. A picture that the sequence shows twice is written once.
+  its name, the ones before it go back into the temporary folder, and are deleted there if they still have the right bytes.
+  **Nothing is ever deleted under a name in the student's folder,** because the student can have changed or replaced the file
+  since then. Whatever is not surely a picture of this copy stays, and the report names it (`uncertainFiles`). The stored
+  names stay. A picture that the sequence shows twice is written once.
 - Each block is checked before it is written. Then the file is read back and compared with the block table and the digest.
   The bytes can come from the system's cache, so this does not prove what is on the drive.
 - **A damaged block stops the copy, and nothing is left.** The report names the media and the block, and the project file is
@@ -2283,7 +2286,8 @@ project nor the session. What the design left open:
   knows its own, and the services know no session. So with consent, a copy can replace a video that another window has
   linked. The command must add the linked media of all windows to `MediaExportRequest::linked` (step 8).
 - **Names** must be possible on every system, at most 240 bytes long, without a dot at the start, because Linux and macOS
-  hide such files, and without `.motrack`, `.trk` or `.trz` at the end.
+  hide such files, without `.motrack`, `.trk` or `.trz` at the end, and not the one of a lock or record of MoTrack, such as
+  `Ball.mp4~media`.
   `suggestedMediaName` changes the stored name like that.
 - **Space:** the free space is asked before the copy, and also whether the drive has FAT32, where a file is always smaller
   than 4 GiB. If the drive does not say it, the first failed write stops the copy.
