@@ -1018,6 +1018,27 @@ TEST_F(LeftoverQuestion, DestroyingTheWindowDuringASearchOrASaveLosesNothing)
     EXPECT_TRUE(m_Waiting.folders().isEmpty());
 }
 
+TEST_F(LeftoverQuestion, TellsTheStudentAboutARecordingThatCannotBeChecked)
+{
+    leaveMovie();
+    ASSERT_EQ(m_Waiting.folders().size(), 1);
+    const auto folder = m_Waiting.data.filePath("MoTrack/recordings/" + m_Waiting.folders().front());
+    ASSERT_TRUE(QDir().mkdir(folder + ".lock")); // No lock file can be written, as on a full drive.
+    openWindow();
+    auto* note = child<QLabel>(*m_Dialog, "captureUncheckedNote");
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !note->isHidden(); }));
+    EXPECT_TRUE(note->text().contains("cannot check now"));
+    EXPECT_TRUE(note->text().contains(m_Waiting.folders().front()));
+    Q_EMIT m_Camera->started(); // Recording is still possible.
+    EXPECT_TRUE(child<QPushButton>(*m_Dialog, "captureRecord")->isEnabled());
+    m_Dialog.reset();
+
+    ASSERT_TRUE(QDir().rmdir(folder + ".lock"));
+    openWindow();
+    EXPECT_TRUE(waitForQuestion());
+    EXPECT_TRUE(child<QLabel>(*m_Dialog, "captureUncheckedNote")->isHidden());
+}
+
 TEST_F(LeftoverQuestion, TellsTheStudentAboutLittleSpace)
 {
     m_FreeSpace = qint64{5} << 30;

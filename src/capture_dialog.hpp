@@ -130,7 +130,12 @@ class CaptureDialog final : public QDialog
         RecordingSaveReport report;
         std::shared_ptr<RecordingSave> saving;
     };
-    using Leftovers = std::shared_ptr<std::vector<RecordingLeftover>>;
+    struct Found
+    {
+        std::vector<RecordingLeftover> leftovers;
+        QStringList unchecked; ///< Folders of recordings that could not be checked.
+    };
+    using Leftovers = std::shared_ptr<Found>;
     /// Looks for recordings that an earlier run left behind, away from this thread.
     void searchLeftovers();
     /// Asks about the next one, unless the window is busy or already asks something.
@@ -204,6 +209,7 @@ class CaptureDialog final : public QDialog
     QLabel* m_Elapsed = nullptr;
     QLabel* m_PlaceNote = nullptr;
     QLabel* m_SpaceNote = nullptr;
+    QLabel* m_UncheckedNote = nullptr;
     QPushButton* m_Record = nullptr;
     QPushButton* m_Save = nullptr;
     QPushButton* m_Discard = nullptr;

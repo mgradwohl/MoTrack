@@ -45,6 +45,12 @@ QString CaptureFolder::clipPath() const
     return pathOf(CLIP);
 }
 
+bool CaptureFolder::hasClip(const QString& folder)
+{
+    const QFileInfo clip(QDir(folder).filePath(CLIP));
+    return !clip.isSymLink() && !clip.isJunction() && clip.isFile() && clip.size() > 0;
+}
+
 std::expected<RecordingState, StateProblem> CaptureFolder::readState() const
 {
     const auto file = m_Calls->openOwn(pathOf(STATE), OwnAccess::Read);

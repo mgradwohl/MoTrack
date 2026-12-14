@@ -249,8 +249,10 @@ ClipContent clipContent(const QString& path, const std::atomic_bool& cancelled)
     }
 }
 
-std::vector<RecordingLeftover>
-findRecordingLeftovers(const std::vector<RecordingRoot>& roots, const std::atomic_bool& cancelled, const LeftoverSearch& search)
+std::vector<RecordingLeftover> findRecordingLeftovers(const std::vector<RecordingRoot>& roots,
+                                                      const std::atomic_bool& cancelled,
+                                                      const LeftoverSearch& search,
+                                                      QStringList* unchecked)
 {
     auto& calls = search.calls ? *search.calls : detail::systemReplacementCalls();
     QStringList paths;
@@ -267,7 +269,14 @@ findRecordingLeftovers(const std::vector<RecordingRoot>& roots, const std::atomi
                 continue;
             auto locked = LockedRecording::leftover(root, name, search.now);
             if (!locked)
-                continue; // Another MoTrack has it, or nobody can say it.
+            {
+                // Another MoTrack has it, or nobody can say it.
+                const auto folder = root.folder.path() + QLatin1Char('/') + name;
+                if (unchecked && (locked.error() == FolderProblem::Failed || locked.error() == FolderProblem::Damaged) &&
+                    CaptureFolder::hasClip(folder))
+                    unchecked->append(folder);
+                continue;
+            }
             auto folder = std::make_shared<CaptureFolder>(std::move(*locked), calls);
             if (auto leftover = Examination(std::move(folder), root.place, paths, calls, search, cancelled).run())
                 found.push_back(std::move(*leftover));

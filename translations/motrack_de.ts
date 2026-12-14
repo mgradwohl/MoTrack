@@ -1251,6 +1251,10 @@
         <source>There is very little space left on the drive where MoTrack records (%1). You can only make a short recording.</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>MoTrack found an earlier recording that it cannot check now, for example because the drive is full. It was not changed. Make some space on the drive and open this window again. The recording is in this folder: %1</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 
 <context>

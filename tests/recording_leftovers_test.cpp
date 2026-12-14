@@ -248,6 +248,38 @@ TEST_F(RecordingLeftovers, WithoutALockFileAnOwnerGetsADay)
     expectOffered(LeftoverKind::OnlyData);
 }
 
+TEST_F(RecordingLeftovers, SaysWhichRecordingsItCouldNotCheck)
+{
+    const auto unchecked = [this]
+    {
+        QStringList folders;
+        EXPECT_TRUE(motrack::findRecordingLeftovers(m_Roots, m_Cancelled, m_Search, &folders).empty());
+        return folders;
+    };
+    // A folder has the name of the lock file, so it can neither be read nor written. A full drive also refuses a lock file.
+    leave(RecordingState{.phase = RecordingPhase::Finished}, CLIP, false);
+    ASSERT_TRUE(QDir().mkdir(m_Path + ".lock"));
+    EXPECT_EQ(unchecked(), QStringList{m_Path});
+    EXPECT_EQ(contentOf(m_Path + "/capture.mov"), CLIP);
+    ASSERT_TRUE(QDir().rmdir(m_Path + ".lock"));
+
+    // Damaged: nobody can say who has it.
+    write(m_Path + ".lock", "2147483646\nMoTrack\n");
+    EXPECT_EQ(unchecked(), QStringList{m_Path});
+    ASSERT_TRUE(QFile::remove(m_Path + ".lock"));
+
+    {
+        const auto offered = find(); // Another MoTrack window has it. Then, there is nothing to say.
+        ASSERT_EQ(offered.size(), 1U);
+        EXPECT_TRUE(unchecked().isEmpty());
+    }
+    ASSERT_TRUE(QDir(m_Path).removeRecursively());
+
+    leave(RecordingState{.phase = RecordingPhase::Recording}, {}, false); // Without a movie, there is nothing to miss.
+    ASSERT_TRUE(QDir().mkdir(m_Path + ".lock"));
+    EXPECT_TRUE(unchecked().isEmpty());
+}
+
 TEST_F(RecordingLeftovers, ADamagedLockFileHidesARecordingOnlyForADay)
 {
     const auto now = m_Search.now;

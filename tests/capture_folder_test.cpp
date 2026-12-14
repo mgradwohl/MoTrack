@@ -143,6 +143,8 @@ TEST_F(CaptureFolderTest, TheReserveReallyTakesSpace)
     const auto made = folder.makeReserve(1 << 20);
     if (made == CaptureFolder::Reserve::NotPossible)
         GTEST_SKIP() << "This drive cannot set space aside.";
+    if (made == CaptureFolder::Reserve::Full)
+        GTEST_SKIP() << "This drive has less than 1 MB free.";
     ASSERT_EQ(made, CaptureFolder::Reserve::Made);
     EXPECT_GE(spaceOnDrive(path), 1 << 20);
     EXPECT_TRUE(folder.releaseReserve());

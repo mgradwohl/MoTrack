@@ -95,7 +95,8 @@ the next time the window opens. If writing a recording fails, what was written s
 confirmed, MoTrack shows where it was being saved.
 
 A recording is left alone, without a question, if another MoTrack has it, if its folder or lock cannot be checked, if its state is
-from a newer version, or, without a lock file and a finished state, until it has not changed for 24 hours.
+from a newer version, or, without a lock file and a finished state, until it has not changed for 24 hours. If its lock cannot be
+written or read, for example because the drive is full, the window says so and names the folder.
 
 ### A full drive
 
@@ -138,7 +139,7 @@ If that fails too, what was written so far is kept and [offered](#leftovers), bu
   an old "recording" also cannot be removed, a finished movie that can no longer be opened counts as never finished.
 - **Where folders cannot be locked,** such as on some network drives, MoTrack removes less on its own. Recordings from another
   computer with the same home folder are not offered, because their lock cannot be checked.
-- **A damaged lock that cannot be repaired** hides its recording. It is still in the recordings folder.
+- **A damaged lock that cannot be repaired** hides its recording. The window names its folder.
 - **On a shared account,** the next student is offered the recordings of earlier ones: time, length and size, but no picture.
 
 Paths can contain a student's name, so they are shown only in the window, never in logs.

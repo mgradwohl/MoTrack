@@ -47,6 +47,8 @@ class CaptureFolder
         return m_Recording;
     }
     [[nodiscard]] QString clipPath() const;
+    /// Whether a folder of a recording has a file with data in it. It needs no lock, and follows no link.
+    [[nodiscard]] static bool hasClip(const QString& folder);
 
     [[nodiscard]] std::expected<RecordingState, StateProblem> readState() const;
     /// Replaces the state in one step, and only says yes if it is certainly on the drive. Otherwise, the old one or the new one

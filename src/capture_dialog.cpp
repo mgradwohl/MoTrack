@@ -151,6 +151,13 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
     m_SpaceNote->setWordWrap(true);
     m_SpaceNote->hide();
     layout->addWidget(m_SpaceNote);
+    m_UncheckedNote = new QLabel(this);
+    m_UncheckedNote->setObjectName("captureUncheckedNote");
+    m_UncheckedNote->setWordWrap(true);
+    m_UncheckedNote->setTextFormat(Qt::PlainText); // A folder name can look like HTML.
+    m_UncheckedNote->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    m_UncheckedNote->hide();
+    layout->addWidget(m_UncheckedNote);
     m_AskLocation = new QCheckBox(tr("&Ask where to save each recording"), this);
     m_AskLocation->setObjectName("captureAskLocation");
     m_AskLocation->setToolTip(tr("Otherwise each recording is saved in the MoTrack captures folder and opens at once."));
@@ -262,10 +269,17 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
             {
                 if (m_Closed)
                     return; // They are released and found again the next time.
-                for (auto& leftover : *m_Searching.result())
+                const auto found = m_Searching.result();
+                m_UncheckedNote->setVisible(!found->unchecked.isEmpty());
+                if (!found->unchecked.isEmpty())
+                    m_UncheckedNote->setText(tr("MoTrack found an earlier recording that it cannot check now, for example because the "
+                                                "drive is full. It was not changed. Make some space on the drive and open this window "
+                                                "again. The recording is in this folder: %1")
+                                                 .arg(QDir::toNativeSeparators(found->unchecked.front())));
+                for (auto& leftover : found->leftovers)
                     if (!m_Later.contains(leftover.folder->clipPath()))
                         m_Leftovers.push_back(std::move(leftover));
-                m_Searching.result()->clear(); // Their locks are released.
+                found->leftovers.clear(); // Their locks are released.
                 m_LeftoverCount = static_cast<qsizetype>(m_Leftovers.size()) + (m_Leftover ? 1 : 0);
                 offerLeftovers();
                 if (std::exchange(m_SearchAgain, false))
@@ -708,11 +722,11 @@ void CaptureDialog::searchLeftovers()
         {
             search.now = QDateTime::currentDateTimeUtc();
             const auto roots = existingRecordingRoots(bases);
-            auto found = std::make_shared<std::vector<RecordingLeftover>>();
+            auto found = std::make_shared<Found>();
             for (auto& [folder, place] : failed)
                 if (auto leftover = examineFailedRecording(std::move(folder), place, roots, *cancelled, search))
-                    found->push_back(std::move(*leftover));
-            std::ranges::move(findRecordingLeftovers(roots, *cancelled, search), std::back_inserter(*found));
+                    found->leftovers.push_back(std::move(*leftover));
+            std::ranges::move(findRecordingLeftovers(roots, *cancelled, search, &found->unchecked), std::back_inserter(found->leftovers));
             return found;
         }));
 }

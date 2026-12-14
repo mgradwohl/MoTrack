@@ -6,6 +6,7 @@
 
 #include <QDateTime>
 #include <QString>
+#include <QStringList>
 
 #include <atomic>
 #include <cstdint>
@@ -58,8 +59,12 @@ struct LeftoverSearch
 /// Finishes the removals that were decided before, deletes what was certainly saved or never finished, and returns everything
 /// that the student has to decide about. Whatever it cannot check, it leaves alone. It reads whole movies, so it must not be used
 /// on the GUI thread. If it is cancelled, it returns nothing.
-[[nodiscard]] std::vector<RecordingLeftover>
-findRecordingLeftovers(const std::vector<RecordingRoot>& roots, const std::atomic_bool& cancelled, const LeftoverSearch& search = {});
+/// `unchecked` gets the folders of recordings that it could not lock, although no other MoTrack is known to have them. On a full
+/// drive, for example, no lock file can be written.
+[[nodiscard]] std::vector<RecordingLeftover> findRecordingLeftovers(const std::vector<RecordingRoot>& roots,
+                                                                    const std::atomic_bool& cancelled,
+                                                                    const LeftoverSearch& search = {},
+                                                                    QStringList* unchecked = nullptr);
 /// The same for a recording that has just failed, and whose locks this program still has. It needs no state: on a full drive, none
 /// can be written.
 [[nodiscard]] std::optional<RecordingLeftover> examineFailedRecording(std::shared_ptr<CaptureFolder> folder,
