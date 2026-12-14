@@ -114,8 +114,8 @@ source order. Point masses carry the computed columns `t`, `x`, `y`, `v_{x}`, `v
 with a `null` (unknown) time.
 
 Every probe import also checks B2.1's parity: the typed document's legacy view and source view must equal B1's
-import of the same bytes, and a file B1 refuses must be refused with the same message. Each native reopen in the
-export routes must also convert into a typed document whose legacy view it is.
+import of the same bytes, and a file B1 refuses must be refused with the same message. Each `.motrack` file
+that `native-check` opens again must store exactly the document that it opens as.
 `coords.key_frames` lists the calibration keys unless origin, angle and scale are all fixed, matching
 `ImageCoordSystem`.
 
@@ -255,4 +255,4 @@ license linked in the manifest's `upstream.license_notice` (GPL).
 - The MoTrack side covers the typed document's families. Point masses and vectors dump their descriptor saver trees
   (B2.1); their view properties (`color`, `footprint`, `visible`, `trail`) and the panel's own saver tree, with its
   clip, clip control and coordinate system, are not dumped yet and remain gaps. The wave-2 families add the other
-  classes, and O3/O4 become required gates in B4.
+  classes. `state-oracle` and `state-check` already run on every PR.

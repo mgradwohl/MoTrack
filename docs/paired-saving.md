@@ -107,8 +107,8 @@ physical-directory aliases and output/stage/record file aliases. A bounded child
 destructors after the first replacement; the parent process must recover through the stale lock and
 remove only the transaction's files. This exercises process interruption, not power-loss durability.
 
-Two additional corpus modes interrupt a pair after its standard commit, recover it, and reopen the
-native companion before passing the recovered standard file through the existing independent
+Until [#473](https://github.com/mgradwohl/MoTrack/issues/473), two additional corpus modes interrupted a pair after its
+standard commit, recovered it, and reopened the native companion before passing the recovered standard file through the existing independent
 XML/ZIP/media oracle and actual Tracker load/save/fresh-process reopen/native-reimport gate.
 Both application modes passed at `32c21d6` (the downstream checkpoint branch), Linux job
 128747171486 in [run 42485770063](https://github.com/mgradwohl/MoTrack/actions/runs/42485770063).

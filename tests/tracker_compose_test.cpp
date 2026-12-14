@@ -5,7 +5,6 @@
 
 #include "tracker_compose.hpp"
 
-#include "compose_scenarios.hpp"
 #include "corpus_documents.hpp"
 #include "legacy_track_edits.hpp"
 #include "legacy_view.hpp"
@@ -15,18 +14,13 @@
 #include "native_files.hpp"
 #include "reduced_documents.hpp"
 #include "track_edits.hpp"
-#include "tracker_writer.hpp"
 #include "workspace_document.hpp"
 #include "workspace_storage.hpp"
 
-#include <QFile>
-#include <QString>
-#include <QTemporaryDir>
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -34,10 +28,8 @@
 #include <iterator>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <set>
-#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -52,89 +44,72 @@ namespace
 using motrack::LegacyProject;
 using motrack::ProjectError;
 using motrack::TrackerSource;
-using motrack::detail::CompositionOutcome;
-using motrack::detail::CompositionRefusal;
 
-/// What the observer saw: every production composition of this test binary, compared with the descriptor composition.
-struct Tally
+/// A composition's result: the exported XML, or the refusal message.
+struct CompositionRefusal
 {
-    std::atomic<std::size_t> compared{0};
-    std::atomic<std::size_t> exported{0};
-    std::atomic<std::size_t> refused{0};
-    std::mutex mutex;
-    /// Refusals for which the two compositions give different reasons (the decision is the same).
-    std::set<std::string> differentReasons;
+    std::string message;
+
+    bool operator==(const CompositionRefusal&) const = default;
 };
-
-Tally& tally()
-{
-    static Tally instance;
-    return instance;
-}
-
-void record(const motrack::detail::CompositionComparison& comparison)
-{
-    auto& counts = tally();
-    ++counts.compared;
-    ++(std::holds_alternative<std::string>(comparison.legacy) ? counts.exported : counts.refused);
-    if (!comparison.equivalent())
-    {
-        ADD_FAILURE() << "The descriptor composition differs from B1's: " << comparison.describe();
-    }
-    else if (!comparison.identical())
-    {
-        const std::scoped_lock lock(counts.mutex);
-        counts.differentReasons.insert(comparison.describe());
-    }
-}
-
-/// The required comparison on every writer test (B2.3's exit criterion, B2.4b's gate): each export is composed with the
-/// descriptors, which production uses, and with B1's composition, and both must make the same decision, with the same
-/// bytes where both export.
-void compareWithDescriptors(const motrack::detail::CompositionComparison& comparison)
-{
-    record(comparison);
-}
-
-class CompositionComparison : public ::testing::Environment
-{
-  public:
-    void SetUp() override
-    {
-        motrack::detail::setCompositionObserver(&compareWithDescriptors);
-    }
-
-    void TearDown() override
-    {
-        motrack::detail::setCompositionObserver(nullptr);
-        auto& counts = tally();
-        std::cout << "Comparison of the descriptor composition with B1's: " << counts.compared << " compositions, " << counts.exported
-                  << " exported, " << counts.refused << " refused, " << counts.differentReasons.size() << " refusals with another reason\n";
-        for (const auto& difference : counts.differentReasons)
-        {
-            std::cout << "  " << difference << '\n';
-        }
-    }
-};
-
-// GoogleTest owns registered environments.
-[[maybe_unused]] const auto* const COMPARISON = ::testing::AddGlobalTestEnvironment(new CompositionComparison); // NOLINT
-
-std::string readFixtureFile(const QString& path)
-{
-    QFile file(path);
-    return file.open(QIODevice::ReadOnly) ? file.readAll().toStdString() : std::string();
-}
+using CompositionOutcome = std::variant<std::string, CompositionRefusal>;
 
 std::string readFixture(std::string_view name)
 {
     return motrack::test::readCorpusFile(motrack::utf8Path(MOTRACK_FIXTURES) / std::string(name));
 }
 
-/// The outcome of B1's composition, without the observer.
+int lastMarkFrame(const LegacyProject& project)
+{
+    int last = project.clip.firstFrame;
+    for (const auto& track : project.pointMasses)
+        for (const auto& mark : track.marks)
+            last = (std::max)(last, mark.frame);
+    return last;
+}
+
+/// The media route of a file: its kind and, for a movie, frame times from the clip's own frame duration.
+struct ComposeMedia
+{
+    motrack::LinkedMedia kind = motrack::LinkedMedia::None;
+    std::vector<double> frameTimes;
+};
+
+ComposeMedia composeMedia(const motrack::model::TrackerDocument& document, const LegacyProject& project)
+{
+    using motrack::model::Role;
+    ComposeMedia media;
+    if (project.clip.mediaReferences.empty())
+        return media;
+    const auto* video = document.singleton(Role::Video);
+    if (!video || video->className != motrack::tracker::XUGGLE_VIDEO_CLASS)
+    {
+        media.kind = motrack::LinkedMedia::Images;
+        return media;
+    }
+    media.kind = motrack::LinkedMedia::Movie;
+    const auto* control = document.singleton(Role::ClipControl);
+    const auto* timing = control ? std::get_if<motrack::model::ClipControlState>(control->value.get()) : nullptr;
+    const auto* clip = document.singleton(Role::Clip);
+    const auto* range = clip ? std::get_if<motrack::model::ClipState>(clip->value.get()) : nullptr;
+    const auto duration = timing ? motrack::model::finiteValue(timing->deltaT).value_or(0.0) : 0.0;
+    const auto frames = range && range->frameCount ? *range->frameCount : lastMarkFrame(project) + 1;
+    for (int frame = 0; duration > 0.0 && frame < (std::min)(frames, 100000); ++frame)
+        media.frameTimes.push_back(static_cast<double>(frame) * duration / 1000.0);
+    return media;
+}
+
+/// The export of B1's composition, or its refusal.
 CompositionOutcome legacyOutcome(const LegacyProject& project, const TrackerSource& source, const motrack::ExportMedia& media)
 {
-    return motrack::test::legacyComposition(project, source, media);
+    try
+    {
+        return motrack::detail::composeLegacyExport(project, source, media);
+    }
+    catch (const ProjectError& error)
+    {
+        return CompositionRefusal{.message = error.what()};
+    }
 }
 
 /// The descriptor composition of a typed document, or its refusal.
@@ -154,44 +129,6 @@ std::string refusal(const CompositionOutcome& outcome)
 {
     const auto* refused = std::get_if<CompositionRefusal>(&outcome);
     return refused ? refused->message : std::string{};
-}
-
-TEST(TrackerCompose, EveryCorpusFileAndFixtureComposesAsB1ForEveryEdit)
-{
-    std::size_t documents = 0;
-    std::size_t edited = 0;
-    std::size_t exported = 0;
-    std::size_t refused = 0;
-    for (const auto& document : motrack::test::corpusDocuments())
-    {
-        SCOPED_TRACE(document.label);
-        std::optional<motrack::ImportedTrackerProject> imported;
-        try
-        {
-            imported = motrack::parseTrackerProject(document.bytes);
-        }
-        catch (const ProjectError&)
-        {
-            continue; // B1 refuses to import it; the legacy view parity test covers the refusal.
-        }
-        ++documents;
-        for (const auto& [scenario, route, comparison] :
-             motrack::test::compareScenarios(*imported, motrack::importTypedTracker(document.bytes)))
-        {
-            SCOPED_TRACE(scenario);
-            record(comparison);
-            ++edited;
-            ++(std::holds_alternative<std::string>(comparison.legacy) ? exported : refused);
-        }
-    }
-    // The comparison covers the corpus, not a vacuous subset: experiments, edits and both decisions.
-    EXPECT_GT(documents, 50u) << documents;
-    EXPECT_GT(edited, 500u) << edited;
-    EXPECT_GT(exported, 200u) << exported;
-    EXPECT_GT(refused, 200u) << refused;
-    RecordProperty("documents", static_cast<int>(documents));
-    RecordProperty("exported", static_cast<int>(exported));
-    RecordProperty("refused", static_cast<int>(refused));
 }
 
 TEST(TrackerCompose, AnUneditedDocumentExportsItsBaselineBytes)
@@ -512,83 +449,6 @@ TEST(TrackerCompose, TheReimportCheckRefusesAnEditTheCompositionDoesNotCompose)
               "intended state).");
 }
 
-/// The comparisons one test collects in place of the binary's observer; each still counts in the tally.
-std::vector<motrack::detail::CompositionComparison>& collected()
-{
-    static std::vector<motrack::detail::CompositionComparison> comparisons;
-    return comparisons;
-}
-
-void collect(const motrack::detail::CompositionComparison& comparison)
-{
-    collected().push_back(comparison);
-    record(comparison);
-}
-
-TEST(TrackerCompose, ProductionExportIsTheDescriptorCompositionAndB1OnlyItsComparison)
-{
-    // B2.4b: a document's export is the descriptor composition of its typed state. B1's composition runs only under an
-    // observer, as the comparison, except to word the refusal of a document without known associations.
-    auto imported = motrack::parseTrackerProject(readFixture("native/baseline.trk"));
-    auto document = motrack::workspaceDocument(imported.project, imported.source);
-    motrack::TrackEdits edits;
-    ASSERT_TRUE(edits.setPointMassValue(document.project, 0, 7.5));
-    ASSERT_TRUE(edits.createPointMass(document.project, "created"));
-    QTemporaryDir temporary;
-    const auto path = temporary.filePath("export.trk");
-    const auto project = temporary.filePath("project.motrack");
-    const auto installed = motrack::detail::compositionObserver();
-    collected().clear();
-    motrack::detail::setCompositionObserver(&collect);
-    motrack::writeTrackerDocument(path, document, project);
-    const auto observed = readFixtureFile(path);
-    // Without an observer the export composes once, with the same bytes, and reports nothing.
-    motrack::detail::setCompositionObserver(nullptr);
-    motrack::writeTrackerDocument(path, document, project);
-    const auto unobserved = readFixtureFile(path);
-    // A document whose associations are not known is refused with B1's wording, by both routes.
-    auto stale = motrack::workspaceDocument(imported.project, imported.source, {}, true);
-    ASSERT_NE(stale.project.associations(), motrack::model::Associations::Known);
-    std::string unobservedRefusal;
-    try
-    {
-        motrack::writeTrackerDocument(path, stale, project);
-    }
-    catch (const ProjectError& error)
-    {
-        unobservedRefusal = error.what();
-    }
-    motrack::detail::setCompositionObserver(&collect);
-    std::string observedRefusal;
-    try
-    {
-        motrack::writeTrackerDocument(path, stale, project);
-    }
-    catch (const ProjectError& error)
-    {
-        observedRefusal = error.what();
-    }
-    motrack::detail::setCompositionObserver(installed);
-
-    ASSERT_EQ(collected().size(), 2u);
-    const auto& exported = collected()[0];
-    EXPECT_TRUE(exported.identical()) << exported.describe();
-    EXPECT_EQ(exported.descriptor, composed(document.project));
-    ASSERT_TRUE(std::holds_alternative<std::string>(exported.descriptor));
-    EXPECT_EQ(observed, std::get<std::string>(exported.descriptor));
-    EXPECT_EQ(unobserved, observed);
-    EXPECT_NE(observed, imported.source.xml);
-    const auto& refused = collected()[1];
-    EXPECT_TRUE(refused.identical()) << refused.describe();
-    ASSERT_TRUE(std::holds_alternative<CompositionRefusal>(refused.legacy));
-    EXPECT_EQ(observedRefusal, std::get<CompositionRefusal>(refused.legacy).message);
-    EXPECT_EQ(unobservedRefusal, observedRefusal);
-    EXPECT_FALSE(observedRefusal.empty());
-    // The descriptor composition alone refuses such a document whatever it holds.
-    EXPECT_EQ(refusal(composed(stale.project)), "Tracker export requires original object associations.");
-    collected().clear();
-}
-
 namespace
 {
 
@@ -894,7 +754,7 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
                 continue; // Not a project that MoTrack imports.
             }
             // The file's own route: linked media is refused on the media-free one, which would compare no bytes.
-            const auto linked = motrack::test::composeMedia(*imported, motrack::legacyProject(*imported));
+            const auto linked = composeMedia(*imported, motrack::legacyProject(*imported));
             const motrack::ExportMedia route{.kind = linked.kind, .frameTimes = linked.frameTimes};
             for (const auto& [name, edit] : returningEdits())
             {
@@ -922,15 +782,19 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
                     const auto kept = live;
                     const auto source = motrack::trackerSourceView(live).value_or(TrackerSource{});
                     const auto view = motrack::legacyProject(live);
-                    const motrack::detail::CompositionComparison comparison{.legacy = legacyOutcome(view, source, route),
-                                                                            .descriptor = composed(live, route)};
-                    if (!comparison.equivalent() && ++differences <= 20)
+                    const auto legacy = legacyOutcome(view, source, route);
+                    const auto descriptor = composed(live, route);
+                    const bool exported = std::holds_alternative<std::string>(legacy);
+                    // The same decision, and the same bytes where both export. Refusals may give different reasons.
+                    if ((exported != std::holds_alternative<std::string>(descriptor) || (exported && legacy != descriptor)) &&
+                        ++differences <= 20)
                     {
-                        ADD_FAILURE() << item.label << ", " << variant << ", " << name << (alsoRenamesUnit ? " with an edit" : "") << ": "
-                                      << comparison.describe();
+                        ADD_FAILURE() << item.label << ", " << variant << ", " << name << (alsoRenamesUnit ? " with an edit" : "")
+                                      << ": the two compositions differ. Refusals: \"" << refusal(legacy) << "\", \"" << refusal(descriptor)
+                                      << '"';
                     }
                     EXPECT_EQ(live, kept) << "Exporting changed the document";
-                    if (std::holds_alternative<std::string>(comparison.legacy))
+                    if (exported)
                     {
                         ++exportedRuns[name];
                         ++sampled.exported;
@@ -941,7 +805,7 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
                     // Version 7 stores the typed values, explicit defaults included: a save and reopen must keep both
                     // them and the export (O5, native route). The returned value alone is enough, and refusals write
                     // nothing, so the other runs are skipped to bound the file writes.
-                    if (alsoRenamesUnit || !std::holds_alternative<std::string>(comparison.legacy))
+                    if (alsoRenamesUnit || !exported)
                     {
                         continue;
                     }
@@ -953,8 +817,7 @@ TEST(TrackerCompose, LiveDocumentsWhoseValuesReturnExportAsB1Does)
                     const auto reopened = motrack::detail::decodeNativeDocument(contents.object, {}, contents.checksum);
                     ++reopenedRuns;
                     ++reopenedRoutes[route.kind];
-                    if ((!motrack::detail::sameTypedState(reopened.project, live) ||
-                         composed(reopened.project, route) != comparison.descriptor) &&
+                    if ((!motrack::detail::sameTypedState(reopened.project, live) || composed(reopened.project, route) != descriptor) &&
                         ++nativeDifferences <= 20)
                     {
                         ADD_FAILURE() << item.label << ", " << variant << ", " << name << (alsoRenamesUnit ? " with an edit" : "")
@@ -1127,77 +990,12 @@ TEST(TrackerCompose, AReturnedZeroKeepsItsSavedSign)
     }
 }
 
-TEST(TrackerCompose, UnobservedProductionExportIsNotB1s)
-{
-    // B1's reduced model holds no key frames, so it exports a key-frame edit as the unchanged source. Only the
-    // descriptor composition sees the edit: this fails if production composes with B1 again, although their exports of
-    // every edit B1 knows are equal.
-    auto imported = motrack::parseTrackerProject(readFixture("native/baseline.trk"));
-    auto document = motrack::workspaceDocument(imported.project, imported.source);
-    const motrack::model::ObjectId track{imported.project.pointMasses.front().id};
-    const auto* object = document.project.object(track);
-    ASSERT_NE(object, nullptr);
-    const auto keys = motrack::model::loadedKeyFrames(std::get<motrack::model::PointMassState>(*object->value));
-    ASSERT_FALSE(keys.empty());
-    const auto prepared = motrack::model::prepare(
-        document.project,
-        motrack::model::SetField{.object = track, .field = "keyFrames", .frame = *keys.begin(), .before = true, .after = false});
-    ASSERT_TRUE(prepared.has_value()) << prepared.error().message;
-    document.project = prepared->document;
-
-    const auto legacy =
-        legacyOutcome(motrack::legacyProject(document.project), motrack::trackerSourceView(document.project).value_or(TrackerSource{}), {});
-    ASSERT_TRUE(std::holds_alternative<std::string>(legacy));
-    ASSERT_EQ(std::get<std::string>(legacy), imported.source.xml);
-
-    const QTemporaryDir temporary;
-    const auto path = temporary.filePath("export.trk");
-    const auto installed = motrack::detail::compositionObserver();
-    motrack::detail::setCompositionObserver(nullptr);
-    CompositionOutcome written;
-    try
-    {
-        motrack::writeTrackerDocument(path, document, temporary.filePath("project.motrack"));
-        written = readFixtureFile(path);
-    }
-    catch (const ProjectError& error)
-    {
-        written = CompositionRefusal{.message = error.what()};
-    }
-    motrack::detail::setCompositionObserver(installed);
-    EXPECT_EQ(written, composed(document.project));
-    EXPECT_NE(written, legacy);
-}
-
 TEST(TrackerCompose, AMediaFreeFrameCountIsRefusedAsB1Does)
 {
     const auto document = motrack::model::adoptMediaExtent(motrack::importTypedTracker(readFixture("native/baseline.trk")), 1000);
     const auto legacy = legacyOutcome(motrack::legacyProject(document), motrack::trackerSourceView(document).value_or(TrackerSource{}), {});
     EXPECT_TRUE(std::holds_alternative<CompositionRefusal>(legacy));
     EXPECT_TRUE(std::holds_alternative<CompositionRefusal>(composed(document)));
-}
-
-TEST(TrackerCompose, ComparisonsDescribeEachDifference)
-{
-    using motrack::detail::CompositionComparison;
-    const CompositionComparison same{.legacy = std::string("abc"), .descriptor = std::string("abc")};
-    EXPECT_TRUE(same.identical());
-    EXPECT_EQ(same.describe(), "both export the same 3 bytes");
-    const CompositionComparison bytes{.legacy = std::string("abc"), .descriptor = std::string("abd")};
-    EXPECT_TRUE(bytes.sameDecision());
-    EXPECT_FALSE(bytes.equivalent());
-    EXPECT_EQ(bytes.describe(), "the exports differ from byte 2 (B1 3 bytes, descriptors 3)");
-    const CompositionComparison refused{.legacy = std::string("abc"), .descriptor = CompositionRefusal{.message = "no"}};
-    EXPECT_FALSE(refused.sameDecision());
-    EXPECT_EQ(refused.describe(), "B1 exports, the descriptors refuse: no");
-    const CompositionComparison accepted{.legacy = CompositionRefusal{.message = "no"}, .descriptor = std::string("abc")};
-    EXPECT_EQ(accepted.describe(), "B1 refuses (no), the descriptors export");
-    const CompositionComparison reasons{.legacy = CompositionRefusal{.message = "a"}, .descriptor = CompositionRefusal{.message = "b"}};
-    EXPECT_TRUE(reasons.equivalent());
-    EXPECT_FALSE(reasons.identical());
-    EXPECT_EQ(reasons.describe(), "both refuse, B1: a Descriptors: b");
-    const CompositionComparison agreed{.legacy = CompositionRefusal{.message = "a"}, .descriptor = CompositionRefusal{.message = "a"}};
-    EXPECT_EQ(agreed.describe(), "both refuse: a");
 }
 
 } // namespace

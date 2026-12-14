@@ -229,7 +229,7 @@ and four OSP commits of the audited pair [I].
    its version.
 4. GUI and media stack: only Xuggle on Linux was run. The JavaCV path (U2/F2) has natives for macOS and
    Windows x86-64 only in the Tracker repository, so it cannot run on the Linux reference host as shipped.
-5. The `roundtrip` (MoTrack exports reopened in Tracker), `xml-oracle` and `library-oracle` commands were not
+5. The `xml-oracle` and `library-oracle` commands were not
    run against the candidate.
 6. Licence notes: the Xuggle jar carries no licence file and the FFmpeg preset's terms were not audited. The
    jars stay development-only downloads either way.

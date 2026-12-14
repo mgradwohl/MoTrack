@@ -167,7 +167,6 @@
         "nonuniform-calibration",
         "media-bearing"
       ],
-      "native_media_vector_roundtrip": true,
       "media_vector_kind": "movie",
       "requirements": [
         "R02",
@@ -415,7 +414,6 @@
           "case": "secondary-images"
         }
       ],
-      "native_media_vector_archive_roundtrip": true,
       "session_archive": true,
       "project_member": "experiment.trk"
     },
@@ -726,7 +724,6 @@
           }
         ]
       },
-      "native_media_vector_roundtrip": true,
       "media_vector_kind": "images",
       "features": [
         "independent-vectors",
@@ -996,7 +993,6 @@
           "case": "secondary-images"
         }
       ],
-      "native_media_vector_archive_roundtrip": true,
       "session_archive": true,
       "project_member": "experiment.trk"
     },
@@ -1320,8 +1316,6 @@
           3
         ]
       ],
-      "native_movie_tracks_roundtrip": true,
-      "native_movie_tracks_package_roundtrip": true,
       "requirements": [
         "R02",
         "R03",
@@ -1473,8 +1467,7 @@
           "member": "second.trk",
           "case": "secondary-images"
         }
-      ],
-      "native_movie_tracks_archive_roundtrip": true
+      ]
     },
     {
       "id": "keyed-movie-0",
@@ -1603,8 +1596,6 @@
       ],
       "movie_calibration_flags": 0,
       "session_key_frames": [[0, 1, 2, 3]],
-      "native_keyed_movie_roundtrip": true,
-      "native_keyed_movie_package_roundtrip": true,
       "requirements": [
         "R02",
         "R03",
@@ -1756,8 +1747,7 @@
           "member": "second.trk",
           "case": "secondary-images"
         }
-      ],
-      "native_keyed_movie_archive_roundtrip": true
+      ]
     },
     {
       "id": "keyed-movie-1",
@@ -1886,8 +1876,6 @@
       ],
       "movie_calibration_flags": 1,
       "session_key_frames": [[0, 1, 2, 3]],
-      "native_keyed_movie_roundtrip": true,
-      "native_keyed_movie_package_roundtrip": true,
       "requirements": [
         "R02",
         "R03",
@@ -2039,8 +2027,7 @@
           "member": "second.trk",
           "case": "secondary-images"
         }
-      ],
-      "native_keyed_movie_archive_roundtrip": true
+      ]
     },
     {
       "id": "keyed-movie-2",
@@ -2169,8 +2156,6 @@
       ],
       "movie_calibration_flags": 2,
       "session_key_frames": [[0, 1, 2, 3]],
-      "native_keyed_movie_roundtrip": true,
-      "native_keyed_movie_package_roundtrip": true,
       "requirements": [
         "R02",
         "R03",
@@ -2322,8 +2307,7 @@
           "member": "second.trk",
           "case": "secondary-images"
         }
-      ],
-      "native_keyed_movie_archive_roundtrip": true
+      ]
     },
     {
       "id": "keyed-movie-3",
@@ -2452,8 +2436,6 @@
       ],
       "movie_calibration_flags": 3,
       "session_key_frames": [[0, 1, 2, 3]],
-      "native_keyed_movie_roundtrip": true,
-      "native_keyed_movie_package_roundtrip": true,
       "requirements": [
         "R02",
         "R03",
@@ -2605,8 +2587,7 @@
           "member": "second.trk",
           "case": "secondary-images"
         }
-      ],
-      "native_keyed_movie_archive_roundtrip": true
+      ]
     },
     {
       "id": "keyed-movie-4",
@@ -2735,8 +2716,6 @@
       ],
       "movie_calibration_flags": 4,
       "session_key_frames": [[0, 1, 2, 3]],
-      "native_keyed_movie_roundtrip": true,
-      "native_keyed_movie_package_roundtrip": true,
       "requirements": [
         "R02",
         "R03",
@@ -2888,8 +2867,7 @@
           "member": "second.trk",
           "case": "secondary-images"
         }
-      ],
-      "native_keyed_movie_archive_roundtrip": true
+      ]
     },
     {
       "id": "keyed-movie-5",
@@ -3018,8 +2996,6 @@
       ],
       "movie_calibration_flags": 5,
       "session_key_frames": [[0, 1, 2, 3]],
-      "native_keyed_movie_roundtrip": true,
-      "native_keyed_movie_package_roundtrip": true,
       "requirements": [
         "R02",
         "R03",
@@ -3171,8 +3147,7 @@
           "member": "second.trk",
           "case": "secondary-images"
         }
-      ],
-      "native_keyed_movie_archive_roundtrip": true
+      ]
     },
     {
       "id": "keyed-movie-6",
@@ -3301,8 +3276,6 @@
       ],
       "movie_calibration_flags": 6,
       "session_key_frames": [[0, 1, 2, 3]],
-      "native_keyed_movie_roundtrip": true,
-      "native_keyed_movie_package_roundtrip": true,
       "requirements": [
         "R02",
         "R03",
@@ -3454,12 +3427,10 @@
           "member": "second.trk",
           "case": "secondary-images"
         }
-      ],
-      "native_keyed_movie_archive_roundtrip": true
+      ]
     },
     {
       "id": "archived-movie",
-      "native_archive_group_roundtrip": true,
       "tracker_version": "6.3.5",
       "file": "archived-movie.trz",
       "local_file": "fixtures/linked-mov/archived-movie.trz",
@@ -3564,8 +3535,6 @@
         "xuggle-xuggler-server-all-5.7.0-20210422.000415-2.jar",
         "slf4j-api-1.7.30.jar"
       ],
-      "native_archive_movie_calibration_roundtrip": true,
-      "native_archive_movie_roundtrip": true,
       "project_member": "experiment.trk",
       "session_archive": true,
       "session_archive_tabs": [
@@ -3588,8 +3557,6 @@
     },
     {
       "id": "linked-mov",
-      "native_movie_package_calibration_roundtrip": true,
-      "native_movie_package_roundtrip": true,
       "tracker_version": "6.3.5",
       "file": "linked-movie.trk",
       "local_file": "fixtures/linked-mov/linked-movie.trk",
@@ -3736,7 +3703,6 @@
     },
     {
       "id": "multitab-images",
-      "native_archive_group_roundtrip": true,
       "tracker_version": "6.3.5",
       "file": "multitab-images.trz",
       "local_file": "fixtures/linked-images/multitab-images.trz",
@@ -3831,7 +3797,6 @@
       },
       "project_member": "experiment.trk",
       "session_archive": true,
-      "native_archive_image_roundtrip": true,
       "features": [
         "archive-selected-member",
         "opaque-supporting-members",
@@ -3973,7 +3938,6 @@
     },
     {
       "id": "archived-images",
-      "native_archive_image_clip_roundtrip": true,
       "tracker_version": "6.3.5",
       "file": "archived-images.trz",
       "local_file": "fixtures/linked-images/archived-images.trz",
@@ -4042,8 +4006,6 @@
       },
       "project_member": "experiment.trk",
       "session_archive": true,
-      "native_archive_image_roundtrip": true,
-      "native_paired_archive_roundtrip": true,
       "features": [
         "archive-selected-member",
         "opaque-supporting-members",
@@ -4053,10 +4015,6 @@
     },
     {
       "id": "linked-images",
-      "native_linked_image_roundtrip": true,
-      "native_linked_image_clip_roundtrip": true,
-      "native_paired_linked_roundtrip": true,
-      "native_image_package_roundtrip": true,
       "tracker_version": "6.3.5",
       "file": "linked-images.trk",
       "local_file": "fixtures/linked-images/linked-images.trk",
@@ -4164,12 +4122,12 @@
         "reason": "Tracker 6.3.5 keeps null columns for the visible mass C t,x subset; selection and one normal frame refresh fail. Not accepted round-trip evidence."
       }
     },
-    {"id": "mixed-calibration-1","native_mixed_calibration_roundtrip": true,"mixed_calibration_flags": 1,"local_file": "fixtures/mixed-calibration-1.trk","file": "mixed-calibration-1.trk","bytes": 6637,"sha256": "528ea4d862cfc4073032fa3519e92b96f4d7ae36ec75aa94ec7baf5c671112d2","tracker_version": "6.3.5","features": ["partly-fixed-calibration","nonuniform-scale","key-boundaries","java-authored-synthetic"],"requirements": ["R02","R03","R09"],"expected": "expected/mixed-calibration-1.json","session_tracks": [{"class": "org.opensourcephysics.cabrillo.tracker.CoordAxes","name": "axes"},{"class": "org.opensourcephysics.cabrillo.tracker.PointMass","name": "calibration probe"}],"provenance": "Public setters and serializers in pinned Tracker 6.3.5; two independent Java authoring runs reproduced identical bytes; baseline coordinates also checked by independent quadrant arithmetic."},
-    {"id": "mixed-calibration-2","native_mixed_calibration_roundtrip": true,"mixed_calibration_flags": 2,"local_file": "fixtures/mixed-calibration-2.trk","file": "mixed-calibration-2.trk","bytes": 6640,"sha256": "f941cec2e4a59401f1e467c26e5d3c6d8298ad881c322b06eabc68368c6500c5","tracker_version": "6.3.5","features": ["partly-fixed-calibration","nonuniform-scale","key-boundaries","java-authored-synthetic"],"requirements": ["R02","R03","R09"],"expected": "expected/mixed-calibration-2.json","session_tracks": [{"class": "org.opensourcephysics.cabrillo.tracker.CoordAxes","name": "axes"},{"class": "org.opensourcephysics.cabrillo.tracker.PointMass","name": "calibration probe"}],"provenance": "Public setters and serializers in pinned Tracker 6.3.5; two independent Java authoring runs reproduced identical bytes; baseline coordinates also checked by independent quadrant arithmetic."},
-    {"id": "mixed-calibration-3","native_mixed_calibration_roundtrip": true,"mixed_calibration_flags": 3,"local_file": "fixtures/mixed-calibration-3.trk","file": "mixed-calibration-3.trk","bytes": 6639,"sha256": "863c441f3c3d76a166053665a314d746184b59f0c3bd54c91c502e8702b3cebc","tracker_version": "6.3.5","features": ["partly-fixed-calibration","nonuniform-scale","key-boundaries","java-authored-synthetic"],"requirements": ["R02","R03","R09"],"expected": "expected/mixed-calibration-3.json","session_tracks": [{"class": "org.opensourcephysics.cabrillo.tracker.CoordAxes","name": "axes"},{"class": "org.opensourcephysics.cabrillo.tracker.PointMass","name": "calibration probe"}],"provenance": "Public setters and serializers in pinned Tracker 6.3.5; two independent Java authoring runs reproduced identical bytes; baseline coordinates also checked by independent quadrant arithmetic."},
-    {"id": "mixed-calibration-4","native_mixed_calibration_roundtrip": true,"mixed_calibration_flags": 4,"local_file": "fixtures/mixed-calibration-4.trk","file": "mixed-calibration-4.trk","bytes": 6637,"sha256": "50803e6f29e2335090f1f5abb363bb69b4999108363dcb115e4f5301061580bd","tracker_version": "6.3.5","features": ["partly-fixed-calibration","nonuniform-scale","key-boundaries","java-authored-synthetic"],"requirements": ["R02","R03","R09"],"expected": "expected/mixed-calibration-4.json","session_tracks": [{"class": "org.opensourcephysics.cabrillo.tracker.CoordAxes","name": "axes"},{"class": "org.opensourcephysics.cabrillo.tracker.PointMass","name": "calibration probe"}],"provenance": "Public setters and serializers in pinned Tracker 6.3.5; two independent Java authoring runs reproduced identical bytes; baseline coordinates also checked by independent quadrant arithmetic."},
-    {"id": "mixed-calibration-5","native_mixed_calibration_roundtrip": true,"mixed_calibration_flags": 5,"local_file": "fixtures/mixed-calibration-5.trk","file": "mixed-calibration-5.trk","bytes": 6636,"sha256": "a0ce7d5a19a3d74081867068c48fbbf4f7738668a38f08d714d69f6b95190f1c","tracker_version": "6.3.5","features": ["partly-fixed-calibration","nonuniform-scale","key-boundaries","java-authored-synthetic"],"requirements": ["R02","R03","R09"],"expected": "expected/mixed-calibration-5.json","session_tracks": [{"class": "org.opensourcephysics.cabrillo.tracker.CoordAxes","name": "axes"},{"class": "org.opensourcephysics.cabrillo.tracker.PointMass","name": "calibration probe"}],"provenance": "Public setters and serializers in pinned Tracker 6.3.5; two independent Java authoring runs reproduced identical bytes; baseline coordinates also checked by independent quadrant arithmetic."},
-    {"id": "mixed-calibration-6","native_mixed_calibration_roundtrip": true,"mixed_calibration_flags": 6,"local_file": "fixtures/mixed-calibration-6.trk","file": "mixed-calibration-6.trk","bytes": 6639,"sha256": "6a5146b0d61a90c7fd356d96adef201d82cc4b94c62e2d85f64fdb0518b97190","tracker_version": "6.3.5","features": ["partly-fixed-calibration","nonuniform-scale","key-boundaries","java-authored-synthetic"],"requirements": ["R02","R03","R09"],"expected": "expected/mixed-calibration-6.json","session_tracks": [{"class": "org.opensourcephysics.cabrillo.tracker.CoordAxes","name": "axes"},{"class": "org.opensourcephysics.cabrillo.tracker.PointMass","name": "calibration probe"}],"provenance": "Public setters and serializers in pinned Tracker 6.3.5; two independent Java authoring runs reproduced identical bytes; baseline coordinates also checked by independent quadrant arithmetic."},
+    {"id": "mixed-calibration-1","mixed_calibration_flags": 1,"local_file": "fixtures/mixed-calibration-1.trk","file": "mixed-calibration-1.trk","bytes": 6637,"sha256": "528ea4d862cfc4073032fa3519e92b96f4d7ae36ec75aa94ec7baf5c671112d2","tracker_version": "6.3.5","features": ["partly-fixed-calibration","nonuniform-scale","key-boundaries","java-authored-synthetic"],"requirements": ["R02","R03","R09"],"expected": "expected/mixed-calibration-1.json","session_tracks": [{"class": "org.opensourcephysics.cabrillo.tracker.CoordAxes","name": "axes"},{"class": "org.opensourcephysics.cabrillo.tracker.PointMass","name": "calibration probe"}],"provenance": "Public setters and serializers in pinned Tracker 6.3.5; two independent Java authoring runs reproduced identical bytes; baseline coordinates also checked by independent quadrant arithmetic."},
+    {"id": "mixed-calibration-2","mixed_calibration_flags": 2,"local_file": "fixtures/mixed-calibration-2.trk","file": "mixed-calibration-2.trk","bytes": 6640,"sha256": "f941cec2e4a59401f1e467c26e5d3c6d8298ad881c322b06eabc68368c6500c5","tracker_version": "6.3.5","features": ["partly-fixed-calibration","nonuniform-scale","key-boundaries","java-authored-synthetic"],"requirements": ["R02","R03","R09"],"expected": "expected/mixed-calibration-2.json","session_tracks": [{"class": "org.opensourcephysics.cabrillo.tracker.CoordAxes","name": "axes"},{"class": "org.opensourcephysics.cabrillo.tracker.PointMass","name": "calibration probe"}],"provenance": "Public setters and serializers in pinned Tracker 6.3.5; two independent Java authoring runs reproduced identical bytes; baseline coordinates also checked by independent quadrant arithmetic."},
+    {"id": "mixed-calibration-3","mixed_calibration_flags": 3,"local_file": "fixtures/mixed-calibration-3.trk","file": "mixed-calibration-3.trk","bytes": 6639,"sha256": "863c441f3c3d76a166053665a314d746184b59f0c3bd54c91c502e8702b3cebc","tracker_version": "6.3.5","features": ["partly-fixed-calibration","nonuniform-scale","key-boundaries","java-authored-synthetic"],"requirements": ["R02","R03","R09"],"expected": "expected/mixed-calibration-3.json","session_tracks": [{"class": "org.opensourcephysics.cabrillo.tracker.CoordAxes","name": "axes"},{"class": "org.opensourcephysics.cabrillo.tracker.PointMass","name": "calibration probe"}],"provenance": "Public setters and serializers in pinned Tracker 6.3.5; two independent Java authoring runs reproduced identical bytes; baseline coordinates also checked by independent quadrant arithmetic."},
+    {"id": "mixed-calibration-4","mixed_calibration_flags": 4,"local_file": "fixtures/mixed-calibration-4.trk","file": "mixed-calibration-4.trk","bytes": 6637,"sha256": "50803e6f29e2335090f1f5abb363bb69b4999108363dcb115e4f5301061580bd","tracker_version": "6.3.5","features": ["partly-fixed-calibration","nonuniform-scale","key-boundaries","java-authored-synthetic"],"requirements": ["R02","R03","R09"],"expected": "expected/mixed-calibration-4.json","session_tracks": [{"class": "org.opensourcephysics.cabrillo.tracker.CoordAxes","name": "axes"},{"class": "org.opensourcephysics.cabrillo.tracker.PointMass","name": "calibration probe"}],"provenance": "Public setters and serializers in pinned Tracker 6.3.5; two independent Java authoring runs reproduced identical bytes; baseline coordinates also checked by independent quadrant arithmetic."},
+    {"id": "mixed-calibration-5","mixed_calibration_flags": 5,"local_file": "fixtures/mixed-calibration-5.trk","file": "mixed-calibration-5.trk","bytes": 6636,"sha256": "a0ce7d5a19a3d74081867068c48fbbf4f7738668a38f08d714d69f6b95190f1c","tracker_version": "6.3.5","features": ["partly-fixed-calibration","nonuniform-scale","key-boundaries","java-authored-synthetic"],"requirements": ["R02","R03","R09"],"expected": "expected/mixed-calibration-5.json","session_tracks": [{"class": "org.opensourcephysics.cabrillo.tracker.CoordAxes","name": "axes"},{"class": "org.opensourcephysics.cabrillo.tracker.PointMass","name": "calibration probe"}],"provenance": "Public setters and serializers in pinned Tracker 6.3.5; two independent Java authoring runs reproduced identical bytes; baseline coordinates also checked by independent quadrant arithmetic."},
+    {"id": "mixed-calibration-6","mixed_calibration_flags": 6,"local_file": "fixtures/mixed-calibration-6.trk","file": "mixed-calibration-6.trk","bytes": 6639,"sha256": "6a5146b0d61a90c7fd356d96adef201d82cc4b94c62e2d85f64fdb0518b97190","tracker_version": "6.3.5","features": ["partly-fixed-calibration","nonuniform-scale","key-boundaries","java-authored-synthetic"],"requirements": ["R02","R03","R09"],"expected": "expected/mixed-calibration-6.json","session_tracks": [{"class": "org.opensourcephysics.cabrillo.tracker.CoordAxes","name": "axes"},{"class": "org.opensourcephysics.cabrillo.tracker.PointMass","name": "calibration probe"}],"provenance": "Public setters and serializers in pinned Tracker 6.3.5; two independent Java authoring runs reproduced identical bytes; baseline coordinates also checked by independent quadrant arithmetic."},
     {
       "tracker_version": "6.3.5",
       "expected": "expected/table-owners.json",
@@ -4230,7 +4188,6 @@
     },
     {
       "id": "table-default-format-owners",
-      "native_delete_table_roundtrip": true,
       "file": "table-default-format-owners.trk",
       "local_file": "fixtures/table-default-format-owners.trk",
       "sha256": "4708ef79a46e0c93d63d8edcf084ad0b5d9d322cb251786a905c58c954c70e17",
@@ -4373,8 +4330,6 @@
     },
     {
       "id": "plot-guests",
-      "native_plot_name_roundtrip": true,
-      "native_delete_plot_roundtrip": true,
       "file": "plot-guests.trk",
       "local_file": "fixtures/plot-guests.trk",
       "sha256": "886eb2b29a14ed511029e03237a15fb65ce691d70aeed40ce0820e0b75a8b709",
@@ -4419,15 +4374,6 @@
     {
       "id": "protractor",
       "native_reference_index": "expected/protractor-references.json",
-      "native_name_roundtrip": true,
-      "native_mass_roundtrip": true,
-      "native_mass_unit_roundtrip": true,
-      "native_time_unit_roundtrip": true,
-      "native_clip_timing_roundtrip": true,
-      "native_create_mass_roundtrip": true,
-      "native_delete_mass_roundtrip": true,
-      "native_delete_selected_mass_roundtrip": true,
-      "native_mark_roundtrip": true,
       "session_names": {
         "selected_track": "mass B",
         "view_tracks": [["mass B", null], [null, "mass B"], [null, null], [null, null]],
@@ -4480,13 +4426,6 @@
     },
     {
       "id": "independent-vectors",
-      "native_create_vector_roundtrip": true,
-      "native_delete_vector_roundtrip": true,
-      "native_vector_name_roundtrip": true,
-      "native_vector_roundtrip": true,
-      "native_clip_roundtrip": true,
-      "native_calibration_roundtrip": true,
-      "native_length_unit_roundtrip": true,
       "session_default_length_unit": "m",
       "local_file": "fixtures/independent-vectors.trk",
       "file": "independent-vectors.trk",
@@ -4524,7 +4463,6 @@
     },
     {
       "id": "keyed-calibration",
-      "native_keyed_calibration_roundtrip": true,
       "local_file": "fixtures/keyed-calibration.trk",
       "file": "keyed-calibration.trk",
       "bytes": 6638,
@@ -4599,7 +4537,6 @@
     },
     {
       "id": "empty-units",
-      "native_mass_roundtrip": true,
       "local_file": "fixtures/empty-units.trk",
       "file": "empty-units.trk",
       "bytes": 4943,
@@ -4657,7 +4594,6 @@
     },
     {
       "id": "center-of-mass",
-      "native_center_name_roundtrip": true,
       "local_file": "fixtures/center-of-mass.trk",
       "file": "center-of-mass.trk",
       "bytes": 7798,
@@ -4806,7 +4742,6 @@
     },
     {
       "id": "attachments",
-      "native_attachment_name_roundtrip": true,
       "file": "attachments.trk",
       "local_file": "fixtures/attachments.trk",
       "sha256": "8d0c1d73dee56351ddaf5e56dd7463039be2981afadc1494f9e4e22d2a11fcd3",
@@ -5047,7 +4982,6 @@
     },
     {
       "id": "model-dependencies",
-      "native_model_name_roundtrip": true,
       "file": "model-dependencies.trk",
       "local_file": "fixtures/model-dependencies.trk",
       "sha256": "fad9b0f4dff4f4f8d3e755f0f5ba0fc3353a19c03055d7e6a67eaa88656d26dc",
@@ -5232,9 +5166,6 @@
     },
     {
       "id": "linked-movie",
-      "native_linked_movie_calibration_roundtrip": true,
-      "native_linked_movie_roundtrip": true,
-      "native_linked_movie_clip_roundtrip": true,
       "tracker_version": "6.3.5",
       "file": "linked-movie.trk",
       "local_file": "fixtures/linked-movie/linked-movie.trk",
@@ -5480,7 +5411,6 @@
           }
         ]
       },
-      "native_media_vector_roundtrip": true,
       "media_vector_kind": "images",
       "features": [
         "independent-vectors",
@@ -5760,7 +5690,6 @@
       "vector_calibration_flags": 0,
       "session_archive": true,
       "project_member": "experiment.trk",
-      "native_media_vector_archive_roundtrip": true,
       "session_archive_tabs": [
         {
           "member": "experiment.trk",
@@ -5912,7 +5841,6 @@
           }
         ]
       },
-      "native_media_vector_roundtrip": true,
       "media_vector_kind": "images",
       "features": [
         "independent-vectors",
@@ -6192,7 +6120,6 @@
       "vector_calibration_flags": 1,
       "session_archive": true,
       "project_member": "experiment.trk",
-      "native_media_vector_archive_roundtrip": true,
       "session_archive_tabs": [
         {
           "member": "experiment.trk",
@@ -6344,7 +6271,6 @@
           }
         ]
       },
-      "native_media_vector_roundtrip": true,
       "media_vector_kind": "images",
       "features": [
         "independent-vectors",
@@ -6624,7 +6550,6 @@
       "vector_calibration_flags": 2,
       "session_archive": true,
       "project_member": "experiment.trk",
-      "native_media_vector_archive_roundtrip": true,
       "session_archive_tabs": [
         {
           "member": "experiment.trk",
@@ -6776,7 +6701,6 @@
           }
         ]
       },
-      "native_media_vector_roundtrip": true,
       "media_vector_kind": "images",
       "features": [
         "independent-vectors",
@@ -7056,7 +6980,6 @@
       "vector_calibration_flags": 3,
       "session_archive": true,
       "project_member": "experiment.trk",
-      "native_media_vector_archive_roundtrip": true,
       "session_archive_tabs": [
         {
           "member": "experiment.trk",
@@ -7208,7 +7131,6 @@
           }
         ]
       },
-      "native_media_vector_roundtrip": true,
       "media_vector_kind": "images",
       "features": [
         "independent-vectors",
@@ -7488,7 +7410,6 @@
       "vector_calibration_flags": 4,
       "session_archive": true,
       "project_member": "experiment.trk",
-      "native_media_vector_archive_roundtrip": true,
       "session_archive_tabs": [
         {
           "member": "experiment.trk",
@@ -7640,7 +7561,6 @@
           }
         ]
       },
-      "native_media_vector_roundtrip": true,
       "media_vector_kind": "images",
       "features": [
         "independent-vectors",
@@ -7920,7 +7840,6 @@
       "vector_calibration_flags": 5,
       "session_archive": true,
       "project_member": "experiment.trk",
-      "native_media_vector_archive_roundtrip": true,
       "session_archive_tabs": [
         {
           "member": "experiment.trk",
@@ -8072,7 +7991,6 @@
           }
         ]
       },
-      "native_media_vector_roundtrip": true,
       "media_vector_kind": "images",
       "features": [
         "independent-vectors",
@@ -8352,7 +8270,6 @@
       "vector_calibration_flags": 6,
       "session_archive": true,
       "project_member": "experiment.trk",
-      "native_media_vector_archive_roundtrip": true,
       "session_archive_tabs": [
         {
           "member": "experiment.trk",
@@ -8500,7 +8417,6 @@
         "varying-calibration",
         "partly-fixed-calibration"
       ],
-      "native_media_vector_roundtrip": true,
       "media_vector_kind": "movie",
       "requirements": [
         "R02",
@@ -8756,7 +8672,6 @@
       "vector_calibration_flags": 0,
       "session_archive": true,
       "project_member": "experiment.trk",
-      "native_media_vector_archive_roundtrip": true,
       "session_archive_tabs": [
         {
           "member": "experiment.trk",
@@ -8904,7 +8819,6 @@
         "varying-calibration",
         "partly-fixed-calibration"
       ],
-      "native_media_vector_roundtrip": true,
       "media_vector_kind": "movie",
       "requirements": [
         "R02",
@@ -9160,7 +9074,6 @@
       "vector_calibration_flags": 1,
       "session_archive": true,
       "project_member": "experiment.trk",
-      "native_media_vector_archive_roundtrip": true,
       "session_archive_tabs": [
         {
           "member": "experiment.trk",
@@ -9308,7 +9221,6 @@
         "varying-calibration",
         "partly-fixed-calibration"
       ],
-      "native_media_vector_roundtrip": true,
       "media_vector_kind": "movie",
       "requirements": [
         "R02",
@@ -9564,7 +9476,6 @@
       "vector_calibration_flags": 2,
       "session_archive": true,
       "project_member": "experiment.trk",
-      "native_media_vector_archive_roundtrip": true,
       "session_archive_tabs": [
         {
           "member": "experiment.trk",
@@ -9712,7 +9623,6 @@
         "varying-calibration",
         "partly-fixed-calibration"
       ],
-      "native_media_vector_roundtrip": true,
       "media_vector_kind": "movie",
       "requirements": [
         "R02",
@@ -9968,7 +9878,6 @@
       "vector_calibration_flags": 3,
       "session_archive": true,
       "project_member": "experiment.trk",
-      "native_media_vector_archive_roundtrip": true,
       "session_archive_tabs": [
         {
           "member": "experiment.trk",
@@ -10116,7 +10025,6 @@
         "varying-calibration",
         "partly-fixed-calibration"
       ],
-      "native_media_vector_roundtrip": true,
       "media_vector_kind": "movie",
       "requirements": [
         "R02",
@@ -10372,7 +10280,6 @@
       "vector_calibration_flags": 4,
       "session_archive": true,
       "project_member": "experiment.trk",
-      "native_media_vector_archive_roundtrip": true,
       "session_archive_tabs": [
         {
           "member": "experiment.trk",
@@ -10520,7 +10427,6 @@
         "varying-calibration",
         "partly-fixed-calibration"
       ],
-      "native_media_vector_roundtrip": true,
       "media_vector_kind": "movie",
       "requirements": [
         "R02",
@@ -10776,7 +10682,6 @@
       "vector_calibration_flags": 5,
       "session_archive": true,
       "project_member": "experiment.trk",
-      "native_media_vector_archive_roundtrip": true,
       "session_archive_tabs": [
         {
           "member": "experiment.trk",
@@ -10924,7 +10829,6 @@
         "varying-calibration",
         "partly-fixed-calibration"
       ],
-      "native_media_vector_roundtrip": true,
       "media_vector_kind": "movie",
       "requirements": [
         "R02",
@@ -11180,7 +11084,6 @@
       "vector_calibration_flags": 6,
       "session_archive": true,
       "project_member": "experiment.trk",
-      "native_media_vector_archive_roundtrip": true,
       "session_archive_tabs": [
         {
           "member": "experiment.trk",

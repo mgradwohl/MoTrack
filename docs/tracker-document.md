@@ -14,17 +14,22 @@ used B1's composition until B2.4b. B2.4a is implemented ([PR #409](https://githu
 is the index-based façade over the commands, sessions and archive members hold typed baselines and owner-held
 revisions, and index-based consumers read the cached legacy view; export and native files keep their bytes
 ([as built](#as-built-in-b24a)). B2.4a's follow-up is implemented ([PR #428](https://github.com/mgradwohl/MoTrack/pull/428)): a document stores no track order, and
-the track list follows the export order ([as built](#implementation-slices-follow-up)). B2.4b is implemented ([PR #437](https://github.com/mgradwohl/MoTrack/pull/437)): production export is the descriptor composition, and B1's composition is only the required comparison
+the track list follows the export order ([as built](#implementation-slices-follow-up)). B2.4b is implemented ([PR #437](https://github.com/mgradwohl/MoTrack/pull/437)): production export is the descriptor composition, and B1's composition was only a comparison until #473
 ([as built](#implementation-slices-b24b)). B2.5 is implemented ([PR #499](https://github.com/mgradwohl/MoTrack/pull/499)): every native save writes version 7
 ([`native_document.hpp`](../src/native_document.hpp), [format](native-format.md#version-7)), versions 1–6 open as
-before, and the corpus round trip checks the native route ([as built](#as-built-in-b25)). The sections below describe
+before ([as built](#as-built-in-b25)). The sections below describe
 the intended behavior
 and name the existing code each part replaces. B3
 then moves the track list, selection and inspector to identities and deletes
-`LegacyProject` and the legacy writer; B4 makes O3–O8 required checks. Wave 2 families build on this model and
+`LegacyProject` and the legacy writer; B4's gates are the [oracles that stay](migration-plan.md#acceptance-oracles). Wave 2 families build on this model and
 on the [dependency graph](dependency-graph.md) (C0), which the typed document builds and the commands maintain.
 
-The wave-1 exit gate holds after every slice: the 237 edited actual-Tracker cases, all native migrations,
+**Checks that are gone.** [#473](https://github.com/mgradwohl/MoTrack/issues/473) removed the checks of written Tracker
+files: the corpus `roundtrip`, its native route, `compose-check`, and the observer that compared the two compositions.
+The sections below still name them where they describe how a slice was accepted. `native-check` and `resave-check`
+([description](../tests/corpus/README.md#run-the-checks)) replace them for reading and `.motrack`.
+
+The wave-1 exit gate holds after every slice: `native-check` with every edit, all native migrations,
 paired save and recovery, and the workspace tests pass. B2 intends no user-visible change except the
 persistent export note of [#317](https://github.com/mgradwohl/MoTrack/issues/317) and opening, rather than
 refusing, native files whose preserved source the current reader cannot read.
@@ -582,8 +587,8 @@ something the sections above leave open, or differs from them:
   duration that is not positive, a source that does not parse, a binding ordinal out of range) left the application
   with that writer, which the tests keep to build inputs of versions 1–6 (`tests/native_version5.hpp`). The check of
   bindings kept for B1's writers is still reachable and stays in the version-7 writer.
-- **Native route.** The corpus probe checks it at every export, with or without Java: export, save as version 7 beside
-  the native file, reopen, require the same typed state, export again and compare the bytes or the refusal.
+- **Corpus.** `native-check` saves every case and every edit as version 7, opens it again and requires the same typed
+  state and the same original bytes. (Until #473, the probe also compared the export before and after it.)
 
 ## 4. Threading
 
@@ -741,20 +746,16 @@ B2.4b and B2.5)
     file's own media route. CI runs every saved
     file and a sample of the modified copies that covers each edit, source variant and media route;
     `MOTRACK_ALL_LIVE_EDITS=1` runs them all.
-    `TrackerCompose.UnobservedProductionExportIsNotB1s` fails if production composes with B1.
   - Production runs one composition and no comparison at run time: the comparison is a test, as this slice says.
     What protects a save is in the production path itself: the admission checks, O8 on every render and the typed
     reimport of the output against the intended state.
-  - The comparison runs wherever an observer is installed (`detail::setCompositionObserver`): `motrack_tests`
-    installs it for the whole binary and fails on a different decision or different bytes, on all three CI
-    platforms; `corpus.py compose-check`, now a step of the CI build on all three platforms, and `roundtrip` (Linux,
-    with Java) do the same for every corpus scenario and export through the probe.
+  - Until #473, an observer compared both compositions in all of `motrack_tests`, in `corpus.py compose-check` and in
+    `roundtrip`. `TrackerCompose.LiveDocumentsWhoseValuesReturnExportAsB1Does` still compares them directly.
   - One use of B1's composition remains in production: a document without known associations, which the descriptor
     composition refuses whatever it holds, is refused with the message B1's composition gives, so the wording users
     see did not change. Nothing B1 composes is written. B3 replaces it with the descriptor composition's message.
   - `renderTrackerProject` and `writeTrackerProject`, which take the reduced model and which only tests call, stay
-    B1's composition, compared under the observer with the descriptor composition of the document the model converts
-    to. B3 deletes them with `LegacyProject`.
+    B1's composition. B3 deletes them with `LegacyProject`.
 
 **B2.5 — Native version 7** (after B2.4a, parallel with B2.4b; its codec needs only B2.1)
 - Content: the v7 reader and writer for standalone documents and groups, `readerRevision` and `base` handling,

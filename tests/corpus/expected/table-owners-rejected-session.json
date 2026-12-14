@@ -1,6 +1,5 @@
 {
   "id": "table-owners",
-  "native_delete_table_roundtrip": true,
   "file": "table-owners.trk",
   "local_file": "fixtures/table-owners.trk",
   "sha256": "854dcf2e4468a60f4c5e6fd21c929c6b1c6bc6aa519f92e64cb424d25dba939d",

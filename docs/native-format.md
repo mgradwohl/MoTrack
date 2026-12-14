@@ -168,9 +168,8 @@ names the reason on every open. A native save keeps the source bytes, which then
 Every standard output below (linked `.trk`, existing and portable archives, paired saves) composes its edits from
 the typed document through the field descriptors (`composeTrackerExport`, since B2.4b, [PR #437](https://github.com/mgradwohl/MoTrack/pull/437)) and then runs the
 admission checks, the last being a typed reimport of the output. The earlier composition, which diffed the reduced
-model against a fresh import of the source (B1), no longer writes anything: tests and the corpus tools compose every
-export both ways and fail on a different decision or different bytes, and it still words the refusal of a document
-without known associations. B3 deletes it. The accepted edits, the refusals and their messages, and the exported
+model against a fresh import of the source (B1), no longer writes anything. It still words the refusal of a document
+without known associations. #470 deletes both. The accepted edits, the refusals and their messages, and the exported
 bytes are unchanged.
 
 ### Tracker reading revisions
@@ -1698,8 +1697,8 @@ it cannot be taken for a reduced model even by a reader that ignored the version
 readable by earlier builds; keep the Tracker file of a pair, which every build and Tracker open.
 
 Golden files under [`tests/fixtures/native`](../tests/fixtures/README.md) pin how versions 1–7 open, and
-`NativeDocument.*`, `LegacyViewParity.Native*` and the corpus round trip's native route (every export equals the
-export after a version-7 save and reopen) cover the rules above.
+`NativeDocument.*`, `LegacyViewParity.Native*` and `native-check` (every corpus case and edit, saved and opened again)
+cover the rules above.
 
 ## Version 8 (design, not implemented)
 

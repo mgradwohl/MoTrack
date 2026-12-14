@@ -625,9 +625,10 @@ TEST(NativeDocument, EveryDescriptorFieldOfEveryFamilyRoundTripsExactly)
     using motrack::model::sameValue;
     using motrack::model::setFieldValue;
     std::size_t checked = 0;
-    for (const auto family :
-         {Family::Panel, Family::Clip, Family::Video, Family::ClipControl, Family::Coordinates, Family::PointMass, Family::Vector})
+    // Every family before Unknown, the last one, so that a new family is checked without a change here.
+    for (std::uint8_t index = 0; index < static_cast<std::uint8_t>(Family::Unknown); ++index)
     {
+        const auto family = static_cast<Family>(index);
         SCOPED_TRACE(std::string(motrack::model::familyName(family)));
         const auto descriptors = motrack::model::fieldDescriptors(family);
         ASSERT_FALSE(descriptors.empty());
@@ -873,6 +874,70 @@ TEST(NativeDocument, ListsTheTracksOfTheFileFirstAndThenCreatedOnesInTheOrderOfT
     const auto path = temporary.filePath("order.motrack");
     motrack::writeWorkspaceDocument(path, document);
     check(motrack::readWorkspaceDocument(path).project);
+}
+
+TEST(NativeDocument, KeepsATrackOfEveryTrackerClassThroughAnEditAndAReopenWithoutTheOriginal)
+{
+    // Every class that Tracker 6.3.5 saves in `tracks`, besides the point mass, vector and axes that baseline.trk has,
+    // and one that no Tracker has. MoTrack does not model them yet: it must show them by name and keep all they say.
+    constexpr std::array CLASSES{"AnalyticParticle",
+                                 "Calibration",
+                                 "CenterOfMass",
+                                 "CircleFitter",
+                                 "DynamicParticle",
+                                 "DynamicParticlePolar",
+                                 "DynamicSystem",
+                                 "LineProfile",
+                                 "OffsetOrigin",
+                                 "ParticleDataTrack",
+                                 "PerspectiveTrack",
+                                 "Protractor",
+                                 "RGBRegion",
+                                 "TapeMeasure",
+                                 "VectorSum",
+                                 "FutureTrack"};
+    const QByteArray start = R"(<property name="tracks" type="collection" class="java.util.ArrayList">)";
+    auto xml = readBytes(fixture("native/baseline.trk"));
+    ASSERT_EQ(xml.count(start), 1);
+    // One property on each line, as Tracker writes them and its reader needs them.
+    const auto item = [](const std::string& name)
+    {
+        return QString(R"(
+        <property name="item" type="object">
+            <object class="org.opensourcephysics.cabrillo.tracker.%1">
+                <property name="name" type="string">the %1</property>
+                <property name="only_in_%1" type="double">1.25</property>
+            </object>
+        </property>)")
+            .arg(QString::fromStdString(name))
+            .toUtf8();
+    };
+    QByteArray tracks;
+    for (const std::string name : CLASSES)
+    {
+        tracks += item(name);
+    }
+    xml.insert(xml.indexOf(start) + start.size(), tracks);
+    const QTemporaryDir temporary;
+    const auto input = temporary.filePath("classes.trk");
+    const auto native = temporary.filePath("classes.motrack");
+    ASSERT_TRUE(writeBytes(input, xml));
+    auto document = motrack::importTrackerDocument(input);
+    document.project = withMark(document.project, "mass A", 1, Mark{.x = 111.0, .y = 79.0});
+    motrack::writeWorkspaceDocument(native, document);
+    ASSERT_TRUE(QFile::remove(input));
+    const auto reopened = motrack::readWorkspaceDocument(native);
+    EXPECT_EQ(reopened.project, document.project);
+    ASSERT_TRUE(reopened.project.baseline());
+    EXPECT_EQ(reopened.project.baseline()->bytes(), xml.toStdString());
+    for (const std::string name : CLASSES)
+    {
+        SCOPED_TRACE(name);
+        const auto& object = named(reopened.project, std::string("the ").append(name));
+        EXPECT_EQ(object.className, std::string("org.opensourcephysics.cabrillo.tracker.").append(name));
+        EXPECT_TRUE(object.binding);
+        EXPECT_EQ(object.state, ObjectState::Live);
+    }
 }
 
 TEST(NativeDocument, LockedAxesStayLockedAfterImportAndReopen)

@@ -17,25 +17,6 @@ import corpus_native as native
 TOLERANCE = {"absolute": 1e-9, "relative": 1e-9}
 
 
-def edit_of(case, mode):
-    """The edit that a round-trip export makes: the same one for each way of writing a Tracker file."""
-    if mode.startswith("media-vectors-"):
-        return "media-vectors-" + mode.split("-", 4)[4]
-    if "-movie-tracks-" in mode:
-        return "movie-tracks-" + mode.split("-movie-tracks-")[1]
-    if mode in {"archive-group-forward", "archive-group-reverse"}:
-        return "archive-group" if mode.endswith("forward") else mode
-    if mode.endswith("-movie-keyed-calibration"):
-        return "media-keyed-calibration"
-    if mode.endswith("-movie-calibration"):
-        return "media-calibration"
-    if mode == "packaged-image-clip" or ("image-clip" in mode or "movie-clip" in mode) and mode.endswith("-single"):
-        return "media-clip-single"
-    if mode.endswith(("image-clip", "movie-clip")):
-        return "media-clip"
-    return "media" if mode.endswith(("-images", "-movie")) else mode
-
-
 class NativeCheckTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -44,13 +25,10 @@ class NativeCheckTests(unittest.TestCase):
         self.manifest = corpus.load_manifest()
         self.by_id = {case["id"]: case for case in self.manifest["cases"]}
 
-    def test_every_edit_of_the_round_trip_is_checked(self):
-        # Until the round trip goes, its table proves that native-check leaves out no edit of any case.
-        exports = {}
-        for case, mode in corpus.roundtrip_cases(self.manifest):
-            exports.setdefault(case["id"], set()).add(edit_of(case["id"], mode))
-        self.assertEqual({case: set(edits) for case, edits in native.NATIVE_EDITS.items()}, exports)
+    def test_the_table_of_edits_cannot_lose_one_unnoticed(self):
+        # 152 is what the removed round trip with Tracker exported (#473). A new edit or case raises the number.
         self.assertTrue(all(len(edits) == len(set(edits)) for edits in native.NATIVE_EDITS.values()))
+        self.assertEqual(sum(map(len, native.NATIVE_EDITS.values())), 152)
 
     def test_every_edit_has_expected_values_that_differ_from_the_original(self):
         # A snapped vector's raw value and a renamed center are in the project's values too; nothing may stay as it was.
