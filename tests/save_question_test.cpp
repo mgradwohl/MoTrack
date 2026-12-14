@@ -4,6 +4,7 @@
 #include "filesystem_path.hpp"
 #include "inspector_input.hpp"
 #include "main_window.hpp"
+#include "protected_originals.hpp"
 #include "reduced_documents.hpp"
 #include "session_files.hpp"
 #include "workspace_context.hpp"
@@ -18,6 +19,7 @@
 #include <QMessageBox>
 #include <QPointer>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QStatusBar>
 #include <QTabWidget>
@@ -26,8 +28,10 @@
 #include <QTimer>
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <system_error>
 #include <utility>
@@ -494,6 +498,38 @@ TEST_F(SaveOverOpenProject, AProjectThatIsJustBeingOpenedCountsToo)
         EXPECT_EQ(bytes(path("native.motrack")), kept);
     }
     EXPECT_TRUE(view()->saveWorkspace(path("native.motrack"), true));
+}
+
+/// Runs once on the save thread, when the writer looks at the file before it replaces it.
+std::function<void()> beforeReplacement;
+
+TEST_F(SaveOverOpenProject, NobodyBeginsToOpenTheFileWhileItIsReplaced)
+{
+    const auto file = path("new.motrack");
+    ASSERT_TRUE(QFile::copy(path("native.motrack"), file));
+    std::future<void> opened;
+    auto waited = std::future_status::ready;
+    beforeReplacement = [&]
+    {
+        opened = std::async(std::launch::async, [&] { const motrack::OpeningFile opening(m_Context->session().files(), file); });
+        waited = opened.wait_for(std::chrono::milliseconds(50));
+    };
+    const auto cleanup = qScopeGuard(
+        []
+        {
+            motrack::detail::setProtectionObserver(nullptr);
+            beforeReplacement = nullptr;
+        });
+    motrack::detail::setProtectionObserver(
+        [](motrack::detail::ProtectionStep step, const QString& checked)
+        {
+            if (step == motrack::detail::ProtectionStep::Checking && QFileInfo(checked).fileName() == "new.motrack" && beforeReplacement)
+                std::exchange(beforeReplacement, nullptr)();
+        });
+    EXPECT_TRUE(view()->saveWorkspace(file, true));
+    ASSERT_TRUE(opened.valid());
+    EXPECT_EQ(waited, std::future_status::timeout);
+    opened.get(); // It only had to wait.
 }
 
 TEST_F(SaveOverOpenProject, TheFirstSaveOfAnImportAsksToo)

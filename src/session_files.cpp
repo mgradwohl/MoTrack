@@ -282,6 +282,10 @@ SessionFile SessionFiles::check(const QString& path, const std::atomic_bool* can
 std::optional<FileUser> SessionFiles::otherUser(const QString& path, const QUuid& source) const
 {
     const auto place = detail::filePlace(path);
+    if (place.isEmpty())
+    {
+        return std::nullopt; // Nobody can say which file it is, and then the save fails anyway.
+    }
     // Without the lock, as in `check`. Both at once, because an opened file moves from one to the other.
     const auto [sources, openings] = [&]
     {
