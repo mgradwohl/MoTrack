@@ -468,8 +468,9 @@ TEST(WorkspaceTabset, NativeMembersWithResetTrackerLinksOpenWithTheirNotice)
     ASSERT_TRUE(openTabset(window, set, 2));
     auto* box = problems(window);
     ASSERT_NE(box, nullptr);
-    EXPECT_TRUE(box->text().contains("cannot be saved as Tracker files")) << box->text().toStdString();
-    EXPECT_TRUE(box->informativeText().contains("stale.motrack: Tracker export unavailable")) << box->informativeText().toStdString();
+    EXPECT_EQ(box->text(), "Opened tabset set.trk.");
+    EXPECT_TRUE(box->informativeText().contains("stale.motrack: The links to this project's Tracker tracks"))
+        << box->informativeText().toStdString();
     dismiss(window, box);
     // The selected first experiment's view shows B1's persistent note too.
     const auto* view = tabs(window)->currentWidget();
@@ -519,7 +520,7 @@ TEST(WorkspaceTabset, AnArchiveMemberEntryOpensThatExperimentAlone)
         // The member stays editable. Its edit is saved in a .motrack file, with the whole archive.
         ASSERT_TRUE(editMass(window, 17));
         ASSERT_TRUE(session.isModified(group));
-        const motrack::test::AcceptOfferedNames names;
+        motrack::test::AcceptOfferedNames names;
         ASSERT_TRUE(window.saveAll());
         EXPECT_EQ(names.names, QStringList{"group.motrack"});
         EXPECT_FALSE(session.isModified(group));

@@ -1,7 +1,6 @@
 #pragma once
 
 #include "missing_data.hpp"
-#include "paired_save.hpp"
 #include "protected_originals.hpp"
 #include "workspace_document.hpp"
 
@@ -32,18 +31,13 @@ class LostDataText
     /// The short notice of an open project with damage (`hasDamage`) or a protected original; empty without either.
     [[nodiscard]] static QString notice(const WorkspaceDocument& document);
     /// The paragraphs that explain an open project's damage: what was lost, the hidden tracks, the checksum, the
-    /// protected original and Tracker export. Built from the document as it is now. `newNameRequired`: the project has no
+    /// protected original. Built from the document as it is now. `newNameRequired`: the project has no
     /// save path yet, so Save asks for one; after Save As it saves there, and only the original stays protected.
     [[nodiscard]] static QStringList summary(const WorkspaceDocument& document, bool newNameRequired);
 
     /// Why a write to `path` was refused (ProtectedDestinationError): it is, or could be, the original of a damaged
     /// project that is open. Says how to save instead; never `Different`.
     [[nodiscard]] static QString refusedDestination(DestinationCheck reason, const QString& path);
-    /// Why a Tracker file of a damaged project is not written (DamagedProjectExportError).
-    [[nodiscard]] static QString damagedExport();
-    /// Why a paired save wrote nothing because of damage or a protected original; empty for any other result.
-    [[nodiscard]] static QString pairedRefusal(const PairedSaveResult& result);
-
     static constexpr qsizetype MAX_LISTED = 20;
 };
 

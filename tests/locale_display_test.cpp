@@ -432,8 +432,13 @@ TEST(WorkspaceLocale, ExportsAndSavesTheSameBytesInEveryLocale)
             ASSERT_NE(plot, nullptr);
             ASSERT_TRUE(window.saveMeasurements(directory + "/measurements.csv"));
             const auto series = plot->csv();
-            ASSERT_TRUE(window.saveTrackerProject(directory + "/experiment.trk")) << window.statusBar()->currentMessage().toStdString();
-            ASSERT_TRUE(window.saveWorkspace(directory + "/native.motrack"));
+            const auto native = directory + "/native.motrack";
+            ASSERT_TRUE(window.saveWorkspace(native)) << window.statusBar()->currentMessage().toStdString();
+            const auto project = motrack::test::reduced(motrack::readWorkspaceDocument(native).project);
+            EXPECT_EQ(project.pointMasses.at(0).mass, 2.5);
+            ASSERT_TRUE(project.calibration && !project.calibration->keyframes.empty());
+            EXPECT_DOUBLE_EQ(project.calibration->keyframes.front().scaleX, 0.8);
+            EXPECT_DOUBLE_EQ(project.calibration->keyframes.front().scaleY, 1.6);
             auto& files = saved[language];
             files["plot.csv"] = QByteArray::fromStdString(series);
             for (const auto& name : QDir(directory).entryList(QDir::Files))
@@ -445,8 +450,7 @@ TEST(WorkspaceLocale, ExportsAndSavesTheSameBytesInEveryLocale)
     }
     const auto& english = saved["en"];
     const auto& german = saved["de"];
-    ASSERT_TRUE(english.contains("measurements.csv") && english.contains("experiment.trk") && english.contains("experiment.motrack") &&
-                english.contains("native.motrack"));
+    ASSERT_TRUE(english.contains("measurements.csv") && english.contains("native.motrack"));
     EXPECT_EQ(german.size(), english.size());
     for (const auto& [name, bytes] : english)
     {
@@ -457,10 +461,6 @@ TEST(WorkspaceLocale, ExportsAndSavesTheSameBytesInEveryLocale)
     EXPECT_TRUE(english.at("measurements.csv").contains("image mass,0,4,16,2.5,2.5,cm\r\n"))
         << english.at("measurements.csv").toStdString();
     EXPECT_EQ(english.at("plot.csv"), "frame,time_s,x position (cm)\r\n0,-0.25,2.5\r\n2,0,12.5\r\n");
-    const auto& xml = english.at("experiment.trk");
-    EXPECT_TRUE(xml.contains(R"(<property name="mass" type="double">2.5</property>)"));
-    EXPECT_TRUE(xml.contains(R"(<property name="xscale" type="double">0.8</property>)"));
-    EXPECT_TRUE(xml.contains(R"(<property name="yscale" type="double">1.6</property>)"));
     for (const auto& [name, bytes] : english)
     {
         EXPECT_FALSE(bytes.contains("2,5") || bytes.contains("12,5") || bytes.contains("0,8")) << name.toStdString();
@@ -471,7 +471,7 @@ TEST(WorkspaceLocale, RoundTripsEditedValuesThroughTheUiInGerman)
 {
     QTemporaryDir temporary;
     ASSERT_TRUE(temporary.isValid());
-    const auto path = temporary.filePath("edited.trk");
+    const auto path = temporary.filePath("edited.motrack");
     const auto source = linkedImages();
 
     const UserLocale locale("de", "DE");
@@ -488,15 +488,11 @@ TEST(WorkspaceLocale, RoundTripsEditedValuesThroughTheUiInGerman)
         auto* marks = window.findChild<QTableWidget*>("marksTable");
         ASSERT_NE(marks, nullptr);
         EXPECT_EQ(row(*marks, 0), firstRow);
-        ASSERT_TRUE(window.saveTrackerProject(path)) << window.statusBar()->currentMessage().toStdString();
+        ASSERT_TRUE(window.saveWorkspace(path)) << window.statusBar()->currentMessage().toStdString();
     }
-    const auto xml = readBytes(path);
-    EXPECT_TRUE(xml.contains(R"(<property name="mass" type="double">0.125</property>)"));
-    EXPECT_TRUE(xml.contains(R"(<property name="xscale" type="double">0.8</property>)"));
-    EXPECT_FALSE(xml.contains("0,125"));
-    const auto reopened = motrack::readTrackerProject(motrack::toFilesystemPath(path));
-    ASSERT_EQ(reopened.project.pointMasses.size(), 1u);
-    EXPECT_EQ(reopened.project.pointMasses.front().mass, 0.125);
+    const auto saved = motrack::test::reduced(motrack::readWorkspaceDocument(path).project);
+    ASSERT_EQ(saved.pointMasses.size(), 1u);
+    EXPECT_EQ(saved.pointMasses.front().mass, 0.125);
 
     motrack::MainWindow window;
     window.show();

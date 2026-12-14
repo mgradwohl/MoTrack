@@ -222,7 +222,7 @@ TEST(WorkspaceShell, ArchiveTabsAreLazyAndHiddenEditsSaveOnceWithTheWholeSource)
     };
     const auto original = fileBytes();
     {
-        const motrack::test::AcceptOfferedNames names;
+        motrack::test::AcceptOfferedNames names;
         ASSERT_TRUE(window.saveAll());
         EXPECT_EQ(names.names, QStringList{"group.motrack"}); // Once for the whole source.
     }
@@ -301,9 +301,8 @@ TEST(WorkspaceShell, ReportsSkippedArchiveMembersOnOpenAndKeepsThemInTheProject)
     ASSERT_EQ(tabs(window)->count(), 1);
     const auto opened = window.statusBar()->currentMessage();
     EXPECT_TRUE(opened.contains("4 archive member(s) with unsafe names were not extracted")) << opened.toStdString();
-    EXPECT_TRUE(opened.contains("omits 1 duplicate copy(ies)")) << opened.toStdString();
-    EXPECT_TRUE(opened.contains("keep the other 3 unchanged; their names may show the author's folder or user names"))
-        << opened.toStdString();
+    EXPECT_FALSE(opened.contains("omits")) << opened.toStdString(); // A .motrack keeps the whole archive.
+    EXPECT_TRUE(opened.contains("keep them unchanged; their names may show the author's folder or user names")) << opened.toStdString();
     // One name and a count, never the whole list; the Experiments menu keeps each failed project.
     EXPECT_TRUE(opened.contains("Could not read also-broken.trk and 1 other Tracker project(s)")) << opened.toStdString();
     auto* menu = window.findChild<QMenu*>("workspaceExperimentsMenu");
@@ -321,7 +320,7 @@ TEST(WorkspaceShell, ReportsSkippedArchiveMembersOnOpenAndKeepsThemInTheProject)
         << window.statusBar()->currentMessage().toStdString();
 
     ASSERT_TRUE(editMass(window, 7));
-    const motrack::test::AcceptOfferedNames names;
+    motrack::test::AcceptOfferedNames names;
     // Save All from a hidden experiment reports the result of its temporary editor in this window.
     ASSERT_TRUE(window.hideDocument(currentDocument(window)));
     ASSERT_TRUE(window.saveAll());
@@ -503,7 +502,7 @@ TEST(WorkspaceShell, CloseProjectCancelSaveAndDiscardIncludeHiddenMembers)
     EXPECT_EQ(window.context()->session().sourceDocuments(source), documents);
     {
         CloseChoices choices({QMessageBox::Save});
-        const motrack::test::AcceptOfferedNames names; // It has no .motrack file yet.
+        motrack::test::AcceptOfferedNames names; // It has no .motrack file yet.
         EXPECT_TRUE(window.closeSource(source));
         EXPECT_EQ(choices.count(), 1u);
         EXPECT_EQ(names.names, QStringList{"group.motrack"});
@@ -991,7 +990,7 @@ TEST(WorkspaceShell, SaveAllSavesATrackerFileAndTheMoTrackFileWithItsNameSeparat
     window.setCompanionQuestion(false);
     ASSERT_TRUE(openProject(window, path));
     ASSERT_TRUE(editMass(window, 9));
-    const motrack::test::AcceptOfferedNames names;
+    motrack::test::AcceptOfferedNames names;
     ASSERT_TRUE(window.saveAll()) << window.statusBar()->currentMessage().toStdString();
     EXPECT_EQ(names.names, QStringList{"group (2).motrack"});
     const auto mass = [](const QString& file)
@@ -1046,7 +1045,7 @@ TEST(WorkspaceShell, SaveAllProtectsAStandardSourcesCompanionFromAnotherEditedNa
     const auto first = currentDocument(window);
     ASSERT_TRUE(editMass(window, 7));
     {
-        const motrack::test::AcceptOfferedNames names;
+        motrack::test::AcceptOfferedNames names;
         ASSERT_TRUE(window.saveAll());
     }
     ASSERT_TRUE(openProject(window, native));
@@ -1112,7 +1111,7 @@ TEST(WorkspaceShell, FirstOrdinarySaveProtectsExistingCompanionsAcrossAllSaveEnt
         window.show();
         ASSERT_TRUE(openProject(window, standard));
         ASSERT_TRUE(editMass(window, 7));
-        const motrack::test::AcceptOfferedNames names;
+        motrack::test::AcceptOfferedNames names;
         ASSERT_TRUE(window.saveAll());
         // The other work keeps its file, and the opened file stays too: Save offers a free name (#407, #469).
         EXPECT_EQ(names.names, QStringList{"experiment (2).motrack"});
@@ -1208,7 +1207,7 @@ TEST(WorkspaceShell, RevertRestoresOneSavedExperimentAndKeepsOtherEditsTabOrderA
         ASSERT_TRUE(window.showDocument(other));
         ASSERT_TRUE(editMass(window, 13));
         {
-            const motrack::test::AcceptOfferedNames names; // Only the archive has no .motrack file yet.
+            motrack::test::AcceptOfferedNames names; // Only the archive has no .motrack file yet.
             ASSERT_TRUE(window.saveAll());
             EXPECT_EQ(names.names.size(), archive ? 1 : 0);
         }

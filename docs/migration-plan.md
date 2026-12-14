@@ -535,7 +535,7 @@ Labels on the issues show the agent.
 | 1 | B2.5, native version 7 | both | — |
 | 2 | [#467](https://github.com/mgradwohl/MoTrack/issues/467): one portable `.motrack` with its media ([design](native-format.md#version-8-design-not-implemented)) | motrackLinux | 1 |
 | 3 | [#468](https://github.com/mgradwohl/MoTrack/issues/468): several experiments in one `.motrack` ([design](workspace-sessions.md#several-experiments-in-one-motrack-design)) | motrackLinux | 1, with 2 |
-| 4 | [#469](https://github.com/mgradwohl/MoTrack/issues/469): save commands write only `.motrack`. Done: no command writes a Tracker file, and MoTrack asks about a `.motrack` next to a Tracker file. Open: the window code for paired saves, which only tests use | motrackWindows | 1 |
+| 4 | [#469](https://github.com/mgradwohl/MoTrack/issues/469): save commands write only `.motrack`. Done: no command writes a Tracker file, and MoTrack asks about a `.motrack` next to a Tracker file. The windows have no code for paired saves any more | motrackWindows | 1 |
 | 5 | [#471](https://github.com/mgradwohl/MoTrack/issues/471): simple, safe saves, without paired saves and their recovery | motrackLinux | 1 and 4 |
 | 6 | [#470](https://github.com/mgradwohl/MoTrack/issues/470): remove the Tracker writers, planned with B3.5, and [#473](https://github.com/mgradwohl/MoTrack/issues/473): remove only the checks of Tracker output | motrackLinux | 4, and native save tests for what those checks proved |
 | 7 | [#472](https://github.com/mgradwohl/MoTrack/issues/472): allow edits that were refused only because of Tracker | motrackLinux | 6 |

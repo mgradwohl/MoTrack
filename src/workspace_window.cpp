@@ -730,7 +730,7 @@ void WorkspaceWindow::continueTabset()
     if (const auto all = lines + companions; !all.isEmpty())
         showProblems(this,
                      !finished.problems.isEmpty()  ? tr("Some files listed in %1 were not opened.").arg(name)
-                     : !finished.notices.isEmpty() ? tr("Some projects listed in %1 cannot be saved as Tracker files.").arg(name)
+                     : !finished.notices.isEmpty() ? tr("Opened tabset %1.").arg(name)
                                                    : besides,
                      all,
                      "workspaceTabsetProblems");
@@ -896,15 +896,14 @@ void WorkspaceWindow::completeTabsetInput(QUuid request, const QList<QUuid>& doc
     m_Tabset->currentMember.clear();
     if (m_Tabset->requestIsProject && !m_Tabset->select && !documents.isEmpty())
         m_Tabset->select = documents.front();
-    // B1's native-file recovery: stale links to the Tracker source were reset, so the experiment opens but cannot
-    // be exported. Its view shows the same note once it is selected.
+    // B1's native-file recovery: stale links to the Tracker source were reset. The experiment's view shows the same note once it is
+    // selected.
     const auto& session = m_Context->session();
     if (std::ranges::any_of(documents, [&](QUuid document) { return trackerBindingsReset(session.document(document)); }))
-        m_Tabset->notices.push_back(tr("%1: %2").arg(m_Tabset->current,
-                                                     QCoreApplication::translate("MainWindow",
-                                                                                 "Tracker export unavailable: the links to this project's "
-                                                                                 "Tracker tracks could not be restored. Measurements are "
-                                                                                 "unchanged.")));
+        m_Tabset->notices.push_back(tr("%1: %2").arg(
+            m_Tabset->current,
+            QCoreApplication::translate("MainWindow",
+                                        "The links to this project's Tracker tracks could not be restored. Measurements are unchanged.")));
     if (!problem.isEmpty())
         m_Tabset->problems.push_back(tr("%1: %2").arg(m_Tabset->current, problem));
     if (cancelled)
@@ -1397,15 +1396,11 @@ WorkspaceWindow::ArchiveNotices WorkspaceWindow::reportArchiveLimits(const QList
     if (const auto& archive = m_Context->session().document(documents.front()).archivePayload)
     {
         const auto skipped = static_cast<int>(archive->skippedMembers().size());
-        const auto omitted = static_cast<int>(archive->omittedOnSave().size());
         if (skipped > 0)
+        {
             notices.push_back(tr("%n archive member(s) with unsafe names were not extracted.", nullptr, skipped));
-        if (omitted > 0)
-            notices.push_back(tr("Saving this Tracker archive omits %n duplicate copy(ies) among them.", nullptr, omitted));
-        if (skipped > omitted)
-            notices.push_back(tr("Saved archives keep the other %n unchanged; their names may show the author's folder or user names.",
-                                 nullptr,
-                                 skipped - omitted));
+            notices.push_back(tr("Saved projects keep them unchanged; their names may show the author's folder or user names."));
+        }
     }
     // Tracker shows no mark for a step saved without a finite position either (#229).
     std::size_t ignored = 0;
@@ -1560,7 +1555,7 @@ bool WorkspaceWindow::revertDocument(QUuid document)
     auto& session = context->session();
     if (!session.canRestoreSavedDocument(document))
     {
-        statusBar()->showMessage(tr("Cannot revert while a save is pending or the saved files need recovery or a fresh paired save."));
+        statusBar()->showMessage(tr("Cannot revert while a save is pending."));
         return false;
     }
     setBusy(true);
