@@ -723,6 +723,39 @@ TEST(BoundWorkspace, CancellingPendingMovieFramesResetsTrackingAndPlaybackWithou
         }
 }
 
+TEST(BoundWorkspace, PlaysFromAnImageOnceItCanBeRead)
+{
+    const QTemporaryDir temporary;
+    QStringList images;
+    QImage picture(32, 24, QImage::Format_RGB32);
+    picture.fill(Qt::gray);
+    for (int number = 0; number < 3; ++number)
+    {
+        images.append(temporary.filePath(QString("image%1.png").arg(number)));
+        ASSERT_TRUE(picture.save(images.back()));
+    }
+    auto workspace = std::make_shared<motrack::WorkspaceContext>();
+    auto input = motrack::prepareWorkspaceImages(images, 25);
+    const auto document = motrack::adoptWorkspaceInput(workspace->session(), input).documents.front();
+    motrack::MainWindow view(workspace, document);
+    auto* canvas = view.findChild<QWidget*>("videoCanvas");
+    auto* play = view.findChild<QToolButton*>("playClip");
+    auto* slider = view.findChild<QSlider*>("stepSlider");
+    ASSERT_TRUE(canvas && play && slider);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return canvas->accessibleName() == "Frame 0"; }));
+    ASSERT_TRUE(QFile::remove(images[1]));
+    slider->setValue(1);
+    ASSERT_EQ(canvas->accessibleName(), "This image frame could not be opened.");
+    play->click();
+    EXPECT_EQ(play->accessibleName(), "Play");
+    EXPECT_EQ(canvas->accessibleName(), "This image frame could not be opened.");
+
+    ASSERT_TRUE(picture.save(images[1]));
+    play->click();
+    EXPECT_EQ(play->accessibleName(), "Pause");
+    ASSERT_TRUE(QTest::qWaitFor([&] { return slider->value() == 2 && play->accessibleName() == "Play"; }));
+}
+
 TEST(BoundWorkspace, DelayedCancellationDoesNotStopRestartedTrackingOrPlayback)
 {
     for (const bool tracking : {false, true})

@@ -673,8 +673,9 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
                 {
                     m_StepSlider->setValue(0);
                 }
-                else if (m_Playing && !m_DisplayedFrame)
+                else if (m_Playing && (!m_DisplayedFrame || m_DisplayedFrame->image.isNull()))
                 {
+                    // A frame without a picture is read once more for each click. Without a picture, playback stops (#479).
                     displayStep(m_StepSlider->value());
                 }
                 else

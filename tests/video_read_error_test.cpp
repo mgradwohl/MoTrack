@@ -779,6 +779,60 @@ TEST(MovieReadErrorGrowth, ASeekInAnAsfMovieThatHasGrownGivesTheRightPictures)
     }
 }
 
+/// After a seek in a transport stream, the MPEG-4 decoder made pictures from a grey one and reported nothing (#455).
+TEST(MovieWorkerSeek, SteppingBackThroughATransportStreamShowsItsOwnPictures)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("movie.ts");
+    for (const int bFrames : {0, 2})
+    {
+        SCOPED_TRACE(bFrames);
+        ASSERT_NO_THROW(writeMovie(path, {"TransportMpeg4", "mpegts", "mpeg4", bFrames}));
+        VideoReader reader(path);
+        const auto whole = readAll(reader);
+        ASSERT_EQ(whole.size(), static_cast<std::size_t>(FRAMES));
+        motrack::MovieWorker worker(0);
+        motrack::MovieFrameRequest request{.token = {.document = QUuid::createUuid(),
+                                                     .kind = motrack::WorkspaceJob::Frame,
+                                                     .cancelled = std::make_shared<std::atomic_bool>(false)},
+                                           .media = QUuid::createUuid(),
+                                           .path = path,
+                                           .orientation = VideoOrientation::Display,
+                                           .archive = {}};
+        for (int frame = FRAMES - 1; frame >= 0; --frame)
+        {
+            const auto& expected = whole[static_cast<std::size_t>(frame)];
+            request.frame = frame;
+            request.timestamp = expected.presentationTime;
+            EXPECT_EQ(worker.readFrame(request).image, expected.image) << frame;
+        }
+    }
+}
+
+/// Without another key frame, the reader would otherwise read a long movie to its end in one call, and Cancel would wait.
+TEST(MovieWorkerSeek, ASeekThatMissesItsKeyFrameDoesNotReadTheRestOfTheMovie)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("movie.ts");
+    constexpr int COUNT = 120;
+    Movie movie{.name = "TransportMpeg4", .muxer = "mpegts", .encoder = "mpeg4", .bFrames = 0};
+    movie.keyInterval = COUNT;
+    ASSERT_NO_THROW(writeMovie(path, movie, COUNT));
+    VideoReader whole(path);
+    std::vector<std::chrono::nanoseconds> times;
+    while (const auto frame = whole.skipNext())
+        times.push_back(frame->presentationTime.value_or(-1ns));
+    ASSERT_EQ(times.size(), static_cast<std::size_t>(COUNT));
+
+    auto file = std::make_unique<QFile>(path);
+    const auto* position = file.get();
+    VideoReader reader(std::move(file));
+    ASSERT_TRUE(reader.seekTo(times[30]));
+    EXPECT_FALSE(reader.readNext().has_value());
+    EXPECT_FALSE(reader.cut().has_value());
+    EXPECT_LT(position->pos(), position->size() / 2);
+}
+
 /// The window's worker keeps its reader. It shows the right picture or none, and the right one again after that.
 TEST(MovieReadErrorGrowth, TheWorkerShowsTheRightPictureOrNoneInAnAsfMovieThatGrows)
 {
@@ -1785,8 +1839,26 @@ TEST(MovieReadErrorWindow, ShowsNoFrameForATimeThatNeverMatchesAndRequestsItOnly
         EXPECT_EQ(marks->rowCount(), 1);
     }
 
-    // With the right movie, the frame is shown again.
+    // Play at a frame without a picture asks for it once more, and does not pretend to play (#479).
+    for (int click = 0; click < 2; ++click)
+    {
+        before = opened.load();
+        play->click();
+        ASSERT_TRUE(QTest::qWaitFor([&] { return play->accessibleName() == "Play"; }));
+        EXPECT_EQ(canvas->accessibleName(), failed);
+        EXPECT_EQ(slider->value(), 1);
+        expectOneRequest(before);
+        EXPECT_EQ(play->accessibleName(), "Play");
+    }
+    // If the frame can be read by then, playback goes on from there.
     useMovie(false);
+    play->click();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return slider->value() >= 2; }));
+    if (play->accessibleName() == "Pause") // It may have reached the end on a slow computer.
+        play->click();
+    EXPECT_EQ(play->accessibleName(), "Play");
+
+    // With the right movie, the frame is shown again.
     slider->setValue(3);
     ASSERT_TRUE(shows("Frame 12"));
 }

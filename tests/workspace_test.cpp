@@ -2230,7 +2230,7 @@ TEST(Workspace, ReportsUnavailableMovieFrames)
     QFile source(fixturePath("movie.trk"));
     ASSERT_TRUE(source.open(QIODevice::ReadOnly));
     auto xml = source.readAll();
-    xml.replace(R"(name="stepcount" type="int">2)", R"(name="stepcount" type="int">3)");
+    xml.replace(R"(name="stepcount" type="int">2)", R"(name="stepcount" type="int">4)");
     QFile project(temporary.filePath("movie.trk"));
     ASSERT_TRUE(project.open(QIODevice::WriteOnly));
     ASSERT_EQ(project.write(xml), xml.size());
@@ -2240,9 +2240,46 @@ TEST(Workspace, ReportsUnavailableMovieFrames)
     ASSERT_TRUE(window.loadProject(project.fileName()));
     auto* slider = window.findChild<QSlider*>("stepSlider");
     auto* canvas = window.findChild<QWidget*>("videoCanvas");
-    ASSERT_TRUE(slider && canvas);
+    auto* play = window.findChild<QToolButton*>("playClip");
+    ASSERT_TRUE(slider && canvas && play);
     slider->setValue(2);
     ASSERT_TRUE(QTest::qWaitFor([canvas] { return canvas->accessibleName() == "This video frame could not be decoded."; }));
+    // There is nothing to play from (#479).
+    play->click();
+    ASSERT_TRUE(QTest::qWaitFor([play] { return play->accessibleName() == "Play"; }));
+    EXPECT_EQ(canvas->accessibleName(), "This video frame could not be decoded.");
+    EXPECT_EQ(slider->value(), 2);
+}
+
+TEST(Workspace, PlaysFromAnImageOnceItCanBeRead)
+{
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    QStringList images;
+    for (int number = 0; number < 3; ++number)
+    {
+        images.append(temporary.filePath(QString("image%1.ppm").arg(number)));
+        ASSERT_TRUE(QFile::copy(fixturePath("frames/frame00.ppm"), images.back()));
+    }
+    motrack::MainWindow window;
+    ASSERT_TRUE(window.openImageSequence(images, 40.0));
+    auto* slider = window.findChild<QSlider*>("stepSlider");
+    auto* canvas = window.findChild<QWidget*>("videoCanvas");
+    auto* play = window.findChild<QToolButton*>("playClip");
+    ASSERT_TRUE(slider && canvas && play);
+    ASSERT_TRUE(QFile::remove(images[1]));
+    slider->setValue(1);
+    ASSERT_EQ(canvas->accessibleName(), "This image frame could not be opened.");
+    play->click();
+    EXPECT_EQ(play->accessibleName(), "Play");
+    EXPECT_EQ(canvas->accessibleName(), "This image frame could not be opened.");
+    EXPECT_EQ(slider->value(), 1);
+
+    ASSERT_TRUE(QFile::copy(images[0], images[1]));
+    play->click();
+    EXPECT_EQ(play->accessibleName(), "Pause");
+    EXPECT_EQ(canvas->accessibleName(), "Frame 1");
+    ASSERT_TRUE(QTest::qWaitFor([slider, play] { return slider->value() == 2 && play->accessibleName() == "Play"; }));
 }
 
 TEST(Workspace, RenamesAndRemovesPointMassDataWithUndo)
