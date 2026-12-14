@@ -626,7 +626,7 @@ TEST(Inspector, APreservedTrackShowsItsClassNameAndReferences)
     const auto lines = window.findChildren<QLineEdit*>();
     const auto deleted = std::ranges::find_if(lines, [](const QLineEdit* line) { return line->text() == "A (deleted)"; });
     ASSERT_NE(deleted, lines.end());
-    EXPECT_FALSE((*deleted)->toolTip().isEmpty());
+    EXPECT_TRUE((*deleted)->toolTip().isEmpty()) << (*deleted)->toolTip().toStdString();
     child<QPushButton>(window, bc.constData()).click();
     EXPECT_EQ(chosen(window), "B&C");
 

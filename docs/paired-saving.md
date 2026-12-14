@@ -1,8 +1,9 @@
 # Standard and native paired saving
 
 **No command uses paired saves any more** ([#469](https://github.com/mgradwohl/MoTrack/issues/469)): Save writes only a
-`.motrack`. Only tests still call this code, until [#471](https://github.com/mgradwohl/MoTrack/issues/471) removes it. No
-version with paired saves was released, so nothing has to be recovered.
+`.motrack`. The windows have no code for it any more, and what this page says about
+dialogs is history. Tests still call the session and library code, until
+[#471](https://github.com/mgradwohl/MoTrack/issues/471) removes it. No version with paired saves was released, so nothing has to be recovered.
 
 Status: the internal paired writer, explicit recovery adapter, per-output session checkpoints and
 desktop paired Save/recovery controls are merged. Final session revision 58540b7 passed all six
@@ -111,8 +112,8 @@ physical-directory aliases and output/stage/record file aliases. A bounded child
 destructors after the first replacement; the parent process must recover through the stale lock and
 remove only the transaction's files. This exercises process interruption, not power-loss durability.
 
-Two additional corpus modes interrupt a pair after its standard commit, recover it, and reopen the
-native companion before passing the recovered standard file through the existing independent
+Until [#473](https://github.com/mgradwohl/MoTrack/issues/473), two additional corpus modes interrupted a pair after its
+standard commit, recovered it, and reopened the native companion before passing the recovered standard file through the existing independent
 XML/ZIP/media oracle and actual Tracker load/save/fresh-process reopen/native-reimport gate.
 Both application modes passed at `32c21d6` (the downstream checkpoint branch), Linux job
 128747171486 in [run 42485770063](https://github.com/mgradwohl/MoTrack/actions/runs/42485770063).

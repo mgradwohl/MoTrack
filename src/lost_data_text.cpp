@@ -109,11 +109,10 @@ QString LostDataText::notice(const WorkspaceDocument& document)
     if (!hasDamage(document))
         // An undamaged member of an archive in which another experiment lost data shares its protected file.
         return document.protectedOriginal ? tr("Another experiment in this project's original file lost data, so MoTrack keeps "
-                                               "that file unchanged. Tracker export is unavailable.")
+                                               "that file unchanged.")
                                           : QString{};
-    return document.missingData.empty()
-               ? tr("This project's file was changed outside MoTrack, so its values may be wrong. Tracker export is unavailable.")
-               : tr("Some of this project's saved data was lost. Tracker export is unavailable.");
+    return document.missingData.empty() ? tr("This project's file was changed outside MoTrack, so its values may be wrong.")
+                                        : tr("Some of this project's saved data was lost.");
 }
 
 QStringList LostDataText::summary(const WorkspaceDocument& document, bool newNameRequired)
@@ -148,8 +147,7 @@ QStringList LostDataText::summary(const WorkspaceDocument& document, bool newNam
             kept += ' ' + tr("Save asks for a new name.");
         paragraphs.push_back(kept);
     }
-    paragraphs.push_back(tr("Tracker export is unavailable, because a Tracker file of this project could be incomplete or wrong. "
-                            "MoTrack cannot restore lost data."));
+    paragraphs.push_back(tr("MoTrack cannot restore lost data."));
     return paragraphs;
 }
 
@@ -177,21 +175,6 @@ QString LostDataText::refusedDestination(DestinationCheck reason, const QString&
     return tr("%1 was not saved: it is the file of an open project that lost data, which MoTrack does not save over. Choose "
               "another name or folder.")
         .arg(name);
-}
-
-QString LostDataText::damagedExport()
-{
-    return tr("Tracker export is unavailable: this project lost data, so a Tracker file of it could be incomplete or wrong. "
-              "Save it as a MoTrack project instead.");
-}
-
-QString LostDataText::pairedRefusal(const PairedSaveResult& result)
-{
-    if (result.damaged)
-        return damagedExport();
-    if (result.refusal)
-        return refusedDestination(*result.refusal, result.refusedPath);
-    return {};
 }
 
 } // namespace motrack

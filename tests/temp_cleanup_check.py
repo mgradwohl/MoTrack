@@ -9,7 +9,7 @@ is expected to succeed is repeated as a control with the three variables naming 
 directory can be created whoever runs the test: the control must fail, which shows that the run depends on the
 temporary directory.
 
-`probe` runs the corpus probe's modes that create a temporary directory: an export, an export of an input it
+`probe` runs the corpus probe's modes that create a temporary directory: a native save, a save of an input it
 refuses, opening an archive and opening a file that is not an archive. `command` runs one program that is
 expected to succeed. A process that is killed or aborts cannot clean up; this check is about runs that finish.
 """
@@ -73,12 +73,13 @@ def check_probe(probe, fixtures):
         refused.write_text("this is not a Tracker file\n", encoding="utf-8")
         not_an_archive = out / "not an archive.trz"
         not_an_archive.write_bytes(b"PK\x03\x04 truncated")
-        # (label, arguments, expected exit status). The export modes create their temporary directory before
-        # they read the input, so the refused export removes one too; a file that is not an archive may be
-        # refused before or after extraction starts.
+        # (label, arguments, expected exit status). A project in an archive is extracted to a temporary directory. A file
+        # that is not an archive may be refused before or after extraction starts.
+        saved = out / "saved"
+        saved.mkdir()
         cases = [
-            ("exporting a project", ["--export-name", str(fixtures / "native" / "baseline.trk"), str(out / "export.trk")], 0),
-            ("exporting a refused input", ["--export-name", str(refused), str(out / "refused.trk")], REFUSED),
+            ("saving a project", ["--native-save", "7", "unedited", str(fixtures / "archive.trz"), str(saved), str(out / "saved.json")], 0),
+            ("saving a refused input", ["--native-save", "7", "unedited", str(refused), str(saved), str(out / "refused.json")], REFUSED),
             ("opening an archive", ["--open", str(fixtures / "archive.trz"), str(out / "open.json")], 0),
             ("opening a refused archive", ["--open", str(not_an_archive), str(out / "refused.json")], REFUSED),
         ]

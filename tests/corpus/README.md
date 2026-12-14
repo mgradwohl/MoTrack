@@ -1,6 +1,7 @@
 # Tracker compatibility corpus
 
-This is the reproducible reference corpus for [slice A2 (former phase 1)](../../docs/migration-plan.md#implementation-order-and-exit-gates). The sections below were written slice by slice and keep their original wording and counts; [manifest.json](manifest.json) is the current case list (84 cases on 2026-11-28).
+This is the reproducible reference corpus for [slice A2 (former phase 1)](../../docs/migration-plan.md#implementation-order-and-exit-gates). The sections below were written slice by slice and keep their original wording and counts. Where they
+describe an export to a Tracker file, read [what became of it](#edits-and-exports-in-the-sections-below) first. [manifest.json](manifest.json) is the current case list (84 cases on 2026-11-28).
 It compares MoTrack's importer and coordinate calculations with snapshots produced by the actual OSP
 XML loader and `ImageCoordSystem` implementation bundled in the official **Tracker 6.3.5** JAR.
 `tools/corpus.py` passes the manifest's reference version to the Java programs in `tools/reference/` in the
@@ -16,11 +17,11 @@ units and coordinate probes before/after Java's own resave, and compares availab
 data with the independent XML baseline. Independent vectors are checked by their loaded tails,
 components and original frame numbers before and after Java resave.
 
-Neither check proves MoTrack `.trk`/`.trz` export, complete model/function parameter fidelity, rendering,
-general media decoding, cross-platform Java UI behavior or the required paired-file round trip. A successful
-parser or Java-only resave check must never be reported as a complete MoTrack round trip.
+Neither check proves complete model/function parameter fidelity, rendering, general media decoding or
+cross-platform Java UI behavior. A successful parser or Java-only resave check does not prove that MoTrack
+reads or keeps the file; `native-check` and `resave-check` ([below](#run-the-checks)) do that.
 
-Session failures now identify the case, edit mode, save/reopen stage and input filename, while retaining
+Session failures now identify the case, save/reopen stage and input filename, while retaining
 the original process error as the cause. The Java probe reports its input/stage/wait state and, on the
 internal loading deadline, a bounded snapshot of its own event/worker/timer/main thread stacks. It
 does not wait for the event thread to produce diagnostics or alter the loader's completion path.
@@ -56,28 +57,6 @@ reopen stages, including the previously failing attachment cases. Admitting the 
 the full application/edited-export suite and all six platform/coverage checks (94.72% combined line
 coverage). This fixes the harness's repeated-save lifecycle; it does not patch Tracker's loader or
 claim that all upstream save defects are resolved. Current-head CI and review remain merge gates.
-
-A third command, `roundtrip`, adds **limited** MoTrack standard-export cases. The mass case, labeled
-`motrack_mass_roundtrip`, changes the first point mass's mass in the real protractor experiment,
-saves/reopens native data after removing its input copy, exports `.trk`, opens/resaves/reopens through
-Tracker's application, then reimports Tracker's resave in MoTrack. The expected mass is derived from
-the committed Java baseline, independently of the native probe's output. A normalized DOM-tree comparison
-checks that no other source content changed, including unknown objects, comments and processing instructions.
-The loaded mass, classes/names, samples, coordinates and clip are checked against that expected edit.
-The second case, `motrack_marks_roundtrip`, moves the first mass's original mark, adds a mark at frame 3,
-and replaces the second mass's original mark with one at frame 7. It independently checks image/world
-coordinates and Java's loaded manual keyframe lists `{0,3}` and `{7}`, before and after resave. Sparse
-frames also exercise OSP's line-oriented array reader: an accidental blank line must not hide later marks.
-Two further mark cases delete every mark from the first mass, resave that empty track through Java,
-then add its first mark in MoTrack. They verify empty key arrays and newly created frame data in the
-actual Tracker loader, saver and native reimport. Empty point masses are allowed; expected samples
-and keyframes still have to match exactly.
-The vector cases change tails/components, insert/delete samples, clear a vector, then add its first
-sample after Java resaves the empty vector. They compare unchanged XML, image-space tails/components,
-loaded Java vectors and native reimport. Clip ranges, fixed calibration and length labels have additional
-cases described below. Selected/unselected point-mass names have a conservative protractor round trip.
-Broader names/dependencies, partly fixed calibration and track-membership edits, media/archive
-round trips, desktop export UI and paired saves remain unfinished.
 
 ## Real-world library corpus
 
@@ -298,13 +277,13 @@ are likewise pinned and reproducible; expected values come only from the Java re
 | Case | Producing version | Checked imported content | Unsupported content retained in the source fixture |
 | --- | --- | --- | --- |
 | Ball toss | 5.1.5 | Eleven marks at frames 2–12, mass, clip bounds/time origin and world coordinates | Tape measure, display settings and archive media |
-| Protractor | 6.0.7 | Two named point masses, their marks/calibration; mass-value and mark edits through the standard round-trip runner | Protractor and its saved settings |
+| Protractor | 6.0.7 | Two named point masses, their marks/calibration; mass-value and mark edits in `native-check` | Protractor and its saved settings |
 | Independent vectors (synthetic) | 6.3.5 | Two independent vectors, sparse frames, a zero vector, nonuniform scale; actual Java session resave | Track colors/footprints and coordinate axes |
 | Keyed calibration (synthetic) | 6.3.5 | Origin, rotation and nonuniform scale vary at frames 0/4/9; marks before and at each transition; import and Java session resave | Coordinate axes and display settings |
 | Center of mass (synthetic) | 6.3.5 | Two unequal point masses at sparse frames; independently expected constituent names, total mass and weighted image/world positions in the Java session | Native center-of-mass editing/evaluation and moving reference frames |
 | Vector sum (synthetic) | 6.3.5 | Two named vectors and independent sums including zero/missing frames expose a pinned 6.3.5 member-initialization defect; explicitly classified failure, not accepted compatibility | Native dependent-vector evaluation/editing and safe standard-file handling |
-| Plot guests (synthetic) | 6.3.5 | Three point masses with sparse marks/nonuniform calibration; two plots with ordered C/B and B comparisons; native reference index and actual Java session resave | Native comparison-plot UI and safe standard rename export |
-| Model dependencies (synthetic) | 6.3.5 | A named booster, two Cartesian particles and their system; independent static positions, component masses and center across Java resave; native source-reference index | Native models/solvers, polar/interacting dynamics and edited model export |
+| Plot guests (synthetic) | 6.3.5 | Three point masses with sparse marks/nonuniform calibration; two plots with ordered C/B and B comparisons; native reference index and actual Java session resave | Native comparison-plot UI |
+| Model dependencies (synthetic) | 6.3.5 | A named booster, two Cartesian particles and their system; independent static positions, component masses and center across Java resave; native source-reference index | Native models/solvers, polar/interacting dynamics |
 | Dynamic sine | 5.1.2 | Clip and calibration; dynamic particle is reported as unsupported | Model parameters, functions and plot settings |
 
 The probe reads the `.trk` member selected by the manifest from BallToss's `.trz`. It does not exercise
@@ -338,8 +317,8 @@ python tools/corpus.py verify
 python tools/corpus.py check --probe build/coverage/motrack_corpus_probe
 python tools/corpus.py reference --java /path/to/jdk-17/bin/java
 python tools/corpus.py session --java /path/to/jdk-17/bin/java
-python tools/corpus.py roundtrip --probe build/coverage/motrack_corpus_probe --java /path/to/jdk-17/bin/java
-python tools/corpus.py compose-check --probe build/coverage/motrack_corpus_probe
+python tools/corpus.py native-check --probe build/coverage/motrack_corpus_probe
+python tools/corpus.py resave-check --probe build/coverage/motrack_corpus_probe   # after session
 python tools/corpus.py state-oracle --java /path/to/jdk-17/bin/java
 python tools/corpus.py state-check --probe build/coverage/motrack_corpus_probe
 python tools/corpus.py expression-oracle --java /path/to/jdk-17/bin/java
@@ -357,25 +336,29 @@ python -m unittest discover -s tests -p 'test_corpus*.py'
 `library-oracle` compares the [library collection model](../../docs/library-collections.md) with the pinned
 OSP `Library` classes.
 
-`compose-check` compares the descriptor composition ([design](../../docs/tracker-document.md)), which production
-export uses since slice B2.4b, with B1's composition, which stays only as this comparison until B3, without Java:
-every edit of
-[`compose_scenarios.hpp`](../compose_scenarios.hpp) on every case (`motrack_corpus_probe --compose-scenarios`), then
-every MoTrack export of the round trip whose input exists without Tracker. The two must make the same decision, with
-the same bytes where both export, or the command fails; refusals may give another reason, which the summary counts. `roundtrip` makes the same
-comparison of its own exports, including those of Tracker-authored inputs (`first-mark`, `first-vector`,
-`clip-boundary`). With `MOTRACK_COMPOSE_REPORT` naming a file, the probe appends one JSON line per composition.
-`compose-check` writes its exports to a temporary directory under the checkout's `build` directory, never into the
-cache, and is a required step of the CI build on Linux, macOS and Windows; `roundtrip` runs on Linux CI.
+`native-check` proves that MoTrack reads Tracker files and keeps every value in a `.motrack` file. It needs no Java and
+writes no Tracker file. It is a required CI step on Linux, macOS and Windows. For every case, once without an edit and
+once for each edit in `NATIVE_EDITS` of [`corpus_native.py`](../../tools/corpus_native.py):
 
-Every export of the round trip also takes the **native route** (O5, slice B2.5;
-[design](../../docs/tracker-document.md#5-oracles-and-tests)): the probe saves the document as native version 7
-beside its native file, reopens it, requires the same typed state and exports again, and the two exports must hold
-the same bytes, or be refused with the same message. A paired save reopens the pair's own version-7 companion
-instead, and the archive-group modes compare the export from separate companions with the export after the group
-envelope is reopened. The probe makes the check in every export command, so `compose-check` and `roundtrip` both
-fail on a difference; with `MOTRACK_NATIVE_ROUTE_REPORT` naming a file it appends one JSON line per route, which
-`roundtrip` summarizes.
+1. The probe opens the file as the application does and makes the edit
+   ([`corpus_edits.cpp`](../corpus_edits.cpp)). It undoes every step, which must give the original project, and redoes
+   every step, which must give the edited project.
+2. It saves the project with the application's own save and reads it back. A project from an archive is saved with all
+   its experiments, and its first experiment is also saved alone.
+3. The check deletes the Tracker file and moves the folder. A second process opens the saved projects. Every value must
+   be the one that was saved, digit by digit.
+4. The check compares the result with the expected values of the corpus, which do not come from MoTrack: marks,
+   vectors, clip, calibration, tracks, selected track, references between tracks, key frames, frame times, media
+   contents, and the original Tracker bytes.
+
+The check fails if a case is missing, or if the probe knows an edit that no case has. To check another native format,
+add it to `nativeFormat` in the probe and to `NATIVE_FORMATS`.
+
+`resave-check` proves that MoTrack reads what Tracker itself writes. `session` keeps every file that Tracker saved, and
+two tabsets that Tracker saved, under `reports/tracker-output` in the cache. `resave-check` reads them with MoTrack and
+compares them with the expected values, also the selected track and the key frames that Tracker wrote. At least one
+point mass must have key frames. It needs no Java, but it needs the output of a `session` run with the same
+manifest, and fails without it. CI runs it on Linux.
 
 `filter-oracle` runs the pinned OSP [video filters](../../docs/video-filters.md) on synthetic frames and compares
 the result with `tests/science/video-filter-reference.json` exactly; `--record` replaces the fixture for review.
@@ -440,7 +423,7 @@ any preferences or helper files. Downloads have time/size limits, subprocesses h
 and the Java heap is bounded. A corrupt existing cache entry is reported and preserved, never silently
 replaced or treated as success.
 
-The `session` and `roundtrip` commands require Linux with Xvfb installed and compile their helpers with
+The `session` command requires Linux with Xvfb installed and compiles its helpers with
 the adjacent JDK `javac`. It starts and owns a new Xvfb server using `-displayfd` to allocate its display;
 Java always uses that display, even when the contributor already has a desktop `DISPLAY`. The runner
 terminates only its own server on success or failure, with bounded startup/shutdown waits. It refuses
@@ -452,14 +435,14 @@ and output directory. Save and reopen each get a fresh JVM/private home, a 30-se
 deadline inside the 45-second subprocess limit, and a 256 MiB heap. This avoids collisions between
 Tracker's static drawing/snapping registries when distinct application windows reuse panel IDs.
 Snapshots must agree before saving, immediately after saving, and after the separate process reopens. Temporary compiled classes,
-preferences and Java-resaved experiments are removed on success or failure; successful comparison
+preferences and Java-resaved experiments are removed on success or failure, except the copies that a successful
+`session` run keeps for `resave-check`; successful comparison
 reports remain under the cache's `reports` directory. MoTrack itself does not use Java at runtime.
 
 The protractor manifest independently records its selected `mass B`, plot/table selections for all
 four view choosers, and the packed selection string from the pinned original XML. The session helper
 reads the live selected track objects and the normal serializer's packed representation. These must
-match the manifest as well as each other across load/save/reopen, including the existing mass/mark/unit
-export cases. Regression checks reject consistently wrong or missing targets, not only resave drift.
+match the manifest as well as each other across load/save/reopen. Regression checks reject consistently wrong or missing targets, not only resave drift.
 Saved-view checks also require the protractor's customized table to belong to `protractor A`, while
 its selected table remains `mass B`. The visible columns are ordered `t`, theta; number-format patterns
 are checked for time, angle, step and frame. The dynamic-sine plot belongs to `model A`, with time on
@@ -469,8 +452,7 @@ live loaded views without instantiating their nested XML objects. Owner groups a
 rows are normalized by key because their storage order is not semantic; visible columns, plots and
 guest lists retain their order. A consistently wrong owner, column, format, selection or axis choice
 fails independently of the resave comparison. Transient auto-scaled ranges and rendering are outside
-this snapshot. Nonempty dataset indices/plot guests, attachments and further dependent-track cases
-remain prerequisites for the corresponding standard-file rename exports.
+this snapshot.
 
 The session helper shows and seeks each loaded frame on that private display, allowing Tracker's
 normal draw-driven particle-model evaluation to run. It observes the expected model steps before
@@ -478,8 +460,8 @@ snapshotting, within the existing deadline; it does not assume the XML-load call
 have already populated their cached steps.
 
 CI compares native imports on Windows, macOS and Linux after ordinary coverage collection, and runs
-both Java baseline probes early on Linux. The edited standard round trip runs on Linux after the
-native build. Corpus checks do not inflate the production coverage claim.
+both Java baseline probes early on Linux. `native-check` runs on all three platforms and `resave-check` on
+Linux, after the native build. Corpus checks do not inflate the production coverage claim.
 
 ## Review and extend baselines
 
@@ -499,10 +481,8 @@ Inspect the diff and explain every change; CI never records or silently updates 
 reference version and source-file checksums pinned. Add provenance, expected behavior and requirement
 coverage with each case. Never regenerate from MoTrack's output to make a failing comparison pass.
 
-Extend the mass/mark/vector tests to every editable type and operation, media, archives and paired-save
-failures. Preservation of unsupported objects and other archive tabs remains mandatory. The writer's
-mass, framedata and keyFrames properties follow the pinned upstream [PointMass loader](https://github.com/OpenSourcePhysics/tracker/blob/020692a3d23781763dd8a7a19d73bf004c3faefe/src/org/opensourcephysics/cabrillo/tracker/PointMass.java);
-the actual 6.3.5 application check, not source inspection alone, determines acceptance.
+Extend the edits of `native-check` to every editable type and operation, media and archives. Preservation
+of unsupported objects and other archive tabs remains mandatory.
 
 The vector fixture can be regenerated to a **fresh temporary path** with a Java 17 JDK:
 
@@ -511,24 +491,35 @@ java -Djava.awt.headless=true -Xmx256m --class-path .dev-tools/tracker-reference
 ```
 
 Compare its bytes/hash with the committed fixture; the generator refuses to overwrite an existing file.
-The `roundtrip` command additionally exercises `vectors`, `empty-vectors` and `first-vector` exports
-through native save/reopen and separate Tracker application processes.
 
-The `clip` case trims that fixture to frames 2 through 8 with stride 2. Its independent oracle changes
+## Edits and exports in the sections below
+
+Until 2026-12-13 a `roundtrip` command exported every edited case to a Tracker file, opened and saved that file in
+Java Tracker and read it back, and `compose-check` compared two ways to write it. Both are removed
+([#473](https://github.com/mgradwohl/MoTrack/issues/473)): MoTrack [saves only
+`.motrack`](../../docs/migration-plan.md#saving-and-tracker-files), and no save has to follow Tracker any more.
+
+- **The edits and their expected values are still used.** `native-check` makes each of the 152 edits, saves the project
+  as `.motrack`, opens it again and compares it with the values that the sections below derive. Its names leave out the
+  way to export: `archive-movie-clip` and `packaged-movie-clip`, for example, are both `media-clip` of their case.
+- **What the sections say about exports is history:** XML comparisons, packages, paired saves, refused exports and
+  reopening an edited file in Tracker. No check repeats it. The Tracker writers and their unit tests stay until
+  [#470](https://github.com/mgradwohl/MoTrack/issues/470) removes them.
+- **The sessions of unedited cases are unchanged.** `session` still lets Tracker load, save and reopen each of them, and
+  `resave-check` reads what Tracker saved.
+
+The `clip` case trims the vector fixture to frames 2 through 8 with stride 2. Its independent oracle changes
 only the three range properties and the coordinate probe frame numbers; fixed calibration and all
 vector samples remain unchanged, including samples outside the selected steps. Full-tree comparison
-rejects unrelated changes before actual Tracker load/save/reopen and native reimport. Clip timing,
+rejected unrelated changes before actual Tracker load/save/reopen and native reimport. Clip timing,
 media-backed clips and legacy frame-shift handling remain outside this writer slice. The media-free
 frame limit and loader arithmetic are checked against the pinned 6.3.5 JAR, not assumed from current OSP source.
-The `clip-boundary` case separately uses a Java-authored axes-only document and selects the single
-frame 500000. It exercises the same native persistence/export and actual-application save/reopen path
-at Tracker's media-free upper boundary. It retains the existing 256 MiB Java heap and process timeouts;
-no measurement/model arrays or long clip-step loops are needed for this boundary case.
+The `clip-boundary` case selects the single frame 500000, Tracker's upper boundary without media, and keeps both
+vectors outside the clip.
 
-The `snap-origin` and `snap-vector` cases instead verify rejected exports leave an existing destination
-unchanged. Java independently authors the same near-target geometry, then its actual application must
-demonstrate the expected first-draw snap and retain that snapped geometry through save/reopen. These are
-explicit rejection tests, not successful native exports or relaxed comparisons of requested geometry.
+In the `snap-origin` and `snap-vector` cases Tracker would move a tail that is near the origin or near the tip of
+another vector. MoTrack keeps the tail where the user marked it. (The export refused these projects. #472 decides
+which such rules go.)
 
 The `calibration` case changes the vector fixture's existing fixed origin to (100, 120), rotation to
 90 degrees and scale to (4, 8) image pixels per world unit. The independent inverse-transform oracle
@@ -555,7 +546,6 @@ that the resource reader preserves the micro sign without changing VM-wide encod
 string writes use CDATA rather than entities, matching OSP's string reader. Edited unit properties with
 comments or processing instructions reject without replacing a file because OSP requires an adjacent
 CDATA/property terminator; preserving an intervening comment can make its reader hang.
-The actual application round trip remains the final acceptance gate; this adapter fix alone is not GUI evidence.
 
 The `mass-unit` case changes the real protractor experiment's project label from `kg` to `g` with the
 native reversible command. A full-tree XML oracle permits only that string change; native/Java
@@ -571,8 +561,7 @@ angle -90 degrees, scale (2,8). A mark at image (10,20) maps to world (-155,55) 
 (12.5,22.5) at frames 4/8, and (-13.75,-50) at frame 9 within the unchanged corpus tolerance.
 All point-mass session samples now include world coordinates evaluated by the loaded Tracker panel;
 the harness checks these against the independent baseline before save, after save and after reopening.
-Matching wrong values across all three stages must still fail. This establishes a reference for future
-keyed-calibration export, independently of the edited standard-file case below.
+Matching wrong values across all three stages must still fail.
 
 Regenerate the fixture only to a fresh temporary path and compare bytes before proposing a baseline change:
 
@@ -623,8 +612,8 @@ java -Djava.awt.headless=true -Xmx256m --class-path .dev-tools/tracker-reference
 6.3.5's saver never writes, beside a media-free clip of five steps, a fixed calibration (origin (320, 240), 2 px per m)
 and `mass A` (1.5 kg) with marks at frames 0, 2 and 4. `TrackerPanel.Loader` assigns the mass label as saved, so
 Tracker shows no mass unit, but passes the time label to `VideoPanel.setTimeUnit`, which ignores an empty one, so the
-time unit stays `s`; the XML reference models that rule (`TrackerReference.timeUnit`). The case's standard round trip
-(`native_mass_roundtrip`) multiplies the mass by 2.5, so Tracker reopens MoTrack's export with the empty label kept.
+time unit stays `s`; the XML reference models that rule (`TrackerReference.timeUnit`). `native-check` multiplies the mass by 2.5 and
+requires that the empty label is kept.
 
 ```sh
 java -Djava.awt.headless=true -Xmx256m --class-path .dev-tools/tracker-reference/tracker-6.3.5.jar tools/reference/FrameDataFixture.java empty-units /temporary/path/empty-units.trk
@@ -653,7 +642,7 @@ path and compare bytes:
 java -Djava.awt.headless=true -Xmx256m --class-path .dev-tools/tracker-reference/tracker-6.3.5.jar tools/reference/FiniteDerivativesFixture.java /temporary/path/finite-derivatives.trk
 ```
 
-## Partly fixed calibration export
+## Partly fixed calibration
 
 [MixedCalibrationFixture.java](../../tools/reference/MixedCalibrationFixture.java) uses pinned public
 Java setters and serializers to author all six combinations with at least one fixed and one varying
@@ -1374,46 +1363,9 @@ archive-authoring dialog. It does not reproduce or resolve the historical MOV/Op
 linked from MoTrack #65.
 
 
-### Paired-save recovery acceptance
-
-The linked-image and single-experiment image-archive cases also run `paired-linked-images` and
-`paired-archive-images`. The native probe interrupts after the standard file is committed, requires
-a retained recovery record, completes the companion through the recovery API and reopens it to check
-the edited snapshot and original XML. The recovered standard file then goes through the same full
-independent XML/ZIP, pixel, timing, geometry, actual Tracker resave/fresh-reopen and native-reimport
-checks as the direct export cases. These modes add recovery acceptance; they do not replace direct
-writer coverage or establish desktop paired Save availability. The native test executable separately
-launches a bounded child probe that exits without destructors and recovers its stale-lock transaction.
-
-Both paired modes passed at `32c21d6`, Linux job 128747171486 in
-[run 42485770063](https://github.com/mgradwohl/MoTrack/actions/runs/42485770063). Later revisions
-must continue passing these complete application checks, including independent expected values.
-
-
-### New portable image package acceptance
-
-The linked-image case also declares `packaged-images`. After mass/mark edits, undo/redo and native
-save/reopen, the native probe creates a new `.trz` with `experiment.trk` and four copied PNGs under
-portable generated member names. It deletes its original external media before returning. An
-independent Python ZIP/XML/SHA-256 oracle checks the exact five-member inventory, all four original
-image payloads, and every untouched XML value. Negative oracle tests reject missing/extra members,
-changed pixels, changed paths and unrelated calibration edits.
-
-Linux CI then opens the new archive in Tracker, checks independent pixels, frame order, timestamps,
-calibration and edited mass/marks, saves through TrackerIO, reopens in a fresh private JVM, and
-reimports that resave in MoTrack. This full packaged-images case passed at `f8ea95f` in Linux job
-128802309844 of [run 42503907010](https://github.com/mgradwohl/MoTrack/actions/runs/42503907010),
-with all six platform/coverage checks green. Later revisions still require their own current-head CI
-and review; the historical result does not replace those gates. Local native tests separately delete
-the original media, move the package, reopen
-it, embed it in a native document, remove the package, reopen again and save another standard edit.
-The packager copies image bytes without converting formats. The desktop portable-image export command
-uses this adapter and preserves ordinary-save destinations and unsaved edits. Movie/clip export,
-arbitrary auxiliary-resource collection and general multi-tab authoring remain unfinished.
-
 ### Edited linked-movie acceptance
 
-`linked-movie` also declares `native_linked_movie_roundtrip`. The probe copies the pinned AVI into a
+The edited case copies the pinned AVI into a
 Unicode/ampersand output directory, obtains the native decoder's four-frame timestamp index, changes
 mass to 5 and adds mark 1 at image (8,12), exercises undo/redo, writes/reopens a native document and
 removes its original source project/directory before standard export. The independent expected mark
@@ -1561,23 +1513,6 @@ members, changed bytes, path escapes and remote URLs fail. PR #139 at `f166ba9` 
 and all four edited all-tab modes, with 95.82% combined C++ line coverage. Broader archive containers,
 variable timing, filters, broader schemas and the historical MOV/Open Recent report remain separate work.
 
-
-### New portable MOV package acceptance
-
-The independently authored `linked-mov` fixture also drives `packaged-movie`, `packaged-movie-clip`
-and `packaged-movie-clip-single`. The native probe edits mass and mark 1, uses undo/redo, optionally
-selects original frames 1/3 or frame 2, saves/reopens a native copy, and removes the original project.
-It packages the complete MOV and then removes the external movie directory before returning.
-
-The independent Python ZIP/XML/hash oracle requires exactly `experiment.trk` and `media/movie.mov`,
-Java-compatible deflated entries, unchanged complete movie bytes and only the requested XML edits.
-Tracker opens the actual `.trz`, saves through its normal application saver and reopens in a separate
-process/private home. The normal persistent cache policy is required in both reports. Every source
-movie byte must remain available after saving and again after fresh reopen, including excluded frames;
-independent pixels, frame ordinals, timestamps, geometry, mass and untouched content remain checked.
-Native reimport of Tracker's resave closes the loop. All three modes passed actual Tracker acceptance in
-[PR #141](https://github.com/mgradwohl/MoTrack/pull/141) at reviewed revision `d0e1a66`, with all six checks
-and **95.83% combined coverage (8931/9320)** in [CI 42583275559](https://github.com/mgradwohl/MoTrack/actions/runs/42583275559).
 
 ### Fixed movie calibration saving
 
@@ -1848,65 +1783,13 @@ not fixed-flag editing, key deletion, linked vectors, mixed-track snapping or mo
 
 ### Saving both archive experiments
 
-The existing independent `multitab-images` and mixed MOV/image `archived-movie` fixtures now enable
-`archive-group-forward` and `archive-group-reverse`. No fixture bytes or original expectations change.
+The independent `multitab-images` and mixed MOV/image `archived-movie` fixtures hold two experiments each.
 The first experiment changes its mass to 5 kg and adds frame 1 at image (8,12), world (3,2).
 The second changes its independently authored mass to 7 kg and adds frame 1 at image (9,11),
 world (3.5,2.25). Both retain the fixed origin (2,20) and scales (2,4).
 
-The native probe uses ordinary edit commands with undo/redo, saves separate native companions,
-relocates them into a Unicode directory, removes the original archive and original companion paths,
-and reopens both companions. The reverse mode reverses the submitted document order. All edits
-are then written in one standard archive operation. This verifies the writer's handling of independent
-native reopenings, not shared group persistence/recovery.
-
-The independent Python ZIP oracle patches each experiment separately and compares complete XML,
-all media/opaque bytes, local compressed records, central metadata, physical order and archive comment.
-The real Tracker harness must load the resulting archive, save both loaded tabs, freshly reopen each
-saved experiment in a separate JVM, check its own expected mass/marks/world values/keyframes/media,
-and reimport both into MoTrack. Unit tests reject wrong edits in either member and a completely
-unedited second member. All four modes passed actual Tracker acceptance in merged #152 at `e73ea6f`,
-with all six checks and 95.88% combined coverage in CI 42672882606 attempt 2. #154 preserves the same
-237 edited-case inventory, including these four modes, with 95.89% combined coverage.
-
-The current group-persistence extension retains this independent-companion route. Before releasing
-the original owner it also writes one version-6 native group, relocates it, then removes the original
-input and every separate companion. Reopening only that group must retain both persistent member IDs,
-the original archive digest, one shared owner and both edited projects. Its standard export must be
-byte-identical to the independent-companion export. All four extended native modes and their independent
-XML/ZIP/media/reimport oracles passed. Merged #155 at `a672849` passed all six checks and review in
-[CI 42737686781](https://github.com/mgradwohl/MoTrack/actions/runs/42737686781), with 95.94% combined
-coverage and the same 237 edited actual-Tracker cases, including all four group modes.
-
-The dependent paired-group extension keeps both preceding export checks and then interrupts
-`writePairedArchiveGroup` after the standard output is current. It destroys the group/document owners
-and removes the previous shared native file before explicit journal recovery. The recovered native
-file must retain the group/member IDs, original payload digest, both edited models and one shared
-owner; reverse mode also checks reversed member ordering. Recovered standard bytes must still equal
-the independently verified export before the existing actual-Tracker acceptance stages run. Merged
-#156 at `a8e6e83` passed all six checks and review in
-[CI 42738323793](https://github.com/mgradwohl/MoTrack/actions/runs/42738323793), with 95.98% combined
-coverage and all 237 edited actual-Tracker cases. The three known defects remained unaccepted.
-
-The current live-group extension retains all those checks, then loads the recovered group into
-`ArchiveGroupSession`. A frozen save completes after a new edit and must leave the group dirty;
-undoing that edit must not clear the invalidated save point. Another paired save is interrupted,
-registered and explicitly recovered. Recovery must leave both current save points invalid until a
-fresh complete-group save succeeds. Reopened member IDs/models and final standard bytes must still
-match the preceding independently verified exports before actual Tracker acceptance. All four extended
-native modes, both reimports and independent XML/ZIP/media oracles pass locally, with identical results
-in both orders. Merged #159 at `c72b6de` passed all six checks and review in
-[CI 42745307223](https://github.com/mgradwohl/MoTrack/actions/runs/42745307223), with 96.07% combined
-coverage (9537/9927), all 237 edited actual-Tracker cases and the three known defects still unaccepted.
-No fixture bytes, original expectations or case-inventory entries changed.
-
-The current workspace-routing extension performs the same live-group sequence through
-`WorkspaceSession`. It switches/hides the other member while retaining the first member's tracking
-token, requests complete-group saves from the hidden member, and routes interruption/recovery through
-the source owner. All preceding independent-companion, source-removal and XML/media oracles remain.
-All four extended native routes, both reimports, XML/ZIP/media oracles and byte equality pass locally.
-All 10 Windows CTest groups pass serially with 96.11% coverage (9819/10216). PR #160 at reviewed head
-`a8a7148` passed all six checks in [CI 42753586627](https://github.com/mgradwohl/MoTrack/actions/runs/42753586627),
-with 96.18% combined coverage (9849/10240), all 237 edited Tracker cases including these four modes,
-and three known Tracker defects still explicitly unaccepted. Desktop tab/job/close-discard integration
-remains later work. See [workspace ownership](../../docs/workspace-sessions.md).
+`native-check` edits both experiments with undo and redo, saves them in one `.motrack`, in the order of the archive
+(`archive-group`) and reversed (`archive-group-reverse`), and opens it after the original is gone. Both experiments, the
+exact archive and the order must be kept. An interrupted paired save of a group is tested by the C++ tests of
+[paired saves](../../docs/paired-saving.md) until [#471](https://github.com/mgradwohl/MoTrack/issues/471) replaces them.
+See [workspace ownership](../../docs/workspace-sessions.md).

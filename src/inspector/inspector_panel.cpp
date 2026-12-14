@@ -429,11 +429,9 @@ void InspectorPanel::addPreserved(const model::TrackerDocument& document, const 
                 m_TrackForm->addRow(heading, button);
                 continue;
             }
-            // A target that the file never resolved is written back as it was; only a deleted one keeps a Tracker file from
-            // being saved.
+            // A target that the file never resolved is kept as it was.
             const auto text = dependency.target ? tr("%1 (deleted)").arg(targetName) : tr("%1 (not found)").arg(targetName);
-            auto* missing = readOnlyField(
-                text, heading, dependency.target ? tr("Tracker files cannot be saved until the deleted track is restored.") : QString());
+            auto* missing = readOnlyField(text, heading, {});
             m_TrackForm->addRow(heading, missing);
         }
     }

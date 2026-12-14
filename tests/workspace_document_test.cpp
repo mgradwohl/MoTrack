@@ -24,6 +24,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QScopeGuard>
 #include <QStatusBar>
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
@@ -33,6 +34,13 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+#ifndef _WIN32
+#include <locale.h> // NOLINT(modernize-deprecated-headers) - POSIX newlocale/uselocale
+#ifdef __APPLE__
+#include <xlocale.h>
+#endif
+#endif
 
 namespace
 {
@@ -499,10 +507,10 @@ TEST(WorkspaceDocument, RecoversStaleSourceBindingsAndExplainsUnreadableSources)
     const auto* notice = window.findChild<QLabel*>("sourceNotice");
     ASSERT_NE(notice, nullptr);
     EXPECT_FALSE(notice->isHidden());
-    EXPECT_TRUE(notice->text().startsWith("Tracker export unavailable:")) << notice->text().toStdString();
+    EXPECT_TRUE(notice->text().startsWith("The links to this project's Tracker tracks")) << notice->text().toStdString();
     ASSERT_TRUE(window.loadProject(resaved));
     EXPECT_FALSE(notice->isHidden());
-    EXPECT_TRUE(notice->text().startsWith("Tracker export unavailable:")) << notice->text().toStdString();
+    EXPECT_TRUE(notice->text().startsWith("The links to this project's Tracker tracks")) << notice->text().toStdString();
     const auto intact = temporary.filePath("intact.motrack");
     motrack::writeWorkspaceDocument(intact, document);
     ASSERT_TRUE(window.loadProject(intact));
@@ -671,7 +679,7 @@ TEST(WorkspaceDocument, KeepsEditedOrLossyFirstReadingValuesAndExplainsWhy)
     const auto* notice = window.findChild<QLabel*>("sourceNotice");
     ASSERT_NE(notice, nullptr);
     EXPECT_FALSE(notice->isHidden());
-    EXPECT_TRUE(notice->text().startsWith("Tracker export unavailable: an earlier MoTrack")) << notice->text().toStdString();
+    EXPECT_TRUE(notice->text().startsWith("An earlier MoTrack read")) << notice->text().toStdString();
 
     // Never drop data: in the corpus frame-shift fixture the shift drops saved [0] and [1] of mass A, all of "dropped"
     // and the vector's [1], so its first-reader values stay as saved.
@@ -1034,7 +1042,7 @@ TEST(WorkspaceDocument, KeepsAMassUnitEditedOnAnEmptyLabelAndExplainsWhy)
     EXPECT_EQ(QJsonDocument::fromJson(readBytes(resaved)).object().value("readerRevision"),
               static_cast<int>(motrack::TrackerReading::LastTrackSlot));
     EXPECT_TRUE(motrack::test::reducedDocument(motrack::readWorkspaceDocument(resaved)).trackerReadingOutdated);
-    EXPECT_TRUE(sourceNoticeAfterOpening(resaved).startsWith("Tracker export unavailable: an earlier MoTrack read")) << "note";
+    EXPECT_TRUE(sourceNoticeAfterOpening(resaved).startsWith("An earlier MoTrack read")) << "note";
 }
 
 TEST(WorkspaceDocument, OpensStoredValuesNativeOnlyWhereTheReaderRefusesThePreservedSource)
@@ -1107,7 +1115,7 @@ TEST(WorkspaceDocument, OpensStoredValuesNativeOnlyWhereTheReaderRefusesThePrese
         EXPECT_EQ(typed.associations(), motrack::model::Associations::Stale);
         EXPECT_EQ(motrack::legacyProject(typed), project);
         const auto note = sourceNoticeAfterOpening(path);
-        EXPECT_TRUE(note.startsWith("Tracker export unavailable: this MoTrack cannot read the copy")) << note.toStdString();
+        EXPECT_TRUE(note.startsWith("MoTrack cannot read the copy")) << note.toStdString();
         EXPECT_TRUE(note.contains(QString::fromStdString(refusal))) << note.toStdString();
     }
     // A file from before the time unit was stored recovers it from the refused source's panel too.
@@ -1475,6 +1483,82 @@ TEST(WorkspaceDocument, RefusesNativeWritesThroughAliasesIntoOwnedArchiveDirecto
     EXPECT_TRUE(QFileInfo(validAlias).isSymLink());
     EXPECT_EQ(readBytes(payload->sourcePath()), originalBytes);
     EXPECT_EQ(readBytes(attachment), retained);
+}
+#endif
+
+TEST(WorkspaceDocument, RefusesANativeSaveWhenItsOwnArchiveWasReplaced)
+{
+    // A project must never store another archive than the one that it opened, also if that one is as valid.
+    const QTemporaryDir temporary;
+    const auto original = temporary.filePath("original.trz");
+    const auto native = temporary.filePath("saved.motrack");
+    ASSERT_TRUE(
+        motrack::test::writeArchive(original, {{.name = "selected.trk", .bytes = boundXml()}, {.name = "media.bin", .bytes = "first"}}));
+    const auto payload = std::make_shared<motrack::TrackerArchive>(motrack::TrackerArchive::open(original));
+    auto document = motrack::importTrackerDocument(payload->projectPath("selected.trk"));
+    document.archivePayload = payload;
+    document.archiveMember = "selected.trk";
+    motrack::writeWorkspaceDocument(native, document);
+    const auto saved = readBytes(native);
+    const auto originalBytes = readBytes(payload->sourcePath());
+    const auto expectRefused = [&]
+    {
+        EXPECT_THROW(motrack::writeWorkspaceDocument(native, document), motrack::ProjectError);
+        EXPECT_EQ(readBytes(native), saved);
+    };
+
+    ASSERT_TRUE(QFile::remove(payload->sourcePath()));
+    ASSERT_TRUE(motrack::test::writeArchive(payload->sourcePath(),
+                                            {{.name = "selected.trk", .bytes = boundXml()}, {.name = "media.bin", .bytes = "other"}}));
+    ASSERT_EQ(motrack::TrackerArchive::open(payload->sourcePath()).projects(), payload->projects());
+    expectRefused();
+    ASSERT_TRUE(QFile::remove(payload->sourcePath()));
+#ifndef Q_OS_WIN
+    // A link is refused too, also to the same bytes: another program can change them.
+    const auto external = temporary.filePath("external.trz");
+    ASSERT_TRUE(writeBytes(external, originalBytes));
+    ASSERT_TRUE(QFile::link(external, payload->sourcePath()));
+    expectRefused();
+    EXPECT_EQ(readBytes(external), originalBytes);
+    ASSERT_TRUE(QFile::remove(payload->sourcePath()));
+#endif
+
+    ASSERT_TRUE(writeBytes(payload->sourcePath(), originalBytes));
+    motrack::writeWorkspaceDocument(native, document);
+    const auto reopened = motrack::readWorkspaceDocument(native);
+    ASSERT_TRUE(reopened.archivePayload);
+    EXPECT_EQ(readBytes(reopened.archivePayload->sourcePath()), originalBytes);
+}
+
+#ifndef Q_OS_WIN
+TEST(WorkspaceDocument, SavesAndOpensAnArchiveProjectInTheCLocale)
+{
+    // libarchive converts names through the locale of the thread. A process without MoTrack's locale setup has "C".
+    const auto callerLocale = newlocale(LC_ALL_MASK, "C", static_cast<locale_t>(nullptr));
+    ASSERT_NE(callerLocale, static_cast<locale_t>(nullptr));
+    const auto previousLocale = uselocale(callerLocale);
+    const auto restoreLocale = qScopeGuard(
+        [callerLocale, previousLocale]
+        {
+            static_cast<void>(uselocale(previousLocale));
+            freelocale(callerLocale);
+        });
+    const QTemporaryDir temporary;
+    const auto original = temporary.filePath(QString::fromUtf8("paquete é 😀.trz"));
+    const auto native = temporary.filePath(QString::fromUtf8("nativo é 😀.motrack"));
+    const auto member = QString::fromUtf8("支持/é.trk");
+    ASSERT_TRUE(motrack::test::writeArchive(original, {{.name = "支持/é.trk", .bytes = boundXml()}}));
+    const auto payload = std::make_shared<motrack::TrackerArchive>(motrack::TrackerArchive::open(original));
+    auto document = motrack::importTrackerDocument(payload->projectPath(member));
+    document.archivePayload = payload;
+    document.archiveMember = member.toStdString();
+    motrack::writeWorkspaceDocument(native, document);
+    const auto reopened = motrack::readWorkspaceDocument(native);
+    EXPECT_EQ(reopened.project, document.project);
+    EXPECT_EQ(reopened.archiveMember, document.archiveMember);
+    ASSERT_TRUE(reopened.archivePayload);
+    EXPECT_EQ(readBytes(reopened.archivePayload->projectPath(member)), boundXml());
+    EXPECT_EQ(uselocale(static_cast<locale_t>(nullptr)), callerLocale);
 }
 #endif
 

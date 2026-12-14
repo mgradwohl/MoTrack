@@ -22,6 +22,7 @@
 #include <QSemaphore>
 #include <QSignalSpy>
 #include <QSlider>
+#include <QStatusBar>
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
@@ -138,19 +139,19 @@ TEST(BoundWorkspace, IndependentViewsKeepPlayheadsHistoriesAndSaveDestinations)
     EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace->session().project(b.documents[0])).pointMasses.front().mass, 7);
     first.findChild<QAction*>("redoEdit")->trigger();
     const auto native = temporary.filePath("first.motrack");
-    const auto standard = temporary.filePath("second.trk");
+    const auto other = temporary.filePath("second.motrack");
     ASSERT_TRUE(first.saveWorkspace(native));
     EXPECT_FALSE(first.isWindowModified());
     EXPECT_TRUE(second.isWindowModified());
-    ASSERT_TRUE(second.saveTrackerProject(standard));
+    ASSERT_TRUE(second.saveWorkspace(other));
     EXPECT_FALSE(second.isWindowModified());
     EXPECT_EQ(workspace->session().nativeSavePath(a.source), native);
-    EXPECT_EQ(workspace->session().standardSavePath(b.source), standard);
+    EXPECT_EQ(workspace->session().nativeSavePath(b.source), other);
     EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).pointMasses.front().mass, 6);
-    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(standard).project).pointMasses.front().mass, 7);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(other).project).pointMasses.front().mass, 7);
     ASSERT_TRUE(editMass(second, 9));
     ASSERT_TRUE(second.saveWorkspace(temporary.filePath("second-copy.motrack")));
-    EXPECT_TRUE(second.isWindowModified()); // Native-only copy cannot clear the established Tracker obligation.
+    EXPECT_FALSE(second.isWindowModified());
     EXPECT_FALSE(first.loadProject(fixture()));
     EXPECT_FALSE(first.openImageSequence({}, 24));
     first.openMovie("missing.mov");
@@ -158,7 +159,7 @@ TEST(BoundWorkspace, IndependentViewsKeepPlayheadsHistoriesAndSaveDestinations)
     EXPECT_FALSE(first.findChild<QAction*>("openProject")->isEnabled());
     EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace->session().project(a.documents[0])).pointMasses.front().mass, 6);
     EXPECT_FALSE(first.saveWorkspace(temporary.filePath("wrong.trk")));
-    EXPECT_FALSE(first.saveTrackerProject(temporary.filePath("wrong.trz")));
+    EXPECT_FALSE(first.saveWorkspace(temporary.filePath("wrong.trz")));
     EXPECT_FALSE(first.saveWorkspace(temporary.filePath("missing/child.motrack")));
 }
 
@@ -188,19 +189,16 @@ TEST(BoundWorkspace, HiddenArchiveMemberEditsAndUndoSurviveViewDestructionAndWho
     second.findChild<QAction*>("undoEdit")->trigger();
     ASSERT_TRUE(QTest::qWaitFor([&] { return first->isWindowModified(); }));
     second.findChild<QAction*>("redoEdit")->trigger();
-    const auto standard = temporary.filePath("group.trz");
-    ASSERT_TRUE(first->saveTrackerProject(standard));
+    ASSERT_TRUE(first->saveWorkspace(native));
     EXPECT_FALSE(first->isWindowModified());
     ASSERT_TRUE(QTest::qWaitFor([&] { return !second.isWindowModified(); }));
-    const auto archive = motrack::TrackerArchive::open(standard);
-    EXPECT_DOUBLE_EQ(
-        motrack::test::reduced(motrack::importTrackerDocument(archive.projectPath("experiment.trk")).project).pointMasses.front().mass, 6);
-    EXPECT_DOUBLE_EQ(
-        motrack::test::reduced(motrack::importTrackerDocument(archive.projectPath("second.trk")).project).pointMasses.front().mass, 7);
+    const auto both = motrack::readArchiveGroup(native);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(both.members[0].document.project).pointMasses.front().mass, 6);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(both.members[1].document.project).pointMasses.front().mass, 7);
     ASSERT_TRUE(editMass(*first, 8));
     ASSERT_TRUE(first->close()); // View close retains unsaved edits; the future shell owns explicit source discard.
     EXPECT_DOUBLE_EQ(motrack::test::reduced(workspace->session().project(source.documents[0])).pointMasses.front().mass, 8);
-    ASSERT_TRUE(second.saveTrackerProject(standard));
+    ASSERT_TRUE(second.saveWorkspace(native));
     EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readArchiveGroup(native).members[0].document.project).pointMasses.front().mass, 8);
 }
 
@@ -241,13 +239,13 @@ TEST(BoundWorkspace, ZipExperimentsSaveToANewProjectAndNeverReplaceTheZip)
     motrack::MainWindow view(workspace, documents[0]);
     ASSERT_TRUE(editMass(view, 6));
     // Tracker never writes into a .zip, and neither does MoTrack, even when the .zip is named as the destination.
-    EXPECT_FALSE(view.saveTrackerProject(zip));
+    EXPECT_FALSE(view.saveWorkspace(zip, true));
     EXPECT_EQ(fileBytes(zip), original);
 
     // Save offers a .motrack file with the .zip's name beside it. Later saves update it without a question.
     auto* save = view.findChild<QAction*>("saveProject");
     ASSERT_NE(save, nullptr);
-    const motrack::test::AcceptOfferedNames names;
+    motrack::test::AcceptOfferedNames names;
     save->trigger();
     EXPECT_EQ(names.names, QStringList{"Library Lab.motrack"});
     EXPECT_FALSE(view.isWindowModified());
@@ -405,46 +403,39 @@ TEST(BoundWorkspace, RefusesExtraSnapshotsUntilTheOthersEnd)
 
 TEST(BoundWorkspace, CompletesCancelledWritesAfterTheViewIsDestroyedWithoutLeakingOperationSlots)
 {
-    for (const bool paired : {false, true})
-    {
-
-        SCOPED_TRACE(paired);
-        QTemporaryDir temporary;
-        auto workspace = std::make_shared<motrack::WorkspaceContext>();
-        const auto source = addStandalone(*workspace);
-        auto view = std::make_unique<motrack::MainWindow>(workspace, source.documents[0]);
-        ASSERT_TRUE(editMass(*view, 8));
-        QSemaphore entered;
-        QSemaphore release;
-        auto& pool = workspace->services()->savePool();
-        const auto cleanup = qScopeGuard(
-            [&]
-            {
-                release.release();
-                (void)pool.waitForDone(5000);
-            });
-        pool.start(
-            [&]
-            {
-                entered.release();
-                (void)release.tryAcquire(1, 5000);
-            });
-        ASSERT_TRUE(entered.tryAcquire(1, 5000));
-        QObject::connect(view.get(), &QObject::destroyed, [&] { release.release(); });
-        QTimer::singleShot(0, view.get(), [&] { view.reset(); });
-        EXPECT_FALSE(paired ? view->saveTrackerProject(temporary.filePath("canceled.trk"))
-                            : view->saveWorkspace(temporary.filePath("canceled.motrack")));
-        EXPECT_FALSE(view);
-        EXPECT_FALSE(QFileInfo::exists(temporary.filePath("canceled.trk")));
-        EXPECT_FALSE(QFileInfo::exists(temporary.filePath("canceled.motrack")));
-        EXPECT_TRUE(workspace->session().isModified(source.source));
-        const auto a = workspace->session().beginSave(source.documents[0]);
-        const auto b = workspace->session().beginSave(source.documents[0]);
-        if (!a.has_value() || !b.has_value())
-            FAIL() << "Canceled view write leaked its operation slot.";
-        (void)workspace->session().completeSave(*a, {}, {});
-        (void)workspace->session().completeSave(*b, {}, {});
-    }
+    QTemporaryDir temporary;
+    auto workspace = std::make_shared<motrack::WorkspaceContext>();
+    const auto source = addStandalone(*workspace);
+    auto view = std::make_unique<motrack::MainWindow>(workspace, source.documents[0]);
+    ASSERT_TRUE(editMass(*view, 8));
+    QSemaphore entered;
+    QSemaphore release;
+    auto& pool = workspace->services()->savePool();
+    const auto cleanup = qScopeGuard(
+        [&]
+        {
+            release.release();
+            (void)pool.waitForDone(5000);
+        });
+    pool.start(
+        [&]
+        {
+            entered.release();
+            (void)release.tryAcquire(1, 5000);
+        });
+    ASSERT_TRUE(entered.tryAcquire(1, 5000));
+    QObject::connect(view.get(), &QObject::destroyed, [&] { release.release(); });
+    QTimer::singleShot(0, view.get(), [&] { view.reset(); });
+    EXPECT_FALSE(view->saveWorkspace(temporary.filePath("canceled.motrack")));
+    EXPECT_FALSE(view);
+    EXPECT_FALSE(QFileInfo::exists(temporary.filePath("canceled.motrack")));
+    EXPECT_TRUE(workspace->session().isModified(source.source));
+    const auto a = workspace->session().beginSave(source.documents[0]);
+    const auto b = workspace->session().beginSave(source.documents[0]);
+    if (!a.has_value() || !b.has_value())
+        FAIL() << "Canceled view write leaked its operation slot.";
+    (void)workspace->session().completeSave(*a, {}, {});
+    (void)workspace->session().completeSave(*b, {}, {});
 }
 
 TEST(BoundWorkspace, NewerLiveEditsStayDirtyWhenAnOlderViewSaveFinishes)
@@ -486,27 +477,16 @@ TEST(BoundWorkspace, NewerLiveEditsStayDirtyWhenAnOlderViewSaveFinishes)
     EXPECT_FALSE(view.isWindowModified());
 }
 
-TEST(BoundWorkspace, RecoversWholeGroupBeforeCapturingFreshEditsAndRetainsCancelledRecovery)
+TEST(BoundWorkspace, CancelingASaveKeepsTheFileAndTheEdits)
 {
     QTemporaryDir temporary;
     auto workspace = std::make_shared<motrack::WorkspaceContext>();
     const auto source = addGroup(*workspace);
     motrack::MainWindow view(workspace, source.documents[0]);
     ASSERT_TRUE(editMass(view, 8));
-    const auto path = temporary.filePath("recover.trz");
-    const auto request = workspace->session().beginSave(source.documents[0]);
-    if (!request.has_value())
-        FAIL() << "Expected an available snapshot.";
-    const auto result = motrack::writeWorkspacePair(*request,
-                                                    path,
-                                                    [](motrack::PairedSaveProgress progress)
-                                                    {
-                                                        if (progress == motrack::PairedSaveProgress::StandardSaved)
-                                                            throw std::runtime_error("Interrupt after standard commit.");
-                                                    });
-    ASSERT_EQ(workspace->session().completePairedSave(*request, result), motrack::SaveOutcome::Partial);
-    EXPECT_FALSE(workspace->session().documentCheckpoint(source.documents[0]).recoveryTransactions.isEmpty());
-    EXPECT_FALSE(view.saveTrackerProject(path));
+    const auto path = temporary.filePath("kept.motrack");
+    ASSERT_TRUE(view.saveWorkspace(path));
+    const auto before = fileBytes(path);
     ASSERT_TRUE(editMass(view, 9));
     QSemaphore entered;
     QSemaphore release;
@@ -528,21 +508,21 @@ TEST(BoundWorkspace, RecoversWholeGroupBeforeCapturingFreshEditsAndRetainsCancel
                        &view,
                        [&]
                        {
-                           auto* cancel = view.findChild<QPushButton*>("cancelPairedSave");
+                           auto* cancel = view.findChild<QPushButton*>("cancelSave");
                            EXPECT_NE(cancel, nullptr);
                            if (cancel)
                                cancel->click();
+                           EXPECT_FALSE(view.saveWorkspace(path)); // One save at a time.
                            release.release();
                        });
-    EXPECT_FALSE(view.saveTrackerProject(path, true));
-    EXPECT_FALSE(workspace->session().recoveryPath(source.source).isEmpty());
-    ASSERT_TRUE(view.saveTrackerProject(path, true));
-    EXPECT_TRUE(workspace->session().recoveryPath(source.source).isEmpty());
+    EXPECT_FALSE(view.saveWorkspace(path));
+    EXPECT_TRUE(view.statusBar()->currentMessage().startsWith("Save canceled.")) << view.statusBar()->currentMessage().toStdString();
+    EXPECT_EQ(view.findChild<QDialog*>("saveProgress"), nullptr);
+    EXPECT_EQ(fileBytes(path), before);
+    EXPECT_TRUE(view.isWindowModified());
+    ASSERT_TRUE(view.saveWorkspace(path));
     EXPECT_FALSE(view.isWindowModified());
-    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readArchiveGroup(temporary.filePath("recover.motrack")).members[0].document.project)
-                         .pointMasses.front()
-                         .mass,
-                     9);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readArchiveGroup(path).members[0].document.project).pointMasses.front().mass, 9);
 }
 
 TEST(BoundWorkspace, TrackingContinuesThroughSavingAndClosingAnotherRetainedView)

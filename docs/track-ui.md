@@ -16,7 +16,7 @@ says. Wave 2 lands each family's interface PR after B3 (the plan in
 [#172](https://github.com/mgradwohl/MoTrack/issues/172)), so the inspector must take any family's descriptors
 without a widget written for that family.
 
-The wave-1 exit gate holds after every slice: the 237 edited actual-Tracker cases, all native migrations, paired
+The wave-1 exit gate holds after every slice: `native-check` with every edit, all native migrations, paired
 save and recovery, and the workspace tests pass. B3's user-visible changes are the track list panel, the
 inspector, read-only rows for tracks MoTrack preserves but does not edit, and the selection rules below. Export
 bytes do not change: #470 removes the export before B3.5b changes the order of the rows.
@@ -43,7 +43,7 @@ bytes do not change: #470 removes the export before B3.5b changes the order of t
   own family only.
 - After B2.4a, edits pass through `TrackEdits`' index-based façade over B2.2's commands and the consumers in
   [What LegacyProject keeps until B3](tracker-document.md#what-legacyproject-keeps-until-b3) read `legacyView`.
-  After B2.4b export composes from typed state, with B1's composition as a required comparison; after B2.5
+  After B2.4b export composes from typed state, with B1's composition as a comparison until #473; after B2.5
   native files are version 7, and versions 1–6 open through the reduced model. The type switch kept B2.1's
   `DocumentParts::trackOrder`; B2.4a's follow-up removed it ([PR #428](https://github.com/mgradwohl/MoTrack/pull/428)), so no document stores a track order and B2.5
   never reads or writes one.
@@ -331,7 +331,7 @@ What remains after B2.5:
 | Marks table, canvas marks and arrows, axes overlay, transient measurements, calibration and clip dialogs; world units in the inspector | `main_window.cpp`, `video_canvas.*` (`CalibrationKey`) | Typed reads and B3.4a's views | B3.4c |
 | Corpus probe edit scenarios and snapshots; test helpers that edit through `TrackEdits` | `tests/corpus_probe.cpp`, `tools/corpus.py`, `tests/media_vectors.hpp`, `tests/movie_authoring.hpp` | B2.2's `--apply` command files and typed reads. The case that reverses the reduced model's list after creating a point mass has nothing to reverse once rows follow export order; it keeps its create, undo, redo, delete and undo steps and checks the export order | B3.4d |
 | Reading native versions 1–6 | `workspace_document.cpp` JSON readers, `typedDocumentFromReduced` and its run-time check that the converted document's legacy view equals the stored model, `keepsRecordedAssociations` | A private reduced-model struct with exactly the v1–6 schema, converted directly, with the same projection-and-compare at run time: golden fixtures cannot cover users' files. `keepsRecordedAssociations` moves with it | B3.5a |
-| B1's edit composition and the required comparison | `tracker_writer.cpp` (`renderTrackerProjectImpl`'s diff, the `patch*` functions over `LegacyProject`, `remapIds`, `sortTracks`), `tracker_rename.cpp`, `tools/corpus.py`, CI | Deleted, and B2.3's composition with it: after #470 nothing exports Tracker files | #470 |
+| B1's edit composition and the required comparison | `tracker_writer.cpp` (`renderTrackerProjectImpl`'s diff, the `patch*` functions over `LegacyProject`, `remapIds`, `sortTracks`), `tracker_rename.cpp`, CI | The comparison is gone (#473). The rest is deleted, and B2.3's composition with it: after #470 nothing exports Tracker files | #470 |
 | Legacy view and façade | `legacy_view.*` (`legacyProject`, `LegacyViewCache`, `trackerSourceView`, `importTypedTracker`), `track_edits.*` | Deleted; `importTypedTracker` (size bound, diagnostics, `importBaseline`) moves to the Tracker XML adapter; `DocumentStamp` moves to the document owners | B3.5b |
 | B1's import policy over `LegacyProject` | `legacy_project.cpp` (`importTracker`, `parseLegacyProject`, `parseTrackerProject`, `readTrackerProject`, `validateTrackerSource`), `tracker_import.hpp` | `TrackerDocument::importBaseline`; the bounded `parseTrackerXml`, which tabsets use, moves to the XML adapter | B3.5b |
 | Types and constants of `legacy_project.hpp` | `Mark`, `PointMass`, `VectorSample`, `VectorTrack`, `Clip`, `Calibration`, `CalibrationKey`, `MIN_POINT_MASS`, `ProjectError`, `MAX_TRACKER_XML_BYTES`, `TrackerReading`, `TrackId`, `TrackKind`, `TrackSourceBinding`, `TrackerSource`; included by `utf8_thread_locale.hpp`, `tracker_tabset.cpp`, `video_canvas.hpp`, `image_sequence.hpp` | The model's families and B3.4a's views; `project_error.hpp`; the XML adapter; the reduced reader; `ObjectId`; writer code reads the document's baseline | B3.5b |
@@ -339,9 +339,9 @@ What remains after B2.5:
 | QDom | `tests/osp_layout.hpp`, `tests/tracker_writer_test.cpp`, `tools/prereqs/probe.cpp` (`QDomDocument`), `Qt6::Xml` in `CMakeLists.txt` and `tools/prereqs/CMakeLists.txt`; the stale QDom note in `tests/corpus/README.md` | Snippets built with `motrack_osp`; `Qt6::Xml` leaves the build and the prerequisite check (open question 8) | B3.5b |
 
 The order keeps one source of truth at each step: the UI stops using indices (B3.2, B3.3); every reader moves to
-typed state while the legacy view and B1's comparison still run beside it (B3.4a, c and d); the v1–6 reader stops using
-`LegacyProject` (B3.5a); #470 deletes the Tracker export with its checks and B1's comparison; then the rest is deleted
-(B3.5b), after the comparison has passed on all three platforms on the merged B3.4 PRs. Each PR reports the
+typed state while the legacy view still runs beside it (B3.4a, c and d); the v1–6 reader stops using
+`LegacyProject` (B3.5a); #473 removes the checks of the Tracker export and B1's comparison, and #470 the export itself; then the rest is deleted
+(B3.5b), after `native-check` has passed on all three platforms on the merged B3.4 PRs. Each PR reports the
 remaining `LegacyProject`, `TrackId` and `TrackEdits` uses; B3.5b ends at zero and removes AGENTS.md's note on them.
 
 ## 5. Threading
@@ -486,8 +486,8 @@ Decisions where the design left a choice, or the code differs from what it assum
   that read the row.
 - **Rows.** The list leaves out `Unlisted` rows, so a perspective track cannot be selected, and a `selectedtrack` that
   names one falls through to the first typed user track. Vectors keep their "(vector)" suffix in both views. A track
-  without a saved name is shown by its class. A row whose reference dangles says in its tooltip that Tracker files
-  cannot be saved until the deleted track is restored. An icon is a shape, not a color. Text from files is shown
+  without a saved name is shown by its class. A row whose reference dangles says in its tooltip that it
+  refers to a deleted track. An icon is a shape, not a color. Text from files is shown
   exactly as written, also in the tooltip and the mass dialog's label; the accessible texts are plain.
 - **Two views, one selection.** When the selected row goes away, Qt moves a view's current row to a neighbor, and it
   can give a list that takes the focus a current row. `TrackSelection` therefore ignores what the views report while it
@@ -627,8 +627,8 @@ Decisions where the design left a choice, or the code differs from what it assum
   B3.3 and **a**.
 - **d** the corpus probe and test helpers on commands (`tests/corpus_probe.cpp`, `tools/corpus.py`, the helpers
   and their tests); parallel with the others.
-- Exit, for the last of them: only the legacy view's parity tests, the Tracker export, B1's comparison and the v1–6
-  reader read `LegacyProject`; the 237 cases, the comparison and O4 pass on all three platforms; old and new corpus edit
+- Exit, for the last of them: only the legacy view's parity tests, the Tracker export and the v1–6
+  reader read `LegacyProject`; `native-check`, `resave-check` and O4 pass on all three platforms; old and new corpus edit
   paths give equal documents.
 
 **B3.5 — Remove the legacy model**, two PRs (after B3.3 and B3.4; **b** also after #470):

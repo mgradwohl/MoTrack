@@ -1,6 +1,5 @@
 #include "lost_data_text.hpp"
 #include "main_window.hpp"
-#include "tracker_archive.hpp"
 
 #include <QAction>
 #include <QDialog>
@@ -23,13 +22,13 @@ namespace
 QDialog* saveProgress(QWidget* parent, const QString& title, const QString& message, const std::shared_ptr<std::atomic_bool>& cancelled)
 {
     auto* progress = new QDialog(parent);
-    progress->setObjectName("pairedSaveProgress");
+    progress->setObjectName("saveProgress");
     progress->setWindowTitle(title);
     progress->setWindowModality(Qt::WindowModal);
     auto* layout = new QVBoxLayout(progress);
     auto* label = new QLabel(message, progress);
     auto* cancel = new QPushButton(QCoreApplication::translate("MainWindow", "Cancel"), progress);
-    cancel->setObjectName("cancelPairedSave");
+    cancel->setObjectName("cancelSave");
     layout->addWidget(label);
     layout->addWidget(cancel);
     const auto stop = [progress, label, cancel, cancelled]
@@ -108,24 +107,6 @@ const WorkspaceDocument& MainWindow::viewDocument() const
     return m_Workspace ? m_Workspace->session().document(m_WorkspaceDocument) : m_Session.document;
 }
 
-QString MainWindow::pairedSavedMessage() const
-{
-    QStringList message{tr("Tracker project and MoTrack companion saved.")};
-    if (const auto& archive = viewDocument().archivePayload)
-    {
-        const auto omitted = static_cast<int>(archive->omittedOnSave().size());
-        const auto kept = static_cast<int>(archive->skippedMembers().size()) - omitted;
-        if (omitted > 0)
-            message.push_back(tr("The Tracker archive omits %n duplicate member(s) with unsafe names.", nullptr, omitted));
-        if (kept > 0)
-            message.push_back(
-                tr("The Tracker archive keeps %n unextracted member(s) whose names may show the author's folder or user names.",
-                   nullptr,
-                   kept));
-    }
-    return message.join(' ');
-}
-
 model::TrackerDocument& MainWindow::liveProject()
 {
     return m_Workspace ? m_Workspace->session().project(m_WorkspaceDocument) : m_Session.document.project;
@@ -141,12 +122,6 @@ bool MainWindow::viewModified() const
     return m_Workspace ? m_Workspace->session().isModified(m_Workspace->session().sourceId(m_WorkspaceDocument)) : m_Session.isModified();
 }
 
-bool MainWindow::viewRequiresPairedSave() const
-{
-    return m_Workspace ? m_Workspace->session().requiresPairedSave(m_Workspace->session().sourceId(m_WorkspaceDocument))
-                       : m_Session.requiresPairedSave();
-}
-
 QString MainWindow::viewSourcePath() const
 {
     return m_Workspace ? m_Workspace->session().sourcePath(m_Workspace->session().sourceId(m_WorkspaceDocument)) : m_Session.sourcePath();
@@ -158,84 +133,19 @@ QString MainWindow::viewNativeSavePath() const
                        : m_Session.nativeSavePath();
 }
 
-QString MainWindow::viewStandardSavePath() const
-{
-    return m_Workspace ? m_Workspace->session().standardSavePath(m_Workspace->session().sourceId(m_WorkspaceDocument))
-                       : m_Session.standardSavePath();
-}
-
-QString MainWindow::viewRecoveryPath() const
-{
-    return m_Workspace ? m_Workspace->session().recoveryPath(m_Workspace->session().sourceId(m_WorkspaceDocument))
-                       : m_Session.recoveryPath();
-}
-
 DocumentSession::SaveCheckpoint MainWindow::viewCheckpoint() const
 {
     return m_Workspace ? m_Workspace->session().documentCheckpoint(m_WorkspaceDocument) : m_Session.saveCheckpoint();
 }
 
-bool MainWindow::recoverBoundWorkspace(const QString& replacing)
-{
-    const auto workspace = m_Workspace; // Survives destruction of the view inside the nested event loop.
-    auto pending = workspace->session().beginRecovery(m_WorkspaceDocument);
-    if (!pending)
-    {
-        statusBar()->showMessage(tr("The workspace already has two pending saves. Wait for one to finish."));
-        return false;
-    }
-    pending->replacing = replacing;
-    const auto request = std::make_shared<WorkspaceRecoveryRequest>(std::move(*pending));
-    m_SaveCancelled = request->operation.cancelled;
-    m_Saving = true;
-    bool alive = true;
-    QEventLoop loop;
-    connect(this, &QObject::destroyed, &loop, [&alive] { alive = false; });
-    auto* progress = saveProgress(this, tr("Saving project files"), tr("Saving the Tracker file and MoTrack companion…"), m_SaveCancelled);
-    QFutureWatcher<PairedSaveResult> watcher;
-    connect(&watcher, &QFutureWatcher<PairedSaveResult>::finished, &loop, &QEventLoop::quit);
-    watcher.setFuture(QtConcurrent::run(m_SavePool, [request] { return recoverWorkspacePair(*request); }));
-    loop.exec();
-    const auto result = watcher.result();
-    const bool cancelled = request->operation.cancelled->load();
-    const auto outcome = workspace->session().completeRecovery(*request, result);
-    // Every completion reaches its retained source, even after its view was closed or destroyed.
-    workspace->notifySourceChanged(request->operation.source, true);
-    if (!alive)
-        return false;
-    delete progress;
-    finishSaving();
-    setWindowModified(viewModified());
-    if (outcome != SaveOutcome::Recovered)
-    {
-        statusBar()->showMessage(tr("Could not finish the interrupted save: %1").arg(result.diagnostic));
-        return false;
-    }
-    return !cancelled;
-}
-
-bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recoverPending, bool nameChosen)
+bool MainWindow::saveBoundWorkspace(const QString& path, bool nameChosen)
 {
     if (m_Saving)
         return false;
-    const auto suffix =
-        paired ? (viewDocument().archivePayload ? QStringLiteral(".trz") : QStringLiteral(".trk")) : QStringLiteral(".motrack");
-    if (viewSourcePath().isEmpty() || !path.endsWith(suffix, Qt::CaseInsensitive) || (paired && !viewDocument().project.baseline()))
+    if (viewSourcePath().isEmpty() || !path.endsWith(QStringLiteral(".motrack"), Qt::CaseInsensitive))
     {
-        statusBar()->showMessage(paired ? tr("Choose a %1 filename for an imported Tracker project.").arg(suffix)
-                                        : tr("Choose a project filename ending in .motrack."));
+        statusBar()->showMessage(tr("Choose a project filename ending in .motrack."));
         return false;
-    }
-    const bool recovering = paired && !viewRecoveryPath().isEmpty();
-    if (recovering)
-    {
-        if (!recoverPending)
-        {
-            statusBar()->showMessage(tr("Finish the interrupted save before saving this project again."));
-            return false;
-        }
-        if (!recoverBoundWorkspace(path))
-            return false;
     }
     const auto workspace = m_Workspace;
     auto pending = workspace->session().beginSave(m_WorkspaceDocument, std::exchange(m_SaveConsent, {}));
@@ -251,30 +161,22 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
     bool alive = true;
     QEventLoop loop;
     connect(this, &QObject::destroyed, &loop, [&alive] { alive = false; });
-    auto* progress = saveProgress(this,
-                                  paired ? tr("Saving project files") : tr("Saving project…"),
-                                  paired ? tr("Saving the Tracker file and MoTrack companion…") : tr("Saving project…"),
-                                  m_SaveCancelled);
+    auto* progress = saveProgress(this, tr("Saving project…"), tr("Saving project…"), m_SaveCancelled);
     struct Result
     {
         NativeSaveResult native;
-        PairedSaveResult pair;
-        QString diagnostic;
         std::optional<SaveDestinationConflict> conflict;
         std::optional<DestinationCheck> refusal;
     };
     QFutureWatcher<Result> watcher;
     connect(&watcher, &QFutureWatcher<Result>::finished, &loop, &QEventLoop::quit);
     watcher.setFuture(QtConcurrent::run(m_SavePool,
-                                        [request, path, paired]
+                                        [request, path]
                                         {
                                             Result result;
                                             try
                                             {
-                                                if (paired)
-                                                    result.pair = writeWorkspacePair(*request, path);
-                                                else
-                                                    result.native = writeWorkspaceNative(*request, path);
+                                                result.native = writeWorkspaceNative(*request, path);
                                             }
                                             catch (const SaveDestinationError& error)
                                             {
@@ -284,48 +186,33 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
                                             {
                                                 result.refusal = error.reason();
                                             }
-                                            catch (const DamagedProjectExportError&)
+                                            catch (const std::exception&) // Also a canceled save.
                                             {
-                                                result.pair.damaged = true;
-                                            }
-                                            catch (const std::exception& error)
-                                            {
-                                                result.diagnostic = QString::fromUtf8(error.what());
+                                                return result;
                                             }
                                             return result;
                                         }));
     loop.exec();
     const auto result = watcher.result();
     const bool cancelled = request->operation.cancelled->load();
-    const auto outcome = paired ? workspace->session().completePairedSave(*request, result.pair)
-                                : workspace->session().completeSave(*request, path, result.native);
+    const auto outcome = workspace->session().completeSave(*request, path, result.native);
     workspace->notifySourceChanged(request->operation.source, true);
     if (!alive)
         return false;
     delete progress;
     finishSaving();
     setWindowModified(viewModified());
-    if (outcome == SaveOutcome::Partial)
-    {
-        statusBar()->showMessage(tr("An interrupted save needs recovery before continuing."));
-        return false;
-    }
     if (outcome == SaveOutcome::Failed || outcome == SaveOutcome::Replaced || outcome == SaveOutcome::Superseded)
     {
-        m_RefusedTargets = paired ? result.pair.conflicts : result.native.conflicts;
-        const auto refusal =
-            result.refusal ? LostDataText::refusedDestination(*result.refusal, path) : LostDataText::pairedRefusal(result.pair);
+        m_RefusedTargets = result.native.conflicts;
         statusBar()->showMessage(
-            !refusal.isEmpty()                 ? refusal
-            : !result.native.conflicts.empty() ? changedTargets(result.native.conflicts, false)
-            : !result.pair.conflicts.empty()   ? changedTargets(result.pair.conflicts, true)
+            result.refusal                     ? LostDataText::refusedDestination(*result.refusal, path)
+            : !result.native.conflicts.empty() ? changedTargets(result.native.conflicts)
             : result.conflict == SaveDestinationConflict::PendingRecovery
                 ? tr("An earlier save of %1 was interrupted. Save your work under another name.").arg(QFileInfo(path).fileName())
             : result.conflict == SaveDestinationConflict::Busy
                 ? tr("Another save is using this destination. Wait for it to finish and retry, or save a copy elsewhere.")
-            : cancelled ? (recovering ? tr("Interrupted save recovered. Saving the current edits was canceled.")
-                                      : tr("Save canceled. Existing files were kept."))
-            : paired    ? tr("Could not save the Tracker project: %1").arg(result.pair.diagnostic + result.diagnostic)
+            : cancelled ? tr("Save canceled. Existing files were kept.")
                         : tr("Could not save this project."));
         return false;
     }
@@ -335,9 +222,7 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
         statusBar()->showMessage(tr("Project changed while saving. Save again to keep the latest edits."));
         return false;
     }
-    statusBar()->showMessage(paired           ? pairedSavedMessage()
-                             : viewModified() ? tr("MoTrack copy saved. Save the Tracker project to keep both files current.")
-                                              : tr("Project saved."));
+    statusBar()->showMessage(tr("Project saved."));
     return true;
 }
 
