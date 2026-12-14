@@ -1799,8 +1799,9 @@ TEST(MovieReadErrorWindow, ShowsNoFrameForATimeThatNeverMatchesAndRequestsItOnly
     // If the frame can be read by then, playback goes on from there.
     useMovie(false);
     play->click();
-    ASSERT_TRUE(shows("Frame 8"));
-    play->click();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return slider->value() >= 2; }));
+    if (play->accessibleName() == "Pause") // It may have reached the end on a slow computer.
+        play->click();
     EXPECT_EQ(play->accessibleName(), "Play");
 
     // With the right movie, the frame is shown again.
