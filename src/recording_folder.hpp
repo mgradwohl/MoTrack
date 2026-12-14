@@ -111,6 +111,9 @@ struct RecordingBases
 /// The own folder, and only if that cannot be used, the temporary one.
 [[nodiscard]] std::expected<RecordingRoot, FolderProblem> recordingRoot(const RecordingBases& bases);
 
+/// Whether a folder can be made there. It tries it, and deletes the folder again.
+[[nodiscard]] bool canMakeFolders(const RecordingRoot& root);
+
 /// Every place that exists and passes the check, also if it is not used for new recordings now.
 [[nodiscard]] std::vector<RecordingRoot> existingRecordingRoots(const RecordingBases& bases);
 

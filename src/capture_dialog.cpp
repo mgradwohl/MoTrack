@@ -448,12 +448,13 @@ void CaptureDialog::toggleRecording()
     auto root = findRoot();
     const auto isFull = [&]
     {
-        if (!root || m_FreeSpace < 0 || m_FreeSpace >= LEAST_SPACE_TO_START)
-            return false;
+        return m_FreeSpace >= 0 && m_FreeSpace < LEAST_SPACE_TO_START;
+    };
+    const auto sayFull = [&]
+    {
         m_Status->setText(tr("MoTrack cannot record, because the drive is almost full (%1 left). Make some space on the drive with this "
                              "folder and try again: %2")
                               .arg(QLocale().formattedDataSize(m_FreeSpace), QDir::toNativeSeparators(root->folder.path())));
-        return true;
     };
     const auto make = [&]
     {
@@ -462,13 +463,20 @@ void CaptureDialog::toggleRecording()
     };
     if (root && root->place == RecordingPlace::Own)
     {
-        if (isFull())
-            return;
-        make();
+        const bool full = isFull();
+        if (!full)
+            make();
         if (!folder)
         {
-            // It passed the check, but MoTrack cannot write to it.
-            auto temporary = temporaryRecordingRoot(m_Bases.temporary);
+            // It passed the check, but perhaps MoTrack cannot write to it. On a full drive, only another one with space helps.
+            auto temporary =
+                full && canMakeFolders(*root) ? std::unexpected(FolderProblem::Failed) : temporaryRecordingRoot(m_Bases.temporary);
+            const auto free = temporary && m_Bases.freeSpace ? m_Bases.freeSpace(temporary->folder.path()) : -1;
+            if (full && (!temporary || (free >= 0 && free < LEAST_SPACE_TO_START)))
+            {
+                sayFull();
+                return;
+            }
             root = temporary ? std::optional(std::move(*temporary)) : std::nullopt;
             showRoot(root ? &*root : nullptr);
         }
@@ -482,7 +490,10 @@ void CaptureDialog::toggleRecording()
             return;
         }
         if (isFull())
+        {
+            sayFull();
             return;
+        }
         make();
     }
     if (!root || !folder)

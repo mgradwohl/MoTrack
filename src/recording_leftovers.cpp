@@ -278,8 +278,6 @@ std::vector<RecordingLeftover> findRecordingLeftovers(const std::vector<Recordin
     };
     for (const auto& root : roots)
     {
-        const auto free = search.freeSpace ? search.freeSpace(root.folder.path()) : -1;
-        const bool full = free >= 0 && free < SPACE_FOR_LOCKS;
         for (const auto& name : QDir(root.folder.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name))
         {
             if (cancelled)
@@ -287,7 +285,9 @@ std::vector<RecordingLeftover> findRecordingLeftovers(const std::vector<Recordin
             if (!isRecordingFolderName(name))
                 continue;
             const auto path = root.folder.path() + QLatin1Char('/') + name;
-            if (full)
+            // Each time: this search writes too, and so can other programs.
+            const auto free = search.freeSpace ? search.freeSpace(root.folder.path()) : -1;
+            if (free >= 0 && free < SPACE_FOR_LOCKS)
             {
                 if (unchecked && CaptureFolder::hasClip(path) && !LockedRecording::isInUse(root, name))
                 {

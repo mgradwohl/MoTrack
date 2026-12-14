@@ -163,6 +163,7 @@ struct CapturePipeline::Shared
     {
         QVideoFrame frame;
         microseconds arrival;
+        qint64 droppedBefore = 0; ///< How many frames of the recording were dropped before this one arrived.
     };
     enum class Command : std::uint8_t
     {
@@ -451,7 +452,7 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
         const QSize size(mapped->image().width, mapped->image().height);
         if (recording->size && *recording->size != size)
         {
-            finish(queueDropped, true);
+            finish(frame.droppedBefore, true); // Later ones are no gap in the clip.
             continue;
         }
         const auto end = frame.frame.endTime();
@@ -484,7 +485,7 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
         Q_EMIT owner->progressQueued(frames, dropped, elapsed);
         if (recording->encoder->madeRoom())
         {
-            finish(queueDropped, false, true);
+            finish(frame.droppedBefore, false, true);
             continue;
         }
         if (const auto now = steady_clock::now(); shared.freeSpace && now - recording->spaceChecked >= std::chrono::seconds(1))
@@ -492,7 +493,7 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
             recording->spaceChecked = now;
             const auto free = shared.freeSpace(recording->path.section(u'/', 0, -2));
             if (free >= 0 && free + recording->reserved < LEAST_FREE_SPACE)
-                finish(queueDropped, false, true);
+                finish(frame.droppedBefore, false, true);
         }
     }
 }
@@ -525,7 +526,7 @@ CapturePipeline::FrameSink CapturePipeline::frameSink() const
                 ++shared->dropped;
                 return;
             }
-            shared->queue.emplace_back(Shared::Frame{.frame = frame, .arrival = arrival});
+            shared->queue.emplace_back(Shared::Frame{.frame = frame, .arrival = arrival, .droppedBefore = shared->dropped});
             ++shared->queuedFrames;
         }
         shared->wake.notify_one();

@@ -579,6 +579,14 @@ std::expected<LockedRecording, FolderProblem> LockedRecording::lock(OpenFolder f
     return result;
 }
 
+bool canMakeFolders(const RecordingRoot& root)
+{
+    auto folder = root.folder.makeChild(randomName(RECORDING));
+    if (folder)
+        static_cast<void>(folder->removeEmpty()); // Otherwise, a search removes it after a day.
+    return folder.has_value();
+}
+
 std::expected<LockedRecording, FolderProblem> LockedRecording::create(const RecordingRoot& root)
 {
     auto problem = FolderProblem::Failed;

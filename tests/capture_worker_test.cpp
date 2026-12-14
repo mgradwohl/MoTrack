@@ -308,11 +308,12 @@ TEST_F(CaptureWorker, WithoutAReserveARecordingEndsEarlier)
             if (frames == 2)
                 QThread::msleep(1'100); // It asks once a second.
         });
-    record(5);
+    record(30); // More than can wait.
     ASSERT_TRUE(QTest::qWaitFor([&] { return !finished.isEmpty(); }));
     const auto result = finished.front().front().value<motrack::CaptureResult>();
     EXPECT_TRUE(result.driveFull);
     EXPECT_EQ(result.frames, 3);
+    EXPECT_EQ(result.dropped, 0); // All dropped ones came after the end of the clip.
 }
 
 TEST_F(CaptureWorker, ARecordingEndsWhileThereIsStillSpace)

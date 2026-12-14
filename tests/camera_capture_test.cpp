@@ -1157,7 +1157,16 @@ TEST_F(LeftoverQuestion, ChecksTheSpaceOfTheFolderThatItUses)
     EXPECT_EQ(m_Dialog->state(), State::Previewing);
     EXPECT_TRUE(statusText(*m_Dialog).contains(QDir::toNativeSeparators(m_Waiting.temporary.path())))
         << statusText(*m_Dialog).toStdString();
+    // The own folder is also full. The temporary one is still used if it has space, and only then.
+    m_FreeSpace = motrack::LEAST_SPACE_TO_START - 1;
+    button->click();
+    EXPECT_EQ(m_Dialog->state(), State::Previewing);
+    EXPECT_TRUE(statusText(*m_Dialog).contains(QDir::toNativeSeparators("MoTrack/recordings"))) << statusText(*m_Dialog).toStdString();
     m_TemporarySpace = qint64{5} << 30;
+    button->click();
+    EXPECT_EQ(m_Dialog->state(), State::Previewing);
+    EXPECT_FALSE(child<QLabel>(*m_Dialog, "capturePlaceNote")->isHidden());
+    EXPECT_TRUE(child<QLabel>(*m_Dialog, "captureSpaceNote")->isHidden());
     record(*m_Dialog, *m_Camera, 2);
 }
 
