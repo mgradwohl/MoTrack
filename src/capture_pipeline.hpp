@@ -15,7 +15,6 @@
 #include <vector>
 
 class QDateTime;
-class QDir;
 class QVideoFrame;
 
 namespace motrack
@@ -92,17 +91,15 @@ class CapturePipeline final : public QObject
     void setPreviewBound(QSize bound);
     /// Allows the next preview image; call after showing the previous one.
     void acknowledgePreview();
-    /// Records frames that arrive from now on into a new movie at path, timing each by timeField (falling
-    /// back to startTime when that field is unset). False while a recording is active.
-    bool startRecording(const QString& path, FrameTimeField timeField = FrameTimeField::StartTime);
-    /// The same in a folder that remembers what has happened to the recording. The worker writes that down itself, because a
-    /// window that is being destroyed hears nothing any more. Nobody else may use the folder until the final signal.
+    /// Records frames that arrive from now on into a new movie in folder, timing each by timeField (falling back to startTime when
+    /// that field is unset). False while a recording is active. The worker writes down what happens to the recording itself,
+    /// because a window that is being destroyed hears nothing any more. Nobody else may use the folder until the final signal.
     bool startRecording(std::shared_ptr<CaptureFolder> folder, FrameTimeField timeField = FrameTimeField::StartTime);
     /// Writes the frames that arrived before this call, then finishes the movie: recordingFinished or
     /// recordingFailed follows.
     void stopRecording();
-    /// Only after the student confirmed Discard: ends the recording without finishing the movie, and deletes it if it is in a
-    /// CaptureFolder. recordingCancelled follows.
+    /// Only after the student confirmed Discard: ends the recording without finishing the movie, and deletes it. recordingCancelled
+    /// follows.
     void cancelRecording();
     /// True from startRecording() until the recording's final signal.
     [[nodiscard]] bool isRecording() const;
@@ -119,7 +116,6 @@ class CapturePipeline final : public QObject
 
   private:
     struct Shared;
-    bool start(const QString& path, std::shared_ptr<CaptureFolder> folder, FrameTimeField timeField);
     static void run(CapturePipeline* owner, Shared& shared);
     // Emitted by the worker; queued connections re-emit them as the public signals on the owner's thread.
     Q_SIGNAL void previewQueued(const QImage& image);
@@ -133,31 +129,6 @@ class CapturePipeline final : public QObject
     bool m_Recording = false;
 };
 
-/// How a capture file move ended.
-enum class CaptureMoveStatus : std::uint8_t
-{
-    Moved,
-    /// Without replace, the target already existed; nothing changed.
-    TargetExists,
-    Failed,
-};
-
-struct CaptureMove
-{
-    CaptureMoveStatus status = CaptureMoveStatus::Failed;
-    QString error;
-};
-
-/// Moves a finished recording to target atomically: the file appears under its final name complete or
-/// not at all. A move within one volume is a single link or rename; across volumes the recording is
-/// copied in chunks (checking cancelled between them) to a hidden part file beside the target, which
-/// is then moved into place the same way. With replace, an existing target is replaced (the user
-/// confirmed it) unless it is, or could be, the original of a damaged project that is open, which fails with a
-/// translated reason; without, it is never touched and TargetExists is returned. allowRename false forces
-/// the copy route. On failure or cancellation the source stays and no part file remains. Any thread.
-[[nodiscard]] CaptureMove
-moveCaptureFile(const QString& source, const QString& target, const std::atomic_bool& cancelled, bool replace, bool allowRename = true);
-
 /// The folders automatic saving tries, in order: MoTrack in the user's Movies folder, then MoTrack in
 /// Documents (for systems without a Movies location).
 [[nodiscard]] QStringList defaultCaptureFolders();
@@ -165,22 +136,5 @@ moveCaptureFile(const QString& source, const QString& target, const std::atomic_
 [[nodiscard]] QString prepareCaptureFolder(const QStringList& folders);
 /// "Capture yyyy-MM-dd HH-mm-ss.mov" for time, with " (2)", " (3)" … added for the nth candidate.
 [[nodiscard]] QString captureFileName(const QDateTime& time, int candidate = 1);
-
-/// Saves a finished recording in folder under the first free captureFileName for time, without ever
-/// replacing an existing file. The saved path, or empty with error set. Any thread.
-struct CaptureSave
-{
-    QString path;
-    QString error;
-};
-[[nodiscard]] CaptureSave
-saveCaptureAutomatically(const QString& source, const QString& folder, const QDateTime& time, const std::atomic_bool& cancelled);
-
-/// The lock file each capture folder holds (QLockFile) while its window owns it.
-[[nodiscard]] QString captureLockName();
-/// Removes motrack-capture-* folders under root that no running MoTrack owns: their lock's process has
-/// ended (a crash leaves an unfinished movie behind), or they have no lock and are a day old. Returns
-/// how many were removed.
-int sweepCaptureFolders(const QDir& root);
 
 } // namespace motrack

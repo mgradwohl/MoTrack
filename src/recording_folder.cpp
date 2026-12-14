@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QStandardPaths>
 
 #include <algorithm>
 #include <utility>
@@ -489,6 +490,20 @@ std::expected<RecordingRoot, FolderProblem> temporaryRecordingRoot(const QString
         problem = made ? FolderProblem::Unsafe : made.error();
     }
     return std::unexpected(problem);
+}
+
+RecordingBases standardRecordingBases()
+{
+    const auto data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (QDir::isAbsolutePath(data))
+        QDir().mkpath(data); // A new account on Linux does not have it yet.
+    return {.data = data, .temporary = QDir::tempPath()};
+}
+
+std::expected<RecordingRoot, FolderProblem> recordingRoot(const RecordingBases& bases)
+{
+    auto own = ownRecordingRoot(bases.data);
+    return own ? std::move(own) : temporaryRecordingRoot(bases.temporary);
 }
 
 LockedRecording::LockedRecording(

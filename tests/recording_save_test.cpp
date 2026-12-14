@@ -222,6 +222,25 @@ TEST_F(RecordingSaveTest, ACopyThatCannotBeWrittenLeavesNothingBehind)
     }
 }
 
+TEST_F(RecordingSaveTest, TheOriginalOfADamagedProjectThatIsOpenIsNeverReplaced)
+{
+    write(target("damaged.motrack"), "kept");
+    {
+        const auto protection = motrack::protectOriginal(target("damaged.motrack"));
+        for (const auto way : {Way::Any, Way::Copy})
+        {
+            const auto report = m_Save.saveAs(target("damaged.motrack"), true, way);
+            EXPECT_EQ(report.result, RecordingSaveResult::Protected);
+            EXPECT_EQ(report.check, motrack::DestinationCheck::Protected);
+            EXPECT_EQ(contentOf(target("damaged.motrack")), "kept");
+            EXPECT_EQ(videos(), QStringList{"damaged.motrack"});
+            expectKept();
+        }
+    }
+    // Closing the project ends the protection.
+    EXPECT_EQ(m_Save.saveAs(target("damaged.motrack"), true).result, RecordingSaveResult::Saved);
+}
+
 class UnconfirmedSave : public RecordingSaveTest
 {
   protected:

@@ -53,6 +53,8 @@ class WorkspaceWindow final : public QMainWindow
     bool closeSource(QUuid source);
     /// Cameras for Capture from camera; Qt Multimedia's by default. Tests supply cameras without hardware.
     void setCameraSourceFactory(CameraSourceFactory factory);
+    /// Where recordings wait until they are saved; standardRecordingBases() by default. Tests never use the user's folders.
+    void setRecordingBases(RecordingBases bases);
     /// Opens the capture window, or raises the open one. A clip it saves opens as a new movie experiment.
     CaptureDialog* captureFromCamera();
     /// Open files from the command line, a drop or the operating system in the given order, through the same
@@ -141,6 +143,7 @@ class WorkspaceWindow final : public QMainWindow
     QAction* m_CloseSource = nullptr;
     QAction* m_Quit = nullptr;
     CameraSourceFactory m_CameraSources;
+    std::optional<RecordingBases> m_RecordingBases;
     QPointer<CaptureDialog> m_Capture; // Qt parent-owned; deletes itself when closed.
     QHash<QUuid, MainWindow*> m_Views; // Qt parent-owned; views hold their own shared context lease.
     QHash<QUuid, QWidget*> m_Pages;    // Lightweight placeholders until an experiment is first selected.

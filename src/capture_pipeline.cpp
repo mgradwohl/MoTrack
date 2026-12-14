@@ -2,9 +2,6 @@
 
 #include "capture_encoder.hpp"
 #include "capture_folder.hpp"
-#include "filesystem_path.hpp"
-#include "lost_data_text.hpp"
-#include "protected_originals.hpp"
 #include "video_reader.hpp"
 
 #include <QCoreApplication>
@@ -12,9 +9,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QLockFile>
 #include <QStandardPaths>
-#include <QUuid>
 #include <QVideoFrame>
 #include <QVideoFrameFormat>
 
@@ -22,11 +17,8 @@
 #include <condition_variable>
 #include <deque>
 #include <exception>
-#include <expected>
-#include <filesystem>
 #include <mutex>
 #include <optional>
-#include <system_error>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -40,9 +32,6 @@ using namespace std::chrono;
 
 // Frames waiting for the worker while recording: about a quarter second at 30 Hz.
 constexpr std::size_t RECORDING_QUEUE = 8;
-constexpr qint64 COPY_CHUNK = qint64{1} << 20;
-// A capture folder without a lock file is left alone this long, in case its owner is about to lock it.
-constexpr qint64 UNLOCKED_FOLDER_AGE_SECONDS = qint64{24} * 60 * 60;
 
 // Messages users see; explicit contexts, because lupdate does not resolve this file's classes.
 VideoError frameError(const char* text)
@@ -148,46 +137,6 @@ class MappedFrame
     CaptureImage m_Image;
 };
 
-// The MSVC library describes system errors in the ANSI code page; the portable condition's text is ASCII.
-QString errorText(const std::error_code& error)
-{
-    const auto condition = error.default_error_condition();
-    if (condition.category() == std::generic_category())
-        return QString::fromStdString(condition.message());
-    return QCoreApplication::translate("motrack::CapturePipeline", "system error %1").arg(error.value());
-}
-
-QString copyFile(const QString& source, const QString& target, const std::atomic_bool& cancelled)
-{
-    QFile input(source);
-    QFile output(target);
-    const auto native = QDir::toNativeSeparators(target);
-    if (!input.open(QIODevice::ReadOnly))
-        return QCoreApplication::translate("motrack::CapturePipeline", "Could not read the recording.");
-    if (!output.open(QIODevice::WriteOnly | QIODevice::NewOnly))
-        return QCoreApplication::translate("motrack::CapturePipeline", "Could not create %1.").arg(native);
-    while (!input.atEnd())
-    {
-        if (cancelled)
-        {
-            output.remove();
-            return QCoreApplication::translate("motrack::CapturePipeline", "Saving the recording was canceled.");
-        }
-        const auto chunk = input.read(COPY_CHUNK);
-        if (chunk.isEmpty() || output.write(chunk) != chunk.size())
-        {
-            output.remove();
-            return QCoreApplication::translate("motrack::CapturePipeline", "Could not copy the recording to %1.").arg(native);
-        }
-    }
-    if (!output.flush() || output.size() != input.size())
-    {
-        output.remove();
-        return QCoreApplication::translate("motrack::CapturePipeline", "Could not copy the recording to %1.").arg(native);
-    }
-    return {};
-}
-
 } // namespace
 
 CaptureIntervals captureIntervals(const std::vector<microseconds>& times)
@@ -228,7 +177,6 @@ struct CapturePipeline::Shared
     std::condition_variable wake;
     std::deque<Item> queue;
     std::size_t queuedFrames = 0;
-    QString path;
     std::shared_ptr<CaptureFolder> folder;
     FrameTimeField timeField = FrameTimeField::StartTime;
     QSize previewBound{960, 540};
@@ -268,14 +216,14 @@ struct Recording
 void noteFinishing(const Recording& recording)
 {
     // An old "recording" would say that it was never finished, and let MoTrack delete it later if it cannot be opened.
-    if (recording.folder && !recording.folder->writeState({.phase = RecordingPhase::Finishing}))
+    if (!recording.folder->writeState({.phase = RecordingPhase::Finishing}))
         static_cast<void>(recording.folder->forgetState());
 }
 
 /// After the movie was closed.
 void noteFinished(const Recording& recording, const CaptureSummary& summary)
 {
-    if (!recording.folder || !recording.folder->syncClip())
+    if (!recording.folder->syncClip())
         return; // "Finishing" stays. It is offered in the same way.
     const auto size = recording.size.value_or(QSize());
     static_cast<void>(recording.folder->writeState({.phase = RecordingPhase::Finished,
@@ -290,7 +238,7 @@ void noteFinished(const Recording& recording, const CaptureSummary& summary)
 /// A recording without a single frame. Its file is empty, so nothing is lost.
 void removeEmpty(const Recording& recording)
 {
-    if (recording.folder && QFileInfo(recording.path).size() == 0)
+    if (QFileInfo(recording.path).size() == 0)
         static_cast<void>(recording.folder->remove({.phase = RecordingPhase::Removing}));
 }
 
@@ -419,8 +367,8 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
             else if (std::get<Shared::Command>(item) == Shared::Command::Start)
             {
                 recording.emplace();
-                recording->path = shared.path;
                 recording->folder = std::move(shared.folder);
+                recording->path = recording->folder->clipPath();
                 recording->timeField = shared.timeField;
             }
             bound = shared.previewBound;
@@ -430,8 +378,7 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
         {
             if (*command == Shared::Command::Start && recording)
             {
-                if (recording->folder)
-                    static_cast<void>(recording->folder->writeState({.phase = RecordingPhase::Recording}));
+                static_cast<void>(recording->folder->writeState({.phase = RecordingPhase::Recording}));
                 try
                 {
                     recording->encoder = std::make_unique<CaptureEncoder>(recording->path);
@@ -445,8 +392,7 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
             else if (recording && *command == Shared::Command::Cancel)
             {
                 recording->encoder.reset();
-                if (recording->folder)
-                    static_cast<void>(recording->folder->remove({.phase = RecordingPhase::Discarded}));
+                static_cast<void>(recording->folder->remove({.phase = RecordingPhase::Discarded}));
                 recording.reset();
                 Q_EMIT owner->cancelledQueued();
             }
@@ -555,18 +501,7 @@ void CapturePipeline::acknowledgePreview()
     m_Shared->previewPending = false;
 }
 
-bool CapturePipeline::startRecording(const QString& path, FrameTimeField timeField)
-{
-    return start(path, {}, timeField);
-}
-
 bool CapturePipeline::startRecording(std::shared_ptr<CaptureFolder> folder, FrameTimeField timeField)
-{
-    const auto path = folder->clipPath();
-    return start(path, std::move(folder), timeField);
-}
-
-bool CapturePipeline::start(const QString& path, std::shared_ptr<CaptureFolder> folder, FrameTimeField timeField)
 {
     if (m_Recording)
         return false;
@@ -574,7 +509,6 @@ bool CapturePipeline::start(const QString& path, std::shared_ptr<CaptureFolder> 
         const std::scoped_lock lock(m_Shared->mutex);
         m_Shared->removeTrailingFrames(); // Only frames that arrive after the request are recorded.
         m_Shared->queue.emplace_back(Shared::Command::Start);
-        m_Shared->path = path;
         m_Shared->folder = std::move(folder);
         m_Shared->timeField = timeField;
         m_Shared->dropped = 0;
@@ -616,127 +550,6 @@ bool CapturePipeline::isRecording() const
     return m_Recording;
 }
 
-namespace
-{
-
-// Moves from to to within one volume, in one step. Without replace, an existing to is never replaced:
-// a hard link fails if to exists, and file systems without hard links fall back to a checked rename.
-std::error_code placeFile(const QString& from, const QString& to, bool replace)
-{
-    std::error_code error;
-    if (replace)
-    {
-        std::filesystem::rename(toFilesystemPath(from), toFilesystemPath(to), error);
-        return error;
-    }
-    std::filesystem::create_hard_link(toFilesystemPath(from), toFilesystemPath(to), error);
-    if (!error)
-    {
-        std::filesystem::remove(toFilesystemPath(from), error);
-        return {};
-    }
-    if (error == std::errc::file_exists || QFileInfo::exists(to))
-        return std::make_error_code(std::errc::file_exists);
-    if (error == std::errc::cross_device_link)
-        return error;
-    std::filesystem::rename(toFilesystemPath(from), toFilesystemPath(to), error);
-    return error;
-}
-
-} // namespace
-
-CaptureMove moveCaptureFile(const QString& source, const QString& target, const std::atomic_bool& cancelled, bool replace, bool allowRename)
-{
-    const QFileInfo input(source);
-    const QFileInfo output(target);
-    const auto failed = [](QString message)
-    {
-        return CaptureMove{.status = CaptureMoveStatus::Failed, .error = std::move(message)};
-    };
-    if (!input.isFile())
-        return failed(QCoreApplication::translate("motrack::CapturePipeline", "The recording is no longer available."));
-    if (!output.absoluteDir().exists())
-        return failed(QCoreApplication::translate("motrack::CapturePipeline", "The folder %1 does not exist.")
-                          .arg(QDir::toNativeSeparators(output.absolutePath())));
-    if (!replace && (output.exists() || output.isSymLink()))
-        return {.status = CaptureMoveStatus::TargetExists, .error = {}};
-    // A replacing step holds a permit, so that it never replaces the original of a damaged project that is open
-    // (protected_originals.hpp). Without replace, an existing target is never touched. A refused move keeps the clip.
-    const auto place = [&](const QString& from) -> std::expected<std::error_code, DestinationCheck>
-    {
-        if (!replace)
-            return placeFile(from, target, false);
-        try
-        {
-            const ReplacementPermit permit(target);
-            return placeFile(from, target, true);
-        }
-        catch (const ProtectedDestinationError& error)
-        {
-            return std::unexpected(error.reason());
-        }
-        catch (const ProjectError&) // The check could not tell, so nothing is replaced.
-        {
-            return std::unexpected(DestinationCheck::Unknown);
-        }
-    };
-    const auto refused = [&](DestinationCheck reason)
-    {
-        return failed(LostDataText::refusedDestination(reason, target));
-    };
-    // The same volume: one rename or link puts the complete file in place.
-    if (allowRename)
-    {
-        const auto placed = place(source);
-        if (!placed)
-            return refused(placed.error());
-        const auto error = *placed;
-        if (!error)
-            return {.status = CaptureMoveStatus::Moved, .error = {}};
-        if (error == std::errc::file_exists)
-            return {.status = CaptureMoveStatus::TargetExists, .error = {}};
-    }
-    // Another volume: copy to a hidden part file beside the target, then move that into place, so the
-    // final name never shows half a file.
-    const auto staged = output.absoluteDir().filePath(
-        QStringLiteral(".%1.%2.part").arg(output.fileName(), QUuid::createUuid().toString(QUuid::WithoutBraces)));
-    if (replace)
-    {
-        // Before copying the whole clip; the permit when placing it still decides.
-        try
-        {
-            requireUnprotectedDestination(target);
-        }
-        catch (const ProtectedDestinationError& error)
-        {
-            return refused(error.reason());
-        }
-        catch (const ProjectError&)
-        {
-            return refused(DestinationCheck::Unknown);
-        }
-    }
-    if (auto message = copyFile(source, staged, cancelled); !message.isEmpty())
-        return failed(message);
-    const auto placed = place(staged);
-    if (!placed)
-    {
-        QFile::remove(staged);
-        return refused(placed.error());
-    }
-    const auto error = *placed;
-    if (error)
-    {
-        QFile::remove(staged);
-        if (error == std::errc::file_exists)
-            return {.status = CaptureMoveStatus::TargetExists, .error = {}};
-        return failed(QCoreApplication::translate("motrack::CapturePipeline", "Could not save %1: %2")
-                          .arg(QDir::toNativeSeparators(target), errorText(error)));
-    }
-    QFile::remove(source);
-    return {.status = CaptureMoveStatus::Moved, .error = {}};
-}
-
 QStringList defaultCaptureFolders()
 {
     QStringList folders;
@@ -758,54 +571,6 @@ QString captureFileName(const QDateTime& time, int candidate)
 {
     const auto stamp = time.toString(QStringLiteral("yyyy-MM-dd HH-mm-ss"));
     return candidate <= 1 ? QStringLiteral("Capture %1.mov").arg(stamp) : QStringLiteral("Capture %1 (%2).mov").arg(stamp).arg(candidate);
-}
-
-CaptureSave saveCaptureAutomatically(const QString& source, const QString& folder, const QDateTime& time, const std::atomic_bool& cancelled)
-{
-    constexpr int MAX_CANDIDATES = 1000;
-    const QDir directory(folder);
-    for (int candidate = 1; candidate <= MAX_CANDIDATES; ++candidate)
-    {
-        const auto target = directory.filePath(captureFileName(time, candidate));
-        const auto move = moveCaptureFile(source, target, cancelled, false);
-        if (move.status == CaptureMoveStatus::Moved)
-            return {.path = target, .error = {}};
-        if (move.status == CaptureMoveStatus::Failed)
-            return {.path = {}, .error = move.error};
-    }
-    return {.path = {},
-            .error = QCoreApplication::translate("motrack::CapturePipeline", "Could not find a free file name in %1.")
-                         .arg(QDir::toNativeSeparators(folder))};
-}
-
-QString captureLockName()
-{
-    return QStringLiteral("capture.lock");
-}
-
-int sweepCaptureFolders(const QDir& root)
-{
-    int removed = 0;
-    const auto now = QDateTime::currentDateTimeUtc();
-    for (const auto& name : root.entryList({QStringLiteral("motrack-capture-*")}, QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks))
-    {
-        QDir folder(root.filePath(name));
-        const auto lockPath = folder.filePath(captureLockName());
-        if (QFileInfo::exists(lockPath))
-        {
-            // Only the owner's death makes its lock stale; a running MoTrack keeps its folder.
-            QLockFile lock(lockPath);
-            lock.setStaleLockTime(0);
-            if (!lock.tryLock(0))
-                continue;
-            lock.unlock();
-        }
-        else if (QFileInfo(folder.path()).lastModified().toUTC().secsTo(now) < UNLOCKED_FOLDER_AGE_SECONDS)
-            continue;
-        if (folder.removeRecursively())
-            ++removed;
-    }
-    return removed;
 }
 
 } // namespace motrack

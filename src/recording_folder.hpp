@@ -94,6 +94,17 @@ struct RecordingRoot
 /// Uses a valid `motrack-recordings-*` in `temporaryFolder` again, or makes one.
 [[nodiscard]] std::expected<RecordingRoot, FolderProblem> temporaryRecordingRoot(const QString& temporaryFolder);
 
+/// Where the folders for recordings are. Tests use their own.
+struct RecordingBases
+{
+    QString data;
+    QString temporary;
+};
+/// The user's data folder, which is made if it is missing, and the system's temporary folder.
+[[nodiscard]] RecordingBases standardRecordingBases();
+/// The own folder, and only if that cannot be used, the temporary one.
+[[nodiscard]] std::expected<RecordingRoot, FolderProblem> recordingRoot(const RecordingBases& bases);
+
 /// The folder of one recording with its two locks: the folder itself, and the lock file next to it. Nothing in the folder may
 /// be changed without this.
 class LockedRecording

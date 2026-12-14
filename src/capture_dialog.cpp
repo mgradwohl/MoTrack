@@ -1,5 +1,7 @@
 #include "capture_dialog.hpp"
 
+#include "lost_data_text.hpp"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
@@ -11,7 +13,6 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLocale>
-#include <QLockFile>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPointer>
@@ -19,7 +20,6 @@
 #include <QResizeEvent>
 #include <QSignalBlocker>
 #include <QStandardPaths>
-#include <QTemporaryDir>
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
 
@@ -102,10 +102,16 @@ bool busy(CaptureDialog::State state)
     return state == Recording || state == Finishing || state == Recorded || state == Saving;
 }
 
+/// Saves under the first free automatic name, without ever replacing a file.
+QString automaticTarget(const QDir& folder, const QDateTime& time, int candidate)
+{
+    return folder.filePath(captureFileName(time, candidate));
+}
+
 } // namespace
 
-CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* parent)
-    : QDialog(parent), m_Pipeline(std::make_unique<CapturePipeline>()), m_Source(std::move(source))
+CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* parent, RecordingBases bases)
+    : QDialog(parent), m_Bases(std::move(bases)), m_Pipeline(std::make_unique<CapturePipeline>()), m_Source(std::move(source))
 {
     setObjectName("captureDialog");
     setWindowTitle(tr("Capture from camera"));
@@ -128,6 +134,13 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
     m_Status->setObjectName("captureStatus");
     m_Status->setWordWrap(true);
     layout->addWidget(m_Status);
+    m_PlaceNote = new QLabel(tr("MoTrack cannot use its recordings folder. Unsaved recordings will wait in the system's temporary folder, "
+                                "which can be cleared at any time."),
+                             this);
+    m_PlaceNote->setObjectName("capturePlaceNote");
+    m_PlaceNote->setWordWrap(true);
+    m_PlaceNote->hide();
+    layout->addWidget(m_PlaceNote);
     m_AskLocation = new QCheckBox(tr("&Ask where to save each recording"), this);
     m_AskLocation->setObjectName("captureAskLocation");
     m_AskLocation->setToolTip(tr("Otherwise each recording is saved in the MoTrack captures folder and opens at once."));
@@ -178,12 +191,12 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
             this,
             [this](const QString& message)
             {
-                releaseTemporary();
+                m_Folder.reset(); // What it contains is kept and offered later, unless it is empty.
                 m_Result.reset();
                 m_CloseAfterSave = false;
                 setState(m_CameraActive ? State::Previewing : State::Unavailable, tr("The recording failed: %1").arg(message));
             });
-    connect(m_Pipeline.get(), &CapturePipeline::recordingCancelled, this, [this] { releaseTemporary(); });
+    connect(m_Pipeline.get(), &CapturePipeline::recordingCancelled, this, [this] { m_Folder.reset(); });
     connect(m_Pipeline.get(),
             &CapturePipeline::frameRejected,
             this,
@@ -224,19 +237,20 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
                                           .arg(m_StallLimit.count() / 1000));
                 }
             });
-    // A crashed MoTrack leaves its unfinished recording behind; remove folders no running MoTrack owns.
-    (void)sweepCaptureFolders(QDir(QDir::tempPath()));
+    static_cast<void>(findRoot());
     setState(State::Unavailable);
     refreshDevices();
 }
 
 CaptureDialog::~CaptureDialog()
 {
-    // A save in progress completes (a rename, or a copy for another volume): it keeps the recording.
-    // Then the camera stops, the pipeline closes any movie, and the temporary folder is removed (member
-    // order).
+    // It keeps the recording, so it always completes.
     m_Saving.waitForFinished();
+    m_Removing.waitForFinished();
     m_Source->stop();
+    m_Pipeline.reset(); // Finishes a movie, also if nobody hears of it any more.
+    if (m_Discarding && m_Folder)
+        static_cast<void>(m_Folder->remove({.phase = RecordingPhase::Discarded})); // It was finished just before.
 }
 
 CaptureDialog::State CaptureDialog::state() const
@@ -246,7 +260,7 @@ CaptureDialog::State CaptureDialog::state() const
 
 QString CaptureDialog::temporaryRecording() const
 {
-    return m_Temporary ? m_Temporary->filePath(QStringLiteral("capture.mov")) : QString{};
+    return m_Folder ? m_Folder->clipPath() : QString{};
 }
 
 const std::optional<CaptureResult>& CaptureDialog::recording() const
@@ -384,22 +398,22 @@ void CaptureDialog::toggleRecording()
         m_Status->setText(tr("The previous recording is still closing. Try again in a moment."));
         return;
     }
-    m_Temporary = std::make_unique<QTemporaryDir>(QDir(QDir::tempPath()).filePath(QStringLiteral("motrack-capture-XXXXXX")));
-    if (m_Temporary->isValid())
+    const bool noteWasShown = !m_PlaceNote->isHidden();
+    const auto root = findRoot();
+    if (root && root->place == RecordingPlace::Temporary && !noteWasShown)
+        return; // The place has changed. The student reads the note first, and clicks again.
+    auto folder = root ? LockedRecording::create(*root) : std::unexpected(FolderProblem::Failed);
+    if (!root || !folder)
     {
-        // Held while this window owns the folder, so another MoTrack's sweep leaves it alone.
-        m_TemporaryLock = std::make_unique<QLockFile>(m_Temporary->filePath(captureLockName()));
-        m_TemporaryLock->setStaleLockTime(0);
-    }
-    if (!m_Temporary->isValid() || !m_TemporaryLock->tryLock(0))
-    {
-        releaseTemporary();
-        m_Status->setText(tr("Could not create a temporary folder for the recording."));
+        m_Status->setText(tr("MoTrack cannot record, because it cannot use its recordings folder or the system's temporary folder."));
         return;
     }
+    m_Folder = std::make_shared<CaptureFolder>(std::move(*folder));
+    m_Place = root->place;
+    m_DiscardConfirmed = false;
     m_Result.reset();
     m_RecordingDevice = m_Camera->currentData().toByteArray();
-    (void)m_Pipeline->startRecording(temporaryRecording(), m_Source->frameTimeField());
+    (void)m_Pipeline->startRecording(m_Folder, m_Source->frameTimeField());
     setState(State::Recording);
     showProgress(0, 0, 0);
     m_LastFrame.start();
@@ -411,7 +425,8 @@ void CaptureDialog::recordingFinished(const CaptureResult& result)
 {
     if (m_Closed)
     {
-        releaseTemporary(); // Finished just as the window closed; the clip is discarded.
+        if (m_Discarding)
+            removeRecording(); // Finished just as the window closed.
         return;
     }
     m_Result = result;
@@ -447,7 +462,7 @@ void CaptureDialog::discardRecording()
     if (m_State != State::Recorded)
         return;
     m_Result.reset();
-    releaseTemporary();
+    removeRecording();
     if (m_CameraActive)
         setState(State::Previewing);
     else
@@ -481,14 +496,13 @@ void CaptureDialog::saveRecording(const QString& path)
 
 void CaptureDialog::startSaving(const QString& folder, const QString& chosen)
 {
-    if (!m_Result)
+    if (!m_Result || !m_Folder)
         return;
-    const auto source = m_Result->path;
     setState(State::Saving,
              folder.isEmpty() ? tr("Saving the recording…") : tr("Saving the recording in %1…").arg(QDir::toNativeSeparators(folder)));
-    auto* watcher = new QFutureWatcher<CaptureSave>(this);
+    auto* watcher = new QFutureWatcher<Save>(this);
     connect(watcher,
-            &QFutureWatcher<CaptureSave>::finished,
+            &QFutureWatcher<Save>::finished,
             this,
             [this, watcher, folder]
             {
@@ -496,64 +510,151 @@ void CaptureDialog::startSaving(const QString& folder, const QString& chosen)
                 watcher->deleteLater();
                 finishSaving(save, folder);
             });
+    // Where this recording waits, and MoTrack's own folder, if there is one. The names of the others say what they are.
+    QStringList roots{QFileInfo(QFileInfo(m_Folder->clipPath()).absolutePath()).absolutePath()};
+    if (const auto own = QFileInfo(m_Bases.data + QStringLiteral("/MoTrack/recordings")).canonicalFilePath(); !own.isEmpty())
+        roots << own;
     // A save is never cancelled: it holds the user's recording. Destruction waits for it.
     m_Saving = QtConcurrent::run(
-        [source, folder, chosen, time = m_StoppedAt]
+        [recording = m_Folder, roots, folder, chosen, time = m_StoppedAt]
         {
-            const std::atomic_bool running{false};
-            if (folder.isEmpty())
+            auto known = recording->readState().value_or(RecordingState{.phase = RecordingPhase::Finished});
+            if (known.phase != RecordingPhase::Kept)
+                known.phase = RecordingPhase::Finished;
+            RecordingSave saving(*recording, known, roots);
+            if (folder.isEmpty()) // The Save dialog already confirmed replacing an existing file.
+                return Save{.path = chosen, .report = saving.saveAs(chosen, true)};
+            constexpr int MAX_CANDIDATES = 1000;
+            Save save;
+            for (int candidate = 1; candidate <= MAX_CANDIDATES; ++candidate)
             {
-                // The Save dialog already confirmed replacing an existing file.
-                const auto move = moveCaptureFile(source, chosen, running, true);
-                return CaptureSave{.path = move.status == CaptureMoveStatus::Moved ? chosen : QString{}, .error = move.error};
+                save.path = automaticTarget(QDir(folder), time, candidate);
+                save.report = saving.saveAs(save.path, false);
+                if (save.report.result != RecordingSaveResult::TargetExists)
+                    break;
             }
-            return saveCaptureAutomatically(source, folder, time, running);
+            return save;
         });
     watcher->setFuture(m_Saving);
 }
 
-void CaptureDialog::finishSaving(const CaptureSave& save, const QString& folder)
+void CaptureDialog::finishSaving(const Save& save, const QString& folder)
 {
+    using enum RecordingSaveResult;
+    const bool saved = save.report.result == Saved || save.report.result == SavedAndKept || save.report.result == SavedNoCopy;
     if (m_Closed)
     {
-        // Discarded without waiting (the workspace is closing): a saved file stays where it is, and
-        // nothing opens.
-        m_LastSaved = save.path.isEmpty() ? m_LastSaved : save.path;
-        releaseTemporary();
+        // Nothing opens any more. After a failed save, the recording is kept and offered later.
+        if (saved)
+            m_LastSaved = save.path;
+        m_Folder.reset();
         return;
     }
-    if (save.path.isEmpty() || !m_Result)
+    if (!saved && !save.report.hasClip)
+    {
+        // Its folder still says where it was being saved.
+        m_CloseAfterSave = false;
+        m_Result.reset();
+        m_Folder.reset();
+        setState(m_CameraActive ? State::Previewing : State::Unavailable, saveProblem(save));
+        return;
+    }
+    if (!saved || !m_Result)
     {
         m_CloseAfterSave = false;
         if (folder.isEmpty())
         {
-            setState(State::Recorded, tr("Could not save the recording: %1").arg(save.error));
+            setState(State::Recorded, saveProblem(save));
             return;
         }
         // The automatic location failed: ask for one instead.
-        setState(
-            State::Recorded,
-            m_Summary + QLatin1Char('\n') +
-                tr("Could not save the recording in %1: %2. Choose where to save it.").arg(QDir::toNativeSeparators(folder), save.error));
+        setState(State::Recorded, m_Summary + QLatin1Char('\n') + saveProblem(save) + QLatin1Char(' ') + tr("Choose where to save it."));
         chooseDestination();
         return;
     }
     auto& result = *m_Result;
     result.path = QFileInfo(save.path).absoluteFilePath();
     m_LastSaved = result.path;
-    releaseTemporary();
-    const auto saved = result;
+    if (save.report.result == SavedNoCopy)
+        removeRecording(); // It has no recording any more.
+    m_Folder.reset();
+    const auto clip = result;
     const QPointer self(this);
-    Q_EMIT recordingSaved(saved.path, saved);
+    Q_EMIT recordingSaved(clip.path, clip);
     if (!self)
         return;
     if (m_CloseAfterSave)
     {
-        discardAndClose(); // Nothing is left to discard.
+        closeConfirmed();
         return;
     }
-    setState(m_CameraActive ? State::Previewing : State::Unavailable,
-             m_Summary + QLatin1Char('\n') + tr("Saved as %1.").arg(QDir::toNativeSeparators(saved.path)));
+    setState(
+        m_CameraActive ? State::Previewing : State::Unavailable,
+        m_Summary + QLatin1Char('\n') + tr("Saved as %1.").arg(QDir::toNativeSeparators(clip.path)) +
+            (save.report.result == Saved ? QString{} : QLatin1Char(' ') + tr("This drive could not confirm that the file is stored.")));
+}
+
+QString CaptureDialog::waitingPlace() const
+{
+    return m_Place == RecordingPlace::Own ? tr("It is still in MoTrack's recordings folder.")
+                                          : tr("It is still in the system's temporary folder, which can be cleared at any time.");
+}
+
+QString CaptureDialog::saveProblem(const Save& save) const
+{
+    const auto& report = save.report;
+    const auto native = QDir::toNativeSeparators(save.path);
+    switch (report.result)
+    {
+    case RecordingSaveResult::NotConfirmed:
+        return tr("MoTrack could not confirm that this recording was saved. It was being saved as: %1").arg(native) +
+               (report.hasClip ? QLatin1Char(' ') + waitingPlace() : QString{});
+    case RecordingSaveResult::InCaptureFolder:
+        return tr("MoTrack cannot save a recording in its own recordings folders. Choose another folder.");
+    case RecordingSaveResult::CannotCheck:
+        if (QFileInfo(save.path).dir().exists())
+            return tr("MoTrack could not check this folder. Choose another one. The recording has not been deleted.");
+        break;
+    default:
+        break;
+    }
+    auto reason = report.cause;
+    if (report.result == RecordingSaveResult::Protected)
+        reason = LostDataText::refusedDestination(report.check, save.path);
+    else if (report.result == RecordingSaveResult::CannotCheck)
+        reason = tr("The folder %1 does not exist.").arg(QDir::toNativeSeparators(QFileInfo(save.path).absolutePath()));
+    else if (report.result == RecordingSaveResult::TargetExists)
+        reason = tr("Could not find a free file name in %1.").arg(QDir::toNativeSeparators(QFileInfo(save.path).absolutePath()));
+    else if (reason.isEmpty())
+        reason = native;
+    return tr("Could not save the recording: %1").arg(reason) + QLatin1Char('\n') +
+           (report.hasClip ? tr("MoTrack has not deleted it.") + QLatin1Char(' ') + waitingPlace() : QString{});
+}
+
+void CaptureDialog::removeRecording()
+{
+    if (!m_Folder)
+        return;
+    auto* watcher = new QFutureWatcher<RemovalResult>(this);
+    connect(watcher,
+            &QFutureWatcher<RemovalResult>::finished,
+            this,
+            [this, watcher]
+            {
+                if (watcher->result() == RemovalResult::Kept && !busy(m_State))
+                    m_Status->setText(tr("MoTrack could not remove this recording. It may be offered again later."));
+                watcher->deleteLater();
+            });
+    m_Removing.waitForFinished(); // An earlier one. They are short.
+    m_Removing = QtConcurrent::run([folder = std::exchange(m_Folder, {})] { return folder->remove({.phase = RecordingPhase::Discarded}); });
+    watcher->setFuture(m_Removing);
+}
+
+std::optional<RecordingRoot> CaptureDialog::findRoot()
+{
+    auto root = recordingRoot(m_Bases);
+    m_PlaceNote->setVisible(root && root->place == RecordingPlace::Temporary);
+    return root ? std::optional(std::move(*root)) : std::nullopt;
 }
 
 bool CaptureDialog::hasUnsavedRecording() const
@@ -563,6 +664,7 @@ bool CaptureDialog::hasUnsavedRecording() const
 
 bool CaptureDialog::confirmClose()
 {
+    m_DiscardConfirmed = false;
     if (m_State == State::Saving)
     {
         // The clip is being saved; close once it is saved and opened.
@@ -599,7 +701,10 @@ bool CaptureDialog::confirmClose()
     if (!self)
         return false;
     if (choice != QMessageBox::Save)
-        return choice == QMessageBox::Discard;
+    {
+        m_DiscardConfirmed = choice == QMessageBox::Discard;
+        return m_DiscardConfirmed;
+    }
     // Keep: saved automatically (whatever the Ask setting) and opened, then the window closes. The
     // recording may have moved on while the question was open.
     switch (m_State)
@@ -638,23 +743,24 @@ QString CaptureDialog::lastSavedRecording() const
 void CaptureDialog::reject()
 {
     if (confirmClose())
-        discardAndClose();
+        closeConfirmed();
 }
 
-void CaptureDialog::discardAndClose()
+void CaptureDialog::closeConfirmed()
 {
     m_Closed = true;
+    m_Discarding = m_DiscardConfirmed;
     m_Stall.stop();
-    m_Pipeline->cancelRecording();
+    if (m_Discarding)
+        m_Pipeline->cancelRecording(); // The worker deletes it.
+    else
+        m_Pipeline->stopRecording(); // It began after the question. It is finished and kept.
     m_Source->stop();
     m_CameraActive = false;
-    // An open movie file is removed once the pipeline reports it closed (or on destruction). A save in
-    // progress keeps the recording and finishes during destruction.
-    if (!m_Pipeline->isRecording() && m_State != State::Saving)
+    if (m_Discarding && m_State == State::Recorded)
     {
-        if (m_State == State::Recorded)
-            m_Result.reset();
-        releaseTemporary();
+        m_Result.reset();
+        removeRecording();
     }
     QDialog::reject();
 }
@@ -663,12 +769,6 @@ void CaptureDialog::resizeEvent(QResizeEvent* event)
 {
     QDialog::resizeEvent(event);
     m_Pipeline->setPreviewBound((m_Preview->size() * m_Preview->devicePixelRatioF()).expandedTo({160, 90}));
-}
-
-void CaptureDialog::releaseTemporary()
-{
-    m_TemporaryLock.reset(); // Unlocks (removing the lock file) before the folder goes.
-    m_Temporary.reset();
 }
 
 void CaptureDialog::cameraLost(const QString& message)
