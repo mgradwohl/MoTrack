@@ -1,0 +1,95 @@
+#pragma once
+
+#include "capture_folder.hpp"
+#include "protected_originals.hpp"
+#include "recording_state.hpp"
+
+#include <QFile>
+#include <QString>
+#include <QStringList>
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+
+namespace motrack
+{
+
+enum class RecordingSaveResult : std::uint8_t
+{
+    Saved,        ///< Confirmed. The recording folder is gone, or goes at the next start.
+    SavedAndKept, ///< The file is in place, but the drive could not confirm that it is stored. MoTrack still has its copy.
+    SavedNoCopy,  ///< The same, but the file was moved, so MoTrack has no copy.
+    /// Nobody can say that the file at the target is this recording. Nothing was deleted, also not there.
+    NotConfirmed,
+    TargetExists,    ///< Only without `replace`. It was not touched.
+    InCaptureFolder, ///< MoTrack would delete it there later.
+    CannotCheck,     ///< Nobody can say whether the target is in a capture folder.
+    Protected,       ///< It is, or could be, the original of a damaged project that is open (`check`).
+    Failed           ///< Nothing was placed at the target (`cause`).
+};
+
+struct RecordingSaveReport
+{
+    RecordingSaveResult result = RecordingSaveResult::Failed;
+    bool hasClip = true; ///< Whether MoTrack still has the recording in its own folder, so that it can be saved again.
+    DestinationCheck check = DestinationCheck::Different;
+    QString cause = {}; ///< What the system said.
+};
+
+/// Saves a finished recording, and deletes MoTrack's copy only when what is really at the target was checked: a rename can
+/// report success and move nothing (#478). It waits for the drive, so it must not be used on the GUI thread.
+class RecordingSave
+{
+  public:
+    /// `known` is the state before the save: "finished" or "kept", with everything that is known about the recording.
+    /// `captureRoots` are the paths of all known folders that contain recordings.
+    RecordingSave(CaptureFolder& folder, RecordingState known, QStringList captureRoots);
+    /// With other calls of the system, for tests.
+    RecordingSave(CaptureFolder& folder, RecordingState known, QStringList captureRoots, detail::ReplacementCalls& calls);
+
+    enum class Way : std::uint8_t
+    {
+        Any, ///< A link or a rename, and a copy only if that does not work.
+        Copy ///< As to another drive. For tests.
+    };
+    /// With `replace`, the student has confirmed that an existing file is replaced.
+    [[nodiscard]] RecordingSaveReport saveAs(const QString& target, bool replace, Way way = Way::Any);
+    /// After `SavedAndKept`, if the student confirmed it. Checks the saved file again first, and deletes nothing if it is not the
+    /// recording any more.
+    [[nodiscard]] RemovalResult deleteCopy();
+
+  private:
+    enum class Place : std::uint8_t
+    {
+        Outside,
+        Inside,
+        Unknown
+    };
+    [[nodiscard]] Place placeOf(const QString& target) const;
+    /// Nothing if the target now has a new file, or could have one. Otherwise, why it has not.
+    [[nodiscard]] std::optional<RecordingSaveReport> place(bool replace);
+    [[nodiscard]] std::optional<RecordingSaveReport> placeCopy(bool replace);
+    /// Whether the target is certainly this recording, in a place that MoTrack does not delete.
+    [[nodiscard]] bool check();
+    [[nodiscard]] bool isTheWrittenCopy(const QString& clipPath) const;
+    /// Empty if nobody can say it.
+    [[nodiscard]] std::optional<bool> clipIsThere() const;
+    [[nodiscard]] RecordingSaveReport notPlaced(RecordingSaveReport report);
+    void close();
+
+    CaptureFolder* m_Folder;
+    RecordingState m_Known;
+    QStringList m_Roots;
+    detail::ReplacementCalls* m_Calls;
+    QString m_Target;
+    QString m_PartPath;
+    // Open until the result is certain, so that the system cannot use their numbers for other files.
+    std::unique_ptr<QFile> m_Clip;
+    std::unique_ptr<QFile> m_Part;
+    std::optional<QString> m_PartIdentity;
+    std::unique_ptr<QFile> m_Saved;
+    bool m_Synced = false;
+};
+
+} // namespace motrack

@@ -1,0 +1,366 @@
+#include "recording_save.hpp"
+
+#include "filesystem_path.hpp"
+#include "local_media_path.hpp"
+#include "native_replacement_calls.hpp"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QUuid>
+
+#include <algorithm>
+#include <array>
+#include <filesystem>
+#include <system_error>
+#include <utility>
+
+#ifndef Q_OS_WIN
+#include <sys/stat.h>
+#endif
+
+namespace motrack
+{
+namespace
+{
+
+using detail::CallAnswer;
+using detail::CallResult;
+using detail::IfExists;
+using detail::OwnAccess;
+
+constexpr qint64 CHUNK = qint64{1} << 20;
+
+bool isStored(CallResult folderSync)
+{
+    // Not every system or drive can do this for a folder, and the user may not be allowed to open it.
+    return folderSync == CallResult::Done || folderSync == CallResult::NotSupported || folderSync == CallResult::NotAllowed;
+}
+
+bool sameFile(const QFile& first, const QFile& second)
+{
+    const auto identity = localFileIdentity(first);
+    return identity && localFileIdentity(second) == identity;
+}
+
+bool sameBytes(QFile& first, QFile& second)
+{
+    if (first.size() != second.size() || !first.seek(0) || !second.seek(0))
+        return false;
+    for (auto left = first.size(); left > 0;)
+    {
+        const auto length = std::min(left, CHUNK);
+        const auto bytes = first.read(length);
+        if (bytes.size() != length || second.read(length) != bytes)
+            return false;
+        left -= length;
+    }
+    return true;
+}
+
+/// How many names the open file has. 0 if nobody can say it.
+int nameCount([[maybe_unused]] detail::ReplacementCalls& calls, QFile& file)
+{
+#ifdef Q_OS_WIN
+    return calls.links(file).value_or(0);
+#else
+    struct stat status{};
+    return ::fstat(file.handle(), &status) == 0 ? static_cast<int>(status.st_nlink) : 0;
+#endif
+}
+
+/// Writes what the system still keeps in memory for this file to the drive.
+bool syncByName(detail::ReplacementCalls& calls, const QString& path)
+{
+    QFile file(path); // Windows only does it for a file that is open for writing.
+    return file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly | QIODevice::Unbuffered) && calls.sync(file).done();
+}
+
+} // namespace
+
+RecordingSave::RecordingSave(CaptureFolder& folder, RecordingState known, QStringList captureRoots)
+    : RecordingSave(folder, std::move(known), std::move(captureRoots), detail::systemReplacementCalls())
+{}
+
+RecordingSave::RecordingSave(CaptureFolder& folder, RecordingState known, QStringList captureRoots, detail::ReplacementCalls& calls)
+    : m_Folder(&folder), m_Known(std::move(known)), m_Roots(std::move(captureRoots)), m_Calls(&calls)
+{}
+
+RecordingSave::Place RecordingSave::placeOf(const QString& target) const
+{
+    constexpr std::array NAMES{
+        QLatin1StringView("motrack-recording-"), QLatin1StringView("motrack-recordings-"), QLatin1StringView("motrack-capture-")};
+    auto folder = QFileInfo(QFileInfo(target).absolutePath()).canonicalFilePath();
+    if (folder.isEmpty())
+        return Place::Unknown;
+    while (true)
+    {
+        const QFileInfo info(folder);
+        if (std::ranges::any_of(NAMES, [&](auto name) { return info.fileName().startsWith(name, Qt::CaseInsensitive); }))
+            return Place::Inside;
+        for (const auto& root : m_Roots)
+        {
+            // Compared as files: another drive letter or a network path can lead to the same folder.
+            const auto same = equivalentLocalFiles(folder, root);
+            if (!same)
+                return Place::Unknown;
+            if (*same)
+                return Place::Inside;
+        }
+        if (info.isRoot() || info.absolutePath() == folder)
+            return Place::Outside;
+        folder = info.absolutePath();
+    }
+}
+
+std::optional<bool> RecordingSave::clipIsThere() const
+{
+    return m_Calls->present(m_Folder->clipPath());
+}
+
+void RecordingSave::close()
+{
+    m_Saved.reset();
+    m_Part.reset();
+    m_PartIdentity.reset();
+    m_Clip.reset();
+}
+
+RecordingSaveReport RecordingSave::notPlaced(RecordingSaveReport report)
+{
+    close();
+    report.hasClip = clipIsThere() == std::optional(true);
+    // Without the clip, "saving" stays: it is the only thing that says where the recording could be.
+    if (report.hasClip && !m_Folder->writeState(m_Known) && m_Known.phase == RecordingPhase::Kept)
+        static_cast<void>(m_Folder->forgetState()); // "Saving" could let a later start delete it without a question.
+    return report;
+}
+
+RecordingSaveReport RecordingSave::saveAs(const QString& target, bool replace, Way way)
+{
+    close();
+    m_Target = QFileInfo(target).absoluteFilePath();
+    m_Synced = false;
+    const auto refused = [this](RecordingSaveResult result, const QString& cause = {})
+    {
+        return RecordingSaveReport{.result = result, .hasClip = clipIsThere() == std::optional(true), .cause = cause};
+    };
+    if (const auto where = placeOf(m_Target); where != Place::Outside)
+        return refused(where == Place::Inside ? RecordingSaveResult::InCaptureFolder : RecordingSaveResult::CannotCheck);
+    if (!replace && m_Calls->present(m_Target) != std::optional(false))
+        return refused(RecordingSaveResult::TargetExists);
+    if (!m_Folder->recording().stillOurs())
+        return refused(RecordingSaveResult::Failed);
+    // Before it is opened without sharing writing. The placing itself changes only names.
+    m_Synced = syncByName(*m_Calls, m_Folder->clipPath());
+    auto clip = m_Calls->openOwn(m_Folder->clipPath(), OwnAccess::Read);
+    if (!clip)
+        return refused(RecordingSaveResult::Failed, clip.error().cause);
+    m_Clip = std::move(*clip);
+
+    const QFileInfo info(m_Target);
+    const auto part = QStringLiteral(".%1.%2.part").arg(info.fileName(), QUuid::createUuid().toString(QUuid::WithoutBraces));
+    m_PartPath = info.absoluteDir().filePath(part);
+    auto saving = m_Known;
+    saving.phase = RecordingPhase::Saving;
+    saving.target = m_Target;
+    saving.part = part;
+    static_cast<void>(m_Folder->writeState(saving)); // The save goes on without it.
+
+    if (auto problem = way == Way::Copy ? placeCopy(replace) : place(replace))
+        return notPlaced(std::move(*problem));
+    if (!check())
+        return notPlaced({.result = RecordingSaveResult::NotConfirmed});
+    const bool hasClip = clipIsThere() != std::optional(false);
+    if (!m_Synced)
+    {
+        if (!hasClip)
+        {
+            close();
+            return {.result = RecordingSaveResult::SavedNoCopy, .hasClip = false};
+        }
+        m_Known.phase = RecordingPhase::Kept;
+        m_Known.target = m_Target;
+        if (!m_Folder->writeState(m_Known))
+            static_cast<void>(m_Folder->forgetState());
+        return {.result = RecordingSaveResult::SavedAndKept, .hasClip = true};
+    }
+    const auto identity = localFileIdentity(*m_Clip);
+    close(); // Otherwise, Windows does not delete the name in the recording folder.
+    saving.phase = RecordingPhase::Saved;
+    const auto removed = identity ? m_Folder->remove(saving, identity) : RemovalResult::Kept;
+    return {.result = RecordingSaveResult::Saved, .hasClip = removed == RemovalResult::Kept && hasClip};
+}
+
+std::optional<RecordingSaveReport> RecordingSave::place(bool replace)
+{
+    const auto from = toFilesystemPath(m_Folder->clipPath());
+    const auto to = toFilesystemPath(m_Target);
+    std::error_code error;
+    if (!replace)
+    {
+        std::filesystem::create_hard_link(from, to, error);
+        if (!error)
+        {
+            m_Synced = isStored(m_Calls->syncFolder(QFileInfo(m_Target).absolutePath()).result) && m_Synced;
+            return std::nullopt;
+        }
+        if (error == std::errc::file_exists)
+            return RecordingSaveReport{.result = RecordingSaveResult::TargetExists};
+        return placeCopy(false);
+    }
+    try
+    {
+        const ReplacementPermit permit(m_Target);
+        std::filesystem::rename(from, to, error);
+    }
+    catch (const ProtectedDestinationError& problem)
+    {
+        return RecordingSaveReport{.result = RecordingSaveResult::Protected, .check = problem.reason()};
+    }
+    catch (const ProjectError&) // The check could not tell, so nothing is replaced.
+    {
+        return RecordingSaveReport{.result = RecordingSaveResult::Protected, .check = DestinationCheck::Unknown};
+    }
+    // An error does not say that nothing happened, for example on a network drive.
+    if (error && clipIsThere() != std::optional(false))
+        return placeCopy(true);
+    const bool names = isStored(m_Calls->syncFolder(QFileInfo(m_Target).absolutePath()).result) &&
+                       isStored(m_Calls->syncFolder(m_Folder->recording().folder().path()).result);
+    m_Synced = names && m_Synced;
+    return std::nullopt;
+}
+
+std::optional<RecordingSaveReport> RecordingSave::placeCopy(bool replace)
+{
+    const auto failed = [this](const QString& cause)
+    {
+        if (m_Part)
+            static_cast<void>(m_Calls->remove(*m_Part, m_PartPath));
+        m_Part.reset();
+        return RecordingSaveReport{.result = RecordingSaveResult::Failed, .cause = cause};
+    };
+    auto part = m_Calls->create(m_PartPath, {});
+    if (!part)
+        return failed(part.error().cause);
+    m_Part = std::move(*part);
+    for (auto left = m_Clip->size(); left > 0;)
+    {
+        const auto bytes = m_Clip->read(std::min(left, CHUNK));
+        if (bytes.isEmpty())
+            return failed(m_Clip->errorString());
+        if (m_Part->write(bytes) != bytes.size())
+            return failed(m_Part->errorString());
+        left -= bytes.size();
+    }
+    const auto synced = m_Calls->sync(*m_Part);
+    if (!synced.done() && synced.result != CallResult::NotSupported)
+        return failed(synced.cause);
+
+    const auto exists = replace ? IfExists::Replace : IfExists::Refuse;
+    const auto rename = [&]
+    {
+        auto answer = m_Calls->rename(*m_Part, m_PartPath, m_Target, exists);
+        if (answer.result == CallResult::NotSupported && m_Calls->hasOlderWays())
+        {
+            answer = m_Calls->plainRename(*m_Part, m_PartPath, m_Target, exists);
+            if (answer.result == CallResult::NotSupported)
+            {
+                m_Part.reset();
+                answer = m_Calls->renameByName(m_PartPath, m_Target, exists);
+            }
+        }
+        // Some drives on Linux and macOS cannot refuse in the same step. Then a small gap stays after this check.
+        else if (answer.result == CallResult::NotSupported && !replace && m_Calls->present(m_Target) == std::optional(false))
+            answer = m_Calls->rename(*m_Part, m_PartPath, m_Target, IfExists::Replace);
+        return answer;
+    };
+    CallAnswer placed;
+    if (replace)
+    {
+        try
+        {
+            const ReplacementPermit permit(m_Target);
+            placed = rename();
+        }
+        catch (const ProtectedDestinationError& problem)
+        {
+            auto report = failed({});
+            report.result = RecordingSaveResult::Protected;
+            report.check = problem.reason();
+            return report;
+        }
+        catch (const ProjectError&)
+        {
+            auto report = failed({});
+            report.result = RecordingSaveResult::Protected;
+            report.check = DestinationCheck::Unknown;
+            return report;
+        }
+    }
+    else
+        placed = rename();
+    if (!placed.done() && m_Calls->present(m_PartPath) != std::optional(false))
+    {
+        auto report = failed(placed.cause);
+        if (!m_Part)
+            static_cast<void>(m_Calls->removeByName(m_PartPath));
+        if (placed.result == CallResult::Exists)
+            report.result = RecordingSaveResult::TargetExists;
+        return report;
+    }
+    if (m_Part)
+        m_PartIdentity = localFileIdentity(*m_Part); // After the rename: some drives give it another one.
+#ifdef Q_OS_WIN
+    m_Part.reset(); // It was not shared, so nobody else could open the saved file.
+#endif
+    m_Synced = synced.done() && isStored(m_Calls->syncFolder(QFileInfo(m_Target).absolutePath()).result);
+    return std::nullopt;
+}
+
+bool RecordingSave::isTheWrittenCopy(const QString& clipPath) const
+{
+    if (m_Saved->size() != m_Clip->size())
+        return false;
+    if (m_PartIdentity && localFileIdentity(*m_Saved) == m_PartIdentity)
+        return true;
+    // Some drives give a file another number after a rename, or none at all. Then only its content can show it, if it is
+    // certainly not the same file as the clip.
+    return equivalentLocalFiles(m_Target, clipPath) == std::optional(false) && sameBytes(*m_Saved, *m_Clip);
+}
+
+bool RecordingSave::check()
+{
+    // Each call does it all again, so that `deleteCopy` asks the same. It never follows a link in the last part.
+    auto saved = m_Calls->openOwn(m_Target, OwnAccess::Read);
+    if (!saved || placeOf(m_Target) != Place::Outside || (m_Saved && !sameFile(**saved, *m_Saved)))
+        return false;
+    m_Saved = std::move(*saved);
+    const auto there = clipIsThere();
+    if (!there)
+        return false;
+    if (!*there) // It was moved.
+        return sameFile(*m_Saved, *m_Clip);
+    const auto clipPath = m_Folder->clipPath();
+    const auto clip = m_Calls->openOwn(clipPath, OwnAccess::Read);
+    if (!clip || !sameFile(**clip, *m_Clip))
+        return false;
+    if (!sameFile(*m_Saved, *m_Clip))
+        return isTheWrittenCopy(clipPath);
+    // One file. It must have a second name, or else nothing was moved, and deleting the clip would delete the recording.
+    return nameCount(*m_Calls, *m_Saved) >= 2;
+}
+
+RemovalResult RecordingSave::deleteCopy()
+{
+    if (m_Known.phase != RecordingPhase::Kept || !m_Saved || !m_Clip || !check())
+        return RemovalResult::Kept;
+    const auto identity = localFileIdentity(*m_Clip);
+    if (!identity)
+        return RemovalResult::Kept;
+    close();
+    auto reason = m_Known;
+    reason.phase = RecordingPhase::Discarded;
+    return m_Folder->remove(reason, identity);
+}
+
+} // namespace motrack

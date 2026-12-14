@@ -1,0 +1,280 @@
+// Saving a recording (#478). MoTrack's copy is only deleted if the file at the target is certainly the recording.
+
+#include "recording_save.hpp"
+
+#include "capture_folder.hpp"
+#include "filesystem_path.hpp"
+#include "replacement_calls.hpp"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QTemporaryDir>
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <optional>
+#include <stdexcept>
+#include <utility>
+
+namespace
+{
+
+using motrack::CaptureFolder;
+using motrack::LockedRecording;
+using motrack::RecordingPhase;
+using motrack::RecordingSave;
+using motrack::RecordingSaveResult;
+using motrack::RecordingState;
+using motrack::RemovalResult;
+using motrack::detail::CallAnswer;
+using motrack::detail::CallResult;
+using motrack::test::Call;
+using motrack::test::CallEvent;
+using motrack::test::HookedCalls;
+using Way = motrack::RecordingSave::Way;
+
+void write(const QString& path, const QByteArray& bytes)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size())
+        throw std::runtime_error("Could not write a test file.");
+}
+
+QByteArray contentOf(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray("(missing)");
+}
+
+class RecordingSaveTest : public testing::Test
+{
+  protected:
+    RecordingSaveTest() : m_Folder(make()), m_Save(m_Folder, {.phase = RecordingPhase::Finished}, {m_Root}, m_Calls)
+    {
+        write(m_Folder.clipPath(), "a movie");
+        if (!m_Folder.writeState({.phase = RecordingPhase::Finished}) || !QDir(m_Directory.path()).mkdir("videos"))
+            throw std::runtime_error("Could not prepare the test.");
+    }
+    [[nodiscard]] QString target(const QString& name = "one.mov") const
+    {
+        return m_Directory.path() + "/videos/" + name;
+    }
+    [[nodiscard]] QStringList videos() const
+    {
+        return QDir(m_Directory.path() + "/videos").entryList(QDir::Files | QDir::Hidden, QDir::Name);
+    }
+    /// The recording is still there and can be saved again.
+    void expectKept(RecordingPhase phase = RecordingPhase::Finished)
+    {
+        EXPECT_EQ(contentOf(m_Folder.clipPath()), "a movie");
+        const auto state = m_Folder.readState();
+        ASSERT_TRUE(state);
+        EXPECT_EQ(state->phase, phase);
+    }
+    void expectFolderGone()
+    {
+        EXPECT_FALSE(QFileInfo::exists(m_Folder.recording().folder().path()));
+    }
+
+    QTemporaryDir m_Directory;
+    HookedCalls m_Calls;
+    QString m_Root;
+    CaptureFolder m_Folder;
+    RecordingSave m_Save;
+
+  private:
+    CaptureFolder make()
+    {
+        auto root = motrack::ownRecordingRoot(m_Directory.path());
+        if (!root)
+            throw std::runtime_error("No place for the test.");
+        m_Root = root->folder.path();
+        auto locked = LockedRecording::create(*root);
+        if (!locked)
+            throw std::runtime_error("No folder for the test.");
+        return {std::move(*locked), m_Calls};
+    }
+};
+
+class EachWay : public RecordingSaveTest, public testing::WithParamInterface<std::pair<Way, bool>>
+{};
+
+TEST_P(EachWay, TheFileIsSavedAndTheFolderRemoved)
+{
+    const auto [way, replace] = GetParam();
+    if (replace)
+        write(target(), "an older file");
+    const auto report = m_Save.saveAs(target(), replace, way);
+    EXPECT_EQ(report.result, RecordingSaveResult::Saved) << report.cause.toStdString();
+    EXPECT_FALSE(report.hasClip);
+    EXPECT_EQ(contentOf(target()), "a movie");
+    EXPECT_EQ(videos(), QStringList{"one.mov"});
+    expectFolderGone();
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Ways,
+    EachWay,
+    testing::Values(std::pair{Way::Any, false}, std::pair{Way::Any, true}, std::pair{Way::Copy, false}, std::pair{Way::Copy, true}));
+
+TEST_F(RecordingSaveTest, AnExistingFileIsNotTouchedWithoutTheStudentsConsent)
+{
+    write(target(), "an older file");
+    for (const auto way : {Way::Any, Way::Copy})
+    {
+        const auto report = m_Save.saveAs(target(), false, way);
+        EXPECT_EQ(report.result, RecordingSaveResult::TargetExists);
+        EXPECT_TRUE(report.hasClip);
+        EXPECT_EQ(contentOf(target()), "an older file");
+        expectKept();
+    }
+    // One that appears at the last moment.
+    m_Calls.before = [this](const CallEvent& event)
+    {
+        if (event.call == Call::Rename && event.path.endsWith("late.mov"))
+            write(target("late.mov"), "from another program");
+    };
+    EXPECT_EQ(m_Save.saveAs(target("late.mov"), false, Way::Copy).result, RecordingSaveResult::TargetExists);
+    EXPECT_EQ(contentOf(target("late.mov")), "from another program");
+    EXPECT_EQ(videos(), (QStringList{"late.mov", "one.mov"}));
+    expectKept();
+}
+
+TEST_F(RecordingSaveTest, ATargetThatAlreadyIsTheRecordingSurvives)
+{
+    // A rename between two names of one file reports success on Linux and macOS, and moves nothing.
+    std::filesystem::create_hard_link(motrack::toFilesystemPath(m_Folder.clipPath()), motrack::toFilesystemPath(target()));
+    EXPECT_EQ(m_Save.saveAs(target(), true).result, RecordingSaveResult::Saved);
+    EXPECT_EQ(contentOf(target()), "a movie");
+    expectFolderGone();
+}
+
+TEST_F(RecordingSaveTest, AFolderThatMoTrackCleansUpIsRefused)
+{
+    const auto parent = m_Directory.path();
+    ASSERT_TRUE(QDir(parent).mkpath("motrack-capture-AbCdEf/sub"));
+    for (const auto& path : {m_Folder.clipPath(),
+                             m_Folder.recording().folder().path() + "/other.mov",
+                             m_Root + "/other.mov",
+                             m_Root + "/../recordings/other.mov",
+                             parent + "/motrack-capture-AbCdEf/sub/other.mov"})
+    {
+        EXPECT_EQ(m_Save.saveAs(path, true).result, RecordingSaveResult::InCaptureFolder) << path.toStdString();
+        expectKept();
+    }
+    EXPECT_EQ(m_Save.saveAs(parent + "/missing/one.mov", true).result, RecordingSaveResult::CannotCheck);
+    expectKept();
+}
+
+TEST_F(RecordingSaveTest, AFileThatReplacedTheSavedOneDoesNotCount)
+{
+    m_Calls.after = [this](const CallEvent& event)
+    {
+        if (event.call != Call::SyncFolder || !event.path.endsWith("videos"))
+            return;
+        ASSERT_TRUE(QFile::remove(target()));
+        write(target(), "a lie!!"); // As long as the recording.
+    };
+    for (const auto way : {Way::Any, Way::Copy})
+    {
+        const auto report = m_Save.saveAs(target(), false, way);
+        EXPECT_EQ(report.result, RecordingSaveResult::NotConfirmed);
+        EXPECT_TRUE(report.hasClip);
+        EXPECT_EQ(contentOf(target()), "a lie!!"); // MoTrack deletes nothing there.
+        expectKept();
+        ASSERT_TRUE(QFile::remove(target()));
+    }
+}
+
+TEST_F(RecordingSaveTest, AMovedFileThatIsGoneIsNotCalledSaved)
+{
+    m_Calls.after = [this](const CallEvent& event)
+    {
+        if (event.call == Call::SyncFolder && event.path.endsWith("videos"))
+            QFile::remove(target());
+    };
+    const auto report = m_Save.saveAs(target(), true);
+    EXPECT_EQ(report.result, RecordingSaveResult::NotConfirmed);
+    EXPECT_FALSE(report.hasClip);
+    const auto state = m_Folder.readState(); // The next start can still say where it was.
+    ASSERT_TRUE(state);
+    EXPECT_EQ(state->phase, RecordingPhase::Saving);
+    EXPECT_EQ(state->target, target());
+}
+
+TEST_F(RecordingSaveTest, ACopyThatCannotBeWrittenLeavesNothingBehind)
+{
+    for (const auto call : {Call::Create, Call::Sync, Call::Rename})
+    {
+        m_Calls.answer = [call](const CallEvent& event)
+        {
+            const bool isPart = event.path.contains("videos");
+            return event.call == call && isPart ? std::optional(CallAnswer{.result = CallResult::Failed, .error = 28, .cause = "no space"})
+                                                : std::nullopt;
+        };
+        const auto report = m_Save.saveAs(target(), false, Way::Copy);
+        EXPECT_EQ(report.result, RecordingSaveResult::Failed);
+        EXPECT_EQ(report.cause, "no space");
+        EXPECT_TRUE(videos().isEmpty());
+        expectKept();
+    }
+}
+
+class UnconfirmedSave : public RecordingSaveTest
+{
+  protected:
+    void SetUp() override
+    {
+        m_Calls.answer = [](const CallEvent& event)
+        {
+            const bool asked = event.call == Call::Sync && event.path.contains("videos");
+            return asked ? std::optional(CallAnswer{.result = CallResult::NotSupported, .error = 1, .cause = {}}) : std::nullopt;
+        };
+        const auto report = m_Save.saveAs(target(), false, Way::Copy);
+        ASSERT_EQ(report.result, RecordingSaveResult::SavedAndKept);
+        EXPECT_TRUE(report.hasClip);
+        EXPECT_EQ(contentOf(target()), "a movie");
+        expectKept(RecordingPhase::Kept);
+    }
+};
+
+TEST_F(UnconfirmedSave, TheCopyIsDeletedWhenTheStudentConfirmsIt)
+{
+    EXPECT_EQ(m_Save.deleteCopy(), RemovalResult::Removed);
+    EXPECT_EQ(contentOf(target()), "a movie");
+    expectFolderGone();
+}
+
+TEST_F(UnconfirmedSave, TheCopyStaysIfTheSavedFileIsNotTheSameAnyMore)
+{
+    ASSERT_TRUE(QFile::rename(target(), target("moved.mov")));
+    EXPECT_EQ(m_Save.deleteCopy(), RemovalResult::Kept);
+    expectKept(RecordingPhase::Kept);
+    write(target(), "a movie"); // The same content, but another file.
+    EXPECT_EQ(m_Save.deleteCopy(), RemovalResult::Kept);
+    expectKept(RecordingPhase::Kept);
+}
+
+TEST_F(UnconfirmedSave, AFailedSaveAfterwardsKeepsTheQuestionOpen)
+{
+    EXPECT_EQ(m_Save.saveAs(target(), false).result, RecordingSaveResult::TargetExists);
+    expectKept(RecordingPhase::Kept);
+}
+
+TEST_F(RecordingSaveTest, AMovedFileThatCannotBeConfirmedLeavesNoCopy)
+{
+    m_Calls.answer = [](const CallEvent& event)
+    {
+        return event.call == Call::SyncFolder && event.path.endsWith("videos")
+                   ? std::optional(CallAnswer{.result = CallResult::Failed, .error = 5, .cause = "made up"})
+                   : std::nullopt;
+    };
+    const auto report = m_Save.saveAs(target(), true);
+    EXPECT_EQ(report.result, RecordingSaveResult::SavedNoCopy);
+    EXPECT_FALSE(report.hasClip);
+    EXPECT_EQ(contentOf(target()), "a movie");
+    EXPECT_TRUE(QFileInfo::exists(m_Folder.recording().folder().path())); // Until the window has shown it.
+}
+
+} // namespace
