@@ -24,6 +24,15 @@ constexpr auto CLIP = "capture.mov";
 constexpr auto STATE = "state.json";
 constexpr auto NEW_STATE = "state.json.new"; // Never read.
 
+QString markOf(const std::optional<LocalFileStamp>& stamp)
+{
+    if (!stamp)
+        return {};
+    // Without the number of the drive, which can be another one after the computer starts again. The clip is always on the same one.
+    const auto file = stamp->identity.section(QLatin1Char(':'), -1);
+    return QStringLiteral("%1 %2 %3.%4").arg(file).arg(stamp->size).arg(stamp->modified[0]).arg(stamp->modified[1]);
+}
+
 } // namespace
 
 CaptureFolder::CaptureFolder(LockedRecording recording) : CaptureFolder(std::move(recording), detail::systemReplacementCalls())
@@ -41,6 +50,12 @@ QString CaptureFolder::pathOf(const char* name) const
 QString CaptureFolder::clipPath() const
 {
     return pathOf(CLIP);
+}
+
+QString CaptureFolder::clipMark() const
+{
+    const auto clip = m_Calls->openOwn(clipPath(), OwnAccess::Read);
+    return clip ? markOf(localFileStamp(**clip)) : QString();
 }
 
 std::expected<RecordingState, StateProblem> CaptureFolder::readState() const
@@ -126,7 +141,7 @@ bool CaptureFolder::mayRemove(const RecordingState& reason)
         static_cast<void>(writeState(reason)); // For the next start, if this one ends now. It was already decided.
         return true;
     case RecordingPhase::Removing:
-        if (before && before->phase == RecordingPhase::Removing)
+        if (before && before->phase == RecordingPhase::Removing && before->clip == reason.clip)
             return true;
         return m_Recording.isFolderLocked() && !m_Recording.wasRepaired() && !hasForeignFiles() && writeState(reason);
     default:
@@ -134,9 +149,22 @@ bool CaptureFolder::mayRemove(const RecordingState& reason)
     }
 }
 
-RemovalResult CaptureFolder::remove(const RecordingState& reason, const std::optional<QString>& clip)
+RemovalResult CaptureFolder::remove(RecordingState reason, const std::optional<QString>& clip)
 {
-    if (!mayRemove(reason) || !deleteFile(clipPath(), clip))
+    auto expected = clip;
+    if (const auto now = m_Calls->openOwn(clipPath(), OwnAccess::Read))
+    {
+        const auto identity = localFileIdentity(**now);
+        const auto mark = markOf(localFileStamp(**now)); // Of the same file, also if the name leads to another one by now.
+        // Before anything is written: the next start believes the state.
+        if ((clip && identity != clip) || (!reason.clip.isEmpty() && reason.clip != mark))
+            return RemovalResult::Kept;
+        reason.clip = mark;
+        expected = identity;
+    }
+    else if (now.error().result != CallResult::Missing)
+        return RemovalResult::Kept;
+    if (!mayRemove(reason) || !deleteFile(clipPath(), expected))
         return RemovalResult::Kept;
     // The state goes last, so that the next start goes on if this one ends in between.
     if (!deleteFile(pathOf(NEW_STATE)) || hasForeignFiles() || !deleteFile(pathOf(STATE)))

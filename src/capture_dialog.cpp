@@ -428,16 +428,36 @@ void CaptureDialog::toggleRecording()
         return;
     }
     const bool noteWasShown = !m_PlaceNote->isHidden();
-    const auto root = findRoot();
-    if (root && root->place == RecordingPlace::Temporary && !noteWasShown)
-        return; // The place has changed. The student reads the note first, and clicks again.
-    auto folder = root ? LockedRecording::create(*root) : std::unexpected(FolderProblem::Failed);
+    std::shared_ptr<CaptureFolder> folder;
+    auto root = findRoot();
+    const auto make = [&]
+    {
+        if (auto made = root ? LockedRecording::create(*root) : std::unexpected(FolderProblem::Failed))
+            folder = std::make_shared<CaptureFolder>(std::move(*made));
+    };
+    if (root && root->place == RecordingPlace::Own)
+    {
+        make();
+        if (!folder)
+        {
+            // It passed the check, but MoTrack cannot write to it.
+            auto temporary = temporaryRecordingRoot(m_Bases.temporary);
+            root = temporary ? std::optional(std::move(*temporary)) : std::nullopt;
+            m_PlaceNote->setVisible(root.has_value());
+        }
+    }
+    if (root && root->place == RecordingPlace::Temporary)
+    {
+        if (!noteWasShown)
+            return; // The place has changed. The student reads the note first, and clicks again.
+        make();
+    }
     if (!root || !folder)
     {
         m_Status->setText(tr("MoTrack cannot record, because it cannot use its recordings folder or the system's temporary folder."));
         return;
     }
-    m_Folder = std::make_shared<CaptureFolder>(std::move(*folder));
+    m_Folder = std::move(folder);
     m_Place = root->place;
     m_DiscardConfirmed = false;
     m_Result.reset();
@@ -770,14 +790,18 @@ void CaptureDialog::askAboutLeftover(const QString& problem)
         return;
     const auto& leftover = *m_Leftover;
     const bool hasRecording = leftover.kind != LeftoverKind::NotConfirmed;
+    const auto number = m_LeftoverCount - static_cast<qsizetype>(m_Leftovers.size());
+    const auto title = tr("Recording found (%1 of %2)").arg(number).arg(m_LeftoverCount);
+#ifdef Q_OS_MACOS
+    const auto details = title + QLatin1Char('\n') + leftoverDetails(leftover); // A message box shows no title there.
+#else
     const auto details = leftoverDetails(leftover);
+#endif
     auto later = tr("'Later' keeps the recording. MoTrack will ask about it again.");
     if (leftover.place == RecordingPlace::Temporary)
         later += QLatin1Char(' ') + tr("It is still in the system's temporary folder, which can be cleared at any time.");
-    const auto number = m_LeftoverCount - static_cast<qsizetype>(m_Leftovers.size());
-    auto* question = ask("captureLeftoverQuestion",
-                         tr("Recording found (%1 of %2)").arg(number).arg(m_LeftoverCount),
-                         (problem.isEmpty() ? QString{} : problem + QStringLiteral("\n\n")) + leftoverText(leftover));
+    auto* question =
+        ask("captureLeftoverQuestion", title, (problem.isEmpty() ? QString{} : problem + QStringLiteral("\n\n")) + leftoverText(leftover));
     question->setInformativeText(hasRecording ? details + QStringLiteral("\n\n") + later : details);
     auto* laterButton = question->addButton(tr("&Later"), QMessageBox::RejectRole);
     laterButton->setObjectName("captureLeftoverLater");

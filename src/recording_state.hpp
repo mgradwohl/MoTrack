@@ -38,6 +38,8 @@ struct RecordingState
     /// log, a test or a report. Empty if a path could not be read back exactly.
     QString target = {};
     QString part = {}; ///< The name of the temporary file beside the target. Never a path.
+    /// Which file was decided on, if the recording may be deleted (`CaptureFolder::clipMark`). Another one is never deleted.
+    QString clip = {};
 
     bool operator==(const RecordingState&) const = default;
 };

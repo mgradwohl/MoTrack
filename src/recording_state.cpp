@@ -64,7 +64,7 @@ QByteArray writeRecordingState(const RecordingState& state)
     add("width", state.width);
     add("height", state.height);
     add("size", state.size);
-    for (const auto& [key, value] : {std::pair{"target", &state.target}, std::pair{"part", &state.part}})
+    for (const auto& [key, value] : {std::pair{"target", &state.target}, std::pair{"part", &state.part}, std::pair{"clip", &state.clip}})
         if (!value->isEmpty() && isExact(*value))
             object.insert(QLatin1StringView(key), *value);
     return QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n';
@@ -97,7 +97,8 @@ std::variant<RecordingState, NoRecordingState> readRecordingState(const QByteArr
                          .height = number<int>(object, "height"),
                          .size = number<qint64>(object, "size"),
                          .target = object.value("target").toString(),
-                         .part = object.value("part").toString()};
+                         .part = object.value("part").toString(),
+                         .clip = object.value("clip").toString()};
     // Everything else that is not exactly as it was written: other keys or types, two values for one key, a cut-off end.
     if (!isFileName(state.part) || writeRecordingState(state) != bytes)
         return NoRecordingState::Damaged;

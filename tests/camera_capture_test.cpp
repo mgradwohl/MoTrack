@@ -19,9 +19,11 @@
 #include <QMediaFormat>
 #include <QMessageBox>
 #include <QPointer>
+#include <QProcess>
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QStatusBar>
 #include <QTabWidget>
@@ -521,6 +523,36 @@ TEST(CameraCapture, ClosingAsksToKeepOrDiscardAnUnsavedRecording)
     }
 }
 
+TEST(CameraCapture, UsesTheTemporaryFolderIfItsOwnCannotBeWritten)
+{
+    Capture capture;
+    capture.open();
+    const auto own = capture.waiting.data.filePath("MoTrack/recordings");
+    ASSERT_TRUE(QFileInfo(own).isDir());
+#ifdef Q_OS_WIN
+    // Nobody may make a folder in it. Deleting it stays allowed.
+    ASSERT_EQ(QProcess::execute("icacls", {QDir::toNativeSeparators(own), "/deny", "*S-1-1-0:(AD)"}), 0);
+#else
+    ASSERT_TRUE(QFile::setPermissions(own, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+    const auto restore =
+        qScopeGuard([&own] { QFile::setPermissions(own, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner); });
+#endif
+    if (QDir(own).mkdir("probe"))
+        GTEST_SKIP() << "This user can write everywhere.";
+    auto* note = child<QLabel>(*capture.dialog, "capturePlaceNote");
+    EXPECT_TRUE(note->isHidden());
+    auto* button = child<QPushButton>(*capture.dialog, "captureRecord");
+    button->click();
+    EXPECT_EQ(capture.dialog->state(), State::Previewing); // The student reads the note first.
+    EXPECT_FALSE(note->isHidden());
+    record(*capture.dialog, *capture.camera, 3);
+    EXPECT_FALSE(note->isHidden());
+    EXPECT_TRUE(QDir::fromNativeSeparators(capture.dialog->temporaryRecording()).startsWith(capture.waiting.temporary.path() + '/'));
+    QSignalSpy opened(capture.window->context().get(), &motrack::WorkspaceContext::inputOpened);
+    button->click();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1; }));
+}
+
 TEST(CameraCapture, MacOsFrameTimesComeFromEndTimeAndADisconnectedCameraKeepsTheClip)
 {
     // Qt 6.8 to 6.11's AVFoundation camera puts the previous frame's time in startTime and the frame's
@@ -946,7 +978,11 @@ TEST_F(LeftoverQuestion, ShowsSeveralOneAfterAnotherWithWhatIsKnown)
     {
         auto* question = waitForQuestion();
         ASSERT_TRUE(question);
+#ifdef Q_OS_MACOS
+        EXPECT_TRUE(question->informativeText().startsWith(title)); // A message box has no title there.
+#else
         EXPECT_EQ(question->windowTitle(), title);
+#endif
         if (question->text().startsWith("MoTrack could not open this recording."))
         {
             ++data;
