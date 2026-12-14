@@ -1901,8 +1901,8 @@ std::optional<MovieFrame> VideoReader::decodeNext(bool convertPixels)
         // Its time still counts for the frames after it.
         const auto withheld = m_Impl->takeFrame(*frame, false);
         m_Impl->nextOrdinal = 0;
-        // The wanted frame cannot come any more, so the rest of the movie is not read for it.
-        if (withheld.presentationTime > m_Impl->soughtTime)
+        // This was the wanted frame, or it cannot come any more. So the rest of the movie is not read for it.
+        if (withheld.presentationTime >= m_Impl->soughtTime)
         {
             return std::nullopt;
         }
