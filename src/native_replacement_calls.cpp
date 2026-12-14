@@ -216,6 +216,12 @@ class SystemCalls final : public ReplacementCalls
         }
         return file;
     }
+    CallAnswer allocate(QFile& file, qint64 size) override
+    {
+        FILE_END_OF_FILE_INFO end{};
+        end.EndOfFile.QuadPart = size;
+        return answerOf(SetFileInformationByHandle(handleOf(file), FileEndOfFileInfo, &end, sizeof(end)));
+    }
     CallAnswer claim(QFile& /*file*/) override
     {
         return {}; // `create` shares it with nobody.
@@ -445,6 +451,20 @@ class SystemCalls final : public ReplacementCalls
         constexpr int FLAGS = O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC;
         return opened(path, ::open(toFilesystemPath(path).c_str(), FLAGS, kind.privately ? 0600 : 0666), NEW_FILE_MODE);
     }
+    CallAnswer allocate(QFile& file, qint64 size) override
+    {
+#ifdef Q_OS_MACOS
+        fstore_t store{.fst_flags = F_ALLOCATEALL, .fst_posmode = F_PEOFPOSMODE, .fst_offset = 0, .fst_length = size, .fst_bytesalloc = 0};
+        if (::fcntl(file.handle(), F_PREALLOCATE, &store) != 0)
+            return errno == ENOTSUP || errno == EINVAL ? answer(CallResult::NotSupported, errno) : lastError();
+        return answerOf(::ftruncate(file.handle(), size));
+#else
+        // Not posix_fallocate: where the drive cannot do it, that one writes everything.
+        if (::fallocate(file.handle(), 0, 0, size) != 0)
+            return errno == EOPNOTSUPP || errno == ENOSYS ? answer(CallResult::NotSupported, errno) : lastError();
+        return {};
+#endif
+    }
     CallAnswer claim(QFile& file) override
     {
         return lock(file.handle(), LOCK_EX);
@@ -563,6 +583,15 @@ class SystemCalls final : public ReplacementCalls
 #endif
 
 } // namespace
+
+bool isFullDrive(int error)
+{
+#ifdef Q_OS_WIN
+    return error == ERROR_DISK_FULL || error == ERROR_HANDLE_DISK_FULL || error == ERROR_DISK_QUOTA_EXCEEDED;
+#else
+    return error == ENOSPC || error == EDQUOT;
+#endif
+}
 
 ReplacementCalls& systemReplacementCalls()
 {

@@ -428,6 +428,7 @@
     <message><source>The folder %1 does not exist.</source><translation type="unfinished"></translation></message>
     <message><source>Could not save %1: %2</source><translation type="unfinished"></translation></message>
     <message><source>Could not find a free file name in %1.</source><translation type="unfinished"></translation></message>
+    <message><source>The drive is full.</source><translation type="unfinished"></translation></message>
   </context>
   <context>
     <name>motrack::CaptureDialog</name>
@@ -519,6 +520,9 @@
     <message><source>The folder %1 does not exist.</source><translation type="unfinished"></translation></message>
     <message><source>Could not find a free file name in %1.</source><translation type="unfinished"></translation></message>
     <message><source>MoTrack has not deleted it.</source><translation type="unfinished"></translation></message>
+    <message><source>MoTrack cannot record, because the drive is almost full (%1 left). Make some space and try again.</source><translation type="unfinished"></translation></message>
+    <message><source>The recording ended because the drive was almost full. It contains everything up to then.</source><translation type="unfinished"></translation></message>
+    <message><source>There is little space left on the drive where MoTrack records (%1). A long recording may end early.</source><translation type="unfinished"></translation></message>
   </context>
   <context>
     <name>LegacyProject</name>

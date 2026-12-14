@@ -13,10 +13,12 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 #include <QVideoFrame>
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <cerrno>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -169,6 +171,101 @@ TEST_F(CaptureWorker, ARecordingThatFillsTheDriveIsOfferedWithoutAState)
     const std::atomic_bool cancelled{false};
     EXPECT_TRUE(motrack::examineFailedRecording(m_Folder, motrack::RecordingPlace::Own, roots, cancelled));
     EXPECT_GT(QFileInfo(m_Clip).size(), 0);
+}
+
+TEST_F(CaptureWorker, TheReserveIsThereDuringARecordingAndGoneAfterwards)
+{
+    QSignalSpy finished(m_Pipeline.get(), &CapturePipeline::recordingFinished);
+    std::atomic<qint64> reserved{0};
+    m_Pipeline->setBeforeFrame([&, path = m_Path + "/reserve"](qint64) { reserved = QFileInfo(path).size(); });
+    record(2);
+    m_Pipeline->stopRecording();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !finished.isEmpty(); }));
+    EXPECT_EQ(reserved, motrack::RECORDING_RESERVE);
+    EXPECT_FALSE(QFileInfo::exists(m_Path + "/reserve"));
+    EXPECT_FALSE(finished.front().front().value<motrack::CaptureResult>().driveFull);
+}
+
+TEST_F(CaptureWorker, AFullDriveIsNoticedBeforeTheFirstFrame)
+{
+    QSignalSpy failed(m_Pipeline.get(), &CapturePipeline::recordingFailed);
+#ifdef Q_OS_WIN
+    constexpr int FULL = 112;
+#else
+    constexpr int FULL = ENOSPC;
+#endif
+    m_Calls.answer = [](const CallEvent& event)
+    {
+        return event.call == Call::Allocate ? std::optional(CallAnswer{.result = CallResult::Failed, .error = FULL, .cause = "full"})
+                                            : std::nullopt;
+    };
+    record(1);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !failed.isEmpty(); }));
+    EXPECT_TRUE(failed.front().front().toString().contains("full"));
+    EXPECT_FALSE(QFileInfo::exists(m_Path));
+}
+
+TEST_F(CaptureWorker, ADriveThatCannotSetSpaceAsideStillRecords)
+{
+    QSignalSpy finished(m_Pipeline.get(), &CapturePipeline::recordingFinished);
+    m_Calls.answer = [](const CallEvent& event)
+    {
+        return event.call == Call::Allocate ? std::optional(CallAnswer{.result = CallResult::NotSupported, .error = 1, .cause = {}})
+                                            : std::nullopt;
+    };
+    record(3);
+    m_Pipeline->stopRecording();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !finished.isEmpty(); }));
+    EXPECT_EQ(phase(), RecordingPhase::Finished);
+}
+
+TEST_F(CaptureWorker, ARecordingEndsWhileThereIsStillSpace)
+{
+    QSignalSpy finished(m_Pipeline.get(), &CapturePipeline::recordingFinished);
+    QString asked;
+    m_Pipeline->setFreeSpace(
+        [&asked](const QString& folder)
+        {
+            asked = folder;
+            return motrack::LEAST_FREE_SPACE - 1;
+        });
+    m_Pipeline->setBeforeFrame(
+        [](qint64 frames)
+        {
+            if (frames == 2)
+                QThread::msleep(1'100); // It asks once a second.
+        });
+    record(5);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !finished.isEmpty(); }));
+    const auto result = finished.front().front().value<motrack::CaptureResult>();
+    EXPECT_TRUE(result.driveFull);
+    EXPECT_EQ(result.frames, 3);
+    EXPECT_EQ(asked, m_Path);
+    EXPECT_EQ(phase(), RecordingPhase::Finished);
+    const std::atomic_bool cancelled{false};
+    EXPECT_EQ(motrack::buildMovieIndex(m_Clip, motrack::VideoOrientation::Display, cancelled).frameTimes.size(), 3U);
+}
+
+TEST_F(CaptureWorker, AnOldReserveNeitherHidesNorKeepsARecording)
+{
+    m_Pipeline.reset();
+    ASSERT_TRUE(m_Folder->writeState({.phase = RecordingPhase::Finished}));
+    ASSERT_EQ(m_Folder->makeReserve(1'000), CaptureFolder::Reserve::Made);
+    {
+        QFile clip(m_Clip);
+        ASSERT_TRUE(clip.open(QIODevice::WriteOnly));
+        ASSERT_GT(clip.write("something"), 0);
+    }
+    m_Folder.reset(); // As after a crash.
+    std::vector<motrack::RecordingRoot> roots;
+    roots.push_back(std::move(*motrack::ownRecordingRoot(m_Directory.path())));
+    const std::atomic_bool cancelled{false};
+    const auto found = motrack::findRecordingLeftovers(roots, cancelled);
+    ASSERT_EQ(found.size(), 1U);
+    EXPECT_FALSE(QFileInfo::exists(m_Path + "/reserve"));
+    ASSERT_EQ(found.front().folder->makeReserve(1'000), CaptureFolder::Reserve::Made);
+    EXPECT_EQ(found.front().folder->remove({.phase = RecordingPhase::Discarded}), motrack::RemovalResult::Removed);
+    EXPECT_FALSE(QFileInfo::exists(m_Path));
 }
 
 TEST_F(CaptureWorker, ARecordingWithoutAFrameLeavesNothingBehind)

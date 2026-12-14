@@ -18,6 +18,14 @@
 #include <stdexcept>
 #include <utility>
 
+#ifdef Q_OS_WIN
+// clang-format off
+#include <qt_windows.h>
+// clang-format on
+#else
+#include <sys/stat.h>
+#endif
+
 namespace
 {
 
@@ -40,6 +48,31 @@ void write(const QString& path, const QByteArray& bytes)
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size())
         throw std::runtime_error("Could not write a test file.");
+}
+
+/// What the file takes on the drive, and not its size.
+qint64 spaceOnDrive(const QString& path)
+{
+#ifdef Q_OS_WIN
+    auto* file = CreateFileW(reinterpret_cast<const wchar_t*>(QDir::toNativeSeparators(path).utf16()),
+                             FILE_READ_ATTRIBUTES,
+                             FILE_SHARE_READ,
+                             nullptr,
+                             OPEN_EXISTING,
+                             FILE_ATTRIBUTE_NORMAL,
+                             nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return -1;
+    FILE_STANDARD_INFO info{};
+    const bool known = GetFileInformationByHandleEx(file, FileStandardInfo, &info, sizeof(info)) != 0;
+    CloseHandle(file);
+    if (!known)
+        return -1;
+    return info.AllocationSize.QuadPart;
+#else
+    struct stat status{};
+    return ::stat(QFile::encodeName(path).constData(), &status) == 0 ? qint64{status.st_blocks} * 512 : -1;
+#endif
 }
 
 class CaptureFolderTest : public testing::Test
@@ -92,6 +125,21 @@ class CaptureFolderTest : public testing::Test
     }
     QTemporaryDir m_Directory;
 };
+
+TEST_F(CaptureFolderTest, TheReserveReallyTakesSpace)
+{
+    auto folder = finished();
+    const auto path = m_Folder + "/reserve";
+    const auto made = folder.makeReserve(1 << 20);
+    if (made == CaptureFolder::Reserve::NotPossible)
+        GTEST_SKIP() << "This drive cannot set space aside.";
+    ASSERT_EQ(made, CaptureFolder::Reserve::Made);
+    EXPECT_GE(spaceOnDrive(path), 1 << 20);
+    EXPECT_TRUE(folder.releaseReserve());
+    EXPECT_FALSE(QFileInfo::exists(path));
+    EXPECT_FALSE(folder.releaseReserve()); // There is nothing more to give back.
+    EXPECT_TRUE(hasClip());
+}
 
 TEST_F(CaptureFolderTest, OnlyThreeStatesLetARecordingBeDeleted)
 {

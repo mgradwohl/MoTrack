@@ -168,7 +168,7 @@ Closing the capture window or the workspace during a recording asks whether to s
 (it is saved and opened, then the window closes) or to discard it. A clip waiting for a location asks
 before it is discarded. MoTrack deletes a recording only after it has checked the saved file, or after you confirm
 that it should be discarded. If one is left over, for example after a crash, MoTrack offers to save it when you open the capture window
-again. If the camera stops, disconnects or changes its frame size during a recording,
+again. If the camera stops, disconnects or changes its frame size, or the drive gets almost full during a recording,
 the frames recorded so far are kept and saved. A failed recording or a camera error leaves the
 workspace unchanged.
 

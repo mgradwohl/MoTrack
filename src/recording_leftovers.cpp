@@ -58,6 +58,7 @@ class Examination
             static_cast<void>(m_Folder->remove(*read)); // It was decided before.
             return std::nullopt;
         }
+        m_Folder->releaseReserve(); // Nobody records here any more.
         const auto size = clipSize();
         if (!size)
             return std::nullopt;

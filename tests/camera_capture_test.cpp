@@ -779,9 +779,18 @@ class LeftoverQuestion : public ::testing::Test
     {
         auto source = std::make_unique<FakeCamera>();
         m_Camera = source.get();
-        m_Dialog = std::make_unique<motrack::CaptureDialog>(std::move(source), nullptr, m_Waiting.bases(), m_Search);
+        m_Dialog = std::make_unique<motrack::CaptureDialog>(std::move(source), nullptr, bases(), m_Search);
         m_Dialog->setCaptureFolders({m_Captures.path()});
         m_Dialog->show();
+    }
+    [[nodiscard]] motrack::RecordingBases bases()
+    {
+        auto bases = m_Waiting.bases();
+        bases.freeSpace = [this](const QString&)
+        {
+            return m_FreeSpace.load();
+        };
+        return bases;
     }
     /// A recording that nobody decided about.
     void leaveMovie()
@@ -837,6 +846,7 @@ class LeftoverQuestion : public ::testing::Test
     QTemporaryDir m_Captures;
     Waiting m_Waiting;
     motrack::LeftoverSearch m_Search;
+    std::atomic<qint64> m_FreeSpace{-1};
     QPointer<FakeCamera> m_Camera;
     std::unique_ptr<motrack::CaptureDialog> m_Dialog;
 };
@@ -1006,6 +1016,33 @@ TEST_F(LeftoverQuestion, DestroyingTheWindowDuringASearchOrASaveLosesNothing)
     m_Dialog.reset(); // The save is finished first.
     EXPECT_TRUE(QFileInfo::exists(path));
     EXPECT_TRUE(m_Waiting.folders().isEmpty());
+}
+
+TEST_F(LeftoverQuestion, TellsTheStudentAboutLittleSpace)
+{
+    m_FreeSpace = qint64{5} << 30;
+    openWindow();
+    Q_EMIT m_Camera->started();
+    auto* note = child<QLabel>(*m_Dialog, "captureSpaceNote");
+    EXPECT_TRUE(note->isHidden());
+    m_FreeSpace = motrack::LEAST_FREE_SPACE - 1; // Too little.
+    child<QPushButton>(*m_Dialog, "captureRecord")->click();
+    EXPECT_EQ(m_Dialog->state(), State::Previewing);
+    EXPECT_TRUE(statusText(*m_Dialog).contains("cannot record, because the drive is almost full"));
+    EXPECT_TRUE(m_Waiting.folders().isEmpty());
+
+    m_FreeSpace = motrack::LEAST_FREE_SPACE + 1; // Little, but enough to start.
+    record(*m_Dialog, *m_Camera, 2);
+    EXPECT_FALSE(note->isHidden());
+    EXPECT_TRUE(note->text().contains("may end early"));
+    m_FreeSpace = 0;
+    QTest::qWait(1'100);
+    m_Camera->deliver(Qt::red, 6'000'000);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !m_Dialog->lastSavedRecording().isEmpty(); }));
+    EXPECT_TRUE(statusText(*m_Dialog).contains("ended because the drive was almost full"));
+    const auto& recording = m_Dialog->recording();
+    ASSERT_TRUE(recording);
+    EXPECT_EQ(recording->frames, 3);
 }
 
 TEST_F(LeftoverQuestion, LaterCountsForTheWholeWindow)

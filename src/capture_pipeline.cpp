@@ -179,6 +179,7 @@ struct CapturePipeline::Shared
     std::size_t queuedFrames = 0;
     std::shared_ptr<CaptureFolder> folder;
     FrameTimeField timeField = FrameTimeField::StartTime;
+    std::function<qint64(const QString&)> freeSpace;
     std::function<void(qint64)> beforeFrame; // Set before the recording starts, and then only read.
     QSize previewBound{960, 540};
     qint64 dropped = 0;
@@ -211,6 +212,7 @@ struct Recording
     std::optional<QSize> size;
     std::vector<microseconds> times;
     qint64 skipped = 0;
+    steady_clock::time_point spaceChecked = steady_clock::now();
 };
 
 /// Before the end of the movie is written. From then on, it can be a finished recording.
@@ -301,6 +303,7 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
         if (recording)
         {
             recording->encoder.reset(); // Closes the file.
+            recording->folder->releaseReserve();
             // This is no crash: its owner has ended, and the student decides about the frames.
             if (!recording->times.empty())
                 static_cast<void>(recording->folder->writeState({.phase = RecordingPhase::Finished,
@@ -311,7 +314,7 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
         endRecording();
         Q_EMIT owner->failedQueued(message);
     };
-    const auto finish = [&](qint64 queueDropped, bool sizeChanged)
+    const auto finish = [&](qint64 queueDropped, bool sizeChanged, bool driveFull = false)
     {
         if (!recording->encoder || recording->times.empty())
         {
@@ -324,6 +327,8 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
         {
             noteFinishing(*recording);
             const auto summary = recording->encoder->finish();
+            driveFull = driveFull || recording->encoder->madeRoom();
+            recording->folder->releaseReserve();
             noteFinished(*recording, summary);
             const auto intervals = captureIntervals(recording->times);
             const CaptureResult result{.path = recording->path,
@@ -334,7 +339,8 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
                                        .gaps = intervals.gaps,
                                        .medianInterval = intervals.median,
                                        .longestInterval = intervals.longest,
-                                       .sizeChanged = sizeChanged};
+                                       .sizeChanged = sizeChanged,
+                                       .driveFull = driveFull};
             recording.reset();
             endRecording();
             Q_EMIT owner->finishedQueued(result);
@@ -389,9 +395,17 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
             if (*command == Shared::Command::Start && recording)
             {
                 static_cast<void>(recording->folder->writeState({.phase = RecordingPhase::Recording}));
+                if (recording->folder->makeReserve(RECORDING_RESERVE) == CaptureFolder::Reserve::Full)
+                {
+                    removeEmpty(*recording);
+                    fail(QCoreApplication::translate("motrack::CapturePipeline", "The drive is full."));
+                    continue;
+                }
                 try
                 {
-                    recording->encoder = std::make_unique<CaptureEncoder>(recording->path);
+                    recording->encoder = std::make_unique<CaptureEncoder>(
+                        recording->path,
+                        CaptureOutput{.makeRoom = [folder = recording->folder.get()] { return folder->releaseReserve(); }, .write = {}});
                 }
                 catch (const std::exception& error)
                 {
@@ -464,6 +478,18 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
         const auto dropped = queueDropped + recording->skipped;
         const auto elapsed = frames > 0 ? (recording->times.back() - recording->times.front()).count() : 0;
         Q_EMIT owner->progressQueued(frames, dropped, elapsed);
+        if (recording->encoder->madeRoom())
+        {
+            finish(queueDropped, false);
+            continue;
+        }
+        if (const auto now = steady_clock::now(); shared.freeSpace && now - recording->spaceChecked >= std::chrono::seconds(1))
+        {
+            recording->spaceChecked = now;
+            const auto free = shared.freeSpace(recording->path.section(u'/', 0, -2));
+            if (free >= 0 && free < LEAST_FREE_SPACE)
+                finish(queueDropped, false, true);
+        }
     }
 }
 
@@ -529,6 +555,12 @@ bool CapturePipeline::startRecording(std::shared_ptr<CaptureFolder> folder, Fram
     m_Shared->wake.notify_one();
     m_Recording = true;
     return true;
+}
+
+void CapturePipeline::setFreeSpace(std::function<qint64(const QString&)> freeSpace)
+{
+    const std::scoped_lock lock(m_Shared->mutex);
+    m_Shared->freeSpace = std::move(freeSpace);
 }
 
 void CapturePipeline::setBeforeFrame(std::function<void(qint64)> hook)

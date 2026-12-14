@@ -171,6 +171,7 @@ class CaptureDialog final : public QDialog
     // Destroyed in reverse order: the camera stops delivering, the pipeline finishes the movie, then the folder is released.
     std::shared_ptr<CaptureFolder> m_Folder;
     RecordingPlace m_Place = RecordingPlace::Own;
+    qint64 m_FreeSpace = -1; ///< As `findRoot` found it, or -1 if nobody can say it.
     std::unique_ptr<CapturePipeline> m_Pipeline;
     std::unique_ptr<CameraSource> m_Source;
     std::optional<CaptureResult> m_Result;
@@ -202,6 +203,7 @@ class CaptureDialog final : public QDialog
     QLabel* m_Status = nullptr;
     QLabel* m_Elapsed = nullptr;
     QLabel* m_PlaceNote = nullptr;
+    QLabel* m_SpaceNote = nullptr;
     QPushButton* m_Record = nullptr;
     QPushButton* m_Save = nullptr;
     QPushButton* m_Discard = nullptr;

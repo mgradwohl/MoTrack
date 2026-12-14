@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -95,11 +96,15 @@ struct RecordingRoot
 /// Uses a valid `motrack-recordings-*` in `temporaryFolder` again, or makes one.
 [[nodiscard]] std::expected<RecordingRoot, FolderProblem> temporaryRecordingRoot(const QString& temporaryFolder);
 
+[[nodiscard]] qint64 freeSpaceOf(const QString& folder);
+
 /// Where the folders for recordings are. Tests use their own.
 struct RecordingBases
 {
     QString data;
     QString temporary;
+    /// The free space of the drive with this folder, or -1 if nobody can say it. It can wait for the drive.
+    std::function<qint64(const QString&)> freeSpace = freeSpaceOf;
 };
 /// The user's data folder, which is made if it is missing, and the system's temporary folder.
 [[nodiscard]] RecordingBases standardRecordingBases();

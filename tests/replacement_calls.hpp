@@ -32,6 +32,7 @@ enum class Call : std::uint8_t
     ReadOnly,
     TakeRights,
     Sync,
+    Allocate,
     Rename,
     PlainRename,
     ByName,
@@ -165,6 +166,10 @@ class HookedCalls final : public detail::ReplacementCalls
         const auto event = begin(Call::TakeRights, {});
         system().takeRights(file, old);
         end(event);
+    }
+    detail::CallAnswer allocate(QFile& file, qint64 size) override
+    {
+        return run(Call::Allocate, m_CreatedAs[&file], [&] { return system().allocate(file, size); });
     }
     detail::CallAnswer sync(QFile& file) override
     {

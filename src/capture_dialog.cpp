@@ -146,6 +146,11 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
     m_PlaceNote->setWordWrap(true);
     m_PlaceNote->hide();
     layout->addWidget(m_PlaceNote);
+    m_SpaceNote = new QLabel(this);
+    m_SpaceNote->setObjectName("captureSpaceNote");
+    m_SpaceNote->setWordWrap(true);
+    m_SpaceNote->hide();
+    layout->addWidget(m_SpaceNote);
     m_AskLocation = new QCheckBox(tr("&Ask where to save each recording"), this);
     m_AskLocation->setObjectName("captureAskLocation");
     m_AskLocation->setToolTip(tr("Otherwise each recording is saved in the MoTrack captures folder and opens at once."));
@@ -247,6 +252,7 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
                 }
             });
     m_Search = std::move(search);
+    m_Pipeline->setFreeSpace(m_Bases.freeSpace);
     static_cast<void>(findRoot());
     setState(State::Unavailable);
     connect(&m_Searching,
@@ -431,6 +437,12 @@ void CaptureDialog::toggleRecording()
     const auto root = findRoot();
     if (root && root->place == RecordingPlace::Temporary && !noteWasShown)
         return; // The place has changed. The student reads the note first, and clicks again.
+    if (root && m_FreeSpace >= 0 && m_FreeSpace < LEAST_FREE_SPACE)
+    {
+        m_Status->setText(tr("MoTrack cannot record, because the drive is almost full (%1 left). Make some space and try again.")
+                              .arg(QLocale().formattedDataSize(m_FreeSpace)));
+        return;
+    }
     auto folder = root ? LockedRecording::create(*root) : std::unexpected(FolderProblem::Failed);
     if (!root || !folder)
     {
@@ -464,6 +476,8 @@ void CaptureDialog::recordingFinished(const CaptureResult& result)
     if (result.sizeChanged)
         m_Summary +=
             QLatin1Char('\n') + tr("The camera changed its frame size, so the recording ended at the last frame of the original size.");
+    else if (result.driveFull)
+        m_Summary += QLatin1Char('\n') + tr("The recording ended because the drive was almost full. It contains everything up to then.");
     else if (!m_CameraActive)
         m_Summary += QLatin1Char('\n') + tr("The camera stopped during the recording; the clip ends at its last frame.");
     if (m_AskLocation->isChecked() && !m_CloseAfterSave)
@@ -1025,6 +1039,11 @@ std::optional<RecordingRoot> CaptureDialog::findRoot()
 {
     auto root = recordingRoot(m_Bases);
     m_PlaceNote->setVisible(root && root->place == RecordingPlace::Temporary);
+    m_FreeSpace = root && m_Bases.freeSpace ? m_Bases.freeSpace(root->folder.path()) : -1;
+    constexpr qint64 LITTLE = qint64{1} << 30;
+    m_SpaceNote->setVisible(m_FreeSpace >= 0 && m_FreeSpace < LITTLE);
+    m_SpaceNote->setText(tr("There is little space left on the drive where MoTrack records (%1). A long recording may end early.")
+                             .arg(QLocale().formattedDataSize(std::max<qint64>(m_FreeSpace, 0))));
     return root ? std::optional(std::move(*root)) : std::nullopt;
 }
 

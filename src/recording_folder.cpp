@@ -8,6 +8,7 @@
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QStorageInfo>
 
 #include <algorithm>
 #include <utility>
@@ -503,6 +504,12 @@ std::expected<RecordingRoot, FolderProblem> temporaryRecordingRoot(const QString
         problem = made ? FolderProblem::Unsafe : made.error();
     }
     return std::unexpected(problem);
+}
+
+qint64 freeSpaceOf(const QString& folder)
+{
+    const QStorageInfo drive(folder);
+    return drive.isValid() && drive.isReady() ? drive.bytesAvailable() : -1;
 }
 
 RecordingBases standardRecordingBases()

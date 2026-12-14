@@ -56,6 +56,17 @@ class CaptureFolder
     /// never deleted without a question.
     [[nodiscard]] bool forgetState();
 
+    enum class Reserve : std::uint8_t
+    {
+        Made,
+        NotPossible, ///< The drive cannot set space aside, or nobody can say why it failed. A recording works without it.
+        Full
+    };
+    /// Sets space on the drive aside, so that a recording can still be finished if the drive gets full (#475).
+    [[nodiscard]] Reserve makeReserve(qint64 bytes);
+    /// Gives the space back. Whether there was a reserve, and it is certainly gone now.
+    bool releaseReserve();
+
     /// Writes what the system still keeps in memory for the recording to the drive.
     [[nodiscard]] bool syncClip();
 

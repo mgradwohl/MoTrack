@@ -97,14 +97,30 @@ confirmed, MoTrack shows where it was being saved.
 A recording is left alone, without a question, if another MoTrack has it, if its folder or lock cannot be checked, if its state is
 from a newer version, or, without a lock file and a finished state, until it has not changed for 24 hours.
 
+### A full drive
+
+An unfinished movie usually cannot be opened, so MoTrack finishes it while there is still space
+([#475](https://github.com/mgradwohl/MoTrack/issues/475)):
+
+- **Before a recording:** below 1 GB of free space, the window says that a long recording may end early. Below 200 MB, no recording
+  starts.
+- **During a recording,** MoTrack checks the free space about once a second, and ends the recording below 200 MB. The window says why.
+  The recording is finished and saved as usual, with every frame up to then.
+- **If the drive gets full anyway,** for example because of a quota or another program, MoTrack uses its reserve: 16 MB that it sets
+  aside in the recording's folder before the first frame. When a write fails, it deletes the reserve, writes the same data again and
+  finishes the movie. The end of a movie needs about 12 bytes for each frame (measured), and at most 24 are expected.
+
+If that fails too, what was written so far is kept and [offered](#leftovers), but it can usually not be opened.
+
 ### Limits
 
 - **The system can clear the fallback,** and on some Linux systems it is in memory. `XDG_DATA_HOME` can also lead to such a folder.
 - **Unsaved recordings use space** until someone saves or discards them, and backups can include them.
 - **A crash directly after a file was moved:** MoTrack then has no copy to compare, so it says that it could not confirm the save,
   even if it worked. The same happens if the student changed the saved file.
-- **An unfinished movie usually cannot be opened,** for example after a power failure. A full disk during a recording is
-  [#475](https://github.com/mgradwohl/MoTrack/issues/475).
+- **An unfinished movie usually cannot be opened,** for example after a power failure.
+- **The free space does not always tell the truth.** It may not know about quotas, and some drives do not report it. Some drives cannot
+  set a reserve aside. Others, such as those with snapshots (APFS, Btrfs, ZFS), may not give its space back at once.
 - **Between the last check and the deletion, another program can still change files** on Linux and macOS, where files are deleted by
   name. On Windows, MoTrack holds a saved copy so that nobody else can change it. A file that was moved or linked instead has the
   same content under its new name, and is not held.

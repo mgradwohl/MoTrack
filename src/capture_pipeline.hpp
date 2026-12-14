@@ -55,7 +55,14 @@ struct CaptureResult
     std::chrono::microseconds longestInterval{0};
     /// The camera changed its frame size, which ended the recording at the last frame of the first size.
     bool sizeChanged = false;
+    /// The drive was almost full, which ended the recording. No recorded frame is missing.
+    bool driveFull = false;
 };
+
+/// Space that is set aside to finish a recording if the drive gets full: what FFmpeg still has in memory, one frame and the index.
+constexpr qint64 RECORDING_RESERVE = qint64{16} << 20;
+/// A recording ends if less than this is free. Otherwise, the drive would get full for other programs too.
+constexpr qint64 LEAST_FREE_SPACE = qint64{200} << 20;
 
 /// Frame-interval statistics for the times of written frames, in order: the median interval, the
 /// longest one, and how many exceed 1.5 times the median. All zero with fewer than two frames.
@@ -95,6 +102,9 @@ class CapturePipeline final : public QObject
     /// that field is unset). False while a recording is active. The worker writes down what happens to the recording itself,
     /// because a window that is being destroyed hears nothing any more. Nobody else may use the folder until the final signal.
     bool startRecording(std::shared_ptr<CaptureFolder> folder, FrameTimeField timeField = FrameTimeField::StartTime);
+    /// How to ask for the free space of the drive with a folder, or -1 (RecordingBases). The worker asks about once a second during a
+    /// recording. Without it, only a failed write ends the recording. Only before startRecording().
+    void setFreeSpace(std::function<qint64(const QString&)> freeSpace);
     /// For tests: called on the worker before each frame of a recording, with the number of frames so far. What it throws counts as
     /// an error while writing. Only before startRecording().
     void setBeforeFrame(std::function<void(qint64)> hook);
