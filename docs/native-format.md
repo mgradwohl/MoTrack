@@ -2289,6 +2289,7 @@ project nor the session. What the design left open:
   video that is linked after the copy has started is not known. **Nor are the files of other windows:** each session only
   knows its own, and the services know no session. So with consent, a copy can replace a video that another window has
   linked. The command must add the linked media of all windows to `MediaExportRequest::linked` (step 8).
+  `SessionFiles::otherUser` (#545) does not help there: it knows only the same session, and the check of a copy is stricter.
 - **Names** must be possible on every system, at most 240 bytes long, without a dot at the start, because Linux and macOS
   hide such files, without `.motrack`, `.trk` or `.trz` at the end, and not the one of a lock or record of MoTrack, such as
   `Ball.mp4~media`.
