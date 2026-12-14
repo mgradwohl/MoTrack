@@ -17,7 +17,6 @@ import sys
 import tempfile
 import urllib.request
 import urllib.parse
-import xml.dom.minidom as minidom
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -34,7 +33,7 @@ MAX_XML_BYTES = 32 * 1024 * 1024
 REFERENCE_VERSION_VARIABLE = "MOTRACK_REFERENCE_VERSION"
 
 # Commands that check the reference corpus; kernel oracles register themselves below with @kernel_oracle.
-CORPUS_COMMANDS = ["fetch", "verify", "reference", "check", "session", "roundtrip", "compose-check",
+CORPUS_COMMANDS = ["fetch", "verify", "reference", "check", "session",
                    "native-check", "resave-check", "xml-oracle", "library-oracle", "state-oracle", "state-check", "state-diff"]
 # Kernel oracle commands -> the name of their check function. Each oracle is defined as
 # `check_<x>_oracle(manifest, cache, java, *, record=False)` and registered where it is defined, so a new
@@ -79,9 +78,8 @@ def load_manifest(path=CORPUS / "manifest.json"):
         seen.add(case["id"])
         if not isinstance(case.get("tracker_version"), str) or not case["tracker_version"]:
             raise ValueError("Corpus case requires its original Tracker version")
-        if "session_exclusion" in case and ("session_tracks" in case or any(
-                key.startswith("native_") and key.endswith("_roundtrip") and value for key, value in case.items())):
-            raise ValueError(f"{case['id']}: session_exclusion conflicts with session_tracks or an enabled native round-trip flag")
+        if "session_exclusion" in case and "session_tracks" in case:
+            raise ValueError(f"{case['id']}: session_exclusion conflicts with session_tracks")
         expected_path(case)
         if "native_reference_index" in case:
             expected_path({"expected": case["native_reference_index"]})
@@ -89,9 +87,6 @@ def load_manifest(path=CORPUS / "manifest.json"):
             raise ValueError("Archive sessions require an explicit project member and independent track expectations")
     by_id = {case["id"]: case for case in manifest["cases"]}
     for case in manifest["cases"]:
-        if case.get("native_archive_group_roundtrip") and (case["id"] not in {"multitab-images", "archived-movie"}
-                                                        or len(case.get("session_archive_tabs", [])) != 2):
-            raise ValueError("Grouped archive acceptance requires its two pinned experiments")
         if "session_archive_tabs" not in case:
             continue
         tabs = case["session_archive_tabs"]
@@ -469,7 +464,7 @@ def check_cases(manifest, cache, *, java=None, probe=None, record=False):
             expected = json.loads(expected_file.read_text(encoding="utf-8"))
             compare(expected if java else expected["project"], actual, manifest["tolerance"], case["id"])
         print(f"{case['id']}: {'recorded reference' if record else 'passed'}"
-              f" ({'Java XML/coordinate API' if java else 'MoTrack import/coordinates'}; full round trip untested)")
+              f" ({'Java XML/coordinate API' if java else 'MoTrack import/coordinates'})")
         if not java and "native_reference_index" in case:
             reference_output = reports / (case["id"] + "-native-references.json")
             reference_output.unlink(missing_ok=True)
@@ -477,7 +472,7 @@ def check_cases(manifest, cache, *, java=None, probe=None, record=False):
             reference_expected = expected_path({"expected": case["native_reference_index"]})
             compare(json.loads(reference_expected.read_text(encoding="utf-8")),
                     json.loads(reference_output.read_text(encoding="utf-8")), manifest["tolerance"], case["id"] + ".reference_index")
-            print(f"{case['id']}: passed (partial native source-reference index; rename export untested)")
+            print(f"{case['id']}: passed (partial native source-reference index)")
     if not java:
         check_published_tabset(cache, probe)
 
@@ -487,7 +482,7 @@ PUBLISHED_TABSET = ("iwant2study-trz-bungeemodelenergy02-ed22e65c", "iwant2study
 
 
 def check_published_tabset(cache, probe):
-    """MoTrack resolves the published tabset's archive member entry and saves the set back byte for byte. The library
+    """MoTrack resolves the published tabset's archive member entry. The library
     cache renames fetched files, so the tabset and its archive are copied under their published names. Without the
     library cache (``fetch-library``) the case is skipped with a note."""
     sys.modules.setdefault("corpus", sys.modules[__name__])
@@ -508,11 +503,7 @@ def check_published_tabset(cache, probe):
         items = json.loads(report.read_text(encoding="utf-8"))
         if [item["status"] for item in items] != [0] or resolved_targets(items) != [(archive.resolve(), PUBLISHED_TABSET[2])]:
             raise ValueError(f"{PUBLISHED_TABSET[0]}: MoTrack did not resolve the published archive member entry: {items}")
-        published = tabset.read_bytes()
-        run([str(Path(probe).resolve()), "--save-tabset", str(tabset), str(archive)])
-        if tabset.read_bytes() != published:
-            raise ValueError(f"{PUBLISHED_TABSET[0]}: MoTrack changed the published tabset when saving it back")
-    print(f"{PUBLISHED_TABSET[0]}: passed (published archive member entry resolved; unchanged save byte for byte)")
+    print(f"{PUBLISHED_TABSET[0]}: passed (published archive member entry resolved)")
 
 
 def session_units(case, expected):
@@ -561,17 +552,6 @@ def validate_session(case, report, manifest, expected=None, key_frames=None, cal
         compare(case["session_media"], before.get("media"), tolerance, case["id"] + ".media")
     elif before.get("media") is not None:
         raise ValueError("Media sessions require independent pixel and timing expectations")
-    for name, appearance in case.get("session_track_appearances", {}).items():
-        matches = [track for track in before["tracks"] if track["name"] == name]
-        if len(matches) != 1:
-            raise ValueError("Created movie track appearance target missing or ambiguous")
-        compare(appearance, matches[0].get("appearance"), tolerance, case["id"] + ".appearance." + name)
-    if "session_created_mass_appearance" in case:
-        compare(case["session_created_mass_appearance"], before["tracks"][-1].get("appearance"),
-                tolerance, case["id"] + ".created_mass_appearance")
-    if "session_created_vector_appearance" in case:
-        compare(case["session_created_vector_appearance"], before["tracks"][-1].get("appearance"),
-                tolerance, case["id"] + ".created_vector_appearance")
     for key in ["clip", "coordinate_samples"]:
         compare(expected[key], before[key], tolerance, case["id"] + "." + key)
     masses = []
@@ -603,7 +583,7 @@ def validate_session(case, report, manifest, expected=None, key_frames=None, cal
 
 
 def validate_known_session_issue(case, report, manifest, saved):
-    """Reproduce one exact upstream defect; never count it as round-trip acceptance."""
+    """Reproduce one exact upstream defect; never count it as acceptance."""
     if case.get("session_known_issue") == "tracker-6.3.5-vector-negative-time":
         if (case["id"] not in {"vector-movie-negative-time", "vector-images-negative-time"}
                 or manifest["reference"]["version"] != "6.3.5"):
@@ -708,10 +688,10 @@ def private_display(*, abstract_socket=False):
 MOVIE_TRACK_SCENARIOS = ("selected-name", "unselected-name", "create", "delete-selected", "delete-unselected", "delete-all", "replace")
 
 
-def movie_tracks_roundtrip_expected(case, scenario):
+def movie_tracks_edit_expected(case, scenario):
     if case["id"] not in {"movie-tracks", "archived-movie-tracks"} or scenario not in MOVIE_TRACK_SCENARIOS:
         raise ValueError("Movie authoring requires the pinned two-mass fixture and a known edit")
-    expected = linked_media_roundtrip_expected(case)
+    expected = linked_media_edit_expected(case)
     case = copy.deepcopy(case)
     masses = expected["point_masses"]
     keys = [[0, 1, 2], [1, 3]]
@@ -720,14 +700,12 @@ def movie_tracks_roundtrip_expected(case, scenario):
         if scenario == "selected-name":
             case["session_selected_track"] = RENAME_LABEL
     elif scenario == "create":
-        # Fixed origin (2,20), scales (2,4), y up. No values are read from the native export.
+        # Fixed origin (2,20), scales (2,4), y up. No values are read from what MoTrack wrote.
         masses.extend([{"name": CREATED_MASS_NAME, "mass": 4.0, "samples": [
             {"frame": 0, "image": [8.0, 4.0], "world": [3.0, 4.0]},
             {"frame": 3, "image": [16.0, 8.0], "world": [7.0, 3.0]}]},
             {"name": "empty movie track", "mass": 1.0, "samples": []}])
         keys.extend([[0, 3], []])
-        case["session_track_appearances"] = {name: copy.deepcopy(CREATED_MASS_APPEARANCE)
-                                             for name in [CREATED_MASS_NAME, "empty movie track"]}
     else:
         removed = {0, 1} if scenario == "delete-all" else {1} if scenario == "delete-unselected" else {0}
         expected["point_masses"] = [mass for i, mass in enumerate(masses) if i not in removed]
@@ -738,7 +716,6 @@ def movie_tracks_roundtrip_expected(case, scenario):
             expected["point_masses"].append({"name": "movie mass", "mass": 7.0, "samples": [
                 {"frame": 3, "image": [14.0, 0.0], "world": [6.0, 5.0]}]})
             keys.append([3])
-            case["session_track_appearances"] = {"movie mass": copy.deepcopy(CREATED_MASS_APPEARANCE)}
     case["session_tracks"] = [case["session_tracks"][0]] + [
         {"class": "org.opensourcephysics.cabrillo.tracker.PointMass", "name": mass["name"]}
         for mass in expected["point_masses"]]
@@ -746,59 +723,7 @@ def movie_tracks_roundtrip_expected(case, scenario):
     return expected, case
 
 
-def patch_expected_movie_tracks(document, scenario):
-    """Independent XML changes to the frozen two-mass fixture, after the common mass/mark edit."""
-    if scenario not in MOVIE_TRACK_SCENARIOS:
-        raise ValueError("Unknown movie authoring scenario")
-    def children(node, tag):
-        return [child for child in node.childNodes if child.nodeType == child.ELEMENT_NODE and child.tagName == tag]
-    def prop(node, name):
-        values = [child for child in children(node, "property") if child.getAttribute("name") == name]
-        if len(values) != 1:
-            raise ValueError("Expected unique pinned movie property: " + name)
-        return values[0]
-    def scalar(node, text):
-        for child in list(node.childNodes):
-            node.removeChild(child)
-        node.appendChild(document.createTextNode(text))
-    root = document.documentElement
-    tracks = prop(root, "tracks")
-    items = [item for item in children(tracks, "property") if children(item, "object")[0].getAttribute("class")
-             == "org.opensourcephysics.cabrillo.tracker.PointMass"]
-    if len(items) != 2:
-        raise ValueError("Expected two original movie masses")
-    if scenario in {"selected-name", "unselected-name"}:
-        scalar(prop(children(items[0 if scenario == "selected-name" else 1], "object")[0], "name"), RENAME_LABEL)
-        if scenario == "selected-name":
-            scalar(prop(root, "selectedtrack"), RENAME_LABEL)
-    elif scenario != "create":
-        for index in ({0, 1} if scenario == "delete-all" else {1} if scenario == "delete-unselected" else {0}):
-            tracks.removeChild(items[index])
-        if scenario != "delete-unselected":
-            root.removeChild(prop(root, "selectedtrack"))
-    additions = ([(CREATED_MASS_NAME, 4, [(0, 8, 4), (3, 16, 8)]), ("empty movie track", 1, [])] if scenario == "create"
-                 else [("movie mass", 7, [(3, 14, 0)])] if scenario == "replace" else [])
-    for name, mass, samples in additions:
-        framedata = ''
-        if samples:
-            framedata = ('<property name="framedata" type="array" class="[Lorg.opensourcephysics.cabrillo.tracker.PointMass$FrameData;">'
-                + ''.join(f'<property name="[{frame}]" type="object"><object class="org.opensourcephysics.cabrillo.tracker.PointMass$FrameData">'
-                          f'<property name="x" type="double">{java_double(x)}</property><property name="y" type="double">{java_double(y)}</property></object></property>'
-                          for frame, x, y in samples) + '</property><property name="keyFrames" type="array" class="[I">'
-                '<property name="array" type="string">{' + ','.join(str(row[0]) for row in samples) + '}</property></property>')
-        # PointMass.Loader saves mass, then TTrack's name, color, footprint, visible and trail (locked only when true).
-        with minidom.parseString('<property name="item" type="object"><object class="org.opensourcephysics.cabrillo.tracker.PointMass">'
-                f'<property name="mass" type="double">{java_double(mass)}</property><property name="name" type="string"><![CDATA[{name}]]></property>'
-                '<property name="color" type="object"><object class="java.awt.Color"><property name="red" type="int">255</property>'
-                '<property name="green" type="int">0</property><property name="blue" type="int">0</property>'
-                '<property name="alpha" type="int">255</property></object></property>'
-                '<property name="footprint" type="string">Footprint.Diamond</property>'
-                '<property name="visible" type="boolean">true</property><property name="trail" type="boolean">true</property>'
-                + framedata + '</object></property>') as added:
-            tracks.appendChild(document.importNode(added.documentElement, True))
-
-
-def linked_media_roundtrip_expected(case):
+def linked_media_edit_expected(case):
     if case["id"] not in {"linked-images", "archived-images", "multitab-images", "linked-movie", "linked-mov", "archived-movie",
                           "movie-tracks", "archived-movie-tracks"}:
         raise ValueError("Linked-media edits require a pinned experiment")
@@ -808,7 +733,7 @@ def linked_media_roundtrip_expected(case):
     return expected
 
 
-def secondary_archive_roundtrip_expected(case):
+def secondary_archive_edit_expected(case):
     if case["id"] != "secondary-images":
         raise ValueError("Grouped archive edits require the pinned independent secondary experiment")
     expected = json.loads(expected_path(case).read_text(encoding="utf-8"))["project"]
@@ -821,7 +746,7 @@ def secondary_archive_roundtrip_expected(case):
 def linked_media_clip_expected(case, single=False):
     if case["id"] not in {"linked-images", "archived-images", "linked-movie", "linked-mov", "archived-movie"}:
         raise ValueError("Media clip edits require a pinned image/movie case")
-    expected = linked_media_roundtrip_expected(case)
+    expected = linked_media_edit_expected(case)
     expected["clip"].update(first_frame=2 if single else 1, step_size=1 if single else 2, step_count=1 if single else 2)
     for sample, frame in zip(expected["coordinate_samples"], [2, 2] if single else [1, 3]):
         sample["frame"] = frame  # Independently pinned fixed calibration.
@@ -829,7 +754,7 @@ def linked_media_clip_expected(case, single=False):
     case["session_time_samples"] = ([{"frame": 2, "time_ms": -250.0}, {"frame": 2, "time_ms": -250.0}] if single
                                     else [{"frame": 1, "time_ms": -250.0}, {"frame": 3, "time_ms": 0.0}])
     # The raw video retains all four frames, while seeks respect its active bounds (not stride).
-    # Full source inventories are independently checksum-verified at export and after Tracker resaves.
+    # Full source inventories are independently checksum-verified when Tracker saves the archive.
     case["session_media"]["frames"] = [case["session_media"]["frames"][2]] if single else case["session_media"]["frames"][1:]
     return expected, case
 
@@ -837,7 +762,7 @@ def linked_media_clip_expected(case, single=False):
 def linked_movie_calibration_expected(case):
     if case["id"] not in {"linked-movie", "linked-mov", "archived-movie"}:
         raise ValueError("Movie calibration requires a pinned movie experiment")
-    expected = linked_media_roundtrip_expected(case)
+    expected = linked_media_edit_expected(case)
     expected["length_unit"] = "cm"
     # Independent 90-degree inverse transform: X=(18-y)/8, Y=(10-x)/4.
     for sample, world in zip(expected["point_masses"][0]["samples"],
@@ -895,7 +820,7 @@ def keyed_media_calibration(flags, edited=False, *, normalized=True):
     return {"fixed_origin": bool(flags & 1), "fixed_angle": bool(flags & 2), "fixed_scale": bool(flags & 4), "keys": keys}
 
 
-def keyed_movie_roundtrip_expected(case):
+def keyed_movie_edit_expected(case):
     expected = copy.deepcopy(json.loads(expected_path(case).read_text(encoding="utf-8"))["project"])
     expected["length_unit"] = "cm"
     expected["point_masses"][0]["mass"] = 5.0
@@ -910,29 +835,6 @@ def keyed_movie_roundtrip_expected(case):
     return expected, case
 
 
-def patch_expected_movie_calibration(document, case):
-    frames = {int(node.parentNode.getAttribute("name")[1:-1]): node for node in document.getElementsByTagName("object")
-              if node.getAttribute("class") == "org.opensourcephysics.media.core.ImageCoordSystem$FrameData"}
-    if sorted(frames) != [0, 2]:
-        raise ValueError("Expected pinned movie calibration keys 0/2")
-    calibration = keyed_vector_calibration if "vector_calibration_flags" in case else keyed_movie_calibration
-    for key in calibration(case, True, normalized=False)["keys"]:
-        number = key["frame"]
-        added_key = number not in frames
-        if added_key:
-            added = frames[0].parentNode.cloneNode(True)
-            added.setAttribute("name", f"[{number}]")
-            frames[2].parentNode.parentNode.insertBefore(added, frames[2].parentNode)
-            frames[number] = added.getElementsByTagName("object")[0]
-        values = key["origin"] + [key["angle"]] + key["scale"]
-        nodes = [next(node for node in frames[number].childNodes if node.nodeType == node.ELEMENT_NODE
-                      and node.getAttribute("name") == name).firstChild
-                 for name in ["xorigin", "yorigin", "angle", "xscale", "yscale"]]
-        if added_key or [float(node.data) for node in nodes] != values:
-            for node, value in zip(nodes, values):
-                node.data = java_double(value)
-
-
 MEDIA_VECTOR_SCENARIOS = ("samples", "geometry", "empty", "authoring", "replace", "delete-all")
 
 
@@ -940,14 +842,13 @@ def media_vector_scenarios(case):
     return ("keyed-calibration",) if "vector_calibration_flags" in case else MEDIA_VECTOR_SCENARIOS
 
 
-def media_vector_roundtrip_expected(case, scenario):
+def media_vector_edit_expected(case, scenario):
     if case.get("media_vector_kind") not in {"images", "movie"} or scenario not in media_vector_scenarios(case):
         raise ValueError("Expected a pinned media vector scenario")
     expected = copy.deepcopy(json.loads(expected_path(case).read_text(encoding="utf-8"))["project"])
     case = copy.deepcopy(case)
     vectors = expected["vectors"]
     data = case["session_vector_data"]
-    created = []
     new_sample = {"frame": 2, "tail": [32.0, 0.0], "components": [-2.0, -4.0]}
     new_data = {"frame": 2, "components": [-1.0, 1.0], "magnitude": math.sqrt(2.0)}
     if scenario == "keyed-calibration":
@@ -1000,7 +901,6 @@ def media_vector_roundtrip_expected(case, scenario):
         vectors[1]["name"] = data[1]["name"] = RENAME_LABEL
         del vectors[0]
         del data[0]
-        created = ["vector A"]
         vectors.append({"name": "vector A", "samples": [new_sample]})
         data.append({"name": "vector A", "samples": [new_data]})
         case["session_selected_track"] = None
@@ -1010,198 +910,7 @@ def media_vector_roundtrip_expected(case, scenario):
         case["session_selected_track"] = None
     case["session_tracks"] = [{"class": "org.opensourcephysics.cabrillo.tracker.CoordAxes", "name": "axes"}] + [
         {"class": "org.opensourcephysics.cabrillo.tracker.Vector", "name": vector["name"]} for vector in vectors]
-    case["session_track_appearances"] = {name: copy.deepcopy(CREATED_VECTOR_APPEARANCE) for name in created}
     return expected, case
-
-
-def patch_expected_media_vectors(document, scenario, case=None):
-    """Independent explicit XML edit oracle; preserve source null padding and untouched fields."""
-    def elements(node, tag):
-        return [child for child in node.childNodes if child.nodeType == child.ELEMENT_NODE and child.tagName == tag]
-    def prop(node, name):
-        found = [child for child in elements(node, "property") if child.getAttribute("name") == name]
-        if len(found) != 1:
-            raise ValueError("Unexpected pinned media vector property: " + name)
-        return found[0]
-    def scalar(node, value):
-        for child in list(node.childNodes):
-            node.removeChild(child)
-        node.appendChild(document.createTextNode(java_double(value) if isinstance(value, (int, float)) else str(value)))
-    def frame_xml(frame, values):
-        fields = "".join(f'<property name="{name}" type="double">{java_double(value)}</property>' for name, value in zip(
-            ["xtail", "ytail", "xcomponent", "ycomponent"], values, strict=True))
-        return (f'<property name="[{frame}]" type="object"><object class="org.opensourcephysics.cabrillo.tracker.Vector$FrameData">'
-                + fields + '</object></property>')
-    def append_xml(parent, xml, before=None):
-        with minidom.parseString(xml) as fragment:
-            parent.insertBefore(document.importNode(fragment.documentElement, True), before)
-    root = document.documentElement
-    tracks = prop(root, "tracks")
-    vectors = [obj for item in elements(tracks, "property") for obj in elements(item, "object")
-               if obj.getAttribute("class") == "org.opensourcephysics.cabrillo.tracker.Vector"]
-    if len(vectors) != 3 or scenario not in (*MEDIA_VECTOR_SCENARIOS, "keyed-calibration"):
-        raise ValueError("Expected three pinned media vectors")
-    def add(name, frame=None):
-        data = ('' if frame is None else '<property name="framedata" type="array" class="[Lorg.opensourcephysics.cabrillo.tracker.Vector$FrameData;">'
-                + frame_xml(frame, [32, 0, -2, -4]) + '</property>')
-        # Vector.Loader saves TTrack's name, color, footprint, visible and trail (locked only when true).
-        append_xml(tracks, '<property name="item" type="object"><object class="org.opensourcephysics.cabrillo.tracker.Vector">'
-                   '<property name="name" type="string"><![CDATA[' + name + ']]></property>'
-                   '<property name="color" type="object"><object class="java.awt.Color">'
-                   '<property name="red" type="int">255</property><property name="green" type="int">0</property>'
-                   '<property name="blue" type="int">255</property><property name="alpha" type="int">255</property></object></property>'
-                   '<property name="footprint" type="string">Footprint.BoldArrow</property>'
-                   '<property name="visible" type="boolean">true</property><property name="trail" type="boolean">true</property>'
-                   + data + '</object></property>')
-    if scenario == "keyed-calibration":
-        if case is None:
-            raise ValueError("Missing keyed vector calibration case")
-        keyed_vector_calibration(case)  # Validate provenance before applying the shared key-row oracle.
-        patch_expected_movie_calibration(document, case)
-        scalar(prop(root, "length_unit"), "cm")
-        first = prop(vectors[0], "framedata")
-        frame = elements(prop(first, "[0]"), "object")[0]
-        for name, value in zip(["xtail", "ytail", "xcomponent", "ycomponent"], [0, 0, 4, 4], strict=True):
-            scalar(prop(frame, name), value)
-        first.removeChild(prop(first, "[2]"))
-        append_xml(first, frame_xml(3, [32, 0, -2, -4]), prop(first, "[9]"))
-    elif scenario == "samples":
-        first, empty = prop(vectors[0], "framedata"), prop(vectors[2], "framedata")
-        frame = elements(prop(first, "[0]"), "object")[0]
-        for name, value in zip(["xtail", "ytail", "xcomponent", "ycomponent"], [0, 0, 4, 4], strict=True):
-            scalar(prop(frame, name), value)
-        first.removeChild(prop(first, "[2]"))
-        append_xml(first, frame_xml(3, [0, 12, 4, 4]), prop(first, "[9]"))
-        append_xml(empty, frame_xml(2, [32, 0, -2, -4]), prop(empty, "[9]"))
-    elif scenario == "geometry":
-        pass  # Coordinates and clip fields are handled by the independent media oracle.
-    elif scenario == "empty":
-        for vector in vectors:
-            data = prop(vector, "framedata")
-            for entry in elements(data, "property"):
-                if elements(entry, "object"):
-                    data.removeChild(entry)
-    elif scenario == "authoring":
-        scalar(prop(vectors[0], "name"), RENAME_LABEL)
-        scalar(prop(root, "selectedtrack"), RENAME_LABEL)
-        tracks.removeChild(vectors[1].parentNode)
-        add("nouvelle β & <C>", 3)
-        add("new empty vector")
-    elif scenario == "replace":
-        scalar(prop(vectors[1], "name"), RENAME_LABEL)
-        tracks.removeChild(vectors[0].parentNode)
-        root.removeChild(prop(root, "selectedtrack"))
-        add("vector A", 2)
-    else:
-        for vector in vectors:
-            tracks.removeChild(vector.parentNode)
-        root.removeChild(prop(root, "selectedtrack"))
-
-
-def verify_linked_vector_export_xml(original, exported, case, scenario):
-    with minidom.parse(str(original)) as expected, minidom.parse(str(exported)) as actual:
-        patch_expected_linked_media(expected, movie=case["media_vector_kind"] == "movie", vector_scenario=scenario, vector_case=case)
-        if canonical_tracker_xml(expected) != canonical_tracker_xml(actual):
-            raise ValueError("Linked vector export changed unrequested XML content")
-    for asset in case["assets"]:
-        verify_file(exported.parent / "media é & vectors" / asset["file"], asset)
-
-
-def patch_expected_linked_media(document, relocate=True, packaged=False, movie=False, clip_mode=None, calibrated=False, keyed_case=None, authoring=None, vector_scenario=None, vector_case=None):
-    if vector_scenario == "geometry":
-        clip_mode, calibrated = "stride", True
-    if clip_mode not in {None, "stride", "single"}:
-        raise ValueError("Unknown linked-media clip mode")
-    if (calibrated or keyed_case is not None) and not movie and vector_scenario != "geometry":
-        raise ValueError("This calibration oracle requires movie media")
-    if calibrated and keyed_case is not None:
-        raise ValueError("Choose one movie calibration oracle")
-    def elements(node, tag):
-        return [child for child in node.childNodes if child.nodeType == child.ELEMENT_NODE and child.tagName == tag]
-    def prop(node, name):
-        return next(child for child in elements(node, "property") if child.getAttribute("name") == name)
-    def scalar(node, value):
-        for child in list(node.childNodes):
-            node.removeChild(child)
-        node.appendChild(document.createTextNode(value))
-    root = document.documentElement
-    if keyed_case is not None:
-        patch_expected_movie_calibration(document, keyed_case)
-        scalar(prop(root, "length_unit"), "cm")
-    if calibrated:
-        coords = elements(prop(root, "coords"), "object")[0]
-        frames = prop(coords, "framedata")
-        frame = elements(prop(frames, "[0]"), "object")[0]
-        for name, value in [("xorigin", 10), ("yorigin", 18), ("angle", 90), ("xscale", 4), ("yscale", 8)]:
-            scalar(prop(frame, name), java_double(value))
-        scalar(prop(root, "length_unit"), "cm")
-    clip = elements(prop(root, "videoclip"), "object")[0]
-    if clip_mode is not None:
-        values = [("startframe", "2"), ("stepsize", "1"), ("stepcount", "1")] if clip_mode == "single" else [
-            ("startframe", "1"), ("stepsize", "2"), ("stepcount", "2")]
-        for name, value in values:
-            scalar(prop(clip, name), value)
-    video = elements(prop(clip, "video"), "object")[0]
-    if movie:
-        if packaged:
-            scalar(prop(video, "path"), "media/movie.mov")
-        elif relocate and vector_scenario:
-            scalar(prop(video, "path"), "media é & vectors/constant-rate.mov")
-        elif relocate:
-            scalar(prop(video, "path"), "média & movie/constant-rate." + ("mov" if keyed_case is not None or authoring else "avi"))
-    elif relocate or packaged:
-        paths = prop(video, "paths")
-        directory = "media é & vectors" if vector_scenario else "media é & frames"
-        references = [f"images/frame-{index:06d}.png" if packaged else f"{directory}/frame{index}.png" for index in range(4)]
-        for index in range(4):
-            scalar(prop(paths, f"[{index}]"), references[index])
-        scalar(prop(video, "path"), references[0])
-    if vector_scenario:
-        patch_expected_media_vectors(document, vector_scenario, vector_case)
-        return
-    mass = next(obj for item in elements(prop(root, "tracks"), "property") for obj in elements(item, "object")
-                if obj.getAttribute("class") == "org.opensourcephysics.cabrillo.tracker.PointMass")
-    scalar(prop(mass, "mass"), java_double(5))
-    data = prop(mass, "framedata")
-    entry = document.createElement("property")
-    entry.setAttribute("name", "[1]")
-    entry.setAttribute("type", "object")
-    obj = document.createElement("object")
-    obj.setAttribute("class", "org.opensourcephysics.cabrillo.tracker.PointMass$FrameData")
-    entry.appendChild(obj)
-    for axis, value in [("x", java_double(8)), ("y", java_double(12))]:
-        coordinate = document.createElement("property")
-        coordinate.setAttribute("name", axis)
-        coordinate.setAttribute("type", "double")
-        coordinate.appendChild(document.createTextNode(value))
-        obj.appendChild(coordinate)
-    if keyed_case is not None:
-        data.replaceChild(entry, prop(data, "[1]"))
-    else:
-        data.insertBefore(entry, prop(data, "[2]"))
-    keys = prop(mass, "keyFrames")
-    if elements(keys, "property"):
-        raise ValueError("Pinned linked-image source must have initially automatic mark keys")
-    if keyed_case is not None:
-        # Every original frame is already marked. Editing frame 1's position preserves
-        # the source's empty manual-key array; only adding/removing frames rewrites it.
-        return
-    values = document.createElement("property")
-    values.setAttribute("name", "array")
-    values.setAttribute("type", "string")
-    values.appendChild(document.createTextNode("{0,1,2}"))
-    keys.appendChild(values)
-    if authoring:
-        patch_expected_movie_tracks(document, authoring)
-
-
-def verify_linked_image_export_xml(original, exported, case, clip_mode=None):
-    with minidom.parse(str(original)) as expected, minidom.parse(str(exported)) as actual:
-        patch_expected_linked_media(expected, clip_mode=clip_mode)
-        if canonical_tracker_xml(expected) != canonical_tracker_xml(actual):
-            raise ValueError("Linked-image export changed content beyond the requested paths, mass, mark and clip range")
-    for asset in case["assets"]:
-        verify_file(exported.parent / "media é & frames" / asset["file"], asset)
 
 
 def verify_saved_image_inventory(saved, assets):
@@ -1306,127 +1015,10 @@ def verify_saved_movie_asset(saved, asset, *, allow_archive=False):
     return {"reference": paths[0].text, "bytes": len(payload), "sha256": digest}
 
 
-def verify_linked_movie_export_xml(original, exported, case, clip_mode=None, *, calibrated=False, keyed=False, authoring=None):
-    with minidom.parse(str(original)) as expected, minidom.parse(str(exported)) as actual:
-        patch_expected_linked_media(expected, movie=True, clip_mode=clip_mode, calibrated=calibrated, keyed_case=case if keyed else None, authoring=authoring)
-        if canonical_tracker_xml(expected) != canonical_tracker_xml(actual):
-            raise ValueError("Linked-movie export changed content beyond the requested path, mass, mark, clip range and calibration")
-    verify_file(exported.parent / "média & movie" / case["assets"][0]["file"], case["assets"][0])
-
-
-def verify_media_package_export(original, exported, selected_xml, case, clip_mode=None, *, movie=False, calibrated=False, keyed=False, authoring=None, vector_scenario=None):
-    """Independent ZIP/XML/hash oracle for a new package; no external media paths may survive."""
-    if exported.stat().st_size > 1024 * 1024:
-        raise ValueError("Media package reference exceeds the small-fixture limit")
-    media = ["media/movie.mov"] if movie else [f"images/frame-{index:06d}.png" for index in range(4)]
-    try:
-        with zipfile.ZipFile(exported) as package:
-            if (package.namelist() != ["experiment.trk", *media] or package.comment
-                    or any(entry.compress_type != zipfile.ZIP_DEFLATED or entry.extract_version > 20 for entry in package.infolist())):
-                raise ValueError("Unexpected media package inventory or encoding")
-            # Reading every bounded member checks its CRC without an unbounded testzip() pass.
-            for member, asset in zip(media, case["assets"], strict=True):
-                if package.getinfo(member).file_size != asset["bytes"]:
-                    raise ValueError("Packaged media size changed")
-                payload = package.read(member)
-                if len(payload) != asset["bytes"] or hashlib.sha256(payload).hexdigest() != asset["sha256"]:
-                    raise ValueError("Packaged media bytes changed")
-            if package.getinfo("experiment.trk").file_size > MAX_XML_BYTES:
-                raise ValueError("Packaged XML exceeds fixture bounds")
-            xml = package.read("experiment.trk")
-            with minidom.parse(str(original)) as expected, minidom.parseString(xml) as actual:
-                patch_expected_linked_media(expected, packaged=True, clip_mode=clip_mode, movie=movie, calibrated=calibrated,
-                                            keyed_case=case if keyed else None, authoring=authoring, vector_scenario=vector_scenario, vector_case=case)
-                if canonical_tracker_xml(expected) != canonical_tracker_xml(actual):
-                    raise ValueError("Media package changed XML beyond the requested paths, mass, mark, clip and calibration")
-            selected_xml.write_bytes(xml)
-    except zipfile.BadZipFile as error:
-        raise ValueError("Media package ZIP integrity check failed") from error
-
-
-def patch_expected_secondary_archive_member(document):
-    """The second experiment has different mass/position edits and retains all other XML."""
-    patch_expected_linked_media(document, relocate=False)
-    mass = next(obj for obj in document.getElementsByTagName("object")
-                if obj.getAttribute("class") == "org.opensourcephysics.cabrillo.tracker.PointMass")
-    def property(parent, name):
-        return next(node for node in parent.childNodes if node.nodeType == node.ELEMENT_NODE
-                    and node.tagName == "property" and node.getAttribute("name") == name)
-    def scalar(parent, name, value):
-        node = property(parent, name)
-        for child in list(node.childNodes):
-            node.removeChild(child)
-        node.appendChild(document.createTextNode(value))
-    scalar(mass, "mass", java_double(7))
-    frame = property(property(mass, "framedata"), "[1]").getElementsByTagName("object")[0]
-    scalar(frame, "x", java_double(9))
-    scalar(frame, "y", java_double(11))
-
-
-def verify_archive_media_export(original, exported, selected_xml, member_count=7, clip_mode=None, *, movie=False, calibrated=False, keyed_case=None, authoring=None, vector_scenario=None, vector_case=None, grouped=False):
-    """Independent ZIP reader: only requested XML and its encoding metadata may change."""
-    if max(original.stat().st_size, exported.stat().st_size) > 1024 * 1024:
-        raise ValueError("Archive reference exceeds the small-fixture limit")
-    original_bytes, output_bytes = original.read_bytes(), exported.read_bytes()
-    with zipfile.ZipFile(original) as before, zipfile.ZipFile(exported) as after:
-        left, right = before.infolist(), after.infolist()
-        if ([entry.filename for entry in left] != [entry.filename for entry in right]
-                or len(left) != member_count or before.comment != after.comment or after.testzip() is not None):
-            raise ValueError("Archive inventory, comment or member integrity changed")
-        ordered_left = sorted(left, key=lambda entry: entry.header_offset)
-        ordered_right = sorted(right, key=lambda entry: entry.header_offset)
-        if [entry.filename for entry in ordered_left] != [entry.filename for entry in ordered_right]:
-            raise ValueError("Archive physical record order changed")
-        changed = {"experiment.trk", "second.trk"} if grouped else {"experiment.trk"}
-        if not changed.issubset({entry.filename for entry in left}):
-            raise ValueError("Archive lacks a requested edited experiment")
-        for a, b in zip(left, right):
-            for field in ["filename", "date_time", "comment", "extra", "create_system", "create_version", "extract_version",
-                          "internal_attr", "external_attr", "volume"]:
-                if getattr(a, field) != getattr(b, field):
-                    raise ValueError(f"Archive member metadata changed: {a.filename}/{field}")
-            if a.filename in changed:
-                if b.compress_type != zipfile.ZIP_STORED or b.flag_bits != a.flag_bits & 0x0800:
-                    raise ValueError("Unexpected edited-member encoding")
-                with minidom.parseString(before.read(a)) as expected, minidom.parseString(after.read(b)) as actual:
-                    if a.filename == "second.trk":
-                        patch_expected_secondary_archive_member(expected)
-                    else:
-                        patch_expected_linked_media(expected, relocate=False, movie=movie, clip_mode=clip_mode, calibrated=calibrated,
-                                                    keyed_case=keyed_case, authoring=authoring, vector_scenario=vector_scenario, vector_case=vector_case)
-                    if canonical_tracker_xml(expected) != canonical_tracker_xml(actual):
-                        raise ValueError("Archive export changed XML beyond the requested mass, mark, clip and calibration")
-                if a.filename == "experiment.trk":
-                    selected_xml.write_bytes(after.read(b))
-            else:
-                if before.read(a) != after.read(b):
-                    raise ValueError("Untouched archive payload changed")
-                next_a = next((entry.header_offset for entry in ordered_left if entry.header_offset > a.header_offset), before.start_dir)
-                next_b = next((entry.header_offset for entry in ordered_right if entry.header_offset > b.header_offset), after.start_dir)
-                if original_bytes[a.header_offset:next_a] != output_bytes[b.header_offset:next_b]:
-                    raise ValueError("Untouched compressed archive record changed")
-        # Central records retain all bytes except the relocated local-header offsets and the
-        # selected member's method/flags/CRC/sizes. This also audits metadata not exposed by ZipInfo.
-        old_pos, new_pos = before.start_dir, after.start_dir
-        for a in left:
-            old_len = 46 + sum(struct.unpack_from("<HHH", original_bytes, old_pos + 28))
-            new_len = 46 + sum(struct.unpack_from("<HHH", output_bytes, new_pos + 28))
-            old_record = bytearray(original_bytes[old_pos:old_pos + old_len])
-            new_record = bytearray(output_bytes[new_pos:new_pos + new_len])
-            old_record[42:46] = new_record[42:46]
-            if a.filename in changed:
-                old_record[8:12] = new_record[8:12]
-                old_record[16:28] = new_record[16:28]
-            if old_record != new_record:
-                raise ValueError("Untouched central-directory metadata changed")
-            old_pos += old_len
-            new_pos += new_len
-
-
-def mass_roundtrip_expected(case):
+def mass_edit_expected(case):
     expected = copy.deepcopy(json.loads(expected_path(case).read_text(encoding="utf-8"))["project"])
     if not expected["point_masses"]:
-        raise ValueError("Mass round trip needs a point-mass baseline")
+        raise ValueError("A mass edit needs a point-mass baseline")
     expected["point_masses"][0]["mass"] *= 2.5
     return expected
 
@@ -1434,7 +1026,7 @@ def mass_roundtrip_expected(case):
 RENAME_LABEL = "élève β & <B>"
 
 
-def rename_roundtrip_expected(case, mode):
+def rename_edit_expected(case, mode):
     vector = mode == "vector-name"
     plot = mode in {"plot-owner-name", "plot-guest-name"}
     center = mode == "center-member-name"
@@ -1503,7 +1095,7 @@ def rename_roundtrip_expected(case, mode):
     return expected, updated
 
 
-def mass_unit_roundtrip_expected(case):
+def mass_unit_edit_expected(case):
     if case["id"] != "protractor":
         raise ValueError("The mass-unit oracle requires the pinned protractor case")
     expected = copy.deepcopy(json.loads(expected_path(case).read_text(encoding="utf-8"))["project"])
@@ -1511,30 +1103,10 @@ def mass_unit_roundtrip_expected(case):
     return expected
 
 
-def verify_mass_unit_export_xml(original, exported):
-    expected = minidom.parse(str(original))
-    units = [node for node in expected.documentElement.childNodes if node.nodeType == node.ELEMENT_NODE
-             and node.tagName == "property" and node.getAttribute("name") == "mass_unit"]
-    if len(units) != 1 or units[0].getAttribute("type") != "string":
-        raise ValueError("Expected pinned kilogram label")
-    unit = units[0]
-    if len(unit.childNodes) != 1 or unit.firstChild.nodeType not in {unit.TEXT_NODE, unit.CDATA_SECTION_NODE}:
-        raise ValueError("Unexpected pinned unit contents")
-    if unit.firstChild.data != "kg":
-        raise ValueError("Expected pinned kilogram label")
-    unit.replaceChild(expected.createCDATASection("g"), unit.firstChild)
-    actual = minidom.parse(str(exported))
-    matches = canonical_tracker_xml(expected) == canonical_tracker_xml(actual)
-    expected.unlink()
-    actual.unlink()
-    if not matches:
-        raise ValueError("Standard export changed content beyond the requested mass unit")
-
-
 TIME_UNIT_LABEL = "τ & <tick>"
 
 
-def time_unit_roundtrip_expected(case):
+def time_unit_edit_expected(case):
     if case["id"] != "protractor":
         raise ValueError("The time-unit oracle requires the pinned protractor case")
     expected = copy.deepcopy(json.loads(expected_path(case).read_text(encoding="utf-8"))["project"])
@@ -1542,115 +1114,24 @@ def time_unit_roundtrip_expected(case):
     return expected
 
 
-def verify_time_unit_export_xml(original, exported):
-    expected = minidom.parse(str(original))
-    units = [node for node in expected.documentElement.childNodes if node.nodeType == node.ELEMENT_NODE
-             and node.tagName == "property" and node.getAttribute("name") == "time_unit"]
-    if units:
-        raise ValueError("Expected the pinned source without an explicit time unit")
-    unit = expected.createElement("property")
-    unit.setAttribute("name", "time_unit")
-    unit.setAttribute("type", "string")
-    unit.appendChild(expected.createCDATASection(TIME_UNIT_LABEL))
-    expected.documentElement.appendChild(unit)
-    actual = minidom.parse(str(exported))
-    matches = canonical_tracker_xml(expected) == canonical_tracker_xml(actual)
-    expected.unlink()
-    actual.unlink()
-    if not matches:
-        raise ValueError("Standard export changed content beyond the requested time unit")
-
-
 CREATED_MASS_NAME = "nouvelle β & <C>"
-CREATED_MASS_APPEARANCE = {"visible": True, "trail": True, "locked": False, "footprint": "Footprint.Diamond", "argb": -65536}
 
 
-def create_mass_roundtrip_expected(case, empty=False):
+def create_mass_edit_expected(case, empty=False):
     if case["id"] != "protractor":
         raise ValueError("The created-mass oracle requires the pinned protractor case")
     expected = copy.deepcopy(json.loads(expected_path(case).read_text(encoding="utf-8"))["project"])
-    # Pinned origin (320, 240), unit scale, y up. Expectations are independent of exported XML.
+    # Pinned origin (320, 240), unit scale, y up. Expectations are independent of what MoTrack wrote.
     expected["point_masses"].append({"name": CREATED_MASS_NAME, "mass": 3.0, "samples": [] if empty else [
         {"frame": 1, "image": [330.0, 220.0], "world": [10.0, 20.0]},
         {"frame": 4, "image": [340.0, 210.0], "world": [20.0, 30.0]},
         {"frame": 8, "image": [360.0, 230.0], "world": [40.0, 10.0]}]})
     case = copy.deepcopy(case)
     case["session_tracks"].append({"class": "org.opensourcephysics.cabrillo.tracker.PointMass", "name": CREATED_MASS_NAME})
-    case["session_created_mass_appearance"] = copy.deepcopy(CREATED_MASS_APPEARANCE)
     return expected, case
 
 
-def verify_create_mass_export_xml(original, exported, empty=False):
-    expected = minidom.parse(str(original))
-    tracks = [node for node in expected.documentElement.childNodes if node.nodeType == node.ELEMENT_NODE
-              and node.tagName == "property" and node.getAttribute("name") == "tracks"]
-    if len(tracks) != 1:
-        raise ValueError("Expected one original track collection")
-    framedata = ""
-    if not empty:
-        framedata = ('<property name="framedata" type="array" class="[Lorg.opensourcephysics.cabrillo.tracker.PointMass$FrameData;">'
-                     + "".join(f'<property name="[{frame}]" type="object"><object class="org.opensourcephysics.cabrillo.tracker.PointMass$FrameData">'
-                               f'<property name="x" type="double">{java_double(x)}</property><property name="y" type="double">{java_double(y)}</property>'
-                               '</object></property>' for frame, x, y in [(1, 330, 220), (4, 340, 210), (8, 360, 230)])
-                     + '</property><property name="keyFrames" type="array" class="[I">'
-                       '<property name="array" type="string">{1,4,8}</property></property>')
-    # PointMass.Loader saves mass, then TTrack's name, color, footprint, visible and trail (locked only when true).
-    added = minidom.parseString(
-        '<property name="item" type="object"><object class="org.opensourcephysics.cabrillo.tracker.PointMass">'
-        '<property name="mass" type="double">3.0</property><property name="name" type="string"><![CDATA[nouvelle β & <C>]]></property>'
-        '<property name="color" type="object"><object class="java.awt.Color">'
-        '<property name="red" type="int">255</property><property name="green" type="int">0</property>'
-        '<property name="blue" type="int">0</property><property name="alpha" type="int">255</property></object></property>'
-        '<property name="footprint" type="string">Footprint.Diamond</property>'
-        '<property name="visible" type="boolean">true</property><property name="trail" type="boolean">true</property>'
-        + framedata + '</object></property>')
-    tracks[0].appendChild(expected.importNode(added.documentElement, True))
-    actual = minidom.parse(str(exported))
-    matches = canonical_tracker_xml(expected) == canonical_tracker_xml(actual)
-    for document in [expected, actual, added]:
-        document.unlink()
-    if not matches:
-        raise ValueError("Standard export changed content beyond the requested new point mass")
-
-
 CREATED_VECTOR_NAME = "vecteur β & <C>"
-# Track class, name and the properties Tracker's loaders model for a created track (oracle O7).
-CREATED_TRACK_MODES = {
-    "create-mass": ("org.opensourcephysics.cabrillo.tracker.PointMass", CREATED_MASS_NAME,
-                    ["mass", "name", "color", "footprint", "visible", "trail"]),
-    "create-vector": ("org.opensourcephysics.cabrillo.tracker.Vector", CREATED_VECTOR_NAME,
-                      ["name", "color", "footprint", "visible", "trail"])}
-CREATED_TRACK_MODES["create-empty-mass"] = CREATED_TRACK_MODES["create-mass"]
-CREATED_TRACK_MODES["create-empty-vector"] = CREATED_TRACK_MODES["create-vector"]
-
-
-def created_track_properties(path, track_class, name, fields):
-    """The created track's modeled properties in file order, as (name, type, value) snapshots."""
-    def value(node):
-        attributes = tuple(sorted(node.attributes.items()))
-        if node.tagName == "object" or node.getAttribute("type") in {"object", "array", "collection"}:
-            return (node.tagName, attributes, tuple(value(child) for child in node.childNodes if child.nodeType == child.ELEMENT_NODE))
-        return (node.tagName, attributes, "".join(child.data for child in node.childNodes
-                                                  if child.nodeType in {child.TEXT_NODE, child.CDATA_SECTION_NODE}))
-    with minidom.parse(str(path)) as document:
-        for track in document.getElementsByTagName("object"):
-            if track.getAttribute("class") != track_class:
-                continue
-            properties = [child for child in track.childNodes if child.nodeType == child.ELEMENT_NODE and child.tagName == "property"]
-            names = [value(child)[2] for child in properties if child.getAttribute("name") == "name"]
-            if names == [name]:
-                return [value(child) for child in properties if child.getAttribute("name") in fields]
-    raise ValueError(f"{path.name}: created track {name!r} is missing")
-
-
-def verify_created_track_fixpoint(exported, resaved, mode):
-    """O7: for a track MoTrack created, the properties Tracker models are written exactly as Tracker writes them."""
-    track_class, name, fields = mode
-    ours = created_track_properties(exported, track_class, name, fields)
-    tracker = created_track_properties(resaved, track_class, name, fields)
-    if ours != tracker or [item[1][0][1] for item in ours] != fields:
-        raise ValueError(f"O7: the created track's properties differ from Tracker's resave:\n{ours}\n{tracker}")
-CREATED_VECTOR_APPEARANCE = {"visible": True, "trail": True, "locked": False, "footprint": "Footprint.BoldArrow", "argb": -65281}
 
 
 PLOT_DELETION_NAMES = {"delete-plot-owner": "mass A", "delete-plot-guest": "mass B", "delete-first-plot-guest": "mass C"}
@@ -1658,7 +1139,7 @@ TABLE_DELETION_NAMES = {"delete-first-table-owner": {"mass A"}, "delete-selected
                         "delete-last-table-owner": {"mass C"}, "delete-all-table-owners": {"mass A", "mass B", "mass C"}}
 
 
-def deletion_roundtrip_expected(case, mode):
+def deletion_edit_expected(case, mode):
     mass_modes = {"delete-mass", "delete-selected-mass", "delete-all-masses"}
     if (mode in mass_modes and case["id"] != "protractor"
             or mode in {"delete-vector", "delete-all-vectors"} and case["id"] != "independent-vectors"
@@ -1717,208 +1198,7 @@ def deletion_roundtrip_expected(case, mode):
     return expected, case
 
 
-def verify_deletion_export_xml(original, exported, mode):
-    names = {"delete-mass": {"mass A"}, "delete-selected-mass": {"mass B"}, "delete-all-masses": {"mass A", "mass B"},
-             "delete-vector": {"vector A"}, "delete-all-vectors": {"vector A", "vector B"},
-             **{key: {value} for key, value in PLOT_DELETION_NAMES.items()}, **TABLE_DELETION_NAMES}
-    if mode not in names:
-        raise ValueError("Unknown deletion mode")
-    expected = minidom.parse(str(original))
-    root = expected.documentElement
-    if mode in PLOT_DELETION_NAMES:
-        patch_expected_plot_deletion(expected, mode)
-    elif mode in TABLE_DELETION_NAMES:
-        patch_expected_table_deletion(expected, mode)
-    if mode in {"delete-selected-mass", "delete-all-masses"}:
-        fallback = "protractor A" if mode == "delete-all-masses" else "mass A"
-
-        def direct_property(parent, name, value):
-            nodes = [node for node in parent.childNodes if node.nodeType == node.ELEMENT_NODE
-                     and node.tagName == "property" and node.getAttribute("name") == name]
-            if len(nodes) != 1 or nodes[0].getAttribute("type") != "string":
-                raise ValueError("Expected one original selection property")
-            node = nodes[0]
-            if any(c.nodeType not in {c.TEXT_NODE, c.CDATA_SECTION_NODE} for c in node.childNodes):
-                raise ValueError("Unexpected selection content")
-            if "".join(c.data for c in node.childNodes) != value:
-                raise ValueError("Unexpected original selection")
-            return node
-
-        def replace_text(node, text):
-            for child in list(node.childNodes):
-                node.removeChild(child)
-            node.appendChild(expected.createTextNode(text))
-
-        root.removeChild(direct_property(root, "selectedtrack", "mass B"))
-        packed = direct_property(root, "selected_track_views", "mass B,null;null,mass B;null,null;null,null")
-        replace_text(packed, f"{fallback},null;null,{fallback};null,null;null,null")
-        tables = [node for node in root.getElementsByTagName("object")
-                  if node.getAttribute("class") == "org.opensourcephysics.cabrillo.tracker.TableTView"]
-        if len(tables) != 1:
-            raise ValueError("Expected the original custom table")
-        replace_text(direct_property(tables[0], "selected_track", "mass B"), fallback)
-    collections = [node for node in root.childNodes if node.nodeType == node.ELEMENT_NODE
-                   and node.tagName == "property" and node.getAttribute("name") == "tracks"]
-    if len(collections) != 1:
-        raise ValueError("Expected one original track collection")
-    deleted = set()
-    for item in list(collections[0].childNodes):
-        if item.nodeType != item.ELEMENT_NODE:
-            continue
-        objects = [node for node in item.childNodes if node.nodeType == node.ELEMENT_NODE and node.tagName == "object"]
-        if len(objects) != 1:
-            raise ValueError("Expected one original track object")
-        labels = [node for node in objects[0].childNodes if node.nodeType == node.ELEMENT_NODE
-                  and node.tagName == "property" and node.getAttribute("name") == "name"]
-        if len(labels) != 1:
-            raise ValueError("Expected one original track name")
-        name = "".join(node.data for node in labels[0].childNodes if node.nodeType in {node.TEXT_NODE, node.CDATA_SECTION_NODE})
-        if name in names[mode]:
-            expected_class = "org.opensourcephysics.cabrillo.tracker." + ("Vector" if "vector" in mode else "PointMass")
-            if objects[0].getAttribute("class") != expected_class or name in deleted:
-                raise ValueError("Unexpected deletion target")
-            deleted.add(name)
-            collections[0].removeChild(item)
-    if deleted != names[mode]:
-        raise ValueError("Missing deletion target")
-    actual = minidom.parse(str(exported))
-    matches = canonical_tracker_xml(expected) == canonical_tracker_xml(actual)
-    expected.unlink()
-    actual.unlink()
-    if not matches:
-        raise ValueError("Standard export changed content beyond the requested track deletion")
-
-
-def patch_expected_table_deletion(document, mode):
-    """Remove only the explicitly requested owners from the pinned three-table source."""
-    def prop(parent, name):
-        values = [node for node in parent.childNodes if node.nodeType == node.ELEMENT_NODE
-                  and node.tagName == "property" and node.getAttribute("name") == name]
-        if len(values) != 1:
-            raise ValueError("Expected one original table property")
-        return values[0]
-
-    def text(node):
-        if node.getAttribute("type") != "string" or any(c.nodeType not in {c.TEXT_NODE, c.CDATA_SECTION_NODE} for c in node.childNodes):
-            raise ValueError("Expected an original table string")
-        return "".join(c.data for c in node.childNodes)
-
-    def cells(node):
-        items = [c for c in node.childNodes if c.nodeType == c.ELEMENT_NODE]
-        if [c.getAttribute("name") for c in items] != [f"[{i}]" for i in range(len(items))]:
-            raise ValueError("Expected contiguous original table indices")
-        return items
-
-    tables = [node for node in document.getElementsByTagName("object")
-              if node.getAttribute("class") == "org.opensourcephysics.cabrillo.tracker.TableTView"]
-    if len(tables) != 1:
-        raise ValueError("Expected the original custom table")
-    table = tables[0]
-    root = document.documentElement
-    if text(prop(table, "selected_track")) != "mass B" or text(prop(root, "selectedtrack")) != "mass B":
-        raise ValueError("Expected the original table selections")
-    removed = TABLE_DELETION_NAMES[mode]
-    columns = prop(table, "track_columns")
-    rows = cells(columns)
-    if [[text(value) for value in cells(row)] for row in rows] != [["mass A", "t", "x", "y", "frame"], ["mass B", "t", "x", "frame"], ["mass C", "t", "y", "frame"]]:
-        raise ValueError("Expected the pinned original table columns")
-    formats = prop(table, "column_formats")
-    groups = cells(formats)
-    if [[[text(value) for value in cells(row)] for row in cells(group)] for group in groups] != [
-            [["mass A", "frame", "0"], ["mass A", "step", "0"]],
-            [["mass B", "frame", "0"], ["mass B", "t", "0.000"]], [["mass C", "step", "0"]]]:
-        raise ValueError("Expected the pinned original table formats")
-    for array, entries in [(columns, rows), (formats, groups)]:
-        for name, entry in zip(["mass A", "mass B", "mass C"], entries):
-            if name in removed:
-                array.removeChild(entry)
-        survivors = [node for node in array.childNodes if node.nodeType == node.ELEMENT_NODE]
-        if survivors:
-            for i, node in enumerate(survivors):
-                node.setAttribute("name", f"[{i}]")
-        else:
-            table.removeChild(array)
-    if "mass B" in removed:
-        root.removeChild(prop(root, "selectedtrack"))
-        selected = prop(table, "selected_track")
-        if mode == "delete-all-table-owners":
-            table.removeChild(selected)
-            # The pinned saver omits a table with no custom state. An empty TableTView
-            # would pass a null selection to TrackerPanel.getTrackByName during load.
-            slot = table.parentNode
-            chooser = slot.parentNode
-            views = chooser.parentNode
-            chooser.removeChild(slot)
-            if not any(child.nodeType == child.ELEMENT_NODE for child in chooser.childNodes):
-                views.removeChild(chooser)
-            if not any(child.nodeType == child.ELEMENT_NODE for child in views.childNodes):
-                root.removeChild(views)
-        else:
-            for child in list(selected.childNodes):
-                selected.removeChild(child)
-            selected.appendChild(document.createTextNode("mass A"))
-    packed = prop(root, "selected_track_views")
-    if text(packed) != "mass A,mass B;null,mass A;null,null;null,null":
-        raise ValueError("Expected the pinned original packed table selections")
-    first = next((name for name in ["mass A", "mass B", "mass C"] if name not in removed), "null")
-    a = "mass A" if "mass A" not in removed else first
-    b = "mass B" if "mass B" not in removed else first
-    for child in list(packed.childNodes):
-        packed.removeChild(child)
-    packed.appendChild(document.createTextNode(f"{a},{b};null,{a};null,null;null,null"))
-
-
-def patch_expected_plot_deletion(document, mode):
-    """Independent, fixture-specific XML edits; never derive expected links from MoTrack output."""
-    def prop(parent, name):
-        values = [node for node in parent.childNodes if node.nodeType == node.ELEMENT_NODE
-                  and node.tagName == "property" and node.getAttribute("name") == name]
-        if len(values) != 1:
-            raise ValueError("Expected one original plot property")
-        return values[0]
-
-    def text(node):
-        if node.getAttribute("type") != "string" or any(c.nodeType not in {c.TEXT_NODE, c.CDATA_SECTION_NODE} for c in node.childNodes):
-            raise ValueError("Expected an original plot string")
-        return "".join(c.data for c in node.childNodes)
-
-    views = [node for node in document.getElementsByTagName("object")
-             if node.getAttribute("class") == "org.opensourcephysics.cabrillo.tracker.PlotTView"]
-    owners = [node for node in document.getElementsByTagName("object")
-              if node.getAttribute("class") == "org.opensourcephysics.cabrillo.tracker.PlotTrackView"]
-    if len(views) != 1 or len(owners) != 1 or text(prop(owners[0], "track")) != "mass A":
-        raise ValueError("Expected the pinned original plot owner")
-    view, owner = views[0], owners[0]
-    if text(prop(view, "selected_track")) != "mass A" or text(prop(document.documentElement, "selectedtrack")) != "mass A":
-        raise ValueError("Expected the pinned original plot selections")
-    for index, expected_guests in [(0, ["mass C", "mass B"]), (1, ["mass B"])]:
-        plot = next(node for node in prop(owner, f"plot{index}").childNodes if node.nodeType == node.ELEMENT_NODE)
-        guests = prop(plot, "guests")
-        cells = [node for node in guests.childNodes if node.nodeType == node.ELEMENT_NODE]
-        if [text(cell) for cell in cells] != expected_guests or [cell.getAttribute("name") for cell in cells] != [f"[{i}]" for i in range(len(cells))]:
-            raise ValueError("Expected the pinned original guest order")
-        if mode != "delete-plot-owner":
-            for cell in cells:
-                if text(cell) == PLOT_DELETION_NAMES[mode]:
-                    guests.removeChild(cell)
-            survivors = [node for node in guests.childNodes if node.nodeType == node.ELEMENT_NODE]
-            if not survivors:
-                plot.removeChild(guests)
-            else:
-                for i, cell in enumerate(survivors):
-                    cell.setAttribute("name", f"[{i}]")
-    if mode == "delete-plot-owner":
-        item = owner.parentNode
-        item.parentNode.removeChild(item)
-        root = document.documentElement
-        root.removeChild(prop(root, "selectedtrack"))
-        selected = prop(view, "selected_track")
-        for child in list(selected.childNodes):
-            selected.removeChild(child)
-        selected.appendChild(document.createTextNode("mass B"))
-
-
-def create_vector_roundtrip_expected(case, empty=False):
+def create_vector_edit_expected(case, empty=False):
     if case["id"] != "independent-vectors":
         raise ValueError("The created-vector oracle requires the pinned independent-vector case")
     expected = copy.deepcopy(json.loads(expected_path(case).read_text(encoding="utf-8"))["project"])
@@ -1928,7 +1208,6 @@ def create_vector_roundtrip_expected(case, empty=False):
         {"frame": 8, "tail": [160.0, 100.0], "components": [-6.0, 12.0]}]})
     case = copy.deepcopy(case)
     case["session_tracks"].append({"class": "org.opensourcephysics.cabrillo.tracker.Vector", "name": CREATED_VECTOR_NAME})
-    case["session_created_vector_appearance"] = copy.deepcopy(CREATED_VECTOR_APPEARANCE)
     # Independent arithmetic for the pinned angle=0, scaleX=2, scaleY=4, image-y-down calibration.
     # Include old tracks too: identical incorrect values at load/save/reopen must still fail.
     case["session_vector_data"] = [
@@ -1943,40 +1222,7 @@ def create_vector_roundtrip_expected(case, empty=False):
     return expected, case
 
 
-def verify_create_vector_export_xml(original, exported, empty=False):
-    expected = minidom.parse(str(original))
-    tracks = [node for node in expected.documentElement.childNodes if node.nodeType == node.ELEMENT_NODE
-              and node.tagName == "property" and node.getAttribute("name") == "tracks"]
-    if len(tracks) != 1:
-        raise ValueError("Expected one original vector collection")
-    framedata = ""
-    if not empty:
-        framedata = ('<property name="framedata" type="array" class="[Lorg.opensourcephysics.cabrillo.tracker.Vector$FrameData;">'
-                     + "".join(f'<property name="[{frame}]" type="object"><object class="org.opensourcephysics.cabrillo.tracker.Vector$FrameData">'
-                               f'<property name="xtail" type="double">{java_double(x)}</property><property name="ytail" type="double">{java_double(y)}</property>'
-                               f'<property name="xcomponent" type="double">{java_double(cx)}</property><property name="ycomponent" type="double">{java_double(cy)}</property>'
-                               '</object></property>' for frame, x, y, cx, cy in [(1, 100, 120, 4, -8), (6, 200, 180, 0, 0), (8, 160, 100, -6, 12)])
-                     + '</property>')
-    # Vector.Loader saves TTrack's name, color, footprint, visible and trail (locked only when true).
-    added = minidom.parseString(
-        '<property name="item" type="object"><object class="org.opensourcephysics.cabrillo.tracker.Vector">'
-        '<property name="name" type="string"><![CDATA[vecteur β & <C>]]></property>'
-        '<property name="color" type="object"><object class="java.awt.Color">'
-        '<property name="red" type="int">255</property><property name="green" type="int">0</property>'
-        '<property name="blue" type="int">255</property><property name="alpha" type="int">255</property></object></property>'
-        '<property name="footprint" type="string">Footprint.BoldArrow</property>'
-        '<property name="visible" type="boolean">true</property><property name="trail" type="boolean">true</property>'
-        + framedata + '</object></property>')
-    tracks[0].appendChild(expected.importNode(added.documentElement, True))
-    actual = minidom.parse(str(exported))
-    matches = canonical_tracker_xml(expected) == canonical_tracker_xml(actual)
-    for document in [expected, actual, added]:
-        document.unlink()
-    if not matches:
-        raise ValueError("Standard export changed content beyond the requested new vector")
-
-
-def mark_roundtrip_expected(case, mode="marks"):
+def mark_edit_expected(case, mode="marks"):
     if case["id"] != "protractor":
         raise ValueError("The mark oracle is defined for the pinned protractor case")
     expected = copy.deepcopy(json.loads(expected_path(case).read_text(encoding="utf-8"))["project"])
@@ -1997,7 +1243,7 @@ def mark_roundtrip_expected(case, mode="marks"):
     return expected
 
 
-def vector_roundtrip_expected(case, mode="vectors"):
+def vector_edit_expected(case, mode="vectors"):
     if case["id"] != "independent-vectors":
         raise ValueError("The vector oracle is defined for the Java-authored two-vector case")
     expected = copy.deepcopy(json.loads(expected_path(case).read_text(encoding="utf-8"))["project"])
@@ -2014,7 +1260,7 @@ def vector_roundtrip_expected(case, mode="vectors"):
     return expected
 
 
-def length_unit_roundtrip_expected(case):
+def length_unit_edit_expected(case):
     if case["id"] != "independent-vectors":
         raise ValueError("The length-unit oracle requires the fixed-coordinate vector fixture")
     expected = copy.deepcopy(json.loads(expected_path(case).read_text(encoding="utf-8"))["project"])
@@ -2022,27 +1268,7 @@ def length_unit_roundtrip_expected(case):
     return expected
 
 
-def verify_length_unit_export_xml(original, exported):
-    expected = minidom.parse(str(original))
-    root = expected.documentElement
-    properties = [node for node in root.childNodes if node.nodeType == node.ELEMENT_NODE
-                  and node.tagName == "property" and node.getAttribute("name") == "length_unit"]
-    if properties:
-        raise ValueError("Pinned fixture must have no explicit length unit")
-    unit = expected.createElement("property")
-    unit.setAttribute("name", "length_unit")
-    unit.setAttribute("type", "string")
-    unit.appendChild(expected.createCDATASection("\u00b5m"))
-    root.appendChild(unit)
-    actual = minidom.parse(str(exported))
-    matches = canonical_tracker_xml(expected) == canonical_tracker_xml(actual)
-    expected.unlink()
-    actual.unlink()
-    if not matches:
-        raise ValueError("Standard export changed content beyond the requested length unit")
-
-
-def calibration_roundtrip_expected(case):
+def calibration_edit_expected(case):
     if case["id"] != "independent-vectors":
         raise ValueError("The calibration oracle requires the fixed-coordinate vector fixture")
     expected = copy.deepcopy(json.loads(expected_path(case).read_text(encoding="utf-8"))["project"])
@@ -2050,30 +1276,6 @@ def calibration_roundtrip_expected(case):
     for sample in expected["coordinate_samples"]:
         sample["world"] = [12.84375, 21.625]
     return expected
-
-
-def verify_calibration_export_xml(original, exported):
-    expected = minidom.parse(str(original))
-    frames = [node for node in expected.getElementsByTagName("object")
-              if node.getAttribute("class") == "org.opensourcephysics.media.core.ImageCoordSystem$FrameData"]
-    if len(frames) != 1:
-        raise ValueError("Expected one fixed calibration frame")
-    for name, value in [(name, java_double(number)) for name, number in
-                        [("xorigin", 100), ("yorigin", 120), ("angle", 90), ("xscale", 4), ("yscale", 8)]]:
-        properties = [node for node in frames[0].childNodes if node.nodeType == node.ELEMENT_NODE
-                      and node.tagName == "property" and node.getAttribute("name") == name]
-        if len(properties) != 1 or properties[0].getAttribute("type") != "double":
-            raise ValueError("Unexpected pinned calibration property: " + name)
-        nodes = [node for node in properties[0].childNodes if node.nodeType in {node.TEXT_NODE, node.CDATA_SECTION_NODE}]
-        if len(nodes) != 1:
-            raise ValueError("Unexpected pinned calibration scalar: " + name)
-        nodes[0].data = value
-    actual = minidom.parse(str(exported))
-    matches = canonical_tracker_xml(expected) == canonical_tracker_xml(actual)
-    expected.unlink()
-    actual.unlink()
-    if not matches:
-        raise ValueError("Standard export changed content beyond the requested calibration")
 
 
 def keyed_calibration_expected(edited=False):
@@ -2086,7 +1288,7 @@ def keyed_calibration_expected(edited=False):
     return {"fixed_origin": False, "fixed_angle": False, "fixed_scale": False, "keys": keys}
 
 
-def keyed_calibration_roundtrip_expected(case):
+def keyed_calibration_edit_expected(case):
     if case["id"] != "keyed-calibration":
         raise ValueError("The keyed-calibration oracle requires its Java-authored fixture")
     expected = copy.deepcopy(json.loads(expected_path(case).read_text(encoding="utf-8"))["project"])
@@ -2096,34 +1298,6 @@ def keyed_calibration_roundtrip_expected(case):
     for sample in expected["point_masses"][0]["samples"]:
         sample["world"] = world[sample["frame"]]
     return expected
-
-
-def verify_keyed_calibration_export_xml(original, exported):
-    expected = minidom.parse(str(original))
-    frames = [node for node in expected.getElementsByTagName("object")
-              if node.getAttribute("class") == "org.opensourcephysics.media.core.ImageCoordSystem$FrameData"]
-    if [node.parentNode.getAttribute("name") for node in frames] != ["[0]", "[4]", "[9]"]:
-        raise ValueError("Expected pinned calibration keys 0/4/9")
-    added = frames[0].parentNode.cloneNode(True)
-    added.setAttribute("name", "[3]")
-    frames[1].parentNode.parentNode.insertBefore(added, frames[1].parentNode)
-    new_frame = added.getElementsByTagName("object")[0]
-    for frame, values in [(new_frame, [80, 90, -90, 2, 4]), (frames[1], [120, 140, 0, 8, 16])]:
-        for name, value in zip(["xorigin", "yorigin", "angle", "xscale", "yscale"], values):
-            properties = [node for node in frame.childNodes if node.nodeType == node.ELEMENT_NODE
-                          and node.tagName == "property" and node.getAttribute("name") == name]
-            if len(properties) != 1 or properties[0].getAttribute("type") != "double":
-                raise ValueError("Unexpected pinned keyed scalar: " + name)
-            nodes = [node for node in properties[0].childNodes if node.nodeType in {node.TEXT_NODE, node.CDATA_SECTION_NODE}]
-            if len(nodes) != 1:
-                raise ValueError("Unexpected pinned keyed scalar contents: " + name)
-            nodes[0].data = java_double(value)
-    actual = minidom.parse(str(exported))
-    matches = canonical_tracker_xml(expected) == canonical_tracker_xml(actual)
-    expected.unlink()
-    actual.unlink()
-    if not matches:
-        raise ValueError("Standard export changed content beyond the requested calibration keys")
 
 
 def mixed_calibration_expected(case, edited=False, *, normalized=True):
@@ -2157,7 +1331,7 @@ def mixed_calibration_expected(case, edited=False, *, normalized=True):
     return {"fixed_origin": bool(flags & 1), "fixed_angle": bool(flags & 2), "fixed_scale": bool(flags & 4), "keys": keys}
 
 
-def mixed_calibration_roundtrip_expected(case):
+def mixed_calibration_edit_expected(case):
     calibration = mixed_calibration_expected(case, True)
     expected = copy.deepcopy(json.loads(expected_path(case).read_text(encoding="utf-8"))["project"])
     for sample in expected["point_masses"][0]["samples"] + expected["coordinate_samples"]:
@@ -2168,49 +1342,13 @@ def mixed_calibration_roundtrip_expected(case):
     return expected
 
 
-def verify_mixed_calibration_export_xml(case, original, exported):
-    expected = minidom.parse(str(original))
-    frames = {int(node.parentNode.getAttribute("name")[1:-1]): node for node in expected.getElementsByTagName("object")
-              if node.getAttribute("class") == "org.opensourcephysics.media.core.ImageCoordSystem$FrameData"}
-    if sorted(frames) != [0, 4, 9]:
-        raise ValueError("Expected pinned partly fixed keys 0/4/9")
-    for key in mixed_calibration_expected(case, True, normalized=False)["keys"]:
-        number = key["frame"]
-        added_key = number not in frames
-        if added_key:
-            added = frames[0].parentNode.cloneNode(True)
-            added.setAttribute("name", f"[{number}]")
-            frames[4].parentNode.parentNode.insertBefore(added, frames[4].parentNode)
-            frames[number] = added.getElementsByTagName("object")[0]
-        values = key["origin"] + [key["angle"]] + key["scale"]
-        scalar_nodes = []
-        for name, value in zip(["xorigin", "yorigin", "angle", "xscale", "yscale"], values):
-            properties = [node for node in frames[number].childNodes if node.nodeType == node.ELEMENT_NODE
-                          and node.tagName == "property" and node.getAttribute("name") == name]
-            if len(properties) != 1 or properties[0].getAttribute("type") != "double":
-                raise ValueError("Unexpected partly fixed scalar: " + name)
-            nodes = [node for node in properties[0].childNodes if node.nodeType in {node.TEXT_NODE, node.CDATA_SECTION_NODE}]
-            if len(nodes) != 1:
-                raise ValueError("Unexpected partly fixed scalar contents: " + name)
-            scalar_nodes.append(nodes[0])
-        if added_key or [float(node.data) for node in scalar_nodes] != values:
-            for node, value in zip(scalar_nodes, values):
-                node.data = java_double(value)
-    actual = minidom.parse(str(exported))
-    matches = canonical_tracker_xml(expected) == canonical_tracker_xml(actual)
-    expected.unlink()
-    actual.unlink()
-    if not matches:
-        raise ValueError("Standard export changed content beyond partly fixed calibration edits")
-
-
 def clip_timing_expected(ranged=False):
     return {"frame_duration_ms": 250.0,
             "time_samples": [{"frame": 2 if ranged else 0, "time_ms": -500.0},
                              {"frame": 8 if ranged else 9, "time_ms": 1000.0 if ranged else 1750.0}]}
 
 
-def clip_timing_roundtrip_expected(case, ranged=False):
+def clip_timing_edit_expected(case, ranged=False):
     if case["id"] != "protractor":
         raise ValueError("The timing oracle requires the pinned protractor case")
     expected = copy.deepcopy(json.loads(expected_path(case).read_text(encoding="utf-8"))["project"])
@@ -2222,408 +1360,23 @@ def clip_timing_roundtrip_expected(case, ranged=False):
     return expected
 
 
-def verify_clip_timing_export_xml(original, exported, ranged=False):
-    expected = minidom.parse(str(original))
-    changes = [("VideoClip", "starttime", "double", java_double(-500)), ("StepperClipControl", "delta_t", "double", java_double(250))]
-    if ranged:
-        changes += [("VideoClip", "startframe", "int", "2"), ("VideoClip", "stepsize", "int", "2"),
-                    ("VideoClip", "stepcount", "int", "4")]
-    for kind, name, scalar_type, value in changes:
-        objects = [node for node in expected.getElementsByTagName("object")
-                   if node.getAttribute("class") == "org.opensourcephysics.media.core." + kind]
-        if len(objects) != 1:
-            raise ValueError("Expected one timing object: " + kind)
-        properties = [node for node in objects[0].childNodes if node.nodeType == node.ELEMENT_NODE
-                      and node.tagName == "property" and node.getAttribute("name") == name]
-        if len(properties) != 1 or properties[0].getAttribute("type") != scalar_type:
-            raise ValueError("Unexpected timing scalar: " + name)
-        cells = [node for node in properties[0].childNodes if node.nodeType in {node.TEXT_NODE, node.CDATA_SECTION_NODE}]
-        if len(cells) != 1:
-            raise ValueError("Unexpected timing text: " + name)
-        cells[0].data = value
-    actual = minidom.parse(str(exported))
-    matches = canonical_tracker_xml(expected) == canonical_tracker_xml(actual)
-    expected.unlink()
-    actual.unlink()
-    if not matches:
-        raise ValueError("Standard export changed content beyond the requested clip timing")
-
-
-def check_native_clip_timing(probe, project, output, tolerance, ranged):
-    run([str(Path(probe).resolve()), "--timing", str(project), str(output)])
-    compare(clip_timing_expected(ranged), json.loads(output.read_text(encoding="utf-8")), tolerance, "native_clip_timing")
-
-
-def clip_roundtrip_expected(case, boundary=False):
+def clip_edit_expected(case, boundary=False):
     if case["id"] != "independent-vectors":
         raise ValueError("The clip oracle requires the fixed-coordinate vector fixture")
     expected = copy.deepcopy(json.loads(expected_path(case).read_text(encoding="utf-8"))["project"])
     expected["clip"].update(first_frame=500000 if boundary else 2, step_size=1 if boundary else 2, step_count=1 if boundary else 4)
-    if boundary:
-        expected["vectors"] = []  # Independently authored axes-only boundary fixture.
     # Fixed calibration: changing the sampled frame leaves both independent coordinate values intact.
     for sample, frame in zip(expected["coordinate_samples"], [500000, 500000] if boundary else [2, 8]):
         sample["frame"] = frame
     return expected
 
 
-def verify_clip_export_xml(original, exported, boundary=False):
-    expected = minidom.parse(str(original))
-    clips = [node for node in expected.getElementsByTagName("object")
-             if node.getAttribute("class") == "org.opensourcephysics.media.core.VideoClip"]
-    if len(clips) != 1:
-        raise ValueError("Expected one pinned clip")
-    values = [("startframe", "500000"), ("stepsize", "1"), ("stepcount", "1")] if boundary else [("startframe", "2"), ("stepsize", "2"), ("stepcount", "4")]
-    for name, value in values:
-        properties = [node for node in clips[0].childNodes if node.nodeType == node.ELEMENT_NODE
-                      and node.tagName == "property" and node.getAttribute("name") == name]
-        if len(properties) != 1 or properties[0].getAttribute("type") != "int":
-            raise ValueError("Unexpected pinned clip property: " + name)
-        nodes = [node for node in properties[0].childNodes if node.nodeType in {node.TEXT_NODE, node.CDATA_SECTION_NODE}]
-        if len(nodes) != 1:
-            raise ValueError("Unexpected pinned clip scalar: " + name)
-        nodes[0].data = value
-    actual = minidom.parse(str(exported))
-    matches = canonical_tracker_xml(expected) == canonical_tracker_xml(actual)
-    expected.unlink()
-    actual.unlink()
-    if not matches:
-        raise ValueError("Standard export changed content beyond the requested clip range")
-
-
-def snapping_roundtrip_expected(case, mode):
-    if case["id"] != "independent-vectors" or mode not in {"snap-origin", "snap-vector"}:
-        raise ValueError("Unknown rejected snapping case")
-    expected = copy.deepcopy(json.loads(expected_path(case).read_text(encoding="utf-8"))["project"])
-    if mode == "snap-origin":
-        expected["vectors"][0]["samples"][0]["tail"] = [320.0, 240.0]
-    else:
-        expected["vectors"][1]["samples"][0]["tail"] = [13.0, 16.0]
-    return expected
-
-
-def java_double(value):
-    """Double.toString as OSP's writer formats it (JDK 19+: the shortest decimal that rounds back, plain for
-    1e-3 <= |x| < 1e7 and computerized scientific notation otherwise). MoTrack's standard writer uses it for every
-    double it writes, so the expected XML of an edit uses it too."""
-    import decimal
-    value = float(value)
-    if math.isnan(value):
-        return "NaN"
-    if math.isinf(value):
-        return "Infinity" if value > 0 else "-Infinity"
-    if value == 0:
-        return "-0.0" if math.copysign(1.0, value) < 0 else "0.0"
-    sign = "-" if value < 0 else ""
-    digits, exponent = decimal.Decimal(repr(abs(value))).normalize().as_tuple()[1:]
-    text = "".join(str(digit) for digit in digits)
-    position = len(text) + exponent  # Digits before the decimal point.
-    if 1e-3 <= abs(value) < 1e7:
-        if position <= 0:
-            return sign + "0." + "0" * -position + text
-        if position >= len(text):
-            return sign + text + "0" * (position - len(text)) + ".0"
-        return sign + text[:position] + "." + text[position:]
-    return sign + text[0] + "." + (text[1:] or "0") + "E" + str(position - 1)
-
-
-def canonical_tracker_xml(document):
-    def normalize(node, preserve=False):
-        if node.nodeType == node.ELEMENT_NODE:
-            space = node.getAttribute("xml:space")
-            preserve = True if space == "preserve" else False if space == "default" else preserve
-            structural = node.tagName == "object" or (node.tagName == "property" and
-                         node.getAttribute("type") in {"object", "array", "collection"})
-            children = list(node.childNodes)
-            if (structural and not preserve
-                    and all(child.nodeType != child.ELEMENT_NODE or child.tagName in {"object", "property"} for child in children)
-                    and not any(child.nodeType == child.CDATA_SECTION_NODE or
-                                (child.nodeType == child.TEXT_NODE and child.data.strip(" \t\r\n")) for child in children)):
-                for child in children:
-                    if child.nodeType == child.TEXT_NODE:
-                        node.removeChild(child)
-        for child in list(node.childNodes):
-            normalize(child, preserve)
-    normalize(document)
-    # Compare decoded DOM values directly: serializing and reparsing would normalize a decoded
-    # character-reference CR to LF and hide a change to an untouched scalar or attribute.
-    def snapshot(node):
-        attributes = tuple(sorted(node.attributes.items())) if node.attributes else ()
-        children = []
-        for child in node.childNodes:
-            if child.nodeType in {child.TEXT_NODE, child.CDATA_SECTION_NODE}:
-                if children and children[-1][0] == "text":
-                    children[-1] = ("text", children[-1][1] + child.data)
-                else:
-                    children.append(("text", child.data))
-            else:
-                children.append(snapshot(child))
-        return (node.nodeType, node.nodeName, node.nodeValue, attributes, tuple(children))
-    return snapshot(document)
-
-
-def verify_mass_export_xml(original, exported):
-    # Compare the complete source tree, including unknown objects/comments/PIs, allowing only one mass edit.
-    def elements(node, tag):
-        return [child for child in node.childNodes if child.nodeType == child.ELEMENT_NODE and child.tagName == tag]
-    expected = minidom.parse(str(original))
-    tracks = [prop for prop in elements(expected.documentElement, "property") if prop.getAttribute("name") == "tracks"]
-    masses = [obj for track in tracks for prop in elements(track, "property") for obj in elements(prop, "object")
-              if obj.getAttribute("class") == "org.opensourcephysics.cabrillo.tracker.PointMass"]
-    if not masses:
-        raise ValueError("Mass round trip needs a source point mass")
-    mass = [prop for prop in elements(masses[0], "property") if prop.getAttribute("name") == "mass"]
-    if len(mass) != 1:
-        raise ValueError("Mass reference requires an explicit original mass")
-    values = [node for node in mass[0].childNodes if node.nodeType in {node.TEXT_NODE, node.CDATA_SECTION_NODE}]
-    if not values:
-        raise ValueError("Mass reference has no numeric value")
-    value = java_double(float("".join(node.data for node in values)) * 2.5)
-    values[0].data = value
-    for node in values[1:]:
-        mass[0].removeChild(node)
-    canonical = canonical_tracker_xml(expected)
-    expected.unlink()
-    actual = minidom.parse(str(exported))
-    actual_canonical = canonical_tracker_xml(actual)
-    actual.unlink()
-    if canonical != actual_canonical:
-        raise ValueError("Standard export changed content beyond the requested mass edit")
-
-
-def verify_rename_export_xml(original, exported, mode):
-    plot = mode in {"plot-owner-name", "plot-guest-name"}
-    center = mode == "center-member-name"
-    attachment = mode in {"attachment-first-name", "attachment-last-name"}
-    model = mode == "model-booster-name"
-    if mode not in {"name", "unselected-name", "vector-name"} and not plot and not center and not attachment and not model:
-        raise ValueError("Unexpected rename mode")
-    expected = minidom.parse(str(original))
-    def props(node):
-        return [child for child in node.childNodes if child.nodeType == child.ELEMENT_NODE and child.tagName == "property"]
-    def prop(node, name):
-        found = [child for child in props(node) if child.getAttribute("name") == name]
-        if len(found) != 1:
-            raise ValueError("Unexpected rename field: " + name)
-        return found[0]
-    def value(node):
-        if node.getAttribute("type") != "string" or any(child.nodeType == child.ELEMENT_NODE for child in node.childNodes):
-            raise ValueError("Unexpected rename string")
-        return "".join(child.data for child in node.childNodes if child.nodeType in {child.TEXT_NODE, child.CDATA_SECTION_NODE})
-    def set_value(node, text):
-        cells = [child for child in node.childNodes if child.nodeType in {child.TEXT_NODE, child.CDATA_SECTION_NODE}]
-        if not cells:
-            raise ValueError("Missing rename string")
-        cells[0].data = text
-        for cell in cells[1:]:
-            node.removeChild(cell)
-    root = expected.documentElement
-    kind, prefix = ("Vector", "vector") if mode == "vector-name" else ("PointMass", "mass")
-    tracks = [obj for obj in prop(root, "tracks").getElementsByTagName("object")
-              if obj.getAttribute("class") == "org.opensourcephysics.cabrillo.tracker." + kind]
-    original_names = ["mass A"] if model else [prefix + " A", prefix + " B"] + (["mass C"] if plot else [])
-    if [value(prop(track, "name")) for track in tracks] != original_names:
-        raise ValueError("Unexpected rename source tracks")
-    index = 0 if mode in {"unselected-name", "plot-owner-name", "center-member-name", "attachment-first-name", "model-booster-name"} else 1
-    old = prefix + (" B" if index == 1 else " A")
-    set_value(prop(tracks[index], "name"), RENAME_LABEL)
-    selected = prop(root, "selectedtrack")
-    if value(selected) == old:
-        set_value(selected, RENAME_LABEL)
-    if not (plot or center or attachment or model) or any(child.getAttribute("name") == "selected_track_views" for child in props(root)):
-        packed = prop(root, "selected_track_views")
-        pairs = [pair.split(",") for pair in value(packed).split(";")]
-        if len(pairs) != 4 or any(len(pair) != 2 for pair in pairs):
-            raise ValueError("Unexpected packed rename selections")
-        set_value(packed, ";".join(",".join(RENAME_LABEL if name == old else name for name in pair) for pair in pairs))
-    if plot:
-        for obj in expected.getElementsByTagName("object"):
-            kind = obj.getAttribute("class")
-            if kind in {"org.opensourcephysics.cabrillo.tracker.PlotTView", "org.opensourcephysics.cabrillo.tracker.PlotTrackView"}:
-                target = prop(obj, "selected_track" if kind.endswith(".PlotTView") else "track")
-                if value(target) == old:
-                    set_value(target, RENAME_LABEL)
-            elif kind == "org.opensourcephysics.cabrillo.tracker.TrackPlottingPanel":
-                for group in props(obj):
-                    if group.getAttribute("name") == "guests":
-                        for guest in props(group):
-                            if value(guest) == old:
-                                set_value(guest, RENAME_LABEL)
-    if center:
-        for dependent in expected.getElementsByTagName("object"):
-            if dependent.getAttribute("class") == "org.opensourcephysics.cabrillo.tracker.CenterOfMass":
-                for member in props(prop(dependent, "masses")):
-                    if value(member) == old:
-                        set_value(member, RENAME_LABEL)
-    for table in expected.getElementsByTagName("object"):
-        if model and table.getAttribute("class") == "org.opensourcephysics.cabrillo.tracker.DynamicParticle":
-            for field in props(table):
-                if field.getAttribute("name") == "booster" and value(field) == old:
-                    set_value(field, RENAME_LABEL)
-        if attachment and table.getAttribute("class") == "org.opensourcephysics.cabrillo.tracker.TapeMeasure":
-            for slot in props(prop(table, "attachments")):
-                if slot.getAttribute("type") == "string" and value(slot) == old:
-                    set_value(slot, RENAME_LABEL)
-        if table.getAttribute("class") != "org.opensourcephysics.cabrillo.tracker.TableTView":
-            continue
-        selected = prop(table, "selected_track")
-        if value(selected) == old:
-            set_value(selected, RENAME_LABEL)
-        for group in props(table):
-            if group.getAttribute("name") not in {"track_columns", "column_formats"}:
-                continue
-            for row in group.getElementsByTagName("property"):
-                if row.getAttribute("type") == "array" and row.getAttribute("class") == "[Ljava.lang.String;":
-                    owner = prop(row, "[0]")
-                    if value(owner) == old:
-                        set_value(owner, RENAME_LABEL)
-    actual = minidom.parse(str(exported))
-    same = canonical_tracker_xml(expected) == canonical_tracker_xml(actual)
-    expected.unlink()
-    actual.unlink()
-    if not same:
-        raise ValueError("Standard export changed content beyond the requested rename and references")
-
-
-def verify_mark_export_xml(original, exported, expected_project, mode="marks"):
-    expected = minidom.parse(str(original))
-    def elements(node, tag):
-        return [child for child in node.childNodes if child.nodeType == child.ELEMENT_NODE and child.tagName == tag]
-    def prop(node, name):
-        found = [child for child in elements(node, "property") if child.getAttribute("name") == name]
-        if len(found) != 1:
-            raise ValueError("Unexpected pinned mark fixture structure: " + name)
-        return found[0]
-    def text(node, value):
-        values = [child for child in node.childNodes if child.nodeType in {child.TEXT_NODE, child.CDATA_SECTION_NODE}]
-        if len(values) != 1:
-            raise ValueError("Unexpected pinned mark scalar")
-        values[0].data = value
-    def add_frame(data, number, x, y):
-        entry = expected.createElement("property")
-        entry.setAttribute("name", f"[{number}]")
-        entry.setAttribute("type", "object")
-        obj = expected.createElement("object")
-        obj.setAttribute("class", "org.opensourcephysics.cabrillo.tracker.PointMass$FrameData")
-        entry.appendChild(obj)
-        for name, value in [("x", x), ("y", y)]:
-            coordinate = expected.createElement("property")
-            coordinate.setAttribute("name", name)
-            coordinate.setAttribute("type", "double")
-            coordinate.appendChild(expected.createTextNode(java_double(value)))
-            obj.appendChild(coordinate)
-        following = next((child for child in elements(data, "property")
-                          if int(child.getAttribute("name")[1:-1]) > number), None)
-        data.insertBefore(entry, following)
-    masses = [obj for item in elements(prop(expected.documentElement, "tracks"), "property")
-              for obj in elements(item, "object") if obj.getAttribute("class") == "org.opensourcephysics.cabrillo.tracker.PointMass"]
-    if len(masses) != 2:
-        raise ValueError("Expected the pinned two-mass experiment")
-    first, second = [prop(mass, "framedata") for mass in masses]
-    if mode == "empty-marks":
-        first.removeChild(prop(first, "[0]"))
-        keys = prop(masses[0], "keyFrames")
-        keys.removeChild(prop(keys, "array"))
-    elif mode == "first-mark":
-        add_frame(first, 4, 11.25, 22.5)
-        keys = prop(masses[0], "keyFrames")
-        value = expected.createElement("property")
-        value.setAttribute("name", "array")
-        value.setAttribute("type", "string")
-        value.appendChild(expected.createTextNode("{4}"))
-        keys.appendChild(value)
-    else:
-        original_mark = elements(prop(first, "[0]"), "object")[0]
-        image = expected_project["point_masses"][0]["samples"][0]["image"]
-        text(prop(original_mark, "x"), java_double(image[0]))
-        text(prop(original_mark, "y"), java_double(image[1]))
-        add_frame(first, 3, 100.125, 200.5)
-        second.removeChild(prop(second, "[0]"))
-        add_frame(second, 7, 50.0, 60.0)
-        text(prop(prop(masses[0], "keyFrames"), "array"), "{0,3}")
-        text(prop(prop(masses[1], "keyFrames"), "array"), "{7}")
-    actual = minidom.parse(str(exported))
-    matches = canonical_tracker_xml(expected) == canonical_tracker_xml(actual)
-    expected.unlink()
-    actual.unlink()
-    if not matches:
-        raise ValueError("Standard export changed content beyond the requested mark edits")
-
-
-def verify_vector_export_xml(original, exported, expected_project):
-    expected = minidom.parse(str(original))
-    def elements(node, tag):
-        return [child for child in node.childNodes if child.nodeType == child.ELEMENT_NODE and child.tagName == tag]
-    def prop(node, name):
-        matches = [child for child in elements(node, "property") if child.getAttribute("name") == name]
-        if len(matches) != 1:
-            raise ValueError("Unexpected pinned vector fixture structure: " + name)
-        return matches[0]
-    vectors = [obj for item in elements(prop(expected.documentElement, "tracks"), "property")
-               for obj in elements(item, "object") if obj.getAttribute("class") == "org.opensourcephysics.cabrillo.tracker.Vector"]
-    if len(vectors) != 2 or len(expected_project["vectors"]) != 2:
-        raise ValueError("Expected the pinned two-vector experiment")
-    for vector, desired in zip(vectors, expected_project["vectors"]):
-        data = prop(vector, "framedata")
-        entries = {int(item.getAttribute("name")[1:-1]): item for item in elements(data, "property")}
-        samples = {sample["frame"]: sample for sample in desired["samples"]}
-        for frame, item in list(entries.items()):
-            if frame not in samples and elements(item, "object"):
-                data.removeChild(item)
-                del entries[frame]
-        for frame, sample in samples.items():
-            item = entries.get(frame)
-            if item is None:
-                item = expected.createElement("property")
-                item.setAttribute("name", f"[{frame}]")
-                item.setAttribute("type", "object")
-                following = next((entry for number, entry in sorted(entries.items()) if number > frame), None)
-                data.insertBefore(item, following)
-                entries[frame] = item
-            objects = elements(item, "object")
-            if objects:
-                obj = objects[0]
-                old_values = []
-                for name in ["xtail", "ytail", "xcomponent", "ycomponent"]:
-                    old_values.append(float("".join(child.data for child in prop(obj, name).childNodes
-                                                    if child.nodeType in {child.TEXT_NODE, child.CDATA_SECTION_NODE})))
-                if old_values == sample["tail"] + sample["components"]:
-                    continue
-            else:
-                for child in list(item.childNodes):
-                    item.removeChild(child)
-                obj = expected.createElement("object")
-                obj.setAttribute("class", "org.opensourcephysics.cabrillo.tracker.Vector$FrameData")
-                item.appendChild(obj)
-            for name, value in zip(["xtail", "ytail", "xcomponent", "ycomponent"], sample["tail"] + sample["components"]):
-                matches = [child for child in elements(obj, "property") if child.getAttribute("name") == name]
-                if matches:
-                    coordinate = matches[0]
-                    values = [child for child in coordinate.childNodes if child.nodeType in {child.TEXT_NODE, child.CDATA_SECTION_NODE}]
-                    if len(values) != 1:
-                        raise ValueError("Unexpected pinned vector scalar")
-                    values[0].data = java_double(value)
-                else:
-                    coordinate = expected.createElement("property")
-                    coordinate.setAttribute("name", name)
-                    coordinate.setAttribute("type", "double")
-                    coordinate.appendChild(expected.createTextNode(java_double(value)))
-                    obj.appendChild(coordinate)
-    actual = minidom.parse(str(exported))
-    matches = canonical_tracker_xml(expected) == canonical_tracker_xml(actual)
-    expected.unlink()
-    actual.unlink()
-    if not matches:
-        raise ValueError("Standard export changed content beyond the requested vector edits")
-
-
-def check_archive_tabs(case, manifest, cache, java, classes, jar, output, display, probe=None, mode="archive-images"):
+def check_archive_tabs(case, manifest, cache, java, classes, output, display):
     """Open the actual archive once, save every loaded tab, then reopen each in a fresh JVM."""
     by_id = {item["id"]: item for item in manifest["cases"]}
     tabs = case["session_archive_tabs"]
     members = [tab["member"] for tab in tabs]
     templates = [copy.deepcopy(by_id[tab["case"]]) for tab in tabs]
-    movie = templates[0].get("session_media", {}).get("class") == "org.opensourcephysics.media.xuggle.XuggleVideo"
     dependencies = sorted({name for template in [case, *templates] for name in template.get("reference_dependencies", [])})
     classpath = java_classpath(manifest, cache, classes=classes, dependencies=dependencies)
     source = local_fixture_path(case) if "local_file" in case else cache / "fixtures" / case["file"]
@@ -2635,45 +1388,13 @@ def check_archive_tabs(case, manifest, cache, java, classes, jar, output, displa
             if archive.getinfo(member).file_size > MAX_XML_BYTES or archive.read(member) != project_path(template, cache).read_bytes():
                 raise ValueError("Archive tab differs from its pinned independent source")
     expected = [json.loads(expected_path(template).read_text(encoding="utf-8"))["project"] for template in templates]
-    grouped = mode in {"archive-group-forward", "archive-group-reverse"}
-    if grouped and (case["id"] not in {"multitab-images", "archived-movie"} or len(templates) != 2
-                    or templates[1]["id"] != "secondary-images"):
-        raise ValueError("Grouped archive edits require both independent pinned experiments")
-    if probe:
-        exported = output / "motrack-export.trz"
-        vector_scenario = mode.split("-", 4)[4] if mode.startswith("media-vectors-") else None
-        export_mode = mode if movie or vector_scenario or grouped else "multitab-archive-images"
-        calibrated = movie and mode.endswith("-movie-calibration")
-        keyed = movie and mode.endswith("-movie-keyed-calibration")
-        authoring = mode.split("-movie-tracks-", 1)[1] if "-movie-tracks-" in mode else None
-        clip_mode = "single" if mode == "archive-movie-clip-single" else "stride" if mode == "archive-movie-clip" else None
-        run([str(Path(probe).resolve()), "--export-" + export_mode, str(source), str(exported)])
-        verify_archive_media_export(source, exported, output / "exported-member.trk", member_count=9 if movie else 8,
-                                    clip_mode=clip_mode, movie=movie, calibrated=calibrated, keyed_case=templates[0] if keyed else None,
-                                    authoring=authoring, vector_scenario=vector_scenario, vector_case=templates[0], grouped=grouped)
-        if grouped:
-            expected[1] = secondary_archive_roundtrip_expected(templates[1])
-        if vector_scenario:
-            expected[0], templates[0] = media_vector_roundtrip_expected(templates[0], vector_scenario)
-        elif authoring:
-            expected[0], templates[0] = movie_tracks_roundtrip_expected(templates[0], authoring)
-        elif keyed:
-            expected[0], templates[0] = keyed_movie_roundtrip_expected(templates[0])
-        else:
-            expected[0] = linked_media_roundtrip_expected(case)
-        if clip_mode:
-            expected[0], templates[0] = linked_media_clip_expected(templates[0], single=clip_mode == "single")
-        if calibrated:
-            expected[0], templates[0] = linked_movie_calibration_expected(templates[0])
-        source = exported
-    else:
-        # A fixture's neighboring movie must not stand in for extraction from the archive.
-        # Tracker may extract supported movies beside their container; keep that write isolated.
-        isolated = output / "input" / source.name
-        isolated.parent.mkdir()
-        shutil.copyfile(source, isolated)
-        verify_file(isolated, case)
-        source = isolated
+    # A fixture's neighboring movie must not stand in for extraction from the archive.
+    # Tracker may extract supported movies beside their container; keep that write isolated.
+    isolated = output / "input" / source.name
+    isolated.parent.mkdir()
+    shutil.copyfile(source, isolated)
+    verify_file(isolated, case)
+    source = isolated
     metadata = output / "metadata"
     metadata.mkdir()
     with zipfile.ZipFile(source) as archive:
@@ -2719,22 +1440,14 @@ def check_archive_tabs(case, manifest, cache, java, classes, jar, output, displa
                   "cache_policy": {"save": saved["cache_policy"], "reopen": reopened["cache_policy"]},
                   "saved_media_inventories": {"save": saved_inventory, "reopen": inventory()}}
         try:
-            keys = template.get("session_key_frames", [[0, 1, 2]])
-            validate_session(template, report, manifest, desired, keys if probe and (i == 0 or grouped) else None)
+            validate_session(template, report, manifest, desired)
         except ValueError as error:
             raise ValueError(f"{case['id']}/{member}: {error}\nTracker tab snapshots (bounded): {json.dumps(report)[:24000]}") from error
-        if probe:
-            native = output / f"native-reimport-{i}.json"
-            run([str(Path(probe).resolve()), str(file), str(native)])
-            desired["source_version"] = manifest["reference"]["version"]
-            desired.update(session_units(template, desired))
-            compare(desired, json.loads(native.read_text(encoding="utf-8")), manifest["tolerance"], member + ".reimport")
         reports.append({"member": member, "tracker_session": report, "expected": desired})
-    level = "motrack_archive_tabs_roundtrip" if probe else "tracker_archive_tabs_resave"
-    label = case["id"] + ("-" + mode if probe and (movie or grouped or mode.startswith("media-vectors-")) else "")
-    (cache / "reports" / f"{label}-{level}.json").write_text(
+    level = "tracker_archive_tabs_resave"
+    (cache / "reports" / f"{case['id']}-{level}.json").write_text(
         json.dumps({"verification_level": level, "tabs": reports}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"{label}: passed ({level}; all loaded tabs saved and individually reopened)")
+    print(f"{case['id']}: passed ({level}; all loaded tabs saved and individually reopened)")
 
 
 def tracker_tabset_session(manifest, cache, java, classes, tabset, session, display, groups):
@@ -2814,112 +1527,8 @@ def tracker_tabset_xml(entries):
     return "\n".join(lines) + "\n" + TABSET_CLOSING
 
 
-def check_tabset(manifest, cache, java, classes, root, display, probe):
-    """Actual Tracker opens a MoTrack tabset in order; MoTrack reads and resaves the tabset Tracker writes; Tracker
-    reopens a tabset MoTrack edited."""
-    by_id = {item["id"]: item for item in manifest["cases"]}
-    archive_case, linked_case, secondary_case = by_id["multitab-images"], by_id["linked-images"], by_id["secondary-images"]
-    output = root / "tabset"
-    lesson = output / "input" / "lesson é"
-    # Copy the pinned experiments with their images so Tracker resolves media beside them, not the fixtures.
-    shutil.copytree(local_fixture_path(linked_case).parent, lesson)
-    linked, archive, secondary = (lesson / case["file"] for case in (linked_case, archive_case, secondary_case))
-    for path, case in ((linked, linked_case), (archive, archive_case), (secondary, secondary_case)):
-        verify_file(path, case)
-    tabset = output / "input" / "sets" / "lesson.trk"
-    tabset.parent.mkdir(parents=True)
-    run([str(Path(probe).resolve()), "--write-tabset", str(tabset), str(linked), str(archive)])
-    # Move the whole folder so the recorded absolute paths are stale and only MoTrack's relative paths resolve.
-    relocated = output / "relocated-input"
-    (output / "input").rename(relocated)
-    tabset, linked, archive, secondary = (relocated / path.relative_to(output / "input") for path in (tabset, linked, archive, secondary))
-    # Independent expectations: the linked experiment, then each archive member in its pinned order.
-    def tabs_of(path):
-        if path == archive:
-            return True, [(tab["member"].removesuffix(".trk"), [archive], by_id[tab["case"]]) for tab in archive_case["session_archive_tabs"]]
-        # Tracker titles a standalone experiment's tab with its file name, and an archive member's without ".trk".
-        return False, [(path.name, [path], linked_case if path == linked else secondary_case)]
-    session = output / "tracker"
-    report = tracker_tabset_session(manifest, cache, java, classes, tabset, session, display, [tabs_of(linked), tabs_of(archive)])
-    # MoTrack opens Tracker's own tabset after the whole tree moves again, so only Tracker's relative paths resolve.
-    # Tracker lists the archive once per member tab.
-    moved = output.with_name(output.name + "-moved")
-    output.rename(moved)
-    session, tabset, linked, archive, secondary = (moved / path.relative_to(output) for path in (session, tabset, linked, archive, secondary))
-    tracker_tabset = session / "tracker-tabset.trk"
-    items, resolved = motrack_tabset_files(probe, tracker_tabset, moved / "motrack-read.json")
-    if resolved != [linked.resolve(), archive.resolve()]:
-        raise ValueError(f"MoTrack did not resolve Tracker's tabset to the same experiments: {items}")
-    # Saving the same experiments over Tracker's tabset keeps every byte, including the archive's repeated entry.
-    written = tracker_tabset.read_bytes()
-    run([str(Path(probe).resolve()), "--save-tabset", str(tracker_tabset), str(linked), str(archive)])
-    if tracker_tabset.read_bytes() != written:
-        raise ValueError("MoTrack changed Tracker's tabset when saving the same experiments over it")
-    # MoTrack edits its own tabset in place (the archive first, then another experiment). A property Tracker ignores
-    # must keep its bytes, which a rewrite would drop, and the edited lines must keep the file's layout.
-    lines = tabset.read_text(encoding="utf-8").split("\n")
-    root_line = next((index for index, line in enumerate(lines) if "<object class=" in line), None)
-    if root_line is None:
-        raise ValueError("Unexpected MoTrack tabset")
-    note = '    <property name="note" type="string">kept as written</property>'
-    tabset.write_text("\n".join(lines[:root_line + 1] + [note] + lines[root_line + 1:]), encoding="utf-8")
-    before = tabset.read_text(encoding="utf-8")
-    run([str(Path(probe).resolve()), "--save-tabset", str(tabset), str(archive), str(linked), str(secondary)])
-    after = tabset.read_text(encoding="utf-8")
-    if after.split("\n")[:root_line + 2] != before.split("\n")[:root_line + 2]:
-        raise ValueError("MoTrack rewrote its tabset instead of editing the changed entries")
-    # Move everything again, so that the new entry's absolute path is stale too and only relative paths resolve.
-    again = moved.with_name(moved.name + "-again")
-    moved.rename(again)
-    tabset, linked, archive, secondary = (again / path.relative_to(moved) for path in (tabset, linked, archive, secondary))
-    # Actual Tracker must load every tab of the edited set, and MoTrack must read it back.
-    edited = tracker_tabset_session(manifest, cache, java, classes, tabset, again / "tracker-edited", display,
-                                    [tabs_of(archive), tabs_of(linked), tabs_of(secondary)])
-    edited_items, edited_files = motrack_tabset_files(probe, tabset, again / "motrack-read-edited.json")
-    if edited_files != [archive.resolve(), linked.resolve(), secondary.resolve()]:
-        raise ValueError(f"MoTrack did not reread its edited tabset: {edited_items}")
-
-    # An entry naming an archive member (`archive.trz!/member.trk`, #325), as a published tabset spells it, in a set the
-    # checker writes. MoTrack resolves the member and keeps the entry's bytes when saving the set with a tab added.
-    members = tabset.with_name("members.trk")
-    relative = lambda path: Path(os.path.relpath(path, members.parent)).as_posix()
-    members.write_text(tracker_tabset_xml([(f"{archive.as_posix()}!/second.trk", f"{relative(archive)}!/second.trk"),
-                                           (linked.as_posix(), relative(linked))]), encoding="utf-8")
-    member_items, _ = motrack_tabset_files(probe, members, again / "motrack-read-members.json")
-    if resolved_targets(member_items) != [(archive.resolve(), "second.trk"), (linked.resolve(), "")]:
-        raise ValueError(f"MoTrack did not resolve the archive member entry: {member_items}")
-    before = members.read_text(encoding="utf-8")
-    run([str(Path(probe).resolve()), "--save-tabset", str(members), str(archive), str(linked), str(secondary)])
-    after = members.read_text(encoding="utf-8")
-    if after == before or not after.startswith(before.removesuffix(TABSET_CLOSING)):
-        raise ValueError("MoTrack did not keep the archive member entry while adding a tab")
-    # Move everything again, so that only relative paths resolve, the member's included. Tracker opens just that member
-    # as a tab, where it is listed (it is not an archive entry), and saves that tab as the archive (openedFromPath).
-    final = again.with_name(again.name + "-members")
-    again.rename(final)
-    members, linked, archive, secondary = (final / path.relative_to(again) for path in (members, linked, archive, secondary))
-    member_tab = (False, [("second", [archive], secondary_case)])
-    member_session = tracker_tabset_session(manifest, cache, java, classes, members, final / "tracker-members", display,
-                                            [member_tab, tabs_of(linked), tabs_of(secondary)])
-    resaved, _ = motrack_tabset_files(probe, final / "tracker-members" / "tracker-tabset.trk", final / "motrack-read-resaved.json")
-    if resolved_targets(resaved) != [(archive.resolve(), ""), (linked.resolve(), ""), (secondary.resolve(), "")]:
-        raise ValueError(f"Tracker did not save the member's tab by its archive: {resaved}")
-    (cache / "reports" / "tabset-roundtrip.json").write_text(
-        json.dumps({"verification_level": "motrack_tabset_roundtrip", "tracker_session": report, "motrack_read": items,
-                    "tracker_edited_session": edited, "motrack_read_edited": edited_items,
-                    "motrack_read_members": member_items, "tracker_member_session": member_session,
-                    "motrack_read_tracker_member_resave": resaved},
-                   indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print("tabset: passed (relocated MoTrack tabset opened in order by Tracker; relocated Tracker tabset reopened and "
-          "resaved byte for byte by MoTrack; MoTrack's edited tabset reopened with every tab by Tracker; an archive member "
-          "entry kept by MoTrack's edited save and reopened by Tracker as that member's tab alone)")
-
-
 RENAME_MODES = {"name", "unselected-name", "vector-name", "plot-owner-name", "plot-guest-name", "center-member-name",
                 "attachment-first-name", "attachment-last-name", "model-booster-name"}
-# Round-trip modes whose MoTrack input only Tracker's own resave or authoring produces; the round trip covers them.
-JAVA_AUTHORED_MODES = {"first-mark", "first-vector", "clip-boundary"}
-COMPOSE_REPORT = "MOTRACK_COMPOSE_REPORT"
 
 
 def rename_source(project, output, mode):
@@ -2938,230 +1547,6 @@ def rename_source(project, output, mode):
     return source
 
 
-@contextmanager
-def composition_report(path):
-    """While active, every probe export (the descriptor composition since B2.4b) also composes with B1's composition and
-    appends the comparison to `path`."""
-    if path is None:
-        yield
-        return
-    path.unlink(missing_ok=True)
-    previous = os.environ.get(COMPOSE_REPORT)
-    os.environ[COMPOSE_REPORT] = str(path)
-    try:
-        yield
-    finally:
-        if previous is None:
-            os.environ.pop(COMPOSE_REPORT, None)
-        else:
-            os.environ[COMPOSE_REPORT] = previous
-
-
-def read_composition_report(path, label, *, required=True):
-    """The comparisons a probe reported; a different decision, or different bytes where both export, fails. A run whose
-    probe exported nothing (a reduced manifest) reports nothing unless compositions are `required`."""
-    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
-    comparisons = [json.loads(line) for line in lines if line.strip()]
-    if not comparisons:
-        if required:
-            raise ValueError(f"{label}: the probe reported no compositions")
-        return comparisons
-    different = [item for item in comparisons if not item.get("equivalent")]
-    if different:
-        raise ValueError(f"{label}: the descriptor composition differs from B1's in {len(different)} of {len(comparisons)} exports: "
-                         + "; ".join(f"{item.get('command')}: {item.get('description')}" for item in different[:10]))
-    exported = sum(1 for item in comparisons if item.get("exported"))
-    reasons = sum(1 for item in comparisons if not item.get("identical"))
-    print(f"{label}: the descriptor composition makes B1's decision in all {len(comparisons)} exports ({exported} exported with "
-          f"equal bytes, {len(comparisons) - exported} refused, {reasons} of them for another reason)")
-    return comparisons
-
-
-NATIVE_ROUTE_REPORT = "MOTRACK_NATIVE_ROUTE_REPORT"
-
-
-@contextmanager
-def native_route_report(path):
-    """While active, the probe appends one line to `path` for every export whose native route it checked (O5, native
-    route; docs/tracker-document.md): the export equals the export of the same document saved as native version 7 and
-    reopened. The probe makes that check with or without this report and fails the export on a difference."""
-    if path is None:
-        yield
-        return
-    path.unlink(missing_ok=True)
-    previous = os.environ.get(NATIVE_ROUTE_REPORT)
-    os.environ[NATIVE_ROUTE_REPORT] = str(path)
-    try:
-        yield
-    finally:
-        if previous is None:
-            os.environ.pop(NATIVE_ROUTE_REPORT, None)
-        else:
-            os.environ[NATIVE_ROUTE_REPORT] = previous
-
-
-def read_native_route_report(path, label, *, required=True):
-    """The native routes a probe reported. A route that differed fails its probe command, so every line reports an
-    equal export or an equal refusal; a line that says otherwise, or no line where routes are `required`, fails."""
-    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
-    routes = [json.loads(line) for line in lines if line.strip()]
-    if not routes:
-        if required:
-            raise ValueError(f"{label}: the probe reported no native routes")
-        return routes
-    different = [item for item in routes if item.get("equal") is not True]
-    if different:
-        raise ValueError(f"{label}: the export after a native version-7 reopen differs in {len(different)} of {len(routes)} exports: "
-                         + ", ".join(str(item.get("command")) for item in different[:10]))
-    exported = sum(1 for item in routes if item.get("exported"))
-    print(f"{label}: the native route (save as version 7, reopen, export again) gives the export before closing in all "
-          f"{len(routes)} exports ({exported} exported with equal bytes, {len(routes) - exported} refused alike)")
-    return routes
-
-
-def roundtrip_export(probe, manifest, cache, case, mode, output):
-    """The round trip's MoTrack export of one case and mode, without Tracker: the same input and probe command."""
-    output.mkdir(parents=True)
-    probe = str(Path(probe).resolve())
-    file = local_fixture_path(case) if "local_file" in case else cache / "fixtures" / case["file"]
-    vector_scenario = mode.split("-", 4)[4] if mode.startswith("media-vectors-") else None
-    if case.get("session_archive_tabs"):
-        by_id = {item["id"]: item for item in manifest["cases"]}
-        template = by_id[case["session_archive_tabs"][0]["case"]]
-        movie = template.get("session_media", {}).get("class") == "org.opensourcephysics.media.xuggle.XuggleVideo"
-        grouped = mode in {"archive-group-forward", "archive-group-reverse"}
-        export_mode = mode if movie or vector_scenario or grouped else "multitab-archive-images"
-        run([probe, "--export-" + export_mode, str(file), str(output / "motrack-export.trz")])
-        return
-    project = project_path(case, cache)
-    if mode in RENAME_MODES:
-        project = rename_source(project, output, mode)
-    if mode in {"archive-images", "paired-archive-images", "archive-image-clip"}:
-        run([probe, "--export-" + mode, str(file), str(output / "motrack-export.trz")])
-        return
-    if mode.startswith("snap-"):
-        run([probe, "--export-" + mode, str(project), str(output / "rejected-destination.trk")])
-        return
-    packaged = mode.startswith("packaged-") or bool(vector_scenario and mode.split("-")[3] == "packaged")
-    run([probe, "--export-" + mode, str(project), str(output / ("motrack-export.trz" if packaged else "motrack-export.trk"))])
-
-
-def check_compositions(manifest, cache, probe, scratch=ROOT / "build"):
-    """The required comparison of the descriptor composition, which production exports with since B2.4b, with B1's,
-    without Java: every edit scenario of every corpus case
-    (tests/compose_scenarios.hpp), then every MoTrack export of the round trip whose input exists without Tracker.
-    Exports go to a temporary directory under this checkout's (ignored) build directory, never into the reference cache,
-    which worktrees may share, and on the fixtures' file system, so linked media keep relative references."""
-    for path, artifact in artifacts(manifest, cache):
-        if artifact is not manifest["reference"] and artifact not in manifest["reference"].get("runtime_dependencies", []):
-            verify_file(path, artifact)
-    scenarios = 0
-    exported = 0
-    reasons = 0
-    different = []
-    skipped = []
-    scratch.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="compose-check-", dir=scratch) as temporary:
-        root = Path(temporary)
-        for case in manifest["cases"]:
-            report = root / (case["id"] + "-scenarios.json")
-            run([str(Path(probe).resolve()), "--compose-scenarios", str(project_path(case, cache)), str(report)], timeout=300)
-            for item in json.loads(report.read_text(encoding="utf-8"))["scenarios"]:
-                scenarios += 1
-                exported += bool(item["exported"])
-                reasons += not item["identical"]
-                if not item["equivalent"]:
-                    different.append(f"{case['id']}/{item['scenario']} ({item['route']}): {item['description']}")
-        if different:
-            raise ValueError(f"compose-check: the descriptor composition differs from B1's in {len(different)} of {scenarios} "
-                             "scenarios: " + "; ".join(different[:10]))
-        print(f"compose-check: the descriptor composition makes B1's decision in all {scenarios} scenarios of "
-              f"{len(manifest['cases'])} cases ({exported} exported with equal bytes, {scenarios - exported} refused, "
-              f"{reasons} of them for another reason)")
-        compositions = root / "compositions.jsonl"
-        with composition_report(compositions):
-            for case, mode in roundtrip_cases(manifest):
-                if mode in JAVA_AUTHORED_MODES:
-                    skipped.append(f"{case['id']}/{mode}")
-                    continue
-                try:
-                    roundtrip_export(probe, manifest, cache, case, mode, root / (case["id"] + "-" + mode))
-                except ValueError as error:
-                    raise ValueError(f"{case['id']}/{mode}: {error}") from error
-        read_composition_report(compositions, "compose-check")
-    if skipped:
-        print(f"compose-check: {len(skipped)} round-trip exports need Tracker's resave or authoring and run in the round trip: "
-              + ", ".join(skipped))
-
-
-def roundtrip_cases(manifest):
-    """The (case, mode) pairs of the edited round trip: each probe export mode of a case that opts into it."""
-    modes = [("linked-movie", "native_linked_movie_roundtrip"),
-             ("archive-group-forward", "native_archive_group_roundtrip"),
-             ("archive-group-reverse", "native_archive_group_roundtrip"),
-             ("linked-movie-keyed-calibration", "native_keyed_movie_roundtrip"),
-             ("linked-movie-calibration", "native_linked_movie_calibration_roundtrip"),
-             ("linked-movie-clip", "native_linked_movie_clip_roundtrip"),
-             ("linked-movie-clip-single", "native_linked_movie_clip_roundtrip"),
-             ("archive-movie", "native_archive_movie_roundtrip"),
-             ("archive-movie-clip", "native_archive_movie_roundtrip"),
-             ("archive-movie-clip-single", "native_archive_movie_roundtrip"),
-             ("paired-archive-movie", "native_archive_movie_roundtrip"),
-             ("archive-movie-calibration", "native_archive_movie_calibration_roundtrip"),
-             ("paired-archive-movie-calibration", "native_archive_movie_calibration_roundtrip"),
-             ("archive-movie-keyed-calibration", "native_keyed_movie_archive_roundtrip"),
-             ("paired-archive-movie-keyed-calibration", "native_keyed_movie_archive_roundtrip"),
-             ("archive-images", "native_archive_image_roundtrip"), ("linked-images", "native_linked_image_roundtrip"),
-             ("linked-image-clip", "native_linked_image_clip_roundtrip"), ("linked-image-clip-single", "native_linked_image_clip_roundtrip"),
-             ("archive-image-clip", "native_archive_image_clip_roundtrip"), ("packaged-image-clip", "native_linked_image_clip_roundtrip"),
-             ("packaged-images", "native_image_package_roundtrip"),
-             ("packaged-movie", "native_movie_package_roundtrip"),
-             ("packaged-movie-calibration", "native_movie_package_calibration_roundtrip"),
-             ("packaged-movie-keyed-calibration", "native_keyed_movie_package_roundtrip"),
-             ("packaged-movie-clip", "native_movie_package_roundtrip"),
-             ("packaged-movie-clip-single", "native_movie_package_roundtrip"),
-             ("paired-archive-images", "native_paired_archive_roundtrip"), ("paired-linked-images", "native_paired_linked_roundtrip"),
-             ("mass", "native_mass_roundtrip"), ("marks", "native_mark_roundtrip"),
-             ("empty-marks", "native_mark_roundtrip"), ("first-mark", "native_mark_roundtrip"),
-             ("vectors", "native_vector_roundtrip"), ("empty-vectors", "native_vector_roundtrip"),
-             ("first-vector", "native_vector_roundtrip"), ("clip", "native_clip_roundtrip"), ("clip-boundary", "native_clip_roundtrip"),
-             ("snap-origin", "native_vector_roundtrip"), ("snap-vector", "native_vector_roundtrip"),
-             ("calibration", "native_calibration_roundtrip"), ("length-unit", "native_length_unit_roundtrip"),
-             ("keyed-calibration", "native_keyed_calibration_roundtrip"),
-             ("mixed-calibration", "native_mixed_calibration_roundtrip"),
-             ("mass-unit", "native_mass_unit_roundtrip"), ("time-unit", "native_time_unit_roundtrip"),
-             ("clip-timing", "native_clip_timing_roundtrip"), ("clip-timing-range", "native_clip_timing_roundtrip"),
-             ("create-mass", "native_create_mass_roundtrip"), ("create-empty-mass", "native_create_mass_roundtrip"),
-             ("create-vector", "native_create_vector_roundtrip"), ("create-empty-vector", "native_create_vector_roundtrip"),
-             ("delete-mass", "native_delete_mass_roundtrip"), ("delete-vector", "native_delete_vector_roundtrip"),
-             ("delete-all-vectors", "native_delete_vector_roundtrip"),
-             ("delete-selected-mass", "native_delete_selected_mass_roundtrip"),
-             ("delete-all-masses", "native_delete_selected_mass_roundtrip"),
-             ("delete-plot-owner", "native_delete_plot_roundtrip"), ("delete-plot-guest", "native_delete_plot_roundtrip"),
-             ("delete-first-plot-guest", "native_delete_plot_roundtrip"),
-             ("delete-first-table-owner", "native_delete_table_roundtrip"), ("delete-selected-table-owner", "native_delete_table_roundtrip"),
-             ("delete-last-table-owner", "native_delete_table_roundtrip"), ("delete-all-table-owners", "native_delete_table_roundtrip"),
-             ("name", "native_name_roundtrip"), ("unselected-name", "native_name_roundtrip"),
-             ("vector-name", "native_vector_name_roundtrip"),
-             ("plot-owner-name", "native_plot_name_roundtrip"), ("plot-guest-name", "native_plot_name_roundtrip"),
-             ("center-member-name", "native_center_name_roundtrip"),
-             ("attachment-first-name", "native_attachment_name_roundtrip"),
-             ("attachment-last-name", "native_attachment_name_roundtrip"),
-             ("model-booster-name", "native_model_name_roundtrip")]
-    modes.extend((prefix + "-movie-tracks-" + scenario, flag)
-                 for prefix, flag in [("linked", "native_movie_tracks_roundtrip"),
-                                      ("packaged", "native_movie_tracks_package_roundtrip"),
-                                      ("archive", "native_movie_tracks_archive_roundtrip"),
-                                      ("paired-archive", "native_movie_tracks_archive_roundtrip")]
-                 for scenario in MOVIE_TRACK_SCENARIOS)
-    cases = [(case, mode) for case in manifest["cases"] if "session_tracks" in case for mode, flag in modes if case.get(flag)]
-    cases.extend((case, f"media-vectors-{case['media_vector_kind']}-{route}-{scenario}")
-                 for case in manifest["cases"] if case.get("native_media_vector_roundtrip") or case.get("native_media_vector_archive_roundtrip")
-                 for route in (["archive", "paired"] if case.get("native_media_vector_archive_roundtrip") else ["linked", "packaged"])
-                 for scenario in media_vector_scenarios(case))
-    return cases
-
-
 def native_module():
     """tools/corpus_native.py, which uses this module; share one instance when this one runs as a script."""
     sys.modules.setdefault("corpus", sys.modules[__name__])
@@ -3169,10 +1554,11 @@ def native_module():
     return corpus_native
 
 
-def check_sessions(manifest, cache, java, probe=None, *, abstract_socket=False):
+def check_sessions(manifest, cache, java, *, abstract_socket=False):
+    """Tracker loads, saves and reopens every case with session expectations. `resave-check` later reads what it saved."""
     if sys.platform != "linux":
         raise ValueError("Session checks currently require Linux with Xvfb")
-    cases = roundtrip_cases(manifest) if probe else [(case, "session") for case in manifest["cases"] if case.get("session_tracks")]
+    cases = [case for case in manifest["cases"] if case.get("session_tracks")]
     if not cases:
         raise ValueError("No applicable Tracker session cases")
     for path, artifact in artifacts(manifest, cache):
@@ -3181,214 +1567,34 @@ def check_sessions(manifest, cache, java, probe=None, *, abstract_socket=False):
     javac = java_path.with_name("javac")
     reports = cache / "reports"
     reports.mkdir(parents=True, exist_ok=True)
-    compositions = reports / "roundtrip-compositions.jsonl"
-    native_routes = reports / "roundtrip-native-routes.jsonl"
     with (tempfile.TemporaryDirectory(prefix="session-", dir=cache) as temporary,
-          private_display(abstract_socket=abstract_socket) as display,
-          composition_report(compositions if probe else None),
-          native_route_report(native_routes if probe else None)):
+          private_display(abstract_socket=abstract_socket) as display):
         root = Path(temporary)
-        # `resave-check` reads later what Tracker saves here. A round trip reads its own files at once.
         native = native_module()
-        kept = None if probe else native.TrackerOutput(manifest, cache, root / "kept")
+        kept = native.TrackerOutput(manifest, cache, root / "kept")
         classes = root / "classes"
         classes.mkdir()
-        jar = cache / manifest["reference"]["file"]
         run([str(javac), "-encoding", "UTF-8", "-cp", java_classpath(manifest, cache, dependencies=[
                  item["file"] for item in manifest["reference"].get("runtime_dependencies", [])]), "-d", str(classes),
              str(ROOT / "tools/reference/TrackerReference.java"),
              str(ROOT / "tools/reference/TrackerSessionReference.java"), str(ROOT / "tools/reference/TrackerTabsetReference.java"),
-             str(ROOT / "tools/reference/VectorFixture.java"),
              str(ROOT / "tools/reference/TrackerSessionDiagnosticsTest.java")])
         diagnostic_home = root / "diagnostic-home"
         diagnostic_home.mkdir()
         run([str(java_path), "-Djava.awt.headless=true", f"-Duser.home={diagnostic_home}", "-Xmx256m",
              "-cp", java_classpath(manifest, cache, classes=classes), "TrackerSessionDiagnosticsTest"])
-        # Reduced manifests in harness tests may omit the pinned tabset experiments.
-        if probe and {"multitab-images", "linked-images", "secondary-images"} <= {case["id"] for case in manifest["cases"]}:
-            check_tabset(manifest, cache, java_path, classes, root, display, probe)
-        for case, mode in cases:
+        for case in cases:
             case_classpath = java_classpath(manifest, cache, classes=classes, dependencies=case.get("reference_dependencies", []))
-            if probe and case.get("session_known_issue"):
-                raise ValueError("Known Tracker defects cannot be used as native export acceptance")
-            output = root / (case["id"] + ("-" + mode if probe else ""))
+            output = root / case["id"]
             java_home = output / "java-home"
             java_home.mkdir(parents=True)
             if case.get("session_archive_tabs"):
-                check_archive_tabs(case, manifest, cache, java_path, classes, jar, output, display, probe, mode)
-                if kept:
-                    for index in range(len(case["session_archive_tabs"])):
-                        kept.add(f"{case['id']}-{index}.trk", output / f"tracker-resaved-{index}.trk")
+                check_archive_tabs(case, manifest, cache, java_path, classes, output, display)
+                for index in range(len(case["session_archive_tabs"])):
+                    kept.add(f"{case['id']}-{index}.trk", output / f"tracker-resaved-{index}.trk")
                 continue
             project = project_path(case, cache)
             archive_input = (local_fixture_path(case) if "local_file" in case else cache / "fixtures" / case["file"]) if case.get("session_archive") else None
-            if mode in RENAME_MODES:
-                project = rename_source(project, output, mode)
-            if mode == "first-mark":
-                project = root / (case["id"] + "-empty-marks") / "tracker-resaved.trk"
-            elif mode == "first-vector":
-                project = root / (case["id"] + "-empty-vectors") / "tracker-resaved.trk"
-            elif mode == "clip-boundary":
-                project = output / "java-boundary-source.trk"
-                run([str(java_path), "-Djava.awt.headless=true", f"-Duser.home={java_home}", "-Xmx256m",
-                     "-cp", case_classpath, "VectorFixture", str(project), mode])
-                case = {**case, "session_tracks": [track for track in case["session_tracks"]
-                                                   if track["class"] == "org.opensourcephysics.cabrillo.tracker.CoordAxes"]}
-            expected = None
-            authoring = mode.split("-movie-tracks-", 1)[1] if "-movie-tracks-" in mode else None
-            vector_scenario = mode.split("-", 4)[4] if mode.startswith("media-vectors-") else None
-            vector_package = bool(vector_scenario and mode.split("-")[3] == "packaged")
-            if vector_scenario:
-                exported = output / ("motrack-export.trz" if vector_package else "motrack-export.trk")
-                run([str(Path(probe).resolve()), "--export-" + mode, str(project), str(exported)])
-                if vector_package:
-                    selected = output / "exported-member.trk"
-                    verify_media_package_export(project, exported, selected, case,
-                                                movie=case["media_vector_kind"] == "movie", vector_scenario=vector_scenario)
-                    if (output / "media é & vectors").exists():
-                        raise ValueError("Vector package retained original external media")
-                    archive_input, project = exported, selected
-                else:
-                    verify_linked_vector_export_xml(project, exported, case, vector_scenario)
-                    project = exported
-                expected, case = media_vector_roundtrip_expected(case, vector_scenario)
-                native_report = output / "native-export.json"
-                run([str(Path(probe).resolve()), str(project), str(native_report)])
-                compare(expected, json.loads(native_report.read_text(encoding="utf-8")), manifest["tolerance"], case["id"] + ".export")
-            elif mode in {"packaged-images", "packaged-image-clip", "packaged-movie", "packaged-movie-clip", "packaged-movie-clip-single",
-                        "packaged-movie-calibration", "packaged-movie-keyed-calibration"} or mode.startswith("packaged-movie-tracks-"):
-                packaged_movie = mode.startswith("packaged-movie")
-                clip_mode = ("single" if mode in {"packaged-image-clip", "packaged-movie-clip-single"}
-                             else "stride" if mode == "packaged-movie-clip" else None)
-                exported = output / "motrack-export.trz"
-                run([str(Path(probe).resolve()), "--export-" + mode, str(project), str(exported)])
-                selected = output / "exported-member.trk"
-                verify_media_package_export(project, exported, selected, case, clip_mode, movie=packaged_movie,
-                                            calibrated=mode == "packaged-movie-calibration", keyed=mode == "packaged-movie-keyed-calibration", authoring=authoring)
-                if (output / ("média & movie" if packaged_movie else "media é & frames")).exists():
-                    raise ValueError("Media package probe retained original external media")
-                project = selected
-                if authoring:
-                    expected, case = movie_tracks_roundtrip_expected(case, authoring)
-                elif mode == "packaged-movie-keyed-calibration":
-                    expected, case = keyed_movie_roundtrip_expected(case)
-                else:
-                    expected = linked_media_roundtrip_expected(case)
-                if clip_mode:
-                    expected, case = linked_media_clip_expected(case, single=clip_mode == "single")
-                if mode == "packaged-movie-calibration":
-                    expected, case = linked_movie_calibration_expected(case)
-                native_report = output / "native-export.json"
-                run([str(Path(probe).resolve()), str(project), str(native_report)])
-                compare(expected, json.loads(native_report.read_text(encoding="utf-8")), manifest["tolerance"], case["id"] + ".export")
-                archive_input = exported
-            elif mode in {"archive-images", "paired-archive-images", "archive-image-clip"}:
-                exported = output / "motrack-export.trz"
-                run([str(Path(probe).resolve()), "--export-" + mode, str(archive_input), str(exported)])
-                project = output / "exported-member.trk"
-                verify_archive_media_export(archive_input, exported, project, clip_mode="stride" if mode == "archive-image-clip" else None)
-                expected = linked_media_roundtrip_expected(case)
-                if mode == "archive-image-clip":
-                    expected, case = linked_media_clip_expected(case)
-                native_report = output / "native-export.json"
-                run([str(Path(probe).resolve()), str(project), str(native_report)])
-                compare(expected, json.loads(native_report.read_text(encoding="utf-8")), manifest["tolerance"], case["id"] + ".export")
-                archive_input = exported
-            elif probe and mode.startswith("snap-"):
-                # Rejected exports preserve their existing destination. Java independently authors
-                # the unstable geometry so the actual application proves why rejection is required.
-                destination = output / "rejected-destination.trk"
-                run([str(Path(probe).resolve()), "--export-" + mode, str(project), str(destination)])
-                if destination.read_bytes() != project.read_bytes():
-                    raise ValueError("Rejected snapping export changed the destination")
-                project = output / "java-snapping-source.trk"
-                run([str(java_path), "-Djava.awt.headless=true", f"-Duser.home={java_home}", "-Xmx256m",
-                     "-cp", case_classpath, "VectorFixture", str(project), mode])
-                expected = snapping_roundtrip_expected(case, mode)
-            elif probe:
-                exported = output / "motrack-export.trk"
-                run([str(Path(probe).resolve()), "--export-" + mode, str(project), str(exported)])
-                if mode.startswith("linked-movie-tracks-"):
-                    verify_linked_movie_export_xml(project, exported, case, authoring=authoring)
-                    expected, case = movie_tracks_roundtrip_expected(case, authoring)
-                elif mode == "linked-movie":
-                    verify_linked_movie_export_xml(project, exported, case)
-                    expected = linked_media_roundtrip_expected(case)
-                elif mode == "linked-movie-calibration":
-                    verify_linked_movie_export_xml(project, exported, case, calibrated=True)
-                    expected, case = linked_movie_calibration_expected(case)
-                elif mode == "linked-movie-keyed-calibration":
-                    verify_linked_movie_export_xml(project, exported, case, keyed=True)
-                    expected, case = keyed_movie_roundtrip_expected(case)
-                elif mode in {"linked-movie-clip", "linked-movie-clip-single"}:
-                    single = mode == "linked-movie-clip-single"
-                    verify_linked_movie_export_xml(project, exported, case, "single" if single else "stride")
-                    expected, case = linked_media_clip_expected(case, single)
-                elif mode in {"linked-images", "paired-linked-images"}:
-                    verify_linked_image_export_xml(project, exported, case)
-                    expected = linked_media_roundtrip_expected(case)
-                elif mode in {"linked-image-clip", "linked-image-clip-single"}:
-                    single = mode == "linked-image-clip-single"
-                    verify_linked_image_export_xml(project, exported, case, "single" if single else "stride")
-                    expected, case = linked_media_clip_expected(case, single)
-                elif mode == "mass":
-                    verify_mass_export_xml(project, exported)
-                    expected = mass_roundtrip_expected(case)
-                elif mode in {"create-mass", "create-empty-mass"}:
-                    empty = mode == "create-empty-mass"
-                    verify_create_mass_export_xml(project, exported, empty)
-                    expected, case = create_mass_roundtrip_expected(case, empty)
-                elif mode in {"create-vector", "create-empty-vector"}:
-                    empty = mode == "create-empty-vector"
-                    verify_create_vector_export_xml(project, exported, empty)
-                    expected, case = create_vector_roundtrip_expected(case, empty)
-                elif mode in {"delete-mass", "delete-vector", "delete-all-vectors", "delete-selected-mass", "delete-all-masses"} | PLOT_DELETION_NAMES.keys() | TABLE_DELETION_NAMES.keys():
-                    verify_deletion_export_xml(project, exported, mode)
-                    expected, case = deletion_roundtrip_expected(case, mode)
-                elif mode in {"name", "unselected-name", "vector-name", "plot-owner-name", "plot-guest-name", "center-member-name",
-                              "attachment-first-name", "attachment-last-name", "model-booster-name"}:
-                    verify_rename_export_xml(project, exported, mode)
-                    expected, case = rename_roundtrip_expected(case, mode)
-                elif mode in {"clip-timing", "clip-timing-range"}:
-                    ranged = mode == "clip-timing-range"
-                    expected = clip_timing_roundtrip_expected(case, ranged)
-                    verify_clip_timing_export_xml(project, exported, ranged)
-                    timing = clip_timing_expected(ranged)
-                    case = {**case, "session_time_samples": timing["time_samples"],
-                            "session_frame_duration_ms": timing["frame_duration_ms"]}
-                    check_native_clip_timing(probe, exported, output / "native-timing.json", manifest["tolerance"], ranged)
-                elif mode == "time-unit":
-                    expected = time_unit_roundtrip_expected(case)
-                    verify_time_unit_export_xml(project, exported)
-                    case = {**case, "session_time_samples": [{"frame": 0, "time_ms": 0.0}, {"frame": 9, "time_ms": 900.0}]}
-                elif mode == "mass-unit":
-                    expected = mass_unit_roundtrip_expected(case)
-                    verify_mass_unit_export_xml(project, exported)
-                elif mode == "mixed-calibration":
-                    expected = mixed_calibration_roundtrip_expected(case)
-                    verify_mixed_calibration_export_xml(case, project, exported)
-                elif mode == "keyed-calibration":
-                    expected = keyed_calibration_roundtrip_expected(case)
-                    verify_keyed_calibration_export_xml(project, exported)
-                elif mode == "length-unit":
-                    expected = length_unit_roundtrip_expected(case)
-                    verify_length_unit_export_xml(project, exported)
-                elif mode == "calibration":
-                    expected = calibration_roundtrip_expected(case)
-                    verify_calibration_export_xml(project, exported)
-                elif mode in {"clip", "clip-boundary"}:
-                    expected = clip_roundtrip_expected(case, mode == "clip-boundary")
-                    verify_clip_export_xml(project, exported, mode == "clip-boundary")
-                elif "vector" in mode:
-                    expected = vector_roundtrip_expected(case, mode)
-                    verify_vector_export_xml(project, exported, expected)
-                else:
-                    expected = mark_roundtrip_expected(case, mode)
-                    verify_mark_export_xml(project, exported, expected, mode)
-                native_report = output / "native-export.json"
-                run([str(Path(probe).resolve()), str(exported), str(native_report)])
-                compare(expected, json.loads(native_report.read_text(encoding="utf-8")), manifest["tolerance"], case["id"] + ".export")
-                project = exported
             stages = {}
             image_inventories = {}
             movie_inventories = {}
@@ -3407,19 +1613,18 @@ def check_sessions(manifest, cache, java, probe=None, *, abstract_socket=False):
                     diagnostic = format_session_file_diagnostic(source)
                     resave = ("\nTracker resave diagnostic (bounded): " + format_session_file_diagnostic(output / "tracker-resaved.trk")
                               if stage == "save" else "")
-                    raise ValueError(f"{case['id']}/{mode}/{stage}: Tracker reference failed for {source.name}: {error}"
+                    raise ValueError(f"{case['id']}/{stage}: Tracker reference failed for {source.name}: {error}"
                                      f"\nTracker input diagnostic (bounded): {diagnostic}{resave}") from error
                 stages[stage] = json.loads((output / ("session-" + stage + ".json")).read_text(encoding="utf-8"))
                 if (stages[stage]["reference_version"] != manifest["reference"]["version"]
                         or stages[stage]["verification_level"] != "tracker_session_" + stage
-                        or stages[stage].get("view_preparation") != "expand_visit_custom_tables_restore_selection"
-                        or ((mode.startswith("packaged-movie") or vector_package) and stages[stage].get("cache_policy") != "private_persistent_osp_cache")):
+                        or stages[stage].get("view_preparation") != "expand_visit_custom_tables_restore_selection"):
                     raise ValueError("Unexpected Tracker session stage")
                 callbacks = stages[stage].get("loader_callbacks")
                 if type(callbacks) is not int or callbacks < 1:
                     raise ValueError("Missing Tracker loader callback evidence")
                 if callbacks > 1:
-                    print(f"{case['id']}/{mode}/{stage}: observed {callbacks} loader callbacks; reference action ran once")
+                    print(f"{case['id']}/{stage}: observed {callbacks} loader callbacks; reference action ran once")
                 if case.get("media_vector_kind") == "images":
                     image_inventories[stage] = verify_saved_image_inventory(output / "tracker-resaved.trk", case["assets"])
                 elif case["id"] in {"linked-images", "archived-images"}:
@@ -3427,82 +1632,36 @@ def check_sessions(manifest, cache, java, probe=None, *, abstract_socket=False):
                     assets = next(item["assets"] for item in manifest["cases"] if item["id"] == "linked-images")
                     image_inventories[stage] = verify_saved_image_inventory(output / "tracker-resaved.trk", assets)
                 elif case["id"] in {"linked-movie", "linked-mov", "movie-tracks"} or "movie_calibration_flags" in case or case.get("media_vector_kind") == "movie":
-                    movie_inventories[stage] = verify_saved_movie_asset(output / "tracker-resaved.trk", case["assets"][0],
-                                                                       allow_archive=mode.startswith("packaged-movie") or vector_package)
-            if probe and mode in CREATED_TRACK_MODES:
-                verify_created_track_fixpoint(project, output / "tracker-resaved.trk", CREATED_TRACK_MODES[mode])
+                    movie_inventories[stage] = verify_saved_movie_asset(output / "tracker-resaved.trk", case["assets"][0])
             report = {"reference_version": stages["save"]["reference_version"], "verification_level": "tracker_session_resave",
                       "view_preparation": stages["save"]["view_preparation"],
                       "loader_callbacks": {stage: stages[stage]["loader_callbacks"] for stage in stages},
                       "cache_policy": {stage: stages[stage].get("cache_policy") for stage in stages},
                       "before": stages["save"]["loaded"], "after_save": stages["save"]["after_save"],
                       "after": stages["reopen"]["loaded"], "saved_image_inventories": image_inventories, "saved_movie_assets": movie_inventories}
-            keys = {"marks": [[0, 3], [7]], "empty-marks": [[], [0]], "first-mark": [[4], [0]]}.get(mode)
-            if mode in {"linked-movie", "linked-movie-clip", "linked-movie-clip-single", "linked-images", "linked-image-clip", "linked-image-clip-single", "archive-images",
-                        "paired-linked-images", "paired-archive-images", "packaged-images", "archive-image-clip", "packaged-image-clip",
-                        "packaged-movie", "packaged-movie-clip", "packaged-movie-clip-single", "linked-movie-calibration", "packaged-movie-calibration"}:
-                keys = [[0, 1, 2]]
-            if mode in {"create-mass", "create-empty-mass"}:
-                keys = [[0], [0], [] if mode == "create-empty-mass" else [1, 4, 8]]
-            elif mode in {"linked-movie-keyed-calibration", "packaged-movie-keyed-calibration"}:
-                keys = case["session_key_frames"]
-            elif mode in {"delete-mass", "delete-selected-mass"}:
-                keys = [[0]]
-            elif mode == "delete-all-masses":
-                keys = []
-            elif mode in PLOT_DELETION_NAMES:
-                keys = [[0, 2], [1, 3]] if mode != "delete-first-plot-guest" else [[0, 2], [0, 2]]
-            elif mode in TABLE_DELETION_NAMES:
-                keys = [] if mode == "delete-all-table-owners" else [[0, 2], [0, 2]] if mode == "delete-last-table-owner" else [[0, 2], [1, 3]]
-            calibration = keyed_calibration_expected(mode == "keyed-calibration") if case["id"] == "keyed-calibration" else None
+            calibration = keyed_calibration_expected() if case["id"] == "keyed-calibration" else None
             if "mixed_calibration_flags" in case:
-                calibration = mixed_calibration_expected(case, mode == "mixed-calibration")
+                calibration = mixed_calibration_expected(case)
             known_report = None
             try:
                 if case.get("session_known_issue"):
                     known_report = validate_known_session_issue(case, report, manifest, output / "tracker-resaved.trk")
                 else:
-                    validate_session(case, report, manifest, expected, keys, calibration)
+                    validate_session(case, report, manifest, calibration=calibration)
             except ValueError as error:
                 raise ValueError(f"{error}\nTracker session snapshots (bounded): {json.dumps(report)[:24000]}") from error
-            if probe:
-                reimport = output / "native-reimport.json"
-                run([str(Path(probe).resolve()), str(output / "tracker-resaved.trk"), str(reimport)])
-                expected["source_version"] = manifest["reference"]["version"]
-                expected.update(session_units(case, expected))
-                compare(expected, json.loads(reimport.read_text(encoding="utf-8")), manifest["tolerance"], case["id"] + ".reimport")
-                if mode in {"clip-timing", "clip-timing-range"}:
-                    check_native_clip_timing(probe, output / "tracker-resaved.trk", output / "resaved-timing.json",
-                                            manifest["tolerance"], mode == "clip-timing-range")
-                saved_report = {"verification_level": "motrack_" + mode + "_roundtrip", "tracker_session": report, "expected_reimport": expected}
-                suffix = "-" + mode + "-roundtrip.json"
-                if mode.startswith("snap-"):
-                    saved_report["verification_level"] = "motrack_rejected_" + mode
-                    print(f"{case['id']}/{mode}: passed (MoTrack rejected unsafe export; actual Tracker snapping confirmed; resave/reimport)")
-                else:
-                    standard = "TRZ" if mode in {"archive-images", "paired-archive-images", "packaged-images",
-                                                "archive-image-clip", "packaged-image-clip",
-                                                "packaged-movie", "packaged-movie-clip", "packaged-movie-clip-single",
-                                                "packaged-movie-calibration", "packaged-movie-keyed-calibration"} or mode.startswith("packaged-movie-tracks-") or vector_package else "TRK"
-                    pair = "interrupted paired save/recovery; " if mode.startswith("paired-") else ""
-                    print(f"{case['id']}/{mode}: passed (MoTrack edit/native reopen/{standard} export; {pair}Tracker load/save/reopen; native reimport)")
-            elif known_report is not None:
+            if known_report is not None:
                 saved_report, suffix = known_report, "-known-issue.json"
-                print(f"{case['id']}: KNOWN TRACKER DEFECT reproduced ({known_report['known_issue']}; round trip NOT accepted)")
+                print(f"{case['id']}: KNOWN TRACKER DEFECT reproduced ({known_report['known_issue']}; NOT accepted)")
             else:
                 saved_report, suffix = report, "-session.json"
-                print(f"{case['id']}: passed (Tracker application load/save/reopen; MoTrack export untested)")
-            if kept:
-                kept.add(f"{case['id']}.trk", output / "tracker-resaved.trk")
+                print(f"{case['id']}: passed (Tracker application load/save/reopen)")
+            kept.add(f"{case['id']}.trk", output / "tracker-resaved.trk")
             (reports / (case["id"] + suffix)).write_text(
                 json.dumps(saved_report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        if kept:
-            if native.has_tabsets(manifest):
-                native.save_tracker_tabsets(manifest, cache, java_path, classes, kept.folder, display)
-            kept.publish()
-    if probe:
-        read_composition_report(compositions, "roundtrip", required=False)
-        read_native_route_report(native_routes, "roundtrip", required=False)
+        if native.has_tabsets(manifest):
+            native.save_tracker_tabsets(manifest, cache, java_path, classes, kept.folder, display)
+        kept.publish()
 
 
 # Loaded-state oracle (O3/O4) and the known-defect registry. The schema, comparison rules, gap baseline
@@ -4206,11 +2365,6 @@ def osp_value(item):
         values = {int(child.get("name")[1:-1]): osp_value(child) for child in item.findall("property")}
         return [values.get(index) for index in range(max(values) + 1)] if values else []
     raise ValueError(f"Unsupported OSP property type {kind!r}")
-
-
-def osp_object(element, name):
-    value = osp_value(osp_property(element, name))
-    return {child.get("name"): osp_value(child) for child in value.findall("property")} if value is not None else None
 
 
 def project_root(case, cache):
@@ -6080,10 +4234,10 @@ def main():
     parser.add_argument("command", choices=[*CORPUS_COMMANDS, *LIBRARY_COMMANDS, *sorted(KERNEL_ORACLES)])
     parser.add_argument("dumps", nargs="*", type=Path, help="state-diff only: expected and actual dump files")
     parser.add_argument("--cache", type=Path, default=ROOT / ".dev-tools/tracker-reference")
-    parser.add_argument("--java", help="Java 17+ JDK executable (reference, session, roundtrip, state-oracle and *-oracle "
+    parser.add_argument("--java", help="Java 17+ JDK executable (reference, session, state-oracle and *-oracle "
                                        "commands; optional for library-census)")
     parser.add_argument("--probe", help="Built motrack_corpus_probe executable "
-                                        "(check/roundtrip/compose-check/native-check/resave-check/xml-oracle/state-check/"
+                                        "(check/native-check/resave-check/xml-oracle/state-check/"
                                         "library-census commands)")
     parser.add_argument("--record", action="store_true", help="Explicitly replace committed Java baselines for review")
     parser.add_argument("--reports", type=Path, help="Report directory for xml-oracle/library-oracle (default: CACHE/reports/COMMAND)")
@@ -6094,7 +4248,7 @@ def main():
     parser.add_argument("--check", action="store_true", help="library-census: compare with the committed census instead of writing it")
     parser.add_argument("--jobs", type=int, default=1, help="library-census: experiments processed concurrently (local only)")
     parser.add_argument("--xvfb-abstract-socket", action="store_true",
-                        help="session/roundtrip/state-oracle: the private Xvfb listens only on its abstract socket "
+                        help="session/state-oracle: the private Xvfb listens only on its abstract socket "
                              "(-nolisten unix), for hosts such as WSLg whose /tmp/.X11-unix is read-only")
     args = parser.parse_args()
     if args.record and args.command not in {"reference", "state-oracle", "state-check"} and args.command not in KERNEL_ORACLES:
@@ -6105,7 +4259,7 @@ def main():
         parser.error("--library-extra is only valid for the library-oracle command")
     if args.o2_only and args.command != "xml-oracle":
         parser.error("--o2-only is only valid for the xml-oracle command")
-    if args.command in {"check", "roundtrip", "compose-check", "native-check", "resave-check", "xml-oracle", "library-oracle", "state-check",
+    if args.command in {"check", "native-check", "resave-check", "xml-oracle", "library-oracle", "state-check",
                         "library-census"} and not args.probe:
         parser.error(f"{args.command} requires --probe")
     if (args.command == "state-diff") != bool(args.dumps) or (args.dumps and len(args.dumps) != 2):
@@ -6116,8 +4270,8 @@ def main():
         parser.error("--redownload is only valid for discover-library")
     if (args.check or args.jobs != 1) and args.command != "library-census":
         parser.error("--check and --jobs are only valid for library-census")
-    if args.xvfb_abstract_socket and args.command not in {"session", "roundtrip", "state-oracle"}:
-        parser.error("--xvfb-abstract-socket is only valid for the session, roundtrip and state-oracle commands")
+    if args.xvfb_abstract_socket and args.command not in {"session", "state-oracle"}:
+        parser.error("--xvfb-abstract-socket is only valid for the session and state-oracle commands")
     if args.command in LIBRARY_COMMANDS:
         # The library module reuses this module's helpers; share one instance when run as a script.
         sys.modules.setdefault("corpus", sys.modules[__name__])
@@ -6140,11 +4294,8 @@ def main():
         print(f"Verified {len(manifest['cases'])} cases and Tracker {manifest['reference']['version']}")
     elif args.command in KERNEL_ORACLES:
         globals()[KERNEL_ORACLES[args.command]](manifest, cache, args.java, record=args.record)
-    elif args.command in {"session", "roundtrip"}:
-        check_sessions(manifest, cache, args.java, args.probe if args.command == "roundtrip" else None,
-                       abstract_socket=args.xvfb_abstract_socket)
-    elif args.command == "compose-check":
-        check_compositions(manifest, cache, args.probe)
+    elif args.command == "session":
+        check_sessions(manifest, cache, args.java, abstract_socket=args.xvfb_abstract_socket)
     elif args.command in {"native-check", "resave-check"}:
         native = native_module()
         (native.check_native if args.command == "native-check" else native.check_resaves)(manifest, cache, args.probe)

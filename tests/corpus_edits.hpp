@@ -8,8 +8,8 @@
 
 #include <cstddef>
 
-/// The edits that `motrack_corpus_probe` applies to the corpus cases, as a user makes them in MoTrack, for its export
-/// commands and for `--native-save`. tools/corpus.py states what each of them has to give, independently of this code.
+/// The edits that `motrack_corpus_probe` applies to the corpus cases, as a user makes them in MoTrack, for
+/// `--native-save`. tools/corpus.py states what each of them has to give, independently of this code.
 namespace motrack::test
 {
 
