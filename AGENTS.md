@@ -69,8 +69,8 @@ add to the merge requirements above and waive none of them.
   no CI. Review critical-path, numerical and file-format changes before opening the PR. Do not push work in
   progress to a branch with an open PR; each push cancels its run and starts another.
 - **Check locally first:** the `dev` workflow, formatting, text checks and clang-tidy on changed files. Model,
-  writer and native-format changes also run `compose-check`, `native-check` and `state-check`, and the Java round
-  trip on Linux.
+  reader and native-format changes also run `native-check` and `state-check`, and on Linux `session` and then
+  `resave-check`.
 - **A green run must still apply to current `main`.** Compare what `main` changed since the merge base with the
   PR. If they share no files, library, CMake target or interface, merge on the existing run. Otherwise merge
   `main` into the branch, build and test the result locally, push once and merge on that run. Do not update an
@@ -108,9 +108,10 @@ add to the merge requirements above and waive none of them.
 - MoTrack opens Tracker files and saves only `.motrack` (maintainer decision of 2026-11-30;
   [rules and order](docs/migration-plan.md#saving-and-tracker-files)). Work saved in MoTrack does not have to open
   in Tracker. Read Tracker files correctly, compare that with Java Tracker, never change the original file, and
-  keep its data, also what MoTrack does not understand, in the `.motrack` file. Do not extend Tracker export. Until
-  the planned steps remove it, it must not lose data, and its checks stay required. Keep each feature that students
-  use until its replacement works.
+  keep its data, also what MoTrack does not understand, in the `.motrack` file. No code has to write Tracker files any
+  more ([decision of 2026-12-13](https://github.com/mgradwohl/MoTrack/issues/470)): do not extend the writers that #470
+  still has to delete, and do not add checks of Tracker output. Saved files do not have to follow Tracker's development;
+  only reading does. Keep every other feature that students use until its replacement works.
 - Follow the [full-port implementation order](docs/migration-plan.md#implementation-order-and-exit-gates)
   and its [architecture](docs/migration-plan.md#architecture). The OSP XMLControl layer (`motrack_osp`) and
   the typed `TrackerDocument` (`motrack_model`) are merged. New model work targets the typed model rather than
