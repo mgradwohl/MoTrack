@@ -146,6 +146,18 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
     m_PlaceNote->setWordWrap(true);
     m_PlaceNote->hide();
     layout->addWidget(m_PlaceNote);
+    m_SpaceNote = new QLabel(this);
+    m_SpaceNote->setObjectName("captureSpaceNote");
+    m_SpaceNote->setWordWrap(true);
+    m_SpaceNote->hide();
+    layout->addWidget(m_SpaceNote);
+    m_UncheckedNote = new QLabel(this);
+    m_UncheckedNote->setObjectName("captureUncheckedNote");
+    m_UncheckedNote->setWordWrap(true);
+    m_UncheckedNote->setTextFormat(Qt::PlainText); // A folder name can look like HTML.
+    m_UncheckedNote->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    m_UncheckedNote->hide();
+    layout->addWidget(m_UncheckedNote);
     m_AskLocation = new QCheckBox(tr("&Ask where to save each recording"), this);
     m_AskLocation->setObjectName("captureAskLocation");
     m_AskLocation->setToolTip(tr("Otherwise each recording is saved in the MoTrack captures folder and opens at once."));
@@ -247,6 +259,8 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
                 }
             });
     m_Search = std::move(search);
+    m_Search.freeSpace = m_Bases.freeSpace;
+    m_Pipeline->setFreeSpace(m_Bases.freeSpace);
     static_cast<void>(findRoot());
     setState(State::Unavailable);
     connect(&m_Searching,
@@ -256,10 +270,12 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
             {
                 if (m_Closed)
                     return; // They are released and found again the next time.
-                for (auto& leftover : *m_Searching.result())
+                const auto found = m_Searching.result();
+                showUnchecked(found->unchecked);
+                for (auto& leftover : found->leftovers)
                     if (!m_Later.contains(leftover.folder->clipPath()))
                         m_Leftovers.push_back(std::move(leftover));
-                m_Searching.result()->clear(); // Their locks are released.
+                found->leftovers.clear(); // Their locks are released.
                 m_LeftoverCount = static_cast<qsizetype>(m_Leftovers.size()) + (m_Leftover ? 1 : 0);
                 offerLeftovers();
                 if (std::exchange(m_SearchAgain, false))
@@ -430,6 +446,16 @@ void CaptureDialog::toggleRecording()
     const bool noteWasShown = !m_PlaceNote->isHidden();
     std::shared_ptr<CaptureFolder> folder;
     auto root = findRoot();
+    const auto isFull = [&]
+    {
+        return m_FreeSpace >= 0 && m_FreeSpace < LEAST_SPACE_TO_START;
+    };
+    const auto sayFull = [&]
+    {
+        m_Status->setText(tr("MoTrack cannot record, because the drive is almost full (%1 left). Make some space on the drive with this "
+                             "folder and try again: %2")
+                              .arg(QLocale().formattedDataSize(m_FreeSpace), QDir::toNativeSeparators(root->folder.path())));
+    };
     const auto make = [&]
     {
         if (auto made = root ? LockedRecording::create(*root) : std::unexpected(FolderProblem::Failed))
@@ -437,19 +463,37 @@ void CaptureDialog::toggleRecording()
     };
     if (root && root->place == RecordingPlace::Own)
     {
-        make();
+        const bool full = isFull();
+        if (!full)
+            make();
         if (!folder)
         {
-            // It passed the check, but MoTrack cannot write to it.
-            auto temporary = temporaryRecordingRoot(m_Bases.temporary);
+            // It passed the check, but perhaps MoTrack cannot write to it. On a full drive, only another one with space helps.
+            auto temporary =
+                full && canMakeFolders(*root) ? std::unexpected(FolderProblem::Failed) : temporaryRecordingRoot(m_Bases.temporary);
+            const auto free = temporary && m_Bases.freeSpace ? m_Bases.freeSpace(temporary->folder.path()) : -1;
+            if (full && (!temporary || (free >= 0 && free < LEAST_SPACE_TO_START)))
+            {
+                sayFull();
+                return;
+            }
             root = temporary ? std::optional(std::move(*temporary)) : std::nullopt;
-            m_PlaceNote->setVisible(root.has_value());
+            showRoot(root ? &*root : nullptr);
         }
     }
     if (root && root->place == RecordingPlace::Temporary)
     {
         if (!noteWasShown)
-            return; // The place has changed. The student reads the note first, and clicks again.
+        {
+            // The place has changed. The student reads the note first, and clicks again.
+            m_Status->clear(); // It can be about the other place.
+            return;
+        }
+        if (isFull())
+        {
+            sayFull();
+            return;
+        }
         make();
     }
     if (!root || !folder)
@@ -484,6 +528,9 @@ void CaptureDialog::recordingFinished(const CaptureResult& result)
     if (result.sizeChanged)
         m_Summary +=
             QLatin1Char('\n') + tr("The camera changed its frame size, so the recording ended at the last frame of the original size.");
+    else if (result.driveFull)
+        m_Summary +=
+            QLatin1Char('\n') + tr("The recording ended because the drive was almost full. It contains every frame recorded up to then.");
     else if (!m_CameraActive)
         m_Summary += QLatin1Char('\n') + tr("The camera stopped during the recording; the clip ends at its last frame.");
     if (m_AskLocation->isChecked() && !m_CloseAfterSave)
@@ -712,13 +759,40 @@ void CaptureDialog::searchLeftovers()
         {
             search.now = QDateTime::currentDateTimeUtc();
             const auto roots = existingRecordingRoots(bases);
-            auto found = std::make_shared<std::vector<RecordingLeftover>>();
+            auto found = std::make_shared<Found>();
             for (auto& [folder, place] : failed)
                 if (auto leftover = examineFailedRecording(std::move(folder), place, roots, *cancelled, search))
-                    found->push_back(std::move(*leftover));
-            std::ranges::move(findRecordingLeftovers(roots, *cancelled, search), std::back_inserter(*found));
+                    found->leftovers.push_back(std::move(*leftover));
+            std::ranges::move(findRecordingLeftovers(roots, *cancelled, search, &found->unchecked), std::back_inserter(found->leftovers));
             return found;
         }));
+}
+
+void CaptureDialog::showUnchecked(const UncheckedRecordings& unchecked)
+{
+    const auto count = static_cast<int>(unchecked.folders.size());
+    m_UncheckedNote->setVisible(count > 0);
+    if (count == 0)
+        return;
+    QStringList places = unchecked.folders;
+    if (count > 1)
+    {
+        for (auto& place : places)
+            place = QFileInfo(place).path();
+        places.removeDuplicates();
+    }
+    for (auto& place : places)
+        place = QDir::toNativeSeparators(place);
+    const auto text = unchecked.driveFull
+                          ? tr("MoTrack cannot check %n earlier recording(s), because the drive is full. Nothing was changed. "
+                               "Make some space and open this window again. Folder: %1",
+                               nullptr,
+                               count)
+                          : tr("MoTrack cannot check %n earlier recording(s) now. Nothing was changed. It tries again each time "
+                               "this window opens. Folder: %1",
+                               nullptr,
+                               count);
+    m_UncheckedNote->setText(text.arg(places.join(QStringLiteral(", "))));
 }
 
 void CaptureDialog::offerLeftovers()
@@ -1048,8 +1122,23 @@ void CaptureDialog::removeRecording()
 std::optional<RecordingRoot> CaptureDialog::findRoot()
 {
     auto root = recordingRoot(m_Bases);
-    m_PlaceNote->setVisible(root && root->place == RecordingPlace::Temporary);
+    showRoot(root ? &*root : nullptr);
     return root ? std::optional(std::move(*root)) : std::nullopt;
+}
+
+void CaptureDialog::showRoot(const RecordingRoot* root)
+{
+    m_PlaceNote->setVisible(root && root->place == RecordingPlace::Temporary);
+    m_FreeSpace = root && m_Bases.freeSpace ? m_Bases.freeSpace(root->folder.path()) : -1;
+    constexpr qint64 LITTLE = qint64{1} << 30;
+    m_SpaceNote->setVisible(m_FreeSpace >= 0 && m_FreeSpace < LITTLE);
+    const auto note =
+        m_FreeSpace < LEAST_SPACE_TO_START
+            ? tr("The drive where MoTrack records is almost full (%1 left). Make some space before you record.")
+        : m_FreeSpace < VERY_LITTLE_SPACE
+            ? tr("There is very little space left on the drive where MoTrack records (%1). You can only make a short recording.")
+            : tr("There is little space left on the drive where MoTrack records (%1). A long recording may end early.");
+    m_SpaceNote->setText(note.arg(QLocale().formattedDataSize(std::max<qint64>(m_FreeSpace, 0))));
 }
 
 bool CaptureDialog::hasUnsavedRecording() const

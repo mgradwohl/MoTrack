@@ -103,6 +103,8 @@ class ReplacementCalls
     virtual void takeRights(QFile& file, QFile& old) = 0;
     /// Writes the file to the drive.
     [[nodiscard]] virtual CallAnswer sync(QFile& file) = 0;
+    /// Sets space aside for an empty file without writing it. `NotSupported` if the drive cannot do that.
+    [[nodiscard]] virtual CallAnswer allocate(QFile& file, qint64 size) = 0;
     /// `Rename`. The file stays open.
     [[nodiscard]] virtual CallAnswer rename(QFile& file, const QString& from, const QString& to, IfExists exists) = 0;
     /// Whether this system has the ways `PlainRename` and `ByName`.
@@ -126,6 +128,9 @@ class ReplacementCalls
     /// Writes the names in a folder to the drive.
     [[nodiscard]] virtual CallAnswer syncFolder(const QString& path) = 0;
 };
+
+/// Whether `error` of a call says that the drive, or the part of it that this user may use, is full.
+[[nodiscard]] bool isFullDrive(int error);
 
 /// The calls of this system. They have no state.
 [[nodiscard]] ReplacementCalls& systemReplacementCalls();

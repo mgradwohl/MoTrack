@@ -98,7 +98,25 @@ the next time the window opens. If writing a recording fails, what was written s
 confirmed, MoTrack shows where it was being saved.
 
 A recording is left alone, without a question, if another MoTrack has it, if its folder or lock cannot be checked, if its state is
-from a newer version, or, without a lock file and a finished state, until it has not changed for 24 hours.
+from a newer version, or, without a lock file and a finished state, until it has not changed for 24 hours. The window says so and
+names the folder if the drive is full (less than 64 KB), because no lock file can be written then, and if a lock cannot be checked.
+
+### A full drive
+
+An unfinished movie usually cannot be opened, so MoTrack finishes it while there is still space
+([#475](https://github.com/mgradwohl/MoTrack/issues/475)):
+
+- **Before a recording:** below 1 GB of free space, the window says that a long recording may end early, and below 300 MB, that only a
+  short one is possible. Below 200 MB, no recording starts, and the window names the folder and the free space.
+- **During a recording,** MoTrack checks the free space about once a second, and ends the recording below 150 MB. The reserve (see
+  below) counts as free space. So each recording can have at least 50 MB, if no other program fills the drive. The window says
+  why. The recording is finished and saved as usual, with every frame recorded up to then.
+- **If the drive gets full anyway,** for example because of a quota or another program, MoTrack uses its reserve: 64 MB that it sets
+  aside in the recording's folder before the first frame. When a write fails, it deletes the reserve, writes the same data again and
+  finishes the movie. The reserve has to hold the few frames that are still being encoded, and the index with about 12 bytes for each
+  frame (measured).
+
+If that fails too, what was written so far is kept and [offered](#leftovers), but it can usually not be opened.
 
 ### Limits
 
@@ -106,8 +124,11 @@ from a newer version, or, without a lock file and a finished state, until it has
 - **Unsaved recordings use space** until someone saves or discards them, and backups can include them.
 - **A crash directly after a file was moved:** MoTrack then has no copy to compare, so it says that it could not confirm the save,
   even if it worked. The same happens if the student changed the saved file.
-- **An unfinished movie usually cannot be opened,** for example after a power failure. A full disk during a recording is
-  [#475](https://github.com/mgradwohl/MoTrack/issues/475).
+- **An unfinished movie usually cannot be opened,** for example after a power failure.
+- **The check of the free space can wait for a slow drive.** During a recording, frames can be dropped then. They are counted as usual.
+  When the window opens or a recording starts, the window can wait for it too.
+- **The free space does not always tell the truth.** It may not know about quotas, and some drives do not report it. Some drives cannot
+  set a reserve aside. Others, such as those with snapshots (APFS, Btrfs, ZFS), may not give its space back at once.
 - **Between the last check and the deletion, another program can still change files** on Linux and macOS, where files are deleted by
   name. On Windows, MoTrack holds a saved copy so that nobody else can change it. A file that was moved or linked instead has the
   same content under its new name, and is not held.
@@ -121,7 +142,10 @@ from a newer version, or, without a lock file and a finished state, until it has
   an old "recording" also cannot be removed, a finished movie that can no longer be opened counts as never finished.
 - **Where folders cannot be locked,** such as on some network drives, MoTrack removes less on its own. Recordings from another
   computer with the same home folder are not offered, because their lock cannot be checked.
-- **A damaged lock that cannot be repaired** hides its recording. It is still in the recordings folder.
+- **A damaged lock that cannot be repaired** hides its recording. The window names its folder.
+- **On a full drive (less than 64 KB), earlier recordings are only named.** Until there is space, MoTrack neither offers them nor frees
+  the space that it could, such as the reserve of a recording that crashed. If the drive also cannot lock folders, the window can
+  name a recording that another MoTrack is using.
 - **On a shared account,** the next student is offered the recordings of earlier ones: time, length and size, but no picture.
 
 Paths can contain a student's name, so they are shown only in the window, never in logs.

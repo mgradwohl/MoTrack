@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -95,16 +96,23 @@ struct RecordingRoot
 /// Uses a valid `motrack-recordings-*` in `temporaryFolder` again, or makes one.
 [[nodiscard]] std::expected<RecordingRoot, FolderProblem> temporaryRecordingRoot(const QString& temporaryFolder);
 
+[[nodiscard]] qint64 freeSpaceOf(const QString& folder);
+
 /// Where the folders for recordings are. Tests use their own.
 struct RecordingBases
 {
     QString data;
     QString temporary;
+    /// The free space of the drive with this folder, or -1 if nobody can say it. It can wait for the drive.
+    std::function<qint64(const QString&)> freeSpace = freeSpaceOf;
 };
 /// The user's data folder, which is made if it is missing, and the system's temporary folder.
 [[nodiscard]] RecordingBases standardRecordingBases();
 /// The own folder, and only if that cannot be used, the temporary one.
 [[nodiscard]] std::expected<RecordingRoot, FolderProblem> recordingRoot(const RecordingBases& bases);
+
+/// Whether a folder can be made there. It tries it, and deletes the folder again.
+[[nodiscard]] bool canMakeFolders(const RecordingRoot& root);
 
 /// Every place that exists and passes the check, also if it is not used for new recordings now.
 [[nodiscard]] std::vector<RecordingRoot> existingRecordingRoots(const RecordingBases& bases);
@@ -122,6 +130,8 @@ class LockedRecording
     /// changed for a day before `now`, and nobody has it open. Otherwise, the answer is `Damaged`.
     [[nodiscard]] static std::expected<LockedRecording, FolderProblem>
     leftover(const RecordingRoot& root, const QString& name, const QDateTime& now = QDateTime::currentDateTimeUtc());
+    /// Whether a running MoTrack has this recording. It writes nothing, so it also works on a full drive. False if nobody can say it.
+    [[nodiscard]] static bool isInUse(const RecordingRoot& root, const QString& name);
     LockedRecording(LockedRecording&& other) noexcept = default;
     LockedRecording& operator=(LockedRecording&& other) = delete;
     LockedRecording(const LockedRecording&) = delete;

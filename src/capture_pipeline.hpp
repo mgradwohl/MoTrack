@@ -15,6 +15,7 @@
 #include <vector>
 
 class QDateTime;
+class QFile;
 class QVideoFrame;
 
 namespace motrack
@@ -55,7 +56,20 @@ struct CaptureResult
     std::chrono::microseconds longestInterval{0};
     /// The camera changed its frame size, which ended the recording at the last frame of the first size.
     bool sizeChanged = false;
+    /// The drive was almost full, which ended the recording. No recorded frame is missing.
+    bool driveFull = false;
 };
+
+/// Space that is set aside to finish a recording if the drive gets full: for the frames that the encoder still holds (one for each
+/// of its few threads, and the current one) and for the index. Even 4K frames that hardly compress fit.
+constexpr qint64 RECORDING_RESERVE = qint64{64} << 20;
+/// A running recording ends if less than this is free. Otherwise, the drive would get full for other programs too. The reserve
+/// counts as free space, because it is deleted at the end.
+constexpr qint64 LEAST_FREE_SPACE = qint64{150} << 20;
+/// No recording starts if less than this is free, so each one can have at least 50 MB.
+constexpr qint64 LEAST_SPACE_TO_START = qint64{200} << 20;
+/// Below this, the window says that a recording can only be short. It can still start: a school account may never have more.
+constexpr qint64 VERY_LITTLE_SPACE = qint64{300} << 20;
 
 /// Frame-interval statistics for the times of written frames, in order: the median interval, the
 /// longest one, and how many exceed 1.5 times the median. All zero with fewer than two frames.
@@ -95,6 +109,11 @@ class CapturePipeline final : public QObject
     /// that field is unset). False while a recording is active. The worker writes down what happens to the recording itself,
     /// because a window that is being destroyed hears nothing any more. Nobody else may use the folder until the final signal.
     bool startRecording(std::shared_ptr<CaptureFolder> folder, FrameTimeField timeField = FrameTimeField::StartTime);
+    /// How to ask for the free space of the drive with a folder, or -1 (RecordingBases). The worker asks about once a second during a
+    /// recording. Without it, only a failed write ends the recording. Only before startRecording().
+    void setFreeSpace(std::function<qint64(const QString&)> freeSpace);
+    /// For tests: writes to the movie instead of the system (CaptureOutput). Only before startRecording().
+    void setWrite(std::function<std::int64_t(QFile&, const char*, std::int64_t)> write);
     /// For tests: called on the worker before each frame of a recording, with the number of frames so far. What it throws counts as
     /// an error while writing. Only before startRecording().
     void setBeforeFrame(std::function<void(qint64)> hook);

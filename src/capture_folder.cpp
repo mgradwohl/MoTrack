@@ -16,6 +16,7 @@ namespace motrack
 namespace
 {
 
+using detail::CallAnswer;
 using detail::CallResult;
 using detail::IfExists;
 using detail::OwnAccess;
@@ -23,6 +24,7 @@ using detail::OwnAccess;
 constexpr auto CLIP = "capture.mov";
 constexpr auto STATE = "state.json";
 constexpr auto NEW_STATE = "state.json.new"; // Never read.
+constexpr auto RESERVE = "reserve";          // Only space. Its content means nothing.
 
 QString markOf(const std::optional<LocalFileStamp>& stamp)
 {
@@ -50,6 +52,12 @@ QString CaptureFolder::pathOf(const char* name) const
 QString CaptureFolder::clipPath() const
 {
     return pathOf(CLIP);
+}
+
+bool CaptureFolder::hasClip(const QString& folder)
+{
+    const QFileInfo clip(QDir(folder).filePath(CLIP));
+    return !clip.isSymLink() && !clip.isJunction() && clip.isFile() && clip.size() > 0;
 }
 
 QString CaptureFolder::clipMark() const
@@ -102,6 +110,26 @@ bool CaptureFolder::forgetState()
     return folder == CallResult::Done || folder == CallResult::NotSupported;
 }
 
+CaptureFolder::Reserve CaptureFolder::makeReserve(qint64 bytes)
+{
+    if (!m_Recording.stillOurs())
+        return Reserve::NotPossible;
+    CallAnswer problem;
+    {
+        auto file = m_Calls->create(pathOf(RESERVE), {.deletedOnClose = false, .privately = true});
+        problem = file ? m_Calls->allocate(**file, bytes) : file.error();
+    }
+    if (problem.done())
+        return Reserve::Made;
+    static_cast<void>(deleteFile(pathOf(RESERVE)));
+    return detail::isFullDrive(problem.error) ? Reserve::Full : Reserve::NotPossible;
+}
+
+bool CaptureFolder::releaseReserve()
+{
+    return m_Calls->present(pathOf(RESERVE)) == std::optional(true) && deleteFile(pathOf(RESERVE));
+}
+
 bool CaptureFolder::syncClip()
 {
     QFile file(clipPath()); // Windows only does it for a file that is open for writing.
@@ -125,7 +153,7 @@ bool CaptureFolder::deleteFile(const QString& path, const std::optional<QString>
 bool CaptureFolder::hasForeignFiles() const
 {
     const auto entries = QDir(m_Recording.folder().path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
-    constexpr std::array OWN{QLatin1StringView(CLIP), QLatin1StringView(STATE), QLatin1StringView(NEW_STATE)};
+    constexpr std::array OWN{QLatin1StringView(CLIP), QLatin1StringView(STATE), QLatin1StringView(NEW_STATE), QLatin1StringView(RESERVE)};
     return std::ranges::any_of(entries, [&OWN](const QString& entry) { return !std::ranges::contains(OWN, entry); });
 }
 
@@ -138,6 +166,7 @@ bool CaptureFolder::mayRemove(const RecordingState& reason)
     {
     case RecordingPhase::Saved:
     case RecordingPhase::Discarded:
+        releaseReserve();                      // The state needs some space too.
         static_cast<void>(writeState(reason)); // For the next start, if this one ends now. It was already decided.
         return true;
     case RecordingPhase::Removing:
@@ -167,7 +196,7 @@ RemovalResult CaptureFolder::remove(RecordingState reason, const std::optional<Q
     if (!mayRemove(reason) || !deleteFile(clipPath(), expected))
         return RemovalResult::Kept;
     // The state goes last, so that the next start goes on if this one ends in between.
-    if (!deleteFile(pathOf(NEW_STATE)) || hasForeignFiles() || !deleteFile(pathOf(STATE)))
+    if (!deleteFile(pathOf(RESERVE)) || !deleteFile(pathOf(NEW_STATE)) || hasForeignFiles() || !deleteFile(pathOf(STATE)))
         return RemovalResult::FilesLeft;
     return m_Recording.removeEmptyFolder() ? RemovalResult::Removed : RemovalResult::FilesLeft;
 }

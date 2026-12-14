@@ -47,6 +47,8 @@ class CaptureFolder
         return m_Recording;
     }
     [[nodiscard]] QString clipPath() const;
+    /// Whether a folder of a recording has a file with data in it. It needs no lock, and follows no link.
+    [[nodiscard]] static bool hasClip(const QString& folder);
     /// Which file the recording is now: its identity, size and time of the last change. The identity alone is not enough, because
     /// a later file can get that of a deleted one. Empty if there is no clip, or if the drive cannot say it.
     [[nodiscard]] QString clipMark() const;
@@ -58,6 +60,17 @@ class CaptureFolder
     /// Deletes the state, if it would say something wrong and the right one could not be written. Without a state, a recording is
     /// never deleted without a question.
     [[nodiscard]] bool forgetState();
+
+    enum class Reserve : std::uint8_t
+    {
+        Made,
+        NotPossible, ///< The drive cannot set space aside, or nobody can say why it failed. A recording works without it.
+        Full
+    };
+    /// Sets space on the drive aside, so that a recording can still be finished if the drive gets full (#475).
+    [[nodiscard]] Reserve makeReserve(qint64 bytes);
+    /// Gives the space back. Whether there was a reserve, and it is certainly gone now.
+    bool releaseReserve();
 
     /// Writes what the system still keeps in memory for the recording to the drive.
     [[nodiscard]] bool syncClip();

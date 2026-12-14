@@ -8,6 +8,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QThread>
 
 #include <algorithm>
 #include <exception>
@@ -70,6 +71,7 @@ class Examination
             m_State = {.phase = RecordingPhase::Finished};
             m_HasFinalState = false;
         }
+        m_Folder->releaseReserve(); // Nobody records here any more.
         const auto size = clipSize();
         if (!size)
             return std::nullopt;
@@ -260,14 +262,20 @@ ClipContent clipContent(const QString& path, const std::atomic_bool& cancelled)
     }
 }
 
-std::vector<RecordingLeftover>
-findRecordingLeftovers(const std::vector<RecordingRoot>& roots, const std::atomic_bool& cancelled, const LeftoverSearch& search)
+std::vector<RecordingLeftover> findRecordingLeftovers(const std::vector<RecordingRoot>& roots,
+                                                      const std::atomic_bool& cancelled,
+                                                      const LeftoverSearch& search,
+                                                      UncheckedRecordings* unchecked)
 {
     auto& calls = search.calls ? *search.calls : detail::systemReplacementCalls();
     QStringList paths;
     for (const auto& root : roots)
         paths << root.folder.path();
     std::vector<RecordingLeftover> found;
+    const auto isUncertain = [](FolderProblem problem)
+    {
+        return problem == FolderProblem::Failed || problem == FolderProblem::Damaged;
+    };
     for (const auto& root : roots)
     {
         for (const auto& name : QDir(root.folder.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name))
@@ -276,9 +284,35 @@ findRecordingLeftovers(const std::vector<RecordingRoot>& roots, const std::atomi
                 return {};
             if (!isRecordingFolderName(name))
                 continue;
-            auto locked = LockedRecording::leftover(root, name, search.now);
+            const auto path = root.folder.path() + QLatin1Char('/') + name;
+            // Each time: this search writes too, and so can other programs.
+            const auto free = search.freeSpace ? search.freeSpace(root.folder.path()) : -1;
+            if (free >= 0 && free < SPACE_FOR_LOCKS)
+            {
+                if (unchecked && CaptureFolder::hasClip(path) && !LockedRecording::isInUse(root, name))
+                {
+                    unchecked->folders.append(path);
+                    unchecked->driveFull = true;
+                }
+                continue;
+            }
+            const auto lock = [&]
+            {
+                auto first = LockedRecording::leftover(root, name, search.now);
+                if (first || !isUncertain(first.error()))
+                    return first;
+                // Another MoTrack can be just making or deleting its lock file.
+                QThread::msleep(100);
+                return LockedRecording::leftover(root, name, search.now);
+            };
+            auto locked = lock();
             if (!locked)
-                continue; // Another MoTrack has it, or nobody can say it.
+            {
+                // Another MoTrack has it, or nobody can say it.
+                if (unchecked && isUncertain(locked.error()) && CaptureFolder::hasClip(path))
+                    unchecked->folders.append(path);
+                continue;
+            }
             auto folder = std::make_shared<CaptureFolder>(std::move(*locked), calls);
             if (auto leftover = Examination(std::move(folder), root.place, paths, calls, search, cancelled).run())
                 found.push_back(std::move(*leftover));

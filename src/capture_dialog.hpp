@@ -130,9 +130,15 @@ class CaptureDialog final : public QDialog
         RecordingSaveReport report;
         std::shared_ptr<RecordingSave> saving;
     };
-    using Leftovers = std::shared_ptr<std::vector<RecordingLeftover>>;
+    struct Found
+    {
+        std::vector<RecordingLeftover> leftovers;
+        UncheckedRecordings unchecked;
+    };
+    using Leftovers = std::shared_ptr<Found>;
     /// Looks for recordings that an earlier run left behind, away from this thread.
     void searchLeftovers();
+    void showUnchecked(const UncheckedRecordings& unchecked);
     /// Asks about the next one, unless the window is busy or already asks something.
     void offerLeftovers();
     /// With `problem`, a save of it has just failed.
@@ -159,6 +165,8 @@ class CaptureDialog final : public QDialog
     void removeRecording();
     /// The folder for the next recording. Shows if it is not MoTrack's own one.
     [[nodiscard]] std::optional<RecordingRoot> findRoot();
+    /// Updates the notes about the place and its free space. Null if there is none.
+    void showRoot(const RecordingRoot* root);
     void showProgress(qint64 frames, qint64 dropped, qint64 duration);
     /// The camera failed or disappeared: a recording ends with the frames so far, otherwise capture stops.
     void cameraLost(const QString& message);
@@ -171,6 +179,7 @@ class CaptureDialog final : public QDialog
     // Destroyed in reverse order: the camera stops delivering, the pipeline finishes the movie, then the folder is released.
     std::shared_ptr<CaptureFolder> m_Folder;
     RecordingPlace m_Place = RecordingPlace::Own;
+    qint64 m_FreeSpace = -1; ///< As `showRoot` found it, or -1 if nobody can say it.
     std::unique_ptr<CapturePipeline> m_Pipeline;
     std::unique_ptr<CameraSource> m_Source;
     std::optional<CaptureResult> m_Result;
@@ -202,6 +211,8 @@ class CaptureDialog final : public QDialog
     QLabel* m_Status = nullptr;
     QLabel* m_Elapsed = nullptr;
     QLabel* m_PlaceNote = nullptr;
+    QLabel* m_SpaceNote = nullptr;
+    QLabel* m_UncheckedNote = nullptr;
     QPushButton* m_Record = nullptr;
     QPushButton* m_Save = nullptr;
     QPushButton* m_Discard = nullptr;

@@ -86,6 +86,8 @@ QString nameOf(Call call)
         return "open target";
     case Call::Sync:
         return "sync file";
+    case Call::Allocate:
+        return "set space aside";
     case Call::Rename:
         return "rename";
     case Call::PlainRename:

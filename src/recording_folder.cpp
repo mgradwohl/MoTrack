@@ -8,6 +8,7 @@
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QStorageInfo>
 
 #include <algorithm>
 #include <utility>
@@ -505,6 +506,13 @@ std::expected<RecordingRoot, FolderProblem> temporaryRecordingRoot(const QString
     return std::unexpected(problem);
 }
 
+qint64 freeSpaceOf(const QString& folder)
+{
+    const QStorageInfo drive(folder);
+    // Some drives answer with 0 for everything, because they do not know it.
+    return drive.isValid() && drive.isReady() && drive.bytesTotal() > 0 ? drive.bytesAvailable() : -1;
+}
+
 RecordingBases standardRecordingBases()
 {
     const auto data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
@@ -571,6 +579,14 @@ std::expected<LockedRecording, FolderProblem> LockedRecording::lock(OpenFolder f
     return result;
 }
 
+bool canMakeFolders(const RecordingRoot& root)
+{
+    auto folder = root.folder.makeChild(randomName(RECORDING));
+    if (folder)
+        static_cast<void>(folder->removeEmpty()); // Otherwise, a search removes it after a day.
+    return folder.has_value();
+}
+
 std::expected<LockedRecording, FolderProblem> LockedRecording::create(const RecordingRoot& root)
 {
     auto problem = FolderProblem::Failed;
@@ -603,6 +619,19 @@ LockedRecording::leftover(const RecordingRoot& root, const QString& name, const 
     if (!folder->isPrivate(root.folder))
         return std::unexpected(FolderProblem::Unsafe);
     return lock(std::move(*folder), false, now);
+}
+
+bool LockedRecording::isInUse(const RecordingRoot& root, const QString& name)
+{
+#ifdef Q_OS_WIN
+    // The folder itself cannot be locked here, but its owner has the lock file open.
+    const auto file = detail::systemReplacementCalls().openOwn(root.folder.path() + QLatin1Char('/') + name + QStringLiteral(".lock"),
+                                                               detail::OwnAccess::Alone);
+    return !file && file.error().result == detail::CallResult::Blocked;
+#else
+    auto folder = root.folder.child(name);
+    return folder && folder->lock() == OpenFolder::Lock::Busy;
+#endif
 }
 
 bool LockedRecording::stillOurs() const
