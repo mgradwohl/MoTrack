@@ -1446,6 +1446,26 @@ class CorpusTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), self.data)
         self.assertEqual(list(self.root.glob("*.part")), [])
 
+    def test_a_download_that_times_out_is_made_again(self):
+        path = self.root / "sample.trk"
+        broken = Download(self.data)
+        broken.read = Mock(side_effect=TimeoutError("The read operation timed out"))
+        with patch.object(corpus.urllib.request, "urlopen", side_effect=[broken, Download(self.data)]) as request, \
+                patch.object(corpus.dev_sdk.time, "sleep") as pause, redirect_stdout(io.StringIO()):
+            corpus.fetch_file(path, self.artifact)
+        self.assertEqual(request.call_count, 2)
+        pause.assert_called_once()
+        self.assertEqual(path.read_bytes(), self.data)
+        self.assertEqual(list(self.root.iterdir()), [path])
+
+    def test_a_server_that_never_answers_fails_and_names_the_file(self):
+        with patch.object(corpus.urllib.request, "urlopen", side_effect=TimeoutError("timed out")) as request, \
+                patch.object(corpus.dev_sdk.time, "sleep"), redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(SystemExit, "example.org/sample.trk could not be downloaded in 3 attempts"):
+                corpus.fetch_file(self.root / "sample.trk", self.artifact)
+        self.assertEqual(request.call_count, corpus.dev_sdk.DOWNLOAD_ATTEMPTS)
+        self.assertEqual(list(self.root.iterdir()), [])
+
     def test_corrupt_existing_file_is_preserved_without_network(self):
         path = self.root / "sample.trk"
         path.write_bytes(b"x" * len(self.data))
