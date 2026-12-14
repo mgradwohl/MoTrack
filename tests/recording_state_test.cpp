@@ -40,7 +40,8 @@ RecordingState full(RecordingPhase phase = RecordingPhase::Saving)
             .height = 1080,
             .size = 5'000'000'000,
             .target = QString::fromUtf8("C:/Vidéos/Übung 1.mov"),
-            .part = QString::fromUtf8(".Übung 1.mov.1.part")};
+            .part = QString::fromUtf8(".Übung 1.mov.1.part"),
+            .clip = "1:2:3 4 5.6"};
 }
 
 NoRecordingState refusal(const QByteArray& bytes)

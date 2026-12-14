@@ -19,6 +19,7 @@
 #include <QMediaFormat>
 #include <QMessageBox>
 #include <QPointer>
+#include <QProcess>
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -521,6 +522,58 @@ TEST(CameraCapture, ClosingAsksToKeepOrDiscardAnUnsavedRecording)
     }
 }
 
+/// Nobody can make a folder in this one. Some users still can, such as root.
+class Unwritable
+{
+  public:
+    explicit Unwritable(QString folder) : m_Folder(std::move(folder))
+    {
+#ifdef Q_OS_WIN
+        // Deleting the folder itself stays allowed.
+        if (QProcess::execute("icacls", {QDir::toNativeSeparators(m_Folder), "/deny", "*S-1-1-0:(AD)"}) != 0)
+#else
+        if (!QFile::setPermissions(m_Folder, QFileDevice::ReadOwner | QFileDevice::ExeOwner))
+#endif
+            throw std::runtime_error("Could not protect a test folder.");
+    }
+    ~Unwritable()
+    {
+#ifndef Q_OS_WIN
+        QFile::setPermissions(m_Folder, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+#endif
+    }
+    Unwritable(const Unwritable&) = delete;
+    Unwritable& operator=(const Unwritable&) = delete;
+    Unwritable(Unwritable&&) = delete;
+    Unwritable& operator=(Unwritable&&) = delete;
+
+  private:
+    QString m_Folder;
+};
+
+TEST(CameraCapture, UsesTheTemporaryFolderIfItsOwnCannotBeWritten)
+{
+    Capture capture;
+    capture.open();
+    const auto own = capture.waiting.data.filePath("MoTrack/recordings");
+    ASSERT_TRUE(QFileInfo(own).isDir());
+    const Unwritable locked(own);
+    if (QDir(own).mkdir("probe"))
+        GTEST_SKIP() << "This user can write everywhere.";
+    auto* note = child<QLabel>(*capture.dialog, "capturePlaceNote");
+    EXPECT_TRUE(note->isHidden());
+    auto* button = child<QPushButton>(*capture.dialog, "captureRecord");
+    button->click();
+    EXPECT_EQ(capture.dialog->state(), State::Previewing); // The student reads the note first.
+    EXPECT_FALSE(note->isHidden());
+    record(*capture.dialog, *capture.camera, 3);
+    EXPECT_FALSE(note->isHidden());
+    EXPECT_TRUE(QDir::fromNativeSeparators(capture.dialog->temporaryRecording()).startsWith(capture.waiting.temporary.path() + '/'));
+    QSignalSpy opened(capture.window->context().get(), &motrack::WorkspaceContext::inputOpened);
+    button->click();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1; }));
+}
+
 TEST(CameraCapture, MacOsFrameTimesComeFromEndTimeAndADisconnectedCameraKeepsTheClip)
 {
     // Qt 6.8 to 6.11's AVFoundation camera puts the previous frame's time in startTime and the frame's
@@ -786,9 +839,9 @@ class LeftoverQuestion : public ::testing::Test
     [[nodiscard]] motrack::RecordingBases bases()
     {
         auto bases = m_Waiting.bases();
-        bases.freeSpace = [this](const QString&)
+        bases.freeSpace = [this](const QString& folder)
         {
-            return m_FreeSpace.load();
+            return m_TemporarySpace >= 0 && folder.startsWith(m_Waiting.temporary.path()) ? m_TemporarySpace.load() : m_FreeSpace.load();
         };
         return bases;
     }
@@ -847,6 +900,7 @@ class LeftoverQuestion : public ::testing::Test
     Waiting m_Waiting;
     motrack::LeftoverSearch m_Search;
     std::atomic<qint64> m_FreeSpace{-1};
+    std::atomic<qint64> m_TemporarySpace{-1}; ///< Of the temporary folder, if it has another one.
     QPointer<FakeCamera> m_Camera;
     std::unique_ptr<motrack::CaptureDialog> m_Dialog;
 };
@@ -956,7 +1010,11 @@ TEST_F(LeftoverQuestion, ShowsSeveralOneAfterAnotherWithWhatIsKnown)
     {
         auto* question = waitForQuestion();
         ASSERT_TRUE(question);
+#ifdef Q_OS_MACOS
+        EXPECT_TRUE(question->informativeText().startsWith(title)); // A message box has no title there.
+#else
         EXPECT_EQ(question->windowTitle(), title);
+#endif
         if (question->text().startsWith("MoTrack could not open this recording."))
         {
             ++data;
@@ -1075,6 +1133,32 @@ TEST_F(LeftoverQuestion, TellsTheStudentAboutLittleSpace)
     const auto& recording = m_Dialog->recording();
     ASSERT_TRUE(recording);
     EXPECT_EQ(recording->frames, 3);
+}
+
+TEST_F(LeftoverQuestion, ChecksTheSpaceOfTheFolderThatItUses)
+{
+    m_FreeSpace = motrack::LEAST_SPACE_TO_START - 1;
+    openWindow();
+    Q_EMIT m_Camera->started();
+    auto* button = child<QPushButton>(*m_Dialog, "captureRecord");
+    button->click();
+    EXPECT_TRUE(statusText(*m_Dialog).contains("almost full"));
+    m_FreeSpace = qint64{5} << 30;
+    m_TemporarySpace = motrack::LEAST_SPACE_TO_START - 1;
+    const auto own = m_Waiting.data.filePath("MoTrack/recordings");
+    const Unwritable locked(own);
+    if (QDir(own).mkdir("probe"))
+        GTEST_SKIP() << "This user can write everywhere.";
+    button->click();
+    EXPECT_FALSE(child<QLabel>(*m_Dialog, "capturePlaceNote")->isHidden());
+    EXPECT_TRUE(child<QLabel>(*m_Dialog, "captureSpaceNote")->text().contains("before you record"));
+    EXPECT_FALSE(statusText(*m_Dialog).contains("almost full")); // That was about the other folder.
+    button->click();
+    EXPECT_EQ(m_Dialog->state(), State::Previewing);
+    EXPECT_TRUE(statusText(*m_Dialog).contains(QDir::toNativeSeparators(m_Waiting.temporary.path())))
+        << statusText(*m_Dialog).toStdString();
+    m_TemporarySpace = qint64{5} << 30;
+    record(*m_Dialog, *m_Camera, 2);
 }
 
 TEST_F(LeftoverQuestion, LaterCountsForTheWholeWindow)

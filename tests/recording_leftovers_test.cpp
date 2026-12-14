@@ -67,7 +67,7 @@ class RecordingLeftovers : public testing::Test
         };
     }
     /// A folder that a program left behind. `clip` is missing if it is null.
-    void leave(const std::optional<RecordingState>& state, const QByteArray& clip, bool crashed = true)
+    void leave(std::optional<RecordingState> state, const QByteArray& clip, bool crashed = true)
     {
         auto locked = LockedRecording::create(m_Roots.front());
         if (!locked)
@@ -77,6 +77,9 @@ class RecordingLeftovers : public testing::Test
             CaptureFolder folder(std::move(*locked));
             if (!clip.isNull())
                 write(folder.clipPath(), clip);
+            if (state && (state->phase == RecordingPhase::Removing || state->phase == RecordingPhase::Discarded ||
+                          state->phase == RecordingPhase::Saved))
+                state->clip = folder.clipMark();
             if (state && !folder.writeState(*state))
                 throw std::runtime_error("No state for the test.");
         }
@@ -203,6 +206,25 @@ TEST_F(RecordingLeftovers, ADecidedRemovalGoesOn)
         expectRemoved();
         leave(RecordingState{.phase = phase}, {}, false);
         expectRemoved();
+    }
+}
+
+TEST_F(RecordingLeftovers, ADecisionAboutAnotherFileDeletesNothing)
+{
+    for (const auto phase : {RecordingPhase::Removing, RecordingPhase::Discarded, RecordingPhase::Saved})
+    {
+        leave(RecordingState{.phase = phase}, CLIP);
+        ASSERT_TRUE(QFile::rename(m_Path + "/capture.mov", m_Path + ".mov"));
+        write(m_Path + "/capture.mov", "another movie, which was never saved");
+        expectOffered(LeftoverKind::Movie);
+        EXPECT_EQ(m_OfferedPhase, RecordingPhase::Finished);
+        expectOffered(LeftoverKind::Movie); // It stays so.
+        EXPECT_EQ(contentOf(m_Path + "/capture.mov"), "another movie, which was never saved");
+        ASSERT_TRUE(QDir(m_Path).removeRecursively());
+
+        leave(RecordingState{.phase = phase}, CLIP);
+        write(m_Path + "/capture.mov", "");
+        expectRemoved(); // There is nothing to lose.
     }
 }
 

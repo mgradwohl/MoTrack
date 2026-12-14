@@ -444,23 +444,53 @@ void CaptureDialog::toggleRecording()
         return;
     }
     const bool noteWasShown = !m_PlaceNote->isHidden();
-    const auto root = findRoot();
-    if (root && root->place == RecordingPlace::Temporary && !noteWasShown)
-        return; // The place has changed. The student reads the note first, and clicks again.
-    if (root && m_FreeSpace >= 0 && m_FreeSpace < LEAST_SPACE_TO_START)
+    std::shared_ptr<CaptureFolder> folder;
+    auto root = findRoot();
+    const auto isFull = [&]
     {
+        if (!root || m_FreeSpace < 0 || m_FreeSpace >= LEAST_SPACE_TO_START)
+            return false;
         m_Status->setText(tr("MoTrack cannot record, because the drive is almost full (%1 left). Make some space on the drive with this "
                              "folder and try again: %2")
                               .arg(QLocale().formattedDataSize(m_FreeSpace), QDir::toNativeSeparators(root->folder.path())));
-        return;
+        return true;
+    };
+    const auto make = [&]
+    {
+        if (auto made = root ? LockedRecording::create(*root) : std::unexpected(FolderProblem::Failed))
+            folder = std::make_shared<CaptureFolder>(std::move(*made));
+    };
+    if (root && root->place == RecordingPlace::Own)
+    {
+        if (isFull())
+            return;
+        make();
+        if (!folder)
+        {
+            // It passed the check, but MoTrack cannot write to it.
+            auto temporary = temporaryRecordingRoot(m_Bases.temporary);
+            root = temporary ? std::optional(std::move(*temporary)) : std::nullopt;
+            showRoot(root ? &*root : nullptr);
+        }
     }
-    auto folder = root ? LockedRecording::create(*root) : std::unexpected(FolderProblem::Failed);
+    if (root && root->place == RecordingPlace::Temporary)
+    {
+        if (!noteWasShown)
+        {
+            // The place has changed. The student reads the note first, and clicks again.
+            m_Status->clear(); // It can be about the other place.
+            return;
+        }
+        if (isFull())
+            return;
+        make();
+    }
     if (!root || !folder)
     {
         m_Status->setText(tr("MoTrack cannot record, because it cannot use its recordings folder or the system's temporary folder."));
         return;
     }
-    m_Folder = std::make_shared<CaptureFolder>(std::move(*folder));
+    m_Folder = std::move(folder);
     m_Place = root->place;
     m_DiscardConfirmed = false;
     m_Result.reset();
@@ -823,14 +853,18 @@ void CaptureDialog::askAboutLeftover(const QString& problem)
         return;
     const auto& leftover = *m_Leftover;
     const bool hasRecording = leftover.kind != LeftoverKind::NotConfirmed;
+    const auto number = m_LeftoverCount - static_cast<qsizetype>(m_Leftovers.size());
+    const auto title = tr("Recording found (%1 of %2)").arg(number).arg(m_LeftoverCount);
+#ifdef Q_OS_MACOS
+    const auto details = title + QLatin1Char('\n') + leftoverDetails(leftover); // A message box shows no title there.
+#else
     const auto details = leftoverDetails(leftover);
+#endif
     auto later = tr("'Later' keeps the recording. MoTrack will ask about it again.");
     if (leftover.place == RecordingPlace::Temporary)
         later += QLatin1Char(' ') + tr("It is still in the system's temporary folder, which can be cleared at any time.");
-    const auto number = m_LeftoverCount - static_cast<qsizetype>(m_Leftovers.size());
-    auto* question = ask("captureLeftoverQuestion",
-                         tr("Recording found (%1 of %2)").arg(number).arg(m_LeftoverCount),
-                         (problem.isEmpty() ? QString{} : problem + QStringLiteral("\n\n")) + leftoverText(leftover));
+    auto* question =
+        ask("captureLeftoverQuestion", title, (problem.isEmpty() ? QString{} : problem + QStringLiteral("\n\n")) + leftoverText(leftover));
     question->setInformativeText(hasRecording ? details + QStringLiteral("\n\n") + later : details);
     auto* laterButton = question->addButton(tr("&Later"), QMessageBox::RejectRole);
     laterButton->setObjectName("captureLeftoverLater");
@@ -1077,6 +1111,12 @@ void CaptureDialog::removeRecording()
 std::optional<RecordingRoot> CaptureDialog::findRoot()
 {
     auto root = recordingRoot(m_Bases);
+    showRoot(root ? &*root : nullptr);
+    return root ? std::optional(std::move(*root)) : std::nullopt;
+}
+
+void CaptureDialog::showRoot(const RecordingRoot* root)
+{
     m_PlaceNote->setVisible(root && root->place == RecordingPlace::Temporary);
     m_FreeSpace = root && m_Bases.freeSpace ? m_Bases.freeSpace(root->folder.path()) : -1;
     constexpr qint64 LITTLE = qint64{1} << 30;
@@ -1088,7 +1128,6 @@ std::optional<RecordingRoot> CaptureDialog::findRoot()
             ? tr("There is very little space left on the drive where MoTrack records (%1). You can only make a short recording.")
             : tr("There is little space left on the drive where MoTrack records (%1). A long recording may end early.");
     m_SpaceNote->setText(note.arg(QLocale().formattedDataSize(std::max<qint64>(m_FreeSpace, 0))));
-    return root ? std::optional(std::move(*root)) : std::nullopt;
 }
 
 bool CaptureDialog::hasUnsavedRecording() const

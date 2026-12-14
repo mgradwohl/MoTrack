@@ -49,6 +49,9 @@ class CaptureFolder
     [[nodiscard]] QString clipPath() const;
     /// Whether a folder of a recording has a file with data in it. It needs no lock, and follows no link.
     [[nodiscard]] static bool hasClip(const QString& folder);
+    /// Which file the recording is now: its identity, size and time of the last change. The identity alone is not enough, because
+    /// a later file can get that of a deleted one. Empty if there is no clip, or if the drive cannot say it.
+    [[nodiscard]] QString clipMark() const;
 
     [[nodiscard]] std::expected<RecordingState, StateProblem> readState() const;
     /// Replaces the state in one step, and only says yes if it is certainly on the drive. Otherwise, the old one or the new one
@@ -79,8 +82,9 @@ class CaptureFolder
     ///   is not MoTrack's, if the folder cannot be locked, or if its lock file
     ///   was damaged. An earlier removal goes on.
     /// Every other phase deletes nothing.
-    /// With `clip` (`localFileIdentity`), it only deletes that file.
-    [[nodiscard]] RemovalResult remove(const RecordingState& reason, const std::optional<QString>& clip = {});
+    /// With `clip` (`localFileIdentity`) or `reason.clip`, it only deletes that file, and writes nothing if it is another one. The
+    /// state says which file it was, so that the next start does not delete another one either.
+    [[nodiscard]] RemovalResult remove(RecordingState reason, const std::optional<QString>& clip = {});
 
   private:
     [[nodiscard]] QString pathOf(const char* name) const;

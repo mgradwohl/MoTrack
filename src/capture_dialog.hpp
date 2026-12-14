@@ -165,6 +165,8 @@ class CaptureDialog final : public QDialog
     void removeRecording();
     /// The folder for the next recording. Shows if it is not MoTrack's own one.
     [[nodiscard]] std::optional<RecordingRoot> findRoot();
+    /// Updates the notes about the place and its free space. Null if there is none.
+    void showRoot(const RecordingRoot* root);
     void showProgress(qint64 frames, qint64 dropped, qint64 duration);
     /// The camera failed or disappeared: a recording ends with the frames so far, otherwise capture stops.
     void cameraLost(const QString& message);
@@ -177,7 +179,7 @@ class CaptureDialog final : public QDialog
     // Destroyed in reverse order: the camera stops delivering, the pipeline finishes the movie, then the folder is released.
     std::shared_ptr<CaptureFolder> m_Folder;
     RecordingPlace m_Place = RecordingPlace::Own;
-    qint64 m_FreeSpace = -1; ///< As `findRoot` found it, or -1 if nobody can say it.
+    qint64 m_FreeSpace = -1; ///< As `showRoot` found it, or -1 if nobody can say it.
     std::unique_ptr<CapturePipeline> m_Pipeline;
     std::unique_ptr<CameraSource> m_Source;
     std::optional<CaptureResult> m_Result;

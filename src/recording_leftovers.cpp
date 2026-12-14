@@ -56,8 +56,20 @@ class Examination
         if (read &&
             (read->phase == RecordingPhase::Removing || read->phase == RecordingPhase::Discarded || read->phase == RecordingPhase::Saved))
         {
-            static_cast<void>(m_Folder->remove(*read)); // It was decided before.
-            return std::nullopt;
+            const auto there = clipSize();
+            if (!there)
+                return std::nullopt;
+            auto reason = *read;
+            if (*there == 0)
+                reason.clip.clear(); // Nothing can be lost, whichever file it is.
+            if (*there == 0 || (!reason.clip.isEmpty() && reason.clip == m_Folder->clipMark()))
+            {
+                static_cast<void>(m_Folder->remove(reason)); // It was decided before.
+                return std::nullopt;
+            }
+            // That was decided for another file. Nobody has decided anything about this one.
+            m_State = {.phase = RecordingPhase::Finished};
+            m_HasFinalState = false;
         }
         m_Folder->releaseReserve(); // Nobody records here any more.
         const auto size = clipSize();

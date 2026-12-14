@@ -65,7 +65,8 @@ kept: a drive can fail, and other programs can delete files.
 - **The recordings folder** is `MoTrack/recordings` in the user's local data folder: `%LOCALAPPDATA%` on Windows,
   `~/Library/Application Support` on macOS, and `~/.local/share` or `XDG_DATA_HOME` on Linux.
 - **If it cannot be used,** MoTrack uses a folder `motrack-recordings-…` in the system's temporary folder, and the window says so
-  before the recording starts. The system can clear that folder at any time. If that does not work either, no recording starts.
+  before the recording starts. This is also so if the recordings folder is fine but MoTrack cannot write to it. The system can clear
+  the temporary folder at any time. If that does not work either, no recording starts.
 - `MoTrack`, `recordings` and the fallback must belong to the user, must not be links, and nobody else may write to them. MoTrack
   makes them with the rights 0700 (on Windows, with those of the folder above). It never changes or uses a folder that fails a check.
 - **Each recording has a folder `motrack-recording-…`** with `capture.mov` and `state.json`. Its lock file is next to it. On Linux
@@ -73,7 +74,9 @@ kept: a drive can fail, and other programs can delete files.
   MoTracks never work on the same recording.
 
 `state.json` says what has happened: recording, finishing, finished, saving (with the target), kept (a save that the drive could not
-confirm), saved, discarded or removing. The worker that writes the movie writes it, so it is right even if the window is gone.
+confirm), saved, discarded or removing. The last three also say which file was meant (its number, size and time of change). If
+another file is there at the next start, or if the drive cannot say which file it is, MoTrack offers it and does not delete it. The
+worker that writes the movie writes the state, so it is right even if the window is gone.
 
 ### Saving
 

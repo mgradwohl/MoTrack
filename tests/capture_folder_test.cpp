@@ -273,6 +273,29 @@ TEST_F(CaptureFolderTest, OnlyTheCheckedClipIsDeleted)
     EXPECT_EQ(recording.remove({.phase = RecordingPhase::Saved}, checked), RemovalResult::Kept);
     EXPECT_TRUE(hasClip());
     EXPECT_TRUE(QFileInfo::exists(m_Folder + "/../elsewhere.mov"));
+    // The next start would believe a state that allows the removal.
+    EXPECT_EQ(recording.readState(), RecordingState{.phase = RecordingPhase::Finished});
+}
+
+TEST_F(CaptureFolderTest, TheStateSaysWhichClipMayBeDeleted)
+{
+    for (const auto phase : ALLOWED)
+    {
+        auto recording = finished();
+        const auto mark = recording.clipMark();
+        ASSERT_FALSE(mark.isEmpty());
+        failAll(Call::Remove); // As if MoTrack ended here.
+        EXPECT_EQ(recording.remove({.phase = phase}), RemovalResult::Kept);
+        m_Calls.answer = {};
+        const auto state = recording.readState();
+        ASSERT_TRUE(state);
+        EXPECT_EQ(state->phase, phase);
+        EXPECT_EQ(state->clip, mark);
+        write(recording.clipPath(), "the same file with another movie");
+        EXPECT_NE(recording.clipMark(), mark);
+        EXPECT_EQ(recording.remove(*state), RemovalResult::Kept);
+        EXPECT_TRUE(hasClip());
+    }
 }
 
 TEST_F(CaptureFolderTest, AClipThatIsALinkIsNotDeletedAndNotFollowed)
