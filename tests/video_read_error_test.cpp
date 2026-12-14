@@ -1839,8 +1839,26 @@ TEST(MovieReadErrorWindow, ShowsNoFrameForATimeThatNeverMatchesAndRequestsItOnly
         EXPECT_EQ(marks->rowCount(), 1);
     }
 
-    // With the right movie, the frame is shown again.
+    // Play at a frame without a picture asks for it once more, and does not pretend to play (#479).
+    for (int click = 0; click < 2; ++click)
+    {
+        before = opened.load();
+        play->click();
+        ASSERT_TRUE(QTest::qWaitFor([&] { return play->accessibleName() == "Play"; }));
+        EXPECT_EQ(canvas->accessibleName(), failed);
+        EXPECT_EQ(slider->value(), 1);
+        expectOneRequest(before);
+        EXPECT_EQ(play->accessibleName(), "Play");
+    }
+    // If the frame can be read by then, playback goes on from there.
     useMovie(false);
+    play->click();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return slider->value() >= 2; }));
+    if (play->accessibleName() == "Pause") // It may have reached the end on a slow computer.
+        play->click();
+    EXPECT_EQ(play->accessibleName(), "Play");
+
+    // With the right movie, the frame is shown again.
     slider->setValue(3);
     ASSERT_TRUE(shows("Frame 12"));
 }
