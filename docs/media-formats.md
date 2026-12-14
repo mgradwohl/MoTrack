@@ -257,17 +257,19 @@ transport stream, its duration already includes them.
 ## After a seek
 
 **After a seek, the reader returns nothing until a key frame was decoded**
-([#455](https://github.com/mgradwohl/MoTrack/issues/455)). A seek can start at a frame that needs an earlier one. Some
-decoders, such as the one for MPEG-4 Part 2, then use a grey picture instead, and return what they make of it with the right
-time and without an error. Marks and measurements would be made on a picture that is not in the movie.
+([#455](https://github.com/mgradwohl/MoTrack/issues/455)). A seek can start at a frame that needs an earlier one. FFmpeg's
+index of a transport stream, for example, counts every frame as a key frame. Some decoders, such as the one for MPEG-4 Part 2,
+then use a grey picture instead, and return what they make of it with the right time and without an error. Marks and
+measurements would be made on a picture that is not in the movie.
 
 - **The decoder says what a key frame is.** A few never do, for example those for Sorenson Video 1, Apple Video, QuickTime
-  Animation and Microsoft Video 1. For them, the container's mark counts, unless the decoder says that the frame needed
-  another one.
-- **In a transport stream, the container's mark does not count.** To find a time there, FFmpeg marks every packet.
-- **If the wanted frame does not come,** the movie worker reads from the first frame. That is right but slower
-  ([#434](https://github.com/mgradwohl/MoTrack/issues/434)). In transport streams with MPEG-4 Part 2, this is now so for most
-  frames. Before, most seeks there led to a wrong picture.
+  Animation and Microsoft Video 1. For them, the mark in the file counts. If that mark is wrong, a wrong picture is still
+  possible. The decoder for Cinepak can say it too early if such a file is damaged or marked wrongly.
+- **If the wanted frame does not come,** the reader stops at the first frame after it, and the movie worker reads from the
+  first frame of the movie. That is right but slower ([#434](https://github.com/mgradwohl/MoTrack/issues/434)). In transport
+  streams with MPEG-4 Part 2, this is now so for most frames. Before, most seeks there led to a wrong picture.
+- **H.264 and HEVC movies that refresh the picture in parts** and have no other key frames are also slower than before, as
+  FFmpeg's source shows. No such movie is tested.
 
 Tests: `MediaMatrix.ASeekNeverLeadsToAPictureThatIsNotInTheMovie` seeks to every frame of movies in eight containers, with and
 without B-frames, and `MovieWorkerSeek.*` steps back through a transport stream with the movie worker. FFmpeg cannot make movies

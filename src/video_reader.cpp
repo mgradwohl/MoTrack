@@ -1188,6 +1188,8 @@ struct VideoReader::Impl
         containerEnd.reset();
         checkedFrom.reset();
         afterSeek = false;
+        soughtTime.reset();
+        markedPackets.clear();
         ended = false;
         endFrames.clear();
         cut.reset();
@@ -1364,8 +1366,7 @@ struct VideoReader::Impl
                 lastKey = packet->pos;
             }
             packet->opaque = std::bit_cast<void*>(static_cast<std::uintptr_t>(++packetsRead));
-            // To find a time in a transport stream, FFmpeg marks every packet as a key frame, so its marks mean nothing.
-            if (needsKeyFrame && !isTransportStream && (packet->flags & AV_PKT_FLAG_KEY) != 0)
+            if (soughtTime && (packet->flags & AV_PKT_FLAG_KEY) != 0)
             {
                 markedPackets.push_back(packetsRead);
             }
@@ -1652,8 +1653,11 @@ struct VideoReader::Impl
     std::unique_ptr<AVPacket, FreePacket> newest{av_packet_alloc()};
     /// How many video packets were read since the movie was opened. A packet's number is its AVPacket::opaque.
     std::uint64_t packetsRead = 0;
-    /// The numbers of the packets that the container marked as key frames since the last seek, while `needsKeyFrame`.
+    /// The numbers of the packets that the container marked as key frames since the last seek, while `soughtTime`.
     std::vector<std::uint64_t> markedPackets;
+    /// The time of the last seek, until a key frame was decoded. Until then, what the decoder returns may not be in the movie
+    /// (#455).
+    std::optional<std::chrono::nanoseconds> soughtTime;
     /// Where the last video packet with a key frame was in the file, or -1.
     std::int64_t lastKey = -1;
     /// Where the container check started; see `containerEnd`.
@@ -1680,8 +1684,6 @@ struct VideoReader::Impl
     /// The packet sent last was marked as corrupt.
     bool lastSentMarked = false;
     bool afterSeek = false;
-    /// No key frame was decoded since the last seek, so what the decoder returns may not be in the movie (#455).
-    bool needsKeyFrame = false;
     /// The demuxer reached the end of the file. What is left to show is in `endFrames`.
     bool ended = false;
     VideoOrientation mode;
@@ -1827,7 +1829,7 @@ bool VideoReader::seekTo(std::chrono::nanoseconds time)
     m_Impl->lastSentMarked = false;
     m_Impl->lastShown.reset();
     m_Impl->afterSeek = true;
-    m_Impl->needsKeyFrame = true;
+    m_Impl->soughtTime = time;
     m_Impl->markedPackets.clear();
     m_Impl->ended = false;
     m_Impl->endFrames.clear();
@@ -1891,14 +1893,19 @@ std::optional<MovieFrame> VideoReader::decodeNext(bool convertPixels)
         {
             return std::nullopt;
         }
-        if (!m_Impl->needsKeyFrame || m_Impl->isKeyFrame(*frame))
+        if (!m_Impl->soughtTime || m_Impl->isKeyFrame(*frame))
         {
-            m_Impl->needsKeyFrame = false;
+            m_Impl->soughtTime.reset();
             return m_Impl->takeFrame(*frame, convertPixels);
         }
         // Its time still counts for the frames after it.
-        static_cast<void>(m_Impl->takeFrame(*frame, false));
+        const auto withheld = m_Impl->takeFrame(*frame, false);
         m_Impl->nextOrdinal = 0;
+        // The wanted frame cannot come any more, so the rest of the movie is not read for it.
+        if (withheld.presentationTime > m_Impl->soughtTime)
+        {
+            return std::nullopt;
+        }
     }
 }
 

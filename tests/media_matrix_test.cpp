@@ -2094,7 +2094,7 @@ SeekResults seekToEveryFrame(const QString& path)
         {
             do
                 found = reader.readNext();
-            while (found && found->presentationTime && *found->presentationTime < *time);
+            while (found && found->presentationTime && found->presentationTime < time);
         }
         if (!found || found->presentationTime != time)
             ++results.none;

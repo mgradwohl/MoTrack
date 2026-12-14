@@ -809,6 +809,30 @@ TEST(MovieWorkerSeek, SteppingBackThroughATransportStreamShowsItsOwnPictures)
     }
 }
 
+/// Without another key frame, the reader would otherwise read a long movie to its end in one call, and Cancel would wait.
+TEST(MovieWorkerSeek, ASeekThatMissesItsKeyFrameDoesNotReadTheRestOfTheMovie)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("movie.ts");
+    constexpr int COUNT = 120;
+    Movie movie{.name = "TransportMpeg4", .muxer = "mpegts", .encoder = "mpeg4", .bFrames = 0};
+    movie.keyInterval = COUNT;
+    ASSERT_NO_THROW(writeMovie(path, movie, COUNT));
+    VideoReader whole(path);
+    std::vector<std::chrono::nanoseconds> times;
+    while (const auto frame = whole.skipNext())
+        times.push_back(frame->presentationTime.value_or(-1ns));
+    ASSERT_EQ(times.size(), static_cast<std::size_t>(COUNT));
+
+    auto file = std::make_unique<QFile>(path);
+    const auto* position = file.get();
+    VideoReader reader(std::move(file));
+    ASSERT_TRUE(reader.seekTo(times[30]));
+    EXPECT_FALSE(reader.readNext().has_value());
+    EXPECT_FALSE(reader.cut().has_value());
+    EXPECT_LT(position->pos(), position->size() / 2);
+}
+
 /// The window's worker keeps its reader. It shows the right picture or none, and the right one again after that.
 TEST(MovieReadErrorGrowth, TheWorkerShowsTheRightPictureOrNoneInAnAsfMovieThatGrows)
 {
