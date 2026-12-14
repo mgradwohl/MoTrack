@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <utility>
+#include <vector>
 
 #ifdef Q_OS_WIN
 // clang-format off
@@ -20,7 +21,6 @@
 #include <cstddef>
 #include <optional>
 #include <span>
-#include <vector>
 #else
 #include <cerrno>
 
@@ -468,19 +468,32 @@ std::expected<RecordingRoot, FolderProblem> ownRecordingRoot(const QString& data
     return RecordingRoot{.folder = std::move(*recordings), .place = RecordingPlace::Own};
 }
 
+namespace
+{
+
+std::vector<RecordingRoot> temporaryRoots(const OpenFolder& base)
+{
+    std::vector<RecordingRoot> found;
+    for (const auto& name :
+         QDir(base.path()).entryList({TEMPORARY_ROOT + QStringLiteral("*")}, QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name))
+    {
+        if (!isOwnName(name, TEMPORARY_ROOT))
+            continue;
+        if (auto folder = base.child(name); folder && folder->isPrivate(base))
+            found.push_back({.folder = std::move(*folder), .place = RecordingPlace::Temporary});
+    }
+    return found;
+}
+
+} // namespace
+
 std::expected<RecordingRoot, FolderProblem> temporaryRecordingRoot(const QString& temporaryFolder)
 {
     const auto base = OpenFolder::base(temporaryFolder);
     if (!base)
         return std::unexpected(base.error());
-    for (const auto& name :
-         QDir(base->path()).entryList({TEMPORARY_ROOT + QStringLiteral("*")}, QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name))
-    {
-        if (!isOwnName(name, TEMPORARY_ROOT))
-            continue;
-        if (auto found = base->child(name); found && found->isPrivate(*base))
-            return RecordingRoot{.folder = std::move(*found), .place = RecordingPlace::Temporary};
-    }
+    if (auto found = temporaryRoots(*base); !found.empty())
+        return std::move(found.front());
     auto problem = FolderProblem::Exists;
     for (int attempt = 0; attempt < TRIES && problem == FolderProblem::Exists; ++attempt)
     {
@@ -504,6 +517,20 @@ std::expected<RecordingRoot, FolderProblem> recordingRoot(const RecordingBases& 
 {
     auto own = ownRecordingRoot(bases.data);
     return own ? std::move(own) : temporaryRecordingRoot(bases.temporary);
+}
+
+std::vector<RecordingRoot> existingRecordingRoots(const RecordingBases& bases)
+{
+    std::vector<RecordingRoot> roots;
+    if (const auto temporary = OpenFolder::base(bases.temporary))
+        roots = temporaryRoots(*temporary);
+    const auto data = OpenFolder::base(bases.data);
+    const auto product = data ? data->child(QStringLiteral("MoTrack")) : std::unexpected(data.error());
+    auto own =
+        product && product->isPrivate(*data) ? product->child(QStringLiteral("recordings")) : std::unexpected(FolderProblem::Missing);
+    if (own && own->isPrivate(*data))
+        roots.insert(roots.begin(), {.folder = std::move(*own), .place = RecordingPlace::Own});
+    return roots;
 }
 
 LockedRecording::LockedRecording(

@@ -1,6 +1,5 @@
 #include "recording_state.hpp"
 
-#include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -65,10 +64,7 @@ QByteArray writeRecordingState(const RecordingState& state)
     add("width", state.width);
     add("height", state.height);
     add("size", state.size);
-    if (!state.sha256.isEmpty())
-        object.insert("sha256", QString::fromLatin1(state.sha256.toHex()));
-    for (const auto& [key, value] :
-         {std::pair{"target", &state.target}, std::pair{"part", &state.part}, std::pair{"partIdentity", &state.partIdentity}})
+    for (const auto& [key, value] : {std::pair{"target", &state.target}, std::pair{"part", &state.part}})
         if (!value->isEmpty() && isExact(*value))
             object.insert(QLatin1StringView(key), *value);
     return QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n';
@@ -100,13 +96,10 @@ std::variant<RecordingState, NoRecordingState> readRecordingState(const QByteArr
                          .width = number<int>(object, "width"),
                          .height = number<int>(object, "height"),
                          .size = number<qint64>(object, "size"),
-                         .sha256 = QByteArray::fromHex(object.value("sha256").toString().toLatin1()),
                          .target = object.value("target").toString(),
-                         .part = object.value("part").toString(),
-                         .partIdentity = object.value("partIdentity").toString()};
-    const bool hasHash = state.sha256.isEmpty() || state.sha256.size() == QCryptographicHash::hashLength(QCryptographicHash::Sha256);
+                         .part = object.value("part").toString()};
     // Everything else that is not exactly as it was written: other keys or types, two values for one key, a cut-off end.
-    if (!hasHash || !isFileName(state.part) || writeRecordingState(state) != bytes)
+    if (!isFileName(state.part) || writeRecordingState(state) != bytes)
         return NoRecordingState::Damaged;
     return state;
 }

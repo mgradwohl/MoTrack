@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <vector>
 
 namespace motrack
 {
@@ -104,6 +105,9 @@ struct RecordingBases
 [[nodiscard]] RecordingBases standardRecordingBases();
 /// The own folder, and only if that cannot be used, the temporary one.
 [[nodiscard]] std::expected<RecordingRoot, FolderProblem> recordingRoot(const RecordingBases& bases);
+
+/// Every place that exists and passes the check, also if it is not used for new recordings now.
+[[nodiscard]] std::vector<RecordingRoot> existingRecordingRoots(const RecordingBases& bases);
 
 /// The folder of one recording with its two locks: the folder itself, and the lock file next to it. Nothing in the folder may
 /// be changed without this.

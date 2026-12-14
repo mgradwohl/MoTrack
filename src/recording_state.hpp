@@ -34,12 +34,10 @@ struct RecordingState
     std::optional<int> width = {};
     std::optional<int> height = {};
     std::optional<qint64> size = {};
-    QByteArray sha256 = {}; ///< 32 bytes, or empty until it was calculated.
     /// Where it is or was being saved. **It can contain a student's name, so it is only shown in the window,** and never in a
     /// log, a test or a report. Empty if a path could not be read back exactly.
     QString target = {};
-    QString part = {};         ///< The name of the temporary file beside the target. Never a path.
-    QString partIdentity = {}; ///< Only a hint. It never proves anything (`localFileIdentity`).
+    QString part = {}; ///< The name of the temporary file beside the target. Never a path.
 
     bool operator==(const RecordingState&) const = default;
 };

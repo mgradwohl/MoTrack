@@ -39,10 +39,8 @@ RecordingState full(RecordingPhase phase = RecordingPhase::Saving)
             .width = 1920,
             .height = 1080,
             .size = 5'000'000'000,
-            .sha256 = QByteArray(32, '\xa5'),
             .target = QString::fromUtf8("C:/Vidéos/Übung 1.mov"),
-            .part = QString::fromUtf8(".Übung 1.mov.1.part"),
-            .partIdentity = "1:2:3"};
+            .part = QString::fromUtf8(".Übung 1.mov.1.part")};
 }
 
 NoRecordingState refusal(const QByteArray& bytes)
@@ -80,7 +78,6 @@ TEST(RecordingState, AStateThatWasCutShortOrChangedIsDamaged)
                                    std::pair{R"("frames":360)", R"("frames":"360")"},
                                    std::pair{R"("frames":360)", R"("frames":360,"other":1)"},
                                    std::pair{R"("width":1920)", R"("width":4294969216)"}, // 1920 again in 32 bits.
-                                   std::pair{R"("sha256":"a5)", R"("sha256":")"},
                                    std::pair{R"("part":".)", R"("part":"../.)"},
                                    std::pair{R"("format":1)", R"("format":0)"},
                                    std::pair{R"("state":"saving")", R"("state":7)"},

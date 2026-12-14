@@ -8,7 +8,6 @@
 #include "filesystem_path.hpp"
 #include "native_replacement_calls.hpp"
 
-#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -323,23 +322,12 @@ TEST_F(RecordingLeftovers, AnInterruptedSaveIsConfirmedByTheContentOnly)
     EXPECT_EQ(contentOf(target()), CLIP);
 }
 
-TEST_F(RecordingLeftovers, AMovedRecordingIsOnlyConfirmedWithItsRecordedContent)
+TEST_F(RecordingLeftovers, AMovedRecordingCannotBeConfirmed)
 {
     write(target(), CLIP);
     leave(saving(), {});
     expectOffered(LeftoverKind::NotConfirmed);
-    ASSERT_TRUE(QDir(m_Path).removeRecursively());
-
-    auto known = saving();
-    known.size = QByteArray(CLIP).size();
-    known.sha256 = QCryptographicHash::hash(CLIP, QCryptographicHash::Sha256);
-    leave(known, {});
-    expectRemoved();
     EXPECT_EQ(contentOf(target()), CLIP);
-
-    leave(known, {});
-    write(target(), QByteArray(CLIP).replace("some", "more"));
-    expectOffered(LeftoverKind::NotConfirmed);
 }
 
 TEST_F(RecordingLeftovers, AnInterruptedCopyIsOnlyDeletedIfTheRecordingContainsIt)

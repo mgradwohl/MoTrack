@@ -5,7 +5,6 @@
 #include "recording_save.hpp"
 #include "video_reader.hpp"
 
-#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -142,22 +141,6 @@ class Examination
         return offered(LeftoverKind::OnlyData);
     }
 
-    [[nodiscard]] bool hasRecordedContent(QFile& file) const
-    {
-        if (m_State.sha256.isEmpty() || m_State.size != file.size() || !file.seek(0))
-            return false;
-        QCryptographicHash hash(QCryptographicHash::Sha256);
-        for (auto left = file.size(); left > 0;)
-        {
-            const auto bytes = file.read(std::min(left, CHUNK));
-            if (bytes.isEmpty() || *m_Cancelled)
-                return false;
-            hash.addData(bytes);
-            left -= bytes.size();
-        }
-        return hash.result() == m_State.sha256;
-    }
-
     /// Whether the recording is certainly at the target now. What was written down about it proves nothing without its content.
     [[nodiscard]] bool isSaved() const
     {
@@ -186,7 +169,7 @@ class Examination
     {
         const auto clip = m_Calls->openOwn(m_Folder->clipPath(), OwnAccess::Read);
         if (!clip)
-            return clip.error().result == CallResult::Missing && hasRecordedContent(saved);
+            return false; // Also if it was moved. Nothing is left to compare the saved file with.
         const auto same = equivalentLocalFiles(m_State.target, m_Folder->clipPath());
         if (!same)
             return false;

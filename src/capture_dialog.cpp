@@ -16,14 +16,17 @@
 #include <QMessageBox>
 #include <QPainter>
 #include <QPointer>
+#include <QProgressDialog>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSignalBlocker>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -133,6 +136,7 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
     m_Status = new QLabel(this);
     m_Status->setObjectName("captureStatus");
     m_Status->setWordWrap(true);
+    m_Status->setTextFormat(Qt::PlainText); // A file name can look like HTML.
     layout->addWidget(m_Status);
     m_PlaceNote = new QLabel(tr("MoTrack cannot use its recordings folder. Unsaved recordings will wait in the system's temporary folder, "
                                 "which can be cleared at any time."),
@@ -195,6 +199,7 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
                 m_Result.reset();
                 m_CloseAfterSave = false;
                 setState(m_CameraActive ? State::Previewing : State::Unavailable, tr("The recording failed: %1").arg(message));
+                searchLeftovers(); // What was written so far may still be of use.
             });
     connect(m_Pipeline.get(), &CapturePipeline::recordingCancelled, this, [this] { m_Folder.reset(); });
     connect(m_Pipeline.get(),
@@ -213,6 +218,8 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
                 m_CameraActive = true;
                 if (m_State == State::Starting)
                     setState(State::Previewing);
+                else if (m_State == State::Unavailable)
+                    setState(State::Previewing, m_Status->text()); // It was asked to start before a leftover was saved.
             });
     connect(m_Source.get(),
             &CameraSource::failed,
@@ -239,11 +246,26 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
             });
     static_cast<void>(findRoot());
     setState(State::Unavailable);
+    connect(&m_Searching,
+            &QFutureWatcher<Leftovers>::finished,
+            this,
+            [this]
+            {
+                if (m_Closed)
+                    return; // They are released and found again the next time.
+                for (auto& leftover : *m_Searching.result())
+                    m_Leftovers.push_back(std::move(leftover));
+                m_LeftoverCount = static_cast<qsizetype>(m_Leftovers.size()) + (m_Leftover ? 1 : 0);
+                offerLeftovers();
+            });
     refreshDevices();
+    searchLeftovers();
 }
 
 CaptureDialog::~CaptureDialog()
 {
+    *m_Cancelled = true;
+    m_Searching.waitForFinished();
     // It keeps the recording, so it always completes.
     m_Saving.waitForFinished();
     m_Removing.waitForFinished();
@@ -391,7 +413,7 @@ void CaptureDialog::toggleRecording()
         setState(State::Finishing, tr("Finishing the recording…"));
         return;
     }
-    if (m_State != State::Previewing)
+    if (m_State != State::Previewing || m_Question || m_Leftover)
         return;
     if (m_Pipeline->isRecording())
     {
@@ -463,13 +485,20 @@ void CaptureDialog::discardRecording()
         return;
     m_Result.reset();
     removeRecording();
+    backToCamera({});
+}
+
+void CaptureDialog::backToCamera(const QString& message)
+{
     if (m_CameraActive)
-        setState(State::Previewing);
+        setState(State::Previewing, message);
     else
     {
-        setState(State::Unavailable);
-        checkAccess();
+        setState(State::Unavailable, message);
+        if (message.isEmpty())
+            checkAccess();
     }
+    offerLeftovers();
 }
 
 void CaptureDialog::chooseDestination()
@@ -485,6 +514,17 @@ void CaptureDialog::chooseDestination()
     chooser->setDefaultSuffix(QStringLiteral("mov"));
     chooser->setAttribute(Qt::WA_DeleteOnClose);
     connect(chooser, &QFileDialog::fileSelected, this, &CaptureDialog::saveRecording);
+    if (m_Leftover)
+        connect(chooser,
+                &QFileDialog::rejected,
+                this,
+                [this]
+                {
+                    m_Folder.reset();
+                    m_Result.reset();
+                    backToCamera({});
+                    askAboutLeftover();
+                });
     chooser->open();
 }
 
@@ -516,20 +556,21 @@ void CaptureDialog::startSaving(const QString& folder, const QString& chosen)
         roots << own;
     // A save is never cancelled: it holds the user's recording. Destruction waits for it.
     m_Saving = QtConcurrent::run(
-        [recording = m_Folder, roots, folder, chosen, time = m_StoppedAt]
+        [recording = m_Folder, calls = m_Calls, way = m_Way, roots, folder, chosen, time = m_StoppedAt]
         {
             auto known = recording->readState().value_or(RecordingState{.phase = RecordingPhase::Finished});
             if (known.phase != RecordingPhase::Kept)
                 known.phase = RecordingPhase::Finished;
-            RecordingSave saving(*recording, known, roots);
+            const auto saving = calls ? std::make_shared<RecordingSave>(*recording, known, roots, *calls)
+                                      : std::make_shared<RecordingSave>(*recording, known, roots);
             if (folder.isEmpty()) // The Save dialog already confirmed replacing an existing file.
-                return Save{.path = chosen, .report = saving.saveAs(chosen, true)};
+                return Save{.path = chosen, .report = saving->saveAs(chosen, true, way), .saving = saving};
             constexpr int MAX_CANDIDATES = 1000;
-            Save save;
+            Save save{.path = {}, .report = {}, .saving = saving};
             for (int candidate = 1; candidate <= MAX_CANDIDATES; ++candidate)
             {
                 save.path = automaticTarget(QDir(folder), time, candidate);
-                save.report = saving.saveAs(save.path, false);
+                save.report = saving->saveAs(save.path, false, way);
                 if (save.report.result != RecordingSaveResult::TargetExists)
                     break;
             }
@@ -556,12 +597,22 @@ void CaptureDialog::finishSaving(const Save& save, const QString& folder)
         m_CloseAfterSave = false;
         m_Result.reset();
         m_Folder.reset();
+        m_Leftover.reset();
         setState(m_CameraActive ? State::Previewing : State::Unavailable, saveProblem(save));
+        offerLeftovers();
         return;
     }
     if (!saved || !m_Result)
     {
         m_CloseAfterSave = false;
+        if (m_Leftover)
+        {
+            m_Folder.reset();
+            m_Result.reset();
+            setState(m_CameraActive ? State::Previewing : State::Unavailable);
+            askAboutLeftover(saveProblem(save));
+            return;
+        }
         if (folder.isEmpty())
         {
             setState(State::Recorded, saveProblem(save));
@@ -577,10 +628,17 @@ void CaptureDialog::finishSaving(const Save& save, const QString& folder)
     m_LastSaved = result.path;
     if (save.report.result == SavedNoCopy)
         removeRecording(); // It has no recording any more.
+    else if (save.report.result == SavedAndKept)
+    {
+        m_CopyFolder = m_Folder;
+        m_CopySave = save.saving;
+    }
     m_Folder.reset();
+    const auto leftover = std::exchange(m_Leftover, std::nullopt);
     const auto clip = result;
     const QPointer self(this);
-    Q_EMIT recordingSaved(clip.path, clip);
+    if (!leftover || leftover->kind == LeftoverKind::Movie)
+        Q_EMIT recordingSaved(clip.path, clip);
     if (!self)
         return;
     if (m_CloseAfterSave)
@@ -590,8 +648,283 @@ void CaptureDialog::finishSaving(const Save& save, const QString& folder)
     }
     setState(
         m_CameraActive ? State::Previewing : State::Unavailable,
-        m_Summary + QLatin1Char('\n') + tr("Saved as %1.").arg(QDir::toNativeSeparators(clip.path)) +
+        (m_Summary.isEmpty() ? QString{} : m_Summary + QLatin1Char('\n')) + tr("Saved as %1.").arg(QDir::toNativeSeparators(clip.path)) +
             (save.report.result == Saved ? QString{} : QLatin1Char(' ') + tr("This drive could not confirm that the file is stored.")));
+    if (m_CopySave)
+        askAboutCopy(clip.path);
+    else
+        offerLeftovers();
+}
+
+void CaptureDialog::searchLeftovers()
+{
+    if (m_Closed || m_Searching.isRunning())
+        return;
+    m_Searching.setFuture(QtConcurrent::run(
+        [bases = m_Bases, cancelled = m_Cancelled]
+        { return std::make_shared<std::vector<RecordingLeftover>>(findRecordingLeftovers(existingRecordingRoots(bases), *cancelled)); }));
+}
+
+void CaptureDialog::offerLeftovers()
+{
+    if (m_Closed || busy(m_State) || m_Question || m_Leftover || m_CopySave || m_Leftovers.empty())
+        return;
+    m_Leftover = std::move(m_Leftovers.front());
+    m_Leftovers.pop_front();
+    askAboutLeftover();
+}
+
+void CaptureDialog::releaseLeftover()
+{
+    m_Leftover.reset();
+    offerLeftovers();
+}
+
+QMessageBox* CaptureDialog::ask(const char* name, const QString& title, const QString& text)
+{
+    auto* question = new QMessageBox(QMessageBox::Question, title, text, QMessageBox::NoButton, this);
+    question->setObjectName(name);
+    question->setTextFormat(Qt::PlainText); // A file name can look like HTML.
+    question->setAttribute(Qt::WA_DeleteOnClose);
+    m_Question = question;
+    return question;
+}
+
+QString CaptureDialog::leftoverText(const RecordingLeftover& leftover) const
+{
+    const auto place =
+        leftover.state.target.isEmpty() ? QString{} : tr("It was being saved as: %1").arg(QDir::toNativeSeparators(leftover.state.target));
+    switch (leftover.kind)
+    {
+    case LeftoverKind::Movie:
+        return tr("This recording may not have been saved.") + (place.isEmpty() ? QString{} : QLatin1Char(' ') + place);
+    case LeftoverKind::OnlyData:
+        return tr("MoTrack could not open this recording. You can save it as it is, but it will not open as an experiment.") +
+               (place.isEmpty() ? QString{} : QLatin1Char(' ') + place);
+    case LeftoverKind::NotConfirmed:
+        break;
+    }
+    return place.isEmpty() ? tr("MoTrack could not confirm that a recording was saved. Its details could not be read.")
+                           : tr("MoTrack could not confirm that this recording was saved.") + QLatin1Char(' ') + place;
+}
+
+QString CaptureDialog::leftoverDetails(const RecordingLeftover& leftover) const
+{
+    const QLocale locale;
+    const auto& state = leftover.state;
+    QStringList details;
+    const QFileInfo clip(leftover.folder->clipPath());
+    const auto ended = state.ended ? QDateTime::fromMSecsSinceEpoch(*state.ended) : clip.lastModified();
+    if (ended.isValid())
+        details << locale.toString(ended.toLocalTime(), QLocale::ShortFormat);
+    if (state.durationUs)
+        details << tr("%1 s").arg(locale.toString(static_cast<double>(*state.durationUs) / 1e6, 'f', 1));
+    if (state.width && state.height)
+        details << QStringLiteral("%1 × %2").arg(*state.width).arg(*state.height);
+    if (clip.size() > 0)
+        details << locale.formattedDataSize(clip.size());
+    return details.join(QStringLiteral(" · "));
+}
+
+void CaptureDialog::askAboutLeftover(const QString& problem)
+{
+    if (!m_Leftover)
+        return;
+    const auto& leftover = *m_Leftover;
+    const bool hasRecording = leftover.kind != LeftoverKind::NotConfirmed;
+    const auto details = leftoverDetails(leftover);
+    auto later = tr("'Later' keeps the recording. MoTrack will ask about it again.");
+    if (leftover.place == RecordingPlace::Temporary)
+        later += QLatin1Char(' ') + tr("It is still in the system's temporary folder, which can be cleared at any time.");
+    const auto number = m_LeftoverCount - static_cast<qsizetype>(m_Leftovers.size());
+    auto* question = ask("captureLeftoverQuestion",
+                         tr("Recording found (%1 of %2)").arg(number).arg(m_LeftoverCount),
+                         (problem.isEmpty() ? QString{} : problem + QStringLiteral("\n\n")) + leftoverText(leftover));
+    question->setInformativeText(hasRecording ? details + QStringLiteral("\n\n") + later : details);
+    auto* laterButton = question->addButton(tr("&Later"), QMessageBox::RejectRole);
+    laterButton->setObjectName("captureLeftoverLater");
+    question->setEscapeButton(laterButton);
+    QPushButton* save = nullptr;
+    QPushButton* discard = nullptr;
+    QPushButton* seen = nullptr;
+    if (hasRecording)
+    {
+        save = question->addButton(tr("&Save…"), QMessageBox::AcceptRole);
+        save->setObjectName("captureLeftoverSave");
+        question->setDefaultButton(save);
+        discard = question->addButton(tr("&Discard…"), QMessageBox::DestructiveRole);
+        discard->setObjectName("captureLeftoverDiscard");
+    }
+    else
+    {
+        seen = question->addButton(QMessageBox::Ok);
+        seen->setObjectName("captureLeftoverSeen");
+        question->setDefaultButton(laterButton);
+    }
+    connect(question,
+            &QMessageBox::finished,
+            this,
+            [this, question, save, discard, seen]
+            {
+                const auto* clicked = question->clickedButton();
+                m_Question.clear();
+                if (clicked && clicked == save)
+                    saveLeftover();
+                else if (clicked && clicked == discard)
+                    askToDiscardLeftover();
+                else
+                {
+                    if (clicked && clicked == seen && m_Leftover) // There is no recording. Only the note about it goes.
+                    {
+                        m_Folder = m_Leftover->folder;
+                        removeRecording();
+                    }
+                    releaseLeftover();
+                }
+            });
+    question->open();
+}
+
+void CaptureDialog::askToDiscardLeftover()
+{
+    auto* question =
+        ask("captureLeftoverDiscardQuestion", tr("Discard the recording?"), tr("Discard this recording? This cannot be undone."));
+    auto* discard = question->addButton(QMessageBox::Discard);
+    question->setDefaultButton(question->addButton(QMessageBox::Cancel));
+    question->setEscapeButton(QMessageBox::Cancel);
+    connect(question,
+            &QMessageBox::finished,
+            this,
+            [this, question, discard]
+            {
+                const bool confirmed = question->clickedButton() == discard;
+                m_Question.clear();
+                if (!confirmed || !m_Leftover)
+                {
+                    askAboutLeftover();
+                    return;
+                }
+                m_Folder = m_Leftover->folder;
+                removeRecording();
+                releaseLeftover();
+            });
+    question->open();
+}
+
+void CaptureDialog::saveLeftover()
+{
+    if (!m_Leftover || busy(m_State))
+        return;
+    const auto& state = m_Leftover->state;
+    m_Folder = m_Leftover->folder;
+    m_Place = m_Leftover->place;
+    m_StoppedAt = state.ended ? QDateTime::fromMSecsSinceEpoch(*state.ended) : QFileInfo(m_Folder->clipPath()).lastModified();
+    m_Summary.clear();
+    m_Result = CaptureResult{.path = m_Folder->clipPath(),
+                             .frames = state.frames.value_or(0),
+                             .duration = std::chrono::microseconds(state.durationUs.value_or(0))};
+    setState(State::Recorded, tr("Choose where to save the recording."));
+    chooseDestination();
+}
+
+void CaptureDialog::askAboutCopy(const QString& path)
+{
+    if (m_Closed)
+        return;
+    auto* question = ask("captureCopyQuestion",
+                         tr("Keep MoTrack's copy?"),
+                         tr("Saved as %1. This drive could not confirm that the file is stored. MoTrack has kept its own copy. Check that "
+                            "you can open the saved file before you delete MoTrack's copy.")
+                             .arg(QDir::toNativeSeparators(path)));
+    auto* keep = question->addButton(tr("&Keep MoTrack's copy"), QMessageBox::RejectRole);
+    auto* remove = question->addButton(tr("&Delete MoTrack's copy…"), QMessageBox::DestructiveRole);
+    remove->setObjectName("captureCopyDelete");
+    question->setDefaultButton(keep);
+    question->setEscapeButton(keep);
+    connect(question,
+            &QMessageBox::finished,
+            this,
+            [this, question, remove]
+            {
+                const bool wanted = question->clickedButton() == remove;
+                m_Question.clear();
+                if (wanted)
+                    confirmDeletingCopy();
+                else
+                {
+                    m_CopySave.reset();
+                    m_CopyFolder.reset();
+                    offerLeftovers();
+                }
+            });
+    question->open();
+}
+
+void CaptureDialog::confirmDeletingCopy()
+{
+    auto* question = ask(
+        "captureCopyDeleteQuestion", tr("Delete MoTrack's copy?"), tr("Delete MoTrack's copy of this recording? This cannot be undone."));
+    auto* remove = question->addButton(tr("&Delete"), QMessageBox::DestructiveRole);
+    remove->setObjectName("captureCopyDeleteConfirm");
+    question->setDefaultButton(question->addButton(QMessageBox::Cancel));
+    question->setEscapeButton(QMessageBox::Cancel);
+    connect(question,
+            &QMessageBox::finished,
+            this,
+            [this, question, remove]
+            {
+                const bool confirmed = question->clickedButton() == remove;
+                m_Question.clear();
+                if (confirmed)
+                    deleteCopy();
+                else
+                {
+                    m_CopySave.reset();
+                    m_CopyFolder.reset();
+                    offerLeftovers();
+                }
+            });
+    question->open();
+}
+
+void CaptureDialog::deleteCopy()
+{
+    auto* progress = new QProgressDialog(tr("Comparing the saved file with MoTrack's copy…"), tr("Cancel"), 0, 100, this);
+    progress->setObjectName("captureCopyProgress");
+    progress->setWindowModality(Qt::WindowModal);
+    progress->setAttribute(Qt::WA_DeleteOnClose);
+    const auto stop = std::make_shared<std::atomic_bool>(false);
+    const auto percent = std::make_shared<std::atomic_int>(0);
+    connect(progress, &QProgressDialog::canceled, this, [stop] { *stop = true; });
+    auto* timer = new QTimer(progress);
+    connect(timer, &QTimer::timeout, progress, [progress, percent] { progress->setValue(std::min(percent->load(), 99)); });
+    timer->start(100);
+    auto* watcher = new QFutureWatcher<RemovalResult>(this);
+    connect(watcher,
+            &QFutureWatcher<RemovalResult>::finished,
+            this,
+            [this, watcher, progress = QPointer(progress)]
+            {
+                const bool kept = watcher->result() == RemovalResult::Kept;
+                watcher->deleteLater();
+                delete progress;
+                if (kept && !busy(m_State))
+                    m_Status->setText(tr("MoTrack could not remove this recording. It may be offered again later."));
+                offerLeftovers();
+            });
+    const auto size = std::max<qint64>(QFileInfo(m_CopyFolder->clipPath()).size(), 1);
+    m_Removing.waitForFinished(); // An earlier one. They are short.
+    m_Removing = QtConcurrent::run(
+        [folder = std::exchange(m_CopyFolder, {}), saving = std::exchange(m_CopySave, {}), stop, percent, size, closed = m_Cancelled]
+        {
+            return saving->deleteCopy(
+                [&](qint64 compared)
+                {
+                    *percent = static_cast<int>(compared * 100 / size);
+                    return !*stop && !*closed;
+                });
+        });
+    watcher->setFuture(m_Removing);
 }
 
 QString CaptureDialog::waitingPlace() const
@@ -659,7 +992,8 @@ std::optional<RecordingRoot> CaptureDialog::findRoot()
 
 bool CaptureDialog::hasUnsavedRecording() const
 {
-    return m_State == State::Recording || m_State == State::Finishing || m_State == State::Recorded;
+    // Closing keeps a leftover, so there is nothing to ask.
+    return m_State == State::Recording || m_State == State::Finishing || (m_State == State::Recorded && !m_Leftover);
 }
 
 bool CaptureDialog::confirmClose()
@@ -746,10 +1080,18 @@ void CaptureDialog::reject()
         closeConfirmed();
 }
 
+void CaptureDialog::setSaving(detail::ReplacementCalls& calls, RecordingSave::Way way)
+{
+    m_Calls = &calls;
+    m_Way = way;
+}
+
 void CaptureDialog::closeConfirmed()
 {
     m_Closed = true;
-    m_Discarding = m_DiscardConfirmed;
+    *m_Cancelled = true;
+    // An earlier answer must never count for a leftover. Nobody was asked about that one.
+    m_Discarding = m_DiscardConfirmed && hasUnsavedRecording();
     m_Stall.stop();
     if (m_Discarding)
         m_Pipeline->cancelRecording(); // The worker deletes it.
@@ -843,7 +1185,7 @@ void CaptureDialog::setState(State state, const QString& message)
     m_Format->setEnabled(idle && m_Camera->currentIndex() >= 0);
     m_Record->setEnabled(state == State::Previewing || state == State::Recording);
     m_Record->setText(state == State::Recording ? tr("&Stop") : tr("&Record"));
-    const bool recorded = state == State::Recorded;
+    const bool recorded = state == State::Recorded && !m_Leftover;
     m_Save->setVisible(recorded);
     m_Discard->setVisible(recorded);
     m_Close->setText(recorded ? tr("Discard and close") : tr("Close"));
