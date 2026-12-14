@@ -2367,11 +2367,6 @@ def osp_value(item):
     raise ValueError(f"Unsupported OSP property type {kind!r}")
 
 
-def osp_object(element, name):
-    value = osp_value(osp_property(element, name))
-    return {child.get("name"): osp_value(child) for child in value.findall("property")} if value is not None else None
-
-
 def project_root(case, cache):
     return ET.fromstring(project_path(case, cache).read_bytes())
 

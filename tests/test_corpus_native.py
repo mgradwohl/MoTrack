@@ -16,6 +16,62 @@ import corpus_native as native
 
 TOLERANCE = {"absolute": 1e-9, "relative": 1e-9}
 
+# The edits that the removed round trip with Tracker exported (#473), written out: cases, then the edits of each of them.
+PINNED_EDITS = [
+    ("protractor",
+     "clip-timing clip-timing-range create-empty-mass create-mass delete-all-masses delete-mass delete-selected-mass "
+     "empty-marks first-mark marks mass mass-unit name time-unit unselected-name"),
+    ("independent-vectors",
+     "calibration clip clip-boundary create-empty-vector create-vector delete-all-vectors delete-vector empty-vectors "
+     "first-vector length-unit snap-origin snap-vector vector-name vectors"),
+    ("empty-units",
+     "mass"),
+    ("keyed-calibration",
+     "keyed-calibration"),
+    ("mixed-calibration-1 mixed-calibration-2 mixed-calibration-3 mixed-calibration-4 mixed-calibration-5 "
+     "mixed-calibration-6",
+     "mixed-calibration"),
+    ("table-default-format-owners",
+     "delete-all-table-owners delete-first-table-owner delete-last-table-owner delete-selected-table-owner"),
+    ("plot-guests",
+     "delete-first-plot-guest delete-plot-guest delete-plot-owner plot-guest-name plot-owner-name"),
+    ("center-of-mass",
+     "center-member-name"),
+    ("attachments",
+     "attachment-first-name attachment-last-name"),
+    ("model-dependencies",
+     "model-booster-name"),
+    ("linked-images",
+     "media media-clip media-clip-single"),
+    ("archived-images",
+     "media media-clip"),
+    ("multitab-images",
+     "archive-group archive-group-reverse media"),
+    ("linked-movie linked-mov",
+     "media media-calibration media-clip media-clip-single"),
+    ("archived-movie",
+     "archive-group archive-group-reverse media media-calibration media-clip media-clip-single"),
+    ("movie-tracks archived-movie-tracks",
+     "movie-tracks-create movie-tracks-delete-all movie-tracks-delete-selected movie-tracks-delete-unselected "
+     "movie-tracks-replace movie-tracks-selected-name movie-tracks-unselected-name"),
+    ("keyed-movie-0 keyed-movie-1 keyed-movie-2 keyed-movie-3 keyed-movie-4 keyed-movie-5 keyed-movie-6 "
+     "archived-keyed-movie-0 archived-keyed-movie-1 archived-keyed-movie-2 archived-keyed-movie-3 "
+     "archived-keyed-movie-4 archived-keyed-movie-5 archived-keyed-movie-6",
+     "media-keyed-calibration"),
+    ("vector-images vector-movie archived-vector-images archived-vector-movie",
+     "media-vectors-authoring media-vectors-delete-all media-vectors-empty media-vectors-geometry "
+     "media-vectors-replace media-vectors-samples"),
+    ("keyed-vector-images-0 keyed-vector-images-1 keyed-vector-images-2 keyed-vector-images-3 keyed-vector-images-4 "
+     "keyed-vector-images-5 keyed-vector-images-6 keyed-vector-movie-0 keyed-vector-movie-1 keyed-vector-movie-2 "
+     "keyed-vector-movie-3 keyed-vector-movie-4 keyed-vector-movie-5 keyed-vector-movie-6 "
+     "archived-keyed-vector-images-0 archived-keyed-vector-images-1 archived-keyed-vector-images-2 "
+     "archived-keyed-vector-images-3 archived-keyed-vector-images-4 archived-keyed-vector-images-5 "
+     "archived-keyed-vector-images-6 archived-keyed-vector-movie-0 archived-keyed-vector-movie-1 "
+     "archived-keyed-vector-movie-2 archived-keyed-vector-movie-3 archived-keyed-vector-movie-4 "
+     "archived-keyed-vector-movie-5 archived-keyed-vector-movie-6",
+     "media-vectors-keyed-calibration"),
+]
+
 
 class NativeCheckTests(unittest.TestCase):
     def setUp(self):
@@ -26,9 +82,10 @@ class NativeCheckTests(unittest.TestCase):
         self.by_id = {case["id"]: case for case in self.manifest["cases"]}
 
     def test_the_table_of_edits_cannot_lose_one_unnoticed(self):
-        # 152 is what the removed round trip with Tracker exported (#473). A new edit or case raises the number.
-        self.assertTrue(all(len(edits) == len(set(edits)) for edits in native.NATIVE_EDITS.values()))
-        self.assertEqual(sum(map(len, native.NATIVE_EDITS.values())), 152)
+        # A new edit or case is added here too.
+        pinned = {case: sorted(edits.split()) for cases, edits in PINNED_EDITS for case in cases.split()}
+        self.assertEqual({case: sorted(edits) for case, edits in native.NATIVE_EDITS.items()}, pinned)
+        self.assertEqual(sum(map(len, pinned.values())), 152)
 
     def test_every_edit_has_expected_values_that_differ_from_the_original(self):
         # A snapped vector's raw value and a renamed center are in the project's values too; nothing may stay as it was.

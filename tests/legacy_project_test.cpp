@@ -667,8 +667,8 @@ TEST(LegacyProject, ExportKeepsAnEmptyMassUnitAndWritesAnEditedOne)
     auto imported = motrack::parseTrackerProject(corpusFixtureText("empty-units.trk"));
     auto& project = imported.project;
     motrack::test::LegacyTrackEdits edits;
-    // A mass edit leaves the empty label as saved; Linux CI's corpus round trip (empty-units/mass) reopens the export in
-    // Tracker and checks that it shows no mass unit.
+    // A mass edit leaves the empty label as saved. (native-check makes the same edit, empty-units/mass, and
+    // saves it as .motrack.)
     ASSERT_TRUE(edits.setPointMassValue(project, 0, 3.75));
     const auto massEdit = motrack::renderTrackerProject(project, imported.source);
     EXPECT_NE(massEdit.find(R"(<property name="mass_unit" type="string"></property>)"), std::string::npos);
