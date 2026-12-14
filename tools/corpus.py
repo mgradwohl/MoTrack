@@ -187,6 +187,11 @@ def download_file(path, artifact):
                     if remaining < 0:
                         raise ValueError("Corpus download exceeds its pinned size")
                     output.write(block)
+                # Reading in blocks, http.client ends a body that the server cut short as if it were complete.
+                received = artifact["bytes"] - remaining
+                expected = response.headers.get("Content-Length")
+                if expected is not None and received < int(expected):
+                    raise ConnectionError(f"received {received} of {expected} bytes")
         verify_file(pending, artifact)
         pending.replace(path)
     finally:
