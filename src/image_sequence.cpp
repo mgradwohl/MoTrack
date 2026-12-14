@@ -1,12 +1,12 @@
 #include "image_sequence.hpp"
 
 #include "measurements.hpp"
-#include "stored_media.hpp"
 
 #include <QFileInfo>
 #include <QImageReader>
 
 #include <algorithm>
+#include <iterator>
 #include <limits>
 #include <utility>
 
@@ -20,6 +20,19 @@ namespace
 bool isImageName(const QString& name)
 {
     return QImageReader::supportedImageFormats().contains(QFileInfo(name).suffix().toLatin1().toLower());
+}
+
+void toStart(StoredMedia& picture)
+{
+    picture.retry();
+    picture.seek(0); // It may have been read before.
+}
+
+/// Without an answer, because a save has closed the file, it counts as a picture. Reading it then says why.
+bool canRead(StoredMedia& picture)
+{
+    toStart(picture);
+    return QImageReader(&picture).canRead() || picture.failure() == MediaFailure::Paused;
 }
 
 } // namespace
@@ -66,21 +79,32 @@ std::optional<ImageSequence> ImageSequence::open(const QString& projectPath,
     return sequence;
 }
 
-std::optional<ImageSequence> ImageSequence::open(const model::ClipTimeline& clip, std::vector<std::unique_ptr<StoredMedia>> pictures)
+StoredPictures openStoredPictures(const StoredDocumentMedia& stored, const QUuid& document, const std::atomic_bool* cancelled)
+{
+    auto opened = openStoredMedia(stored, document, cancelled);
+    StoredPictures result{.state = opened.state, .pictures = {}, .damage = std::move(opened.damage)};
+    result.pictures.reserve(opened.media.size());
+    std::ranges::move(opened.media, std::back_inserter(result.pictures));
+    return result;
+}
+
+std::optional<ImageSequence> ImageSequence::open(const model::ClipTimeline& clip, std::vector<std::shared_ptr<StoredMedia>> pictures)
 {
     auto sequence = withSteps(clip, pictures.size());
     if (!sequence)
     {
         return std::nullopt;
     }
-    if (pictures.size() == 1 && !isImageName(pictures.front()->name()) && !QImageReader(pictures.front().get()).canRead())
+    static const std::atomic_bool neverWait{true};
+    for (const auto& picture : pictures)
+    {
+        picture->setCancelled(&neverWait);
+    }
+    if (pictures.size() == 1 && !isImageName(pictures.front()->name()) && !canRead(*pictures.front()))
     {
         return std::nullopt;
     }
-    for (auto& picture : pictures)
-    {
-        sequence->m_Stored.push_back(std::move(picture));
-    }
+    sequence->m_Stored = std::move(pictures);
     return sequence;
 }
 
@@ -105,11 +129,14 @@ std::optional<ImageFrame> ImageSequence::readStep(int step) const
     if (!m_Stored.empty())
     {
         auto& picture = *m_Stored.at(static_cast<std::size_t>(number));
-        picture.seek(0); // It may have been read before.
+        toStart(picture);
         auto image = QImageReader(&picture).read();
         // Qt can return a picture although a read failed, with a part of it missing.
         const auto failure = picture.failure();
-        return ImageFrame{.number = number, .image = failure == MediaFailure::None ? std::move(image) : QImage(), .failure = failure};
+        return ImageFrame{.number = number,
+                          .image = failure == MediaFailure::None ? std::move(image) : QImage(),
+                          .failure = failure,
+                          .damage = *picture.damage()};
     }
     const auto& path = m_Paths.at(number);
     return ImageFrame{.number = number, .image = path.isEmpty() ? QImage() : QImageReader(path).read()};

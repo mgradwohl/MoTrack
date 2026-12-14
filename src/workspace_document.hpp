@@ -8,6 +8,7 @@
 #include "protected_originals.hpp"
 #include "save_targets.hpp"
 
+#include <QByteArray>
 #include <QHash>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -28,10 +29,11 @@ class TrackerArchive;
 
 /// Immutable runtime index retained with a document, independent of decoders and widgets.
 /// Absolute presentation timestamps are for seeking; movieFrameTimes remains zero-origin seconds.
-/// Never serialized. Adapters validate the physical file and orientation before reusing it.
+/// Never serialized. Adapters validate the physical file and orientation before reusing it. For a movie inside a project
+/// file, they validate its size, digest and name instead, so it stays right when the project file changes.
 struct MovieTimeline
 {
-    QString physicalPath;
+    QString physicalPath; ///< Empty for a movie inside a project file.
     qint64 fileSize = 0;
     qint64 modifiedMsecs = 0;
     bool displayOrientation = false;
@@ -39,6 +41,8 @@ struct MovieTimeline
     std::vector<std::chrono::nanoseconds> presentationTimes;
     /// Why the movie seems to be cut short, from its index (#415). Never saved: indexing the file again tells it.
     std::optional<MovieCut> cut;
+    QByteArray mediaDigest = {}; ///< Only for a movie inside a project file, with its name there.
+    QString mediaName = {};
 };
 
 struct NativeSaveResult

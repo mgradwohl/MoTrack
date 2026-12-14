@@ -664,7 +664,8 @@ with its revision, and the sources that could not be opened. Sources without a s
 - **Saving.** `beginSave` captures all sources, `writeNativeSet` writes them on the save worker, and `completeSave` marks only
   what the file surely has. An edit, an added or a removed source since then stays unsaved. If the drive could not confirm
   the save, or nobody can say what is in the file, the set stays changed until a later save is confirmed. After a save,
-  `storedMedia` gives a new pointer, and the readers must open the media again when it changes.
+  `storedMedia` gives a new pointer. The readers are in the new file already
+  ([how](native-format.md#the-readers-during-a-save)).
 - **What stops a save** (maintainer decision of 2026-12-13). If a source could only not be read (its Tracker file is missing,
   or the drive is full), the set is never saved to the same file: opening the project again can give the source back.
   `beginSave` throws `UnreadableSourcesError`, which names the experiments. After a warning that the new file will not have
@@ -686,11 +687,24 @@ with its revision, and the sources that could not be opened. Sources without a s
   deleted meanwhile. A project that is open twice gets new IDs in the copy. `cancelSourceWork` for any of its sources cancels
   the whole copy.
 
-Still to do with the commands: the readers' switch to the new file and the protection when damaged media is found later
-(step 3b), the question for a Save As of a set over the file of another open project (the windows ask it only for a project
-without a set, #545), a save that leaves damaged media out, and a copy that also stores linked media.
+**What a window does with stored media.** No window does it yet. For a document with `storedMedia(document)`:
 
-Tests: `WorkspaceSets.*`, `WorkspaceSetSaving.*`.
+- **Movie:** set `MovieFrameRequest::stored` to this pointer for each request. `path` is not needed then.
+- **Index:** call `storedMovieIndex` where the job calls `buildMovieIndex` today. `retainMovieTimeline` and
+  `matchesMovieTimeline` take the stored media too. A timeline stays right after a save.
+- **Pictures:** call `openStoredPictures` on a worker, keep the result, and use `ImageSequence::open(clip, pictures)` for
+  each clip. If a picture gives `MediaFailure::Paused`, read it again when the save has ended.
+- **Damage:** if any result has `damage`, also the one of a save, call
+  `services.protect(session.sets().mediaDamaged(*result.damage))`. For a save, do that after `completeSave`. **For frames, use
+  the signal `WorkspaceServices::damageFound`,** because a frame that was cancelled has no `frameDecoded`. The signal
+  `damagedFileProtected` says if another program has changed the file. `SetChanges` and the save path then need a refresh,
+  because the project can only be saved to another file.
+- **A save needs nothing more.** Requests from before it are answered with the right frame.
+
+Still to do with the commands: the question for a Save As of a set over the file of another open project (the windows ask it
+only for a project without a set, #545), a save that leaves damaged media out, and a copy that also stores linked media.
+
+Tests: `WorkspaceSets.*`, `WorkspaceSetSaving.*`, `MediaSwitch.*`.
 
 ## Remaining integration
 

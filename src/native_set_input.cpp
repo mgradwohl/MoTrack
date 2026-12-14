@@ -269,17 +269,6 @@ std::string experimentNames(const std::vector<StoppedSource>& sources)
     return names.join(QStringLiteral(", ")).toStdString();
 }
 
-QHash<QString, QString> StoredDocumentMedia::locations() const
-{
-    QHash<QString, QString> result;
-    for (const auto& reference : references)
-    {
-        // Nothing can be below a file.
-        result.insert(reference.media.name, projectFile + "/media/" + QString::number(reference.index));
-    }
-    return result;
-}
-
 PreparedSet detail::prepareNativeSet(const QString& path,
                                      const SourceReading& reading,
                                      const std::atomic_bool* cancelled,

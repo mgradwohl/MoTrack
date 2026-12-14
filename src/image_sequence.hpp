@@ -4,11 +4,14 @@
 #include "local_media_path.hpp"
 #include "media_failure.hpp"
 #include "model/families.hpp"
+#include "stored_media.hpp"
 
 #include <QHash>
 #include <QImage>
 #include <QStringList>
+#include <QUuid>
 
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <span>
@@ -18,15 +21,27 @@
 namespace motrack
 {
 
-class StoredMedia;
-
 struct ImageFrame
 {
     int number;
     QImage image; ///< Null if it could not be read, and never another picture.
     /// Why stored media could not be read. A picture from its own file does not say why.
     MediaFailure failure = MediaFailure::None;
+    /// For `WorkspaceSets::mediaDamaged`.
+    std::optional<StoredMediaDamage> damage = {};
 };
+
+/// The pictures of a document that are inside its project file, one for each original frame.
+struct StoredPictures
+{
+    StoredMediaState state = StoredMediaState::Unreadable;
+    /// Empty if the file could not be opened. A single picture that cannot be read has its failure.
+    std::vector<std::shared_ptr<StoredMedia>> pictures;
+    std::optional<StoredMediaDamage> damage; ///< As in OpenedStoredMedia.
+};
+/// Opens them. Run it on a worker. Throws ProjectError only when cancelled.
+[[nodiscard]] StoredPictures
+openStoredPictures(const StoredDocumentMedia& stored, const QUuid& document, const std::atomic_bool* cancelled = nullptr);
 
 class ImageSequence
 {
@@ -42,9 +57,11 @@ class ImageSequence
     static std::optional<ImageSequence>
     open(const QString& projectPath, const Clip& clip, const QHash<QString, QString>& mediaLocations = {});
 
-    /// The same for pictures inside a project file, one for each original frame, from one openStoredMedia(). A copy of the
-    /// sequence uses the same open file, so use both in one thread.
-    static std::optional<ImageSequence> open(const model::ClipTimeline& clip, std::vector<std::unique_ptr<StoredMedia>> pictures);
+    /// The same for pictures inside a project file (`StoredPictures::pictures`). It does not open the file, so after another
+    /// clip, or its undo, make a new sequence of the same pictures. All of them use one open file, so read them in one thread.
+    /// **A save needs nothing:** the pictures go on in the new file. `readStep` never waits for it: if the save has closed
+    /// the file for a moment, the failure is `Paused`, and the step can be read when the save has ended.
+    static std::optional<ImageSequence> open(const model::ClipTimeline& clip, std::vector<std::shared_ptr<StoredMedia>> pictures);
 
     [[nodiscard]] int stepCount() const;
     [[nodiscard]] std::optional<ImageFrame> readStep(int step) const;
