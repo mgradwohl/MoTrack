@@ -254,6 +254,11 @@ add_library(motrack_workspace STATIC
 set_target_properties(motrack_workspace PROPERTIES AUTOMOC ON)
 add_library(motrack_media STATIC
     src/capture_encoder.cpp
+    src/capture_folder.cpp
+    src/recording_folder.cpp
+    src/recording_leftovers.cpp
+    src/recording_save.cpp
+    src/recording_state.cpp
     src/stored_movie_index.cpp
     src/template_tracker.cpp
     src/video_reader.cpp
@@ -646,6 +651,7 @@ if(BUILD_TESTING)
     add_executable(motrack_workspace_tests
         tests/bound_workspace_test.cpp
         tests/camera_capture_test.cpp
+        tests/capture_worker_test.cpp
         tests/damaged_project_test.cpp
         tests/desktop_launch_test.cpp
         tests/document_session_test.cpp
@@ -677,9 +683,11 @@ if(BUILD_TESTING)
     set(motrack_workspace_own_groups
         BoundWorkspace.*
         CameraCapture.*
+        CaptureWorker.*
         DesktopLaunch.*
         DocumentSession.*
         Inspector.*
+        LeftoverQuestion.*
         MenuOpen.*
         NonAsciiRoundTrip.*
         PairedWorkspace.*
@@ -713,7 +721,7 @@ if(BUILD_TESTING)
     add_test(NAME session_files COMMAND motrack_workspace_tests "--gtest_filter=SessionFilesCheck.*")
     # Tabset open/save flows, which drive several files and dialogs each, in their own time budget.
     add_test(NAME workspace_tabset COMMAND motrack_workspace_tests --gtest_filter=WorkspaceTabset.*)
-    add_test(NAME camera_capture COMMAND motrack_workspace_tests --gtest_filter=CameraCapture.*)
+    add_test(NAME camera_capture COMMAND motrack_workspace_tests --gtest_filter=CameraCapture.*:CaptureWorker.*:LeftoverQuestion.*)
     # Command-line, drop and operating-system opening, including child launches of the real executable.
     add_test(NAME desktop_launch COMMAND motrack_workspace_tests --gtest_filter=DesktopLaunch.*)
     # Files chosen through the real File menu dialogs, in their own time budget.
@@ -751,12 +759,17 @@ if(BUILD_TESTING)
         PROPERTIES TIMEOUT 60)
     add_executable(motrack_media_tests
         tests/capture_encoder_test.cpp
+        tests/capture_folder_test.cpp
+        tests/recording_folder_test.cpp
+        tests/recording_leftovers_test.cpp
+        tests/recording_save_test.cpp
+        tests/recording_state_test.cpp
         tests/template_tracker_test.cpp
         tests/video_frame_conversion_test.cpp
         tests/video_reader_test.cpp
     )
     # The tests encode synthetic movies and drive swscale with FFmpeg's own types.
-    target_link_libraries(motrack_media_tests PRIVATE motrack_media motrack_ffmpeg GTest::gtest_main)
+    target_link_libraries(motrack_media_tests PRIVATE motrack_media motrack_project motrack_ffmpeg GTest::gtest_main)
     target_compile_definitions(motrack_media_tests PRIVATE
         MOTRACK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     add_test(NAME video_reader COMMAND motrack_media_tests)

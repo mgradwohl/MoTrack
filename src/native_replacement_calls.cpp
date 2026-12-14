@@ -223,9 +223,10 @@ class SystemCalls final : public ReplacementCalls
     OpenedFile openOwn(const QString& path, OwnAccess access) override
     {
         const bool alone = access == OwnAccess::Alone;
+        const DWORD shared = access == OwnAccess::Fixed ? FILE_SHARE_READ : FILE_SHARE_READ | FILE_SHARE_DELETE;
         const auto handle = CreateFileW(extended(path).c_str(),
                                         alone ? GENERIC_READ | DELETE : GENERIC_READ,
-                                        alone ? 0 : FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                        alone ? 0 : shared,
                                         nullptr,
                                         OPEN_EXISTING,
                                         FILE_ATTRIBUTE_NORMAL,
@@ -473,7 +474,7 @@ class SystemCalls final : public ReplacementCalls
         {
             file = openTarget(path);
         }
-        if (file && access != OwnAccess::Read)
+        if (file && (access == OwnAccess::Share || access == OwnAccess::Alone))
         {
             if (const auto locked = lock((*file)->handle(), access == OwnAccess::Share ? LOCK_SH : LOCK_EX); !locked.done())
             {
