@@ -187,9 +187,14 @@ class VideoReader
     /// Seeks to a keyframe at or before the timestamp and resets decode ordinals. Until a key frame was decoded, no frame is
     /// returned, because it may not be in the movie (#455). If one of those is at the timestamp or later, the next call returns
     /// nothing, although this is not the end of the movie: the wanted frame cannot come any more.
-    [[nodiscard]] bool seekTo(std::chrono::nanoseconds time);
+    ///
+    /// A seek can lead behind the key frame that the wanted frame needs (#434). With `before`, it starts that much earlier, and
+    /// the wanted frame is still the one at `time`.
+    [[nodiscard]] bool seekTo(std::chrono::nanoseconds time, std::chrono::nanoseconds before = {});
     /// Returns the next frame, or an empty value once the decoder has drained or a seek did not lead to its frame.
     [[nodiscard]] std::optional<MovieFrame> readNext();
+    /// As readNext(), but only a frame with exactly this time gets its picture. The others on the way have none.
+    [[nodiscard]] std::optional<MovieFrame> readTowards(std::chrono::nanoseconds time);
     /// Decodes a frame and returns its ordinal and timestamp without converting its pixels.
     [[nodiscard]] std::optional<MovieFrame> skipNext();
     /// The video stream's time base (seconds per timestamp tick), or unknown when the container reports none. The
@@ -206,8 +211,9 @@ class VideoReader
 
   private:
     /// decodeNext(), with the number of the frame in its errors.
-    [[nodiscard]] std::optional<MovieFrame> readFrame(bool convertPixels);
-    [[nodiscard]] std::optional<MovieFrame> decodeNext(bool convertPixels);
+    [[nodiscard]] std::optional<MovieFrame> readFrame(bool convertPixels, std::optional<std::chrono::nanoseconds> only = {});
+    /// With `only`, just a frame with that time gets its picture.
+    [[nodiscard]] std::optional<MovieFrame> decodeNext(bool convertPixels, std::optional<std::chrono::nanoseconds> only);
     struct Impl;
     std::unique_ptr<Impl> m_Impl;
 };

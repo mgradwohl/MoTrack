@@ -359,6 +359,11 @@ reader does not rely on FFmpeg to report the failure:
   follows from the frames before it ([above](#frames-without-a-timestamp)). Then the worker reads from the start once.
   That can take long in a large movie. It can be cancelled. A time that never matches can cause it again for each
   request.
+- **Before that, it seeks further back** ([#434](https://github.com/mgradwohl/MoTrack/issues/434)). A seek often leads behind the
+  key frame that the wanted frame needs: transport and program streams seek by the time of decoding, and in many formats the
+  B-frames shown just before a key frame are stored after it. The worker then starts 1, 4 and 16 seconds earlier. Only if none of
+  these leads to the exact time, it reads from the start. So a step back takes as long at the end of a movie as near its start. With
+  more than 16 seconds between key frames, it can still take long.
 - **A file that grows past an end that a read found** ([#482](https://github.com/mgradwohl/MoTrack/issues/482)). A
   demuxer that read up to the end can hold a packet that the end cut short, without marking it. FFmpeg's ASF demuxer
   (`.wmv`) decoded wrong pictures from it once the file had grown, with the right numbers and times. Opening reads up to

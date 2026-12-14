@@ -299,29 +299,46 @@ QImage MovieWorker::readForward(Decoder& decoder, const MovieFrameRequest& reque
 QImage MovieWorker::seekFrame(Decoder& decoder, const MovieFrameRequest& request, std::chrono::nanoseconds timestamp)
 {
     decoder.sought = true;
-    try
+    // The first seek often leads behind the key frame that the frame needs: some formats seek by the time of decoding, and
+    // B-frames shown just before a key frame are stored after it. Reading from the start of a long movie takes seconds (#434).
+    using namespace std::chrono_literals;
+    std::optional<std::chrono::nanoseconds> previousStart;
+    for (const std::chrono::nanoseconds before : {0s, 1s, 4s, 16s})
     {
-        if (decoder.reader->seekTo(timestamp))
+        if ((before > 0s && before > timestamp) || cancelled(request))
+            break;
+        try
+        {
+            if (!decoder.reader->seekTo(timestamp, before))
+                continue;
+            bool atStart = true;
             while (!cancelled(request))
             {
-                const auto decoded = decoder.reader->readNext();
+                const auto decoded = decoder.reader->readTowards(timestamp);
                 if (!decoded || !decoded->presentationTime || *decoded->presentationTime > timestamp)
                     break;
                 if (*decoded->presentationTime == timestamp)
                 {
+                    // FFmpeg can change times after a seek that went wrong. The index keeps none that it changed (#463).
+                    if (decoded->storedTicks && decoded->storedTicks != decoded->presentationTicks)
+                        break;
                     decoder.nextFrame = static_cast<std::uint64_t>(request.frame) + 1;
                     return decoded->image;
                 }
+                // The same frames again would not lead to another result.
+                if (std::exchange(atStart, false) && std::exchange(previousStart, decoded->presentationTime) == decoded->presentationTime)
+                    return {};
             }
-    }
-    catch (const VideoReadError&)
-    {
-        throw; // Reading the file from its start would only read on from a failing drive.
-    }
-    catch (const VideoError&)
-    {
-        // Some demuxers can seek successfully without yielding a usable frame.
-        return {};
+        }
+        catch (const VideoReadError&)
+        {
+            throw; // Reading the file from its start would only read on from a failing drive.
+        }
+        catch (const VideoError&)
+        {
+            // Some demuxers can seek successfully without yielding a usable frame. An earlier one can be usable.
+            continue;
+        }
     }
     return {};
 }
