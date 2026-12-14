@@ -18,6 +18,7 @@
 #include <QCoreApplication>
 #include <QFutureWatcher>
 #include <QMainWindow>
+#include <QMessageBox>
 #include <QPointF>
 #include <QTimer>
 
@@ -72,8 +73,9 @@ class MainWindow final : public QMainWindow
     bool saveCurrentWorkspace();
     /// Commits text typed in the inspector that shows no problem, before a command that reads the document.
     void commitTypedInput();
+    /// Writes a Tracker file and its `.motrack`. No command calls it, only tests, until #470 removes the Tracker writers:
+    /// MoTrack opens Tracker files and saves only `.motrack` (#469).
     bool saveTrackerProject(const QString& path, bool recoverPending = false, bool nameChosen = false);
-    bool exportTrackerArchive(const QString& path);
     /// Shared services outlive every borrowing view; default construction creates one workspace owner.
     [[nodiscard]] WorkspaceServices& executionServices();
 
@@ -147,12 +149,12 @@ class MainWindow final : public QMainWindow
     void cancelMovieOpen();
     void releaseArchive();
     bool chooseWorkspacePath();
-    bool chooseTrackerPath();
-    bool chooseArchivePath();
     bool saveTrackerWithRecoveryPrompt(const QString& path, bool nameChosen = false);
     /// Runs `save`. When it was refused because a file is not as this session knows it, asks what to do, and repeats it
-    /// with the user's consent or saves under another name. `paired`: what that other name is for.
-    bool saveOrAsk(bool paired, const std::function<bool()>& save);
+    /// with the user's consent or saves under another name.
+    bool saveOrAsk(const std::function<bool()>& save);
+    /// Yes: replace these files, or write deleted ones again. Retry: check them again. Save: use another name.
+    QMessageBox::StandardButton askAboutChangedFiles(const std::vector<TargetConflict>& refused);
     void finishSaving();
     /// Why a save was refused that would have replaced files changed by somebody else (#255), and how to keep the work;
     /// empty without one. A pair must be saved as a pair again: a copy of its native file alone leaves it unsaved.
@@ -220,8 +222,6 @@ class MainWindow final : public QMainWindow
     QAction* m_ExportPlot;
     QAction* m_SaveAs;
     QAction* m_Save;
-    QAction* m_SaveTracker;
-    QAction* m_ExportArchive;
     QAction* m_NewPointMass;
     QAction* m_NewVector;
     QAction* m_RenamePointMass;

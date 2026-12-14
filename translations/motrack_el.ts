@@ -121,6 +121,10 @@
     <message><source>%1 could not be opened.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Δεν ήταν δυνατό το άνοιγμα του %1.</translation></message>
     <message><source>%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker project and cannot be included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: ορισμένα από τα αποθηκευμένα δεδομένα του χάθηκαν ή ενδέχεται να έχουν αλλάξει, οπότε δεν μπορεί να αποθηκευτεί ως έργο Tracker ούτε να συμπεριληφθεί.</translation></message>
     <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform></translation></message>
+    <message><source>%1 is open. Some of its files have a MoTrack project next to them, which you can open yourself.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Το %1 είναι ανοιχτό. Δίπλα σε ορισμένα από τα αρχεία του υπάρχει έργο MoTrack, το οποίο μπορείτε να ανοίξετε εσείς.</translation></message>
+    <message><source>%1: %2 is next to it and may have newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: το %2 βρίσκεται δίπλα του και ίσως έχει νεότερη εργασία.</translation></message>
+    <message><source>%1 is next to this Tracker file and may have newer work. Which one do you want to open?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Το %1 βρίσκεται δίπλα σε αυτό το αρχείο Tracker και ίσως έχει νεότερη εργασία. Ποιο θέλετε να ανοίξετε;</translation></message>
+    <message><source>Open %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Άνοιγμα %1</translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -381,6 +385,8 @@
     <message><source>Project changed elsewhere</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Το έργο άλλαξε αλλού</translation></message>
     <message><source>MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Το MoTrack δεν μπόρεσε να ελέγξει το %1 όταν ανοίχτηκε, οπότε δεν γνωρίζει αν περιέχει νεότερη εργασία.</translation></message>
     <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Αν αντικαταστήσετε το %1, αυτές οι αλλαγές θα χαθούν.</translation></message>
+    <message><source>Save &amp;as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Αποθήκευση &amp;ως…</translation></message>
+    <message><source>An earlier save of %1 was interrupted. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Μια προηγούμενη αποθήκευση του %1 διακόπηκε. Αποθηκεύστε την εργασία σας με άλλο όνομα.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

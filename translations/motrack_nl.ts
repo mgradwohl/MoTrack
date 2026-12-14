@@ -121,6 +121,10 @@
     <message><source>%1 could not be opened.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 kan niet worden geopend.</translation></message>
     <message><source>%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker project and cannot be included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: een deel van de opgeslagen gegevens is verloren gegaan of mogelijk gewijzigd, dus het kan niet als Tracker-project worden opgeslagen en niet worden opgenomen.</translation></message>
     <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform></translation></message>
+    <message><source>%1 is open. Some of its files have a MoTrack project next to them, which you can open yourself.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 is geopend. Naast sommige bestanden staat een MoTrack-project, dat je zelf kunt openen.</translation></message>
+    <message><source>%1: %2 is next to it and may have newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: %2 staat ernaast en bevat mogelijk nieuwer werk.</translation></message>
+    <message><source>%1 is next to this Tracker file and may have newer work. Which one do you want to open?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 staat naast dit Tracker-bestand en bevat mogelijk nieuwer werk. Welk bestand wil je openen?</translation></message>
+    <message><source>Open %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 openen</translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -381,6 +385,8 @@
     <message><source>Project changed elsewhere</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Project elders gewijzigd</translation></message>
     <message><source>MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack kon %1 bij het openen niet controleren en weet dus niet of het nieuwer werk bevat.</translation></message>
     <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Als u %1 vervangt, gaan die wijzigingen verloren.</translation></message>
+    <message><source>Save &amp;as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Opslaan a&amp;ls…</translation></message>
+    <message><source>An earlier save of %1 was interrupted. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Een eerdere opslag van %1 is onderbroken. Sla je werk op onder een andere naam.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

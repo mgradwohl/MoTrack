@@ -182,10 +182,8 @@ TEST(PairedWorkspace, SavesImageAndMovieVectorAuthoringThroughDesktopHistory)
             auto* remove = window.findChild<QAction*>("removePointMass");
             auto* undo = window.findChild<QAction*>("undoEdit");
             auto* redo = window.findChild<QAction*>("redoEdit");
-            auto* exportArchive = window.findChild<QAction*>("exportTrackerArchive");
-            ASSERT_TRUE(canvas && create && rename && remove && undo && redo && exportArchive);
-            ASSERT_TRUE(
-                QTest::qWaitFor([canvas, exportArchive] { return canvas->accessibleName() == "Frame 0" && exportArchive->isEnabled(); }));
+            ASSERT_TRUE(canvas && create && rename && remove && undo && redo);
+            ASSERT_TRUE(QTest::qWaitFor([canvas] { return canvas->accessibleName() == "Frame 0"; }));
             create->trigger();
             rename->trigger();
             ASSERT_TRUE(commitInspector(window, "inspector.vector.name", QString::fromUtf8("media vector β")));
@@ -209,9 +207,6 @@ TEST(PairedWorkspace, SavesImageAndMovieVectorAuthoringThroughDesktopHistory)
         }
         motrack::MainWindow reopened;
         ASSERT_TRUE(reopened.loadProject(native));
-        auto* exportArchive = reopened.findChild<QAction*>("exportTrackerArchive");
-        ASSERT_NE(exportArchive, nullptr);
-        ASSERT_TRUE(QTest::qWaitFor([exportArchive] { return exportArchive->isEnabled(); }));
         ASSERT_TRUE(reopened.saveTrackerProject(target));
         EXPECT_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).vectors.size(), 4);
     }
@@ -401,9 +396,7 @@ TEST(PairedWorkspace, SavesMovingVectorAxesThroughDesktopHistoryAndNativeReopen)
             auto* axes = window.findChild<QAction*>("setCoordinateAxes");
             auto* undo = window.findChild<QAction*>("undoEdit");
             auto* redo = window.findChild<QAction*>("redoEdit");
-            auto* exportArchive = window.findChild<QAction*>("exportTrackerArchive");
-            ASSERT_TRUE(video && slider && axes && undo && redo && exportArchive);
-            ASSERT_TRUE(QTest::qWaitFor([exportArchive] { return exportArchive->isEnabled(); }));
+            ASSERT_TRUE(video && slider && axes && undo && redo);
             slider->setValue(2);
             ASSERT_TRUE(QTest::qWaitFor([video] { return video->accessibleName() == "Frame 2"; }));
             axes->trigger();
@@ -444,9 +437,6 @@ TEST(PairedWorkspace, SavesMovingVectorAxesThroughDesktopHistoryAndNativeReopen)
                   motrack::test::reduced(saved.project).calibration);
         motrack::MainWindow reopened;
         ASSERT_TRUE(reopened.loadProject(native));
-        auto* exportArchive = reopened.findChild<QAction*>("exportTrackerArchive");
-        ASSERT_TRUE(exportArchive);
-        ASSERT_TRUE(QTest::qWaitFor([exportArchive] { return exportArchive->isEnabled(); }));
         ASSERT_TRUE(reopened.saveTrackerProject(target));
         EXPECT_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).vectors, vectors);
     }
@@ -681,12 +671,8 @@ TEST(PairedWorkspace, SavesEditedLinkedAndArchivedProjectsAndUsesThePairForOrdin
         SCOPED_TRACE(archive);
         QTemporaryDir temporary;
         motrack::MainWindow window;
-        auto* paired = window.findChild<QAction*>("saveTrackerProject");
-        ASSERT_NE(paired, nullptr);
-        EXPECT_FALSE(paired->isEnabled());
         EXPECT_FALSE(window.saveTrackerProject(temporary.filePath("empty.trk")));
         ASSERT_TRUE(window.loadProject(fixture(archive ? "archived-images.trz" : "linked-images.trk")));
-        EXPECT_TRUE(paired->isEnabled());
         ASSERT_TRUE(editMass(window, 5));
         const auto target = temporary.filePath(archive ? "saved.trz" : "saved.trk");
         ASSERT_TRUE(window.saveTrackerProject(target));
@@ -880,7 +866,7 @@ TEST(PairedWorkspace, NativeCopiesCannotOverwritePendingPairedOutputs)
         if (knownPending)
             EXPECT_FALSE(window.saveTrackerProject(target));
         EXPECT_FALSE(window.saveWorkspace(partial.nativePath));
-        EXPECT_TRUE(window.statusBar()->currentMessage().contains("Use Save Tracker project"));
+        EXPECT_TRUE(window.statusBar()->currentMessage().contains("Save your work under another name"));
         EXPECT_TRUE(window.isWindowModified());
         EXPECT_EQ(bytes(target), standardBytes);
         EXPECT_EQ(bytes(partial.nativePath), nativeBytes);
@@ -1315,160 +1301,6 @@ TEST(PairedWorkspace, RejectsUnsupportedEditsAndWrongDestinationsWithoutReplacin
     EXPECT_EQ(bytes(native), "previous native");
 }
 
-TEST(PairedWorkspace, FileMenuAsksBeforeReplacingAnUnrelatedCompanion)
-{
-    for (const bool replace : {false, true})
-    {
-        SCOPED_TRACE(replace);
-        QTemporaryDir temporary;
-        motrack::MainWindow window;
-        window.show();
-        ASSERT_TRUE(window.loadProject(fixture()));
-        const auto target = temporary.filePath("saved.trk");
-        const auto native = temporary.filePath("saved.motrack");
-        put(native, "unrelated companion");
-        auto* action = window.findChild<QAction*>("saveTrackerProject");
-        ASSERT_NE(action, nullptr);
-        QTimer poll;
-        QTimer watchdog;
-        bool choseFile = false;
-        bool choseCompanion = false;
-        QObject::connect(
-            &poll,
-            &QTimer::timeout,
-            &window,
-            [&]
-            {
-                if (!choseFile)
-                {
-                    if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget()))
-                    {
-                        choseFile = true;
-                        // Qt leaves a focused filename editor unchanged in selectFile().
-                        if (auto* focused = dialog->focusWidget())
-                            focused->clearFocus();
-                        dialog->selectFile(target);
-                        ASSERT_TRUE(QTest::qWaitFor([dialog, &target] { return dialog->selectedFiles() == QStringList{target}; }, 1500))
-                            << dialog->selectedFiles().join(", ").toStdString();
-                        QMetaObject::invokeMethod(dialog, "accept");
-                    }
-                }
-                else if (auto* message = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
-                {
-                    choseCompanion = true;
-                    message->button(replace ? QMessageBox::Yes : QMessageBox::Cancel)->click();
-                    poll.stop();
-                }
-            });
-        QObject::connect(&watchdog,
-                         &QTimer::timeout,
-                         &window,
-                         []
-                         {
-                             if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
-                                 dialog->reject();
-                         });
-        poll.start(10);
-        watchdog.setSingleShot(true);
-        watchdog.start(3000);
-        action->trigger();
-        EXPECT_TRUE(choseFile && choseCompanion);
-        if (replace)
-        {
-            EXPECT_TRUE(QFile::exists(target));
-            EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).pointMasses.size(), 1u);
-        }
-        else
-        {
-            EXPECT_FALSE(QFile::exists(target));
-            EXPECT_EQ(bytes(native), "unrelated companion");
-        }
-    }
-}
-
-TEST(PairedWorkspace, PendingOpensInvalidateTheTrackerChooserAndCompanionConfirmation)
-{
-    for (const bool duringCompanion : {false, true})
-    {
-        SCOPED_TRACE(duringCompanion);
-        QTemporaryDir temporary;
-        const auto replacement = temporary.filePath("replacement.trk");
-        auto other = motrack::importTrackerDocument(fixture());
-        motrack::TrackEdits edits;
-        ASSERT_TRUE(edits.setPointMassValue(other.project, 0, 7));
-        motrack::writeTrackerDocument(replacement, other, fixture());
-        const auto originalReplacement = bytes(replacement);
-        const auto target = temporary.filePath("saved.trk");
-        const auto native = temporary.filePath("saved.motrack");
-        put(native, "unrelated companion");
-        motrack::MainWindow window;
-        window.show();
-        ASSERT_TRUE(window.loadProject(fixture()));
-        auto* action = window.findChild<QAction*>("saveTrackerProject");
-        ASSERT_NE(action, nullptr);
-        QTimer poll;
-        QTimer watchdog;
-        bool choseFile = false;
-        bool replaced = false;
-        const auto replace = [&]
-        {
-            window.openProject(replacement);
-            EXPECT_TRUE(window.executionServices().analysisPool().waitForDone(5000));
-            QCoreApplication::sendPostedEvents();
-            replaced = window.windowTitle().contains("replacement.trk");
-            EXPECT_TRUE(replaced);
-        };
-        QObject::connect(
-            &poll,
-            &QTimer::timeout,
-            &window,
-            [&]
-            {
-                if (!choseFile)
-                {
-                    if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget()))
-                    {
-                        choseFile = true;
-                        if (!duringCompanion)
-                        {
-                            poll.stop();
-                            replace();
-                        }
-                        // Qt leaves a focused filename editor unchanged in selectFile().
-                        if (auto* focused = dialog->focusWidget())
-                            focused->clearFocus();
-                        dialog->selectFile(target);
-                        ASSERT_TRUE(QTest::qWaitFor([dialog, &target] { return dialog->selectedFiles() == QStringList{target}; }, 1500))
-                            << dialog->selectedFiles().join(", ").toStdString();
-                        QMetaObject::invokeMethod(dialog, "accept");
-                    }
-                }
-                else if (auto* message = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
-                {
-                    poll.stop();
-                    replace();
-                    message->button(QMessageBox::Yes)->click();
-                }
-            });
-        QObject::connect(&watchdog,
-                         &QTimer::timeout,
-                         &window,
-                         []
-                         {
-                             if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
-                                 dialog->reject();
-                         });
-        poll.start(10);
-        watchdog.start(7000);
-        action->trigger();
-        EXPECT_TRUE(choseFile && replaced);
-        EXPECT_FALSE(QFile::exists(target));
-        EXPECT_EQ(bytes(native), "unrelated companion");
-        EXPECT_EQ(bytes(replacement), originalReplacement);
-        EXPECT_FALSE(QFile::exists(temporary.filePath("replacement.motrack")));
-    }
-}
-
 TEST(PairedWorkspace, PendingOpensInvalidateTheNativeSaveChooser)
 {
     QTemporaryDir temporary;
@@ -1603,8 +1435,7 @@ TEST(PairedWorkspace, PendingOpenInvalidatesRecoveryConfirmationAndItsSaveDestin
 
 TEST(PairedWorkspace, DestroyingTheWindowDuringSaveCancelsAndReleasesTheWorker)
 {
-    for (const auto [native, throughMenu] :
-         {std::pair{false, false}, std::pair{false, true}, std::pair{true, false}, std::pair{true, true}})
+    for (const auto [native, throughMenu] : {std::pair{false, false}, std::pair{true, false}, std::pair{true, true}})
     {
         SCOPED_TRACE(native);
         SCOPED_TRACE(throughMenu);
@@ -1669,7 +1500,7 @@ TEST(PairedWorkspace, DestroyingTheWindowDuringSaveCancelsAndReleasesTheWorker)
         watchdog.start(3000);
         if (throughMenu)
         {
-            auto* action = window->findChild<QAction*>(native ? "saveWorkspace" : "saveTrackerProject");
+            auto* action = window->findChild<QAction*>("saveWorkspace");
             ASSERT_NE(action, nullptr);
             action->trigger();
             EXPECT_TRUE(choseFile);
@@ -1683,19 +1514,16 @@ TEST(PairedWorkspace, DestroyingTheWindowDuringSaveCancelsAndReleasesTheWorker)
 
 TEST(PairedWorkspace, WindowDestructionDuringSaveDialogsLeavesNoDanglingWidgets)
 {
-    // Native/Tracker chooser, companion/recovery confirmation, and discard prompts from close/open.
-    for (int phase = 0; phase < 8; ++phase)
+    // The chooser, the recovery confirmation, and discard prompts from close/open.
+    for (const int phase : {0, 3, 4, 5, 6, 7})
     {
         SCOPED_TRACE(phase);
         QTemporaryDir temporary;
         const auto standard = temporary.filePath("saved.trk");
-        const auto native = temporary.filePath("saved.motrack");
         const auto replacement = temporary.filePath("replacement.trk");
         ASSERT_TRUE(QFile::copy(fixture(), replacement));
         QString journal;
         QByteArray standardBefore;
-        if (phase == 2)
-            put(native, "unrelated companion");
         if (phase == 3)
         {
             std::atomic_bool cancelled{false};
@@ -1718,24 +1546,13 @@ TEST(PairedWorkspace, WindowDestructionDuringSaveDialogsLeavesNoDanglingWidgets)
         QTimer poll;
         QTimer watchdog;
         bool destroyed = false;
-        bool choseFile = false;
         QObject::connect(&poll,
                          &QTimer::timeout,
                          [&]
                          {
-                             if (auto* chooser = qobject_cast<QFileDialog*>(QApplication::activeModalWidget()))
+                             if (qobject_cast<QFileDialog*>(QApplication::activeModalWidget()))
                              {
-                                 if (phase == 2 && !choseFile)
-                                 {
-                                     choseFile = true;
-                                     if (auto* focused = chooser->focusWidget())
-                                         focused->clearFocus();
-                                     chooser->selectFile(standard);
-                                     ASSERT_TRUE(QTest::qWaitFor([&] { return chooser->selectedFiles() == QStringList{standard}; }, 1500));
-                                     QMetaObject::invokeMethod(chooser, "accept");
-                                     return;
-                                 }
-                                 if (phase > 1)
+                                 if (phase > 0)
                                      return;
                              }
                              else if (!qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
@@ -1756,8 +1573,7 @@ TEST(PairedWorkspace, WindowDestructionDuringSaveDialogsLeavesNoDanglingWidgets)
         watchdog.start(4000);
         if (phase < 4)
         {
-            const auto* name = phase == 0 ? "saveWorkspace" : phase == 3 ? "saveProject" : "saveTrackerProject";
-            window->findChild<QAction*>(name)->trigger();
+            window->findChild<QAction*>(phase == 0 ? "saveWorkspace" : "saveProject")->trigger();
         }
         else if (phase == 4)
             static_cast<void>(window->close());
@@ -1769,8 +1585,6 @@ TEST(PairedWorkspace, WindowDestructionDuringSaveDialogsLeavesNoDanglingWidgets)
             EXPECT_FALSE(window->openImageSequence({fixture("images/frame0.png")}, 25));
         ASSERT_TRUE(QTest::qWaitFor([&] { return !window; }, 4500));
         EXPECT_TRUE(destroyed);
-        if (phase == 2)
-            EXPECT_EQ(bytes(native), "unrelated companion");
         if (phase == 3)
         {
             EXPECT_EQ(bytes(standard), standardBefore);

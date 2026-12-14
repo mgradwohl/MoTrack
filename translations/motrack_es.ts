@@ -246,6 +246,8 @@
     <message><source>Project changed elsewhere</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">El proyecto cambió en otro lugar</translation></message>
     <message><source>MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack no pudo comprobar %1 al abrirlo, por lo que no sabe si contiene trabajo más reciente.</translation></message>
     <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Si reemplaza %1, se perderán esos cambios.</translation></message>
+    <message><source>Save &amp;as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Guardar co&amp;mo…</translation></message>
+    <message><source>An earlier save of %1 was interrupted. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Se interrumpió un guardado anterior de %1. Guarde su trabajo con otro nombre.</translation></message>
   </context>
   <context>
     <name>PositionPlot</name>
@@ -835,6 +837,26 @@
             <numerusform></numerusform>
             <numerusform></numerusform>
         </translation>
+    </message>
+    <message>
+        <source>%1 is open. Some of its files have a MoTrack project next to them, which you can open yourself.</source>
+        <translatorcomment>Machine translation; review before marking finished.</translatorcomment>
+        <translation type="unfinished">%1 está abierto. Algunos de sus archivos tienen al lado un proyecto de MoTrack, que puede abrir usted.</translation>
+    </message>
+    <message>
+        <source>%1: %2 is next to it and may have newer work.</source>
+        <translatorcomment>Machine translation; review before marking finished.</translatorcomment>
+        <translation type="unfinished">%1: %2 está al lado y puede tener trabajo más reciente.</translation>
+    </message>
+    <message>
+        <source>%1 is next to this Tracker file and may have newer work. Which one do you want to open?</source>
+        <translatorcomment>Machine translation; review before marking finished.</translatorcomment>
+        <translation type="unfinished">%1 está junto a este archivo de Tracker y puede tener trabajo más reciente. ¿Cuál quiere abrir?</translation>
+    </message>
+    <message>
+        <source>Open %1</source>
+        <translatorcomment>Machine translation; review before marking finished.</translatorcomment>
+        <translation type="unfinished">Abrir %1</translation>
     </message>
 </context>
 

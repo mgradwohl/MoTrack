@@ -31,8 +31,7 @@ to MoTrack. It is the only review checklist; agent entry points link here.
 - Compare changed scientific algorithms or legacy interpretations with a pinned reference and record
   intentional differences. Compare newly supported reading of `.trk`/`.trz` with the Java app. Each edit must
   survive saving as `.motrack` and opening again, with untouched and unknown content, media and dependent
-  objects. Apply the [saving rules](migration-plan.md#saving-and-tracker-files), including failed saves and the
-  recovery of older paired saves. Tracker writes are not extended; until they are removed, a change that
+  objects. Apply the [saving rules](migration-plan.md#saving-and-tracker-files), including failed saves. Tracker writes are not extended; until they are removed, a change that
   affects them still needs its present checks.
 - Cache keys must cover every input that affects the result, including document/decoder generation,
   frame identity, orientation, calibration, and requested units. Bound cache and archive resource use.

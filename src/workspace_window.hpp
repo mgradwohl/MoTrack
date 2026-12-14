@@ -22,6 +22,7 @@ class QLabel;
 class QListWidget;
 class QListWidgetItem;
 class QMenu;
+class QMessageBox;
 class QTabWidget;
 
 namespace motrack
@@ -50,9 +51,6 @@ class WorkspaceWindow final : public QMainWindow
     bool revertDocument(QUuid document);
     bool saveAll();
     bool closeSource(QUuid source);
-    /// Write a Tracker tabset listing every open source's saved Tracker file, or its unchanged single movie or
-    /// image, in tab order. Unsaved sources are offered Save/Skip/Cancel first. An empty path asks for one.
-    bool saveTabset(const QString& path = {});
     /// Cameras for Capture from camera; Qt Multimedia's by default. Tests supply cameras without hardware.
     void setCameraSourceFactory(CameraSourceFactory factory);
     /// Opens the capture window, or raises the open one. A clip it saves opens as a new movie experiment.
@@ -70,6 +68,9 @@ class WorkspaceWindow final : public QMainWindow
     /// shows it and Cancel selected open drops it. Its problems are shown in the status bar, as for menu opens,
     /// rather than in the batch summary, and canceling it stops only this file.
     void openChosenFile(const QString& path, LaunchFileKind entry);
+    /// Whether opening a Tracker file with a `.motrack` of the same name next to it asks which one to open (#469). On by
+    /// default; off for a run that nobody watches, which opens the file it was given.
+    void setCompanionQuestion(bool ask);
 
   Q_SIGNALS:
     /// Every file of the batch has opened, failed or been skipped. Problems are files that did not open or opened
@@ -116,15 +117,14 @@ class WorkspaceWindow final : public QMainWindow
     /// Returns them too, so a batch of requested files can keep them for its summary.
     [[nodiscard]] ArchiveNotices reportArchiveLimits(const QList<QUuid>& documents, const QList<UnreadableProject>& unreadable);
     bool saveSource(QUuid source);
+    /// The name of the file that the source is saved in, or of the opened one before its first save.
+    [[nodiscard]] QString projectName(QUuid source) const;
     [[nodiscard]] std::optional<QUuid> requestInput(const QString& path, WorkspaceActivation activation);
     void beginQueuedTabset();
     [[nodiscard]] std::optional<QString> describeTabsetProblem(const TabsetItem& item) const;
     void beginTabset(const QString& tabset, const std::vector<TabsetItem>& items);
     void continueTabset();
     void completeTabsetInput(QUuid request, const QList<QUuid>& documents, const QString& problem, bool cancelled = false);
-    [[nodiscard]] std::optional<QString> tabsetReference(QUuid source, QStringList& problems, QStringList& notices, bool& cancelled);
-    /// The local paths of a source's files (source, standard and native paths) for tabset saving.
-    [[nodiscard]] QStringList sourceLocalFiles(QUuid source) const;
     [[nodiscard]] std::optional<WorkspaceDiscard> confirmSourceClose(QUuid source);
     bool releaseSource(QUuid source, WorkspaceDiscard discard);
 
@@ -136,7 +136,6 @@ class WorkspaceWindow final : public QMainWindow
     QMenu* m_ExperimentsMenu = nullptr;
     QList<QAction*> m_OpenActions;
     QAction* m_SaveAll = nullptr;
-    QAction* m_SaveTabset = nullptr;
     QAction* m_HideView = nullptr;
     QAction* m_Revert = nullptr;
     QAction* m_CloseSource = nullptr;
@@ -173,7 +172,15 @@ class WorkspaceWindow final : public QMainWindow
         QStringList notices;            // Files that opened with a limitation, such as B1's stale-link recovery.
         std::uint64_t check = 0;        // The request-worker check of files.front() that is running, if any.
         std::optional<QString> checked; // files.front().path once its check found it is not open yet.
-        QSet<QUuid> partial;            // Archives this queue opened showing only their listed members.
+        struct Companion
+        {
+            QString file;
+            QString path; // The `.motrack` next to it.
+            QString key;  // Its tabsetTargetKey, from the worker, because the file system can be slow.
+        };
+        QList<Companion> companions;
+        QSet<QString> opened; // Paths of the files that this queue opened.
+        QSet<QUuid> partial;  // Archives this queue opened showing only their listed members.
     };
     /// The documents of an opened source that `queue`'s current request shows: every one, or the listed member's.
     /// The others are hidden, keeping their records for the archive's saves.
@@ -186,18 +193,13 @@ class WorkspaceWindow final : public QMainWindow
     /// Queue the resolved files of a tabset that the queue's current request turned out to be, ahead of the
     /// remaining files, and record the others as problems. No prompts: they run only for the tabset the user opened.
     void expandInPlace(OrderedOpens& queue, const std::vector<TabsetItem>& items);
+    /// What the summary says about the queue's `companions` that are not listed.
+    [[nodiscard]] QStringList companionNotes(const OrderedOpens& queue) const;
     void checkTabsetFile(OrderedOpens& pending, const QString& file);
     void applyTabsetFileCheck(std::uint64_t check, const QString& file, const RequestedFileCheck& result);
     /// Each open source with the files it owns: the one it was opened from and its native and standard destinations.
     [[nodiscard]] QList<std::pair<QUuid, QString>> openSourceFiles() const;
-    /// A file or tabset is opening, or a tabset is prompting or opening its files; saving a tabset waits for it.
-    [[nodiscard]] bool tabsetOpening() const;
     std::optional<OrderedOpens> m_Tabset;
-    /// The last tabset opened, offered by Save tabset as… so that an edited set can be saved back over it.
-    QString m_LastTabset;
-    /// Files the user closed, by name key, with each one's identity when it closed. Saving over a tabset drops only
-    /// unopened entries whose file still has both (see tabsetEntries).
-    QHash<QString, std::optional<QString>> m_ClosedFiles;
     /// Expanded tabsets waiting for their missing-file prompts, which run after the context callback returns.
     struct ExpandedTabset
     {
@@ -231,6 +233,7 @@ class WorkspaceWindow final : public QMainWindow
         std::uint64_t check = 0;
         std::optional<QueuedFile> ready;
         std::optional<std::pair<QUuid, QueuedFile>> select;
+        std::optional<std::pair<QueuedFile, QString>> choice; // A Tracker file, and the .motrack next to it.
         std::optional<QUuid> request;
         QString current;
         bool chosen = false; // The current file was chosen in the menu, so it reports in the status bar.
@@ -240,6 +243,12 @@ class WorkspaceWindow final : public QMainWindow
     void checkNextRequestedFile(RequestedBatch& batch);
     void applyRequestedFileCheck(std::uint64_t check, const QueuedFile& file, const RequestedFileCheck& result);
     void startRequestedOpen(RequestedBatch& batch, const QueuedFile& file);
+    /// Ask about the batch's `choice`, the Tracker file `path` and the `.motrack` next to it, without a nested event loop.
+    /// The batch waits for the answer.
+    void askAboutCompanion(const QString& path, const QString& companion);
+    void applyCompanionAnswer(QMessageBox* question);
+    QPointer<QMessageBox> m_CompanionQuestion;
+    bool m_AskAboutCompanions = true;
     std::optional<RequestedBatch> m_Requested;
     std::uint64_t m_LastCheck = 0; // The check m_Checks watches; a stopped batch no longer expects it.
     QueuedFile m_CheckedFile;

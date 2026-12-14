@@ -207,8 +207,6 @@ TEST(DamagedProject, AnOpenedProjectWithDamageSaysSoAndExplainsWhenAsked)
     window.show();
     auto& notice = *window.findChild<QLabel*>("sourceNotice");
     auto& show = *window.findChild<QToolButton*>("showLostData");
-    auto& saveTracker = *window.findChild<QAction*>("saveTrackerProject");
-    auto& exportArchive = *window.findChild<QAction*>("exportTrackerArchive");
     const auto summary = [&]
     {
         show.click();
@@ -226,8 +224,6 @@ TEST(DamagedProject, AnOpenedProjectWithDamageSaysSoAndExplainsWhenAsked)
     EXPECT_TRUE(notice.isVisible());
     EXPECT_EQ(notice.text(), "Some of this project's saved data was lost. Tracker export is unavailable.");
     EXPECT_TRUE(show.isVisible());
-    EXPECT_FALSE(saveTracker.isEnabled());
-    EXPECT_FALSE(exportArchive.isEnabled()); // Refused before its file dialog, as Save Tracker project is.
     auto text = summary();
     EXPECT_TRUE(text.startsWith("What was lost:\nTrack “image mass”: its mass")) << text.toStdString();
     EXPECT_TRUE(text.contains("1 track(s) with lost data are hidden")) << text.toStdString();
@@ -256,8 +252,6 @@ TEST(DamagedProject, AnOpenedProjectWithDamageSaysSoAndExplainsWhenAsked)
     EXPECT_EQ(window.statusBar()->currentMessage(), "Measurements exported.");
     EXPECT_FALSE(notice.isVisible());
     EXPECT_FALSE(show.isVisible());
-    EXPECT_TRUE(saveTracker.isEnabled());
-    EXPECT_TRUE(exportArchive.isEnabled());
 }
 
 TEST(DamagedProject, AWorkspaceTabShowsTheSameNotice)
@@ -308,10 +302,6 @@ TEST(DamagedProject, SavesNeverReplaceTheProtectedOriginalAndTrackerExportIsRefu
     EXPECT_FALSE(window.saveTrackerProject(tracker));
     EXPECT_EQ(status(), LostDataText::damagedExport());
     EXPECT_FALSE(QFile::exists(tracker));
-    const auto archive = temporary.filePath("export.trz");
-    EXPECT_FALSE(window.exportTrackerArchive(archive));
-    EXPECT_EQ(status(), LostDataText::damagedExport());
-    EXPECT_FALSE(QFile::exists(archive));
 
     // Measurements are not written over the original either, and a CSV file says nothing about hidden tracks, so the
     // window does.
