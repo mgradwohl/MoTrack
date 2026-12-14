@@ -7,6 +7,7 @@
 #include "stored_media.hpp"
 
 #include <QString>
+#include <QUuid>
 
 #include <atomic>
 #include <cstdint>
@@ -15,6 +16,8 @@
 #include <optional>
 #include <shared_mutex>
 #include <string>
+
+class QFile;
 
 namespace motrack
 {
@@ -62,6 +65,7 @@ enum class NativeSaveRefusal : std::uint8_t
     Unopenable,  ///< It exists, but cannot be opened, or is no file.
     SessionFile, ///< A project of this session was, or could have been, opened from it, or saves to it (`mayReplace`).
     Leftovers,   ///< The record of leftovers cannot be read, or is full (`leftoverRecord`). It is never replaced then.
+    Exists,      ///< Only for a folder of pictures: there is a file, or a folder that is not empty.
     Project      ///< The project itself cannot be written like this (`NativeWriteFailure::Refused`).
 };
 
@@ -94,8 +98,9 @@ struct NativeSaveProblem
 struct NativeSaveReport
 {
     NativeSaveOutcome outcome = NativeSaveOutcome::Failed;
+    bool inPlace = false;                  ///< The replacement worked.
     QString path;                          ///< The file that was, or would have been, replaced. Links are followed.
-    std::optional<CheckedNativeFile> file; ///< What was saved. Only if the replacement worked.
+    std::optional<CheckedNativeFile> file; ///< What was saved. Only then, and only for a project.
     SaveConfirmation confirmation = SaveConfirmation::NotSupported;
     std::uint64_t observation = 0; ///< As in `NativeSaveResult`, if the replacement worked.
     std::optional<TargetConflict> conflict;
@@ -127,7 +132,7 @@ struct NativeSaveReport
 
     [[nodiscard]] bool replaced() const noexcept
     {
-        return file.has_value();
+        return inPlace;
     }
 };
 
@@ -173,6 +178,46 @@ saveNativeFile(NativeSave save, const NativeSaveOptions& options = {}, const std
 namespace detail
 {
 class ReplacementCalls;
+
+/// What a new file will hold. `replaceFile` does everything else, and is the only code that replaces a file for a student.
+class ReplacementContent
+{
+  public:
+    struct Writing
+    {
+        QString path;                   ///< The file that will be replaced.
+        QUuid id;                       ///< The one in the record of leftovers. A project gets it as its save ID.
+        bool replacesKnownFile = false; ///< There is a file, or the session had one there.
+    };
+
+    ReplacementContent() = default;
+    virtual ~ReplacementContent() = default;
+    ReplacementContent(const ReplacementContent&) = delete;
+    ReplacementContent& operator=(const ReplacementContent&) = delete;
+    ReplacementContent(ReplacementContent&&) = delete;
+    ReplacementContent& operator=(ReplacementContent&&) = delete;
+
+    [[nodiscard]] virtual std::string what() const = 0; ///< For messages, as "project file".
+    [[nodiscard]] virtual bool canBeCalled(const QString& path) const = 0;
+    /// Writes everything into an empty file and checks it. Throws NativeWriteError. Nothing may keep the target open then.
+    virtual void write(QFile& output, const Writing& to, const std::atomic_bool* cancelled) = 0;
+    /// Only after `write`. Whether this is the written file. False also if it cannot be read.
+    [[nodiscard]] virtual bool isIn(const QString& path) const = 0;
+    /// Also every byte that `isIn` did not read, for a file that nobody had open for a moment. Only asked after a good `isIn`.
+    [[nodiscard]] virtual bool isWholeIn(const QString& path) const = 0;
+    /// What the session knows of the target then. Nothing for a file that no project saves to.
+    [[nodiscard]] virtual std::optional<motrack::NativeContents> native() const
+    {
+        return std::nullopt;
+    }
+};
+
+/// The steps of `saveNativeFile` for any content. `options.writing` is not used.
+[[nodiscard]] NativeSaveReport replaceFile(ReplacementContent& content,
+                                           const QString& destination,
+                                           const NativeSaveOptions& options,
+                                           ReplacementCalls& calls,
+                                           const std::atomic_bool* cancelled = nullptr);
 
 /// With other calls of the system, for tests.
 [[nodiscard]] NativeSaveReport saveNativeFile(NativeSave save,

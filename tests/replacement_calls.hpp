@@ -38,7 +38,10 @@ enum class Call : std::uint8_t
     Links,
     Remove,
     RemoveByName,
-    SyncFolder
+    SyncFolder,
+    CreateFolder,
+    RenameFolder,
+    RemoveFolder
 };
 
 struct CallEvent
@@ -252,6 +255,18 @@ class HookedCalls final : public detail::ReplacementCalls
         {
             paused();
         }
+    }
+    detail::CallAnswer createFolder(const QString& path) override
+    {
+        return run(Call::CreateFolder, path, [&] { return system().createFolder(path); });
+    }
+    detail::CallAnswer renameFolder(const QString& from, const QString& to) override
+    {
+        return run(Call::RenameFolder, to, [&] { return system().renameFolder(from, to); });
+    }
+    detail::CallAnswer removeFolder(const QString& path) override
+    {
+        return run(Call::RemoveFolder, path, [&] { return system().removeFolder(path); });
     }
     detail::CallAnswer syncFolder(const QString& path) override
     {

@@ -2259,6 +2259,36 @@ again.
 Media inside a file never silently becomes a link, and a link never silently becomes a copy. Each change is a choice of
 the student.
 
+**As built (`src/media_export.hpp`),** there are two functions for a worker, without a command. They change neither the
+project nor the session. What the design left open:
+
+- **One file** (`exportMedia`): a movie, or one picture of a sequence. It uses the replacement of [Saving](#saving)
+  (`replaceFile`), so it has the same temporary file, checks, confirmation, conflict and report. An existing file is only
+  replaced if a file dialog has asked or if the student agreed to exactly this file. If it changes during the copy, the
+  student is asked again.
+- **A whole sequence** (`exportPictures`): **all or nothing, into a folder of its own.** The folder must be new or empty. It
+  is written under a temporary name and gets its name when the last picture is in it. So no picture is ever replaced, and
+  no other file gets between them. The stored names stay. A picture that the sequence shows twice is written once.
+- Each block is checked before it is written. Then the file is read back and compared with the block table and the digest.
+  The bytes can come from the system's cache, so this does not prove what is on the drive.
+- **A damaged block stops the copy, and nothing is left.** The report names the media and the block, and the project file is
+  then [protected](#damaged-media). If one picture of a sequence is damaged, no folder appears, but each of the others can
+  be copied alone. There is no way yet to get the undamaged part of a movie.
+- **It never replaces** a project or a Tracker file of the session, a protected file, or the linked media of an open
+  experiment. It also does not write to a place where linked media is missing, because the copy would be taken for it. A
+  video that is linked after the copy has started is not known.
+- **Names** must be possible on every system, at most 240 bytes long, and without `.motrack`, `.trk` or `.trz` at the end.
+  `suggestedMediaName` changes the stored name like that.
+- **Space:** the free space is asked before the copy, and also whether the drive has FAT32, where a file is always smaller
+  than 4 GiB. If the drive does not say it, the first failed write stops the copy.
+- **Date and rights** are the ones of a new file, because the project does not keep the old ones. A file that is replaced
+  gives its rights to the new one, as for a save.
+- **The project can be saved during the copy.** The copy goes on in the new file. It must not run on the worker for saves,
+  or a save would wait for it. A movie has a lock of its own, also beside a project with the same name.
+- **After a crash,** the [record](#leftovers) next to the target names the temporary file or folder. It is no project, so a
+  look at it says "uncertain", and MoTrack never deletes it. The media is still in the project, so nothing is lost. On
+  Windows, the system usually deletes the file of a movie itself, but not a folder.
+
 ### Order of the work
 
 **No build may write a file that the same build cannot open, play and save again.**
@@ -2271,7 +2301,7 @@ the student.
 | 4 | #255's [check for today's saves](workspace-sessions.md#files-that-changed) and its question (done) | — |
 | 5 | The writer. No command uses it. The content of a file and its check (5a), the temporary file, the replacement, the confirmation and the record of leftovers are done, and so is the switch of the readers (5b). It is not tested on Windows with real readers. The tests on APFS and network drives are open. The test on exFAT and FAT32 must come before step 8 | 2, 3, 4 |
 | 6 | The set of sources in the workspace session ([several experiments](workspace-sessions.md#several-experiments-in-one-motrack-design)). Opening, the membership, closing, saving and copies are done. No window or command uses them yet | 2 |
-| 7 | **Save the media as a file…** (the copy; its command comes with step 8) | 3 |
+| 7 | **Save the media as a file…** The copy is done; its command comes with step 8. It is not tested on Windows or on a USB stick | 3 |
 | 8 | The commands and texts, **only after the writer was tested on a USB stick with exFAT and FAT32,** with [#469](https://github.com/mgradwohl/MoTrack/issues/469) (motrackWindows) | 5, 6, 7 |
 
 ### Tests

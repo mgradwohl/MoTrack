@@ -121,6 +121,13 @@ class ReplacementCalls
     [[nodiscard]] virtual std::optional<bool> present(const QString& path) = 0;
     /// Waits a moment before something that was `Blocked` is tried again.
     virtual void pause(int milliseconds) = 0;
+    /// Creates a folder. `Exists` if the name is in use.
+    [[nodiscard]] virtual CallAnswer createFolder(const QString& path) = 0;
+    /// Gives a folder a new name beside the old one. It never replaces anything but an empty folder: `Exists`. `Blocked` if
+    /// somebody has a file in it open (Windows).
+    [[nodiscard]] virtual CallAnswer renameFolder(const QString& from, const QString& to) = 0;
+    /// Deletes a folder only if it is empty.
+    [[nodiscard]] virtual CallAnswer removeFolder(const QString& path) = 0;
     /// Writes the names in a folder to the drive.
     [[nodiscard]] virtual CallAnswer syncFolder(const QString& path) = 0;
 };

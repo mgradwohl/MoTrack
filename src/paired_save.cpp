@@ -691,7 +691,10 @@ std::pair<QString, QString> lockedDestination(const QString& path)
     const auto parent = QFileInfo(target.absolutePath()).canonicalFilePath();
     require(!parent.isEmpty(), "The destination directory must exist.");
     require(!target.completeBaseName().isEmpty() && safeName(target.fileName()), "Invalid project filename.");
-    return {physical, QDir(parent).filePath(recordName(target.completeBaseName()))};
+    // A project and its Tracker file are saved together, so they share a lock. A movie with the same name does not: copying it
+    // can take minutes, and the project can be saved meanwhile.
+    const bool isProject = QStringList{"motrack", "trk", "trz", "zip"}.contains(target.suffix(), Qt::CaseInsensitive);
+    return {physical, QDir(parent).filePath(recordName(isProject ? target.completeBaseName() : target.fileName()))};
 }
 } // namespace
 

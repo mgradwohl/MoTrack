@@ -97,6 +97,12 @@ QString nameOf(Call call)
         return "delete";
     case Call::SyncFolder:
         return "sync folder";
+    case Call::CreateFolder:
+        return "Create a folder";
+    case Call::RenameFolder:
+        return "Rename a folder";
+    case Call::RemoveFolder:
+        return "Delete a folder";
     case Call::OpenOwn:
         return "open a file of MoTrack";
     case Call::Claim:

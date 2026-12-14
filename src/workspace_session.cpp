@@ -1,5 +1,6 @@
 #include "workspace_session.hpp"
 
+#include "media_export.hpp"
 #include "model/commands.hpp"
 #include "tracker_archive.hpp"
 #include "workspace_sets.hpp"
@@ -62,6 +63,32 @@ const WorkspaceSets& WorkspaceSession::sets() const noexcept
 std::shared_ptr<const StoredDocumentMedia> WorkspaceSession::storedMedia(QUuid document) const
 {
     return findDocument(document).stored;
+}
+
+std::optional<MediaExportRequest> WorkspaceSession::mediaExport(QUuid document) const
+{
+    const auto& stored = findDocument(document).stored;
+    if (!stored)
+    {
+        return std::nullopt;
+    }
+    MediaExportRequest request{
+        .stored = stored, .document = document, .files = m_Files, .linked = {}, .cancelled = std::make_shared<std::atomic_bool>(false)};
+    for (const auto& entry : m_Documents)
+    {
+        if (entry->stored)
+        {
+            continue;
+        }
+        const auto& content = this->document(entry->id);
+        if (!content.archivePayload)
+        {
+            request.linked.push_back({.projectPath = entry->source->mediaProjectPath,
+                                      .references = content.project.media().references,
+                                      .locations = content.mediaLocations});
+        }
+    }
+    return request;
 }
 
 void WorkspaceSession::reserveAddition(std::size_t count)

@@ -1,0 +1,895 @@
+// "Save the media as a file…": copies media from inside a version-8 file into ordinary files (docs/native-format.md,
+// "Getting the media out").
+
+#include "media_export.hpp"
+
+#include "filesystem_path.hpp"
+#include "local_media_path.hpp"
+#include "native_file_writer.hpp"
+#include "native_leftover_record.hpp"
+#include "native_leftovers.hpp"
+#include "native_set_fixture.hpp"
+#include "native_set_input.hpp"
+#include "native_set_save.hpp"
+#include "protected_originals.hpp"
+#include "replacement_calls.hpp"
+#include "stored_media.hpp"
+#include "workspace_session.hpp"
+#include "workspace_sets.hpp"
+
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QTemporaryDir>
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <thread>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+namespace
+{
+
+using namespace motrack::test;
+using motrack::DestinationCheck;
+using motrack::MediaExportOptions;
+using motrack::MediaExportRequest;
+using motrack::NativeSaveOutcome;
+using motrack::NativeSaveRefusal;
+using motrack::NativeSaveReport;
+using motrack::NativeSaveStep;
+using motrack::NativeWriteFailure;
+using motrack::detail::CallAnswer;
+using motrack::detail::CallResult;
+
+constexpr qint64 BLOCK = motrack::MEDIA_BLOCK_BYTES;
+
+QByteArray bytesFor(int seed, qint64 size)
+{
+    QByteArray result(size, Qt::Uninitialized);
+    auto value = static_cast<std::uint32_t>(seed) + 1;
+    for (auto& byte : result)
+    {
+        value = value * 1664525U + 1013904223U;
+        byte = static_cast<char>(value >> 24U);
+    }
+    return result;
+}
+
+const QByteArray& movie()
+{
+    static const auto bytes = bytesFor(0, (3 * BLOCK) + 1234);
+    return bytes;
+}
+QByteArray picture(int number)
+{
+    return bytesFor(number + 1, number == 1 ? BLOCK + 7 : 5000 + number);
+}
+
+enum Experiment : std::uint8_t
+{
+    Movie = 1,
+    Pictures,
+    Linked
+};
+
+/// A project with a movie, a sequence of three pictures that shows the second one twice, and an experiment with linked pictures.
+/// They are fixed bytes, because a copy does not look into them.
+void writeProject(const QString& path, const QString& linkedProject)
+{
+    const QTemporaryDir folder;
+    motrack::NativeSave save;
+    const auto add = [&](const QString& name, const QByteArray& bytes)
+    {
+        writeAll(folder.filePath(name), bytes);
+        save.media.emplace_back(motrack::LocalMedia{.path = folder.filePath(name)});
+    };
+    const auto document = [](const QString& source, std::vector<std::string> names)
+    {
+        auto result = motrack::importTrackerDocument(source);
+        result.project = motrack::model::resolveArchiveMedia(std::move(result.project), std::move(names));
+        return result;
+    };
+    const auto baseline = QString::fromUtf8(MOTRACK_FIXTURES) + "/native/baseline.trk";
+    add("movie", movie());
+    save.sources.emplace_back(
+        motrack::StandaloneToSave{.id = numbered(Movie),
+                                  .document = document(baseline, {"Ball 1.mp4"}),
+                                  .mediaProjectPath = baseline,
+                                  .inside = std::vector<motrack::StoredReference>{{.media = 0, .name = "Ball 1.mp4"}}});
+    for (int number = 0; number < 3; ++number)
+        add(QString::number(number), picture(number));
+    save.sources.emplace_back(motrack::StandaloneToSave{
+        .id = numbered(Pictures),
+        .document = document(linkedProject, {"b.png", "a.png", "a.png", "c.png"}),
+        .mediaProjectPath = linkedProject,
+        .inside = std::vector<motrack::StoredReference>{
+            {.media = 1, .name = "b.png"}, {.media = 2, .name = "a.png"}, {.media = 2, .name = "a.png"}, {.media = 3, .name = "c.png"}}});
+    save.sources.emplace_back(motrack::StandaloneToSave{.id = numbered(Linked),
+                                                        .document = motrack::importTrackerDocument(linkedProject),
+                                                        .mediaProjectPath = linkedProject,
+                                                        .inside = {}});
+    save.view = {.shown = {numbered(Movie), numbered(Pictures), numbered(Linked)}, .selected = numbered(Movie)};
+    save.destination = path;
+    motrack::NativeWriteOptions options;
+    options.checkLocal = [](int, const QString&, QFileDevice&)
+    {
+        return motrack::LocalMediaAnswer::Same;
+    };
+    QFile output(path);
+    ASSERT_TRUE(output.open(QIODevice::ReadWrite | QIODevice::Truncate | QIODevice::Unbuffered));
+    std::ignore = motrack::writeNativeFile(output, save, options);
+}
+
+struct Export
+{
+    QTemporaryDir folder;
+    QString base = QFileInfo(folder.path()).canonicalFilePath();
+    QString project = base + "/Ball.motrack";
+    QString linked = base + "/linked";
+    QString out = base + "/out";
+    QString target = out + "/Ball 1.mp4";
+    QString sequence = out + "/Pictures";
+    HookedCalls calls;
+    motrack::WorkspaceSession session;
+    motrack::WorkspaceSets& sets = session.sets();
+    motrack::OpenedSet opened;
+    MediaExportOptions options;
+    motrack::detail::DriveSpace space;
+
+    Export()
+    {
+        QDir(base).mkdir("out");
+        QDir(base).mkpath("linked/images");
+        QFile::copy(setFixture("linked-images.trk"), linked + "/linked-images.trk");
+        for (int number = 0; number < 4; ++number)
+            writeAll(linked + QString("/images/frame%1.png").arg(number), bytesFor(100 + number, 300));
+        writeProject(project, linked + "/linked-images.trk");
+        auto prepared = motrack::prepareNativeSet(project, nullptr, session.files());
+        opened = sets.adopt(prepared);
+    }
+    [[nodiscard]] MediaExportRequest request(Experiment number) const
+    {
+        auto result = session.mediaExport(opened.sources.at(static_cast<std::size_t>(number) - 1).documents.front());
+        if (!result)
+            throw std::runtime_error("The media is not stored.");
+        return *std::move(result);
+    }
+    NativeSaveReport copyTo(const QString& path, const MediaExportRequest& request, int reference = 0)
+    {
+        return motrack::detail::exportMedia(request, reference, path, options, calls, [this](const QString&) { return space; });
+    }
+    NativeSaveReport copyTo(const QString& path)
+    {
+        return copyTo(path, request(Movie));
+    }
+    NativeSaveReport copyPictures(const QString& path, const MediaExportRequest& request)
+    {
+        return motrack::detail::exportPictures(request, path, options, calls, [this](const QString&) { return space; });
+    }
+    NativeSaveReport copyPictures()
+    {
+        return copyPictures(sequence, request(Pictures));
+    }
+    [[nodiscard]] static QStringList names(const QString& folder)
+    {
+        return QDir(folder).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDir::Name);
+    }
+    void expectPictures(const QString& in) const
+    {
+        EXPECT_EQ(names(in), (QStringList{"a.png", "b.png", "c.png"}));
+        EXPECT_EQ(readAll(in + "/b.png"), picture(0));
+        EXPECT_EQ(readAll(in + "/a.png"), picture(1));
+        EXPECT_EQ(readAll(in + "/c.png"), picture(2));
+    }
+    /// Changes one byte inside the project, and nothing else that shows it.
+    void damage(const QByteArray& content, qint64 offset) const
+    {
+        QFile file(project);
+        ASSERT_TRUE(file.open(QIODevice::ReadWrite | QIODevice::Unbuffered));
+        const auto time = file.fileTime(QFileDevice::FileModificationTime);
+        const auto at = file.readAll().indexOf(content);
+        ASSERT_GE(at, 0);
+        ASSERT_TRUE(file.seek(at + offset));
+        ASSERT_TRUE(file.putChar(static_cast<char>(content.at(offset) ^ 1)));
+        ASSERT_TRUE(file.setFileTime(time, QFileDevice::FileModificationTime));
+    }
+};
+
+void expectSaved(const NativeSaveReport& report)
+{
+    EXPECT_EQ(report.outcome, NativeSaveOutcome::Saved) << (report.problem ? report.problem->message : "");
+    EXPECT_TRUE(report.replaced());
+    EXPECT_FALSE(report.problem);
+    EXPECT_TRUE(report.temporaryFile.isEmpty());
+    EXPECT_TRUE(report.leftoverRecord.isEmpty());
+}
+
+void expectRefused(const NativeSaveReport& report, NativeSaveRefusal refusal)
+{
+    EXPECT_EQ(report.outcome, NativeSaveOutcome::Refused);
+    EXPECT_EQ(report.refusal, refusal);
+    EXPECT_FALSE(report.replaced());
+}
+
+/// The reference that the problem names.
+std::optional<int> problemMedia(const NativeSaveReport& report)
+{
+    return report.problem ? report.problem->media : std::nullopt;
+}
+
+/// Stopped by the content, and nothing is left.
+void expectFailed(const NativeSaveReport& report, NativeWriteFailure failure)
+{
+    EXPECT_EQ(report.outcome, NativeSaveOutcome::Failed);
+    EXPECT_FALSE(report.replaced());
+    ASSERT_TRUE(report.problem);
+    EXPECT_EQ(report.problem->writing, failure) << report.problem->message;
+    EXPECT_TRUE(report.temporaryFile.isEmpty());
+}
+
+// ---- One file
+
+TEST(MediaExport, AMovieGetsEveryByteAndTheProjectStays)
+{
+    Export lesson;
+    const auto before = readAll(lesson.project);
+    std::vector<std::pair<qint64, qint64>> told;
+    lesson.options.progress = [&](qint64 done, qint64 total)
+    {
+        told.emplace_back(done, total);
+        EXPECT_FALSE(QFile::exists(lesson.target)); // It appears only when it is complete.
+    };
+    const auto start = QDateTime::currentDateTime().addSecs(-5);
+    const auto report = lesson.copyTo(lesson.target);
+    expectSaved(report);
+    EXPECT_EQ(report.path, lesson.target);
+    EXPECT_FALSE(report.file);
+    EXPECT_EQ(readAll(lesson.target), movie());
+    EXPECT_EQ(Export::names(lesson.out), QStringList{"Ball 1.mp4"});
+    EXPECT_GT(QFileInfo(lesson.target).lastModified(), start);
+    ASSERT_EQ(told.size(), 8U);
+    EXPECT_TRUE(std::ranges::is_sorted(told));
+    EXPECT_EQ(told.back(), std::pair(2 * movie().size(), 2 * movie().size()));
+    EXPECT_EQ(readAll(lesson.project), before);
+    EXPECT_FALSE(lesson.sets.changes(lesson.opened.set).unconfirmed);
+    // The same rights as any new file.
+    writeAll(lesson.out + "/other", "x");
+    EXPECT_EQ(QFile::permissions(lesson.target), QFile::permissions(lesson.out + "/other"));
+    // One picture of a sequence.
+    lesson.options.progress = {};
+    expectSaved(lesson.copyTo(lesson.out + "/one.png", lesson.request(Pictures), 3));
+    EXPECT_EQ(readAll(lesson.out + "/one.png"), picture(2));
+    // Linked media is a file already.
+    EXPECT_FALSE(lesson.session.mediaExport(lesson.opened.sources.at(Linked - 1).documents.front()));
+}
+
+TEST(MediaExport, AnExistingFileNeedsAQuestion)
+{
+    Export lesson;
+    writeAll(lesson.target, "my own film");
+    const auto asks = lesson.copyTo(lesson.target);
+    EXPECT_EQ(asks.outcome, NativeSaveOutcome::Conflict);
+    EXPECT_EQ(readAll(lesson.target), "my own film");
+    ASSERT_TRUE(asks.conflict);
+    // The answer counts only for this file.
+    lesson.options.consent = {*asks.conflict};
+    writeAll(lesson.target, "another film");
+    EXPECT_EQ(lesson.copyTo(lesson.target).outcome, NativeSaveOutcome::Conflict);
+    EXPECT_EQ(readAll(lesson.target), "another film");
+    writeAll(lesson.target, "my own film");
+    expectSaved(lesson.copyTo(lesson.target));
+    EXPECT_EQ(readAll(lesson.target), movie());
+
+    // A file dialog has asked. But not for a file that changes during the copy, or that appears then.
+    lesson.options = {.progress = {}, .nameChosen = true};
+    writeAll(lesson.target, "my own film");
+    expectSaved(lesson.copyTo(lesson.target));
+    for (const bool exists : {true, false})
+    {
+        SCOPED_TRACE(exists);
+        const auto path = lesson.out + (exists ? "/changes.mp4" : "/appears.mp4");
+        if (exists)
+            writeAll(path, "my own film");
+        lesson.options.progress = [&](qint64 done, qint64 total)
+        {
+            if (done == total)
+                writeAll(path, "from another program");
+        };
+        EXPECT_EQ(lesson.copyTo(path).outcome, NativeSaveOutcome::Conflict);
+        EXPECT_EQ(readAll(path), "from another program");
+    }
+    EXPECT_EQ(Export::names(lesson.out), (QStringList{"Ball 1.mp4", "appears.mp4", "changes.mp4"}));
+}
+
+TEST(MediaExport, FilesOfTheSessionAreNeverReplaced)
+{
+    Export lesson;
+    lesson.options.nameChosen = true;
+    // A project can have any name, so its ending does not protect it.
+    const auto request = lesson.request(Movie);
+    const auto tracker = lesson.out + "/opened.mp4";
+    writeAll(tracker, "opened");
+    lesson.session.addOriginal(tracker);
+    const auto linked = lesson.linked + "/images/frame2.png";
+    const auto linkedBytes = readAll(linked);
+    lesson.options.progress = [](qint64, qint64)
+    {
+        ADD_FAILURE() << "Nothing should be copied for nothing.";
+    };
+    for (const auto& path : {tracker, linked})
+    {
+        SCOPED_TRACE(path.toStdString());
+        expectRefused(lesson.copyTo(path, request), NativeSaveRefusal::SessionFile);
+    }
+    EXPECT_EQ(readAll(linked), linkedBytes);
+    // Another name of the same file, and its place when it is missing: the copy would become the linked picture.
+    const auto other = lesson.out + "/link.png";
+    if (QFile::link(linked, other))
+        expectRefused(lesson.copyTo(other, request), NativeSaveRefusal::SessionFile);
+    ASSERT_TRUE(QFile::remove(linked));
+    expectRefused(lesson.copyTo(linked, request), NativeSaveRefusal::SessionFile);
+    EXPECT_FALSE(QFile::exists(linked));
+    // Pictures in a new folder, where those of an experiment are missing.
+    ASSERT_TRUE(QDir(lesson.linked + "/images").removeRecursively());
+    expectRefused(lesson.copyPictures(lesson.linked + "/images", lesson.request(Pictures)), NativeSaveRefusal::SessionFile);
+    EXPECT_FALSE(QFile::exists(lesson.linked + "/images"));
+    // The project, under every name.
+    for (const auto& path : {lesson.project, lesson.out + "/new.motrack", lesson.out + "/new.TRK", lesson.out + "/new.trz"})
+        expectRefused(lesson.copyTo(path, request), NativeSaveRefusal::InvalidTarget);
+    const auto alias = lesson.out + "/alias.mp4";
+    if (QFile::link(lesson.project, alias))
+        expectRefused(lesson.copyTo(alias, request), NativeSaveRefusal::InvalidTarget);
+}
+
+/// Another program gives a linked picture the name of the target as well.
+TEST(MediaExport, ALinkedFileThatAppearsIsNotReplaced)
+{
+    Export lesson;
+    const auto linked = lesson.linked + "/images/frame2.png";
+    std::error_code error;
+    lesson.options.progress = [&](qint64 done, qint64 total)
+    {
+        if (done == total)
+            std::filesystem::create_hard_link(motrack::toFilesystemPath(linked), motrack::toFilesystemPath(lesson.target), error);
+    };
+    const auto report = lesson.copyTo(lesson.target);
+    if (error)
+        GTEST_SKIP() << "This drive has no hard links.";
+    expectRefused(report, NativeSaveRefusal::SessionFile);
+    EXPECT_EQ(readAll(lesson.target), readAll(linked));
+}
+
+/// It was opened while the copy was running.
+TEST(MediaExport, AFileThatIsOpenedMeanwhileIsNotReplaced)
+{
+    for (const bool pictures : {false, true})
+    {
+        SCOPED_TRACE(pictures);
+        Export lesson;
+        lesson.options.nameChosen = true;
+        const auto path = pictures ? lesson.sequence : lesson.target;
+        if (!pictures)
+            writeAll(path, "project");
+        lesson.options.progress = [&](qint64 done, qint64 total)
+        {
+            if (done == total)
+                lesson.session.addOriginal(path);
+        };
+        expectRefused(pictures ? lesson.copyPictures() : lesson.copyTo(path), NativeSaveRefusal::SessionFile);
+        EXPECT_EQ(QFile::exists(path), !pictures);
+        EXPECT_EQ(Export::names(lesson.out).size(), pictures ? 0 : 1);
+    }
+}
+
+TEST(MediaExport, AProtectedFileIsRefused)
+{
+    Export lesson;
+    lesson.options.nameChosen = true;
+    writeAll(lesson.target, "damaged project");
+    {
+        const auto original = motrack::protectOriginal(lesson.target);
+        const auto report = lesson.copyTo(lesson.target);
+        expectRefused(report, NativeSaveRefusal::Protected);
+        EXPECT_EQ(report.check, DestinationCheck::Protected);
+    }
+    EXPECT_EQ(readAll(lesson.target), "damaged project");
+    // The place counts, also if the file was moved.
+    writeAll(lesson.sequence, "damaged project");
+    const auto original = motrack::protectOriginal(lesson.sequence);
+    ASSERT_TRUE(QFile::rename(lesson.sequence, lesson.out + "/moved"));
+    lesson.options.progress = [](qint64, qint64)
+    {
+        ADD_FAILURE() << "Nothing should be copied for nothing.";
+    };
+    expectRefused(lesson.copyPictures(), NativeSaveRefusal::Protected);
+    // And if it is protected at the last moment.
+    std::shared_ptr<const motrack::ProtectedOriginal> late;
+    lesson.options.progress = [&](qint64 done, qint64 total)
+    {
+        if (done == total)
+        {
+            writeAll(lesson.out + "/Late", "x");
+            late = motrack::protectOriginal(lesson.out + "/Late");
+            QFile::remove(lesson.out + "/Late");
+        }
+    };
+    expectRefused(lesson.copyPictures(lesson.out + "/Late", lesson.request(Pictures)), NativeSaveRefusal::Protected);
+    EXPECT_EQ(Export::names(lesson.out), (QStringList{"Ball 1.mp4", "moved"}));
+}
+
+// ---- Names
+
+TEST(MediaExport, OnlyNamesThatEverySystemCanHave)
+{
+    Export lesson;
+    const auto request = lesson.request(Movie);
+    const auto pictures = lesson.request(Pictures);
+    const QStringList names{
+        "a:b.mp4", "what?.mp4", "CON.mp4", "lpt1", "end.", "end ", QString(241, 'x'), "a\u202Eb.mp4", "line\nbreak.mp4"};
+    for (const auto& name : names)
+    {
+        SCOPED_TRACE(name.toStdString());
+        const auto path = lesson.out + '/' + name;
+        expectRefused(lesson.copyTo(path, request), NativeSaveRefusal::InvalidTarget);
+        expectRefused(lesson.copyPictures(path, pictures), NativeSaveRefusal::InvalidTarget);
+    }
+    expectRefused(lesson.copyTo(lesson.out + "/no folder/a.mp4", request), NativeSaveRefusal::InvalidTarget);
+    expectRefused(lesson.copyPictures(lesson.out + "/no folder/a", pictures), NativeSaveRefusal::InvalidTarget);
+    EXPECT_TRUE(Export::names(lesson.out).isEmpty());
+    // The longest one, and one from another script.
+    for (const auto& name : {QString(236, 'x') + ".mp4", QString(QStringLiteral("Бросок мяча №1 – 落体.mp4"))})
+    {
+        expectSaved(lesson.copyTo(lesson.out + '/' + name, request));
+        EXPECT_EQ(readAll(lesson.out + '/' + name), movie());
+    }
+    expectSaved(lesson.copyPictures(lesson.out + '/' + QString(240, 'y'), pictures));
+}
+
+TEST(MediaExport, ASuggestedNameCanAlwaysBeUsed)
+{
+    Export lesson;
+    const auto suggested = [&lesson](const QString& name)
+    {
+        auto stored = *lesson.request(Movie).stored;
+        stored.references.front().media.name = name;
+        const auto result = motrack::suggestedMediaName(stored, 0);
+        const auto path = lesson.out + '/' + result;
+        EXPECT_EQ(lesson.copyTo(path).outcome, NativeSaveOutcome::Saved) << result.toStdString();
+        EXPECT_TRUE(QFile::remove(path));
+        return result;
+    };
+    EXPECT_EQ(suggested("Ball 1.mp4"), "Ball 1.mp4");
+    EXPECT_EQ(suggested("../../etc/x.mp4"), "x.mp4");
+    EXPECT_EQ(suggested("C:\\films\\x.mp4"), "C__films_x.mp4");
+    EXPECT_EQ(suggested("what?.mp4"), "what_.mp4");
+    EXPECT_EQ(suggested("CON.mp4"), "_CON.mp4");
+    EXPECT_EQ(suggested("old.trk"), "old_trk");
+    EXPECT_FALSE(suggested("").isEmpty());
+    EXPECT_FALSE(suggested("...").isEmpty());
+    const auto shortened = suggested(QString(120, QChar(0x843d)) + ".mp4");
+    EXPECT_TRUE(shortened.endsWith(".mp4"));
+    EXPECT_LE(shortened.toUtf8().size(), 240);
+    EXPECT_GT(shortened.toUtf8().size(), 230);
+}
+
+// ---- What can go wrong with the content
+
+TEST(MediaExport, DamagedMediaLeavesNoFile)
+{
+    Export lesson;
+    lesson.options.nameChosen = true;
+    writeAll(lesson.target, "my own film");
+    ASSERT_NO_FATAL_FAILURE(lesson.damage(movie(), (2 * BLOCK) + 5));
+    const auto report = lesson.copyTo(lesson.target);
+    expectFailed(report, NativeWriteFailure::MediaDamaged);
+    EXPECT_EQ(problemMedia(report), 0);
+    EXPECT_EQ(readAll(lesson.target), "my own film");
+    EXPECT_EQ(Export::names(lesson.out).size(), 1);
+    ASSERT_TRUE(report.damage);
+    EXPECT_EQ(report.damage->block, 2);
+    EXPECT_EQ(report.damage->name, "Ball 1.mp4");
+    EXPECT_TRUE(lesson.sets.mediaDamaged(*report.damage));
+
+    // One damaged picture stops all of them, and the report says which. The others can be copied alone.
+    ASSERT_NO_FATAL_FAILURE(lesson.damage(picture(2), 100));
+    const auto pictures = lesson.copyPictures();
+    expectFailed(pictures, NativeWriteFailure::MediaDamaged);
+    EXPECT_EQ(problemMedia(pictures), 3);
+    ASSERT_TRUE(pictures.damage);
+    EXPECT_EQ(pictures.damage->name, "c.png");
+    EXPECT_EQ(Export::names(lesson.out).size(), 1);
+    expectSaved(lesson.copyTo(lesson.out + "/a.png", lesson.request(Pictures), 1));
+}
+
+TEST(MediaExport, MediaThatWasLeftOutOrChangedIsNoFile)
+{
+    Export lesson;
+    auto request = lesson.request(Movie);
+    auto stored = *request.stored;
+    stored.references.front().media.record = motrack::mediaLeftOut(stored.references.front().media.record);
+    request.stored = std::make_shared<const motrack::StoredDocumentMedia>(stored);
+    expectFailed(lesson.copyTo(lesson.target, request), NativeWriteFailure::MediaUnreadable);
+    auto pictures = lesson.request(Pictures);
+    stored = *pictures.stored;
+    stored.references.back().media.record = motrack::mediaLeftOut(stored.references.back().media.record);
+    pictures.stored = std::make_shared<const motrack::StoredDocumentMedia>(stored);
+    const auto report = lesson.copyPictures(lesson.sequence, pictures);
+    expectFailed(report, NativeWriteFailure::MediaUnreadable);
+    EXPECT_EQ(problemMedia(report), 3);
+    EXPECT_EQ(lesson.calls.count(Call::CreateFolder), 0); // The good ones are not copied for nothing.
+    // Another file has taken the place of the project.
+    ASSERT_TRUE(QFile::remove(lesson.project));
+    writeAll(lesson.project, "something else");
+    expectFailed(lesson.copyTo(lesson.target), NativeWriteFailure::MediaChanged);
+    expectFailed(lesson.copyPictures(), NativeWriteFailure::MediaChanged);
+    ASSERT_TRUE(QFile::remove(lesson.project));
+    expectFailed(lesson.copyTo(lesson.target), NativeWriteFailure::MediaUnreadable);
+    EXPECT_TRUE(Export::names(lesson.out).isEmpty());
+}
+
+/// A drive that wrote something else, or another program.
+TEST(MediaExport, TheWrittenFileIsReadBack)
+{
+    for (const bool pictures : {false, true})
+    {
+        SCOPED_TRACE(pictures);
+        Export lesson;
+        bool broken = false;
+        lesson.options.progress = [&](qint64 done, qint64)
+        {
+            if (broken || done != (pictures ? picture(0).size() : movie().size()))
+                return;
+            auto path = lesson.out + '/';
+            for (const auto& name : Export::names(lesson.out))
+                if (name.size() == 26)
+                    path += name + (pictures ? "/b.png" : "");
+            QFile file(path);
+            // On Windows, nobody else can open it.
+            if (file.open(QIODevice::ReadWrite | QIODevice::Unbuffered) && file.seek(4000))
+                broken = file.putChar('\0') && file.putChar('\0');
+        };
+        const auto report = pictures ? lesson.copyPictures() : lesson.copyTo(lesson.target);
+        if (!broken)
+            continue;
+        expectFailed(report, NativeWriteFailure::CheckFailed);
+        EXPECT_TRUE(Export::names(lesson.out).isEmpty());
+    }
+}
+
+TEST(MediaExport, AFullDriveLeavesNothing)
+{
+    Export lesson;
+    lesson.options.nameChosen = true;
+    writeAll(lesson.target, "my own film");
+    // It is asked first, so that nobody waits for nothing.
+    int written = 0;
+    lesson.options.progress = [&written](qint64, qint64)
+    {
+        ++written;
+    };
+    lesson.space.free = movie().size() - 1;
+    expectFailed(lesson.copyTo(lesson.target), NativeWriteFailure::NoSpace);
+    const auto all = picture(0).size() + picture(1).size() + picture(2).size();
+    lesson.space.free = all - 1;
+    expectFailed(lesson.copyPictures(), NativeWriteFailure::NoSpace);
+    lesson.space = {.free = {}, .largestFile = movie().size() - 1};
+    expectFailed(lesson.copyTo(lesson.target), NativeWriteFailure::TooLarge);
+    lesson.space.largestFile = picture(1).size() - 1;
+    expectFailed(lesson.copyPictures(), NativeWriteFailure::TooLarge);
+    EXPECT_EQ(written, 0);
+    lesson.space = {.free = all, .largestFile = picture(1).size()};
+    expectSaved(lesson.copyPictures());
+    ASSERT_TRUE(QDir(lesson.sequence).removeRecursively());
+    // The answer can be wrong, or somebody else uses the space.
+    lesson.space = {};
+    lesson.calls.spaceInFile = BLOCK + 2;
+    expectFailed(lesson.copyTo(lesson.target), NativeWriteFailure::NoSpace);
+    expectFailed(lesson.copyPictures(), NativeWriteFailure::NoSpace);
+    EXPECT_EQ(Export::names(lesson.out), QStringList{"Ball 1.mp4"});
+    EXPECT_EQ(readAll(lesson.target), "my own film");
+    EXPECT_GT(motrack::detail::driveSpace(lesson.out).free.value_or(0), 0);
+}
+
+TEST(MediaExport, ACancelledCopyLeavesNothing)
+{
+    for (const bool pictures : {false, true})
+    {
+        SCOPED_TRACE(pictures);
+        Export lesson;
+        const auto request = lesson.request(pictures ? Pictures : Movie);
+        const auto copy = [&]
+        {
+            return pictures ? lesson.copyPictures(lesson.sequence, request) : lesson.copyTo(lesson.target, request);
+        };
+        for (const bool atTheEnd : {false, true})
+        {
+            request.cancelled->store(false);
+            lesson.options.progress = [&](qint64 done, qint64 total)
+            {
+                if (!atTheEnd || done == total)
+                    request.cancelled->store(true);
+            };
+            const auto report = copy();
+            EXPECT_EQ(report.outcome, NativeSaveOutcome::Cancelled);
+            EXPECT_FALSE(report.problem);
+            EXPECT_TRUE(Export::names(lesson.out).isEmpty());
+        }
+        EXPECT_EQ(copy().outcome, NativeSaveOutcome::Cancelled); // Before it began.
+        // An error of the caller is passed on, and nothing is left either.
+        request.cancelled->store(false);
+        lesson.options.progress = [](qint64, qint64)
+        {
+            throw std::runtime_error("window");
+        };
+        EXPECT_THROW(std::ignore = copy(), std::runtime_error);
+        EXPECT_TRUE(Export::names(lesson.out).isEmpty());
+    }
+}
+
+// ---- A save of the project during the copy
+
+TEST(MediaExport, TheProjectCanBeSavedMeanwhile)
+{
+    for (const bool blocked : {false, true})
+    {
+        SCOPED_TRACE(blocked);
+        Export lesson;
+        // Beside the project and with its name: the likely place.
+        const auto target = lesson.base + "/Ball.mp4";
+        HookedCalls saveCalls;
+        if (blocked)
+            saveCalls.answer = [&, tries = 0](const CallEvent& event) mutable -> std::optional<CallAnswer>
+            {
+                return event.call == Call::Rename && event.path == lesson.project && ++tries == 1
+                           ? std::optional(HookedCalls::failure(CallResult::Blocked))
+                           : std::nullopt;
+            };
+        int saves = 0;
+        lesson.options.progress = [&](qint64, qint64)
+        {
+            if (++saves > 2)
+                return;
+            const auto request = lesson.sets.beginSave(lesson.opened.set, {});
+            ASSERT_TRUE(request);
+            const auto report = motrack::detail::writeNativeSet(*request, lesson.project, {}, saveCalls);
+            EXPECT_EQ(report.outcome, NativeSaveOutcome::Saved) << (report.problem ? report.problem->message : "");
+            EXPECT_EQ(lesson.sets.completeSave(*request, lesson.project, report), motrack::SaveOutcome::Saved);
+        };
+        expectSaved(lesson.copyTo(target));
+        EXPECT_GE(saves, 4);
+        EXPECT_EQ(readAll(target), movie());
+    }
+}
+
+/// A save can need the project file closed for a moment.
+TEST(MediaExport, AWaitingCopyCanBeCancelled)
+{
+    Export lesson;
+    const auto request = lesson.request(Movie);
+    std::optional<motrack::StoredMediaPause> pause;
+    std::jthread window;
+    lesson.options.progress = [&](qint64, qint64)
+    {
+        pause.emplace(lesson.project);
+        window = std::jthread(
+            [&request]
+            {
+                while (motrack::detail::waitingForStoredMedia() == 0)
+                    std::this_thread::yield();
+                request.cancelled->store(true);
+            });
+    };
+    EXPECT_EQ(lesson.copyTo(lesson.target, request).outcome, NativeSaveOutcome::Cancelled);
+    EXPECT_TRUE(Export::names(lesson.out).isEmpty());
+}
+
+/// Where nobody can say which file is in the place, its content is compared.
+TEST(MediaExport, TheFinishedFileIsChecked)
+{
+    for (const auto way : {Call::Rename, Call::ByName})
+        for (const bool changed : {false, true})
+        {
+            SCOPED_TRACE(changed);
+            SCOPED_TRACE(static_cast<int>(way));
+            Export lesson;
+            lesson.calls.likeWindows = way == Call::ByName;
+            lesson.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
+            {
+                const bool missing =
+                    way == Call::ByName && (event.call == Call::Rename || event.call == Call::PlainRename || event.call == Call::Keep);
+                return missing ? std::optional(HookedCalls::failure(CallResult::NotSupported)) : std::nullopt;
+            };
+            lesson.calls.after = [&](const CallEvent& event)
+            {
+                if (changed && event.call == way && event.path == lesson.target)
+                {
+                    auto other = movie();
+                    other[10] = static_cast<char>(other[10] ^ 1);
+                    writeAll(lesson.target, other);
+                }
+            };
+            motrack::detail::hideFileIdentities(way == Call::Rename);
+            const auto report = lesson.copyTo(lesson.target);
+            motrack::detail::hideFileIdentities(false);
+            EXPECT_EQ(report.outcome, changed ? NativeSaveOutcome::SavedNotAsExpected : NativeSaveOutcome::Saved);
+            EXPECT_TRUE(report.replaced());
+            EXPECT_EQ(report.problem.has_value(), changed);
+        }
+}
+
+// ---- Pictures
+
+TEST(MediaExport, APictureSequenceGetsAFolderOfItsOwn)
+{
+    Export lesson;
+    std::vector<std::pair<qint64, qint64>> told;
+    lesson.options.progress = [&](qint64 done, qint64 total)
+    {
+        told.emplace_back(done, total);
+        EXPECT_FALSE(QFile::exists(lesson.sequence)); // All or nothing.
+    };
+    const auto report = lesson.copyPictures();
+    expectSaved(report);
+    EXPECT_EQ(report.path, lesson.sequence);
+    lesson.expectPictures(lesson.sequence);
+    EXPECT_EQ(Export::names(lesson.out), QStringList{"Pictures"});
+    const auto all = picture(0).size() + picture(1).size() + picture(2).size();
+    EXPECT_EQ(told.back(), std::pair(2 * all, 2 * all));
+    // An empty folder is what a file dialog creates.
+    QDir(lesson.out).mkdir("Empty");
+    lesson.options.progress = {};
+    writeAll(lesson.base + "/damaged", "damaged project");
+    const auto original = motrack::protectOriginal(lesson.base + "/damaged"); // A folder is never taken for it.
+    expectSaved(lesson.copyPictures(lesson.out + "/Empty", lesson.request(Pictures)));
+    lesson.expectPictures(lesson.out + "/Empty");
+}
+
+TEST(MediaExport, PicturesNeverGoIntoAFolderWithOtherFiles)
+{
+    Export lesson;
+    lesson.options.nameChosen = true; // This does not help here: nobody has asked for each picture.
+    lesson.options.progress = [](qint64, qint64)
+    {
+        ADD_FAILURE() << "Nothing should be copied for nothing.";
+    };
+    QDir(lesson.out).mkdir("Pictures");
+    writeAll(lesson.sequence + "/a.png", "my own picture");
+    expectRefused(lesson.copyPictures(), NativeSaveRefusal::Exists);
+    EXPECT_EQ(Export::names(lesson.sequence), QStringList{"a.png"});
+    EXPECT_EQ(readAll(lesson.sequence + "/a.png"), "my own picture");
+    writeAll(lesson.out + "/file", "x");
+    expectRefused(lesson.copyPictures(lesson.out + "/file", lesson.request(Pictures)), NativeSaveRefusal::Exists);
+    // Something appears there during the copy.
+    for (const bool folder : {true, false})
+    {
+        SCOPED_TRACE(folder);
+        const auto path = lesson.out + (folder ? "/new folder" : "/new file");
+        lesson.options.progress = [&](qint64 done, qint64 total)
+        {
+            if (done != total)
+                return;
+            if (folder)
+                QDir().mkdir(path);
+            writeAll(folder ? path + "/mine" : path, "mine");
+        };
+        expectRefused(lesson.copyPictures(path, lesson.request(Pictures)), NativeSaveRefusal::Exists);
+        EXPECT_EQ(readAll(folder ? path + "/mine" : path), "mine");
+    }
+    EXPECT_EQ(Export::names(lesson.out), (QStringList{"Pictures", "file", "new file", "new folder"}));
+}
+
+TEST(MediaExport, EveryFailedCallLeavesNoPictures)
+{
+    Export lesson;
+    const auto request = lesson.request(Pictures);
+    const auto counted = [&]
+    {
+        lesson.calls.log.clear();
+        std::ignore = lesson.copyPictures(lesson.out + "/counted", request);
+        return static_cast<int>(lesson.calls.log.size());
+    }();
+    ASSERT_GT(counted, 10);
+    for (int number = 1; number <= counted; ++number)
+    {
+        SCOPED_TRACE(number);
+        lesson.calls.log.clear();
+        lesson.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
+        {
+            return std::cmp_equal(lesson.calls.log.size(), number) ? std::optional(HookedCalls::failure()) : std::nullopt;
+        };
+        const auto path = lesson.out + "/try";
+        const auto report = lesson.copyPictures(path, request);
+        lesson.calls.answer = {};
+        EXPECT_EQ(QFile::exists(path), report.replaced());
+        if (report.replaced())
+        {
+            lesson.expectPictures(path);
+            ASSERT_TRUE(QDir(path).removeRecursively());
+        }
+        else
+        {
+            EXPECT_TRUE(report.problem);
+        }
+        for (const auto& name : Export::names(lesson.out))
+            if (name != "counted")
+            {
+                const auto left = lesson.out + '/' + name;
+                EXPECT_TRUE(left == report.temporaryFile || left == report.leftoverRecord) << name.toStdString();
+                EXPECT_TRUE(QFileInfo(left).isDir() ? QDir(left).removeRecursively() : QFile::remove(left));
+            }
+    }
+}
+
+TEST(MediaExport, AVirusScannerDelaysTheFolder)
+{
+    Export lesson;
+    int blocked = 3;
+    lesson.calls.answer = [&blocked](const CallEvent& event) -> std::optional<CallAnswer>
+    {
+        return event.call == Call::RenameFolder && blocked-- > 0 ? std::optional(HookedCalls::failure(CallResult::Blocked)) : std::nullopt;
+    };
+    expectSaved(lesson.copyPictures());
+    EXPECT_EQ(lesson.calls.pauses, 3);
+    lesson.expectPictures(lesson.sequence);
+    blocked = 1000;
+    const auto report = lesson.copyPictures(lesson.out + "/other", lesson.request(Pictures));
+    EXPECT_EQ(report.outcome, NativeSaveOutcome::Failed);
+    EXPECT_EQ(Export::names(lesson.out), QStringList{"Pictures"});
+}
+
+/// After a crash, the record names what is left. Another copy to the same place says so, and deletes nothing.
+TEST(MediaExport, ACrashLeavesARecord)
+{
+    for (const bool pictures : {false, true})
+    {
+        SCOPED_TRACE(pictures);
+        Export lesson;
+        const auto path = pictures ? lesson.sequence : lesson.target;
+        const auto recordPath = motrack::detail::leftoverRecordPath(path);
+        QString temporary;
+        QByteArray record;
+        lesson.options.progress = [&](qint64 done, qint64 total)
+        {
+            if (done != total)
+                return;
+            const auto found = motrack::detail::readLeftoverRecord(motrack::detail::systemReplacementCalls(), path);
+            ASSERT_TRUE(found);
+            ASSERT_EQ(found->files.size(), 1U);
+            temporary = lesson.out + '/' + found->files.front().name;
+            EXPECT_TRUE(QFile::exists(temporary));
+            record = readAll(recordPath);
+        };
+        expectSaved(pictures ? lesson.copyPictures() : lesson.copyTo(path));
+        ASSERT_FALSE(temporary.isEmpty());
+        EXPECT_FALSE(QFile::exists(temporary));
+        // As if it had crashed there.
+        ASSERT_TRUE(pictures ? QDir(path).removeRecursively() : QFile::remove(path));
+        writeAll(recordPath, record);
+        if (pictures)
+            QDir().mkdir(temporary);
+        else
+            writeAll(temporary, "half a movie");
+        lesson.options.progress = {};
+        const auto report = pictures ? lesson.copyPictures() : lesson.copyTo(path);
+        EXPECT_EQ(report.outcome, NativeSaveOutcome::Saved);
+        EXPECT_EQ(report.leftoverRecord, recordPath);
+        EXPECT_TRUE(QFile::exists(temporary));
+        const auto leftovers = motrack::findLeftovers(path);
+        ASSERT_EQ(leftovers.files.size(), 1U);
+        EXPECT_EQ(leftovers.files.front().state, motrack::LeftoverState::Uncertain);
+    }
+}
+
+} // namespace

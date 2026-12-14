@@ -741,6 +741,9 @@ with its revision, and the sources that could not be opened. Sources without a s
   `damagedFileProtected` says if another program has changed the file. `SetChanges` and the save path then need a refresh,
   because the project can only be saved to another file.
 - **A save needs nothing more.** Requests from before it are answered with the right frame.
+- **Save the media as a file…:** `mediaExport(document)` captures what a worker needs. Give it to `exportMedia` or
+  `exportPictures` on an analysis worker, not on the one for saves. `suggestedMediaName` is for the file dialog. To stop the
+  copy, set `cancelled` of the request. For a conflict, ask, and call it again with the conflict as consent.
 
 Still to do with the commands: the question for a Save As over the file of another open project, a save that leaves damaged media out, and a copy
 that also stores linked media.

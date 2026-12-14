@@ -329,6 +329,40 @@ class SystemCalls final : public ReplacementCalls
     {
         QThread::msleep(static_cast<unsigned long>(milliseconds));
     }
+    CallAnswer createFolder(const QString& path) override
+    {
+        return answerOf(CreateDirectoryW(extended(path).c_str(), nullptr));
+    }
+    CallAnswer renameFolder(const QString& from, const QString& to) override
+    {
+        const auto source = extended(from);
+        const auto target = extended(to);
+        const auto move = [&]
+        {
+            return answerOf(MoveFileExW(source.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH));
+        };
+        const auto attributes = GetFileAttributesW(target.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES)
+        {
+            return move();
+        }
+        // Only an empty folder can go. For a link to a folder, this would delete the link.
+        if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+            RemoveDirectoryW(target.c_str()) == 0)
+        {
+            return answer(CallResult::Exists, ERROR_ALREADY_EXISTS);
+        }
+        auto result = move();
+        if (!result.done())
+        {
+            CreateDirectoryW(target.c_str(), nullptr); // As it was.
+        }
+        return result;
+    }
+    CallAnswer removeFolder(const QString& path) override
+    {
+        return answerOf(RemoveDirectoryW(extended(path).c_str()));
+    }
     CallAnswer syncFolder(const QString& /*path*/) override
     {
         // No call for this was measured on Windows. So MoTrack does not try one, and does not say that it did.
@@ -545,6 +579,21 @@ class SystemCalls final : public ReplacementCalls
     void pause(int milliseconds) override
     {
         QThread::msleep(static_cast<unsigned long>(milliseconds));
+    }
+    CallAnswer createFolder(const QString& path) override
+    {
+        return answerOf(::mkdir(toFilesystemPath(path).c_str(), 0777)); // The umask takes the usual rights away.
+    }
+    CallAnswer renameFolder(const QString& from, const QString& to) override
+    {
+        // For a folder, this call itself refuses everything but an empty one, also a link.
+        const int status = ::rename(toFilesystemPath(from).c_str(), toFilesystemPath(to).c_str());
+        return status != 0 && (errno == ENOTEMPTY || errno == ENOTDIR || errno == EEXIST) ? answer(CallResult::Exists, errno)
+                                                                                          : answerOf(status);
+    }
+    CallAnswer removeFolder(const QString& path) override
+    {
+        return answerOf(::rmdir(toFilesystemPath(path).c_str()));
     }
     CallAnswer syncFolder(const QString& path) override
     {
