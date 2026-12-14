@@ -121,6 +121,7 @@ If that fails too, what was written so far is kept and [offered](#leftovers), bu
   even if it worked. The same happens if the student changed the saved file.
 - **An unfinished movie usually cannot be opened,** for example after a power failure.
 - **The check of the free space can wait for a slow drive.** During a recording, frames can be dropped then. They are counted as usual.
+  When the window opens or a recording starts, the window can wait for it too.
 - **The free space does not always tell the truth.** It may not know about quotas, and some drives do not report it. Some drives cannot
   set a reserve aside. Others, such as those with snapshots (APFS, Btrfs, ZFS), may not give its space back at once.
 - **Between the last check and the deletion, another program can still change files** on Linux and macOS, where files are deleted by

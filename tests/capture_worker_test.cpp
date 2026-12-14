@@ -196,7 +196,9 @@ TEST_F(CaptureWorker, AFailedWriteUsesTheReserveAndEndsTheRecording)
     const auto sink = m_Pipeline->frameSink();
     for (int frame = 0; frame < 400 && finished.isEmpty(); ++frame)
     {
-        QVideoFrame next(QImage(640, 480, QImage::Format_RGB32));
+        QImage image(640, 480, QImage::Format_RGB32);
+        image.fill(QColor::fromHsv(frame % 36 * 10, 200, 200));
+        QVideoFrame next(image);
         next.setStartTime(5'000'000 + frame * 33'000);
         sink(next);
         QTest::qWait(1);
@@ -214,12 +216,20 @@ TEST_F(CaptureWorker, AFailedWriteUsesTheReserveAndEndsTheRecording)
 TEST_F(CaptureWorker, AStoppedRecordingThatNeedsTheReserveDidNotEndByItself)
 {
     QSignalSpy finished(m_Pipeline.get(), &CapturePipeline::recordingFinished);
-    m_Pipeline->setWrite([path = m_Path + "/reserve"](QFile& file, const char* bytes, std::int64_t size) -> std::int64_t
-                         { return file.pos() > 0 && QFileInfo::exists(path) ? -1 : file.write(bytes, size); });
+    std::atomic<int> refused{0};
+    m_Pipeline->setWrite(
+        [&refused, path = m_Path + "/reserve"](QFile& file, const char* bytes, std::int64_t size) -> std::int64_t
+        {
+            if (file.pos() == 0 || !QFileInfo::exists(path))
+                return file.write(bytes, size);
+            ++refused;
+            return -1;
+        });
     record(2); // After the header, FFmpeg keeps such small frames in its buffer until the end.
     m_Pipeline->stopRecording();
     ASSERT_TRUE(QTest::qWaitFor([&] { return !finished.isEmpty(); }));
     const auto result = finished.front().front().value<motrack::CaptureResult>();
+    EXPECT_EQ(refused, 1);
     EXPECT_EQ(result.frames, 2);
     EXPECT_FALSE(result.driveFull);
     EXPECT_FALSE(QFileInfo::exists(m_Path + "/reserve"));
