@@ -163,9 +163,7 @@ TEST_F(ProtectedWriters, EachWriterRefusesTheOriginalAndACopyOfIt)
         {.name = "group.motrack", .write = [&](const QString& to) { motrack::writeNativeArchiveGroup(to, group); }},
         {.name = "unlocked-group.motrack", .write = [&](const QString& to) { motrack::writeArchiveGroup(to, group); }},
         {.name = "export.trk", .write = [&](const QString& to) { motrack::writeTrackerDocument(to, document, fixture()); }},
-        {.name = "export.trz", .write = [&](const QString& to) { motrack::writeTrackerArchiveDocument(to, member); }},
-        {.name = "images.trz", .write = [&](const QString& to) { motrack::writeTrackerImagePackageCopy(to, document, fixture()); }},
-        {.name = "unlocked-images.trz", .write = [&](const QString& to) { motrack::writeTrackerImagePackage(to, document, fixture()); }}};
+        {.name = "export.trz", .write = [&](const QString& to) { motrack::writeTrackerArchiveDocument(to, member); }}};
     for (const auto& [name, write] : writers)
     {
         put(name);
@@ -209,9 +207,6 @@ TEST_F(ProtectedWriters, EachWriterChecksAgainJustBeforeItReplacesTheFile)
         {.name = "group.motrack", .write = [&](const QString& to) { motrack::writeNativeArchiveGroup(to, group); }, .checks = 3},
         {.name = "export.trk", .write = [&](const QString& to) { motrack::writeTrackerDocument(to, document, fixture()); }, .checks = 1},
         {.name = "export.trz", .write = [&](const QString& to) { motrack::writeTrackerArchiveDocument(to, member); }, .checks = 2},
-        {.name = "images.trz",
-         .write = [&](const QString& to) { motrack::writeTrackerImagePackageCopy(to, document, fixture()); },
-         .checks = 2},
         {.name = "set.trk",
          .write =
              [&](const QString& to)

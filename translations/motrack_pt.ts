@@ -129,14 +129,6 @@
     <message><source>Cannot revert while a save is pending.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Não é possível reverter enquanto houver uma gravação pendente.</translation></message>
   </context>
   <context>
-    <name>TrackerImagePackage</name>
-    <message><source>Cannot package this linked-media experiment safely.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Não é possível empacotar em segurança este ensaio com multimédia ligada.</translation></message>
-    <message><source>Could not read a file required for the archive: %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Não foi possível ler um ficheiro necessário para o arquivo: %1</translation></message>
-    <message><source>Tracker media packaging was canceled.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">O empacotamento da multimédia do Tracker foi cancelado.</translation></message>
-    <message><source>Choose a regular Tracker archive filename.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Escolha um nome de ficheiro normal para o arquivo do Tracker.</translation></message>
-    <message><source>The movie's frame count or timing no longer matches this document.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">O número de quadros ou a temporização do vídeo já não corresponde a este documento.</translation></message>
-  </context>
-  <context>
     <name>PositionPlot</name>
     <message><source>%1 versus %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 em função de %2</translation></message>
     <message><source>Linear fit needs two distinct horizontal values.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">O ajuste linear requer dois valores horizontais distintos.</translation></message>

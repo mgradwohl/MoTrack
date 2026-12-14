@@ -129,14 +129,6 @@
     <message><source>Cannot revert while a save is pending.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Nem állítható vissza, amíg mentés van folyamatban.</translation></message>
   </context>
   <context>
-    <name>TrackerImagePackage</name>
-    <message><source>Cannot package this linked-media experiment safely.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Ez a csatolt médiát használó kísérlet nem csomagolható biztonságosan.</translation></message>
-    <message><source>Could not read a file required for the archive: %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Nem sikerült beolvasni az archívumhoz szükséges fájlt: %1</translation></message>
-    <message><source>Tracker media packaging was canceled.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">A médiafájlok Tracker-csomagolása megszakítva.</translation></message>
-    <message><source>Choose a regular Tracker archive filename.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Válasszon normál Tracker-archívum fájlnevet.</translation></message>
-    <message><source>The movie's frame count or timing no longer matches this document.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">A videó képkockaszáma vagy időzítése már nem egyezik ezzel a dokumentummal.</translation></message>
-  </context>
-  <context>
     <name>PositionPlot</name>
     <message><source>%1 versus %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 a(z) %2 függvényében</translation></message>
     <message><source>Linear fit needs two distinct horizontal values.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">A lineáris illesztéshez két különböző vízszintes érték szükséges.</translation></message>

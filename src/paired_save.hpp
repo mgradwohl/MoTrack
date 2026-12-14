@@ -202,21 +202,6 @@ struct TrackerSaveOptions
                                                  const std::atomic_bool* cancelled = nullptr,
                                                  const PairedSaveObserver& observer = {});
 
-/// Export a standalone image archive copy under the same per-stem destination lock as paired saving.
-/// Refuses pending journals and file aliases; no session checkpoints or companion files are changed.
-/// Implemented by the image-package adapter, which depends on the project library.
-void writeTrackerImagePackageCopy(const QString& path,
-                                  const WorkspaceDocument& document,
-                                  const QString& mediaProjectPath,
-                                  const std::atomic_bool* cancelled = nullptr);
-
-/// Export an audited linked MOV archive copy under the same destination lock and recovery rules.
-/// Implemented by the media-package adapter; no companion or session save checkpoints are changed.
-void writeTrackerMoviePackageCopy(const QString& path,
-                                  const WorkspaceDocument& document,
-                                  const QString& mediaProjectPath,
-                                  const std::atomic_bool* cancelled = nullptr);
-
 /// Invoke a writer synchronously with its canonical physical destination while holding the sibling save lock.
 /// Refuses pending recovery records. The callback must finish its write before returning and must not
 /// re-enter this destination's save operations; it cannot retain the borrowed path or change session state.

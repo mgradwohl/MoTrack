@@ -129,14 +129,6 @@
     <message><source>Cannot revert while a save is pending.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">保存尚未完成时，无法还原。</translation></message>
   </context>
   <context>
-    <name>TrackerImagePackage</name>
-    <message><source>Cannot package this linked-media experiment safely.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">无法安全地打包此链接媒体的实验。</translation></message>
-    <message><source>Could not read a file required for the archive: %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">无法读取归档所需的文件：%1</translation></message>
-    <message><source>Tracker media packaging was canceled.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tracker 媒体打包已取消。</translation></message>
-    <message><source>Choose a regular Tracker archive filename.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">请选择常规的 Tracker 归档文件名。</translation></message>
-    <message><source>The movie's frame count or timing no longer matches this document.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">视频的帧数或计时与此文档不再匹配。</translation></message>
-  </context>
-  <context>
     <name>PositionPlot</name>
     <message><source>%1 versus %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 对 %2</translation></message>
     <message><source>Linear fit needs two distinct horizontal values.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">线性拟合需要两个不同的横轴值。</translation></message>

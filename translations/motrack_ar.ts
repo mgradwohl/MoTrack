@@ -129,14 +129,6 @@
     <message><source>Cannot revert while a save is pending.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">لا يمكن الاستعادة أثناء وجود عملية حفظ معلقة.</translation></message>
   </context>
   <context>
-    <name>TrackerImagePackage</name>
-    <message><source>Cannot package this linked-media experiment safely.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">لا يمكن تحزيم هذه التجربة ذات الوسائط المرتبطة بأمان.</translation></message>
-    <message><source>Could not read a file required for the archive: %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">تعذرت قراءة ملف مطلوب للأرشيف: %1</translation></message>
-    <message><source>Tracker media packaging was canceled.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">تم إلغاء تحزيم وسائط Tracker.</translation></message>
-    <message><source>Choose a regular Tracker archive filename.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">اختر اسم ملف عاديًا لأرشيف Tracker.</translation></message>
-    <message><source>The movie's frame count or timing no longer matches this document.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">لم يعد عدد لقطات الفيلم أو توقيتها مطابقًا لهذا المستند.</translation></message>
-  </context>
-  <context>
     <name>PositionPlot</name>
     <message><source>%1 versus %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 مقابل %2</translation></message>
     <message><source>Linear fit needs two distinct horizontal values.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">تتطلب الملاءمة الخطية قيمتين أفقيتين مختلفتين.</translation></message>

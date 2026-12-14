@@ -129,14 +129,6 @@
     <message><source>Cannot revert while a save is pending.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ไม่สามารถย้อนกลับได้ขณะที่มีการบันทึกค้างอยู่</translation></message>
   </context>
   <context>
-    <name>TrackerImagePackage</name>
-    <message><source>Cannot package this linked-media experiment safely.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ไม่สามารถรวมแพ็กเกจการทดลองที่ลิงก์สื่อภายนอกนี้ได้อย่างปลอดภัย</translation></message>
-    <message><source>Could not read a file required for the archive: %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ไม่สามารถอ่านไฟล์ที่จำเป็นสำหรับไฟล์เก็บถาวรได้: %1</translation></message>
-    <message><source>Tracker media packaging was canceled.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ยกเลิกการรวมแพ็กเกจสื่อของ Tracker แล้ว</translation></message>
-    <message><source>Choose a regular Tracker archive filename.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">โปรดเลือกชื่อไฟล์ปกติสำหรับไฟล์เก็บถาวรของ Tracker</translation></message>
-    <message><source>The movie's frame count or timing no longer matches this document.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">จำนวนเฟรมหรือจังหวะเวลาของวิดีโอไม่ตรงกับเอกสารนี้แล้ว</translation></message>
-  </context>
-  <context>
     <name>PositionPlot</name>
     <message><source>%1 versus %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 เทียบกับ %2</translation></message>
     <message><source>Linear fit needs two distinct horizontal values.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">การปรับให้เข้ากับเส้นตรงต้องใช้ค่าแนวนอนที่แตกต่างกันสองค่า</translation></message>

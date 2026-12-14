@@ -259,14 +259,6 @@
     <message><source>%1 versus %2</source><translation>%1 en función de %2</translation></message>
     <message><source>No measurements to plot.</source><translation>No hay mediciones para graficar.</translation></message>
   </context>
-  <context>
-    <name>TrackerImagePackage</name>
-    <message><source>The movie's frame count or timing no longer matches this document.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">El número de fotogramas o la temporización del vídeo ya no coincide con este documento.</translation></message>
-    <message><source>Choose a regular Tracker archive filename.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Elige un nombre de archivo normal para el archivo comprimido de Tracker.</translation></message>
-    <message><source>Cannot package this linked-media experiment safely.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">No se puede empaquetar de forma segura este experimento con medios vinculados.</translation></message>
-    <message><source>Tracker media packaging was canceled.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Se canceló el empaquetado de los medios de Tracker.</translation></message>
-    <message><source>Could not read a file required for the archive: %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">No se pudo leer un archivo necesario para el archivo comprimido: %1</translation></message>
-  </context>
 <context>
     <name>motrack::WorkspaceWindow</name>
     <message>

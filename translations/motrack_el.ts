@@ -129,14 +129,6 @@
     <message><source>Cannot revert while a save is pending.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Δεν είναι δυνατή η επαναφορά όσο εκκρεμεί μια αποθήκευση.</translation></message>
   </context>
   <context>
-    <name>TrackerImagePackage</name>
-    <message><source>Cannot package this linked-media experiment safely.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Δεν είναι δυνατή η ασφαλής συσκευασία αυτού του πειράματος με συνδεδεμένα πολυμέσα.</translation></message>
-    <message><source>Could not read a file required for the archive: %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Δεν ήταν δυνατή η ανάγνωση ενός αρχείου που απαιτείται για την αρχειοθήκη: %1</translation></message>
-    <message><source>Tracker media packaging was canceled.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Η συσκευασία των πολυμέσων του Tracker ακυρώθηκε.</translation></message>
-    <message><source>Choose a regular Tracker archive filename.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Επιλέξτε ένα κανονικό όνομα αρχείου για την αρχειοθήκη Tracker.</translation></message>
-    <message><source>The movie's frame count or timing no longer matches this document.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Ο αριθμός καρέ ή ο χρονισμός του βίντεο δεν αντιστοιχεί πλέον σε αυτό το έγγραφο.</translation></message>
-  </context>
-  <context>
     <name>PositionPlot</name>
     <message><source>%1 versus %2</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 ως προς %2</translation></message>
     <message><source>Linear fit needs two distinct horizontal values.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Η γραμμική προσαρμογή απαιτεί δύο διαφορετικές οριζόντιες τιμές.</translation></message>

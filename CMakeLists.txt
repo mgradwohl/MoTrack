@@ -84,11 +84,6 @@ target_include_directories(motrack_project PUBLIC src)
 # Tracker import/export reads and patches XML through motrack_osp only; QtXml is a test diagnostic dependency.
 target_link_libraries(motrack_project PUBLIC Qt6::Core motrack_osp motrack_model motrack_archive_members PRIVATE motrack_archive motrack_motion motrack_analysis)
 
-# Package validation decodes staged images/movies without adding codecs to the project model.
-add_library(motrack_image_package STATIC src/tracker_image_package.cpp)
-target_include_directories(motrack_image_package PUBLIC src)
-target_link_libraries(motrack_image_package PUBLIC motrack_project PRIVATE Qt6::Gui motrack_archive motrack_media)
-
 # Java evaluates a*b+c with two roundings; Clang may otherwise fuse it where FMA exists (arm64).
 # Science kernels checked against OSP/Tracker, and code that computes their callbacks (such as
 # model rate functions), compile with these options so that results match Java bit for bit.
@@ -186,7 +181,7 @@ add_library(motrack_capture STATIC src/camera_source.cpp src/capture_dialog.cpp 
 set_target_properties(motrack_capture PROPERTIES AUTOMOC ON)
 target_include_directories(motrack_capture PUBLIC src)
 target_link_libraries(motrack_capture PUBLIC Qt6::Widgets Qt6::Multimedia PRIVATE motrack_media motrack_project Qt6::Concurrent)
-target_link_libraries(motrack_workspace PUBLIC motrack_project motrack_input motrack_capture Qt6::Widgets PRIVATE motrack_media motrack_image_package Qt6::Concurrent)
+target_link_libraries(motrack_workspace PUBLIC motrack_project motrack_input motrack_capture Qt6::Widgets PRIVATE motrack_media Qt6::Concurrent)
 # Qt Network for the Library Browser (I6); the smoke test proves a staged build loads a TLS backend.
 target_link_libraries(motrack PRIVATE motrack_workspace motrack_locale Qt6::Network)
 # One catalog per non-English locale in Tracker.getLocales(); tools/translations.py check verifies the list.
@@ -219,7 +214,7 @@ function(motrack_add_translations)
     qt_add_translations(motrack IMMEDIATE_CALL
         TS_FILES ${motrack_ts_files}
         PLURALS_TS_FILE translations/motrack_en.ts
-        SOURCES src/main_window.cpp src/bound_workspace.cpp src/workspace_window.cpp src/number_input.cpp src/position_plot.cpp src/tracker_image_package.cpp
+        SOURCES src/main_window.cpp src/bound_workspace.cpp src/workspace_window.cpp src/number_input.cpp src/position_plot.cpp
                 src/tracker_archive.cpp src/workspace_input.cpp src/legacy_project.cpp
                 src/camera_source.cpp src/capture_dialog.cpp src/capture_pipeline.cpp src/track_list_model.cpp src/lost_data_text.cpp
                 src/inspector/field_presentation.cpp src/inspector/field_editors.cpp src/inspector/inspector_panel.cpp
@@ -285,7 +280,7 @@ if(MOTRACK_STAGE_DESKTOP)
     install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/motrack)
 endif()
 
-set(motrack_targets motrack_archive_members motrack_dependencies motrack_osp motrack_model motrack_library motrack_library_service motrack_expression motrack_ode motrack_fit motrack_analysis motrack_motion motrack_project motrack_input motrack_image_package motrack_media motrack_capture motrack_workspace motrack_locale motrack motrack_java_math)
+set(motrack_targets motrack_archive_members motrack_dependencies motrack_osp motrack_model motrack_library motrack_library_service motrack_expression motrack_ode motrack_fit motrack_analysis motrack_motion motrack_project motrack_input motrack_media motrack_capture motrack_workspace motrack_locale motrack motrack_java_math)
 if(MOTRACK_BUILD_FIT_STUDY)
     # Development tool for #426: not built by default, not part of coverage or the application.
     # libquadmath comes with GCC; Clang does not search GCC's own include directory.
@@ -359,7 +354,7 @@ if(BUILD_TESTING)
     FetchContent_MakeAvailable(googletest)
 
     add_executable(motrack_tests tests/save_names_test.cpp tests/workspace_session_test.cpp tests/workspace_sets_test.cpp tests/workspace_set_saving_test.cpp tests/archive_group_session_test.cpp tests/archive_group_save_test.cpp tests/archive_group_test.cpp tests/paired_save_test.cpp tests/protected_originals_test.cpp tests/protected_writers_test.cpp tests/workspace_storage_test.cpp tests/legacy_project_test.cpp tests/measurements_test.cpp tests/media_locations_test.cpp tests/native_checksum_test.cpp tests/native_container_test.cpp tests/native_protection_test.cpp tests/native_document_test.cpp tests/native_envelope_test.cpp tests/native_file_writer_test.cpp tests/native_leftovers_test.cpp tests/native_replacement_test.cpp tests/native_sources_test.cpp tests/track_edits_test.cpp tests/typed_session_test.cpp
-        tests/tracker_archive_test.cpp tests/tracker_archive_writer_test.cpp tests/tracker_compose_test.cpp tests/tracker_image_package_test.cpp tests/tracker_movie_package_test.cpp tests/tracker_references_test.cpp tests/tracker_tabset_test.cpp tests/tracker_writer_test.cpp
+        tests/tracker_archive_test.cpp tests/tracker_archive_writer_test.cpp tests/tracker_compose_test.cpp tests/tracker_references_test.cpp tests/tracker_tabset_test.cpp tests/tracker_writer_test.cpp
         tests/science/decimal_conversion_test.cpp tests/science/expression_reference_test.cpp tests/science/expression_test.cpp tests/science/java_math_test.cpp
         tests/osp_java_text_test.cpp tests/osp_source_test.cpp tests/source_edits_test.cpp tests/osp_render_test.cpp tests/osp_corpus_test.cpp
         tests/science/ode_solver_test.cpp tests/science/data_analysis_test.cpp tests/science/fft_test.cpp tests/science/analysis_reference_test.cpp
@@ -370,7 +365,7 @@ if(BUILD_TESTING)
         tests/library_paths_test.cpp tests/library_collection_test.cpp tests/library_compadre_test.cpp tests/library_limits_test.cpp
         tests/library_access_policy_test.cpp tests/library_html_test.cpp tests/library_content_kind_test.cpp)
     target_link_libraries(motrack_tests PRIVATE motrack_osp motrack_library motrack_model motrack_project motrack_dependencies motrack_java_math motrack_expression motrack_ode motrack_analysis
-        motrack_image_package GTest::gtest_main motrack_archive Qt6::Xml Qt6::Gui)
+        GTest::gtest_main motrack_archive Qt6::Xml Qt6::Gui)
     target_compile_definitions(motrack_tests PRIVATE
         MOTRACK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
         MOTRACK_EXPRESSION_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/tests/science/expression-reference.json"
@@ -439,7 +434,7 @@ if(BUILD_TESTING)
     target_compile_definitions(motrack_corpus_probe PRIVATE MOTRACK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     add_dependencies(motrack_tests motrack_corpus_probe)
     target_compile_definitions(motrack_tests PRIVATE MOTRACK_CORPUS_PROBE="$<TARGET_FILE:motrack_corpus_probe>")
-    target_link_libraries(motrack_corpus_probe PRIVATE motrack_osp motrack_library motrack_project motrack_input motrack_image_package motrack_media motrack_locale)
+    target_link_libraries(motrack_corpus_probe PRIVATE motrack_osp motrack_library motrack_project motrack_input motrack_media motrack_locale)
     # The library services need an event loop and a loopback server: their own executable, without the Internet.
     add_executable(motrack_library_service_tests tests/library_service/main.cpp tests/library_service/archive_reader_test.cpp tests/library_service/cache_store_test.cpp tests/library_service/fetcher_test.cpp
         tests/library_service/qt_transport_test.cpp)
