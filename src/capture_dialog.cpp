@@ -259,6 +259,7 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
                 }
             });
     m_Search = std::move(search);
+    m_Search.freeSpace = m_Bases.freeSpace;
     m_Pipeline->setFreeSpace(m_Bases.freeSpace);
     static_cast<void>(findRoot());
     setState(State::Unavailable);
@@ -270,12 +271,7 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
                 if (m_Closed)
                     return; // They are released and found again the next time.
                 const auto found = m_Searching.result();
-                m_UncheckedNote->setVisible(!found->unchecked.isEmpty());
-                if (!found->unchecked.isEmpty())
-                    m_UncheckedNote->setText(tr("MoTrack found an earlier recording that it cannot check now, for example because the "
-                                                "drive is full. It was not changed. Make some space on the drive and open this window "
-                                                "again. The recording is in this folder: %1")
-                                                 .arg(QDir::toNativeSeparators(found->unchecked.front())));
+                showUnchecked(found->unchecked);
                 for (auto& leftover : found->leftovers)
                     if (!m_Later.contains(leftover.folder->clipPath()))
                         m_Leftovers.push_back(std::move(leftover));
@@ -451,7 +447,7 @@ void CaptureDialog::toggleRecording()
     const auto root = findRoot();
     if (root && root->place == RecordingPlace::Temporary && !noteWasShown)
         return; // The place has changed. The student reads the note first, and clicks again.
-    if (root && m_FreeSpace >= 0 && m_FreeSpace < LEAST_FREE_SPACE)
+    if (root && m_FreeSpace >= 0 && m_FreeSpace < LEAST_SPACE_TO_START)
     {
         m_Status->setText(tr("MoTrack cannot record, because the drive is almost full (%1 left). Make some space on the drive with this "
                              "folder and try again: %2")
@@ -729,6 +725,33 @@ void CaptureDialog::searchLeftovers()
             std::ranges::move(findRecordingLeftovers(roots, *cancelled, search, &found->unchecked), std::back_inserter(found->leftovers));
             return found;
         }));
+}
+
+void CaptureDialog::showUnchecked(const UncheckedRecordings& unchecked)
+{
+    const auto count = static_cast<int>(unchecked.folders.size());
+    m_UncheckedNote->setVisible(count > 0);
+    if (count == 0)
+        return;
+    QStringList places = unchecked.folders;
+    if (count > 1)
+    {
+        for (auto& place : places)
+            place = QFileInfo(place).path();
+        places.removeDuplicates();
+    }
+    for (auto& place : places)
+        place = QDir::toNativeSeparators(place);
+    const auto text = unchecked.driveFull
+                          ? tr("MoTrack cannot check %n earlier recording(s), because the drive is full. Nothing was changed. "
+                               "Make some space and open this window again. Folder: %1",
+                               nullptr,
+                               count)
+                          : tr("MoTrack cannot check %n earlier recording(s) now. Nothing was changed. It tries again each time "
+                               "this window opens. Folder: %1",
+                               nullptr,
+                               count);
+    m_UncheckedNote->setText(text.arg(places.join(QStringLiteral(", "))));
 }
 
 void CaptureDialog::offerLeftovers()
@@ -1059,7 +1082,8 @@ std::optional<RecordingRoot> CaptureDialog::findRoot()
     constexpr qint64 LITTLE = qint64{1} << 30;
     m_SpaceNote->setVisible(m_FreeSpace >= 0 && m_FreeSpace < LITTLE);
     const auto note =
-        m_FreeSpace < LEAST_FREE_SPACE ? tr("The drive where MoTrack records is almost full (%1 left). Make some space before you record.")
+        m_FreeSpace < LEAST_SPACE_TO_START
+            ? tr("The drive where MoTrack records is almost full (%1 left). Make some space before you record.")
         : m_FreeSpace < VERY_LITTLE_SPACE
             ? tr("There is very little space left on the drive where MoTrack records (%1). You can only make a short recording.")
             : tr("There is little space left on the drive where MoTrack records (%1). A long recording may end early.");

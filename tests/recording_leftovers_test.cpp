@@ -252,9 +252,10 @@ TEST_F(RecordingLeftovers, SaysWhichRecordingsItCouldNotCheck)
 {
     const auto unchecked = [this]
     {
-        QStringList folders;
-        EXPECT_TRUE(motrack::findRecordingLeftovers(m_Roots, m_Cancelled, m_Search, &folders).empty());
-        return folders;
+        motrack::UncheckedRecordings result;
+        EXPECT_TRUE(motrack::findRecordingLeftovers(m_Roots, m_Cancelled, m_Search, &result).empty());
+        EXPECT_FALSE(result.driveFull);
+        return result.folders;
     };
     // A folder has the name of the lock file, so it can neither be read nor written. A full drive also refuses a lock file.
     leave(RecordingState{.phase = RecordingPhase::Finished}, CLIP, false);
@@ -278,6 +279,31 @@ TEST_F(RecordingLeftovers, SaysWhichRecordingsItCouldNotCheck)
     leave(RecordingState{.phase = RecordingPhase::Recording}, {}, false); // Without a movie, there is nothing to miss.
     ASSERT_TRUE(QDir().mkdir(m_Path + ".lock"));
     EXPECT_TRUE(unchecked().isEmpty());
+}
+
+TEST_F(RecordingLeftovers, OnAFullDriveItWritesNothingAndSaysWhatItFound)
+{
+    leave(RecordingState{.phase = RecordingPhase::Finished}, CLIP); // After a crash: its lock file is still there.
+    const auto lock = contentOf(m_Path + ".lock");
+    qint64 free = motrack::SPACE_FOR_LOCKS - 1;
+    m_Search.freeSpace = [&free](const QString&)
+    {
+        return free;
+    };
+    motrack::UncheckedRecordings unchecked;
+    EXPECT_TRUE(motrack::findRecordingLeftovers(m_Roots, m_Cancelled, m_Search, &unchecked).empty());
+    EXPECT_TRUE(unchecked.driveFull);
+    EXPECT_EQ(unchecked.folders, QStringList{m_Path});
+    EXPECT_EQ(contentOf(m_Path + ".lock"), lock);
+
+    free = motrack::SPACE_FOR_LOCKS;
+    const auto offered = find();
+    ASSERT_EQ(offered.size(), 1U);
+    free = 0; // A window that has it is no reason for a note.
+    unchecked = {};
+    EXPECT_TRUE(motrack::findRecordingLeftovers(m_Roots, m_Cancelled, m_Search, &unchecked).empty());
+    EXPECT_TRUE(unchecked.folders.isEmpty());
+    EXPECT_FALSE(unchecked.driveFull);
 }
 
 TEST_F(RecordingLeftovers, ADamagedLockFileHidesARecordingOnlyForADay)

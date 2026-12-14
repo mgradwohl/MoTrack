@@ -95,8 +95,8 @@ the next time the window opens. If writing a recording fails, what was written s
 confirmed, MoTrack shows where it was being saved.
 
 A recording is left alone, without a question, if another MoTrack has it, if its folder or lock cannot be checked, if its state is
-from a newer version, or, without a lock file and a finished state, until it has not changed for 24 hours. If its lock cannot be
-written or read, for example because the drive is full, the window says so and names the folder.
+from a newer version, or, without a lock file and a finished state, until it has not changed for 24 hours. The window says so and
+names the folder if the drive is full (less than 64 KB), because no lock file can be written then, and if a lock cannot be checked.
 
 ### A full drive
 
@@ -105,8 +105,8 @@ An unfinished movie usually cannot be opened, so MoTrack finishes it while there
 
 - **Before a recording:** below 1 GB of free space, the window says that a long recording may end early, and below 300 MB, that only a
   short one is possible. Below 200 MB, no recording starts, and the window names the folder and the free space.
-- **During a recording,** MoTrack checks the free space about once a second, and ends the recording below 200 MB. The reserve (see
-  below) counts as free space. The window says why. The recording is finished and saved as usual, with every frame recorded up to
+- **During a recording,** MoTrack checks the free space about once a second, and ends the recording below 150 MB. The reserve (see
+  below) counts as free space. So each recording can have at least 50 MB, if no other program fills the drive. The window says why. The recording is finished and saved as usual, with every frame recorded up to
   then.
 - **If the drive gets full anyway,** for example because of a quota or another program, MoTrack uses its reserve: 64 MB that it sets
   aside in the recording's folder before the first frame. When a write fails, it deletes the reserve, writes the same data again and

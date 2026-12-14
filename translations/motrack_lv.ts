@@ -511,14 +511,14 @@
     <message><source>The folder %1 does not exist.</source><translation type="unfinished"></translation></message>
     <message><source>Could not find a free file name in %1.</source><translation type="unfinished"></translation></message>
     <message><source>MoTrack has not deleted it.</source><translation type="unfinished"></translation></message>
-    <message><source>MoTrack cannot record, because the drive is almost full (%1 left). Make some space and try again.</source><translation type="unfinished"></translation></message>
     <message><source>The recording ended because the drive was almost full. It contains everything up to then.</source><translation type="unfinished"></translation></message>
     <message><source>There is little space left on the drive where MoTrack records (%1). A long recording may end early.</source><translation type="unfinished"></translation></message>
     <message><source>The recording ended because the drive was almost full. It contains every frame recorded up to then.</source><translation type="unfinished"></translation></message>
     <message><source>The drive where MoTrack records is almost full (%1 left). Make some space before you record.</source><translation type="unfinished"></translation></message>
     <message><source>MoTrack cannot record, because the drive is almost full (%1 left). Make some space on the drive with this folder and try again: %2</source><translation type="unfinished"></translation></message>
     <message><source>There is very little space left on the drive where MoTrack records (%1). You can only make a short recording.</source><translation type="unfinished"></translation></message>
-    <message><source>MoTrack found an earlier recording that it cannot check now, for example because the drive is full. It was not changed. Make some space on the drive and open this window again. The recording is in this folder: %1</source><translation type="unfinished"></translation></message>
+    <message numerus="yes"><source>MoTrack cannot check %n earlier recording(s), because the drive is full. Nothing was changed. Make some space and open this window again. Folder: %1</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform><numerusform></numerusform></translation></message>
+    <message numerus="yes"><source>MoTrack cannot check %n earlier recording(s) now. Nothing was changed. It tries again each time this window opens. Folder: %1</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform><numerusform></numerusform></translation></message>
   </context>
   <context>
     <name>LegacyProject</name>

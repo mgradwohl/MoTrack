@@ -1224,10 +1224,6 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <source>MoTrack cannot record, because the drive is almost full (%1 left). Make some space and try again.</source>
-        <translation type="unfinished"></translation>
-    </message>
-    <message>
         <source>The recording ended because the drive was almost full. It contains everything up to then.</source>
         <translation type="unfinished"></translation>
     </message>
@@ -1251,9 +1247,19 @@
         <source>There is very little space left on the drive where MoTrack records (%1). You can only make a short recording.</source>
         <translation type="unfinished"></translation>
     </message>
-    <message>
-        <source>MoTrack found an earlier recording that it cannot check now, for example because the drive is full. It was not changed. Make some space on the drive and open this window again. The recording is in this folder: %1</source>
-        <translation type="unfinished"></translation>
+    <message numerus="yes">
+        <source>MoTrack cannot check %n earlier recording(s), because the drive is full. Nothing was changed. Make some space and open this window again. Folder: %1</source>
+        <translation type="unfinished">
+            <numerusform></numerusform>
+            <numerusform></numerusform>
+        </translation>
+    </message>
+    <message numerus="yes">
+        <source>MoTrack cannot check %n earlier recording(s) now. Nothing was changed. It tries again each time this window opens. Folder: %1</source>
+        <translation type="unfinished">
+            <numerusform></numerusform>
+            <numerusform></numerusform>
+        </translation>
     </message>
 </context>
 

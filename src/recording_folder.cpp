@@ -613,6 +613,19 @@ LockedRecording::leftover(const RecordingRoot& root, const QString& name, const 
     return lock(std::move(*folder), false, now);
 }
 
+bool LockedRecording::isInUse(const RecordingRoot& root, const QString& name)
+{
+#ifdef Q_OS_WIN
+    // The folder itself cannot be locked here, but its owner has the lock file open.
+    const auto file = detail::systemReplacementCalls().openOwn(root.folder.path() + QLatin1Char('/') + name + QStringLiteral(".lock"),
+                                                               detail::OwnAccess::Alone);
+    return !file && file.error().result == detail::CallResult::Blocked;
+#else
+    auto folder = root.folder.child(name);
+    return folder && folder->lock() == OpenFolder::Lock::Busy;
+#endif
+}
+
 bool LockedRecording::stillOurs() const
 {
     if (!m_LockFile || !m_LockFile->isLocked() || !m_Folder.stillNamed())

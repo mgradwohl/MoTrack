@@ -127,6 +127,8 @@ class LockedRecording
     /// changed for a day before `now`, and nobody has it open. Otherwise, the answer is `Damaged`.
     [[nodiscard]] static std::expected<LockedRecording, FolderProblem>
     leftover(const RecordingRoot& root, const QString& name, const QDateTime& now = QDateTime::currentDateTimeUtc());
+    /// Whether a running MoTrack has this recording. It writes nothing, so it also works on a full drive. False if nobody can say it.
+    [[nodiscard]] static bool isInUse(const RecordingRoot& root, const QString& name);
     LockedRecording(LockedRecording&& other) noexcept = default;
     LockedRecording& operator=(LockedRecording&& other) = delete;
     LockedRecording(const LockedRecording&) = delete;

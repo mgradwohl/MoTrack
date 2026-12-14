@@ -133,11 +133,12 @@ class CaptureDialog final : public QDialog
     struct Found
     {
         std::vector<RecordingLeftover> leftovers;
-        QStringList unchecked; ///< Folders of recordings that could not be checked.
+        UncheckedRecordings unchecked;
     };
     using Leftovers = std::shared_ptr<Found>;
     /// Looks for recordings that an earlier run left behind, away from this thread.
     void searchLeftovers();
+    void showUnchecked(const UncheckedRecordings& unchecked);
     /// Asks about the next one, unless the window is busy or already asks something.
     void offerLeftovers();
     /// With `problem`, a save of it has just failed.
