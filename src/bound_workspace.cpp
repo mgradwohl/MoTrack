@@ -1,5 +1,6 @@
 #include "lost_data_text.hpp"
 #include "main_window.hpp"
+#include "session_files.hpp"
 
 #include <QAction>
 #include <QDialog>
@@ -11,7 +12,10 @@
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
 
+#include <algorithm>
 #include <exception>
+#include <optional>
+#include <shared_mutex>
 #include <utility>
 
 namespace motrack
@@ -167,16 +171,24 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool nameChosen)
         NativeSaveResult native;
         std::optional<SaveDestinationConflict> conflict;
         std::optional<DestinationCheck> refusal;
+        std::optional<FileUser> openIn; ///< Another project uses this file.
     };
     QFutureWatcher<Result> watcher;
     connect(&watcher, &QFutureWatcher<Result>::finished, &loop, &QEventLoop::quit);
     watcher.setFuture(QtConcurrent::run(m_SavePool,
-                                        [request, path]
+                                        [request, path, workspaceFiles = workspace->session().files()]
                                         {
                                             Result result;
                                             try
                                             {
-                                                result.native = writeWorkspaceNative(*request, path);
+                                                std::shared_lock<std::shared_mutex> replacing;
+                                                if (request->nameChosen)
+                                                {
+                                                    replacing = workspaceFiles->replacing(); // Nobody begins to open it now.
+                                                    result.openIn = workspaceFiles->otherUser(path, request->operation.source);
+                                                }
+                                                if (!result.openIn)
+                                                    result.native = writeWorkspaceNative(*request, path);
                                             }
                                             catch (const SaveDestinationError& error)
                                             {
@@ -205,8 +217,10 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool nameChosen)
     if (outcome == SaveOutcome::Failed || outcome == SaveOutcome::Replaced || outcome == SaveOutcome::Superseded)
     {
         m_RefusedTargets = result.native.conflicts;
+        m_OpenElsewhere = result.openIn && !cancelled ? openElsewhere(*result.openIn, path) : QString{};
         statusBar()->showMessage(
-            result.refusal                     ? LostDataText::refusedDestination(*result.refusal, path)
+            !m_OpenElsewhere.isEmpty()         ? m_OpenElsewhere
+            : result.refusal                   ? LostDataText::refusedDestination(*result.refusal, path)
             : !result.native.conflicts.empty() ? changedTargets(result.native.conflicts)
             : result.conflict == SaveDestinationConflict::PendingRecovery
                 ? tr("An earlier save of %1 was interrupted. Save your work under another name.").arg(QFileInfo(path).fileName())
@@ -224,6 +238,27 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool nameChosen)
     }
     statusBar()->showMessage(tr("Project saved."));
     return true;
+}
+
+QString MainWindow::openElsewhere(const FileUser& user, const QString& path) const
+{
+    const auto chosen = QFileInfo(path).fileName();
+    if (!user.source)
+        return tr("%1 is just being opened. Saving over it would replace its saved work. Save your work under another name.").arg(chosen);
+    const auto& session = m_Workspace->session();
+    const bool known = std::ranges::contains(session.sources(), *user.source);
+    // An import that was never saved has no name of its own here.
+    const auto saved = known ? QFileInfo(session.nativeSavePath(*user.source)).fileName() : QString{};
+    const auto name = saved.isEmpty() ? chosen : saved;
+    const auto isShown = [tabs = session.tabs()](QUuid document)
+    {
+        return std::ranges::contains(tabs, document);
+    };
+    if (known && std::ranges::none_of(session.sourceDocuments(*user.source), isShown))
+        return tr("%1 is still open, but its tab is hidden. Saving over it would replace its saved work. Save your work under "
+                  "another name.")
+            .arg(name);
+    return tr("%1 is open in another tab. Saving over it would replace its saved work. Save your work under another name.").arg(name);
 }
 
 } // namespace motrack

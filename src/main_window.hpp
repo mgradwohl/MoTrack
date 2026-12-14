@@ -6,6 +6,7 @@
 #include "legacy_project.hpp"
 #include "missing_data.hpp"
 #include "model/calibration_view.hpp"
+#include "session_files.hpp"
 #include "template_tracker.hpp"
 #include "track_edits.hpp"
 #include "track_list_model.hpp"
@@ -21,6 +22,7 @@
 #include <QMessageBox>
 #include <QPointF>
 #include <QTimer>
+#include <QUuid>
 
 #include <array>
 #include <atomic>
@@ -140,7 +142,7 @@ class MainWindow final : public QMainWindow
     void releaseArchive();
     bool chooseWorkspacePath();
     /// Runs `save`. When it was refused because a file is not as this session knows it, asks what to do, and repeats it
-    /// with the user's consent or saves under another name.
+    /// with the user's consent or saves under another name. Over the file of another open project, only another name helps.
     bool saveOrAsk(const std::function<bool()>& save);
     /// Yes: replace the file, or write a deleted one again. Retry: check it again. Save: use another name.
     QMessageBox::StandardButton askAboutChangedFile(const TargetConflict& refused);
@@ -148,6 +150,10 @@ class MainWindow final : public QMainWindow
     /// Why a save was refused that would have replaced files changed by somebody else (#255), and how to keep the work;
     /// empty without one.
     [[nodiscard]] static QString changedTargets(const std::vector<TargetConflict>& conflicts);
+    /// Why a save to `path` was refused that would have replaced the file of this other project (#545).
+    [[nodiscard]] QString openElsewhere(const FileUser& user, const QString& path) const;
+    /// That reason, until `saveOrAsk` asks for another name.
+    QString m_OpenElsewhere;
     /// Why the last save was refused, until `saveOrAsk` asks about it.
     std::vector<TargetConflict> m_RefusedTargets;
     /// What the user agreed to replace. The next save uses it up.

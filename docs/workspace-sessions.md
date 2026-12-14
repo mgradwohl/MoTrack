@@ -425,6 +425,12 @@ never describes newer content than what was opened. After a save, it comes from 
 
   The agreement is for one save. If the file changes while the question is open, the window asks again. `saveWorkspace`
   itself never asks: it fails and says why in the status bar.
+- **The file of another open project** ([#545](https://github.com/mgradwohl/MoTrack/issues/545)). If the user has just
+  chosen the name and another source of the session saves to that file, or is being opened from it, nothing is written. The window names the open
+  project and offers Save as…, which is the default, or Cancel. `SessionFiles::otherUser` decides it on the save worker,
+  so other spellings, links and hidden experiments count. The worker keeps `replacing` until the file is written, so
+  nobody begins to open it meanwhile. A file that a project was only opened from does not: that
+  project saves elsewhere now. A plain Save to the project's own file is not checked.
 - **What is compared.** Only the content. Writing the same bytes or a new time is no change. The session's own path
   counts through links and other spellings, also if a link leads to another file now. Save As to a file that the session
   never opened or saved compares nothing, as the file dialog has asked already. After Save As, the session still knows
@@ -694,8 +700,8 @@ with its revision, and the sources that could not be opened. Sources without a s
   the whole copy.
 
 Still to do with the commands: the readers' switch to the new file and the protection when damaged media is found later
-(step 3b), the question for a Save As over the file of another open project, a save that leaves damaged media out, and a copy
-that also stores linked media.
+(step 3b), the question for a Save As of a set over the file of another open project (the windows ask it only for a project
+without a set, #545), a save that leaves damaged media out, and a copy that also stores linked media.
 
 Tests: `WorkspaceSets.*`, `WorkspaceSetSaving.*`.
 

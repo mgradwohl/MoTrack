@@ -384,6 +384,10 @@
     <message><source>MoTrack cannot read the copy of the original Tracker file kept in this project (%1) Its saved measurements are shown unchanged.</source><translation type="unfinished"></translation></message>
     <message><source>An earlier MoTrack read the Tracker file's frame shift, calibration keys, frame data or mass unit differently, and the measurements it saved could not be updated safely. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
     <message><source>The links to this project's Tracker tracks could not be restored. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
+    <message><source>Project is open</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">專案已開啟</translation></message>
+    <message><source>%1 is still open, but its tab is hidden. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 仍處於開啟狀態，但其分頁已隱藏。覆寫儲存會取代其中已儲存的工作。請以其他名稱儲存您的工作。</translation></message>
+    <message><source>%1 is open in another tab. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 已在另一個分頁中開啟。覆寫儲存會取代其中已儲存的工作。請以其他名稱儲存您的工作。</translation></message>
+    <message><source>%1 is just being opened. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">正在開啟 %1。覆寫儲存會取代其中已儲存的工作。請以其他名稱儲存您的工作。</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
