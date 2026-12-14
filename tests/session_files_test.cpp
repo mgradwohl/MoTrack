@@ -821,8 +821,9 @@ TEST_F(SessionFilesCheck, TheFileOfAnUnfinishedSaveIsNotReplacedByAnotherProject
     Window window;
     const auto one = window.open(path("lab.trk"));
     const auto other = window.open(path("second.trk"));
-    window.setMass(one, 1);
-    window.setMass(other, 2);
+    window.setMass(one, 41);
+    window.setMass(other, 42);
+    ASSERT_TRUE(window.model.isModified(window.model.sourceId(other)));
     const auto chosen = path("new.motrack");
     const auto first = required(window.model.beginSave(one));
     auto second = required(window.model.beginSave(other));

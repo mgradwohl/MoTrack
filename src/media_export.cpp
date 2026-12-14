@@ -1083,12 +1083,13 @@ NativeSaveReport detail::exportMedia(const MediaExportRequest& request,
     };
     auto report = replaceFile(content, path, saving, calls, cancelled);
     report.damage = *damage;
+    const auto firstDamaged = report.damage ? report.damage->block : std::nullopt;
     if (!content.damagedBlocks().empty() && (report.replaced() || report.outcome == Outcome::Unclear))
     {
         report.loss = MediaLoss{.kind = WrongBytes, .missing = {}, .copied = 0, .damagedBlocks = content.damagedBlocks(), .digest = digest};
         report.outcome = report.outcome == Outcome::Saved ? Outcome::SavedWithLoss : report.outcome;
     }
-    else if (isAlone && media.failure() == MediaFailure::None && report.damage && report.damage->block && report.problem &&
+    else if (isAlone && media.failure() == MediaFailure::None && firstDamaged && report.problem &&
              report.problem->writing == Failure::MediaDamaged)
     {
         // The rest too, so that the student is asked only once, and knows all of it.
@@ -1102,7 +1103,7 @@ NativeSaveReport detail::exportMedia(const MediaExportRequest& request,
         };
         try
         {
-            readMedia(media, reference, DamagedBlocks::Give, progress, *cancelled, note, *report.damage->block);
+            readMedia(media, reference, DamagedBlocks::Give, progress, *cancelled, note, *firstDamaged);
             report.possible = std::move(offer);
         }
         catch (const NativeWriteError& error)

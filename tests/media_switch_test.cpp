@@ -911,8 +911,9 @@ TEST(MediaSwitch, ABlockIsOnlyDamagedIfItIsWrongTwice)
     *wrong = 2;
     EXPECT_TRUE(device.readAll().isEmpty());
     EXPECT_EQ(device.failure(), MediaFailure::Damaged);
-    ASSERT_TRUE(device.damage()->has_value());
-    EXPECT_EQ((*device.damage())->block, 0);
+    const auto& found = *device.damage();
+    ASSERT_TRUE(found);
+    EXPECT_EQ(found->block, 0);
 
     const auto again = openWith(*lesson.stored(Pictures), lesson.document(Pictures), open);
     ASSERT_EQ(again.media.size(), 4U);
