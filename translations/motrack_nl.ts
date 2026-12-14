@@ -125,6 +125,8 @@
     <message><source>%1: %2 is next to it and may have newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: %2 staat ernaast en bevat mogelijk nieuwer werk.</translation></message>
     <message><source>%1 is next to this Tracker file and may have newer work. Which one do you want to open?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 staat naast dit Tracker-bestand en bevat mogelijk nieuwer werk. Welk bestand wil je openen?</translation></message>
     <message><source>Open %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 openen</translation></message>
+    <message><source>Saved projects keep them unchanged; their names may show the author's folder or user names.</source><translation type="unfinished"></translation></message>
+    <message><source>Cannot revert while a save is pending.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Terugzetten is niet mogelijk zolang een opslagbewerking openstaat.</translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -387,6 +389,9 @@
     <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Als u %1 vervangt, gaan die wijzigingen verloren.</translation></message>
     <message><source>Save &amp;as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Opslaan a&amp;ls…</translation></message>
     <message><source>An earlier save of %1 was interrupted. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Een eerdere opslag van %1 is onderbroken. Sla je werk op onder een andere naam.</translation></message>
+    <message><source>MoTrack cannot read the copy of the original Tracker file kept in this project (%1) Its saved measurements are shown unchanged.</source><translation type="unfinished"></translation></message>
+    <message><source>An earlier MoTrack read the Tracker file's frame shift, calibration keys, frame data or mass unit differently, and the measurements it saved could not be updated safely. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
+    <message><source>The links to this project's Tracker tracks could not be restored. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
@@ -506,6 +511,7 @@
     <message><source>Some of this track's data was lost, so it is hidden. Its remaining data stays in the file.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Een deel van de gegevens van dit spoor is verloren gegaan, dus het is verborgen. De resterende gegevens blijven in het bestand.</translation></message>
     <message><source>Track with lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Spoor met verloren gegevens</translation></message>
     <message><source>%1 (data lost)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (gegevens verloren)</translation></message>
+    <message><source>It refers to a deleted track.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Het verwijst naar een verwijderd spoor.</translation></message>
   </context>
   <context>
     <name>LostDataText</name>
@@ -549,6 +555,10 @@
     <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Een ander experiment in het oorspronkelijke bestand van dit project heeft gegevens verloren, dus MoTrack laat dat bestand ongewijzigd. Tracker-export is niet beschikbaar.</translation></message>
     <message><source>MoTrack keeps the original file, %1, unchanged, so that nothing more of it is lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack laat het oorspronkelijke bestand, %1, ongewijzigd, zodat er niets meer van verloren gaat.</translation></message>
     <message><source>Save asks for a new name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Opslaan vraagt om een nieuwe naam.</translation></message>
+    <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Een ander experiment in het oorspronkelijke bestand van dit project heeft gegevens verloren, dus MoTrack laat dat bestand ongewijzigd.</translation></message>
+    <message><source>This project's file was changed outside MoTrack, so its values may be wrong.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Het bestand van dit project is buiten MoTrack gewijzigd, dus de waarden kunnen fout zijn.</translation></message>
+    <message><source>Some of this project's saved data was lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Een deel van de opgeslagen gegevens van dit project is verloren gegaan.</translation></message>
+    <message><source>MoTrack cannot restore lost data.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack kan verloren gegevens niet herstellen.</translation></message>
   </context>
   <context>
     <name>Vector</name>

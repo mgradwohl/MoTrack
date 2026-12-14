@@ -255,17 +255,19 @@ jobs:
           python tools/corpus.py check --probe "$probe"
           python tools/corpus.py xml-oracle --o2-only --probe "$probe" --reports "$RUNNER_TEMP/xml-o2"
           python tools/corpus.py state-check --probe "$probe"
-      - name: Compare the production export with B1's composition on every corpus case (B2.4b, required)
+      - name: Save and reopen every corpus case and edit as a MoTrack project (#470, required)
         if: steps.scope.outputs.docs_only != 'true'
         shell: bash
-        # Production export is the descriptor composition; B1's composition stays only as this comparison until B3. No
-        # Java, so it runs on every platform: every edit scenario of every case and every round-trip export whose input
-        # exists without Tracker. A different decision or different bytes fails the job. Exports go to a temporary
-        # directory under the workspace's build directory.
+        # Open, edit, undo, redo, save as .motrack, reopen in another process and compare. No Java.
         run: |
           probe=build/coverage/motrack_corpus_probe
           if [[ "$RUNNER_OS" == Windows ]]; then probe="$probe.exe"; fi
-          python tools/corpus.py compose-check --probe "$probe"
+          python tools/corpus.py native-check --probe "$probe"
+      - name: Read the files and tabsets that Tracker saved (#470, required)
+        if: runner.os == 'Linux' && steps.scope.outputs.docs_only != 'true'
+        shell: bash
+        # The session command of "Check Tracker application reference" let Tracker write them before the build.
+        run: python tools/corpus.py resave-check --probe build/coverage/motrack_corpus_probe
       - name: Check OSP XMLControl reader against Java (O1/O2)
         if: runner.os == 'Linux' && steps.scope.outputs.docs_only != 'true'
         shell: bash
@@ -295,10 +297,6 @@ jobs:
         run: |
           java_home="${JAVA_HOME_17_arm64:-$(/usr/libexec/java_home -v 17)}"
           python tools/corpus.py fit-oracle --java "$java_home/bin/java"
-      - name: Check edited Tracker round trip
-        if: runner.os == 'Linux' && steps.scope.outputs.docs_only != 'true'
-        shell: bash
-        run: python tools/corpus.py roundtrip --probe build/coverage/motrack_corpus_probe --java "$JAVA_HOME_17_X64/bin/java"
       - name: Check template matching kernel reference
         if: runner.os == 'Linux' && steps.scope.outputs.docs_only != 'true'
         shell: bash

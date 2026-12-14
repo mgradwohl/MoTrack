@@ -324,8 +324,8 @@ is a movie whose indexer reports unsupported formats. A `.zip` is a Tracker expe
   the batch summary, and canceling it stops only that file. **Open images…** is not checked: it builds a new image-sequence
   experiment with the chosen timing, which has no save destination until it is saved under a new name.
 - **Problems and notices.** Missing files, folders, web links, failed opens and unreadable archive member
-  projects (an incomplete import) are problems. Skipped unsafe archive members and copies a standard save
-  omits are notices: the file opened. Both are listed under the file's name in one window-modal summary
+  projects (an incomplete import) are problems. Skipped unsafe archive members
+  are notices: the file opened. Both are listed under the file's name in one window-modal summary
   after the batch, without a nested event loop, because the batch's next open replaces the status
   message. Canceling a requested
   open stops its remaining requested files; files chosen in the menu meanwhile stay queued. Batches wait while a save, revert or close prompt runs its nested
@@ -424,7 +424,7 @@ never describes newer content than what was opened. After a save, it comes from 
     writer would accept consent here, but the window does not offer it: it cannot say whose work would be lost.
 
   The agreement is for one save. If the file changes while the question is open, the window asks again. `saveWorkspace`
-  and `saveTrackerProject` themselves never ask: they fail and say why in the status bar.
+  itself never asks: it fails and says why in the status bar.
 - **What is compared.** Only the content. Writing the same bytes or a new time is no change. The session's own path
   counts through links and other spellings, also if a link leads to another file now. Save As to a file that the session
   never opened or saved compares nothing, as the file dialog has asked already. After Save As, the session still knows
@@ -447,9 +447,10 @@ never describes newer content than what was opened. After a save, it comes from 
   session itself started. Otherwise, also after a restart, the window says that another window or an earlier session left
   it, and that saving replaces that work. It names the files of the record that the save replaces, and Cancel is the
   default. If the save goes to other files, it replaces nothing of that work, and the ordinary question stays.
-- **No command starts paired saves any more,** so only tests reach the recovery above, until
-  [#471](https://github.com/mgradwohl/MoTrack/issues/471) removes it. If a save finds such a record, it writes nothing and
-  says to use another name.
+- **The windows no longer save pairs or finish them** ([#469](https://github.com/mgradwohl/MoTrack/issues/469)), so the
+  questions above are gone. The session and the library still have the code, until
+  [#471](https://github.com/mgradwohl/MoTrack/issues/471) removes it. If a save finds a recovery record, it writes nothing
+  and says to use another name.
 
 This is no lock against other programs. One that writes between the last comparison and the replacement, which is one
 rename, is not noticed. Neither is a change that keeps size and times (see `currentReading`). Without a stamp, reading
@@ -512,7 +513,7 @@ worker needs even if the workspace is destroyed;
 destruction cancels its flag instead of leaving borrowed model pointers in the worker.
 
 A document with damage (`hasDamage`, [missing data](native-format.md#missing-data)) has no Tracker save path, so
-**Save** writes a `.motrack` file. Its windows refuse Tracker export before asking anything, and show a translated
+**Save** writes a `.motrack` file. Its windows show a translated
 reason for each refused destination (`ProtectedDestinationError`): the protected original, a file with its contents,
 one the check cannot tell apart, or one still being read. Measurement CSV files and recordings that replace a file
 hold a `ReplacementPermit` for that step. A failed open reports `MissingDataError`'s list through

@@ -248,7 +248,7 @@ QString TrackListModel::description(const model::TrackRow& row)
     }
     if (row.danglingReference)
     {
-        lines.push_back(tr("It refers to a deleted track. Tracker files cannot be saved until that track is restored."));
+        lines.push_back(tr("It refers to a deleted track."));
     }
     return lines.join('\n');
 }

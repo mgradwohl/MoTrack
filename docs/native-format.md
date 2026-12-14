@@ -165,12 +165,12 @@ load either ([#315](https://github.com/mgradwohl/MoTrack/issues/315)), opens nat
 as saved, the associations are dropped, the earlier `trackerReading` is kept, standard export refuses, and the window
 names the reason on every open. A native save keeps the source bytes, which then only have to parse.
 
-Every standard output below (linked `.trk`, existing and portable archives, paired saves) composes its edits from
+**No command writes these Tracker files any more** ([#469](https://github.com/mgradwohl/MoTrack/issues/469)); #470 deletes
+the code. Every standard output below (linked `.trk`, existing and portable archives, paired saves) composes its edits from
 the typed document through the field descriptors (`composeTrackerExport`, since B2.4b, [PR #437](https://github.com/mgradwohl/MoTrack/pull/437)) and then runs the
 admission checks, the last being a typed reimport of the output. The earlier composition, which diffed the reduced
-model against a fresh import of the source (B1), no longer writes anything: tests and the corpus tools compose every
-export both ways and fail on a different decision or different bytes, and it still words the refusal of a document
-without known associations. B3 deletes it. The accepted edits, the refusals and their messages, and the exported
+model against a fresh import of the source (B1), no longer writes anything. It still words the refusal of a document
+without known associations. #470 deletes both. The accepted edits, the refusals and their messages, and the exported
 bytes are unchanged.
 
 ### Tracker reading revisions
@@ -917,8 +917,8 @@ from subsequent external media replacement. The original movie bytes are never r
 media, an incomplete/nonconstant index or unsupported edits preserve an existing destination.
 
 Local tests edit, undo/redo, native save/reopen, remove the original project/directory, relocate media,
-export, reimport and edit again. The desktop test uses the real background indexer and paired save,
-then reopens the native companion and saves another mass edit. The corpus probe also uses the real
+export, reimport and edit again. The desktop test uses the real background indexer, saves a `.motrack`,
+reopens it and saves another mass edit. The corpus probe also uses the real
 native decoder; independent XML and movie-byte oracles allow only the requested mass, mark and path.
 The edited linked-movie case passed actual Tracker load/save/fresh reopen and native reimport at
 `b9ca22d593f961a5a1e0b996d1a573f00f34a04d`, Linux job 128866258456 in
@@ -974,9 +974,9 @@ members retain their existing preservation contract. The selected XML may change
 movie adapter's mass/mark/clip-range and existing calibration limits. Native close/reopen and removal of the original input do
 not break the owned archive or index. Both root and nested selected-member paths are covered.
 
-The desktop regression edits mass and clip settings, uses undo/redo and ordinary paired Save, removes
-the original input, reopens the native companion, saves again and opens the edited standard archive.
-It displays the original final movie frame and checks every untouched member. Missing/changed extracted
+The desktop regression edits mass and clip settings, uses undo/redo and ordinary Save, removes
+the original input, reopens the `.motrack` file, saves again and opens it once more.
+It displays the original final movie frame and checks that the original archive is kept byte for byte. Missing/changed extracted
 movies, incomplete indexes and cancellation preserve the existing output.
 
 The [mixed movie/image archive corpus](../tests/corpus/README.md#existing-movie-archive-round-trips)
@@ -1099,7 +1099,7 @@ mixed-tab archives. Six scenarios run through linked TRK, existing TRZ, interrup
 TRZ and portable TRZ for each media kind (48 modes). Full XML, untouched compressed ZIP records,
 all media bytes, independent image/calibrated components, selection, created-track appearance and
 native reimport are checked. The desktop regression creates, renames and draws a vector, deletes it,
-undoes/redoes, saves both files and opens the native companion again. All 48 modes passed actual
+undoes/redoes, saves a `.motrack` and opens it again. All 48 modes passed actual
 Tracker first-draw/load/save/fresh-JVM reopen in [PR #145](https://github.com/mgradwohl/MoTrack/pull/145),
 reviewed at `23b3a10`, with all six checks and 95.83% combined C++ line coverage passing in
 [CI 42620528465](https://github.com/mgradwohl/MoTrack/actions/runs/42620528465).
@@ -1612,12 +1612,6 @@ A group keeps these limits after its damaged member is replaced with a whole one
   shares were not tested. If MoTrack cannot tell that an existing file is different, it refuses to replace it, which
   can also refuse a file that is not the original.
 
-**A related limit of paired saves, also for undamaged projects:** before MoTrack replaces a `.motrack` companion
-that nobody chose, it asks. It looks for the companion when the user chooses the Tracker file, and the save records
-both files a little later. A companion that another program creates between these two steps is replaced without a
-question, unless it is protected. If one appears after both files were recorded and before the save replaces
-anything, the save stops.
-
 **Time and space.** Protecting a file reads it three more times: to hash it, to compare it, and to hash it again. It
 extracts nothing, so it needs no temporary space. These times are for one project with a 500 MiB archive, close to
 the 512 MiB limit for extracted members. It ran in a debug build on one Linux PC with an SSD, and most of the file
@@ -1676,8 +1670,8 @@ it cannot be taken for a reduced model even by a reader that ignored the version
 readable by earlier builds; keep the Tracker file of a pair, which every build and Tracker open.
 
 Golden files under [`tests/fixtures/native`](../tests/fixtures/README.md) pin how versions 1–7 open, and
-`NativeDocument.*`, `LegacyViewParity.Native*` and the corpus round trip's native route (every export equals the
-export after a version-7 save and reopen) cover the rules above.
+`NativeDocument.*`, `LegacyViewParity.Native*` and `native-check` (every corpus case and edit, saved and opened again)
+cover the rules above.
 
 ## Version 8 (design, not implemented)
 

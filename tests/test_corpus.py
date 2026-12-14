@@ -190,27 +190,17 @@ class CorpusTests(unittest.TestCase):
             with self.subTest(case=case_id):
                 self.check_multitab_session_case(case_id)
 
-    def test_grouped_sessions_check_both_edited_tabs_and_native_reimports(self):
-        for case_id in ["multitab-images", "archived-movie"]:
-            with self.subTest(case=case_id):
-                self.check_multitab_session_case(case_id, grouped=True)
-
-    def check_multitab_session_case(self, case_id, grouped=False):
+    def check_multitab_session_case(self, case_id):
         manifest = corpus.load_manifest()
         case = next(c for c in manifest["cases"] if c["id"] == case_id)
         templates = [next(c for c in manifest["cases"] if c["id"] == tab["case"])
                      for tab in case["session_archive_tabs"]]
-        snapshots, desired = [], []
+        snapshots = []
         for index, template in enumerate(templates):
             expected = json.loads(corpus.expected_path(template).read_text(encoding="utf-8"))["project"]
-            if grouped:
-                expected = (corpus.linked_media_roundtrip_expected(template) if index == 0
-                            else corpus.secondary_archive_roundtrip_expected(template))
-            desired.append(expected)
             mass = expected["point_masses"][0]
             snapshots.append({"tracks": [template["session_tracks"][0], {
                 **template["session_tracks"][1], "mass": mass["mass"],
-                **({"key_frames": [0, 1, 2]} if grouped else {}),
                 "samples": [{"frame": sample["frame"], "points": [sample["image"]], "world": sample["world"]}
                             for sample in mass["samples"]]}],
                 "clip": expected["clip"], "coordinate_samples": expected["coordinate_samples"],
@@ -221,7 +211,7 @@ class CorpusTests(unittest.TestCase):
         (self.root / "reports").mkdir(exist_ok=True)
         for mutation in [None, "missing", "duplicate", "non-object", "second-mass", "second-pixels", "second-origin",
                          "first-bytes", "second-bytes", "cache-policy"]:
-            output = self.root / (case_id + ("-group" if grouped else "") + "-" + (mutation or "valid"))
+            output = self.root / (case_id + "-" + (mutation or "valid"))
             output.mkdir()
             calls, homes = [], []
             observed = copy.deepcopy(snapshots)
@@ -230,15 +220,6 @@ class CorpusTests(unittest.TestCase):
             elif mutation == "second-origin": observed[1]["calibration"]["keys"][0]["origin"][0] += 1
 
             def session(command, *, display=None):
-                if grouped and Path(command[0]).name == "native-probe":
-                    self.assertIsNone(display)
-                    if command[1].startswith("--export-"):
-                        self.assertEqual(command[1], "--export-archive-group-forward")
-                        Path(command[3]).write_bytes(corpus.local_fixture_path(case).read_bytes())
-                    else:
-                        index = int(Path(command[1]).stem.rsplit("-", 1)[1])
-                        Path(command[2]).write_text(json.dumps(desired[index]), encoding="utf-8")
-                    return
                 self.assertEqual(display, ":77")
                 self.assertIn("-Xmx256m", command)
                 for template in templates:
@@ -255,9 +236,8 @@ class CorpusTests(unittest.TestCase):
                           "view_preparation": "expand_visit_custom_tables_restore_selection", "loader_callbacks": 2,
                           "cache_policy": "none" if mutation == "cache-policy" else "private_persistent_osp_cache"}
                 if stage == "save-tabs":
-                    self.assertEqual(source.parent, output if grouped else output / "input")
-                    if not grouped:
-                        self.assertEqual(list(source.parent.iterdir()), [source])
+                    self.assertEqual(source.parent, output / "input")
+                    self.assertEqual(list(source.parent.iterdir()), [source])
                     self.assertEqual(source.read_bytes(), corpus.local_fixture_path(case).read_bytes())
                     self.assertEqual([Path(arg).name for arg in args[3:]], ["experiment.trk", "second.trk"])
                     for i, template in enumerate(templates):
@@ -286,20 +266,15 @@ class CorpusTests(unittest.TestCase):
                     report["loaded"] = observed[index]
                 (destination / f"session-{stage}.json").write_text(json.dumps(report), encoding="utf-8")
 
-            with self.subTest(mutation=mutation), patch.object(corpus, "run", side_effect=session), \
-                    (patch.object(corpus, "verify_archive_media_export") if grouped else nullcontext()):
-                arguments = {"probe": "native-probe", "mode": "archive-group-forward"} if grouped else {}
+            with self.subTest(mutation=mutation), patch.object(corpus, "run", side_effect=session):
                 if mutation:
                     with self.assertRaisesRegex(ValueError, "checksum" if mutation.endswith("-bytes") else "."):
-                        corpus.check_archive_tabs(case, manifest, self.root, "java", self.root / "classes",
-                                                  self.root / "reference.jar", output, ":77", **arguments)
+                        corpus.check_archive_tabs(case, manifest, self.root, "java", self.root / "classes", output, ":77")
                 else:
-                    corpus.check_archive_tabs(case, manifest, self.root, "java", self.root / "classes",
-                                              self.root / "reference.jar", output, ":77", **arguments)
+                    corpus.check_archive_tabs(case, manifest, self.root, "java", self.root / "classes", output, ":77")
                     self.assertEqual([stage for _, stage in calls], ["save-tabs", "reopen", "reopen"])
                     self.assertEqual(len(set(homes)), 3)
-                    label = (f"{case_id}-archive-group-forward-motrack_archive_tabs_roundtrip" if grouped
-                             else f"{case_id}-tracker_archive_tabs_resave")
+                    label = f"{case_id}-tracker_archive_tabs_resave"
                     report = json.loads((self.root / "reports" / f"{label}.json").read_text(encoding="utf-8"))
                     self.assertEqual([tab["member"] for tab in report["tabs"]], ["experiment.trk", "second.trk"])
                     self.assertTrue(all(set(tab["tracker_session"]["saved_media_inventories"]) == {"save", "reopen"}
@@ -325,161 +300,10 @@ class CorpusTests(unittest.TestCase):
             with self.subTest(mutation=mutation), \
                     patch.object(corpus, "local_fixture_path", side_effect=lambda value: damaged if value["id"] == case["id"] else original_path(value)), \
                     patch.object(corpus, "run") as run, self.assertRaisesRegex(ValueError, "independent"):
-                corpus.check_archive_tabs(case, manifest, self.root, "java", self.root / "classes",
-                                          self.root / "reference.jar", self.root / "output", ":77")
+                corpus.check_archive_tabs(case, manifest, self.root, "java", self.root / "classes", self.root / "output", ":77")
             run.assert_not_called()
 
-    def test_tabset_roundtrip_requires_tracker_order_data_paths_resaves_and_edited_reopen(self):
-        manifest = corpus.load_manifest()
-        (self.root / "reports").mkdir(exist_ok=True)
-
-        def masses(case_id):
-            case = next(c for c in manifest["cases"] if c["id"] == case_id)
-            project = json.loads(corpus.expected_path(case).read_text(encoding="utf-8"))["project"]
-            return [{"name": m["name"], "mass": m["mass"], "samples": len(m["samples"])} for m in project["point_masses"]]
-
-        def tab(title, path, case_id):
-            return {"title": title, "path": str(path), "point_masses": masses(case_id)}
-
-        def tracker_tabs(lesson, edited):
-            archive = [tab("second", lesson / "multitab-images.trz", "secondary-images"),
-                       tab("experiment", lesson / "multitab-images.trz", "linked-images")]
-            linked = [tab("linked-images.trk", lesson / "linked-images.trk", "linked-images")]
-            # Tracker opens an archive listed first after the files that follow it (TrackerIO's loadTRZ queues its members).
-            return linked + [tab("secondary-images.trk", lesson / "secondary-images.trk", "secondary-images")] + archive if edited \
-                else linked + archive
-
-        def fake(mutation):
-            def run(command, *, display=None):
-                if command[1] == "--write-tabset":
-                    self.assertEqual(Path(command[2]).name, "lesson.trk")
-                    Path(command[2]).write_text('<?xml version="1.0" encoding="UTF-8"?>\n'
-                                                '<object class="org.opensourcephysics.cabrillo.tracker.TFrame">\n</object>',
-                                                encoding="utf-8")
-                    return
-                if command[1] == "--save-tabset":
-                    target = Path(command[2])
-                    files = [Path(file).name for file in command[3:]]
-                    if target.name == "members.trk":
-                        # The checker's own set with an archive member entry; MoTrack adds a tab and keeps the rest.
-                        self.assertEqual(files, ["multitab-images.trz", "linked-images.trk", "secondary-images.trk"])
-                        text = target.read_text(encoding="utf-8")
-                        self.assertIn("<property name=\"[1]\" type=\"string\">../lesson é/multitab-images.trz!/second.trk</property>",
-                                      text)
-                        kept = text.removesuffix(corpus.TABSET_CLOSING)
-                        if mutation == "member-dropped":
-                            kept = kept.replace("!/second.trk", "")
-                        target.write_text(kept + "\n        <!-- added -->\n" + corpus.TABSET_CLOSING, encoding="utf-8")
-                        return
-                    if target.name == "tracker-tabset.trk":
-                        self.assertEqual(files, ["linked-images.trk", "multitab-images.trz"])
-                        if mutation == "resave":
-                            target.write_text("rewritten", encoding="utf-8")
-                    else:
-                        # MoTrack's own tabset, edited in place after the tree moved.
-                        self.assertEqual(target.name, "lesson.trk")
-                        self.assertTrue(target.parent.parent.parent.name.endswith("-moved"))
-                        self.assertEqual(files, ["multitab-images.trz", "linked-images.trk", "secondary-images.trk"])
-                        self.assertIn('name="note"', target.read_text(encoding="utf-8"))
-                        # In place, the existing lines stay; a rewrite (mutation) drops the property Tracker ignores.
-                        target.write_text("edited" if mutation == "rewritten" else target.read_text(encoding="utf-8") + "\nedited",
-                                          encoding="utf-8")
-                    return
-                if "TrackerTabsetReference" in command:
-                    self.assertEqual(display, ":77")
-                    args = command[command.index("TrackerTabsetReference") + 1:]
-                    edited = Path(args[0]).read_text(encoding="utf-8").endswith("edited")
-                    member = Path(args[0]).name == "members.trk"
-                    self.assertEqual(args[2], "4" if edited else "3")
-                    # Tracker opens the relocated copy; the original folder no longer exists.
-                    self.assertEqual(Path(args[0]).parent.parent.name, "relocated-input")
-                    self.assertFalse(Path(args[0]).parent.parent.with_name("input").exists())
-                    lesson = Path(args[0]).parent.parent / "lesson é"
-                    tabs = tracker_tabs(lesson, edited)
-                    if member:
-                        # Just the listed member, where it is listed, then the other experiments.
-                        self.assertTrue(Path(args[0]).parent.parent.parent.name.endswith("-moved-again-members"))
-                        tabs = [tab("second", lesson / "multitab-images.trz", "secondary-images"), tabs[0],
-                                tab("secondary-images.trk", lesson / "secondary-images.trk", "secondary-images")]
-                        if mutation == "member-whole":
-                            tabs = tabs[:1] + [tab("experiment", lesson / "multitab-images.trz", "linked-images")] + tabs[1:2]
-                    if mutation == "order":
-                        tabs = tabs[1:] + tabs[:1]
-                    elif mutation == "mass":
-                        tabs[1]["point_masses"][0]["mass"] = 4.5
-                    elif mutation == "path":
-                        tabs[0]["path"] = str(Path(args[0]).parent.parent.with_name("input") / "lesson é" / "linked-images.trk")
-                    elif mutation == "edited-order" and edited:
-                        tabs = tabs[2:] + tabs[:2]  # The archive where it is listed, which is not what Tracker does.
-                    elif mutation == "edited-missing" and edited:
-                        tabs = tabs[:-1]
-                    output = Path(args[1])
-                    output.mkdir(parents=True)
-                    (output / "tracker-tabset.trk").write_text("tracker", encoding="utf-8")
-                    (output / "tabset-session.json").write_text(json.dumps(
-                        {"reference_version": manifest["reference"]["version"], "verification_level": "tracker_tabset_session",
-                         "tabs": tabs}), encoding="utf-8")
-                    return
-                if command[1] == "--read-tabset":
-                    target = Path(command[2])
-                    if target.name == "members.trk":
-                        lesson = target.parent.parent / "lesson é"
-                        items = [{"status": 0, "file": str(lesson / "multitab-images.trz"), "member": "second.trk"},
-                                 {"status": 0, "file": str(lesson / "linked-images.trk"), "member": ""}]
-                        if mutation == "member-unresolved":
-                            items[0] = {"status": 1, "file": "", "member": ""}
-                        Path(command[3]).write_text(json.dumps(items), encoding="utf-8")
-                        return
-                    if target.parent.name == "tracker-members":
-                        # Tracker's own save of that set lists the archive for the member's tab.
-                        self.assertTrue(target.parent.parent.name.endswith("-moved-again-members"))
-                        lesson = target.parent.parent / "relocated-input" / "lesson é"
-                        items = [{"status": 0, "file": str(lesson / name), "member": ""}
-                                 for name in ["multitab-images.trz", "linked-images.trk", "secondary-images.trk"]]
-                        if mutation == "member-resave":
-                            items[0]["member"] = "second.trk"
-                        Path(command[3]).write_text(json.dumps(items), encoding="utf-8")
-                        return
-                    if target.name == "lesson.trk":
-                        # The edited set is read after the tree moved once more.
-                        self.assertTrue(target.parent.parent.parent.name.endswith("-moved-again"))
-                        lesson = target.parent.parent / "lesson é"
-                        items = [{"status": 0, "file": str(lesson / name)}
-                                 for name in ["multitab-images.trz", "linked-images.trk", "secondary-images.trk"]]
-                        if mutation == "edited-unresolved":
-                            items[2]["status"] = 1
-                    else:
-                        # The checker moves the whole tree before MoTrack reads Tracker's tabset.
-                        self.assertTrue(target.parent.parent.name.endswith("-moved"))
-                        lesson = target.parent.parent / "relocated-input" / "lesson é"
-                        items = [{"status": 0, "file": str(lesson / "linked-images.trk")},
-                                 {"status": 0, "file": str(lesson / "multitab-images.trz")},
-                                 {"status": 2, "file": ""}]
-                        if mutation == "unresolved":
-                            items[1]["status"] = 1
-                    Path(command[3]).write_text(json.dumps(items), encoding="utf-8")
-                    return
-                self.fail(f"unexpected command {command}")
-            return run
-
-        for mutation in [None, "order", "mass", "path", "unresolved", "resave", "rewritten", "edited-order", "edited-missing",
-                         "edited-unresolved", "member-unresolved", "member-dropped", "member-whole", "member-resave"]:
-            root = self.root / f"tabset-{mutation}"
-            root.mkdir()
-            with self.subTest(mutation=mutation), patch.object(corpus, "run", side_effect=fake(mutation)):
-                if mutation is None:
-                    corpus.check_tabset(manifest, self.root, "java", self.root / "classes", root, ":77", "probe")
-                    report = json.loads((self.root / "reports" / "tabset-roundtrip.json").read_text(encoding="utf-8"))
-                    self.assertEqual(report["verification_level"], "motrack_tabset_roundtrip")
-                    self.assertEqual(len(report["tracker_edited_session"]["tabs"]), 4)
-                    self.assertEqual([tab["title"] for tab in report["tracker_member_session"]["tabs"]],
-                                     ["second", "linked-images.trk", "secondary-images.trk"])
-                    self.assertEqual(report["motrack_read_members"][0]["member"], "second.trk")
-                else:
-                    with self.assertRaises(ValueError):
-                        corpus.check_tabset(manifest, self.root, "java", self.root / "classes", root, ":77", "probe")
-
-    def test_published_tabset_resolves_its_archive_member_and_saves_back_unchanged_or_is_skipped_uncached(self):
+    def test_published_tabset_resolves_its_archive_member_or_is_skipped_uncached(self):
         import corpus_library
         tabset_id, archive_id, member = corpus.PUBLISHED_TABSET
         files = {tabset_id: b'<object class="org.opensourcephysics.cabrillo.tracker.TFrame"/>', archive_id: b"PK archive"}
@@ -497,10 +321,6 @@ class CorpusTests(unittest.TestCase):
                     if mutation == "unresolved":
                         item = {"status": 1, "file": "", "member": ""}
                     Path(command[3]).write_text(json.dumps([item]), encoding="utf-8")
-                elif command[1] == "--save-tabset":
-                    self.assertEqual(Path(command[3]).name, "Bungeemodelenergy.trz")
-                    if mutation == "changed":
-                        target.write_bytes(b"rewritten")
                 else:
                     self.fail(f"unexpected command {command}")
             return run
@@ -514,7 +334,7 @@ class CorpusTests(unittest.TestCase):
                 path = corpus_library.cache_path(self.root, entry)
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(files[entry["id"]])
-            for mutation in [None, "unresolved", "changed"]:
+            for mutation in [None, "unresolved"]:
                 with self.subTest(mutation=mutation), patch.object(corpus, "run", side_effect=fake(mutation)), \
                         redirect_stdout(io.StringIO()) as output:
                     if mutation is None:
@@ -610,287 +430,14 @@ class CorpusTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(list(self.root.glob("session-*")), [])
 
-    def test_archive_oracle_checks_opaque_payloads_metadata_and_edited_xml(self):
-        case = next(case for case in corpus.load_manifest()["cases"] if case["id"] == "archived-images")
-        fixture = corpus.local_fixture_path(case)
-        original, exported, selected = (self.root / name for name in ["original.trz", "edited.trz", "selected.trk"])
-
-        def build(path, edited, mutation=None):
-            with zipfile.ZipFile(fixture) as source, zipfile.ZipFile(path, "w") as output:
-                output.comment = b"changed" if mutation == "comment" else source.comment
-                for entry in source.infolist():
-                    info, data = copy.copy(entry), source.read(entry)
-                    info.compress_type = zipfile.ZIP_STORED
-                    if info.filename == "experiment.trk" and edited:
-                        root = ET.fromstring(data)
-                        mass = root.find(".//object[@class='org.opensourcephysics.cabrillo.tracker.PointMass']")
-                        mass.find("property[@name='mass']").text = "6.0" if mutation == "xml" else "5.0"
-                        frames = mass.find("property[@name='framedata']")
-                        step = ET.Element("property", name="[1]", type="object")
-                        obj = ET.SubElement(step, "object", {"class": "org.opensourcephysics.cabrillo.tracker.PointMass$FrameData"})
-                        for name, value in [("x", "8.0"), ("y", "12.0")]:
-                            ET.SubElement(obj, "property", name=name, type="double").text = value
-                        frames.insert(1, step)
-                        keys = mass.find("property[@name='keyFrames']")
-                        ET.SubElement(keys, "property", name="array", type="string").text = "{0,1,2}"
-                        data = ET.tostring(root, encoding="utf-8")
-                    if info.filename == "support/opaque.bin":
-                        if mutation == "payload":
-                            data += b"lost"
-                        elif mutation == "entry-comment":
-                            info.comment = b"lost"
-                        elif mutation == "compression":
-                            info.compress_type = zipfile.ZIP_DEFLATED
-                    output.writestr(info, data)
-                if mutation == "extra-member":
-                    output.writestr("unexpected.txt", "extra")
-
-        build(original, False)
-        build(exported, True)
-        corpus.verify_archive_media_export(original, exported, selected)
-        self.assertTrue(selected.is_file())
-        for mutation in ["comment", "entry-comment", "payload", "compression", "extra-member", "xml"]:
-            build(exported, True, mutation)
-            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
-                corpus.verify_archive_media_export(original, exported, selected)
-
-    def test_grouped_archive_oracle_requires_distinct_edits_and_preserves_all_other_bytes(self):
-        case = next(c for c in corpus.load_manifest()["cases"] if c["id"] == "multitab-images")
-        original, exported, selected = (self.root / name for name in ["original.trz", "edited.trz", "selected.trk"])
-        # Normalize both fixture copies to stored entries so Python's independent ZIP writer
-        # preserves untouched local records exactly; native tests also use Java-deflated records.
-        def build(path, edited=False, mutation=None):
-            with zipfile.ZipFile(corpus.local_fixture_path(case)) as source, zipfile.ZipFile(path, "w") as output:
-                output.comment = source.comment
-                for entry in source.infolist():
-                    info, data = copy.copy(entry), source.read(entry)
-                    info.compress_type = zipfile.ZIP_STORED
-                    if edited and entry.filename in {"experiment.trk", "second.trk"}:
-                        with corpus.minidom.parseString(data) as document:
-                            if entry.filename == "experiment.trk":
-                                corpus.patch_expected_linked_media(document, relocate=False)
-                            elif mutation != "second-unedited":
-                                corpus.patch_expected_secondary_archive_member(document)
-                            if mutation == entry.filename:
-                                mass = next(obj for obj in document.getElementsByTagName("object")
-                                            if obj.getAttribute("class").endswith(".PointMass"))
-                                prop = next(node for node in mass.childNodes if node.nodeType == node.ELEMENT_NODE
-                                            and node.getAttribute("name") == "mass")
-                                prop.firstChild.data = "999"
-                            data = document.toxml(encoding="utf-8")
-                    if mutation == "opaque" and entry.filename == "support/opaque.bin":
-                        data += b"changed"
-                    output.writestr(info, data)
-        build(original)
-        build(exported, True)
-        corpus.verify_archive_media_export(original, exported, selected, member_count=8, grouped=True)
-        for mutation in ["experiment.trk", "second.trk", "second-unedited", "opaque"]:
-            build(exported, True, mutation)
-            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
-                corpus.verify_archive_media_export(original, exported, selected, member_count=8, grouped=True)
-        secondary = next(c for c in corpus.load_manifest()["cases"] if c["id"] == "secondary-images")
-        expected = corpus.secondary_archive_roundtrip_expected(secondary)
+    def test_second_archive_experiment_has_its_own_edited_values(self):
+        cases = {case["id"]: case for case in corpus.load_manifest()["cases"]}
+        expected = corpus.secondary_archive_edit_expected(cases["secondary-images"])
         self.assertEqual(expected["point_masses"][0]["mass"], 7)
         self.assertEqual(expected["point_masses"][0]["samples"][1],
                          {"frame": 1, "image": [9, 11], "world": [3.5, 2.25]})
         with self.assertRaises(ValueError):
-            corpus.secondary_archive_roundtrip_expected(case)
-
-    def test_image_package_oracle_checks_inventory_media_and_all_xml(self):
-        case = next(c for c in corpus.load_manifest()["cases"] if c["id"] == "linked-images")
-        original = corpus.local_fixture_path(case)
-        exported = self.root / "packaged.trz"
-        selected = self.root / "selected.trk"
-        with corpus.minidom.parse(str(original)) as document:
-            corpus.patch_expected_linked_media(document, relocate=False)
-            xml = document.toxml()
-        for index in range(4):
-            xml = xml.replace(f"images/frame{index}.png", f"images/frame-{index:06d}.png")
-
-        def build(mutation=None):
-            with zipfile.ZipFile(exported, "w", compression=(zipfile.ZIP_STORED if mutation == "stored"
-                                                          else zipfile.ZIP_DEFLATED)) as package:
-                data = xml
-                if mutation == "xml":
-                    data = data.replace('name="xorigin" type="double">2.0', 'name="xorigin" type="double">3.0')
-                elif mutation == "path":
-                    data = data.replace("images/frame-000000.png", "images/frame-000001.png", 1)
-                package.writestr("experiment.trk", data)
-                for index, asset in enumerate(case["assets"]):
-                    if mutation == "missing" and index == 0:
-                        continue
-                    payload = corpus.local_fixture_path(asset).read_bytes()
-                    if mutation == "pixels" and index == 0:
-                        payload = bytes([payload[0] ^ 1]) + payload[1:]
-                    package.writestr(f"images/frame-{index:06d}.png", payload)
-                if mutation == "extra":
-                    package.writestr("unexpected.txt", "unexpected")
-
-        build()
-        corpus.verify_media_package_export(original, exported, selected, case)
-        self.assertEqual(selected.read_text(encoding="utf-8"), xml)
-        for mutation in ["xml", "path", "pixels", "missing", "extra", "stored"]:
-            build(mutation)
-            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
-                corpus.verify_media_package_export(original, exported, selected, case)
-
-    def test_movie_package_oracle_checks_complete_media_xml_and_clip_ranges(self):
-        case = next(c for c in corpus.load_manifest()["cases"] if c["id"] == "linked-mov")
-        self.assertTrue(case["native_movie_package_roundtrip"])
-        original = corpus.local_fixture_path(case)
-        exported = self.root / "packaged-movie.trz"
-        selected = self.root / "selected-movie.trk"
-        payload = corpus.local_fixture_path(case["assets"][0]).read_bytes()
-        for clip_mode in [None, "stride", "single"]:
-            with corpus.minidom.parse(str(original)) as document:
-                corpus.patch_expected_linked_media(document, movie=True, relocate=False, clip_mode=clip_mode)
-                xml = document.toxml().replace("constant-rate.mov", "media/movie.mov")
-            for mutation in [None, "xml", "path", "movie", "missing", "extra", "stored", "crc-xml", "crc-movie", "not-zip"]:
-                with self.subTest(clip_mode=clip_mode, mutation=mutation):
-                    with zipfile.ZipFile(exported, "w", compression=(zipfile.ZIP_STORED if mutation == "stored"
-                                                                  else zipfile.ZIP_DEFLATED)) as package:
-                        data = xml
-                        if mutation == "xml":
-                            data = data.replace('name="xorigin" type="double">2.0', 'name="xorigin" type="double">3.0')
-                        elif mutation == "path":
-                            data = data.replace("media/movie.mov", "../external.mov")
-                        package.writestr("experiment.trk", data)
-                        if mutation != "missing":
-                            package.writestr("media/movie.mov", payload[:-1] + bytes([payload[-1] ^ 1]) if mutation == "movie" else payload)
-                        if mutation == "extra":
-                            package.writestr("unexpected.txt", "unexpected")
-                    if mutation in {"crc-xml", "crc-movie"}:
-                        damaged = bytearray(exported.read_bytes())
-                        with zipfile.ZipFile(exported) as package:
-                            central = package.start_dir
-                            if mutation == "crc-movie":
-                                first = package.infolist()[0]
-                                central += 46 + len(first.filename.encode("utf-8")) + len(first.extra) + len(first.comment)
-                        self.assertEqual(damaged[central:central + 4], b"PK\x01\x02")
-                        damaged[central + 16] ^= 1  # Central-directory CRC, leaving decoded bytes unchanged.
-                        exported.write_bytes(damaged)
-                    elif mutation == "not-zip":
-                        exported.write_bytes(b"not a ZIP archive")
-                    if mutation:
-                        previous = selected.read_bytes()
-                        message = "ZIP integrity" if mutation in {"crc-xml", "crc-movie", "not-zip"} else ".*"
-                        with self.assertRaisesRegex(ValueError, message):
-                            corpus.verify_media_package_export(original, exported, selected, case, clip_mode, movie=True)
-                        self.assertEqual(selected.read_bytes(), previous)
-                    else:
-                        corpus.verify_media_package_export(original, exported, selected, case, clip_mode, movie=True)
-                        self.assertEqual(selected.read_text(encoding="utf-8"), xml)
-
-    def test_movie_calibration_xml_oracles_reject_unexpected_geometry_and_units(self):
-        for packaged in [False, True]:
-            case = next(c for c in corpus.load_manifest()["cases"] if c["id"] == ("linked-mov" if packaged else "linked-movie"))
-            original = corpus.local_fixture_path(case)
-            exported = self.root / ("calibrated.trz" if packaged else "calibrated.trk")
-            selected = self.root / "selected-calibrated.trk"
-            with corpus.minidom.parse(str(original)) as document:
-                corpus.patch_expected_linked_media(document, movie=True, packaged=packaged)
-                frame = next(node for node in document.getElementsByTagName("object")
-                             if node.getAttribute("class") == "org.opensourcephysics.media.core.ImageCoordSystem$FrameData")
-                for name, value in [("xorigin", "10.0"), ("yorigin", "18.0"), ("angle", "90.0"), ("xscale", "4.0"), ("yscale", "8.0")]:
-                    prop = next(node for node in frame.getElementsByTagName("property") if node.getAttribute("name") == name)
-                    prop.firstChild.data = value
-                unit = next(node for node in document.documentElement.childNodes
-                            if node.nodeType == node.ELEMENT_NODE and node.getAttribute("name") == "length_unit")
-                unit.firstChild.data = "cm"
-                xml = document.toxml()
-            payload = corpus.local_fixture_path(case["assets"][0]).read_bytes()
-            if not packaged:
-                media = self.root / "média & movie"
-                media.mkdir()
-                (media / "constant-rate.avi").write_bytes(payload)
-            for mutation in [None, "xorigin", "yorigin", "angle", "xscale", "yscale", "length_unit", "mass"]:
-                with self.subTest(packaged=packaged, mutation=mutation):
-                    with corpus.minidom.parseString(xml) as document:
-                        if mutation:
-                            prop = next(node for node in document.getElementsByTagName("property") if node.getAttribute("name") == mutation)
-                            prop.firstChild.data = "m" if mutation == "length_unit" else "999"
-                        changed = document.toxml()
-                    if packaged:
-                        with zipfile.ZipFile(exported, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                            archive.writestr("experiment.trk", changed)
-                            archive.writestr("media/movie.mov", payload)
-                    else:
-                        exported.write_text(changed, encoding="utf-8")
-                    def verify():
-                        if packaged:
-                            corpus.verify_media_package_export(original, exported, selected, case, movie=True, calibrated=True)
-                        else:
-                            corpus.verify_linked_movie_export_xml(original, exported, case, calibrated=True)
-                    if mutation:
-                        with self.assertRaises(ValueError):
-                            verify()
-                    else:
-                        verify()
-
-    def test_linked_movie_export_oracle_checks_all_xml_and_movie_bytes(self):
-        case = next(c for c in corpus.load_manifest()["cases"] if c["id"] == "linked-movie")
-        original = corpus.local_fixture_path(case)
-        exported = self.root / "movie.trk"
-        media = self.root / "média & movie" / "constant-rate.avi"
-        media.parent.mkdir()
-        movie_bytes = corpus.local_fixture_path(case["assets"][0]).read_bytes()
-        media.write_bytes(movie_bytes)
-        with corpus.minidom.parse(str(original)) as document:
-            corpus.patch_expected_linked_media(document, movie=True)
-            xml = document.toxml()
-        exported.write_text(xml, encoding="utf-8")
-        corpus.verify_linked_movie_export_xml(original, exported, case)
-        expected = corpus.linked_media_roundtrip_expected(case)
-        self.assertEqual(expected["point_masses"][0]["mass"], 5.0)
-        self.assertEqual(expected["point_masses"][0]["samples"][1],
-                         {"frame": 1, "image": [8.0, 12.0], "world": [3.0, 2.0]})
-        for before, after in [('name="mass" type="double">5', 'name="mass" type="double">7'),
-                              ('name="xorigin" type="double">2.0', 'name="xorigin" type="double">3.0'),
-                              ('name="delta_t" type="double">125.0', 'name="delta_t" type="double">250.0'),
-                              ('média &amp; movie', 'different-folder'),
-                              ('name="x" type="double">8', 'name="x" type="double">9')]:
-            self.assertIn(before, xml)
-            exported.write_text(xml.replace(before, after, 1), encoding="utf-8")
-            with self.subTest(change=before), self.assertRaises(ValueError):
-                corpus.verify_linked_movie_export_xml(original, exported, case)
-        exported.write_text(xml, encoding="utf-8")
-        media.write_bytes(movie_bytes[:-1] + bytes([movie_bytes[-1] ^ 1]))
-        with self.assertRaises(ValueError):
-            corpus.verify_linked_movie_export_xml(original, exported, case)
-
-    def test_movie_clip_oracle_preserves_excluded_marks_timing_and_complete_movie(self):
-        case = next(c for c in corpus.load_manifest()["cases"] if c["id"] == "linked-movie")
-        original = corpus.local_fixture_path(case)
-        media = self.root / "média & movie" / "constant-rate.avi"
-        media.parent.mkdir()
-        payload = corpus.local_fixture_path(case["assets"][0]).read_bytes()
-        media.write_bytes(payload)
-        output = self.root / "clip.trk"
-        for single in [False, True]:
-            mode = "single" if single else "stride"
-            expected, clip_case = corpus.linked_media_clip_expected(case, single)
-            self.assertEqual([sample["frame"] for sample in expected["point_masses"][0]["samples"]], [0, 1, 2])
-            self.assertEqual(expected["clip"]["first_frame"], 2 if single else 1)
-            self.assertEqual(clip_case["session_media"]["frame_count"], 4)
-            with corpus.minidom.parse(str(original)) as document:
-                corpus.patch_expected_linked_media(document, movie=True, clip_mode=mode)
-                correct = document.toxml()
-            output.write_text(correct, encoding="utf-8")
-            corpus.verify_linked_movie_export_xml(original, output, case, mode)
-            for name, value in [("startframe", "0"), ("stepsize", "3"), ("stepcount", "4"), ("starttime", "0")]:
-                root = ET.fromstring(correct)
-                root.find(f"property[@name='videoclip']/object/property[@name='{name}']").text = value
-                ET.ElementTree(root).write(output, encoding="utf-8")
-                with self.subTest(mode=mode, field=name), self.assertRaises(ValueError):
-                    corpus.verify_linked_movie_export_xml(original, output, case, mode)
-            output.write_text(correct.replace("{0,1,2}", "{1,2}"), encoding="utf-8")
-            with self.assertRaises(ValueError):
-                corpus.verify_linked_movie_export_xml(original, output, case, mode)
-            output.write_text(correct, encoding="utf-8")
-            media.write_bytes(payload[::-1])
-            with self.assertRaises(ValueError):
-                corpus.verify_linked_movie_export_xml(original, output, case, mode)
-            media.write_bytes(payload)
+            corpus.secondary_archive_edit_expected(cases["multitab-images"])
 
     def test_saved_movie_oracle_checks_reference_and_all_bytes_after_clipped_resave(self):
         case = next(c for c in corpus.load_manifest()["cases"] if c["id"] == "linked-movie")
@@ -900,9 +447,9 @@ class CorpusTests(unittest.TestCase):
         payload = corpus.local_fixture_path(asset).read_bytes()
         movie.write_bytes(payload)
         saved = self.root / "tracker-resaved.trk"
-        with corpus.minidom.parse(str(corpus.local_fixture_path(case))) as document:
-            corpus.patch_expected_linked_media(document, movie=True, clip_mode="single")
-            valid = document.toxml()
+        clipped = self.clipped_to_one_frame(case)
+        clipped.find(".//property[@name='path']").text = f"{movie.parent.name}/{movie.name}"
+        valid = ET.tostring(clipped, encoding="unicode")
         for reference in ["média & movie/constant-rate.avi", str(movie), movie.as_uri()]:
             root = ET.fromstring(valid)
             root.find(".//property[@name='path']").text = reference
@@ -972,38 +519,6 @@ class CorpusTests(unittest.TestCase):
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 corpus.verify_saved_movie_asset(saved, asset, allow_archive=True)
 
-    def test_movie_archive_modes_all_use_the_independent_multitab_checker(self):
-        manifest = corpus.load_manifest()
-        manifest["cases"] = [c for c in manifest["cases"] if c["id"] in {"archived-movie", "linked-mov", "secondary-images"}]
-        for case in manifest["cases"]:
-            if case["id"] != "archived-movie":
-                for key in list(case):
-                    if key.startswith("native_"):
-                        del case[key]
-        with patch.object(corpus.sys, "platform", "linux"), \
-                patch.object(corpus, "private_display", return_value=nullcontext(":77")), \
-                patch.object(corpus, "artifacts", return_value=[]), patch.object(corpus, "run"), \
-                patch.object(corpus, "check_archive_tabs") as check:
-            corpus.check_sessions(manifest, self.root, "java", "native-probe")
-        self.assertEqual([call.args[-1] for call in check.call_args_list],
-                         ["archive-group-forward", "archive-group-reverse",
-                          "archive-movie", "archive-movie-clip", "archive-movie-clip-single", "paired-archive-movie",
-                          "archive-movie-calibration", "paired-archive-movie-calibration"])
-        self.assertTrue(all(call.args[0]["id"] == "archived-movie" for call in check.call_args_list))
-
-    def test_all_keyed_movie_archive_variants_use_the_multitab_checker(self):
-        manifest = corpus.load_manifest()
-        manifest["cases"] = [c for c in manifest["cases"] if c.get("native_keyed_movie_archive_roundtrip")]
-        self.assertEqual([c["movie_calibration_flags"] for c in manifest["cases"]], list(range(7)))
-        with patch.object(corpus.sys, "platform", "linux"), \
-                patch.object(corpus, "private_display", return_value=nullcontext(":77")), \
-                patch.object(corpus, "artifacts", return_value=[]), patch.object(corpus, "run"), \
-                patch.object(corpus, "check_archive_tabs") as check:
-            corpus.check_sessions(manifest, self.root, "java", "native-probe")
-        expected = [(f"archived-keyed-movie-{flags}", mode) for flags in range(7)
-                    for mode in ["archive-movie-keyed-calibration", "paired-archive-movie-keyed-calibration"]]
-        self.assertEqual([(call.args[0]["id"], call.args[-1]) for call in check.call_args_list], expected)
-
     def test_keyed_movie_coordinates_match_independent_boundary_values(self):
         worlds = [
             [[1, 1], [-0.5, 1], [-1, 0], [-1, 0]],
@@ -1016,125 +531,50 @@ class CorpusTests(unittest.TestCase):
         manifest = corpus.load_manifest()
         for flags, desired in enumerate(worlds):
             case = next(c for c in manifest["cases"] if c["id"] == f"keyed-movie-{flags}")
-            expected, edited = corpus.keyed_movie_roundtrip_expected(case)
+            expected, edited = corpus.keyed_movie_edit_expected(case)
             with self.subTest(flags=flags):
                 self.assertEqual([s["world"] for s in expected["point_masses"][0]["samples"]], desired)
                 self.assertEqual([k["frame"] for k in edited["session_calibration"]["keys"]], [0, 2] if flags == 3 else [0, 1, 2])
                 self.assertEqual(expected["length_unit"], "cm")
 
-    def test_keyed_movie_xml_rejects_wrong_keys_flags_padding_and_untouched_fields(self):
-        manifest = corpus.load_manifest()
-        media = self.root / "média & movie"
-        media.mkdir()
-        for flags in range(7):
-            case = next(c for c in manifest["cases"] if c["id"] == f"keyed-movie-{flags}")
-            original = corpus.local_fixture_path(case)
-            (media / "constant-rate.mov").write_bytes(corpus.local_fixture_path(case["assets"][0]).read_bytes())
-            with corpus.minidom.parse(str(original)) as document:
-                corpus.patch_expected_linked_media(document, movie=True, keyed_case=case)
-                xml = document.toxml()
-            exported = self.root / "mutated.trk"
-            for mutation in ["key-frame", "fixedorigin", "padding", "length_unit", "starttime", "mass"]:
-                with self.subTest(flags=flags, mutation=mutation), corpus.minidom.parseString(xml) as document:
-                    if mutation == "key-frame":
-                        frame = next(n for n in document.getElementsByTagName("object")
-                                     if n.getAttribute("class") == "org.opensourcephysics.media.core.ImageCoordSystem$FrameData"
-                                     and n.parentNode.getAttribute("name") == "[2]")
-                        frame.parentNode.setAttribute("name", "[3]")
-                    else:
-                        name = "[3]" if mutation == "padding" else mutation
-                        prop = next(n for n in document.getElementsByTagName("property") if n.getAttribute("name") == name)
-                        prop.firstChild.data = ("false" if flags & 1 else "true") if mutation == "fixedorigin" else "wrong"
-                    exported.write_text(document.toxml(), encoding="utf-8")
-                    with self.assertRaises(ValueError):
-                        corpus.verify_linked_movie_export_xml(original, exported, case, keyed=True)
-
-    def test_linked_image_export_oracle_checks_edited_geometry_all_xml_and_relocated_assets(self):
-        manifest = corpus.load_manifest()
-        case = next(c for c in manifest["cases"] if c["id"] == "linked-images")
-        original = corpus.local_fixture_path(case)
-        expected = corpus.linked_media_roundtrip_expected(case)
-        self.assertEqual(expected["point_masses"][0]["mass"], 5.0)
-        self.assertEqual(expected["point_masses"][0]["samples"][1],
-                         {"frame": 1, "image": [8.0, 12.0], "world": [3.0, 2.0]})
-        self.assertEqual(expected["clip"]["start_ms"], -250.0)
+    def test_edited_media_values_are_independent(self):
+        cases = {case["id"]: case for case in corpus.load_manifest()["cases"]}
+        for case_id in ["linked-images", "linked-movie"]:
+            with self.subTest(case=case_id):
+                expected = corpus.linked_media_edit_expected(cases[case_id])
+                self.assertEqual(expected["point_masses"][0]["mass"], 5.0)
+                self.assertEqual(expected["point_masses"][0]["samples"][1],
+                                 {"frame": 1, "image": [8.0, 12.0], "world": [3.0, 2.0]})
+                self.assertEqual(expected["clip"]["start_ms"], -250.0)
         with self.assertRaises(ValueError):
-            corpus.linked_media_roundtrip_expected({**case, "id": "unrelated"})
-        output = self.root / "exported.trk"
-        media = self.root / "media é & frames"
-        media.mkdir()
-        for asset in case["assets"]:
-            (media / asset["file"]).write_bytes(corpus.local_fixture_path(asset).read_bytes())
-        with corpus.minidom.parse(str(original)) as document:
-            corpus.patch_expected_linked_media(document)
-            correct = document.toxml()
-        output.write_text(correct, encoding="utf-8")
-        corpus.verify_linked_image_export_xml(original, output, case)
-        for old, new in [('name="mass" type="double">5', 'name="mass" type="double">6'),
-                         ('name="xorigin" type="double">2.0', 'name="xorigin" type="double">3.0'),
-                         ('name="delta_t" type="double">125.0', 'name="delta_t" type="double">250.0'),
-                         ('media é &amp; frames/frame0.png', 'media é &amp; frames/frame1.png'),
-                         ('{0,1,2}', '{0,2}')]:
-            self.assertIn(old, correct)
-            output.write_text(correct.replace(old, new, 1), encoding="utf-8")
-            with self.subTest(old=old), self.assertRaisesRegex(ValueError, "beyond"):
-                corpus.verify_linked_image_export_xml(original, output, case)
-        output.write_text(correct, encoding="utf-8")
-        frame = media / case["assets"][0]["file"]
-        data = frame.read_bytes()
-        frame.write_bytes(bytes([data[0] ^ 1]) + data[1:])
-        with self.assertRaisesRegex(ValueError, "Checksum"):
-            corpus.verify_linked_image_export_xml(original, output, case)
-        frame.unlink()
-        with self.assertRaisesRegex(ValueError, "Missing"):
-            corpus.verify_linked_image_export_xml(original, output, case)
+            corpus.linked_media_edit_expected({**cases["linked-images"], "id": "unrelated"})
 
-    def test_image_clip_oracle_checks_range_all_marks_and_excluded_image_bytes(self):
-        manifest = corpus.load_manifest()
-        original_case = next(c for c in manifest["cases"] if c["id"] == "linked-images")
-        original = corpus.local_fixture_path(original_case)
-        media = self.root / "media é & frames"
-        media.mkdir()
-        for asset in original_case["assets"]:
-            (media / asset["file"]).write_bytes(corpus.local_fixture_path(asset).read_bytes())
-        output = self.root / "clip.trk"
-        for single in [False, True]:
-            mode = "single" if single else "stride"
-            expected, case = corpus.linked_media_clip_expected(original_case, single)
-            self.assertEqual(expected["clip"], {"first_frame": 2 if single else 1, "step_size": 1 if single else 2,
-                                               "step_count": 1 if single else 2, "start_ms": -250.0})
-            self.assertEqual([sample["frame"] for sample in expected["point_masses"][0]["samples"]], [0, 1, 2])
-            self.assertEqual(case["session_media"]["frame_count"], 4)
-            self.assertEqual([frame["frame"] for frame in case["session_media"]["frames"]], [2] if single else [1, 2, 3])
-            self.assertEqual(case["session_time_samples"], [{"frame": 2, "time_ms": -250.0}, {"frame": 2, "time_ms": -250.0}]
-                             if single else [{"frame": 1, "time_ms": -250.0}, {"frame": 3, "time_ms": 0.0}])
-            with corpus.minidom.parse(str(original)) as document:
-                corpus.patch_expected_linked_media(document, clip_mode=mode)
-                correct = document.toxml()
-            output.write_text(correct, encoding="utf-8")
-            corpus.verify_linked_image_export_xml(original, output, case, mode)
-            for name, value in [("startframe", "0"), ("stepsize", "3"), ("stepcount", "4"), ("starttime", "0")]:
-                with corpus.minidom.parseString(correct) as document:
-                    clip = next(node for node in document.getElementsByTagName("object")
-                                if node.getAttribute("class") == "org.opensourcephysics.media.core.VideoClip")
-                    field = next(node for node in clip.childNodes if node.nodeType == node.ELEMENT_NODE
-                                 and node.getAttribute("name") == name)
-                    field.firstChild.data = value
-                    output.write_text(document.toxml(), encoding="utf-8")
-                with self.subTest(mode=mode, field=name), self.assertRaisesRegex(ValueError, "beyond"):
-                    corpus.verify_linked_image_export_xml(original, output, case, mode)
-            output.write_text(correct, encoding="utf-8")
-            excluded = media / "frame0.png"
-            image = excluded.read_bytes()
-            excluded.write_bytes(image[:-1] + bytes([image[-1] ^ 1]))
-            with self.assertRaisesRegex(ValueError, "Checksum"):
-                corpus.verify_linked_image_export_xml(original, output, case, mode)
-            excluded.write_bytes(image)
-        self.assertEqual(original_case["session_media"]["frames"][0]["frame"], 0)
+    def test_edited_media_clip_keeps_the_marks_and_media_outside_its_range(self):
+        cases = {case["id"]: case for case in corpus.load_manifest()["cases"]}
+        for case_id in ["linked-images", "linked-movie"]:
+            original = cases[case_id]
+            for single in [False, True]:
+                with self.subTest(case=case_id, single=single):
+                    expected, case = corpus.linked_media_clip_expected(original, single)
+                    self.assertEqual(expected["clip"], {"first_frame": 2 if single else 1, "step_size": 1 if single else 2,
+                                                       "step_count": 1 if single else 2, "start_ms": -250.0})
+                    self.assertEqual([sample["frame"] for sample in expected["point_masses"][0]["samples"]], [0, 1, 2])
+                    self.assertEqual(case["session_media"]["frame_count"], 4)
+                    if case_id == "linked-images":
+                        self.assertEqual([frame["frame"] for frame in case["session_media"]["frames"]], [2] if single else [1, 2, 3])
+                        self.assertEqual(case["session_time_samples"], [{"frame": 2, "time_ms": -250.0}] * 2
+                                         if single else [{"frame": 1, "time_ms": -250.0}, {"frame": 3, "time_ms": 0.0}])
+            self.assertEqual(original["session_media"]["frames"][0]["frame"], 0)
         with self.assertRaisesRegex(ValueError, "pinned"):
-            corpus.linked_media_clip_expected({**original_case, "id": "unrelated"})
-        with corpus.minidom.parse(str(original)) as document, self.assertRaisesRegex(ValueError, "Unknown"):
-            corpus.patch_expected_linked_media(document, clip_mode="unreviewed")
+            corpus.linked_media_clip_expected({**cases["linked-images"], "id": "unrelated"})
+
+    @staticmethod
+    def clipped_to_one_frame(case):
+        """A media fixture's XML with a clip of frame 2 only, as Tracker saves a project whose clip leaves frames out."""
+        root = ET.parse(corpus.local_fixture_path(case)).getroot()
+        for name, value in [("startframe", "2"), ("stepsize", "1"), ("stepcount", "1")]:
+            root.find(f"property[@name='videoclip']/object/property[@name='{name}']").text = value
+        return root
 
     def saved_image_inventory_fixture(self):
         case = next(c for c in corpus.load_manifest()["cases"] if c["id"] == "linked-images")
@@ -1143,9 +583,10 @@ class CorpusTests(unittest.TestCase):
         for asset in case["assets"]:
             (media / asset["file"]).write_bytes(corpus.local_fixture_path(asset).read_bytes())
         output = self.root / "tracker-resaved.trk"
-        with corpus.minidom.parse(str(corpus.local_fixture_path(case))) as document:
-            corpus.patch_expected_linked_media(document, clip_mode="single")
-            output.write_text(document.toxml(), encoding="utf-8")
+        root = self.clipped_to_one_frame(case)
+        for entry, asset in zip(root.find(".//property[@name='paths']"), case["assets"], strict=True):
+            entry.text = f"{media.name}/{asset['file']}"
+        ET.ElementTree(root).write(output, encoding="utf-8")
         return case["assets"], output, media
 
     def test_saved_image_inventory_rejects_changes_to_excluded_pixels_and_references(self):
@@ -1251,15 +692,14 @@ class CorpusTests(unittest.TestCase):
 
     def test_media_vector_sessions_reject_consistent_geometry_physics_and_identity_loss(self):
         manifest = corpus.load_manifest()
-        for source in [case for case in manifest["cases"] if case.get("native_media_vector_roundtrip")]:
+        for source in [case for case in manifest["cases"] if "media_vector_kind" in case and not case.get("session_archive")]:
             kind = source["media_vector_kind"]
             for scenario in corpus.media_vector_scenarios(source):
-                expected, case = corpus.media_vector_roundtrip_expected(source, scenario)
+                expected, case = corpus.media_vector_edit_expected(source, scenario)
                 tracks = [copy.deepcopy(case["session_tracks"][0])]
                 for vector, data in zip(expected["vectors"], case["session_vector_data"], strict=True):
                     tracks.append({"class": "org.opensourcephysics.cabrillo.tracker.Vector", "name": vector["name"],
-                                   "vector_samples": vector["samples"], "calibrated_vector_samples": data["samples"],
-                                   "appearance": case.get("session_track_appearances", {}).get(vector["name"], {})})
+                                   "vector_samples": vector["samples"], "calibrated_vector_samples": data["samples"]})
                 before = {"tracks": tracks, "clip": expected["clip"], "coordinate_samples": expected["coordinate_samples"],
                           "media": case["session_media"], "frame_duration_ms": 125.0, "axes": case["session_axes"],
                           "calibration": case["session_calibration"], "time_samples": case["session_time_samples"],
@@ -1285,8 +725,6 @@ class CorpusTests(unittest.TestCase):
                                       lambda row: row["tracks"][1]["vector_samples"][0].update(components=[999, 999]),
                                       lambda row: next(track["calibrated_vector_samples"] for track in row["tracks"]
                                                        if track.get("calibrated_vector_samples"))[0].update(magnitude=999)])
-                if case.get("session_track_appearances"):
-                    mutations.append(lambda row: row["tracks"][-1].update(appearance={}))
                 for i, mutate in enumerate(mutations):
                     for stages in [["after"], ["before", "after_save", "after"]]:
                         with self.subTest(kind=kind, scenario=scenario, mutation=i, stages=stages):
@@ -1295,20 +733,6 @@ class CorpusTests(unittest.TestCase):
                                 mutate(bad[stage])
                             with self.assertRaises(ValueError):
                                 corpus.validate_session(case, bad, manifest, expected)
-
-    def test_media_vector_archive_modes_visit_both_experiments(self):
-        manifest = corpus.load_manifest()
-        manifest["cases"] = [c for c in manifest["cases"] if c.get("native_media_vector_archive_roundtrip")]
-        with patch.object(corpus.sys, "platform", "linux"), \
-                patch.object(corpus, "private_display", return_value=nullcontext(":77")), \
-                patch.object(corpus, "artifacts", return_value=[]), patch.object(corpus, "run"), \
-                patch.object(corpus, "check_archive_tabs") as check:
-            corpus.check_sessions(manifest, self.root, "java", "native-probe")
-        expected = [(f"archived-vector-{kind}", f"media-vectors-{kind}-{route}-{scenario}") for kind in ["movie", "images"]
-                    for route in ["archive", "paired"] for scenario in corpus.MEDIA_VECTOR_SCENARIOS]
-        expected += [(f"archived-keyed-vector-{kind}-{flags}", f"media-vectors-{kind}-{route}-keyed-calibration")
-                     for kind in ["images", "movie"] for flags in range(7) for route in ["archive", "paired"]]
-        self.assertEqual([(call.args[0]["id"], call.args[-1]) for call in check.call_args_list], expected)
 
     def test_keyed_vectors_match_independent_components_and_reject_invalid_fixture_selection(self):
         components = [[[2, -1], [-0.25, 0.25], [0, -1.5]], [[2, -1], [-0.25, 0.25], [0, -1.5]],
@@ -1322,7 +746,7 @@ class CorpusTests(unittest.TestCase):
             # Intermediate source timestamps are independently checked in the complete media inventory.
             self.assertEqual(case["session_time_samples"], [{"frame": 0, "time_ms": 0.0}, {"frame": 3, "time_ms": 375.0}])
             self.assertEqual([row["time_ms"] for row in case["session_media"]["frames"]], [0.0, 125.0, 250.0, 375.0])
-            expected, edited = corpus.media_vector_roundtrip_expected(case, "keyed-calibration")
+            expected, edited = corpus.media_vector_edit_expected(case, "keyed-calibration")
             samples = edited["session_vector_data"][0]["samples"] + edited["session_vector_data"][1]["samples"]
             self.assertEqual([sample["components"] for sample in samples], components[case["vector_calibration_flags"]] + [[0, 0]])
             self.assertEqual([sample["frame"] for sample in samples], [0, 3, 1, 3])
@@ -1390,53 +814,15 @@ class CorpusTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 corpus.validate_known_session_issue(case, defect, {**manifest, "reference": {"version": "6.3.6"}}, corpus.local_fixture_path(case))
 
-    def test_media_vector_xml_oracle_rejects_unrequested_edits(self):
-        for case in [c for c in corpus.load_manifest()["cases"] if c.get("native_media_vector_roundtrip")]:
-            kind = case["media_vector_kind"]
-            original = corpus.local_fixture_path(case)
-            directory = self.root / case["id"]
-            media = directory / "media é & vectors"
-            media.mkdir(parents=True)
-            for asset in case["assets"]:
-                (media / asset["file"]).write_bytes(corpus.local_fixture_path(asset).read_bytes())
-            output = directory / "edited.trk"
-            for scenario in corpus.media_vector_scenarios(case):
-                with corpus.minidom.parse(str(original)) as document:
-                    corpus.patch_expected_linked_media(document, movie=kind == "movie", vector_scenario=scenario, vector_case=case)
-                    valid = document.toxml()
-                output.write_text(valid, encoding="utf-8")
-                corpus.verify_linked_vector_export_xml(original, output, case, scenario)
-                step_count = 2 if scenario == "geometry" else 4
-                for before, after in [('vector A and vector B are words', 'renamed words'),
-                                      ('<property name="mass_unit" type="string">kg', '<property name="mass_unit" type="string">g'),
-                                      (f'<property name="stepcount" type="int">{step_count}', '<property name="stepcount" type="int">3')]:
-                    with self.subTest(kind=kind, scenario=scenario, mutation=before):
-                        self.assertIn(before, valid)
-                        output.write_text(valid.replace(before, after), encoding="utf-8")
-                        with self.assertRaises(ValueError):
-                            corpus.verify_linked_vector_export_xml(original, output, case, scenario)
-                if scenario == "keyed-calibration":
-                    for mutation in ["fixedorigin", "fixedangle", "fixedscale", "xorigin", "yscale", "padding"]:
-                        with self.subTest(case=case["id"], mutation=mutation), corpus.minidom.parseString(valid) as document:
-                            coords = next(n for n in document.getElementsByTagName("object")
-                                          if n.getAttribute("class") == "org.opensourcephysics.media.core.ImageCoordSystem")
-                            name = "[3]" if mutation == "padding" else mutation
-                            prop = next(n for n in coords.getElementsByTagName("property") if n.getAttribute("name") == name)
-                            prop.firstChild.data = "wrong"
-                            output.write_text(document.toxml(), encoding="utf-8")
-                            with self.assertRaises(ValueError):
-                                corpus.verify_linked_vector_export_xml(original, output, case, scenario)
-
     def test_movie_authoring_sessions_reject_consistent_data_identity_and_media_loss(self):
         manifest = corpus.load_manifest()
         source = next(case for case in manifest["cases"] if case["id"] == "movie-tracks")
         for scenario in corpus.MOVIE_TRACK_SCENARIOS:
-            expected, case = corpus.movie_tracks_roundtrip_expected(source, scenario)
+            expected, case = corpus.movie_tracks_edit_expected(source, scenario)
             tracks = [copy.deepcopy(case["session_tracks"][0])]
             for mass, keys in zip(expected["point_masses"], case["session_key_frames"], strict=True):
                 tracks.append({"class": "org.opensourcephysics.cabrillo.tracker.PointMass", "name": mass["name"],
                                "mass": mass["mass"], "key_frames": keys,
-                               "appearance": case.get("session_track_appearances", {}).get(mass["name"], {}),
                                "samples": [{"frame": sample["frame"], "points": [sample["image"]], "world": sample["world"]}
                                            for sample in mass["samples"]]})
             before = {"tracks": tracks, "clip": expected["clip"], "coordinate_samples": expected["coordinate_samples"],
@@ -1457,8 +843,6 @@ class CorpusTests(unittest.TestCase):
                                   lambda row: row["tracks"][1].update(name="other identity"),
                                   lambda row: row["tracks"][1].update(key_frames=[99]),
                                   lambda row: row["tracks"][1].update(samples=[])])
-            if case.get("session_track_appearances"):
-                mutations.append(lambda row: row["tracks"][-1].update(appearance={}))
             for i, mutate in enumerate(mutations):
                 for stages in [["after"], ["before", "after_save", "after"]]:
                     with self.subTest(scenario=scenario, mutation=i, stages=stages):
@@ -1467,41 +851,6 @@ class CorpusTests(unittest.TestCase):
                             mutate(bad[stage])
                         with self.assertRaises(ValueError):
                             corpus.validate_session(case, bad, manifest, expected)
-
-    def test_movie_authoring_archive_modes_visit_both_experiments(self):
-        manifest = corpus.load_manifest()
-        manifest["cases"] = [c for c in manifest["cases"] if c["id"] == "archived-movie-tracks"]
-        with patch.object(corpus.sys, "platform", "linux"), \
-                patch.object(corpus, "private_display", return_value=nullcontext(":77")), \
-                patch.object(corpus, "artifacts", return_value=[]), patch.object(corpus, "run"), \
-                patch.object(corpus, "check_archive_tabs") as check:
-            corpus.check_sessions(manifest, self.root, "java", "native-probe")
-        self.assertEqual([call.args[-1] for call in check.call_args_list],
-                         [prefix + "-movie-tracks-" + scenario for prefix in ["archive", "paired-archive"]
-                          for scenario in corpus.MOVIE_TRACK_SCENARIOS])
-
-    def test_movie_authoring_xml_oracle_rejects_unrequested_mutations(self):
-        case = next(c for c in corpus.load_manifest()["cases"] if c["id"] == "movie-tracks")
-        original = corpus.local_fixture_path(case)
-        media = self.root / "média & movie"
-        media.mkdir()
-        asset = corpus.local_fixture_path(case["assets"][0])
-        (media / asset.name).write_bytes(asset.read_bytes())
-        output = self.root / "edited.trk"
-        for scenario in corpus.MOVIE_TRACK_SCENARIOS:
-            with corpus.minidom.parse(str(original)) as document:
-                corpus.patch_expected_linked_media(document, movie=True, authoring=scenario)
-                valid = document.toxml()
-            output.write_text(valid, encoding="utf-8")
-            corpus.verify_linked_movie_export_xml(original, output, case, authoring=scenario)
-            for before, after in [('movie mass and other mass are words', 'renamed words'),
-                                  ('<property name="mass_unit" type="string">kg', '<property name="mass_unit" type="string">g'),
-                                  ('<property name="stepcount" type="int">4', '<property name="stepcount" type="int">3')]:
-                with self.subTest(scenario=scenario, mutation=before):
-                    self.assertIn(before, valid)
-                    output.write_text(valid.replace(before, after), encoding="utf-8")
-                    with self.assertRaises(ValueError):
-                        corpus.verify_linked_movie_export_xml(original, output, case, authoring=scenario)
 
     def test_keyed_movie_sessions_reject_corrupted_keys_at_every_stage(self):
         for flags in range(7):
@@ -1520,7 +869,7 @@ class CorpusTests(unittest.TestCase):
             expected, case = corpus.linked_movie_calibration_expected(case)
         keys = [[0, 1, 2]] if clip_mode is not None or calibrated else None
         if keyed:
-            expected, case = corpus.keyed_movie_roundtrip_expected(case)
+            expected, case = corpus.keyed_movie_edit_expected(case)
             keys = case["session_key_frames"]
         mass = expected["point_masses"][0]
         before = {"tracks": [case["session_tracks"][0], {
@@ -1688,13 +1037,12 @@ class CorpusTests(unittest.TestCase):
         corpus.verify_file(corpus.local_fixture_path(case), case)
         self.assertEqual(case["sha256"], "aaf84ffdd4e637c93490149d173a4c99d803531e8f239fb8ea736b40bab05b64")
         self.assertEqual(case["session_exclusion"]["issue"], "https://github.com/mgradwohl/MoTrack/issues/140")
-        for field, value in [("session_tracks", []), ("native_archive_movie_roundtrip", True)]:
-            invalid = copy.deepcopy(manifest)
-            next(c for c in invalid["cases"] if c["id"] == "archived-avi")[field] = value
-            path = self.root / "excluded-avi.json"
-            path.write_text(json.dumps(invalid), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "archived-avi: session_exclusion conflicts"):
-                corpus.load_manifest(path)
+        invalid = copy.deepcopy(manifest)
+        next(c for c in invalid["cases"] if c["id"] == "archived-avi")["session_tracks"] = []
+        path = self.root / "excluded-avi.json"
+        path.write_text(json.dumps(invalid), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "archived-avi: session_exclusion conflicts"):
+            corpus.load_manifest(path)
 
     def test_known_null_table_subset_remains_pinned_and_excluded_from_acceptance(self):
         manifest = corpus.load_manifest()
@@ -1704,14 +1052,12 @@ class CorpusTests(unittest.TestCase):
         root = ET.parse(corpus.local_fixture_path(case)).getroot()
         columns = root.find(".//property[@name='track_columns']/property[@name='[2]']")
         self.assertEqual([cell.text for cell in columns], ["mass C", "t", "x"])
-        for field, value in [("session_tracks", []), ("native_delete_table_roundtrip", True)]:
-            invalid = copy.deepcopy(manifest)
-            rejected = next(c for c in invalid["cases"] if c["id"] == "table-owners-subset")
-            rejected[field] = value
-            path = self.root / "excluded-manifest.json"
-            path.write_text(json.dumps(invalid), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "table-owners-subset: session_exclusion conflicts"):
-                corpus.load_manifest(path)
+        invalid = copy.deepcopy(manifest)
+        next(c for c in invalid["cases"] if c["id"] == "table-owners-subset")["session_tracks"] = []
+        path = self.root / "excluded-manifest.json"
+        path.write_text(json.dumps(invalid), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "table-owners-subset: session_exclusion conflicts"):
+            corpus.load_manifest(path)
 
     def test_default_column_table_loss_stays_pinned_outside_acceptance(self):
         case = next(c for c in corpus.load_manifest()["cases"] if c["id"] == "table-owners-defaults")
@@ -1733,7 +1079,7 @@ class CorpusTests(unittest.TestCase):
                               ("delete-last-table-owner", "table-default-format-owners"), ("delete-all-table-owners", "table-default-format-owners")]:
             original = next(c for c in manifest["cases"] if c["id"] == case_id)
             unchanged = copy.deepcopy(original)
-            expected, case = corpus.deletion_roundtrip_expected(original, mode)
+            expected, case = corpus.deletion_edit_expected(original, mode)
             tracks = []
             for identity in case["session_tracks"]:
                 mass = next((v for v in expected["point_masses"] if v["name"] == identity["name"]), None)
@@ -1843,166 +1189,14 @@ class CorpusTests(unittest.TestCase):
         for mode, case_id in [("invalid", "protractor"), ("delete-mass", "independent-vectors"), ("delete-vector", "protractor")]:
             original = next(c for c in manifest["cases"] if c["id"] == case_id)
             with self.assertRaises(ValueError):
-                corpus.deletion_roundtrip_expected(original, mode)
+                corpus.deletion_edit_expected(original, mode)
 
-    def test_deletion_xml_oracle_allows_only_exact_original_object_removal(self):
-        original, exported = self.root / "deletion-source.trk", self.root / "deletion-output.trk"
-        for mode in ["delete-mass", "delete-vector", "delete-all-vectors"]:
-            kind, prefix = ("PointMass", "mass") if mode == "delete-mass" else ("Vector", "vector")
-            items = [f'<property name="item" type="object"><object class="org.opensourcephysics.cabrillo.tracker.{kind}">'
-                     f'<property name="name" type="string">{prefix} {name}</property></object></property>' for name in ["A", "B"]]
-            opening = ('<object class="org.opensourcephysics.cabrillo.tracker.TrackerPanel">'
-                       '<property name="description" type="string">preserved</property>'
-                       '<property name="tracks" type="collection" class="java.util.ArrayList">')
-            closing = '</property></object>'
-            source = opening + "".join(items) + closing
-            remaining = "" if mode == "delete-all-vectors" else items[1]
-            valid = opening + remaining + closing
-            original.write_text(source, encoding="utf-8")
-            exported.write_text(valid, encoding="utf-8")
-            corpus.verify_deletion_export_xml(original, exported, mode)
-            for invalid in [source, valid.replace("preserved", "lost"), opening + items[0] + closing]:
-                exported.write_text(invalid, encoding="utf-8")
-                with self.subTest(mode=mode), self.assertRaises(ValueError):
-                    corpus.verify_deletion_export_xml(original, exported, mode)
-            original.write_text(source.replace(f">{prefix} A<", ">missing<"), encoding="utf-8")
-            with self.assertRaises(ValueError):
-                corpus.verify_deletion_export_xml(original, exported, mode)
-        with self.assertRaises(ValueError):
-            corpus.verify_deletion_export_xml(original, exported, "invalid")
-
-    def test_selection_deletion_xml_oracle_preserves_unrelated_content(self):
-        original, exported = self.root / "selected-source.trk", self.root / "selected-output.trk"
-        mass_a = ('<property name="item" type="object"><object class="org.opensourcephysics.cabrillo.tracker.PointMass">'
-                  '<property name="name" type="string">mass A</property></object></property>')
-        mass_b = mass_a.replace("mass A", "mass B")
-        tool = mass_a.replace("PointMass", "Protractor").replace("mass A", "protractor A")
-        opening = ('<object class="org.opensourcephysics.cabrillo.tracker.TrackerPanel">'
-                   '<property name="description" type="string">preserved</property>'
-                   '<property name="tracks" type="collection" class="java.util.ArrayList">')
-        panel = '<property name="selectedtrack" type="string">mass B</property>'
-        selections = ('<property name="selected_track_views" type="string">mass B,null;null,mass B;null,null;null,null</property>'
-                      '<property name="views"><object class="org.opensourcephysics.cabrillo.tracker.TableTView">'
-                      '<property name="selected_track" type="string">mass B</property>'
-                      '<property name="untouched">custom</property></object></property></object>')
-        source = opening + mass_a + tool + mass_b + '</property>' + panel + selections
-        for mode, fallback, survivors in [("delete-selected-mass", "mass A", mass_a + tool),
-                                          ("delete-all-masses", "protractor A", tool)]:
-            valid = opening + survivors + '</property>' + selections.replace("mass B", fallback)
-            original.write_text(source, encoding="utf-8")
-            exported.write_text(valid, encoding="utf-8")
-            corpus.verify_deletion_export_xml(original, exported, mode)
-            for invalid in [source, valid.replace("preserved", "lost"), valid.replace("custom", "lost"),
-                            valid.replace(f'>{fallback},null;', '>axes,null;'), valid.replace('</object>', panel + '</object>', 1)]:
-                exported.write_text(invalid, encoding="utf-8")
-                with self.subTest(mode=mode), self.assertRaises(ValueError):
-                    corpus.verify_deletion_export_xml(original, exported, mode)
-            for broken in [source.replace(panel, ''), source.replace('mass B,null;', 'missing,null;'),
-                           source.replace('type="string">mass B</property>', 'type="string"><object/></property>')]:
-                original.write_text(broken, encoding="utf-8")
-                with self.assertRaises(ValueError):
-                    corpus.verify_deletion_export_xml(original, exported, mode)
-
-    def test_plot_deletion_xml_oracle_rejects_stale_links_and_unrelated_changes(self):
-        source = corpus.CORPUS / "fixtures/plot-guests.trk"
-        exported = self.root / "plot-deletion.trk"
-        for mode, name in corpus.PLOT_DELETION_NAMES.items():
-            tree = ET.parse(source)
-            root = tree.getroot()
-            tracks = root.find("property[@name='tracks']")
-            for item in list(tracks):
-                if item.find("object/property[@name='name']").text == name:
-                    tracks.remove(item)
-            view = root.find(".//object[@class='org.opensourcephysics.cabrillo.tracker.PlotTView']")
-            owners = view.find("property[@name='track_views']")
-            if mode == "delete-plot-owner":
-                root.remove(root.find("property[@name='selectedtrack']"))
-                view.find("property[@name='selected_track']").text = "mass B"
-                owners.remove(list(owners)[0])
-            else:
-                for panel in owners.findall(".//object[@class='org.opensourcephysics.cabrillo.tracker.TrackPlottingPanel']"):
-                    guests = panel.find("property[@name='guests']")
-                    for guest in list(guests):
-                        if guest.text == name:
-                            guests.remove(guest)
-                    if len(guests) == 0:
-                        panel.remove(guests)
-                    else:
-                        for i, guest in enumerate(guests):
-                            guest.set("name", f"[{i}]")
-            tree.write(exported, encoding="utf-8")
-            corpus.verify_deletion_export_xml(source, exported, mode)
-            good = exported.read_text(encoding="utf-8")
-            invalids = [source.read_text(encoding="utf-8"), good.replace('>kg<', '>lost<')]
-            if mode == "delete-plot-owner":
-                invalids.append(good.replace('name="selected_track" type="string">mass B', 'name="selected_track" type="string">axes'))
-            else:
-                invalids.append(good.replace('name="x_var" type="string">t', 'name="x_var" type="string">x'))
-                invalids.append(good.replace('name="[0]" type="string">mass', 'name="[1]" type="string">mass'))
-            for invalid in invalids:
-                self.assertNotEqual(invalid, good)
-                exported.write_text(invalid, encoding="utf-8")
-                with self.subTest(mode=mode), self.assertRaises(ValueError):
-                    corpus.verify_deletion_export_xml(source, exported, mode)
-
-    def test_table_deletion_xml_oracle_preserves_surviving_groups_and_formats(self):
-        source = corpus.CORPUS / "fixtures/table-default-format-owners.trk"
-        exported = self.root / "table-deletion.trk"
-        for mode, removed in corpus.TABLE_DELETION_NAMES.items():
-            tree = ET.parse(source)
-            root = tree.getroot()
-            tracks = root.find("property[@name='tracks']")
-            for item in list(tracks):
-                if item.find("object/property[@name='name']").text in removed:
-                    tracks.remove(item)
-            table = root.find(".//object[@class='org.opensourcephysics.cabrillo.tracker.TableTView']")
-            for field in ["track_columns", "column_formats"]:
-                array = table.find(f"property[@name='{field}']")
-                for group in list(array):
-                    owner = group.find("property").text if field == "track_columns" else group.find("property/property").text
-                    if owner in removed:
-                        array.remove(group)
-                if len(array) == 0:
-                    table.remove(array)
-                else:
-                    for i, group in enumerate(array):
-                        group.set("name", f"[{i}]")
-            if "mass B" in removed:
-                root.remove(root.find("property[@name='selectedtrack']"))
-                selected = table.find("property[@name='selected_track']")
-                if mode == "delete-all-table-owners":
-                    table.remove(selected)
-                    empty_views = ET.tostring(root.find("property[@name='views']"), encoding="unicode")
-                    root.remove(root.find("property[@name='views']"))
-                else:
-                    selected.text = "mass A"
-            remaining = [name for name in ["mass A", "mass B", "mass C"] if name not in removed]
-            first = remaining[0] if remaining else "null"
-            a = "mass A" if "mass A" in remaining else first
-            b = "mass B" if "mass B" in remaining else first
-            root.find("property[@name='selected_track_views']").text = f"{a},{b};null,{a};null,null;null,null"
-            tree.write(exported, encoding="utf-8")
-            corpus.verify_deletion_export_xml(source, exported, mode)
-            good = exported.read_text(encoding="utf-8")
-            invalids = [source.read_text(encoding="utf-8"), good.replace('>kg<', '>lost<')]
-            if mode != "delete-all-table-owners":
-                invalids += [good.replace('type="string">x<', 'type="string">lost<'),
-                             good.replace('type="string">0<', 'type="string">9<')]
-            else:
-                before, after = good.rsplit("</object>", 1)
-                invalids.append(before + empty_views + "</object>" + after)
-            for invalid in invalids:
-                self.assertNotEqual(invalid, good)
-                exported.write_text(invalid, encoding="utf-8")
-                with self.subTest(mode=mode), self.assertRaises(ValueError):
-                    corpus.verify_deletion_export_xml(source, exported, mode)
-
-    def test_created_vector_oracle_requires_original_and_new_geometry_and_appearance(self):
+    def test_created_vector_oracle_requires_original_and_new_geometry(self):
         manifest = corpus.load_manifest()
         original = next(case for case in manifest["cases"] if case["id"] == "independent-vectors")
         baseline = copy.deepcopy(original)
         for empty in [False, True]:
-            expected, case = corpus.create_vector_roundtrip_expected(original, empty)
+            expected, case = corpus.create_vector_edit_expected(original, empty)
             self.assertEqual(expected["vectors"][-1]["samples"], [] if empty else [
                 {"frame": 1, "tail": [100, 120], "components": [4, -8]},
                 {"frame": 6, "tail": [200, 180], "components": [0, 0]},
@@ -2012,17 +1206,14 @@ class CorpusTests(unittest.TestCase):
                 vector = next((v for v in expected["vectors"] if v["name"] == identity["name"]), None)
                 calibrated = next((v for v in case["session_vector_data"] if v["name"] == identity["name"]), None)
                 tracks.append({**identity, "samples": [], "vector_samples": vector["samples"] if vector else [],
-                               "calibrated_vector_samples": copy.deepcopy(calibrated["samples"]) if calibrated else [],
-                               "appearance": copy.deepcopy(corpus.CREATED_VECTOR_APPEARANCE)})
+                               "calibrated_vector_samples": copy.deepcopy(calibrated["samples"]) if calibrated else []})
             before = {"tracks": tracks, "clip": expected["clip"], "coordinate_samples": expected["coordinate_samples"],
                       **corpus.session_units(case, expected)}
             report = {"reference_version": "6.3.5", "verification_level": "tracker_session_resave",
                       "view_preparation": "expand_visit_custom_tables_restore_selection",
                       "before": before, "after_save": copy.deepcopy(before), "after": copy.deepcopy(before)}
             corpus.validate_session(case, report, manifest, expected)
-            for field, value in [("name", "wrong"), ("vector_samples", [{"frame": 1, "tail": [101, 120], "components": [4, -8]}]),
-                                 ("appearance", {**corpus.CREATED_VECTOR_APPEARANCE, "visible": False}),
-                                 ("appearance", {**corpus.CREATED_VECTOR_APPEARANCE, "footprint": "Footprint.Diamond"})]:
+            for field, value in [("name", "wrong"), ("vector_samples", [{"frame": 1, "tail": [101, 120], "components": [4, -8]}])]:
                 invalid = copy.deepcopy(report)
                 for stage in ["before", "after_save", "after"]:
                     invalid[stage]["tracks"][-1][field] = value
@@ -2043,43 +1234,14 @@ class CorpusTests(unittest.TestCase):
                         corpus.validate_session(case, invalid, manifest, expected)
         self.assertEqual(original, baseline)
         with self.assertRaises(ValueError):
-            corpus.create_vector_roundtrip_expected({**original, "id": "wrong"})
+            corpus.create_vector_edit_expected({**original, "id": "wrong"})
 
-    def test_created_vector_xml_oracle_preserves_original_tracks_and_rejects_extra_keys(self):
-        case = next(case for case in corpus.load_manifest()["cases"] if case["id"] == "independent-vectors")
-        source = corpus.local_fixture_path(case).read_text(encoding="utf-8")
-        original, exported = self.root / "vector-creation-source.trk", self.root / "vector-creation-export.trk"
-        original.write_text(source, encoding="utf-8")
-        new = ('<property name="item" type="object"><object class="org.opensourcephysics.cabrillo.tracker.Vector">'
-               '<property name="name" type="string"><![CDATA[vecteur β & <C>]]></property>'
-               '<property name="color" type="object"><object class="java.awt.Color">'
-               '<property name="red" type="int">255</property><property name="green" type="int">0</property>'
-               '<property name="blue" type="int">255</property><property name="alpha" type="int">255</property></object></property>'
-               '<property name="footprint" type="string">Footprint.BoldArrow</property>'
-               '<property name="visible" type="boolean">true</property><property name="trail" type="boolean">true</property>'
-               '</object></property>')
-        point = source.rfind('</property>')
-        valid = source[:point] + new + source[point:]
-        exported.write_text(valid, encoding="utf-8")
-        corpus.verify_create_vector_export_xml(original, exported, True)
-        with self.assertRaises(ValueError):
-            corpus.verify_create_vector_export_xml(original, exported, False)
-        for old, replacement in [('>vector A<', '>lost original<'), ('<![CDATA[vecteur β & <C>]]>', '<![CDATA[wrong]]>'),
-                                 ('name="xcomponent" type="double">3.0', 'name="xcomponent" type="double">7.0'),
-                                 ('>Footprint.BoldArrow</property><property name="visible"', '>Footprint.Arrow</property><property name="visible"'),
-                                 ('<![CDATA[vecteur β & <C>]]></property>',
-                                  '<![CDATA[vecteur β & <C>]]></property><property name="keyFrames" type="array" class="[I"/>')]:
-            self.assertIn(old, valid)
-            exported.write_text(valid.replace(old, replacement, 1), encoding="utf-8")
-            with self.subTest(change=old), self.assertRaises(ValueError):
-                corpus.verify_create_vector_export_xml(original, exported, True)
-
-    def test_created_mass_expected_values_and_appearance_are_independent(self):
+    def test_created_mass_expected_values_are_independent(self):
         manifest = corpus.load_manifest()
         original = next(case for case in manifest["cases"] if case["id"] == "protractor")
         baseline = copy.deepcopy(original)
         for empty in [False, True]:
-            expected, case = corpus.create_mass_roundtrip_expected(original, empty)
+            expected, case = corpus.create_mass_edit_expected(original, empty)
             self.assertEqual(expected["point_masses"][-1]["mass"], 3)
             self.assertEqual([s["world"] for s in expected["point_masses"][-1]["samples"]],
                              [] if empty else [[10, 20], [20, 30], [40, 10]])
@@ -2092,8 +1254,7 @@ class CorpusTests(unittest.TestCase):
                 tracks.append({**identity, "mass": mass["mass"] if mass else None,
                                "samples": [{"frame": s["frame"], "points": [s["image"]], "world": s["world"]}
                                            for s in mass["samples"]] if mass else [],
-                               "key_frames": keys[i] if mass else None,
-                               "appearance": copy.deepcopy(corpus.CREATED_MASS_APPEARANCE)})
+                               "key_frames": keys[i] if mass else None})
             before = {"saved_views": copy.deepcopy(case["session_views"]), "name_references": copy.deepcopy(case["session_names"]),
                       "tracks": tracks, "clip": expected["clip"], "coordinate_samples": expected["coordinate_samples"],
                       **corpus.session_units(case, expected)}
@@ -2101,9 +1262,7 @@ class CorpusTests(unittest.TestCase):
                       "view_preparation": "expand_visit_custom_tables_restore_selection",
                       "before": before, "after_save": copy.deepcopy(before), "after": copy.deepcopy(before)}
             corpus.validate_session(case, report, manifest, expected, keys)
-            for field, value in [("mass", 1), ("name", "wrong"), ("key_frames", [2]),
-                                 ("appearance", {**corpus.CREATED_MASS_APPEARANCE, "visible": False}),
-                                 ("appearance", {**corpus.CREATED_MASS_APPEARANCE, "locked": True})]:
+            for field, value in [("mass", 1), ("name", "wrong"), ("key_frames", [2])]:
                 invalid = copy.deepcopy(report)
                 for stage in ["before", "after_save", "after"]:
                     invalid[stage]["tracks"][-1][field] = value
@@ -2111,137 +1270,30 @@ class CorpusTests(unittest.TestCase):
                     corpus.validate_session(case, invalid, manifest, expected, keys)
         self.assertEqual(original, baseline)
         with self.assertRaises(ValueError):
-            corpus.create_mass_roundtrip_expected({**original, "id": "wrong"})
-
-    def test_created_mass_xml_oracle_preserves_original_content_and_rejects_wrong_defaults(self):
-        source = ('<!-- keep --><object class="org.opensourcephysics.cabrillo.tracker.TrackerPanel">'
-                  '<property name="description" type="string">old words</property>'
-                  '<property name="tracks" type="collection" class="java.util.ArrayList"></property></object>')
-        new = ('<property name="item" type="object"><object class="org.opensourcephysics.cabrillo.tracker.PointMass">'
-               '<property name="mass" type="double">3.0</property><property name="name" type="string"><![CDATA[nouvelle β & <C>]]></property>'
-               '<property name="color" type="object"><object class="java.awt.Color">'
-               '<property name="red" type="int">255</property><property name="green" type="int">0</property>'
-               '<property name="blue" type="int">0</property><property name="alpha" type="int">255</property></object></property>'
-               '<property name="footprint" type="string">Footprint.Diamond</property>'
-               '<property name="visible" type="boolean">true</property><property name="trail" type="boolean">true</property>'
-               '</object></property>')
-        original, exported = self.root / "creation-source.trk", self.root / "creation-export.trk"
-        original.write_text(source, encoding="utf-8")
-        valid = source.replace('class="java.util.ArrayList">', 'class="java.util.ArrayList">' + new)
-        exported.write_text(valid, encoding="utf-8")
-        corpus.verify_create_mass_export_xml(original, exported, True)
-        with self.assertRaises(ValueError):
-            corpus.verify_create_mass_export_xml(original, exported, False)
-        for old, replacement in [('old words', 'lost words'), ('<!-- keep -->', ''), ('>3.0</property>', '>1.0</property>'),
-                                 ('name="visible" type="boolean">true', 'name="visible" type="boolean">false'),
-                                 ('<property name="item"', new + '<property name="item"')]:
-            exported.write_text(valid.replace(old, replacement, 1), encoding="utf-8")
-            with self.subTest(change=old), self.assertRaises(ValueError):
-                corpus.verify_create_mass_export_xml(original, exported, True)
-
-    def test_created_track_fixpoint_compares_modeled_properties_with_trackers_resave(self):
-        def document(mass="3.0", extra="", order=("mass", "name")):
-            fields = {"mass": '<property name="mass" type="double">' + mass + '</property>',
-                      "name": '<property name="name" type="string"><![CDATA[nouvelle β & <C>]]></property>'}
-            return ('<object class="org.opensourcephysics.cabrillo.tracker.TrackerPanel">'
-                    '<property name="tracks" type="collection" class="java.util.ArrayList"><property name="item" type="object">'
-                    '<object class="org.opensourcephysics.cabrillo.tracker.PointMass">' + "".join(fields[key] for key in order) +
-                    '<property name="color" type="object"><object class="java.awt.Color"><property name="red" type="int">255</property>'
-                    '</object></property><property name="footprint" type="string">Footprint.Diamond</property>'
-                    '<property name="visible" type="boolean">true</property><property name="trail" type="boolean">true</property>'
-                    + extra + '</object></property></property></object>')
-        exported, resaved = self.root / "created.trk", self.root / "resaved.trk"
-        exported.write_text(document(), encoding="utf-8")
-        mode = corpus.CREATED_TRACK_MODES["create-mass"]
-        # Tracker's extra state (velocity footprints, its own frame arrays) is outside the modeled properties.
-        resaved.write_text(document(extra='<property name="velocity_footprint" type="string">x</property>'), encoding="utf-8")
-        corpus.verify_created_track_fixpoint(exported, resaved, mode)
-        for changed in [document(mass="3"), document(order=("name", "mass"))]:
-            resaved.write_text(changed, encoding="utf-8")
-            with self.subTest(changed=changed), self.assertRaises(ValueError):
-                corpus.verify_created_track_fixpoint(exported, resaved, mode)
-
-    def test_rename_oracle_preserves_unrelated_text_and_every_selection(self):
-        def source(first="mass A", second="mass B", selected="mass B"):
-            return f"""<object class='org.opensourcephysics.cabrillo.tracker.TrackerPanel'>
-<property name='description' type='string'>mass A and mass B stay in this note</property>
-<property name='tracks' type='collection' class='java.util.ArrayList'>
-<property name='item' type='object'><object class='org.opensourcephysics.cabrillo.tracker.PointMass'>
-<property name='name' type='string'><![CDATA[{first}]]></property></object></property>
-<property name='item' type='object'><object class='org.opensourcephysics.cabrillo.tracker.PointMass'>
-<property name='name' type='string'><![CDATA[{second}]]></property></object></property></property>
-<property name='selectedtrack' type='string'><![CDATA[{selected}]]></property>
-<property name='selected_track_views' type='string'><![CDATA[{selected},null;null,{selected};null,null;null,null]]></property>
-<property name='views' type='array'><property name='[1]' type='object'>
-<object class='org.opensourcephysics.cabrillo.tracker.TableTView'>
-<property name='selected_track' type='string'><![CDATA[{selected}]]></property>
-<property name='track_columns' type='array'><property name='[0]' type='array' class='[Ljava.lang.String;'>
-<property name='[0]' type='string'><![CDATA[{selected}]]></property>
-<property name='[1]' type='string'>mass B</property></property></property>
-</object></property></property></object>"""
-        original = self.root / "original-name.trk"
-        exported = self.root / "exported-name.trk"
-        original.write_text(source(), encoding="utf-8")
-        for mode in ["name", "unselected-name"]:
-            text = source(second=corpus.RENAME_LABEL, selected=corpus.RENAME_LABEL) if mode == "name" else source(first=corpus.RENAME_LABEL)
-            exported.write_text(text, encoding="utf-8")
-            corpus.verify_rename_export_xml(original, exported, mode)
-            for before, after in [("mass A and mass B stay", "renamed words stay"),
-                                  (">mass B</property>", ">wrong label</property>"),
-                                  (";null,null;null,null", ";null,wrong;null,null"),
-                                  ("<property name='selectedtrack'", "<property name='wrong_selection'"),
-                                  ("</object>", "<property name='unexpected' type='string'>new</property></object>")]:
-                exported.write_text(text.replace(before, after, 1), encoding="utf-8")
-                with self.subTest(mode=mode, change=before), self.assertRaises(ValueError):
-                    corpus.verify_rename_export_xml(original, exported, mode)
+            corpus.create_mass_edit_expected({**original, "id": "wrong"})
 
     def test_rename_expectations_use_original_identity_and_independent_baseline(self):
         manifest = corpus.load_manifest()
         case = next(case for case in manifest["cases"] if case["id"] == "protractor")
         original = copy.deepcopy(case)
-        expected, selected = corpus.rename_roundtrip_expected(case, "name")
+        expected, selected = corpus.rename_edit_expected(case, "name")
         self.assertEqual(expected["point_masses"][1]["name"], "élève β & <B>")
         self.assertEqual(selected["session_names"]["selected_track"], "élève β & <B>")
         self.assertEqual(selected["session_names"]["view_tracks"][1], [None, "élève β & <B>"])
         self.assertEqual(selected["session_views"]["tables"][0]["selected_track"], "élève β & <B>")
         self.assertEqual(selected["session_views"]["tables"][0]["track_columns"], [["protractor A", "t", "θ"]])
-        expected, unselected = corpus.rename_roundtrip_expected(case, "unselected-name")
+        expected, unselected = corpus.rename_edit_expected(case, "unselected-name")
         self.assertEqual(expected["point_masses"][0]["name"], "élève β & <B>")
         self.assertEqual(unselected["session_names"], case["session_names"])
         self.assertEqual(case, original)
         with self.assertRaises(ValueError):
-            corpus.rename_roundtrip_expected({**case, "id": "other"}, "name")
+            corpus.rename_edit_expected({**case, "id": "other"}, "name")
         with self.assertRaises(ValueError):
-            corpus.rename_roundtrip_expected(case, "wrong")
+            corpus.rename_edit_expected(case, "wrong")
 
-    def test_vector_rename_oracle_preserves_geometry_null_extent_and_notes(self):
-        manifest = corpus.load_manifest()
-        case = next(case for case in manifest["cases"] if case["id"] == "independent-vectors")
-        source = corpus.local_fixture_path(case).read_text(encoding="utf-8")
-        before, after = source.rsplit("</object>", 1)
-        source = (before + '<property name="selectedtrack" type="string">vector B</property>\n'
-                  '<property name="selected_track_views" type="string">vector B,null;null,vector B;null,null;null,null</property>\n'
-                  '<property name="description" type="string">vector A and vector B stay in this note</property>\n</object>' + after)
-        original, exported = self.root / "vector-name-source.trk", self.root / "vector-name-export.trk"
-        original.write_text(source, encoding="utf-8")
-        text = source.replace('name="name" type="string">vector B</property>',
-                              'name="name" type="string"><![CDATA[' + corpus.RENAME_LABEL + ']]></property>')
-        text = text.replace('name="selectedtrack" type="string">vector B</property>',
-                            'name="selectedtrack" type="string"><![CDATA[' + corpus.RENAME_LABEL + ']]></property>')
-        packed = corpus.RENAME_LABEL + ',null;null,' + corpus.RENAME_LABEL + ';null,null;null,null'
-        text = text.replace('name="selected_track_views" type="string">vector B,null;null,vector B;null,null;null,null</property>',
-                            'name="selected_track_views" type="string"><![CDATA[' + packed + ']]></property>')
-        exported.write_text(text, encoding="utf-8")
-        corpus.verify_rename_export_xml(original, exported, "vector-name")
-        for old, new in [('type="object">null', 'type="object"></property><property name="extra" type="object">null'),
-                         ('vector A and vector B stay', 'replaced text'),
-                         ('name="xcomponent" type="double">3.0', 'name="xcomponent" type="double">4.0'),
-                         (';null,null;null,null', ';null,wrong;null,null')]:
-            self.assertIn(old, text)
-            exported.write_text(text.replace(old, new, 1), encoding="utf-8")
-            with self.subTest(change=old), self.assertRaises(ValueError):
-                corpus.verify_rename_export_xml(original, exported, "vector-name")
-        expected, updated = corpus.rename_roundtrip_expected(case, "vector-name")
+    def test_vector_rename_changes_only_the_name_and_its_selections(self):
+        case = next(case for case in corpus.load_manifest()["cases"] if case["id"] == "independent-vectors")
+        expected, updated = corpus.rename_edit_expected(case, "vector-name")
         baseline = json.loads(corpus.expected_path(case).read_text(encoding="utf-8"))["project"]
         self.assertEqual(expected["vectors"][1]["name"], "élève β & <B>")
         self.assertEqual(expected["vectors"][1]["samples"], baseline["vectors"][1]["samples"])
@@ -2249,37 +1301,11 @@ class CorpusTests(unittest.TestCase):
         self.assertEqual(updated["session_names"]["view_tracks"][0], ["élève β & <B>", None])
         self.assertNotIn("session_names", case)
 
-    def test_plot_rename_oracle_changes_only_the_owner_or_ordered_guests(self):
-        manifest = corpus.load_manifest()
-        case = next(case for case in manifest["cases"] if case["id"] == "plot-guests")
-        source = corpus.local_fixture_path(case).read_text(encoding="utf-8")
-        before, after = source.rsplit("</object>", 1)
-        source = before + '<property name="description" type="string">mass B</property>\n</object>' + after
-        original, exported = self.root / "plot-source.trk", self.root / "plot-export.trk"
-        original.write_text(source, encoding="utf-8")
-        for mode in ["plot-owner-name", "plot-guest-name"]:
-            old = "mass A" if mode == "plot-owner-name" else "mass B"
-            fields = ["name", "selectedtrack", "selected_track", "track"] if mode == "plot-owner-name" else ["name", "[0]", "[1]"]
-            text = source
-            for field in fields:
-                text = text.replace(f'name="{field}" type="string">{old}</property>',
-                                    f'name="{field}" type="string"><![CDATA[{corpus.RENAME_LABEL}]]></property>')
-            exported.write_text(text, encoding="utf-8")
-            corpus.verify_rename_export_xml(original, exported, mode)
-            for old_text, new_text in [('name="description" type="string">mass B', 'name="description" type="string">changed'),
-                                       ('name="x_var" type="string">t', 'name="x_var" type="string">wrong'),
-                                       ('name="guests" type="array"', 'name="lost_guests" type="array"'),
-                                       ('name="[0]" type="string">mass C', 'name="[0]" type="string">wrong')]:
-                self.assertIn(old_text, text)
-                exported.write_text(text.replace(old_text, new_text, 1), encoding="utf-8")
-                with self.subTest(mode=mode, change=old_text), self.assertRaises(ValueError):
-                    corpus.verify_rename_export_xml(original, exported, mode)
-
     def test_plot_rename_requires_independent_live_owner_guest_order_and_selection(self):
         manifest = corpus.load_manifest()
         case = next(case for case in manifest["cases"] if case["id"] == "plot-guests")
         for mode in ["plot-owner-name", "plot-guest-name"]:
-            expected, updated = corpus.rename_roundtrip_expected(case, mode)
+            expected, updated = corpus.rename_edit_expected(case, mode)
             tracks = []
             for identity in updated["session_tracks"]:
                 mass = next((mass for mass in expected["point_masses"] if mass["name"] == identity["name"]), None)
@@ -2315,36 +1341,16 @@ class CorpusTests(unittest.TestCase):
                     with self.subTest(mode=mode, path=path, states=states), self.assertRaises(ValueError):
                         corpus.validate_session(updated, invalid, manifest, expected)
 
-    def test_center_member_rename_preserves_complete_source_and_independent_physics(self):
+    def test_center_member_rename_keeps_independent_physics(self):
         manifest = corpus.load_manifest()
         case = next(case for case in manifest["cases"] if case["id"] == "center-of-mass")
         baseline = copy.deepcopy(case)
-        expected, updated = corpus.rename_roundtrip_expected(case, "center-member-name")
+        expected, updated = corpus.rename_edit_expected(case, "center-member-name")
         self.assertEqual(case, baseline)
         center = updated["session_centers"][0]
         self.assertEqual(center["members"], [corpus.RENAME_LABEL, "mass B"])
         self.assertEqual(center["mass"], 5.0)
         self.assertEqual(center["samples"], case["session_centers"][0]["samples"])
-        source = corpus.local_fixture_path(case).read_text(encoding="utf-8")
-        before, after = source.rsplit("</object>", 1)
-        source = before + '<property name="description" type="string">mass A</property>\n</object>' + after
-        text = source
-        for field in ["name", "item"]:
-            text = text.replace(f'name="{field}" type="string">mass A</property>',
-                                f'name="{field}" type="string"><![CDATA[{corpus.RENAME_LABEL}]]></property>')
-        original, exported = self.root / "center-source.trk", self.root / "center-export.trk"
-        original.write_text(source, encoding="utf-8")
-        exported.write_text(text, encoding="utf-8")
-        corpus.verify_rename_export_xml(original, exported, "center-member-name")
-        for old, new in [('name="description" type="string">mass A', 'name="description" type="string">changed'),
-                         ('name="mass" type="double">5.0', 'name="mass" type="double">4.0'),
-                         ('name="item" type="string">mass B', 'name="item" type="string">wrong'),
-                         ('name="selectedtrack" type="string">center', 'name="selectedtrack" type="string">mass B')]:
-            self.assertIn(old, text)
-            exported.write_text(text.replace(old, new, 1), encoding="utf-8")
-            with self.subTest(change=old), self.assertRaises(ValueError):
-                corpus.verify_rename_export_xml(original, exported, "center-member-name")
-
         tracks = []
         for identity in updated["session_tracks"]:
             mass = next((mass for mass in expected["point_masses"] if mass["name"] == identity["name"]), None)
@@ -2377,28 +1383,9 @@ class CorpusTests(unittest.TestCase):
         manifest = corpus.load_manifest()
         case = next(case for case in manifest["cases"] if case["id"] == "attachments")
         original_case = copy.deepcopy(case)
-        source = corpus.local_fixture_path(case).read_text(encoding="utf-8")
-        before, after = source.rsplit("</object>", 1)
-        source = before + '<property name="description" type="string">mass A and mass B</property>\n</object>' + after
-        original, exported = self.root / "attachment-source.trk", self.root / "attachment-export.trk"
-        original.write_text(source, encoding="utf-8")
         for mode in ["attachment-first-name", "attachment-last-name"]:
             old = "mass A" if mode == "attachment-first-name" else "mass B"
-            text = source
-            for field in ["name", "[0]", "[1]"]:
-                text = text.replace(f'name="{field}" type="string">{old}</property>',
-                                    f'name="{field}" type="string"><![CDATA[{corpus.RENAME_LABEL}]]></property>')
-            exported.write_text(text, encoding="utf-8")
-            corpus.verify_rename_export_xml(original, exported, mode)
-            for old_text, new_text in [('name="description" type="string">mass A', 'name="description" type="string">changed'),
-                                       ('name="[1]" type="object">null', 'name="[1]" type="string">mass A'),
-                                       ('name="x1" type="double">100.0', 'name="x1" type="double">99.0'),
-                                       ('name="worldlengths"', 'name="lost_lengths"')]:
-                self.assertIn(old_text, text)
-                exported.write_text(text.replace(old_text, new_text, 1), encoding="utf-8")
-                with self.subTest(mode=mode, change=old_text), self.assertRaises(ValueError):
-                    corpus.verify_rename_export_xml(original, exported, mode)
-            expected, updated = corpus.rename_roundtrip_expected(case, mode)
+            expected, updated = corpus.rename_edit_expected(case, mode)
             for before_tape, after_tape in zip(case["session_attachments"], updated["session_attachments"]):
                 self.assertEqual(after_tape["samples"], before_tape["samples"])
                 self.assertEqual(after_tape["targets"], [corpus.RENAME_LABEL if name == old else name for name in before_tape["targets"]])
@@ -2434,30 +1421,9 @@ class CorpusTests(unittest.TestCase):
         self.assertEqual(case, original_case)
 
     def test_model_booster_rename_changes_only_the_label_and_booster_reference(self):
-        manifest = corpus.load_manifest()
-        case = next(case for case in manifest["cases"] if case["id"] == "model-dependencies")
+        case = next(case for case in corpus.load_manifest()["cases"] if case["id"] == "model-dependencies")
         baseline = copy.deepcopy(case)
-        source = corpus.local_fixture_path(case).read_text(encoding="utf-8")
-        before, after = source.rsplit("</object>", 1)
-        source = before + '<property name="description" type="string">mass A</property>\n</object>' + after
-        original, exported = self.root / "model-source.trk", self.root / "model-export.trk"
-        original.write_text(source, encoding="utf-8")
-        text = source
-        for field in ["name", "booster"]:
-            text = text.replace(f'name="{field}" type="string">mass A</property>',
-                                f'name="{field}" type="string"><![CDATA[{corpus.RENAME_LABEL}]]></property>')
-        exported.write_text(text, encoding="utf-8")
-        corpus.verify_rename_export_xml(original, exported, "model-booster-name")
-        for old, new in [('name="description" type="string">mass A', 'name="description" type="string">changed'),
-                         ('name="function" type="string">100', 'name="function" type="string">0'),
-                         ('name="expression" type="string">0', 'name="expression" type="string">1'),
-                         ('name="[1]" type="string">particle B', 'name="[1]" type="string">particle A'),
-                         ('name="selectedtrack" type="string">system', 'name="selectedtrack" type="string">mass A')]:
-            self.assertIn(old, text)
-            exported.write_text(text.replace(old, new, 1), encoding="utf-8")
-            with self.subTest(change=old), self.assertRaises(ValueError):
-                corpus.verify_rename_export_xml(original, exported, "model-booster-name")
-        expected, updated = corpus.rename_roundtrip_expected(case, "model-booster-name")
+        expected, updated = corpus.rename_edit_expected(case, "model-booster-name")
         self.assertEqual(expected["point_masses"][0]["name"], corpus.RENAME_LABEL)
         self.assertEqual(updated["session_models"][1]["booster"], corpus.RENAME_LABEL)
         self.assertEqual(updated["session_models"][1]["samples"], case["session_models"][1]["samples"])
@@ -2606,7 +1572,7 @@ class CorpusTests(unittest.TestCase):
                  "view_preparation": "expand_visit_custom_tables_restore_selection",
                  "before": before, "after_save": copy.deepcopy(before), "after": copy.deepcopy(before)}
         corpus.validate_session(case, valid, manifest)
-        edited_expected = corpus.mass_roundtrip_expected(case)
+        edited_expected = corpus.mass_edit_expected(case)
         edited = copy.deepcopy(valid)
         for key in ["before", "after_save", "after"]:
             edited[key]["tracks"][1]["mass"] *= 2.5
@@ -2842,7 +1808,7 @@ class CorpusTests(unittest.TestCase):
         original = copy.deepcopy(case)
         for renamed in [False, True]:
             if renamed:
-                expected, case = corpus.rename_roundtrip_expected(original, "model-booster-name")
+                expected, case = corpus.rename_edit_expected(original, "model-booster-name")
             tracks = []
             for identity in case["session_tracks"]:
                 mass = next((mass for mass in expected["point_masses"] if mass["name"] == identity["name"]), None)
@@ -2930,7 +1896,7 @@ class CorpusTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             corpus.validate_session(case, invalid, manifest)
 
-    def test_known_sum_defect_is_explicit_and_never_roundtrip_acceptance(self):
+    def test_known_sum_defect_is_explicit_and_never_accepted(self):
         manifest = corpus.load_manifest()
         case = next(case for case in manifest["cases"] if case["id"] == "vector-sum")
         expected = json.loads(corpus.expected_path(case).read_text(encoding="utf-8"))["project"]
@@ -2995,7 +1961,7 @@ class CorpusTests(unittest.TestCase):
             case = next(case for case in manifest["cases"] if case["id"] == f"mixed-calibration-{flags}")
             corpus.verify_file(corpus.local_fixture_path(case), case)
             for edited in [False, True]:
-                expected = (corpus.mixed_calibration_roundtrip_expected(case) if edited else
+                expected = (corpus.mixed_calibration_edit_expected(case) if edited else
                             json.loads(corpus.expected_path(case).read_text(encoding="utf-8"))["project"])
                 calibration = corpus.mixed_calibration_expected(case, edited)
                 mass = expected["point_masses"][0]
@@ -3033,38 +1999,6 @@ class CorpusTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 corpus.mixed_calibration_expected(invalid)
 
-    def test_partly_fixed_xml_comparison_rejects_unrequested_changes(self):
-        manifest = corpus.load_manifest()
-        for flags in range(1, 7):
-            case = next(case for case in manifest["cases"] if case["id"] == f"mixed-calibration-{flags}")
-            source = corpus.local_fixture_path(case)
-            tree = ET.parse(source)
-            coords = tree.find("property[@name='coords']/object")
-            data = coords.find("property[@name='framedata']")
-            entries = {int(entry.attrib["name"][1:-1]): entry for entry in data}
-            for key in corpus.mixed_calibration_expected(case, True, normalized=False)["keys"]:
-                number = key["frame"]
-                added_key = number not in entries
-                if added_key:
-                    entry = copy.deepcopy(entries[0]); entry.set("name", f"[{number}]")
-                    data.insert(1, entry); entries[number] = entry
-                obj = entries[number].find("object")
-                values = key["origin"] + [key["angle"]] + key["scale"]
-                nodes = [obj.find(f"property[@name='{name}']") for name in ["xorigin", "yorigin", "angle", "xscale", "yscale"]]
-                if added_key or [float(node.text) for node in nodes] != values:
-                    for node, value in zip(nodes, values):
-                        node.text = corpus.java_double(value)
-            exported = self.root / "mixed.trk"
-            tree.write(exported, encoding="utf-8", xml_declaration=True)
-            corpus.verify_mixed_calibration_export_xml(case, source, exported)
-            for xpath in ["property[@name='length_unit']", "property[@name='coords']/object/property[@name='fixedorigin']",
-                          "property[@name='coords']/object/property[@name='framedata']/property/object/property[@name='angle']"]:
-                invalid = copy.deepcopy(tree)
-                invalid.find(xpath).text = "wrong"
-                invalid.write(exported, encoding="utf-8", xml_declaration=True)
-                with self.subTest(flags=flags, field=xpath), self.assertRaises(ValueError):
-                    corpus.verify_mixed_calibration_export_xml(case, source, exported)
-
     def test_session_checks_reject_non_linux_hosts(self):
         with patch.object(corpus.sys, "platform", "win32"), self.assertRaisesRegex(ValueError, "Linux"):
             corpus.check_sessions({}, self.root, "java")
@@ -3095,38 +2029,16 @@ class CorpusTests(unittest.TestCase):
             with self.subTest(frame=mass["samples"][index]["frame"]), self.assertRaises(ValueError):
                 corpus.validate_session(case, invalid, manifest)
 
-    def test_keyed_calibration_export_preserves_other_keys_and_recorded_marks(self):
+    def test_edited_keyed_calibration_gives_independent_world_coordinates(self):
         case = next(case for case in corpus.load_manifest()["cases"] if case["id"] == "keyed-calibration")
-        original = corpus.local_fixture_path(case)
-        xml = original.read_text(encoding="utf-8")
-        edited = xml
-        for name, before, after in [("xorigin", "100.0", "120.0"), ("yorigin", "120.0", "140.0"),
-                                   ("angle", "90.0", "0.0"), ("xscale", "4.0", "8.0"), ("yscale", "8.0", "16.0")]:
-            edited = edited.replace(f'name="{name}" type="double">{before}<', f'name="{name}" type="double">{after}<', 1)
-        added = ('<property name="[3]" type="object">'
-                 '<object class="org.opensourcephysics.media.core.ImageCoordSystem$FrameData">'
-                 '<property name="xorigin" type="double">80.0</property><property name="yorigin" type="double">90.0</property>'
-                 '<property name="angle" type="double">-90.0</property><property name="xscale" type="double">2.0</property>'
-                 '<property name="yscale" type="double">4.0</property></object></property>\n')
-        pos = edited.index('<property name="[4]"')
-        edited = edited[:pos] + added + edited[pos:]
-        output = self.root / "keyed.trk"
-        output.write_text(edited, encoding="utf-8")
-        corpus.verify_keyed_calibration_export_xml(original, output)
-        for invalid in [xml, edited.replace('name="[3]"', 'name="[2]"', 1),
-                        edited.replace('name="xorigin" type="double">110.0', 'name="xorigin" type="double">111'),
-                        edited.replace('name="x" type="double">10.0', 'name="x" type="double">11', 1)]:
-            output.write_text(invalid, encoding="utf-8")
-            with self.assertRaises(ValueError):
-                corpus.verify_keyed_calibration_export_xml(original, output)
-        expected = corpus.keyed_calibration_roundtrip_expected(case)
+        expected = corpus.keyed_calibration_edit_expected(case)
         self.assertEqual([s["world"] for s in expected["point_masses"][0]["samples"]],
                          [[-155, 55], [-17.5, -35], [-13.75, 7.5], [-13.75, 7.5], [-13.75, -50]])
 
     def test_keyed_session_rejects_consistently_wrong_calibration_even_when_sample_positions_match(self):
         manifest = corpus.load_manifest()
         case = next(case for case in manifest["cases"] if case["id"] == "keyed-calibration")
-        expected = corpus.keyed_calibration_roundtrip_expected(case)
+        expected = corpus.keyed_calibration_edit_expected(case)
         mass = expected["point_masses"][0]
         calibration = corpus.keyed_calibration_expected(edited=True)
         before = {"tracks": [{**case["session_tracks"][0]}, {**case["session_tracks"][1], "mass": mass["mass"],
@@ -3166,18 +2078,6 @@ class CorpusTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid corpus artifact"):
             corpus.load_manifest(path)
 
-    def test_snapping_oracle_requires_the_actual_tracker_geometry_change(self):
-        manifest = corpus.load_manifest()
-        case = next(case for case in manifest["cases"] if case["id"] == "independent-vectors")
-        for mode, track, before, after in [("snap-origin", 0, [321.0, 240.0], [320.0, 240.0]),
-                                           ("snap-vector", 1, [14.0, 16.0], [13.0, 16.0])]:
-            expected = corpus.snapping_roundtrip_expected(case, mode)
-            self.assertEqual(expected["vectors"][track]["samples"][0]["tail"], after)
-            wrong = copy.deepcopy(expected)
-            wrong["vectors"][track]["samples"][0]["tail"] = before
-            with self.assertRaises(ValueError):
-                corpus.compare(expected, wrong, manifest["tolerance"])
-
     def test_vector_session_requires_loaded_tails_components_and_frames(self):
         manifest = corpus.load_manifest()
         case = next(case for case in manifest["cases"] if case["id"] == "independent-vectors")
@@ -3206,30 +2106,23 @@ class CorpusTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 corpus.validate_session(case, invalid, manifest)
 
-    def test_time_unit_export_preserves_timing_measurements_and_unknown_content(self):
-        original, exported = self.root / "time-source.trk", self.root / "time-export.trk"
-        xml = ('<object><property name="starttime" type="double">-500.0</property>'
-               '<property name="delta_t" type="double">100.0</property><!-- keep --></object>')
-        original.write_text(xml, encoding="utf-8")
-        field = '<property name="time_unit" type="string"><![CDATA[' + corpus.TIME_UNIT_LABEL + ']]></property>'
-        edited = xml.replace('</object>', field + '</object>')
-        exported.write_text(edited, encoding="utf-8")
-        corpus.verify_time_unit_export_xml(original, exported)
-        for invalid in [xml, edited.replace(corpus.TIME_UNIT_LABEL, "s"), edited.replace('>100.0<', '>1.0<'),
-                        edited.replace('>-500.0<', '>0.0<'), edited.replace('<!-- keep -->', '')]:
-            exported.write_text(invalid, encoding="utf-8")
-            with self.assertRaises(ValueError):
-                corpus.verify_time_unit_export_xml(original, exported)
-        case = next(case for case in corpus.load_manifest()["cases"] if case["id"] == "protractor")
+    def test_unit_edits_change_only_the_unit(self):
+        cases = {case["id"]: case for case in corpus.load_manifest()["cases"]}
+        case = cases["protractor"]
         baseline = json.loads(corpus.expected_path(case).read_text(encoding="utf-8"))["project"]
-        self.assertEqual(corpus.time_unit_roundtrip_expected(case), {**baseline, "time_unit": corpus.TIME_UNIT_LABEL})
+        self.assertEqual(corpus.time_unit_edit_expected(case), {**baseline, "time_unit": corpus.TIME_UNIT_LABEL})
+        self.assertEqual(corpus.mass_unit_edit_expected(case), {**baseline, "mass_unit": "g"})
+        vectors = cases["independent-vectors"]
+        expected = corpus.length_unit_edit_expected(vectors)
+        self.assertEqual(expected["length_unit"], "\u00b5m")
+        self.assertEqual(expected["coordinate_samples"], corpus.vector_edit_expected(vectors)["coordinate_samples"])
 
     def test_time_unit_session_requires_independent_label_and_unscaled_times(self):
         manifest = corpus.load_manifest()
         original = next(case for case in manifest["cases"] if case["id"] == "protractor")
         times = [{"frame": 0, "time_ms": 0.0}, {"frame": 9, "time_ms": 900.0}]
         case = {**original, "session_time_samples": times}
-        expected = corpus.time_unit_roundtrip_expected(case)
+        expected = corpus.time_unit_edit_expected(case)
         tracks = []
         for identity in case["session_tracks"]:
             mass = next((m for m in expected["point_masses"] if m["name"] == identity["name"]), None)
@@ -3251,36 +2144,11 @@ class CorpusTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 corpus.validate_session(case, invalid, manifest, expected)
 
-    def test_clip_timing_xml_oracle_preserves_unrelated_playback_and_content(self):
-        original, exported = self.root / "timing-source.trk", self.root / "timing-export.trk"
-        xml = ('<object><object class="org.opensourcephysics.media.core.VideoClip">'
-               '<property name="startframe" type="int">0</property><property name="stepsize" type="int">1</property>'
-               '<property name="stepcount" type="int">10</property><property name="starttime" type="double">0.0</property></object>'
-               '<object class="org.opensourcephysics.media.core.StepperClipControl">'
-               '<property name="rate" type="double">1.25</property><property name="frame" type="int">0</property>'
-               '<property name="delta_t" type="double">100.0</property></object><!-- keep --></object>')
-        original.write_text(xml, encoding="utf-8")
-        for ranged in [False, True]:
-            edited = xml.replace('>0.0<', '>-500.0<').replace('>100.0<', '>250.0<')
-            if ranged:
-                edited = edited.replace('name="startframe" type="int">0<', 'name="startframe" type="int">2<')
-                edited = edited.replace('name="stepsize" type="int">1<', 'name="stepsize" type="int">2<')
-                edited = edited.replace('name="stepcount" type="int">10<', 'name="stepcount" type="int">4<')
-            exported.write_text(edited, encoding="utf-8")
-            corpus.verify_clip_timing_export_xml(original, exported, ranged)
-            for invalid in [xml, edited.replace('>250.0<', '>500.0<'), edited.replace('>-500.0<', '>0.0<'),
-                            edited.replace('>1.25<', '>1<'), edited.replace('<!-- keep -->', ''),
-                            edited.replace('name="frame" type="int">0<', 'name="frame" type="int">2<')]:
-                with self.subTest(ranged=ranged, invalid=invalid):
-                    exported.write_text(invalid, encoding="utf-8")
-                    with self.assertRaises(ValueError):
-                        corpus.verify_clip_timing_export_xml(original, exported, ranged)
-
-    def test_clip_timing_requires_independent_live_and_native_intervals_and_times(self):
+    def test_clip_timing_requires_independent_intervals_and_times(self):
         manifest = corpus.load_manifest()
         original = next(case for case in manifest["cases"] if case["id"] == "protractor")
         for ranged in [False, True]:
-            expected = corpus.clip_timing_roundtrip_expected(original, ranged)
+            expected = corpus.clip_timing_edit_expected(original, ranged)
             timing = corpus.clip_timing_expected(ranged)
             case = {**original, "session_frame_duration_ms": 250.0, "session_time_samples": timing["time_samples"]}
             tracks = []
@@ -3305,119 +2173,27 @@ class CorpusTests(unittest.TestCase):
                     invalid[stage][field] = value
                 with self.subTest(ranged=ranged, field=field), self.assertRaises(ValueError):
                     corpus.validate_session(case, invalid, manifest, expected)
-            output = self.root / "native-timing.json"
-            output.write_text(json.dumps(timing), encoding="utf-8")
-            with patch.object(corpus, "run") as run:
-                corpus.check_native_clip_timing("probe", self.root / "input.trk", output, manifest["tolerance"], ranged)
-                self.assertEqual(run.call_args.args[0][1], "--timing")
-                for field, value in mutations:
-                    output.write_text(json.dumps({**timing, field: value}), encoding="utf-8")
-                    with self.assertRaises(ValueError):
-                        corpus.check_native_clip_timing("probe", self.root / "input.trk", output, manifest["tolerance"], ranged)
 
-    def test_mass_unit_export_preserves_mass_values_and_unknown_content(self):
-        original = self.root / "original.trk"
-        exported = self.root / "mass-unit.trk"
-        xml = ('<object><property name="mass_unit" type="string">kg</property>'
-               '<property name="mass" type="double">2.5</property><!-- keep --></object>')
-        original.write_text(xml, encoding="utf-8")
-        edited = xml.replace('>kg<', '><![CDATA[g]]><')
-        exported.write_text(edited, encoding="utf-8")
-        corpus.verify_mass_unit_export_xml(original, exported)
-        for invalid in [xml, edited.replace('[g]', '[kg]'), edited.replace('>2.5<', '>3.5<'), edited.replace('<!-- keep -->', '')]:
-            exported.write_text(invalid, encoding="utf-8")
-            with self.assertRaises(ValueError):
-                corpus.verify_mass_unit_export_xml(original, exported)
-        case = next(case for case in corpus.load_manifest()["cases"] if case["id"] == "protractor")
-        expected = corpus.mass_unit_roundtrip_expected(case)
-        original_project = json.loads(corpus.expected_path(case).read_text(encoding="utf-8"))["project"]
-        self.assertEqual(expected, {**original_project, "mass_unit": "g"})
-
-    def test_length_unit_export_preserves_calibration_and_geometry(self):
+    def test_edited_fixed_calibration_gives_independent_world_coordinates(self):
         case = next(case for case in corpus.load_manifest()["cases"] if case["id"] == "independent-vectors")
-        original = corpus.local_fixture_path(case)
-        exported = self.root / "unit.trk"
-        xml = original.read_text(encoding="utf-8")
-        pos = xml.rfind("</object>")
-        edited = xml[:pos] + '<property name="length_unit" type="string"><![CDATA[\u00b5m]]></property>' + xml[pos:]
-        exported.write_text(edited, encoding="utf-8")
-        corpus.verify_length_unit_export_xml(original, exported)
-        for invalid in [xml, edited.replace('\u00b5m', 'm'),
-                        edited.replace('name="xscale" type="double">2.0', 'name="xscale" type="double">3.0'),
-                        edited.replace('name="xtail" type="double">10.0', 'name="xtail" type="double">11.0')]:
-            exported.write_text(invalid, encoding="utf-8")
-            with self.assertRaises(ValueError):
-                corpus.verify_length_unit_export_xml(original, exported)
-        expected = corpus.length_unit_roundtrip_expected(case)
-        self.assertEqual(expected["length_unit"], "\u00b5m")
-        self.assertEqual(expected["coordinate_samples"], corpus.vector_roundtrip_expected(case)["coordinate_samples"])
-
-    def test_vector_export_rejects_unrequested_geometry_and_unknown_content_changes(self):
-        case = next(case for case in corpus.load_manifest()["cases"] if case["id"] == "independent-vectors")
-        original = corpus.local_fixture_path(case)
-        exported = self.root / "exported.trk"
-        expected = json.loads(corpus.expected_path(case).read_text(encoding="utf-8"))["project"]
-        xml = original.read_text(encoding="utf-8")
-        expected["vectors"][0]["samples"][0]["tail"][0] = 22.5
-        # Only the changed component is rewritten; the others keep their Tracker text.
-        edited = xml.replace('name="xtail" type="double">10.0', 'name="xtail" type="double">22.5', 1)
-        exported.write_text(edited, encoding="utf-8")
-        corpus.verify_vector_export_xml(original, exported, expected)
-        for invalid in [xml, edited.replace('>22.5<', '>23.5<', 1),
-                        edited.replace('>Footprint.BoldArrow<', '>Footprint.Arrow<', 1),
-                        edited.replace('name="[5]"', 'name="[6]"', 1)]:
-            exported.write_text(invalid, encoding="utf-8")
-            with self.assertRaises(ValueError):
-                corpus.verify_vector_export_xml(original, exported, expected)
-
-    def test_calibration_export_retains_geometry_timing_and_unknown_content(self):
-        case = next(case for case in corpus.load_manifest()["cases"] if case["id"] == "independent-vectors")
-        original = corpus.local_fixture_path(case)
-        exported = self.root / "calibration.trk"
-        xml = original.read_text(encoding="utf-8")
-        edited = xml
-        for name, before, after in [("xorigin", "320.0", "100.0"), ("yorigin", "240.0", "120.0"),
-                                     ("angle", "0.0", "90.0"), ("xscale", "2.0", "4.0"), ("yscale", "4.0", "8.0")]:
-            edited = edited.replace(f'name="{name}" type="double">{before}', f'name="{name}" type="double">{after}', 1)
-        exported.write_text(edited, encoding="utf-8")
-        corpus.verify_calibration_export_xml(original, exported)
-        for invalid in [xml, edited.replace('name="xtail" type="double">10.0', 'name="xtail" type="double">11.0'),
-                        edited.replace('>Footprint.BoldArrow<', '>Footprint.Arrow<', 1)]:
-            exported.write_text(invalid, encoding="utf-8")
-            with self.assertRaises(ValueError):
-                corpus.verify_calibration_export_xml(original, exported)
-        expected = corpus.calibration_roundtrip_expected(case)
+        expected = corpus.calibration_edit_expected(case)
         self.assertEqual([sample["world"] for sample in expected["coordinate_samples"]], [[12.84375, 21.625]] * 2)
 
-    def test_clip_export_retains_tracks_timing_and_unknown_content(self):
+    def test_edited_clip_keeps_every_vector(self):
         case = next(case for case in corpus.load_manifest()["cases"] if case["id"] == "independent-vectors")
-        original = corpus.local_fixture_path(case)
-        exported = self.root / "clip.trk"
-        xml = original.read_text(encoding="utf-8")
-        edited = xml
-        for name, before, after in [("startframe", "0", "2"), ("stepsize", "1", "2"), ("stepcount", "10", "4")]:
-            edited = edited.replace(f'name="{name}" type="int">{before}', f'name="{name}" type="int">{after}', 1)
-        exported.write_text(edited, encoding="utf-8")
-        corpus.verify_clip_export_xml(original, exported)
-        for invalid in [xml, edited.replace('name="[0]"', 'name="[1]"'),
-                        edited.replace('>Footprint.BoldArrow<', '>Footprint.Arrow<', 1),
-                        edited.replace('name="starttime" type="double">0.0', 'name="starttime" type="double">10.0')]:
-            exported.write_text(invalid, encoding="utf-8")
-            with self.assertRaises(ValueError):
-                corpus.verify_clip_export_xml(original, exported)
-        expected = corpus.clip_roundtrip_expected(case)
+        expected = corpus.clip_edit_expected(case)
         self.assertEqual(expected["clip"], {"first_frame": 2, "step_size": 2, "step_count": 4, "start_ms": 0.0})
         self.assertEqual([sample["frame"] for sample in expected["coordinate_samples"]], [2, 8])
         self.assertEqual([sample["frame"] for sample in expected["vectors"][0]["samples"]], [0, 5])
-        boundary = corpus.clip_roundtrip_expected(case, boundary=True)
+        boundary = corpus.clip_edit_expected(case, boundary=True)
         self.assertEqual(boundary["clip"], {"first_frame": 500000, "step_size": 1, "step_count": 1, "start_ms": 0.0})
-        self.assertEqual(boundary["vectors"], [])
+        self.assertEqual(boundary["vectors"], expected["vectors"])
         self.assertEqual([sample["frame"] for sample in boundary["coordinate_samples"]], [500000, 500000])
 
     def test_mark_session_requires_edited_samples_and_manual_keys(self):
         manifest = corpus.load_manifest()
         case = next(case for case in manifest["cases"] if case["id"] == "protractor")
-        expected = corpus.mark_roundtrip_expected(case)
+        expected = corpus.mark_edit_expected(case)
         tracks = []
         keys = [[0, 3], [7]]
         for identity in case["session_tracks"]:
@@ -3442,103 +2218,9 @@ class CorpusTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 corpus.validate_session(case, invalid, manifest, expected, keys)
 
-    def test_mark_export_checks_changes_and_preserves_unknown_content(self):
-        case = next(case for case in corpus.load_manifest()["cases"] if case["id"] == "protractor")
-        expected = corpus.mark_roundtrip_expected(case)
-        point_class = "org.opensourcephysics.cabrillo.tracker.PointMass"
-        def frame(number, x, y):
-            return (f"<property name='[{number}]' type='object'><object class='{point_class}$FrameData'>"
-                    f"<property name='x' type='double'>{x}</property><property name='y' type='double'>{y}</property>"
-                    "</object></property>")
-        def mass(frames, keys):
-            values = "" if keys is None else f"<property name='array' type='string'>{{{keys}}}</property>"
-            return (f"<property type='object'><object class='{point_class}'>"
-                    f"<property name='framedata' type='array' class='[L{point_class}$FrameData;'>{frames}</property>"
-                    f"<property name='keyFrames' type='array' class='[I'>{values}</property>"
-                    "<property name='unknown'>  keep  </property></object></property>")
-        def project(first, second):
-            return "<!-- before --><object><property name='tracks' type='collection'>" + first + second + "</property></object>"
-        original, exported = self.root / "original.trk", self.root / "exported.trk"
-        original.write_text(project(mass(frame(0, "1.0", "2.0"), "0"), mass(frame(0, "3.0", "4.0"), "0")), encoding="utf-8")
-        x, y = expected["point_masses"][0]["samples"][0]["image"]
-        edited = project(mass(frame(0, corpus.java_double(x), corpus.java_double(y)) + frame(3, 100.125, 200.5), "0,3"),
-                         mass(frame(7, "50.0", "60.0"), "7"))
-        exported.write_text(edited, encoding="utf-8")
-        corpus.verify_mark_export_xml(original, exported, expected)
-        for invalid in [edited.replace("{0,3}", "{0}"), edited.replace("[7]", "[6]"),
-                        edited.replace(">50.0<", ">51.0<"), edited.replace("  keep  ", "keep"),
-                        edited.replace("<!-- before -->", "")]:
-            exported.write_text(invalid, encoding="utf-8")
-            with self.assertRaises(ValueError):
-                corpus.verify_mark_export_xml(original, exported, expected)
-        empty = project(mass("\n ", None), mass(frame(0, "3.0", "4.0"), "0"))
-        exported.write_text(empty, encoding="utf-8")
-        corpus.verify_mark_export_xml(original, exported, corpus.mark_roundtrip_expected(case, "empty-marks"), "empty-marks")
-        original.write_text(empty, encoding="utf-8")
-        first = project(mass(frame(4, 11.25, 22.5), "4"), mass(frame(0, "3.0", "4.0"), "0"))
-        exported.write_text(first, encoding="utf-8")
-        corpus.verify_mark_export_xml(original, exported, corpus.mark_roundtrip_expected(case, "first-mark"), "first-mark")
-        exported.write_text(first.replace("{4}", "{}"), encoding="utf-8")
-        with self.assertRaises(ValueError):
-            corpus.verify_mark_export_xml(original, exported, corpus.mark_roundtrip_expected(case, "first-mark"), "first-mark")
-
-    def test_mass_export_checks_unknown_content_and_the_requested_edit(self):
-        original, exported = self.root / "original.trk", self.root / "exported.trk"
-        xml = ("<!-- before --><?test keep?><object><property name='tracks'><property><object class='org.opensourcephysics.cabrillo.tracker.PointMass'>"
-               "<property name='mass' type='double'>1</property></object></property></property>"
-               "<!-- keep --><property name='unknown'>unchanged</property></object><!-- after -->")
-        original.write_text(xml, encoding="utf-8")
-        exported.write_text(xml.replace(">1<", ">2.5<"), encoding="utf-8")
-        corpus.verify_mass_export_xml(original, exported)
-        for invalid in [xml, xml.replace(">1<", ">2.5<").replace("<!-- keep -->", ""),
-                        xml.replace(">1<", ">2.5<").replace("<!-- before -->", ""),
-                        xml.replace(">1<", ">2.5<").replace("<!-- after -->", ""),
-                        xml.replace(">1<", ">2.5<").replace("<?test keep?>", ""),
-                        xml.replace(">1<", ">2.5<").replace("unchanged", "lost")]:
-            exported.write_text(invalid, encoding="utf-8")
-            with self.assertRaises(ValueError):
-                corpus.verify_mass_export_xml(original, exported)
-
-    def test_roundtrip_cannot_pass_without_an_applicable_case(self):
+    def test_session_cannot_pass_without_an_applicable_case(self):
         with patch.object(corpus.sys, "platform", "linux"), self.assertRaisesRegex(ValueError, "No applicable"):
-            corpus.check_sessions({"cases": []}, self.root, "java", "probe")
-
-    def test_mass_export_preserves_scalar_mixed_and_explicit_content_whitespace(self):
-        original, exported = self.root / "original.trk", self.root / "exported.trk"
-        xml = ("<object><property name='tracks' type='collection'><property type='object'>"
-               "<object class='org.opensourcephysics.cabrillo.tracker.PointMass'>"
-               "<property name='mass' type='double'>1</property></object></property></property>"
-               "<property name='unknown' type='string'>  keep  </property>"
-               "<property name='blank' type='string'>   </property>"
-               "<property name='mixed'> before <object/> after </property>"
-               "<object xml:space='preserve'> <property name='nested'>value</property> </object></object>")
-        original.write_text(xml, encoding="utf-8")
-        edited = xml.replace(">1<", ">2.5<")
-        exported.write_text(edited.replace("<object>", "<object>\n  ", 1), encoding="utf-8")
-        corpus.verify_mass_export_xml(original, exported)
-        for before, after in [("  keep  ", "keep"), (">   <", "><"), (" before ", "before"),
-                              ("preserve'> <property", "preserve'><property")]:
-            exported.write_text(edited.replace(before, after), encoding="utf-8")
-            with self.subTest(before=before), self.assertRaises(ValueError):
-                corpus.verify_mass_export_xml(original, exported)
-
-    def test_mass_export_preserves_decoded_character_references(self):
-        original, exported = self.root / "original.trk", self.root / "exported.trk"
-        xml = ("<object><property name='tracks' type='collection'><property type='object'>"
-               "<object class='org.opensourcephysics.cabrillo.tracker.PointMass'>"
-               "<property name='mass' type='double'>1</property></object></property></property>"
-               "<property name='unknown' type='string' custom='left&#13;right'>left&#13;right</property>"
-               "<object>\u00a0<property name='nested'>value</property></object></object>")
-        original.write_text(xml, encoding="utf-8")
-        edited = xml.replace(">1<", ">2.5<")
-        exported.write_text(edited.replace("&#13;", "&#xD;"), encoding="utf-8")
-        corpus.verify_mass_export_xml(original, exported)
-        for before, after in [("left&#13;right</", "left&#10;right</"),
-                              ("custom='left&#13;right'", "custom='left&#10;right'"),
-                              ("\u00a0", "")]:
-            exported.write_text(edited.replace(before, after), encoding="utf-8")
-            with self.subTest(before=before), self.assertRaises(ValueError):
-                corpus.verify_mass_export_xml(original, exported)
+            corpus.check_sessions({"cases": []}, self.root, "java")
 
     def test_ordinary_desktop_display_is_replaced_by_an_owned_server(self):
         server = Mock()
@@ -3588,8 +2270,7 @@ class CorpusTests(unittest.TestCase):
                                  ["-screen", "0", "1280x800x24", "-nolisten", "tcp", *extra])
 
         # The command line passes the option to the Xvfb commands only.
-        for argv, target in [(["session"], "check_sessions"), (["roundtrip", "--probe", "p"], "check_sessions"),
-                             (["state-oracle"], "check_state_oracle")]:
+        for argv, target in [(["session"], "check_sessions"), (["state-oracle"], "check_state_oracle")]:
             for flag in [False, True]:
                 arguments = ["corpus.py", *argv, "--java", "j", *(["--xvfb-abstract-socket"] if flag else [])]
                 # main() also tells the Java reference programs which Tracker version the manifest pins.
@@ -3728,7 +2409,7 @@ class CorpusTests(unittest.TestCase):
                         patch.object(corpus.sys, "platform", "linux"), \
                         patch.object(corpus, "private_display", return_value=nullcontext(":77")), \
                         patch.object(corpus, "artifacts", return_value=[]), patch.object(corpus, "run", side_effect=session):
-                    with self.assertRaisesRegex(ValueError, "protractor/session/" + failing_stage) as raised:
+                    with self.assertRaisesRegex(ValueError, "protractor/" + failing_stage) as raised:
                         corpus.check_sessions(manifest, self.root, "java")
                     self.assertIs(raised.exception.__cause__, failure)
                     self.assertIn("protractor.trk" if failing_stage == "save" else "tracker-resaved.trk", str(raised.exception))
@@ -5950,229 +4631,6 @@ class SamplingOracleTests(unittest.TestCase):
             else: document["regions"][0] = "case"
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 corpus.validate_sampling_reference(document, self.manifest)
-
-
-class ComposeCheckTests(unittest.TestCase):
-    """B2.3's comparison of the descriptor composition with B1's (compose-check and the round trip's report), no probe."""
-
-    def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
-        self.root = Path(self.directory.name).resolve()
-        self.manifest = corpus.load_manifest()
-
-    @staticmethod
-    def line(command, exported=True, equivalent=True, identical=True, description="both export the same 3 bytes"):
-        return json.dumps({"command": command, "exported": exported, "equivalent": equivalent, "identical": identical,
-                           "description": description}) + "\n"
-
-    def test_roundtrip_cases_list_each_opted_in_mode_once(self):
-        cases = [(case["id"], mode) for case, mode in corpus.roundtrip_cases(self.manifest)]
-        self.assertEqual(len(cases), len(set(cases)))
-        for expected in [("protractor", "mass"), ("protractor", "name"), ("independent-vectors", "create-vector"),
-                         ("multitab-images", "archive-group-forward"), ("linked-images", "paired-linked-images")]:
-            self.assertIn(expected, cases)
-        self.assertTrue(any(mode.startswith("media-vectors-") for _, mode in cases))
-        self.assertTrue(any("-movie-tracks-" in mode for _, mode in cases))
-        self.assertTrue(corpus.JAVA_AUTHORED_MODES <= {mode for _, mode in cases})
-
-    def test_composition_report_sets_and_restores_the_probe_variable(self):
-        path = self.root / "report.jsonl"
-        path.write_text("stale\n", encoding="utf-8")
-        with patch.dict(os.environ, {corpus.COMPOSE_REPORT: "earlier"}):
-            with corpus.composition_report(path):
-                self.assertEqual(os.environ[corpus.COMPOSE_REPORT], str(path))
-                self.assertFalse(path.exists())
-            self.assertEqual(os.environ[corpus.COMPOSE_REPORT], "earlier")
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop(corpus.COMPOSE_REPORT, None)
-            with corpus.composition_report(path):
-                pass
-            self.assertNotIn(corpus.COMPOSE_REPORT, os.environ)
-            with corpus.composition_report(None):
-                self.assertNotIn(corpus.COMPOSE_REPORT, os.environ)
-
-    def test_composition_reports_refuse_a_different_decision_or_bytes(self):
-        path = self.root / "report.jsonl"
-        with self.assertRaisesRegex(ValueError, "reported no compositions"):
-            corpus.read_composition_report(path, "label")
-        path.write_text(self.line("--export-mass") + self.line("--export-name", exported=False, identical=False, description="both refuse"),
-                        encoding="utf-8")
-        with redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(len(corpus.read_composition_report(path, "label")), 2)
-        self.assertIn("all 2 exports (1 exported with equal bytes, 1 refused, 1 of them for another reason)", output.getvalue())
-        for line in [self.line("--export-mass", equivalent=False, description="the exports differ from byte 4"),
-                     self.line("--export-name", exported=False, equivalent=False, description="B1 refuses (x), the descriptors export")]:
-            path.write_text(line, encoding="utf-8")
-            with self.subTest(line=line), self.assertRaisesRegex(ValueError, "differs from B1's in 1 of 1 exports"):
-                corpus.read_composition_report(path, "label")
-
-    def test_roundtrip_exports_use_the_roundtrip_inputs_and_probe_commands(self):
-        by_id = {case["id"]: case for case in self.manifest["cases"]}
-        project = self.root / "project.trk"
-        project.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<object class="Panel">\n</object>\n', encoding="utf-8")
-        commands = []
-        modes = [("protractor", "mass", "motrack-export.trk"), ("protractor", "name", "motrack-export.trk"),
-                 ("linked-images", "packaged-images", "motrack-export.trz"), ("archived-images", "archive-images", "motrack-export.trz"),
-                 ("multitab-images", "archive-images", "motrack-export.trz"), ("independent-vectors", "snap-origin", "rejected-destination.trk")]
-        with patch.object(corpus, "project_path", return_value=project), \
-                patch.object(corpus, "run", side_effect=lambda command, **_: commands.append(command)):
-            for case_id, mode, _ in modes:
-                corpus.roundtrip_export("probe", self.manifest, self.root, by_id[case_id], mode, self.root / (case_id + "-" + mode))
-        for (case_id, mode, output), command in zip(modes, commands):
-            with self.subTest(case=case_id, mode=mode):
-                self.assertEqual(Path(command[-1]).name, output)
-                self.assertEqual(command[1], "--export-" + ("multitab-archive-images" if case_id == "multitab-images" else mode))
-        # The rename modes export the noted source, never the pinned original.
-        renamed = Path(commands[1][2])
-        self.assertEqual(renamed.name, "rename-source.trk")
-        self.assertIn("mass A and mass B are words in this note.", renamed.read_text(encoding="utf-8"))
-        self.assertEqual(Path(commands[3][2]).name, Path(by_id["archived-images"]["local_file"]).name)
-
-    def test_compose_check_compares_every_scenario_and_roundtrip_export_without_java(self):
-        manifest = copy.deepcopy(self.manifest)
-        manifest["cases"] = [case for case in manifest["cases"] if case["id"] in {"protractor", "independent-vectors"}]
-        commands = []
-
-        def probe(command, **_):
-            commands.append(command)
-            if command[1] == "--compose-scenarios":
-                Path(command[3]).write_text(json.dumps({"imported": True, "scenarios": [
-                    {"scenario": "mass", "route": "media-free", "exported": True, "equivalent": True, "identical": True,
-                     "description": "same"}]}), encoding="utf-8")
-            else:
-                with open(os.environ[corpus.COMPOSE_REPORT], "a", encoding="utf-8") as report:
-                    report.write(self.line(command[1]))
-
-        with patch.object(corpus, "artifacts", return_value=[]), patch.object(corpus, "project_path", return_value=self.root / "p.trk"), \
-                patch.object(corpus, "rename_source", return_value=self.root / "renamed.trk"), \
-                patch.object(corpus, "run", side_effect=probe), redirect_stdout(io.StringIO()) as output:
-            corpus.check_compositions(manifest, self.root / "cache", "probe", scratch=self.root / "scratch")
-        scenario_runs = [command for command in commands if command[1] == "--compose-scenarios"]
-        self.assertEqual(len(scenario_runs), 2)
-        # Outputs stay in a temporary directory of the scratch directory, never in the (possibly shared) cache, and are
-        # removed afterwards.
-        self.assertTrue(all(Path(command[-1]).resolve().is_relative_to(self.root / "scratch") for command in commands))
-        self.assertEqual(list((self.root / "scratch").iterdir()), [])
-        self.assertFalse((self.root / "cache").exists())
-        exports = [command[1] for command in commands if command[1] != "--compose-scenarios"]
-        expected = [mode for case, mode in corpus.roundtrip_cases(manifest) if mode not in corpus.JAVA_AUTHORED_MODES]
-        self.assertEqual(exports, ["--export-" + mode for mode in expected])
-        self.assertIn("all 2 scenarios of 2 cases", output.getvalue())
-        self.assertIn("need Tracker's resave or authoring", output.getvalue())
-        self.assertNotIn(corpus.COMPOSE_REPORT, os.environ)
-
-        def different(command, **_):
-            probe(command)
-            if command[1] == "--compose-scenarios":
-                document = json.loads(Path(command[3]).read_text(encoding="utf-8"))
-                document["scenarios"][0].update(equivalent=False, description="the exports differ from byte 9")
-                Path(command[3]).write_text(json.dumps(document), encoding="utf-8")
-
-        with patch.object(corpus, "artifacts", return_value=[]), patch.object(corpus, "project_path", return_value=self.root / "p.trk"), \
-                patch.object(corpus, "run", side_effect=different), redirect_stdout(io.StringIO()), \
-                self.assertRaisesRegex(ValueError, "protractor/mass \\(media-free\\): the exports differ from byte 9"):
-            corpus.check_compositions(manifest, self.root / "cache", "probe", scratch=self.root / "scratch")
-
-    def test_the_roundtrip_fails_when_an_export_composes_differently(self):
-        manifest = copy.deepcopy(self.manifest)
-        manifest["cases"] = [case for case in manifest["cases"] if case["id"] in {"archived-movie", "linked-mov", "secondary-images"}]
-        for case in manifest["cases"]:
-            if case["id"] != "archived-movie":
-                for key in [key for key in case if key.startswith("native_")]:
-                    del case[key]
-
-        def archive_tabs(*arguments):
-            with open(os.environ[corpus.COMPOSE_REPORT], "a", encoding="utf-8") as report:
-                report.write(self.line("--export-" + arguments[-1], equivalent=arguments[-1] != "archive-movie",
-                                       description="B1 exports, the descriptors refuse: x"))
-
-        with patch.object(corpus.sys, "platform", "linux"), patch.object(corpus, "private_display", return_value=nullcontext(":77")), \
-                patch.object(corpus, "artifacts", return_value=[]), patch.object(corpus, "run"), \
-                patch.object(corpus, "check_archive_tabs", side_effect=archive_tabs), \
-                self.assertRaisesRegex(ValueError, "roundtrip: the descriptor composition differs from B1's in 1 of 8 exports"):
-            corpus.check_sessions(manifest, self.root, "java", "native-probe")
-        self.assertNotIn(corpus.COMPOSE_REPORT, os.environ)
-
-
-class NativeRouteTest(unittest.TestCase):
-    """The round trip's report of the native route (O5): every export equals the export after a version-7 reopen."""
-
-    def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name).resolve()
-
-    @staticmethod
-    def line(command, *, exported=True, equal=True):
-        return json.dumps({"command": command, "exported": exported, "equal": equal}) + "\n"
-
-    def test_the_report_path_is_set_only_while_active_and_restored(self):
-        path = self.root / "routes.jsonl"
-        path.write_text("stale\n", encoding="utf-8")
-        with patch.dict(os.environ, {corpus.NATIVE_ROUTE_REPORT: "earlier"}):
-            with corpus.native_route_report(path):
-                self.assertEqual(os.environ[corpus.NATIVE_ROUTE_REPORT], str(path))
-                self.assertFalse(path.exists())
-            self.assertEqual(os.environ[corpus.NATIVE_ROUTE_REPORT], "earlier")
-        with patch.dict(os.environ):
-            os.environ.pop(corpus.NATIVE_ROUTE_REPORT, None)
-            with corpus.native_route_report(path):
-                self.assertEqual(os.environ[corpus.NATIVE_ROUTE_REPORT], str(path))
-            self.assertNotIn(corpus.NATIVE_ROUTE_REPORT, os.environ)
-            with corpus.native_route_report(None):
-                self.assertNotIn(corpus.NATIVE_ROUTE_REPORT, os.environ)
-
-    def test_the_summary_counts_exports_and_equal_refusals(self):
-        path = self.root / "routes.jsonl"
-        path.write_text(self.line("--export-mass") + self.line("--export-marks") + self.line("--export-snap-origin", exported=False),
-                        encoding="utf-8")
-        output = io.StringIO()
-        with redirect_stdout(output):
-            routes = corpus.read_native_route_report(path, "roundtrip")
-        self.assertEqual(len(routes), 3)
-        self.assertEqual(output.getvalue(),
-                         "roundtrip: the native route (save as version 7, reopen, export again) gives the export before closing "
-                         "in all 3 exports (2 exported with equal bytes, 1 refused alike)\n")
-
-    def test_a_missing_report_fails_only_where_routes_are_required(self):
-        path = self.root / "absent.jsonl"
-        self.assertEqual(corpus.read_native_route_report(path, "roundtrip", required=False), [])
-        with self.assertRaisesRegex(ValueError, "roundtrip: the probe reported no native routes"):
-            corpus.read_native_route_report(path, "roundtrip")
-
-    def test_a_route_that_is_not_reported_equal_fails(self):
-        path = self.root / "routes.jsonl"
-        path.write_text(self.line("--export-mass") + self.line("--export-marks", equal=False) + '{"command": "--export-clip"}\n',
-                        encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "the export after a native version-7 reopen differs in 2 of 3 exports: "
-                                                "--export-marks, --export-clip"):
-            corpus.read_native_route_report(path, "roundtrip")
-
-    def test_the_roundtrip_reads_the_routes_its_probe_exports_report(self):
-        manifest = copy.deepcopy(corpus.load_manifest())
-        manifest["cases"] = [case for case in manifest["cases"] if case["id"] in {"archived-movie", "linked-mov", "secondary-images"}]
-        for case in manifest["cases"]:
-            if case["id"] != "archived-movie":
-                for key in [key for key in case if key.startswith("native_")]:
-                    del case[key]
-        seen = []
-
-        def archive_tabs(*arguments):
-            seen.append(os.environ[corpus.NATIVE_ROUTE_REPORT])
-            with open(os.environ[corpus.NATIVE_ROUTE_REPORT], "a", encoding="utf-8") as report:
-                report.write(self.line("--export-" + arguments[-1]))
-
-        output = io.StringIO()
-        with patch.object(corpus.sys, "platform", "linux"), patch.object(corpus, "private_display", return_value=nullcontext(":77")), \
-                patch.object(corpus, "artifacts", return_value=[]), patch.object(corpus, "run"), \
-                patch.object(corpus, "check_archive_tabs", side_effect=archive_tabs), redirect_stdout(output):
-            corpus.check_sessions(manifest, self.root, "java", "native-probe")
-        self.assertTrue(seen)
-        self.assertEqual(set(seen), {str(self.root / "reports" / "roundtrip-native-routes.jsonl")})
-        self.assertIn(f"roundtrip: the native route (save as version 7, reopen, export again) gives the export before closing in all "
-                      f"{len(seen)} exports ({len(seen)} exported with equal bytes, 0 refused alike)", output.getvalue())
-        self.assertNotIn(corpus.NATIVE_ROUTE_REPORT, os.environ)
 
 
 if __name__ == "__main__":

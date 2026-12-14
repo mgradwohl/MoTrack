@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QScopeGuard>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QUuid>
 #include <gtest/gtest.h>
@@ -108,6 +109,46 @@ TEST(TrackerArchive, DetectsReplacedAndMissingExtractedMembers)
     const std::atomic_bool cancelled{true};
     EXPECT_THROW(std::ignore = archive.memberMatchesSource("media.bin", &cancelled), motrack::ProjectError);
 }
+
+#ifndef _WIN32
+// QFile::link makes symbolic links here. On Windows it makes shortcuts, which are ordinary files.
+TEST(TrackerArchive, AcceptsOnlyLinksThatStayInTheExtraction)
+{
+    // A link to the same content outside the extraction is refused, because that file can change or disappear.
+    for (const QString member : {"images/frame0.png", "experiment.trk"})
+    {
+        SCOPED_TRACE(member.toStdString());
+        const QTemporaryDir temporary;
+        const auto archive = motrack::TrackerArchive::open(fixturePath("../corpus/fixtures/linked-images/archived-images.trz"));
+        const auto extracted = QDir(archive.root()).filePath(member);
+        const auto outside = temporary.filePath("outside");
+        ASSERT_TRUE(archive.memberMatchesSource(member));
+        ASSERT_TRUE(QFile::copy(extracted, outside));
+        ASSERT_TRUE(QFile::remove(extracted));
+        ASSERT_TRUE(QFile::link(outside, extracted));
+        EXPECT_FALSE(archive.memberMatchesSource(member));
+        ASSERT_TRUE(QFile::remove(extracted));
+        ASSERT_TRUE(QFile::copy(outside, extracted));
+        EXPECT_TRUE(archive.memberMatchesSource(member));
+    }
+    for (const bool inside : {false, true})
+    {
+        SCOPED_TRACE(inside ? "folder inside" : "folder outside");
+        const QTemporaryDir temporary;
+        const auto archive = motrack::TrackerArchive::open(fixturePath("../corpus/fixtures/linked-images/archived-images.trz"));
+        const QDir root(archive.root());
+        const auto moved = inside ? root.filePath("original-images") : temporary.filePath("original-images");
+        ASSERT_TRUE(QDir().mkpath(moved));
+        for (const auto& name : QDir(root.filePath("images")).entryList(QDir::Files))
+        {
+            ASSERT_TRUE(QFile::copy(root.filePath("images/" + name), moved + '/' + name));
+        }
+        ASSERT_TRUE(QDir(root.filePath("images")).removeRecursively());
+        ASSERT_TRUE(QFile::link(moved, root.filePath("images")));
+        EXPECT_EQ(archive.memberMatchesSource("images/frame0.png"), inside);
+    }
+}
+#endif
 
 TEST(TrackerArchive, RejectsDangerousAndAmbiguousNames)
 {
@@ -714,6 +755,60 @@ TEST(TrackerArchive, ReadsStoredNamesInEveryLayoutThatLibarchiveOpens)
     backslash.add("videos\\a.png", "picture");
     ASSERT_TRUE(writeBytes(path, backslash.zip()));
     EXPECT_EQ(extractedFiles(motrack::TrackerArchive::open(path).root()), (QStringList{"experiment.trk", "videos/a.png"}));
+}
+
+TEST(TrackerArchive, OpensRecordsThatOtherZipToolsWrite)
+{
+    // Allowed by the ZIP specification (APPNOTE 4.4.3, 4.4.12, 4.5 and 4.3.12): a higher version number, an extra field
+    // that nobody knows in either record, a directory in another order than the files, and an archive comment. As above,
+    // the member with a NUL in its name shows that the stored names are read, and for the right members.
+    const QTemporaryDir temporary;
+    const auto path = temporary.filePath("other.trz");
+    const QByteArray experiment("<object/>");
+    const QByteArray withNul("evil.trk\0.png", 13);
+    const auto unknownField = QByteArray::fromHex("34120000");
+    ZipRecords plain;
+    plain.add("experiment.trk", experiment);
+    const auto first = plain.directory.size();
+    plain.add(withNul, "<rogue/>a"); // As long as the experiment, so that its size does not tell them apart.
+    auto version = plain;
+    version.body[4] = 45;
+    version.directory[6] = 45;
+    auto central = plain;
+    central.directory[30] = static_cast<char>(unknownField.size());
+    central.directory.insert(first, unknownField);
+    ZipRecords local;
+    local.add("experiment.trk", experiment, 0, 0, unknownField);
+    local.add(withNul, "<rogue/>a");
+    auto turned = plain;
+    turned.directory = plain.directory.mid(first) + plain.directory.left(first);
+    const auto comment = QByteArray::fromHex("4f706171756520636f6d6d656e7400ff");
+    auto commented = plain.zip();
+    commented[commented.size() - 2] = static_cast<char>(comment.size());
+    commented += comment;
+    const std::vector<std::pair<const char*, QByteArray>> archives = {
+        {"version 45", version.zip()},
+        {"unknown field in the directory", central.zip()},
+        {"unknown field at the file", local.zip()},
+        {"directory in another order", turned.zip()},
+        {"comment", commented},
+    };
+    for (const auto& [name, bytes] : archives)
+    {
+        SCOPED_TRACE(name);
+        ASSERT_TRUE(writeBytes(path, bytes));
+        const auto archive = motrack::TrackerArchive::open(path);
+        EXPECT_EQ(archive.projects(), QStringList{"experiment.trk"});
+        EXPECT_EQ(archive.skippedMembers(), QStringList{QString::fromUtf8(withNul)});
+        EXPECT_EQ(extractedFiles(archive.root()), QStringList{"experiment.trk"});
+        QFile extracted(archive.projectPath("experiment.trk"));
+        ASSERT_TRUE(extracted.open(QIODevice::ReadOnly));
+        EXPECT_EQ(extracted.readAll(), experiment);
+        QFile retained(archive.sourcePath());
+        ASSERT_TRUE(retained.open(QIODevice::ReadOnly));
+        EXPECT_EQ(retained.readAll(), bytes);
+        EXPECT_EQ(motrack::trackerArchiveProjectNames(path), QSet<QString>{"experiment.trk"});
+    }
 }
 
 TEST(TrackerArchive, NeverNamesAMemberAfterAnotherRecord)

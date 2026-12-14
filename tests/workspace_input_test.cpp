@@ -931,17 +931,17 @@ TEST(WorkspaceInput, SavingAnImageMemberAlsoPreservesAnUnopenedMovieMember)
     ASSERT_TRUE(QFile::remove(original));
     motrack::MainWindow imageView(workspace, image); // No movie editor is ever constructed.
     ASSERT_TRUE(workspace->session().history(image).setPointMassValue(workspace->session().project(image), 0, 29));
-    const auto output = temporary.filePath("mixed.trz");
-    ASSERT_TRUE(imageView.saveTrackerProject(output));
-    auto saved = motrack::prepareWorkspaceInput(temporary.filePath("mixed.motrack"));
+    const auto output = temporary.filePath("mixed.motrack");
+    ASSERT_TRUE(imageView.saveWorkspace(output));
+    auto saved = motrack::prepareWorkspaceInput(output);
     const auto snapshot = saved.group->prepareSave().snapshot;
     EXPECT_EQ(motrack::test::reduced(snapshot.members[0].document.project), motrack::test::reduced(movieProject));
     EXPECT_TRUE(snapshot.members[0].document.movie);
     EXPECT_EQ(snapshot.members[0].document.movieFrameTimes, (std::vector<double>{0, .125, .25, .375}));
     EXPECT_DOUBLE_EQ(motrack::test::reduced(snapshot.members[1].document.project).pointMasses.front().mass, 29);
     EXPECT_EQ(snapshot.archive->sourceDigest(), archive->sourceDigest());
-    const auto standard = motrack::TrackerArchive::open(output);
-    EXPECT_EQ(bytes(QDir(standard.root()).filePath("constant-rate.mov")), bytes(QDir(archive->root()).filePath("constant-rate.mov")));
+    EXPECT_EQ(bytes(QDir(snapshot.archive->root()).filePath("constant-rate.mov")),
+              bytes(QDir(archive->root()).filePath("constant-rate.mov")));
 }
 
 TEST(WorkspaceInput, AsyncArchiveCanBindEditorsAndSaveEditsFromBothMembers)
