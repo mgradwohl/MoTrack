@@ -2524,8 +2524,6 @@ TEST(MissingData, EveryTrackerWriterRefusesAProjectWithLostData)
         EXPECT_THROW(motrack::writeTrackerArchiveDocument(out("a.trz"), project), motrack::DamagedProjectExportError);
         const std::vector documents{document, project};
         EXPECT_THROW(motrack::writeTrackerArchiveDocuments(out("b.trz"), documents), motrack::DamagedProjectExportError);
-        EXPECT_THROW(motrack::writeTrackerImagePackage(out("c.trz"), project, out("a.motrack")), motrack::DamagedProjectExportError);
-        EXPECT_THROW(motrack::writeTrackerMoviePackage(out("d.trz"), project, out("a.motrack")), motrack::DamagedProjectExportError);
     }
     EXPECT_TRUE(QDir(temporary.path()).entryList(QDir::Files).isEmpty());
 }

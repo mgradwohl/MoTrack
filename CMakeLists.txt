@@ -161,11 +161,6 @@ target_include_directories(motrack_project PUBLIC src)
 # Tracker import/export reads and patches XML through motrack_osp only; QtXml is a test diagnostic dependency.
 target_link_libraries(motrack_project PUBLIC Qt6::Core motrack_osp motrack_model motrack_archive_members PRIVATE motrack_archive motrack_motion motrack_analysis)
 
-# Package validation decodes staged images/movies without adding codecs to the project model.
-add_library(motrack_image_package STATIC src/tracker_image_package.cpp)
-target_include_directories(motrack_image_package PUBLIC src)
-target_link_libraries(motrack_image_package PUBLIC motrack_project PRIVATE Qt6::Gui motrack_archive motrack_media)
-
 # Java evaluates a*b+c with two roundings; Clang may otherwise fuse it where FMA exists (arm64).
 # Science kernels checked against OSP/Tracker, and code that computes their callbacks (such as
 # model rate functions), compile with these options so that results match Java bit for bit.
@@ -313,7 +308,7 @@ add_library(motrack_capture STATIC
 set_target_properties(motrack_capture PROPERTIES AUTOMOC ON)
 target_include_directories(motrack_capture PUBLIC src)
 target_link_libraries(motrack_capture PUBLIC Qt6::Widgets Qt6::Multimedia PRIVATE motrack_media motrack_project Qt6::Concurrent)
-target_link_libraries(motrack_workspace PUBLIC motrack_project motrack_input motrack_capture Qt6::Widgets PRIVATE motrack_media motrack_image_package Qt6::Concurrent)
+target_link_libraries(motrack_workspace PUBLIC motrack_project motrack_input motrack_capture Qt6::Widgets PRIVATE motrack_media Qt6::Concurrent)
 # Qt Network for the Library Browser (I6); the smoke test proves a staged build loads a TLS backend.
 target_link_libraries(motrack PRIVATE motrack_workspace motrack_locale Qt6::Network)
 # One catalog per non-English locale in Tracker.getLocales(); tools/translations.py check verifies the list.
@@ -346,7 +341,7 @@ function(motrack_add_translations)
     qt_add_translations(motrack IMMEDIATE_CALL
         TS_FILES ${motrack_ts_files}
         PLURALS_TS_FILE translations/motrack_en.ts
-        SOURCES src/main_window.cpp src/bound_workspace.cpp src/workspace_window.cpp src/number_input.cpp src/position_plot.cpp src/tracker_image_package.cpp
+        SOURCES src/main_window.cpp src/bound_workspace.cpp src/workspace_window.cpp src/number_input.cpp src/position_plot.cpp
                 src/tracker_archive.cpp src/workspace_input.cpp src/legacy_project.cpp
                 src/camera_source.cpp src/capture_dialog.cpp src/capture_pipeline.cpp src/track_list_model.cpp src/lost_data_text.cpp
                 src/inspector/field_presentation.cpp src/inspector/field_editors.cpp src/inspector/inspector_panel.cpp
@@ -412,7 +407,7 @@ if(MOTRACK_STAGE_DESKTOP)
     install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/motrack)
 endif()
 
-set(motrack_targets motrack_archive_members motrack_dependencies motrack_osp motrack_model motrack_library motrack_library_service motrack_expression motrack_ode motrack_fit motrack_analysis motrack_motion motrack_project motrack_input motrack_image_package motrack_media motrack_capture motrack_workspace motrack_locale motrack motrack_java_math)
+set(motrack_targets motrack_archive_members motrack_dependencies motrack_osp motrack_model motrack_library motrack_library_service motrack_expression motrack_ode motrack_fit motrack_analysis motrack_motion motrack_project motrack_input motrack_media motrack_capture motrack_workspace motrack_locale motrack motrack_java_math)
 if(MOTRACK_BUILD_FIT_STUDY)
     # Development tool for #426: not built by default, not part of coverage or the application.
     # libquadmath comes with GCC; Clang does not search GCC's own include directory.
@@ -543,8 +538,6 @@ if(BUILD_TESTING)
         tests/tracker_archive_test.cpp
         tests/tracker_archive_writer_test.cpp
         tests/tracker_compose_test.cpp
-        tests/tracker_image_package_test.cpp
-        tests/tracker_movie_package_test.cpp
         tests/tracker_references_test.cpp
         tests/tracker_tabset_test.cpp
         tests/tracker_writer_test.cpp
@@ -555,7 +548,7 @@ if(BUILD_TESTING)
         tests/workspace_storage_test.cpp
     )
     target_link_libraries(motrack_tests PRIVATE motrack_osp motrack_library motrack_model motrack_project motrack_dependencies motrack_java_math motrack_expression motrack_ode motrack_analysis
-        motrack_image_package GTest::gtest_main motrack_archive Qt6::Xml Qt6::Gui)
+        GTest::gtest_main motrack_archive Qt6::Xml Qt6::Gui)
     target_compile_definitions(motrack_tests PRIVATE
         MOTRACK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
         MOTRACK_EXPRESSION_REFERENCE="${CMAKE_CURRENT_SOURCE_DIR}/tests/science/expression-reference.json"
@@ -632,7 +625,7 @@ if(BUILD_TESTING)
     target_compile_definitions(motrack_corpus_probe PRIVATE MOTRACK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     add_dependencies(motrack_tests motrack_corpus_probe)
     target_compile_definitions(motrack_tests PRIVATE MOTRACK_CORPUS_PROBE="$<TARGET_FILE:motrack_corpus_probe>")
-    target_link_libraries(motrack_corpus_probe PRIVATE motrack_osp motrack_library motrack_project motrack_input motrack_image_package motrack_media motrack_locale)
+    target_link_libraries(motrack_corpus_probe PRIVATE motrack_osp motrack_library motrack_project motrack_input motrack_media motrack_locale)
     # The library services need an event loop and a loopback server: their own executable, without the Internet.
     add_executable(motrack_library_service_tests
         tests/library_service/archive_reader_test.cpp
@@ -660,8 +653,8 @@ if(BUILD_TESTING)
         tests/paired_workspace_test.cpp
         tests/save_conflict_test.cpp
         tests/save_question_test.cpp
+        tests/session_files_test.cpp
         tests/track_ui_test.cpp
-        tests/tracker_only_save_test.cpp
         tests/ui_translations_test.cpp
         tests/workspace_document_test.cpp
         tests/workspace_input_test.cpp
@@ -690,8 +683,8 @@ if(BUILD_TESTING)
         PairedWorkspace.*
         SaveConflict*.*
         SaveOverOpenProject.*
+        SessionFilesCheck.*
         TrackUi.*
-        TrackerOnlySave.*
         UiTranslations.*
         WorkspaceDocument.*
         WorkspaceInput.*
@@ -714,8 +707,8 @@ if(BUILD_TESTING)
     add_test(NAME save_conflict_pairs COMMAND motrack_workspace_tests --gtest_filter=SaveConflict.*Pair*)
     add_test(NAME save_conflict_recovery COMMAND motrack_workspace_tests "--gtest_filter=SaveConflict*.*-SaveConflict.*:SaveConflictQuestion.*")
     add_test(NAME save_conflict_question COMMAND motrack_workspace_tests "--gtest_filter=SaveConflictQuestion.*:SaveOverOpenProject.*")
-    # Writing only the Tracker file of a project (#469).
-    add_test(NAME tracker_only_save COMMAND motrack_workspace_tests "--gtest_filter=TrackerOnlySave.*")
+    # What a file is for the projects of a window, so that no save replaces a file that was opened.
+    add_test(NAME session_files COMMAND motrack_workspace_tests "--gtest_filter=SessionFilesCheck.*")
     # Tabset open/save flows, which drive several files and dialogs each, in their own time budget.
     add_test(NAME workspace_tabset COMMAND motrack_workspace_tests --gtest_filter=WorkspaceTabset.*)
     add_test(NAME camera_capture COMMAND motrack_workspace_tests --gtest_filter=CameraCapture.*)
@@ -743,8 +736,8 @@ if(BUILD_TESTING)
         save_conflict_question
         save_conflict_recovery
         save_conflicts
+        session_files
         track_ui
-        tracker_only_save
         ui_translations
         workspace
         workspace_archives
@@ -835,8 +828,8 @@ if(BUILD_TESTING)
         save_conflict_question
         save_conflict_recovery
         save_conflicts
+        session_files
         track_ui
-        tracker_only_save
         ui_translations
         workspace
         workspace_archives

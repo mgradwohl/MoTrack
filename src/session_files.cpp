@@ -55,14 +55,14 @@ bool isOneFile(const QString& first, const QString& second)
     return detail::couldBeOnePlace(first, second) && !existsAlone(first, second) && !existsAlone(second, first);
 }
 
-SessionFile compareUnread(const QString& place, const UnreadFile& file, const std::optional<LocalFileStamp>& written)
+SessionFile compareUnread(const QString& place, const UnreadFile& file)
 {
     if (isOneFile(place, detail::filePlace(file.place)))
     {
         return SessionFile::Original;
     }
     const auto found = file.stamp ? localFileStamp(place) : std::nullopt;
-    if (!found || found->identity != file.stamp->identity || found == written)
+    if (!found || found->identity != file.stamp->identity)
     {
         return SessionFile::None;
     }
@@ -82,12 +82,9 @@ ProtectedOriginal asOriginal(const KnownTarget& file)
             .identity = file.stamp ? std::optional(file.stamp->identity) : std::nullopt};
 }
 
-SessionFile compareOriginals(const QString& place,
-                             const std::vector<ProtectedOriginal>& originals,
-                             const std::optional<LocalFileStamp>& written,
-                             const std::atomic_bool* cancelled)
+SessionFile compareOriginals(const QString& place, const std::vector<ProtectedOriginal>& originals, const std::atomic_bool* cancelled)
 {
-    switch (checkOpenedFiles(place, originals, written, cancelled))
+    switch (checkOpenedFiles(place, originals, cancelled))
     {
     case DestinationCheck::Different:
         return SessionFile::None;
@@ -114,7 +111,6 @@ OpeningFile::OpeningFile(std::shared_ptr<SessionFiles> files, const QString& pat
     auto file = unreadFile(path); // With the lock, so that it is not the file before a replacement.
     const std::scoped_lock lock(m_Files->m_Mutex);
     m_Files->m_Openings.push_back({.owner = this, .file = std::move(file), .read = std::nullopt});
-    ++m_Files->m_Generation;
 }
 
 void OpeningFile::read(const KnownTarget& file)
@@ -125,7 +121,6 @@ void OpeningFile::read(const KnownTarget& file)
     }
     const std::scoped_lock lock(m_Files->m_Mutex);
     std::ranges::find(m_Files->m_Openings, this, &SessionFiles::Opening::owner)->read = file;
-    ++m_Files->m_Generation;
 }
 
 OpeningFile::~OpeningFile()
@@ -137,12 +132,7 @@ OpeningFile::~OpeningFile()
 void SessionFiles::openedForSession(const std::vector<KnownTarget>& files)
 {
     const std::scoped_lock lock(m_Mutex);
-    for (const auto& file : files)
-    {
-        m_Written.forget(model::SaveTarget::Tracker, file);
-    }
     keepOriginals(files);
-    ++m_Generation;
 }
 
 void SessionFiles::openedForSession(const UnreadFile& file)
@@ -152,12 +142,10 @@ void SessionFiles::openedForSession(const UnreadFile& file)
         return place != file.place || (file.stamp && stamp != file.stamp);
     };
     const std::scoped_lock lock(m_Mutex);
-    m_Written.forget(model::SaveTarget::Tracker, {.path = file.place, .place = file.place, .state = {}, .stamp = file.stamp});
     if (std::ranges::all_of(m_Unread, [&](const auto& known) { return adds(known.place, known.stamp); }) &&
         std::ranges::all_of(m_Originals, [&](const auto& known) { return adds(known.place, known.stamp); }))
     {
         m_Unread.push_back(file);
-        ++m_Generation;
     }
 }
 
@@ -188,20 +176,14 @@ void SessionFiles::opened(const QUuid& source, std::vector<KnownTarget> files, s
     entry.id = source;
     entry.targets = std::move(targets);
     entry.originals = std::move(files);
-    for (const auto& file : entry.originals)
-    {
-        m_Written.forget(model::SaveTarget::Tracker, file);
-    }
-    ++m_Generation;
 }
 
 void SessionFiles::savesTo(const QUuid& source, const QStringList& paths)
 {
     const std::scoped_lock lock(m_Mutex);
-    if (const auto found = std::ranges::find(m_Sources, source, &Source::id); found != m_Sources.end() && found->saves != paths)
+    if (const auto found = std::ranges::find(m_Sources, source, &Source::id); found != m_Sources.end())
     {
         found->saves = paths;
-        ++m_Generation;
     }
 }
 
@@ -213,7 +195,6 @@ void SessionFiles::closed(const QUuid& source)
         keepOriginals(found->originals);
         m_Sources.erase(found);
     }
-    ++m_Generation;
 }
 
 SessionFile SessionFiles::check(const QString& path, const std::atomic_bool* cancelled) const
@@ -229,19 +210,16 @@ SessionFile SessionFiles::check(const QString& path, const std::atomic_bool* can
         const std::scoped_lock lock(m_Mutex);
         return std::tuple(m_Sources, m_Originals, m_Unread, m_Openings);
     }();
-    const auto own = m_Written.files(model::SaveTarget::Tracker);
-    const auto ownFile = std::ranges::find_if(own, [&](const auto& file) { return isOneFile(place, file.place); });
-    const auto written = ownFile == own.end() ? std::nullopt : ownFile->stamp;
     // First what needs no reading.
     auto result = SessionFile::None;
     for (const auto& file : unread)
     {
-        result = (std::max)(result, compareUnread(place, file, written)); // In order of importance.
+        result = (std::max)(result, compareUnread(place, file)); // In order of importance.
     }
     std::vector<ProtectedOriginal> known;
     for (const auto& opening : openings)
     {
-        result = (std::max)(result, compareUnread(place, opening.file, std::nullopt)); // Also a file that the session wrote.
+        result = (std::max)(result, compareUnread(place, opening.file));
         if (opening.read)
         {
             known.push_back(asOriginal(*opening.read));
@@ -256,7 +234,7 @@ SessionFile SessionFiles::check(const QString& path, const std::atomic_bool* can
     {
         std::ranges::transform(source.originals, std::back_inserter(known), asOriginal);
     }
-    result = (std::max)(result, compareOriginals(place, known, written, cancelled));
+    result = (std::max)(result, compareOriginals(place, known, cancelled));
     if (result == SessionFile::Original)
     {
         return result;
@@ -318,31 +296,7 @@ std::optional<FileUser> SessionFiles::otherUser(const QString& path, const QUuid
 std::size_t SessionFiles::closedOriginals() const
 {
     const std::scoped_lock lock(m_Mutex);
-    return m_Originals.size();
-}
-
-std::uint64_t SessionFiles::generation() const
-{
-    const std::scoped_lock lock(m_Mutex);
-    return m_Generation;
-}
-
-std::vector<TargetState> SessionFiles::written(const QString& path, const QString& place) const
-{
-    std::vector<TargetState> result;
-    for (auto& file : m_Written.files(model::SaveTarget::Tracker))
-    {
-        if (file.path == path || isOneFile(place, file.place))
-        {
-            result.push_back(std::move(file.state));
-        }
-    }
-    return result;
-}
-
-void SessionFiles::saved(KnownTarget file)
-{
-    m_Written.saved(model::SaveTarget::Tracker, std::move(file));
+    return m_Originals.size() + m_Unread.size();
 }
 
 } // namespace motrack

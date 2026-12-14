@@ -685,7 +685,7 @@ R02–R04 rows of the migration plan and the status line of this document.
 - Files, as built: `src/workspace_document.*`, `src/workspace_document_codec.hpp`, `src/document_session.*`,
   `src/archive_group_session.*`, `src/archive_group.cpp`, `src/workspace_session.*`, `src/workspace_input.cpp`,
   `src/workspace_window.cpp`, `src/main_window.*`, `src/bound_workspace.cpp`, `src/track_edits.*`,
-  `src/track_identity.*`, `src/tracker_archive.*`, `src/tracker_image_package.cpp`, `src/tracker_writer.cpp`,
+  `src/track_identity.*`, `src/tracker_archive.*`, `src/tracker_image_package.cpp` (since removed), `src/tracker_writer.cpp`,
   `src/paired_save.cpp`, `src/legacy_project.*`, `src/legacy_view.*`, `src/model/tracker_document.*`,
   `src/model/commands.*`, `src/model/document_history.*`; `benchmarks/autotracker_benchmark.cpp`;
   `docs/workspace-sessions.md`. `measurements.cpp` reads the legacy view and did not change. Existing tests change

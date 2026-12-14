@@ -117,8 +117,6 @@ class SaveTargets
     void adopt(const SaveTargets& other);
     /// Everything that is known now.
     [[nodiscard]] std::vector<KnownTarget> files(model::SaveTarget target) const;
-    /// Drops what is known about this file, under any of its names. It does not ask the file system.
-    void forget(model::SaveTarget target, const KnownTarget& file);
 
   private:
     using Entries = std::array<std::vector<KnownTarget>, 2>;

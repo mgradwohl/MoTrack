@@ -37,7 +37,7 @@ struct PreparedWorkspaceInput
     std::vector<KnownTarget> tabsetFiles{};
     /// The other files that they list. They are opened later, one by one, so their contents are not known.
     std::vector<UnreadFile> tabsetListed{};
-    /// Protects the files from this session's Tracker writer until the input is adopted or dropped.
+    /// Protects the files from the saves of this session until the input is adopted or dropped.
     std::vector<std::unique_ptr<OpeningFile>> opening{};
 };
 
@@ -53,7 +53,7 @@ struct PreparedWorkspaceInput
 /// Legacy standalone native archive companions stay standalone; no member association is invented.
 /// A tabset .trk is expanded against its directory and the process working directory, not opened.
 /// This adapter probes/indexes available movies off the owner thread, including members without views.
-/// `files`: of the session that the input is for. Then its Tracker writer does not replace a file that is being read.
+/// `files`: of the session that the input is for. Then its saves do not replace a file that is being read.
 [[nodiscard]] PreparedWorkspaceInput
 prepareWorkspaceInput(const QString& path, const std::atomic_bool* cancelled = nullptr, const std::shared_ptr<SessionFiles>& files = {});
 /// New native experiments from local media. Preserve physical references; media files are never save targets.
