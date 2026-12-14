@@ -1103,7 +1103,7 @@ NativeSaveReport detail::exportMedia(const MediaExportRequest& request,
         };
         try
         {
-            readMedia(media, reference, DamagedBlocks::Give, progress, *cancelled, note, *firstDamaged);
+            readMedia(media, reference, DamagedBlocks::Give, progress, *cancelled, note, firstDamaged.value_or(0));
             report.possible = std::move(offer);
         }
         catch (const NativeWriteError& error)
