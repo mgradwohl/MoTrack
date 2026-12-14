@@ -263,14 +263,6 @@
     <message><source>%1 versus %2</source><translation>%1 in Abhängigkeit von %2</translation></message>
     <message><source>No measurements to plot.</source><translation>Keine Messwerte für das Diagramm.</translation></message>
   </context>
-  <context>
-    <name>TrackerImagePackage</name>
-    <message><source>The movie's frame count or timing no longer matches this document.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Bildanzahl oder Zeitbasis des Films stimmen nicht mehr mit diesem Dokument überein.</translation></message>
-    <message><source>Choose a regular Tracker archive filename.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Wählen Sie einen regulären Dateinamen für das Tracker-Archiv.</translation></message>
-    <message><source>Cannot package this linked-media experiment safely.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Dieses Experiment mit verknüpften Medien kann nicht sicher verpackt werden.</translation></message>
-    <message><source>Tracker media packaging was canceled.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Das Verpacken der Tracker-Medien wurde abgebrochen.</translation></message>
-    <message><source>Could not read a file required for the archive: %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Eine für das Archiv benötigte Datei konnte nicht gelesen werden: %1</translation></message>
-  </context>
 <context>
     <name>motrack::WorkspaceWindow</name>
     <message>
@@ -689,10 +681,6 @@
     </message>
     <message>
         <source>%1: saved only as a MoTrack project. Use Save Tracker project… to include it.</source>
-        <translation type="unfinished" />
-    </message>
-    <message>
-        <source>Save tabset</source>
         <translation type="unfinished" />
     </message>
     <message>

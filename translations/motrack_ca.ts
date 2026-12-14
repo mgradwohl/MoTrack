@@ -76,7 +76,6 @@
     <message><source>Opening canceled; the remaining tabset files were not opened.</source><translation type="unfinished"></translation></message>
     <message><source>%1: its links to the original Tracker tracks could not be restored, so it cannot be saved as a Tracker project. Open the original Tracker file again to include it.</source><translation type="unfinished"></translation></message>
     <message><source>%1: saved only as a MoTrack project. Use Save Tracker project… to include it.</source><translation type="unfinished"></translation></message>
-    <message><source>Save tabset</source><translation type="unfinished"></translation></message>
     <message><source>%1: changed media must be saved as a Tracker project before it can be included.</source><translation type="unfinished"></translation></message>
     <message><source>%1: image sequences must be saved as a Tracker project before they can be included.</source><translation type="unfinished"></translation></message>
     <message><source>Tabset not saved.</source><translation type="unfinished"></translation></message>
@@ -127,14 +126,6 @@
     <message><source>Open %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Obre %1</translation></message>
     <message><source>Saved projects keep them unchanged; their names may show the author's folder or user names.</source><translation type="unfinished"></translation></message>
     <message><source>Cannot revert while a save is pending.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">No es pot revertir mentre hi hagi un desament pendent.</translation></message>
-  </context>
-  <context>
-    <name>TrackerImagePackage</name>
-    <message><source>Cannot package this linked-media experiment safely.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">No es pot empaquetar de manera segura aquest experiment amb fitxers multimèdia enllaçats.</translation></message>
-    <message><source>Could not read a file required for the archive: %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">No s'ha pogut llegir un fitxer necessari per a l'arxiu: %1</translation></message>
-    <message><source>Tracker media packaging was canceled.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">S'ha cancel·lat l'empaquetament dels fitxers multimèdia de Tracker.</translation></message>
-    <message><source>Choose a regular Tracker archive filename.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Trieu un nom de fitxer normal per a l'arxiu de Tracker.</translation></message>
-    <message><source>The movie's frame count or timing no longer matches this document.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">El nombre de fotogrames o la temporització del vídeo ja no coincideix amb aquest document.</translation></message>
   </context>
   <context>
     <name>PositionPlot</name>

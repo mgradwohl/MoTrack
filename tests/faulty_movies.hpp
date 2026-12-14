@@ -205,6 +205,7 @@ struct Movie
     bool fastStart = false;
     /// Writes a Matroska movie without an index.
     bool live = false;
+    int keyInterval = 10;
 };
 
 inline std::ostream& operator<<(std::ostream& stream, const Movie& movie)
@@ -212,7 +213,7 @@ inline std::ostream& operator<<(std::ostream& stream, const Movie& movie)
     return stream << movie.name;
 }
 
-/// The key frames are 10 frames apart.
+/// The key frames are 10 frames apart, unless the movie says something else.
 inline constexpr int FRAMES = 40;
 inline constexpr int RATE = 25;
 
@@ -237,7 +238,7 @@ inline void writeMovie(const QString& path, const Movie& movie, int frames = FRA
     codec->pix_fmt = AV_PIX_FMT_YUV420P;
     codec->time_base = {.num = 1, .den = rate};
     codec->framerate = {.num = rate, .den = 1};
-    codec->gop_size = 10;
+    codec->gop_size = movie.keyInterval;
     codec->max_b_frames = movie.bFrames;
     codec->flags |= AV_CODEC_FLAG_QSCALE | AV_CODEC_FLAG_BITEXACT;
     codec->global_quality = 2 * FF_QP2LAMBDA;

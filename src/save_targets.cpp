@@ -171,17 +171,6 @@ std::vector<KnownTarget> SaveTargets::files(model::SaveTarget target) const
     return entries().at(static_cast<std::size_t>(target));
 }
 
-void SaveTargets::forget(model::SaveTarget target, const KnownTarget& file)
-{
-    const std::scoped_lock lock(m_Mutex);
-    std::erase_if(m_Entries.at(static_cast<std::size_t>(target)),
-                  [&](const auto& entry)
-                  {
-                      return entry.path == file.path || entry.place == file.place ||
-                             (entry.stamp && file.stamp && entry.stamp->identity == file.stamp->identity);
-                  });
-}
-
 std::optional<TargetConflict>
 targetConflict(model::SaveTarget target, const QString& path, const std::vector<TargetState>& known, const TargetState& found)
 {

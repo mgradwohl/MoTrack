@@ -76,7 +76,6 @@
     <message><source>Opening canceled; the remaining tabset files were not opened.</source><translation type="unfinished"></translation></message>
     <message><source>%1: its links to the original Tracker tracks could not be restored, so it cannot be saved as a Tracker project. Open the original Tracker file again to include it.</source><translation type="unfinished"></translation></message>
     <message><source>%1: saved only as a MoTrack project. Use Save Tracker project… to include it.</source><translation type="unfinished"></translation></message>
-    <message><source>Save tabset</source><translation type="unfinished"></translation></message>
     <message><source>%1: changed media must be saved as a Tracker project before it can be included.</source><translation type="unfinished"></translation></message>
     <message><source>%1: image sequences must be saved as a Tracker project before they can be included.</source><translation type="unfinished"></translation></message>
     <message><source>Tabset not saved.</source><translation type="unfinished"></translation></message>
@@ -127,14 +126,6 @@
     <message><source>Open %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 열기</translation></message>
     <message><source>Saved projects keep them unchanged; their names may show the author's folder or user names.</source><translation type="unfinished"></translation></message>
     <message><source>Cannot revert while a save is pending.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">저장이 대기 중인 동안에는 복원할 수 없습니다.</translation></message>
-  </context>
-  <context>
-    <name>TrackerImagePackage</name>
-    <message><source>Cannot package this linked-media experiment safely.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">미디어가 연결된 이 실험은 안전하게 패키징할 수 없습니다.</translation></message>
-    <message><source>Could not read a file required for the archive: %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">아카이브에 필요한 파일을 읽을 수 없습니다: %1</translation></message>
-    <message><source>Tracker media packaging was canceled.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Tracker 미디어 패키징이 취소되었습니다.</translation></message>
-    <message><source>Choose a regular Tracker archive filename.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">일반 Tracker 아카이브 파일 이름을 선택하십시오.</translation></message>
-    <message><source>The movie's frame count or timing no longer matches this document.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">비디오의 프레임 수 또는 타이밍이 더 이상 이 문서와 일치하지 않습니다.</translation></message>
   </context>
   <context>
     <name>PositionPlot</name>

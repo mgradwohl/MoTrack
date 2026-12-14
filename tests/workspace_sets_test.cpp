@@ -441,18 +441,17 @@ TEST(WorkspaceSets, NoOrdinaryFunctionSavesOrClosesOneSourceAlone)
     const auto document = lesson.document(Linked);
     EXPECT_THROW(std::ignore = session.beginSave(document), motrack::ProjectError);
     EXPECT_THROW(std::ignore = session.beginSave(lesson.document(FirstMember)), motrack::ProjectError);
-    EXPECT_THROW(std::ignore = session.beginTrackerSave(lesson.document(Stored)), motrack::ProjectError);
     EXPECT_FALSE(session.beginRecovery(document));
     lesson.hideAll();
     EXPECT_FALSE(session.releaseSource(lesson.source(Linked)));
     EXPECT_FALSE(session.releaseSource(lesson.source(Linked), WorkspaceDiscard::Confirmed));
     EXPECT_EQ(session.sources().size(), 4U);
-    // A Tracker file is a copy, so it is possible where the media allows it.
-    const auto tracker = session.beginTrackerSave(document);
-    ASSERT_TRUE(tracker);
+    // A copy of one source changes nothing here, so it is possible. Until it has ended, the source stays.
+    const auto copy = session.sets().beginCopy(document);
+    ASSERT_TRUE(copy);
     EXPECT_FALSE(session.sets().release(lesson.set()));
     EXPECT_FALSE(session.sets().remove(lesson.source(Linked)));
-    EXPECT_TRUE(session.completeTrackerSave(*tracker));
+    EXPECT_TRUE(session.sets().completeCopy(*copy));
     EXPECT_TRUE(session.sets().remove(lesson.source(Linked)));
 }
 
@@ -509,10 +508,10 @@ TEST(WorkspaceSets, AddingAnOpenProjectChangesOnlyTheSet)
     const auto before = readAll(setFixture("linked-images.trk"));
     const auto tabs = session.tabs();
 
-    const auto pending = session.beginTrackerSave(other.documents.front());
+    const auto pending = session.beginSave(other.documents.front());
     ASSERT_TRUE(pending);
     EXPECT_FALSE(sets.add(lesson.set(), other.source)); // Not while something uses it.
-    EXPECT_TRUE(session.completeTrackerSave(*pending));
+    EXPECT_EQ(session.completeSave(*pending, "x.motrack", {}), motrack::SaveOutcome::Failed);
     ASSERT_TRUE(sets.add(lesson.set(), other.source));
     EXPECT_FALSE(sets.add(lesson.set(), other.source));
 
