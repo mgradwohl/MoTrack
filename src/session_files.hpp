@@ -59,9 +59,15 @@ class OpeningFile
     std::shared_ptr<SessionFiles> m_Files;
 };
 
+/// Who uses a file that another project wants to replace.
+struct FileUser
+{
+    std::optional<QUuid> source; ///< Nothing while the file is still being opened.
+};
+
 /// The files of all projects in one workspace session, and the Tracker files that the session wrote beside them (#469).
 /// The session and its requests share it, so a writer also sees a project that was opened after its request. It ends
-/// with the session. Any thread may call it. `check`, `written` and `saved` ask the file system, and
+/// with the session. Any thread may call it. `check`, `otherUser`, `written` and `saved` ask the file system, and
 /// OpeningFile also waits for a replacement. The others do neither, so the GUI thread can call them.
 class SessionFiles
 {
@@ -83,6 +89,11 @@ class SessionFiles
 
     /// With `cancelled` set, the answer says nothing.
     [[nodiscard]] SessionFile check(const QString& path, const std::atomic_bool* cancelled = nullptr) const;
+    /// Who would lose saved work if `source` replaced this file: another project that saves to it now, or one that is just
+    /// being opened from it. Another spelling of the name or a link to the file counts too. A file that a project was only
+    /// opened from does not, and neither does one that `source` itself saves to. To keep the answer true, call
+    /// `replacing` before and hold it until the file is replaced.
+    [[nodiscard]] std::optional<FileUser> otherUser(const QString& path, const QUuid& source) const;
     /// Another number than before if `check` could have another answer because of the session itself.
     [[nodiscard]] std::uint64_t generation() const;
     /// A writer keeps this from its last `generation` until `saved`, after it has replaced the file. Meanwhile, no worker begins to read a
@@ -118,7 +129,8 @@ class SessionFiles
     std::vector<KnownTarget> m_Originals; ///< Of no open source. Each state of a file is there once.
     std::vector<UnreadFile> m_Unread;     ///< The same, if the contents are not known.
     std::vector<Opening> m_Openings;
-    /// Taken before the other locks. Only a worker waits for it, because only OpeningFile takes it alone.
+    /// Taken before the other locks. Only a worker waits for it, because only OpeningFile takes it alone. The Tracker writer
+    /// takes its ReplacementPermit first, which is safe only because all saves of a window share one thread.
     std::shared_mutex m_Replacements;
     std::uint64_t m_Generation = 0;
     SaveTargets m_Written; ///< It has a lock of its own.

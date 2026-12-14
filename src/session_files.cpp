@@ -279,6 +279,42 @@ SessionFile SessionFiles::check(const QString& path, const std::atomic_bool* can
     return result;
 }
 
+std::optional<FileUser> SessionFiles::otherUser(const QString& path, const QUuid& source) const
+{
+    const auto place = detail::filePlace(path);
+    if (place.isEmpty())
+    {
+        return std::nullopt; // Nobody can say which file it is, and then the save fails anyway.
+    }
+    // Without the lock, as in `check`. Both at once, because an opened file moves from one to the other.
+    const auto [sources, openings] = [&]
+    {
+        const std::scoped_lock lock(m_Mutex);
+        return std::pair(m_Sources, m_Openings);
+    }();
+    std::optional<FileUser> result;
+    for (const auto& entry : sources)
+    {
+        if (std::ranges::any_of(entry.saves, [&](const auto& save) { return isOneFile(place, detail::filePlace(save)); }))
+        {
+            if (entry.id == source)
+            {
+                return std::nullopt;
+            }
+            result = FileUser{.source = entry.id};
+        }
+    }
+    const auto isOpening = [&](const auto& opening)
+    {
+        return isOneFile(place, detail::filePlace(opening.file.place));
+    };
+    if (!result && std::ranges::any_of(openings, isOpening))
+    {
+        result = FileUser{};
+    }
+    return result;
+}
+
 std::size_t SessionFiles::closedOriginals() const
 {
     const std::scoped_lock lock(m_Mutex);
