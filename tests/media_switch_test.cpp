@@ -379,6 +379,7 @@ class Gate
 motrack::OpenedStoredMedia openWith(const StoredDocumentMedia& stored, const QUuid& document, const motrack::detail::OpenProjectFile& open)
 {
     std::vector<motrack::ExpectedMedia> expected;
+    expected.reserve(stored.references.size());
     for (const auto& reference : stored.references)
         expected.push_back(reference.media);
     return motrack::detail::openStoredMedia(
@@ -1451,6 +1452,7 @@ TEST(MediaSwitch, DamageOfTheSaveTargetCountsWithoutItsSources)
         lesson.damageMovie(lesson.path);
         const auto found = lesson.foundDamage(old);
         std::vector<QUuid> sources;
+        sources.reserve(lesson.opened.sources.size());
         for (const auto& source : lesson.opened.sources)
             sources.push_back(source.source);
         for (const int number : {MovieOne, MovieTwo, Pictures})
