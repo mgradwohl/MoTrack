@@ -34,6 +34,7 @@ struct MovieFrameResult
     /// Why the requested frame could not be read, if reading the media failed.
     MediaFailure failure = MediaFailure::None;
     /// Damage that was found on the way, for `WorkspaceSets::mediaDamaged`. The image can still be there, and is right then.
+    /// `WorkspaceServices::damageFound` reports it, also if the request was cancelled.
     std::optional<StoredMediaDamage> damage = {};
 };
 

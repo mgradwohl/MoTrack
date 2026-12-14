@@ -511,6 +511,10 @@ bool WorkspaceSets::isPending(const WorkspaceOperation& operation, WorkspaceSess
 
 SaveOutcome WorkspaceSets::completeSave(const SetSaveRequest& request, const QString& destination, const NativeSaveReport& report)
 {
+    if (report.file)
+    {
+        m_Written.push_back(report.file->contents().saveId);
+    }
     if (!isPending(request.operation, WorkspaceSession::OperationKind::Set))
     {
         return SaveOutcome::Replaced;
@@ -655,6 +659,8 @@ std::optional<ProtectionRequest> WorkspaceSets::mediaDamaged(const StoredMediaDa
 {
     std::shared_ptr<DamagedFile> file;
     std::optional<NativeContents> contents;
+    // Nobody here knows this version yet, because its save is not complete or another program wrote it.
+    const bool isNew = damage.newContents && (!damage.saved || !std::ranges::contains(m_Written, damage.saveId));
     for (const auto& owned : m_Sets)
     {
         auto& set = *owned;
@@ -669,8 +675,7 @@ std::optional<ProtectionRequest> WorkspaceSets::mediaDamaged(const StoredMediaDa
         {
             if (entry->stored && entry->stored->projectFile == damage.projectFile)
             {
-                const bool same = entry->stored->saveId == damage.saveId || damage.newContents;
-                (same ? current : replaced) = true;
+                (entry->stored->saveId == damage.saveId || isNew ? current : replaced) = true;
             }
         }
         const auto targets = set.state.saveCheckpoint(0).targets->files(model::SaveTarget::Native);

@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <future>
@@ -289,11 +290,13 @@ struct Lesson
         const auto* const device = result.media.front().get();
         return {.movie = std::make_unique<VideoReader>(std::move(result.media.front())), .device = device};
     }
-    /// Damages the movie in the second half of it.
+    /// Damages the movie in the second half of it. The second time repairs it. Windows does not allow it while a reader has
+    /// the file open.
     qint64 damageMovie(const QString& file)
     {
+        const StoredMediaPause pause(file);
         const auto offset = media().movie.size() / 2;
-        damage(file, media().movie, offset);
+        damage(file, media().movie.first(offset), offset);
         return offset / MEDIA_BLOCK;
     }
     /// What a worker finds there.
@@ -646,6 +649,54 @@ TEST(MediaSwitch, PicturesGoOnAndNeverWait)
     expectStep(motrack::ImageSequence::open(clip(), opened.pictures), 0, all.firstFrame);
 }
 
+/// For example, a virus scanner can keep the new file for a moment.
+TEST(MediaSwitch, PicturesAreReadAgainAfterTheFileWasGone)
+{
+    for (const bool saveAgain : {false, true})
+    {
+        SCOPED_TRACE(saveAgain);
+        Lesson lesson;
+        ASSERT_NO_FATAL_FAILURE(damage(lesson.path, media().pictures[3], MEDIA_BLOCK / 2));
+        const auto opened = motrack::openStoredPictures(*lesson.stored(Pictures), lesson.document(Pictures));
+        const auto sequence = motrack::ImageSequence::open({}, opened.pictures);
+        ASSERT_TRUE(sequence);
+        const auto failure = [&](int step)
+        {
+            return sequence->readStep(step).value_or(motrack::ImageFrame{}).failure;
+        };
+        EXPECT_EQ(failure(3), MediaFailure::Damaged);
+        {
+            const StoredMediaPause pause(lesson.path);
+            ASSERT_TRUE(QFile::rename(lesson.path, lesson.elsewhere));
+        }
+        EXPECT_EQ(failure(0), MediaFailure::Unreadable);
+        EXPECT_EQ(failure(0), MediaFailure::Unreadable);
+        ASSERT_TRUE(QFile::rename(lesson.elsewhere, lesson.path));
+        {
+            const StoredMediaPause pause(lesson.path);
+            EXPECT_EQ(failure(1), MediaFailure::Paused); // It never waits, also not to open the file.
+            ASSERT_TRUE(QFile::rename(lesson.path, lesson.elsewhere));
+        }
+        ASSERT_TRUE(QFile::rename(lesson.elsewhere, lesson.path));
+        if (saveAgain)
+        {
+            std::optional<StoredMediaPause> pause(std::in_place, lesson.path);
+            ASSERT_NO_FATAL_FAILURE(damage(lesson.path, media().pictures[3].first(MEDIA_BLOCK / 2), MEDIA_BLOCK / 2)); // Repairs it.
+            pause.reset();
+            ASSERT_TRUE(lesson.save(lesson.path).replaced());
+        }
+        for (const int step : {0, 1, 2})
+        {
+            const auto frame = sequence->readStep(step);
+            ASSERT_TRUE(frame);
+            EXPECT_EQ(frame->failure, MediaFailure::None);
+            EXPECT_EQ(frame->image, QImage::fromData(media().pictures.at(static_cast<std::size_t>(step))));
+        }
+        EXPECT_EQ(failure(3), MediaFailure::Damaged);
+        EXPECT_TRUE(opened.pictures.front()->isIn(lesson.path, lesson.sets.saveId(lesson.opened.set)));
+    }
+}
+
 /// The content is written before the pause, and the media is read back after it. Both take long for a large file.
 TEST(MediaSwitch, ThePauseCoversOnlyTheReplacement)
 {
@@ -920,7 +971,7 @@ TEST(MediaSwitch, DamageOfAnOldVersionDoesNotStopTheNewOne)
     lesson.save(lesson.elsewhere);
 }
 
-/// The session knows this version, so the damage does not bring its contents along. Otherwise it would count after the next save.
+/// The session knows this version after its save. So if it hears of the damage only after the next save, that does not count.
 TEST(MediaSwitch, DamageAfterASaveNamesTheNewVersion)
 {
     for (const int blocked : {0, 1})
@@ -938,7 +989,14 @@ TEST(MediaSwitch, DamageAfterASaveNamesTheNewVersion)
             found = worker.readFrame(lesson.request(MovieOne, frame)).damage;
         ASSERT_TRUE(found);
         EXPECT_EQ(found->saveId, writtenId(report));
-        EXPECT_FALSE(found->newContents);
+        lesson.calls.answer = {};
+        const auto request = lesson.begin();
+        lesson.damageMovie(lesson.path); // Repairs it.
+        const auto next = lesson.write(request, lesson.path);
+        ASSERT_TRUE(next.replaced());
+        std::ignore = lesson.sets.completeSave(request, lesson.path, next);
+        EXPECT_FALSE(lesson.sets.mediaDamaged(*found));
+        EXPECT_EQ(lesson.sets.savePath(lesson.opened.set), lesson.path);
     }
 }
 
@@ -972,6 +1030,43 @@ TEST(MediaSwitch, DamageOfTheNewFileBeforeItsSaveIsCompleteCounts)
     EXPECT_EQ(motrack::protectDamagedFile(*protection), ProtectionAnswer::Protected);
 }
 
+/// The same with a reader that was open during the save. It was moved to the new file, which the session does not know yet.
+TEST(MediaSwitch, AMovedReaderReportsDamageBeforeItsSaveIsComplete)
+{
+    for (const bool saveAs : {false, true})
+        for (const int blocked : {0, 1})
+        {
+            if (saveAs && blocked != 0)
+                continue;
+            SCOPED_TRACE(testing::Message() << saveAs << blocked);
+            Lesson lesson;
+            const auto to = saveAs ? lesson.elsewhere : lesson.path;
+            const auto old = lesson.stored(MovieOne);
+            motrack::MovieWorker worker(0);
+            lesson.expectFrame(worker, 0);
+            lesson.blockReplacement(blocked);
+            const auto request = lesson.begin(saveAs);
+            const auto report = lesson.write(request, to);
+            ASSERT_TRUE(report.replaced());
+            lesson.damageMovie(to);
+            std::optional<StoredMediaDamage> found;
+            for (int frame = 1; frame < FRAMES && !found; ++frame)
+                found = worker.readFrame(lesson.request(MovieOne, frame, old)).damage;
+            ASSERT_TRUE(found);
+            EXPECT_EQ(found->projectFile, to);
+            EXPECT_EQ(found->saveId, writtenId(report));
+            const auto protection = lesson.sets.mediaDamaged(*found);
+            ASSERT_TRUE(protection);
+            // The old file of a Save As is not damaged.
+            EXPECT_EQ(lesson.sets.savePath(lesson.opened.set), saveAs ? lesson.path : QString());
+            EXPECT_FALSE(lesson.sets.mediaDamaged(*found));
+            EXPECT_EQ(motrack::protectDamagedFile(*protection), ProtectionAnswer::Protected);
+            std::ignore = lesson.sets.completeSave(request, to, report);
+            EXPECT_TRUE(lesson.sets.savePath(lesson.opened.set).isEmpty());
+            EXPECT_EQ(motrack::checkDestination(to), DestinationCheck::Protected);
+        }
+}
+
 TEST(MediaSwitch, ADamagedProjectFileIsProtectedToo)
 {
     Lesson lesson;
@@ -988,6 +1083,37 @@ TEST(MediaSwitch, ADamagedProjectFileIsProtectedToo)
     ASSERT_TRUE(request);
     EXPECT_EQ(motrack::protectDamagedFile(*request), ProtectionAnswer::Protected);
     EXPECT_EQ(motrack::checkDestination(lesson.path), DestinationCheck::Protected);
+}
+
+/// Nobody wants to see that frame any more, but the file is damaged.
+TEST(MediaSwitch, TheServicesReportTheDamageOfACancelledFrame)
+{
+    Lesson lesson;
+    lesson.damageMovie(lesson.path);
+    motrack::WorkspaceServices services;
+    std::vector<StoredMediaDamage> found;
+    std::vector<int> shown;
+    QObject::connect(
+        &services, &motrack::WorkspaceServices::damageFound, &services, [&](const StoredMediaDamage& one) { found.push_back(one); });
+    QObject::connect(&services,
+                     &motrack::WorkspaceServices::frameDecoded,
+                     &services,
+                     [&](const motrack::MovieFrameResult& result) { shown.push_back(result.request.frame); });
+    // No result arrives before this thread handles events. So if the worker had enough time, it has read the damage when the
+    // next request cancels the first one.
+    std::size_t tries = 0;
+    for (auto time = std::chrono::milliseconds(50); found.empty() && time < std::chrono::seconds(20); time *= 2)
+    {
+        services.requestFrame(lesson.request(MovieOne, 30)); // Near enough that the worker reads on to it, through the damage.
+        std::this_thread::sleep_for(time);
+        services.requestFrame(lesson.request(MovieOne, 0));
+        ++tries;
+        ASSERT_TRUE(soon([&] { return shown.size() == tries; }));
+    }
+    EXPECT_EQ(std::ranges::count(shown, 0), std::ssize(shown));
+    ASSERT_FALSE(found.empty());
+    EXPECT_EQ(found.front().projectFile, lesson.path);
+    EXPECT_TRUE(lesson.sets.mediaDamaged(found.front()));
 }
 
 TEST(MediaSwitch, TheServicesProtectTheFileOnTheSaveWorker)

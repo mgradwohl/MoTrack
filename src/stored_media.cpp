@@ -117,6 +117,7 @@ struct FileVersion
     FileLook look; ///< From before the opening.
     ContainerDirectory directory;
     std::optional<NativeContents> newContents; ///< Only if it is not the version that was expected.
+    bool saved = false;                        ///< A save of this session wrote it for the document of the reader.
 
     /// Looks again at the file after a failed check.
     [[nodiscard]] bool hasChanged() const
@@ -311,6 +312,7 @@ struct detail::StoredMediaFile
                 return std::unexpected(Refusal{.failure = MediaFailure::Changed});
             }
             auto damage = m_Version.damage();
+            damage.saved = m_Version.saved;
             damage.media = record;
             damage.block = index;
             return std::unexpected(Refusal{.failure = MediaFailure::Damaged, .damage = std::move(damage)});
@@ -337,6 +339,13 @@ struct detail::StoredMediaFile
         m_Version.file.reset();
     }
 
+    /// There was no file after a pause.
+    [[nodiscard]] bool isLost()
+    {
+        const std::scoped_lock lock(m_Mutex);
+        return !m_Paused && !m_Version.file;
+    }
+
     /// Ends a pause without a file, or does nothing.
     void giveUp()
     {
@@ -348,12 +357,16 @@ struct detail::StoredMediaFile
     }
 
     /// Goes on in this version. False, without any change, if it does not have all of the media that is read, and there is
-    /// another one.
-    bool use(FileVersion next, const std::vector<MediaRecord>& media)
+    /// another one. With `onlyIfLost`, also if somebody else has found a file meanwhile, or a pause has begun.
+    bool use(FileVersion next, const std::vector<MediaRecord>& media, bool onlyIfLost)
     {
         const auto found = mediaByContent(media);
         {
             const std::scoped_lock lock(m_Mutex);
+            if (onlyIfLost && (m_Paused || m_Version.file))
+            {
+                return false;
+            }
             std::vector<std::optional<qint64>> positions;
             positions.reserve(m_Slots.size());
             for (const auto& slot : m_Slots)
@@ -372,6 +385,7 @@ struct detail::StoredMediaFile
             if (next.directory.saveId == m_Version.directory.saveId)
             {
                 next.newContents = std::move(m_Version.newContents); // Nothing new, but maybe still unknown to the session.
+                next.saved = next.saved || m_Version.saved;
             }
             std::swap(m_Version, next);
             m_Paused = false;
@@ -385,19 +399,24 @@ struct detail::StoredMediaFile
         const std::scoped_lock lock(m_Mutex);
         return m_Version.directory.saveId;
     }
+    [[nodiscard]] QString place()
+    {
+        const std::scoped_lock lock(m_Mutex);
+        return m_Version.place;
+    }
     [[nodiscard]] bool isPaused()
     {
         const std::scoped_lock lock(m_Mutex);
         return m_Paused;
     }
 
-    /// The session knows what this version holds.
-    void forgetContents(const QUuid& saveId)
+    /// A save of this session wrote this version for the document.
+    void wasSaved(const QUuid& saveId)
     {
         const std::scoped_lock lock(m_Mutex);
         if (m_Version.directory.saveId == saveId)
         {
-            m_Version.newContents.reset();
+            m_Version.saved = true;
         }
     }
 
@@ -574,12 +593,19 @@ class OpeningProject
     std::uint64_t m_Number; ///< The first one is 1.
 };
 
+struct OpenAgain
+{
+    QUuid saved = {}; ///< The version that a save wrote for the document of the reader.
+    bool onlyIfLost = false;
+};
+
 /// Opens the file in this place for media that somebody reads already. False if the reader stays as it was.
-bool openAgain(detail::StoredMediaFile& file, const QString& place)
+bool openAgain(detail::StoredMediaFile& file, const QString& place, const OpenAgain& how = {})
 {
     try
     {
-        FileVersion next{.file = {}, .path = place, .place = place, .look = FileLook(place), .directory = {}, .newContents = {}};
+        FileVersion next{
+            .file = {}, .path = place, .place = place, .look = FileLook(place), .directory = {}, .newContents = {}, .saved = false};
         auto opened = detail::openProjectFile(place);
         if (!opened)
         {
@@ -587,7 +613,8 @@ bool openAgain(detail::StoredMediaFile& file, const QString& place)
         }
         next.file = std::move(*opened);
         const auto media = next.read(file.saveId(), nullptr);
-        if (!file.use(std::move(next), media))
+        next.saved = !how.saved.isNull() && next.directory.saveId == how.saved;
+        if (!file.use(std::move(next), media, how.onlyIfLost))
         {
             return false;
         }
@@ -595,6 +622,22 @@ bool openAgain(detail::StoredMediaFile& file, const QString& place)
         return true;
     }
     catch (const std::exception&)
+    {
+        return false;
+    }
+}
+
+/// Tries again to open a file that was not there after a pause. False if it must wait for another pause, and is cancelled.
+bool openLost(detail::StoredMediaFile& file, const std::atomic_bool* cancelled)
+{
+    const auto place = file.place();
+    try
+    {
+        const OpeningProject opening(place, cancelled);
+        openAgain(file, place, {.saved = {}, .onlyIfLost = true});
+        return true;
+    }
+    catch (const ProjectError&)
     {
         return false;
     }
@@ -646,13 +689,15 @@ void switchStoredMedia(const QString& projectFile, const QUuid& saveId, std::spa
         const OpeningProject opening(place, nullptr);
         for (const auto& file : files.at(place, documents))
         {
+            // The session hears of this version only later, and then this damage must not count for an even newer one.
+            const bool saved = std::ranges::contains(documents, file->document);
             if (!file->isIn(place, saveId))
             {
-                openAgain(*file, place);
+                openAgain(*file, place, {.saved = saved ? saveId : QUuid(), .onlyIfLost = false});
             }
-            if (std::ranges::contains(documents, file->document))
+            else if (saved)
             {
-                file->forgetContents(saveId);
+                file->wasSaved(saveId);
             }
         }
     }
@@ -709,7 +754,7 @@ void StoredMedia::setCancelled(const std::atomic_bool* cancelled) noexcept
 
 void StoredMedia::retry() noexcept
 {
-    if (m_Failure == MediaFailure::Paused)
+    if (m_File && (m_Failure == MediaFailure::Paused || m_Failure == MediaFailure::Unreadable))
     {
         m_Failure = MediaFailure::None;
     }
@@ -724,6 +769,11 @@ qint64 StoredMedia::readData(char* data, qint64 maximum)
 {
     if (m_Failure != MediaFailure::None)
     {
+        return -1;
+    }
+    if (m_File->isLost() && !openLost(*m_File, m_Cancelled))
+    {
+        m_Failure = MediaFailure::Paused;
         return -1;
     }
     const auto from = pos();
@@ -900,7 +950,8 @@ FileVersion versionAt(const QString& path)
             .place = detail::filePlace(path),
             .look = FileLook(path),
             .directory = {},
-            .newContents = {}};
+            .newContents = {},
+            .saved = false};
 }
 
 } // namespace

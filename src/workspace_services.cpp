@@ -38,7 +38,9 @@ WorkspaceServices::WorkspaceServices(std::shared_ptr<MovieWorker> worker)
                 bool alive = true;
                 QObject lifetime;
                 connect(this, &QObject::destroyed, &lifetime, [&alive] { alive = false; });
-                if (result.request.token.cancelled && !result.request.token.cancelled->load())
+                if (result.damage)
+                    Q_EMIT damageFound(*result.damage);
+                if (alive && result.request.token.cancelled && !result.request.token.cancelled->load())
                     Q_EMIT frameDecoded(result);
                 if (alive)
                     dispatchFrame();

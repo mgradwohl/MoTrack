@@ -737,7 +737,8 @@ with its revision, and the sources that could not be opened. Sources without a s
 - **Pictures:** call `openStoredPictures` on a worker, keep the result, and use `ImageSequence::open(clip, pictures)` for
   each clip. If a picture gives `MediaFailure::Paused`, read it again when the save has ended.
 - **Damage:** if any result has `damage`, also the one of a save, call
-  `services.protect(session.sets().mediaDamaged(*result.damage))`. For a save, do that after `completeSave`. The signal
+  `services.protect(session.sets().mediaDamaged(*result.damage))`. For a save, do that after `completeSave`. **For frames, use
+  the signal `WorkspaceServices::damageFound`,** because a frame that was cancelled has no `frameDecoded`. The signal
   `damagedFileProtected` says if another program has changed the file. `SetChanges` and the save path then need a refresh,
   because the project can only be saved to another file.
 - **A save needs nothing more.** Requests from before it are answered with the right frame.

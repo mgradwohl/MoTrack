@@ -1905,7 +1905,8 @@ as long as MoTrack runs and up to 64 MiB, and never one of media with a damaged 
 - During such a pause, a request for a frame waits. It can be cancelled. Other frames wait behind it, also those of other
   projects, because there is one worker for frames. A picture never waits, because it is read on the window's thread: it
   gives "paused", and is read again after the save.
-- If the file is gone after the pause, a request gives "could not be read", and the next one tries again.
+- If the file is gone after the pause, or a virus scanner keeps it for a moment, a request gives "could not be read", and
+  the next one tries again. This holds for pictures too. Their file is then opened on the window's thread.
 - A pause knows the file by its path. A reader that opened it under another name, through a hard link, is not closed. Then
   the save fails as for a reader in another program.
 
@@ -1929,7 +1930,8 @@ as long as MoTrack runs and up to 64 MiB, and never one of media with a damaged 
   project is closed. So a repaired project, and one without the damaged media, is saved to another file. As built, there is
   one function for damage that is found later (`WorkspaceSets::mediaDamaged`). It takes the save path away at once, and a
   worker then protects the file against other projects too. Damage in a version that a save has replaced since then is
-  ignored, because that version is gone.
+  ignored, because that version is gone. Damage in a new version counts also before the session hears that its save is
+  complete. Damage counts too if it was found for a frame that nobody needs any more.
 - **The student can choose a file to replace the damaged media** only if its size and digest are the same. Any other
   file is refused. The next save stores it again. If the digest and the block table do not match, one of them is wrong.
   The stored media is then still right if it matches either one completely, and so is a replacement.

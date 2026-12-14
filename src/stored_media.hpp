@@ -46,6 +46,8 @@ struct StoredMediaDamage
     QUuid saveId;        ///< Of the version that is damaged.
     /// If this is another version than the reader expected: what it holds.
     std::optional<NativeContents> newContents = {};
+    /// A save of this session wrote that version. The session may not have heard of it yet (`WorkspaceSets::completeSave`).
+    bool saved = false;
     /// The damaged media, and the name that the document gives it. Nothing and empty if the file itself is damaged.
     std::optional<MediaRecord> media = {};
     QString name = {};
@@ -85,7 +87,8 @@ class StoredMedia final : public QIODevice
     /// While a save has closed the file, a read waits until it is open again. With this flag, it only waits as long as the
     /// flag is not set, and then fails with `Paused`. The caller keeps the flag alive until it sets another one or null.
     void setCancelled(const std::atomic_bool* cancelled) noexcept;
-    /// Makes the media readable again after `Paused`, and changes no other failure.
+    /// Lets the next read try again after `Paused` or `Unreadable`. If there was no file after a pause, that read opens it.
+    /// Damage, and media that changed or is missing, keep their failure.
     void retry() noexcept;
     /// Whether it is read from this version of this project file now.
     [[nodiscard]] bool isIn(const QString& projectFile, const QUuid& saveId) const;
@@ -185,8 +188,8 @@ openStoredMedia(const StoredDocumentMedia& stored, const QUuid& document, const 
 ///
 /// At the end, it opens the file that is in this place then: the new one after a save, and the old one if the save failed.
 /// Readers that waited go on at the same byte. If the file cannot be opened or does not have their media any more, they
-/// fail, and their owners can open the media again. Use it on the save worker, and **not with a `ReplacementPermit`.** It
-/// must end after the writer has closed the new file, which no reader can open before that on Windows.
+/// fail. Their owners can open the media again, or use `StoredMedia::retry` if it was not readable. Use it on the save worker, and **not
+/// with a `ReplacementPermit`.** It must end after the writer has closed the new file, which no reader can open before that on Windows.
 class [[nodiscard]] StoredMediaPause
 {
   public:
