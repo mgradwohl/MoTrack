@@ -1636,7 +1636,7 @@ struct VideoReader::Impl
         return decoded.get();
     }
 
-    MovieFrame takeFrame(const AVFrame& frame, bool convertPixels)
+    MovieFrame takeFrame(const AVFrame& frame, bool convertPixels, std::optional<std::chrono::nanoseconds> only = {})
     {
         std::optional<std::chrono::nanoseconds> time;
         const auto shown = describe(frame, false);
@@ -1652,7 +1652,7 @@ struct VideoReader::Impl
                 .timeDerived = stamp.derived,
                 .contradictsDerived = stamp.contradictsDerived,
                 .storedTicks = frame.pts != AV_NOPTS_VALUE ? std::optional(frame.pts) : std::nullopt,
-                .image = convertPixels ? convertFrame(frame) : QImage{}};
+                .image = convertPixels && (!only || time == only) ? convertFrame(frame) : QImage{}};
     }
 
     // Ordered by size, to keep the padding small.
@@ -1824,16 +1824,29 @@ VideoReader::VideoReader(std::unique_ptr<StoredMedia> media, VideoOrientation or
 
 VideoReader::~VideoReader() = default;
 
-bool VideoReader::seekTo(std::chrono::nanoseconds time)
+bool VideoReader::canSeek() const noexcept
+{
+    // Without an index table, FFmpeg's MXF demuxer goes to an estimated place and gives the frames there the times that were
+    // asked for. Nothing shows then that they are others (#564).
+    return m_Impl->format == nullptr || std::string_view(m_Impl->format->iformat->name) != "mxf";
+}
+
+bool VideoReader::seekTo(std::chrono::nanoseconds time, std::chrono::nanoseconds before)
 {
     m_Impl->requireReadable();
+    if (!canSeek())
+    {
+        return false;
+    }
     // A seek starts anew, so the movie can be opened again without losing a frame. Without this, the next packet would be
     // a read error.
     if (m_Impl->grownPastEnd())
     {
         m_Impl->openMovie();
     }
-    const auto timestamp = av_rescale_q(time.count(), AVRational{.num = 1, .den = 1'000'000'000}, m_Impl->timeBase);
+    // The times come from the file, so any value is possible.
+    const auto from = std::max(time, std::chrono::nanoseconds::min() + before) - before;
+    const auto timestamp = av_rescale_q(from.count(), AVRational{.num = 1, .den = 1'000'000'000}, m_Impl->timeBase);
     const auto result = av_seek_frame(m_Impl->format.get(), m_Impl->streamIndex, timestamp, AVSEEK_FLAG_BACKWARD);
     m_Impl->requireReadable();
     if (result < 0)
@@ -1884,16 +1897,21 @@ std::optional<MovieFrame> VideoReader::readNext()
     return readFrame(true);
 }
 
+std::optional<MovieFrame> VideoReader::readTowards(std::chrono::nanoseconds time)
+{
+    return readFrame(true, time);
+}
+
 std::optional<MovieFrame> VideoReader::skipNext()
 {
     return readFrame(false);
 }
 
-std::optional<MovieFrame> VideoReader::readFrame(bool convertPixels)
+std::optional<MovieFrame> VideoReader::readFrame(bool convertPixels, std::optional<std::chrono::nanoseconds> only)
 {
     try
     {
-        return decodeNext(convertPixels);
+        return decodeNext(convertPixels, only);
     }
     catch (const VideoReadError& error)
     {
@@ -1906,7 +1924,7 @@ std::optional<MovieFrame> VideoReader::readFrame(bool convertPixels)
     }
 }
 
-std::optional<MovieFrame> VideoReader::decodeNext(bool convertPixels)
+std::optional<MovieFrame> VideoReader::decodeNext(bool convertPixels, std::optional<std::chrono::nanoseconds> only)
 {
     for (;;)
     {
@@ -1918,7 +1936,7 @@ std::optional<MovieFrame> VideoReader::decodeNext(bool convertPixels)
         if (!m_Impl->soughtTime || m_Impl->isKeyFrame(*frame))
         {
             m_Impl->soughtTime.reset();
-            return m_Impl->takeFrame(*frame, convertPixels);
+            return m_Impl->takeFrame(*frame, convertPixels, only);
         }
         // Its time still counts for the frames after it.
         const auto withheld = m_Impl->takeFrame(*frame, false);

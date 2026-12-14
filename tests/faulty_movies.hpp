@@ -212,6 +212,8 @@ struct Movie
     int repeatedTime = 0;
     /// With onlyDecodingTimes: decoding starts before 0, and the edit list of an MP4 file hides the frames before that.
     bool decodingStartsBeforeZero = false;
+    /// Added to all times, in frames.
+    std::int64_t firstTime = 0;
 };
 
 inline std::ostream& operator<<(std::ostream& stream, const Movie& movie)
@@ -287,6 +289,8 @@ inline void writeMovie(const QString& path, const Movie& movie, int frames = FRA
                     packet->dts -= *firstDecoding;
                 packet->pts = packet->dts;
             }
+            packet->pts += movie.firstTime;
+            packet->dts += movie.firstTime;
             av_packet_rescale_ts(packet.get(), codec->time_base, stream->time_base);
             packet->stream_index = stream->index;
             require(av_interleaved_write_frame(format.get(), packet.get()) >= 0, "A packet was not written.");

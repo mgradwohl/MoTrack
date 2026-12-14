@@ -208,7 +208,8 @@ QImage MovieWorker::decodeFrame(Decoder& decoder, const MovieFrameRequest& reque
     try
     {
         constexpr int SEQUENTIAL_WINDOW = 32;
-        if (request.timestamp &&
+        // Without seeks, a reader before the frame reads on, and any other one starts again.
+        if (request.timestamp && (!decoder.reader || decoder.reader->canSeek()) &&
             (std::cmp_greater(decoder.nextFrame, request.frame) || std::cmp_less(decoder.nextFrame + SEQUENTIAL_WINDOW, request.frame)))
         {
             if (!decoder.reader)
@@ -299,29 +300,57 @@ QImage MovieWorker::readForward(Decoder& decoder, const MovieFrameRequest& reque
 QImage MovieWorker::seekFrame(Decoder& decoder, const MovieFrameRequest& request, std::chrono::nanoseconds timestamp)
 {
     decoder.sought = true;
-    try
+    // The first seek often leads behind the key frame that the frame needs: some formats seek by the time of decoding, and
+    // B-frames shown just before a key frame are stored after it. Reading from the start of a long movie takes seconds (#434).
+    using namespace std::chrono_literals;
+    std::optional<std::chrono::nanoseconds> previousStart;
+    for (const std::chrono::nanoseconds before : {0s, 1s, 4s, 16s})
     {
-        if (decoder.reader->seekTo(timestamp))
+        // The time says nothing about how far the start of the movie is: it can be below 0, or start far above it.
+        if (cancelled(request))
+            break;
+        try
+        {
+            if (!decoder.reader->seekTo(timestamp, before))
+                continue;
+            std::optional<std::chrono::nanoseconds> start;
             while (!cancelled(request))
             {
-                const auto decoded = decoder.reader->readNext();
-                if (!decoded || !decoded->presentationTime || *decoded->presentationTime > timestamp)
+                const auto decoded = decoder.reader->readTowards(timestamp);
+                if (!decoded || !decoded->presentationTime)
                     break;
+                if (*decoded->presentationTime > timestamp)
+                {
+                    if (start)
+                        previousStart = start;
+                    break;
+                }
                 if (*decoded->presentationTime == timestamp)
                 {
+                    // FFmpeg can change times after a seek that went wrong. The index keeps none that it changed (#463).
+                    if (decoded->storedTicks && decoded->storedTicks != decoded->presentationTicks)
+                        break;
                     decoder.nextFrame = static_cast<std::uint64_t>(request.frame) + 1;
                     return decoded->image;
                 }
+                // The frames from here on were already read, up to a later one than the wanted frame. If a frame had no time
+                // instead, an earlier start can give it one.
+                if (!start && previousStart == decoded->presentationTime)
+                    return {};
+                start = start.value_or(*decoded->presentationTime);
             }
-    }
-    catch (const VideoReadError&)
-    {
-        throw; // Reading the file from its start would only read on from a failing drive.
-    }
-    catch (const VideoError&)
-    {
-        // Some demuxers can seek successfully without yielding a usable frame.
-        return {};
+        }
+        catch (const VideoReadError&)
+        {
+            throw; // Reading the file from its start would only read on from a failing drive.
+        }
+        catch (const VideoError&)
+        {
+            // Some demuxers can seek successfully without yielding a usable frame. An earlier one can be usable. But a reader
+            // that could not open its movie again stays unusable, and a new one may work.
+            if (decoder.reader->failure() != MediaFailure::None)
+                return {};
+        }
     }
     return {};
 }

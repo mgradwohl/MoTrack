@@ -38,6 +38,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 extern "C" {
@@ -938,6 +939,189 @@ TEST(MovieReadErrorWindow, SaysThatItCorrectedTheFrameTimes)
         ASSERT_TRUE(QTest::qWaitFor([&] { return note->isVisibleTo(&bound); }));
         EXPECT_EQ(note->text(), notice->text());
     }
+}
+
+/// A seek often leads behind the key frame that the wanted frame needs. Then the worker seeks further back. Only opening the movie
+/// again and reading it from its start would take longer the further the frame is from there (#434).
+TEST(MovieWorkerSeek, NoStepBackReadsALongMovieFromItsStart)
+{
+    const QTemporaryDir directory;
+    constexpr int COUNT = 160;
+    for (const auto& [muxer, encoder, name] : {std::tuple{"mp4", "mpeg4", "movie.mp4"},
+                                               std::tuple{"matroska", "mpeg4", "movie.mkv"},
+                                               std::tuple{"mpegts", "mpeg4", "movie.ts"},
+                                               std::tuple{"mpegts", "mpeg2video", "movie2.ts"},
+                                               std::tuple{"vob", "mpeg2video", "movie.mpg"}})
+        for (const int bFrames : {0, 2})
+        {
+            SCOPED_TRACE(testing::Message() << name << " with " << bFrames << " B-frames");
+            const auto path = directory.filePath(name);
+            Movie movie{.name = "Long", .muxer = muxer, .encoder = encoder, .bFrames = bFrames};
+            movie.keyInterval = 15;
+            ASSERT_NO_THROW(writeMovie(path, movie, COUNT));
+            VideoReader reader(path);
+            const auto whole = readAll(reader);
+            ASSERT_EQ(whole.size(), static_cast<std::size_t>(COUNT));
+            int opened = 0;
+            motrack::MovieWorker worker(0,
+                                        [&opened](const QString& file, VideoOrientation orientation)
+                                        {
+                                            ++opened;
+                                            return std::make_unique<VideoReader>(file, orientation);
+                                        });
+            motrack::MovieFrameRequest request{.token = {.document = QUuid::createUuid(),
+                                                         .kind = motrack::WorkspaceJob::Frame,
+                                                         .cancelled = std::make_shared<std::atomic_bool>(false)},
+                                               .media = QUuid::createUuid(),
+                                               .path = path,
+                                               .orientation = VideoOrientation::Display,
+                                               .archive = {}};
+            // Not the first seconds, where the worker may read from the start.
+            for (int frame = COUNT - 1; frame >= 60; --frame)
+            {
+                const auto& expected = whole[static_cast<std::size_t>(frame)];
+                request.frame = frame;
+                request.timestamp = expected.presentationTime;
+                ASSERT_EQ(worker.readFrame(request).image, expected.image) << frame;
+            }
+            EXPECT_EQ(opened, 1);
+        }
+}
+
+/// Without an index table, FFmpeg gives wrong frames the right times after a seek in an MXF file (#564).
+TEST(MovieWorkerSeek, AnInterruptedMxfMovieShowsItsOwnPictures)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("movie.mxf");
+    constexpr int COUNT = 100;
+    for (const int keyInterval : {1, 10})
+        for (const bool interrupted : {false, true})
+        {
+            SCOPED_TRACE(testing::Message() << "key interval " << keyInterval << " interrupted " << interrupted);
+            Movie movie{.name = "Mxf", .muxer = "mxf", .encoder = "mpeg2video", .bFrames = 0};
+            movie.keyInterval = keyInterval;
+            ASSERT_NO_THROW(writeMovie(path, movie, COUNT));
+            if (interrupted) // The index table is at the end.
+            {
+                QFile file(path);
+                ASSERT_TRUE(file.resize(file.size() * 7 / 10));
+            }
+            VideoReader reader(path);
+            const auto whole = readAll(reader);
+            ASSERT_GE(whole.size(), static_cast<std::size_t>(interrupted ? COUNT / 2 : COUNT));
+            int opened = 0;
+            motrack::MovieWorker worker(0,
+                                        [&opened](const QString& file, VideoOrientation orientation)
+                                        {
+                                            ++opened;
+                                            return std::make_unique<VideoReader>(file, orientation);
+                                        });
+            motrack::MovieFrameRequest request{.token = {.document = QUuid::createUuid(),
+                                                         .kind = motrack::WorkspaceJob::Frame,
+                                                         .cancelled = std::make_shared<std::atomic_bool>(false)},
+                                               .media = QUuid::createUuid(),
+                                               .path = path,
+                                               .orientation = VideoOrientation::Display,
+                                               .archive = {}};
+            // Forward, the same reader reads on.
+            for (const int frame : {0, 45})
+            {
+                const auto& expected = whole[static_cast<std::size_t>(frame)];
+                request.frame = frame;
+                request.timestamp = expected.presentationTime;
+                EXPECT_EQ(worker.readFrame(request).image, expected.image) << frame;
+                EXPECT_EQ(opened, 1);
+            }
+            for (int frame = static_cast<int>(whole.size()) - 1; frame >= 0; frame -= 7)
+            {
+                const auto& expected = whole[static_cast<std::size_t>(frame)];
+                request.frame = frame;
+                request.timestamp = expected.presentationTime;
+                EXPECT_EQ(worker.readFrame(request).image, expected.image) << frame;
+            }
+        }
+}
+
+/// The clock of a transport stream starts again after 2^33 ticks of 1/90000 second, about 26.5 hours. FFmpeg counts the time before
+/// that as negative.
+TEST(MovieWorkerSeek, StepsBackAreFastBeforeTimeZeroToo)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("movie.ts");
+    constexpr int COUNT = 250;
+    Movie movie{.name = "Long", .muxer = "mpegts", .encoder = "mpeg2video", .bFrames = 2};
+    movie.keyInterval = 15;
+    movie.firstTime = ((std::int64_t{1} << 33) / (90000 / RATE)) - 200;
+    ASSERT_NO_THROW(writeMovie(path, movie, COUNT));
+    VideoReader reader(path);
+    const auto whole = readAll(reader);
+    ASSERT_EQ(whole.size(), static_cast<std::size_t>(COUNT));
+    ASSERT_LT(whole.front().presentationTime, -5s);
+    ASSERT_GT(whole.back().presentationTime, 1s);
+    int opened = 0;
+    motrack::MovieWorker worker(0,
+                                [&opened](const QString& file, VideoOrientation orientation)
+                                {
+                                    ++opened;
+                                    return std::make_unique<VideoReader>(file, orientation);
+                                });
+    motrack::MovieFrameRequest request{.token = {.document = QUuid::createUuid(),
+                                                 .kind = motrack::WorkspaceJob::Frame,
+                                                 .cancelled = std::make_shared<std::atomic_bool>(false)},
+                                       .media = QUuid::createUuid(),
+                                       .path = path,
+                                       .orientation = VideoOrientation::Display,
+                                       .archive = {}};
+    for (int frame = COUNT - 1; frame >= 60; --frame)
+    {
+        const auto& expected = whole[static_cast<std::size_t>(frame)];
+        request.frame = frame;
+        request.timestamp = expected.presentationTime;
+        ASSERT_EQ(worker.readFrame(request).image, expected.image) << frame;
+    }
+    EXPECT_EQ(opened, 1);
+}
+
+/// The key frames of many phones and programs are up to 10 seconds apart.
+TEST(MovieWorkerSeek, KeyFramesThatAreFarApartAreFoundToo)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("movie.ts");
+    constexpr int COUNT = 900;
+    Movie movie{.name = "Long", .muxer = "mpegts", .encoder = "mpeg2video", .bFrames = 2};
+    movie.keyInterval = 250;
+    ASSERT_NO_THROW(writeMovie(path, movie, COUNT));
+    VideoReader reader(path);
+    const auto whole = readAll(reader);
+    ASSERT_EQ(whole.size(), static_cast<std::size_t>(COUNT));
+    int opened = 0;
+    motrack::MovieWorker worker(0,
+                                [&opened](const QString& file, VideoOrientation orientation)
+                                {
+                                    ++opened;
+                                    return std::make_unique<VideoReader>(file, orientation);
+                                });
+    motrack::MovieFrameRequest request{.token = {.document = QUuid::createUuid(),
+                                                 .kind = motrack::WorkspaceJob::Frame,
+                                                 .cancelled = std::make_shared<std::atomic_bool>(false)},
+                                       .media = QUuid::createUuid(),
+                                       .path = path,
+                                       .orientation = VideoOrientation::Display,
+                                       .archive = {}};
+    for (int frame = COUNT - 1; frame >= 450; frame -= 37)
+    {
+        const auto& expected = whole[static_cast<std::size_t>(frame)];
+        request.frame = frame;
+        request.timestamp = expected.presentationTime;
+        EXPECT_EQ(worker.readFrame(request).image, expected.image) << frame;
+    }
+    EXPECT_EQ(opened, 1);
+    // No frame has this time. There is no picture, and the next request works.
+    request.frame = 600;
+    request.timestamp = whole[600].presentationTime.value_or(0ns) + 1ns;
+    EXPECT_TRUE(worker.readFrame(request).image.isNull());
+    request.timestamp = whole[600].presentationTime;
+    EXPECT_EQ(worker.readFrame(request).image, whole[600].image);
 }
 
 /// Without another key frame, the reader would otherwise read a long movie to its end in one call, and Cancel would wait.
