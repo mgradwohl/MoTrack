@@ -179,6 +179,7 @@ struct CapturePipeline::Shared
     std::size_t queuedFrames = 0;
     std::shared_ptr<CaptureFolder> folder;
     FrameTimeField timeField = FrameTimeField::StartTime;
+    std::function<void(qint64)> beforeFrame; // Set before the recording starts, and then only read.
     QSize previewBound{960, 540};
     qint64 dropped = 0;
     bool recording = false;
@@ -297,7 +298,16 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
     };
     const auto fail = [&](const QString& message)
     {
-        recording.reset(); // Closes the file before the owner hears of the failure.
+        if (recording)
+        {
+            recording->encoder.reset(); // Closes the file.
+            // This is no crash: its owner has ended, and the student decides about the frames.
+            if (!recording->times.empty())
+                static_cast<void>(recording->folder->writeState({.phase = RecordingPhase::Finished,
+                                                                 .ended = QDateTime::currentMSecsSinceEpoch(),
+                                                                 .size = QFileInfo(recording->path).size()}));
+        }
+        recording.reset(); // Before the owner hears of the failure.
         endRecording();
         Q_EMIT owner->failedQueued(message);
     };
@@ -434,6 +444,8 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
         const auto time = camera ? microseconds{start} : frame.arrival;
         try
         {
+            if (shared.beforeFrame)
+                shared.beforeFrame(static_cast<qint64>(recording->times.size()));
             // A frame without the recording's clock, or one that repeats a time, cannot be placed; skip it.
             if ((camera && start < 0) || !recording->encoder->write(mapped->image(), time))
                 ++recording->skipped;
@@ -517,6 +529,12 @@ bool CapturePipeline::startRecording(std::shared_ptr<CaptureFolder> folder, Fram
     m_Shared->wake.notify_one();
     m_Recording = true;
     return true;
+}
+
+void CapturePipeline::setBeforeFrame(std::function<void(qint64)> hook)
+{
+    const std::scoped_lock lock(m_Shared->mutex);
+    m_Shared->beforeFrame = std::move(hook);
 }
 
 void CapturePipeline::stopRecording()

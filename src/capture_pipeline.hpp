@@ -95,6 +95,9 @@ class CapturePipeline final : public QObject
     /// that field is unset). False while a recording is active. The worker writes down what happens to the recording itself,
     /// because a window that is being destroyed hears nothing any more. Nobody else may use the folder until the final signal.
     bool startRecording(std::shared_ptr<CaptureFolder> folder, FrameTimeField timeField = FrameTimeField::StartTime);
+    /// For tests: called on the worker before each frame of a recording, with the number of frames so far. What it throws counts as
+    /// an error while writing. Only before startRecording().
+    void setBeforeFrame(std::function<void(qint64)> hook);
     /// Writes the frames that arrived before this call, then finishes the movie: recordingFinished or
     /// recordingFailed follows.
     void stopRecording();

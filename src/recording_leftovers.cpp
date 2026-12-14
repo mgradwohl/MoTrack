@@ -64,13 +64,8 @@ class Examination
         {
             if (*size > 0)
                 removePart();
-            if (m_Folder->recording().isFolderLocked() && isSaved())
-            {
-                auto saved = *read;
-                saved.phase = RecordingPhase::Saved;
-                static_cast<void>(m_Folder->remove(saved));
+            if (m_Folder->recording().isFolderLocked() && removeIfSaved())
                 return std::nullopt;
-            }
         }
         if (*size == 0)
             return withoutData(read);
@@ -108,7 +103,12 @@ class Examination
         const bool uncertain =
             read ? read->phase == RecordingPhase::Saving || read->phase == RecordingPhase::Kept : read.error() == StateProblem::Damaged;
         if (uncertain)
+        {
+            // Otherwise, it would wait for a day after "Later". Without a target, its details stay unknown.
+            if (!read)
+                static_cast<void>(m_Folder->writeState({.phase = RecordingPhase::Saving}));
             return offered(LeftoverKind::NotConfirmed);
+        }
         static_cast<void>(m_Folder->remove({.phase = RecordingPhase::Removing}));
         return std::nullopt;
     }
@@ -141,8 +141,8 @@ class Examination
         return offered(LeftoverKind::OnlyData);
     }
 
-    /// Whether the recording is certainly at the target now. What was written down about it proves nothing without its content.
-    [[nodiscard]] bool isSaved() const
+    /// False unless the recording is certainly at the target now. What was written down about it proves nothing without its content.
+    [[nodiscard]] bool removeIfSaved()
     {
         const auto& target = m_State.target;
         if (target.isEmpty() || QFileInfo(target).isSymLink() || capturePlaceOf(target, *m_Roots) != CapturePlace::Outside)
@@ -155,14 +155,24 @@ class Examination
         const auto folder = m_Calls->syncFolder(QFileInfo(target).absolutePath()).result;
         if (folder != CallResult::Done && folder != CallResult::NotSupported && folder != CallResult::NotAllowed)
             return false;
-        const auto saved = m_Calls->openOwn(target, OwnAccess::Fixed);
+        auto saved = m_Calls->openOwn(target, OwnAccess::Fixed);
         if (!saved)
             return false;
         const auto before = localFileStamp(**saved);
         if (!before || !isRecording(**saved) || localFileStamp(**saved) != before)
             return false;
-        const auto now = m_Calls->openOwn(target, OwnAccess::Read); // Its name can have become a link.
-        return now && localFileStamp(**now) == before;
+        {
+            const auto now = m_Calls->openOwn(target, OwnAccess::Read); // Its name can have become a link.
+            if (!now || localFileStamp(**now) != before)
+                return false;
+        }
+        // A separate copy stays open until the clip is gone. So nobody can change or delete it meanwhile on Windows.
+        if (equivalentLocalFiles(target, m_Folder->clipPath()) != std::optional(false))
+            saved->reset();
+        auto reason = m_State;
+        reason.phase = RecordingPhase::Saved;
+        static_cast<void>(m_Folder->remove(reason));
+        return true;
     }
 
     [[nodiscard]] bool isRecording(QFile& saved) const

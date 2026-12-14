@@ -254,9 +254,13 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
                 if (m_Closed)
                     return; // They are released and found again the next time.
                 for (auto& leftover : *m_Searching.result())
-                    m_Leftovers.push_back(std::move(leftover));
+                    if (!m_Later.contains(leftover.folder->clipPath()))
+                        m_Leftovers.push_back(std::move(leftover));
+                m_Searching.result()->clear(); // Their locks are released.
                 m_LeftoverCount = static_cast<qsizetype>(m_Leftovers.size()) + (m_Leftover ? 1 : 0);
                 offerLeftovers();
+                if (std::exchange(m_SearchAgain, false))
+                    searchLeftovers();
             });
     refreshDevices();
     searchLeftovers();
@@ -413,7 +417,7 @@ void CaptureDialog::toggleRecording()
         setState(State::Finishing, tr("Finishing the recording…"));
         return;
     }
-    if (m_State != State::Previewing || m_Question || m_Leftover)
+    if (m_State != State::Previewing || m_Question || m_Leftover || m_Comparing)
         return;
     if (m_Pipeline->isRecording())
     {
@@ -481,11 +485,26 @@ void CaptureDialog::recordingFinished(const CaptureResult& result)
 
 void CaptureDialog::discardRecording()
 {
-    if (m_State != State::Recorded)
+    if (m_State != State::Recorded || m_Leftover || m_Question)
         return;
-    m_Result.reset();
-    removeRecording();
-    backToCamera({});
+    auto* question =
+        ask("captureDiscardRecordingQuestion", tr("Discard the recording?"), tr("Discard this recording? This cannot be undone."));
+    auto* discard = question->addButton(QMessageBox::Discard);
+    question->setDefaultButton(question->addButton(QMessageBox::Cancel));
+    question->setEscapeButton(QMessageBox::Cancel);
+    connect(question,
+            &QMessageBox::finished,
+            this,
+            [this, question, discard]
+            {
+                m_Question.clear();
+                if (question->clickedButton() != discard || m_State != State::Recorded)
+                    return;
+                m_Result.reset();
+                removeRecording();
+                backToCamera({});
+            });
+    question->open();
 }
 
 void CaptureDialog::backToCamera(const QString& message)
@@ -658,8 +677,13 @@ void CaptureDialog::finishSaving(const Save& save, const QString& folder)
 
 void CaptureDialog::searchLeftovers()
 {
-    if (m_Closed || m_Searching.isRunning())
+    if (m_Closed)
         return;
+    if (m_Searching.isRunning())
+    {
+        m_SearchAgain = true;
+        return;
+    }
     m_Searching.setFuture(QtConcurrent::run(
         [bases = m_Bases, cancelled = m_Cancelled]
         { return std::make_shared<std::vector<RecordingLeftover>>(findRecordingLeftovers(existingRecordingRoots(bases), *cancelled)); }));
@@ -667,7 +691,7 @@ void CaptureDialog::searchLeftovers()
 
 void CaptureDialog::offerLeftovers()
 {
-    if (m_Closed || busy(m_State) || m_Question || m_Leftover || m_CopySave || m_Leftovers.empty())
+    if (m_Closed || busy(m_State) || m_Question || m_Leftover || m_CopySave || m_Comparing || m_Leftovers.empty())
         return;
     m_Leftover = std::move(m_Leftovers.front());
     m_Leftovers.pop_front();
@@ -676,6 +700,8 @@ void CaptureDialog::offerLeftovers()
 
 void CaptureDialog::releaseLeftover()
 {
+    if (m_Leftover)
+        m_Later.insert(m_Leftover->folder->clipPath());
     m_Leftover.reset();
     offerLeftovers();
 }
@@ -892,7 +918,7 @@ void CaptureDialog::deleteCopy()
     auto* progress = new QProgressDialog(tr("Comparing the saved file with MoTrack's copy…"), tr("Cancel"), 0, 100, this);
     progress->setObjectName("captureCopyProgress");
     progress->setWindowModality(Qt::WindowModal);
-    progress->setAttribute(Qt::WA_DeleteOnClose);
+    m_Comparing = true;
     const auto stop = std::make_shared<std::atomic_bool>(false);
     const auto percent = std::make_shared<std::atomic_int>(0);
     connect(progress, &QProgressDialog::canceled, this, [stop] { *stop = true; });
@@ -903,18 +929,20 @@ void CaptureDialog::deleteCopy()
     connect(watcher,
             &QFutureWatcher<RemovalResult>::finished,
             this,
-            [this, watcher, progress = QPointer(progress)]
+            [this, watcher, progress, timer]
             {
                 const bool kept = watcher->result() == RemovalResult::Kept;
                 watcher->deleteLater();
-                delete progress;
+                m_Comparing = false;
+                timer->stop();
+                progress->hide();
+                progress->deleteLater(); // Its setValue() handles events, so it can be running right now.
                 if (kept && !busy(m_State))
                     m_Status->setText(tr("MoTrack could not remove this recording. It may be offered again later."));
                 offerLeftovers();
             });
     const auto size = std::max<qint64>(QFileInfo(m_CopyFolder->clipPath()).size(), 1);
-    m_Removing.waitForFinished(); // An earlier one. They are short.
-    m_Removing = QtConcurrent::run(
+    const auto removing = QtConcurrent::run(
         [folder = std::exchange(m_CopyFolder, {}), saving = std::exchange(m_CopySave, {}), stop, percent, size, closed = m_Cancelled]
         {
             return saving->deleteCopy(
@@ -924,7 +952,8 @@ void CaptureDialog::deleteCopy()
                     return !*stop && !*closed;
                 });
         });
-    watcher->setFuture(m_Removing);
+    m_Removing.addFuture(removing);
+    watcher->setFuture(removing);
 }
 
 QString CaptureDialog::waitingPlace() const
@@ -978,9 +1007,10 @@ void CaptureDialog::removeRecording()
                     m_Status->setText(tr("MoTrack could not remove this recording. It may be offered again later."));
                 watcher->deleteLater();
             });
-    m_Removing.waitForFinished(); // An earlier one. They are short.
-    m_Removing = QtConcurrent::run([folder = std::exchange(m_Folder, {})] { return folder->remove({.phase = RecordingPhase::Discarded}); });
-    watcher->setFuture(m_Removing);
+    const auto removing =
+        QtConcurrent::run([folder = std::exchange(m_Folder, {})] { return folder->remove({.phase = RecordingPhase::Discarded}); });
+    m_Removing.addFuture(removing);
+    watcher->setFuture(removing);
 }
 
 std::optional<RecordingRoot> CaptureDialog::findRoot()

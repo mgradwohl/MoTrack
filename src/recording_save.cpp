@@ -120,7 +120,8 @@ void RecordingSave::close()
 {
     m_Saved.reset();
     m_Part.reset();
-    m_PartIdentity.reset();
+    m_PartStamp.reset();
+    m_IsCopy = false;
     m_Clip.reset();
 }
 
@@ -185,6 +186,8 @@ RecordingSaveReport RecordingSave::saveAs(const QString& target, bool replace, W
         return {.result = RecordingSaveResult::SavedAndKept, .hasClip = true};
     }
     const auto identity = localFileIdentity(*m_Clip);
+    // Until the clip is gone, Windows lets nobody change or delete a separate copy.
+    const auto held = m_IsCopy ? std::move(m_Saved) : nullptr;
     close(); // Otherwise, Windows does not delete the name in the recording folder.
     saving.phase = RecordingPhase::Saved;
     const auto removed = identity ? m_Folder->remove(saving, identity) : RemovalResult::Kept;
@@ -193,12 +196,10 @@ RecordingSaveReport RecordingSave::saveAs(const QString& target, bool replace, W
 
 std::optional<RecordingSaveReport> RecordingSave::place(bool replace)
 {
-    const auto from = toFilesystemPath(m_Folder->clipPath());
-    const auto to = toFilesystemPath(m_Target);
-    std::error_code error;
     if (!replace)
     {
-        std::filesystem::create_hard_link(from, to, error);
+        std::error_code error;
+        std::filesystem::create_hard_link(toFilesystemPath(m_Folder->clipPath()), toFilesystemPath(m_Target), error);
         if (!error)
         {
             m_Synced = isStored(m_Calls->syncFolder(QFileInfo(m_Target).absolutePath()).result) && m_Synced;
@@ -208,10 +209,14 @@ std::optional<RecordingSaveReport> RecordingSave::place(bool replace)
             return RecordingSaveReport{.result = RecordingSaveResult::TargetExists};
         return placeCopy(false);
     }
+    CallAnswer placed;
     try
     {
         const ReplacementPermit permit(m_Target);
-        std::filesystem::rename(from, to, error);
+        // Never std::filesystem::rename: on Windows, it would copy the recording to another drive by itself, under its final name,
+        // and delete it here before anything was checked.
+        placed = m_Calls->hasOlderWays() ? m_Calls->renameByName(m_Folder->clipPath(), m_Target, IfExists::Replace)
+                                         : m_Calls->rename(*m_Clip, m_Folder->clipPath(), m_Target, IfExists::Replace);
     }
     catch (const ProtectedDestinationError& problem)
     {
@@ -222,7 +227,7 @@ std::optional<RecordingSaveReport> RecordingSave::place(bool replace)
         return RecordingSaveReport{.result = RecordingSaveResult::Protected, .check = DestinationCheck::Unknown};
     }
     // An error does not say that nothing happened, for example on a network drive.
-    if (error && clipIsThere() != std::optional(false))
+    if (!placed.done() && clipIsThere() != std::optional(false))
         return placeCopy(true);
     const bool names = isStored(m_Calls->syncFolder(QFileInfo(m_Target).absolutePath()).result) &&
                        isStored(m_Calls->syncFolder(m_Folder->recording().folder().path()).result);
@@ -309,7 +314,7 @@ std::optional<RecordingSaveReport> RecordingSave::placeCopy(bool replace)
         return report;
     }
     if (m_Part)
-        m_PartIdentity = localFileIdentity(*m_Part); // After the rename: some drives give it another one.
+        m_PartStamp = localFileStamp(*m_Part); // After the rename: some drives give it another identity.
 #ifdef Q_OS_WIN
     m_Part.reset(); // It was not shared, so nobody else could open the saved file.
 #endif
@@ -321,10 +326,10 @@ bool RecordingSave::isTheWrittenCopy(const QString& clipPath) const
 {
     if (m_Saved->size() != m_Clip->size())
         return false;
-    if (m_PartIdentity && localFileIdentity(*m_Saved) == m_PartIdentity)
+    if (m_PartStamp && localFileStamp(*m_Saved) == m_PartStamp)
         return true;
-    // Some drives give a file another number after a rename, or none at all. Then only its content can show it, if it is
-    // certainly not the same file as the clip.
+    // Somebody changed it, or the drive gives a file another number or time after a rename. Then only its content can show it, if
+    // it is certainly not the same file as the clip.
     return equivalentLocalFiles(m_Target, clipPath) == std::optional(false) && detail::sameContents(*m_Saved, *m_Clip);
 }
 
@@ -344,7 +349,19 @@ bool RecordingSave::check()
     if (!clip || !sameFile(**clip, *m_Clip))
         return false;
     if (!sameFile(*m_Saved, *m_Clip))
+    {
+        auto fixed = m_Calls->openOwn(m_Target, OwnAccess::Fixed);
+        for (int attempt = 0; attempt < 20 && !fixed && fixed.error().result == CallResult::Blocked; ++attempt)
+        {
+            m_Calls->pause(50); // For example a virus scanner.
+            fixed = m_Calls->openOwn(m_Target, OwnAccess::Fixed);
+        }
+        if (!fixed || sameFile(**fixed, *m_Clip))
+            return false;
+        m_Saved = std::move(*fixed);
+        m_IsCopy = true;
         return isTheWrittenCopy(clipPath);
+    }
     // One file. It must have a second name, or else nothing was moved, and deleting the clip would delete the recording.
     return detail::nameCount(*m_Calls, *m_Saved) >= 2;
 }

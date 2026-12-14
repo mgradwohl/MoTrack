@@ -1,6 +1,7 @@
 #pragma once
 
 #include "capture_folder.hpp"
+#include "local_media_path.hpp"
 #include "protected_originals.hpp"
 #include "recording_state.hpp"
 
@@ -103,7 +104,8 @@ class RecordingSave
     // Open until the result is certain, so that the system cannot use their numbers for other files.
     std::unique_ptr<QFile> m_Clip;
     std::unique_ptr<QFile> m_Part;
-    std::optional<QString> m_PartIdentity;
+    std::optional<LocalFileStamp> m_PartStamp; ///< Of the file that this save wrote.
+    bool m_IsCopy = false;                     ///< Whether `m_Saved` is certainly another file than the clip.
     std::unique_ptr<QFile> m_Saved;
     bool m_Synced = false;
 };

@@ -971,6 +971,84 @@ TEST_F(LeftoverQuestion, ShowsSeveralOneAfterAnotherWithWhatIsKnown)
     EXPECT_EQ(saved.count(), 0); // It is no movie, so it does not open.
 }
 
+TEST_F(LeftoverQuestion, TheDiscardButtonAsksFirst)
+{
+    openWindow();
+    Q_EMIT m_Camera->started();
+    child<QCheckBox>(*m_Dialog, "captureAskLocation")->setChecked(true);
+    record(*m_Dialog, *m_Camera);
+    child<QPushButton>(*m_Dialog, "captureRecord")->click();
+    ASSERT_TRUE(waitForState(*m_Dialog, State::Recorded));
+    child<QFileDialog>(*m_Dialog, "captureSaveDialog")->reject();
+    child<QPushButton>(*m_Dialog, "captureDiscard")->click();
+    click("captureDiscardRecordingQuestion", QMessageBox::Cancel);
+    EXPECT_EQ(m_Dialog->state(), State::Recorded);
+    EXPECT_TRUE(QFileInfo::exists(m_Dialog->temporaryRecording()));
+    child<QPushButton>(*m_Dialog, "captureDiscard")->click();
+    click("captureDiscardRecordingQuestion", QMessageBox::Discard);
+    EXPECT_TRUE(waitUntilGone());
+    EXPECT_EQ(m_Dialog->state(), State::Previewing);
+}
+
+TEST_F(LeftoverQuestion, DestroyingTheWindowDuringASearchOrASaveLosesNothing)
+{
+    leaveMovie();
+    openWindow(); // The search runs.
+    m_Dialog.reset();
+    EXPECT_EQ(m_Waiting.folders().size(), 1);
+
+    openWindow();
+    click("captureLeftoverQuestion", "captureLeftoverSave");
+    ASSERT_TRUE(waitForState(*m_Dialog, State::Recorded));
+    const auto path = m_Captures.filePath("one.mov");
+    m_Dialog->saveRecording(path);
+    m_Dialog.reset(); // The save is finished first.
+    EXPECT_TRUE(QFileInfo::exists(path));
+    EXPECT_TRUE(m_Waiting.folders().isEmpty());
+}
+
+TEST_F(LeftoverQuestion, ALongComparisonCanBeCancelledAndKeepsTheCopy)
+{
+    motrack::test::HookedCalls calls;
+    std::atomic_bool waiting{false};
+    std::atomic_bool go{false};
+    std::atomic_bool compare{false};
+    calls.answer = [&](const motrack::test::CallEvent& event)
+    {
+        using motrack::detail::CallAnswer;
+        return event.call == motrack::test::Call::Sync && event.path.startsWith(m_Captures.path())
+                   ? std::optional(CallAnswer{.result = motrack::detail::CallResult::NotSupported, .error = 1, .cause = {}})
+                   : std::nullopt;
+    };
+    calls.before = [&](const motrack::test::CallEvent& event)
+    {
+        if (event.call != motrack::test::Call::OpenOwn || !compare.exchange(false))
+            return;
+        waiting = true;
+        while (!go)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    leaveMovie(); // It must not be offered during the comparison.
+    openWindow();
+    m_Dialog->setSaving(calls, motrack::RecordingSave::Way::Copy);
+    Q_EMIT m_Camera->started();
+    record(*m_Dialog, *m_Camera);
+    child<QPushButton>(*m_Dialog, "captureRecord")->click();
+    click("captureCopyQuestion", "captureCopyDelete");
+    compare = true;
+    click("captureCopyDeleteQuestion", "captureCopyDeleteConfirm");
+    ASSERT_TRUE(QTest::qWaitFor([&] { return waiting.load(); }));
+    auto* progress = child<QProgressDialog>(*m_Dialog, "captureCopyProgress");
+    EXPECT_TRUE(QTest::qWaitFor([&] { return progress->isVisible(); }, 10'000));
+    QTest::qWait(250); // The search is done by now, and the progress was updated.
+    EXPECT_FALSE(m_Dialog->findChild<QMessageBox*>("captureLeftoverQuestion"));
+    progress->findChild<QPushButton*>()->click(); // Cancel.
+    go = true;
+    EXPECT_TRUE(waitForQuestion());
+    EXPECT_TRUE(statusText(*m_Dialog).contains("could not remove this recording"));
+    EXPECT_EQ(m_Waiting.folders().size(), 2);
+}
+
 TEST_F(LeftoverQuestion, KeepsItsCopyUntilTheStudentConfirmsTwice)
 {
     motrack::test::HookedCalls calls;

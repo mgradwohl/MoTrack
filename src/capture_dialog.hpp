@@ -11,8 +11,10 @@
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QFuture>
+#include <QFutureSynchronizer>
 #include <QFutureWatcher>
 #include <QPointer>
+#include <QSet>
 #include <QStringList>
 #include <QTimer>
 
@@ -175,7 +177,10 @@ class CaptureDialog final : public QDialog
     QStringList m_Folders = defaultCaptureFolders();
     QDateTime m_StoppedAt;
     QFuture<Save> m_Saving;
-    QFuture<RemovalResult> m_Removing;
+    QFutureSynchronizer<RemovalResult> m_Removing; ///< All of them. Nothing waits for one except for the destructor.
+    bool m_Comparing = false;                      ///< Before the deletion of a copy. Nothing else is asked meanwhile.
+    bool m_SearchAgain = false;
+    QSet<QString> m_Later; ///< The folders that this window does not ask about again.
     QFutureWatcher<Leftovers> m_Searching;
     std::shared_ptr<std::atomic_bool> m_Cancelled = std::make_shared<std::atomic_bool>(false); ///< For the search and the comparison.
     std::deque<RecordingLeftover> m_Leftovers;

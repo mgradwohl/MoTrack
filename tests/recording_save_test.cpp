@@ -10,6 +10,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QStorageInfo>
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
 
@@ -239,6 +240,86 @@ TEST_F(RecordingSaveTest, TheOriginalOfADamagedProjectThatIsOpenIsNeverReplaced)
     }
     // Closing the project ends the protection.
     EXPECT_EQ(m_Save.saveAs(target("damaged.motrack"), true).result, RecordingSaveResult::Saved);
+}
+
+TEST_F(RecordingSaveTest, AnotherDriveGetsACheckedCopyAndNothingIsDeletedBefore)
+{
+    // What the system says if the target is on another drive: it cannot move the file, and must not copy it by itself.
+    int refusals = 0;
+    m_Calls.answer = [&, clip = m_Folder.clipPath()](const CallEvent& event) -> std::optional<CallAnswer>
+    {
+        const bool moves = (event.call == Call::ByName || event.call == Call::Rename) && event.path == target();
+        if (!moves || refusals++ > 0)
+            return std::nullopt;
+        return CallAnswer{.result = CallResult::Failed, .error = 17, .cause = "another drive"};
+    };
+    m_Calls.before = [&](const CallEvent& event)
+    {
+        if (event.call == Call::Create && event.path.endsWith(".part"))
+            EXPECT_EQ(contentOf(m_Folder.clipPath()), "a movie");
+    };
+    EXPECT_EQ(m_Save.saveAs(target(), true).result, RecordingSaveResult::Saved);
+    EXPECT_GE(refusals, 1); // Also says that the move went through these calls.
+    EXPECT_EQ(contentOf(target()), "a movie");
+    EXPECT_EQ(videos(), QStringList{"one.mov"});
+    expectFolderGone();
+}
+
+TEST_F(RecordingSaveTest, ARealOtherDriveWorksToo)
+{
+    // The build folder on Windows CI, and the memory drive on Linux.
+    const QStorageInfo own(m_Directory.path());
+    for (const auto& place : {QDir::currentPath(), QString("/dev/shm")})
+    {
+        const QStorageInfo other(place);
+        if (!QFileInfo(place).isWritable() || !other.isValid() || other.rootPath() == own.rootPath())
+            continue;
+        QTemporaryDir folder(place + "/motrack-test-XXXXXX");
+        ASSERT_TRUE(folder.isValid());
+        const auto path = folder.filePath("one.mov");
+        write(path, "old");
+        const auto report = m_Save.saveAs(path, true);
+        EXPECT_TRUE(report.result == RecordingSaveResult::Saved || report.result == RecordingSaveResult::SavedAndKept);
+        EXPECT_EQ(contentOf(path), "a movie");
+        return;
+    }
+    GTEST_SKIP() << "This computer has no other drive that the tests may use.";
+}
+
+TEST_F(RecordingSaveTest, ACopyCannotChangeBetweenTheCheckAndTheDeletion)
+{
+    int tries = 0;
+    m_Calls.before = [&](const CallEvent& event)
+    {
+        if (event.call != Call::Remove || event.path != m_Folder.clipPath())
+            return;
+        ++tries;
+        QFile other(target());
+#ifdef Q_OS_WIN
+        EXPECT_FALSE(other.open(QIODevice::ReadWrite));
+        EXPECT_FALSE(QFile::remove(target()));
+#endif
+    };
+    EXPECT_EQ(m_Save.saveAs(target(), false, Way::Copy).result, RecordingSaveResult::Saved);
+    EXPECT_EQ(tries, 1);
+    EXPECT_EQ(contentOf(target()), "a movie");
+    expectFolderGone();
+}
+
+TEST_F(RecordingSaveTest, ACopyThatWasChangedInPlaceRightAfterItWasWrittenDoesNotCount)
+{
+    bool changed = false;
+    m_Calls.before = [&](const CallEvent& event)
+    {
+        if (event.call != Call::OpenOwn || event.path != target() || std::exchange(changed, true))
+            return;
+        QFile other(target());
+        ASSERT_TRUE(other.open(QIODevice::ReadWrite));
+        ASSERT_EQ(other.write("X"), 1);
+    };
+    EXPECT_EQ(m_Save.saveAs(target(), false, Way::Copy).result, RecordingSaveResult::NotConfirmed);
+    EXPECT_TRUE(changed);
+    expectKept();
 }
 
 class UnconfirmedSave : public RecordingSaveTest

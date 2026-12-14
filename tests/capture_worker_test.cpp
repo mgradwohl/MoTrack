@@ -3,6 +3,7 @@
 
 #include "capture_folder.hpp"
 #include "capture_pipeline.hpp"
+#include "recording_leftovers.hpp"
 #include "replacement_calls.hpp"
 #include "video_reader.hpp"
 
@@ -20,6 +21,7 @@
 #include <optional>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -79,6 +81,7 @@ class CaptureWorker : public testing::Test
     std::shared_ptr<CaptureFolder> m_Folder;
     QString m_Clip;
     QString m_Path;
+    QTemporaryDir m_Directory;
 
   private:
     LockedRecording lock()
@@ -91,7 +94,6 @@ class CaptureWorker : public testing::Test
             throw std::runtime_error("No folder for the test.");
         return std::move(*locked);
     }
-    QTemporaryDir m_Directory;
 };
 
 TEST_F(CaptureWorker, AStoppedRecordingIsFinishedAndDescribed)
@@ -127,6 +129,26 @@ TEST_F(CaptureWorker, ADiscardIsCompletedAlsoIfTheWindowIsDestroyed)
     m_Pipeline->cancelRecording();
     m_Pipeline.reset();
     EXPECT_FALSE(QFileInfo::exists(m_Path));
+}
+
+TEST_F(CaptureWorker, ARecordingThatFailsIsOfferedAtOnce)
+{
+    QSignalSpy failed(m_Pipeline.get(), &CapturePipeline::recordingFailed);
+    m_Pipeline->setBeforeFrame(
+        [](qint64 frames)
+        {
+            if (frames == 3)
+                throw std::runtime_error("the drive is full");
+        });
+    record(5);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !failed.isEmpty(); }));
+    EXPECT_EQ(phase(), RecordingPhase::Finished);
+    EXPECT_GT(QFileInfo(m_Clip).size(), 0);
+    m_Folder.reset(); // Its lock file goes, as in the window.
+    std::vector<motrack::RecordingRoot> roots;
+    roots.push_back(std::move(*motrack::ownRecordingRoot(m_Directory.path())));
+    const std::atomic_bool cancelled{false};
+    EXPECT_EQ(motrack::findRecordingLeftovers(roots, cancelled).size(), 1U);
 }
 
 TEST_F(CaptureWorker, ARecordingWithoutAFrameLeavesNothingBehind)

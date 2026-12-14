@@ -28,9 +28,8 @@ file, never one that MoTrack later deletes:
   `MoTrack` inside the Documents location.
 - The name is `Capture yyyy-MM-dd HH-mm-ss.mov` in local time when the recording stopped, with
   ` (2)`, ` (3)` … added while the name is taken. An existing file is never replaced: within one volume
-  the clip is hard-linked to its name (which fails if the name exists) and the temporary name removed,
-  or renamed after a check on file systems without hard links. On another volume it is copied on a
-  worker thread to a hidden `.<name>.<uuid>.part` file beside the target, then placed the same way, so
+  the clip is hard-linked to its name (which fails if the name exists) and the old name removed. On
+  another volume, or without hard links, it is copied on a worker thread to a hidden `.<name>.<uuid>.part` file beside the target, then placed the same way, so
   the final name never shows a partial file.
 - If neither folder can be created, or saving there fails, the window says why and opens a Save dialog
   instead. **Ask where to save each recording** asks every time, for clips to be renamed or kept
@@ -49,7 +48,7 @@ waits for its location asks before it is discarded. A save in progress is never 
 then waits for it, and destruction finishes it before returning. If the window is destroyed during a
 recording, which cannot ask, MoTrack finishes the movie and keeps it.
 
-No camera work blocks the GUI thread: frame conversion, encoding, saving, searching and deleting run on workers, and the
+Frame conversion, encoding, saving, searching and deleting run on workers, not on the GUI thread, and the
 window waits for their signals.
 
 Capture opens no network listener and uses no browser.
@@ -92,7 +91,7 @@ is really this recording, outside MoTrack's own recording folders, and synced to
 When the window opens, MoTrack looks for recordings that an earlier run left behind. It finishes removals that were already decided.
 It also removes those that are certainly saved, empty ones, and those that its own state shows were never finished and that are
 certainly no movie. **It asks about every other one:** **Save…**, **Discard…** (with a second question) or **Later**, which asks again
-the next time. A recording that cannot be opened can still be saved as it is. If the recording is gone and its save cannot be
+the next time the window opens. If writing a recording fails, what was written so far is offered at once in the same way. A recording that cannot be opened can still be saved as it is. If the recording is gone and its save cannot be
 confirmed, MoTrack shows where it was being saved.
 
 A recording is left alone, without a question, if another MoTrack has it, if its folder or lock cannot be checked, if its state is
@@ -107,7 +106,11 @@ from a newer version, or, without a lock file and a finished state, until it has
 - **An unfinished movie usually cannot be opened,** for example after a power failure. A full disk during a recording is
   [#475](https://github.com/mgradwohl/MoTrack/issues/475).
 - **Between the last check and the deletion, another program can still change files** on Linux and macOS, where files are deleted by
-  name. On Windows, MoTrack holds the files so that nobody else can.
+  name. On Windows, MoTrack holds a saved copy so that nobody else can change it. A file that was moved or linked instead has the
+  same content under its new name, and is not held.
+- **MoTrack only checks the usual rights of the folders** on Linux and macOS, and not all access control lists.
+- **The folders are opened and locked on the GUI thread** when the window opens or a recording starts. That can take a moment if the
+  data folder is on a slow network drive.
 - **Some drives say that data is stored before it is.** Some cannot sync files at all; MoTrack then always asks about its copy.
 - **If `state.json` cannot be written,** for example on a full disk, a recording that was saved or discarded can be offered again. If
   an old "recording" also cannot be removed, a finished movie that can no longer be opened counts as never finished.
