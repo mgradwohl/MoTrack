@@ -113,7 +113,7 @@ class WorkspaceWindow final : public QMainWindow
         QStringList limits;
         QString unreadable;
     };
-    /// Report skipped unsafe archive members, the ones a standard save omits, and unreadable projects.
+    /// Report skipped unsafe archive members and unreadable projects.
     /// Returns them too, so a batch of requested files can keep them for its summary.
     [[nodiscard]] ArchiveNotices reportArchiveLimits(const QList<QUuid>& documents, const QList<UnreadableProject>& unreadable);
     bool saveSource(QUuid source);

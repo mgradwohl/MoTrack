@@ -125,6 +125,8 @@
     <message><source>%1: %2 is next to it and may have newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1：旁边有 %2，其中可能有更新的工作。</translation></message>
     <message><source>%1 is next to this Tracker file and may have newer work. Which one do you want to open?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此 Tracker 文件旁边有 %1，其中可能有更新的工作。您要打开哪一个？</translation></message>
     <message><source>Open %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">打开 %1</translation></message>
+    <message><source>Saved projects keep them unchanged; their names may show the author's folder or user names.</source><translation type="unfinished"></translation></message>
+    <message><source>Cannot revert while a save is pending.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">保存尚未完成时，无法还原。</translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -387,6 +389,9 @@
     <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">替换 %1 将丢失这些更改。</translation></message>
     <message><source>Save &amp;as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">另存为(&amp;A)…</translation></message>
     <message><source>An earlier save of %1 was interrupted. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 先前的保存被中断。请用其他名称保存您的工作。</translation></message>
+    <message><source>MoTrack cannot read the copy of the original Tracker file kept in this project (%1) Its saved measurements are shown unchanged.</source><translation type="unfinished"></translation></message>
+    <message><source>An earlier MoTrack read the Tracker file's frame shift, calibration keys, frame data or mass unit differently, and the measurements it saved could not be updated safely. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
+    <message><source>The links to this project's Tracker tracks could not be restored. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
@@ -506,6 +511,7 @@
     <message><source>Some of this track's data was lost, so it is hidden. Its remaining data stays in the file.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此轨迹的部分数据已丢失，因此已被隐藏。其剩余数据仍保留在文件中。</translation></message>
     <message><source>Track with lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">丢失了数据的轨迹</translation></message>
     <message><source>%1 (data lost)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1（数据已丢失）</translation></message>
+    <message><source>It refers to a deleted track.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">它引用了已删除的轨迹。</translation></message>
   </context>
   <context>
     <name>LostDataText</name>
@@ -549,6 +555,10 @@
     <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此项目原始文件中的另一个实验丢失了数据，因此 MoTrack 保持该文件不变。无法导出 Tracker 文件。</translation></message>
     <message><source>MoTrack keeps the original file, %1, unchanged, so that nothing more of it is lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack 保持原始文件 %1 不变，以免其更多内容丢失。</translation></message>
     <message><source>Save asks for a new name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">“保存”将要求输入新名称。</translation></message>
+    <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此项目原始文件中的另一个实验丢失了数据，因此 MoTrack 保持该文件不变。</translation></message>
+    <message><source>This project's file was changed outside MoTrack, so its values may be wrong.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此项目的文件已在 MoTrack 之外被更改，因此其数值可能有误。</translation></message>
+    <message><source>Some of this project's saved data was lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">此项目的部分已保存数据已丢失。</translation></message>
+    <message><source>MoTrack cannot restore lost data.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack 无法恢复丢失的数据。</translation></message>
   </context>
   <context>
     <name>Vector</name>

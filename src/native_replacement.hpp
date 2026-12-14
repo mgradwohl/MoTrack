@@ -10,7 +10,9 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 
 namespace motrack
@@ -55,10 +57,11 @@ enum class NativeSaveRefusal : std::uint8_t
     PendingRecovery, ///< An interrupted paired save must be finished first.
     Protected,       ///< It is, or could be, the original of a damaged project that is open (`check`).
     ReadOnly,
-    InUse,      ///< Another program has it open for writing. Only on Windows.
-    Unopenable, ///< It exists, but cannot be opened, or is no file.
-    Leftovers,  ///< The record of leftovers cannot be read, or is full (`leftoverRecord`). It is never replaced then.
-    Project     ///< The project itself cannot be written like this (`NativeWriteFailure::Refused`).
+    InUse,       ///< Another program has it open for writing. Only on Windows.
+    Unopenable,  ///< It exists, but cannot be opened, or is no file.
+    SessionFile, ///< A project of this session was, or could have been, opened from it, or saves to it (`mayReplace`).
+    Leftovers,   ///< The record of leftovers cannot be read, or is full (`leftoverRecord`). It is never replaced then.
+    Project      ///< The project itself cannot be written like this (`NativeWriteFailure::Refused`).
 };
 
 enum class NativeSaveStep : std::uint8_t
@@ -110,6 +113,8 @@ struct NativeSaveReport
     /// The file could be there, but could not be checked: it could not be read, or its content is another one now. It can
     /// still be the only copy of the changes.
     bool temporaryUnchecked = false;
+    /// Only from `writeNativeSet`, after a save that left out unreadable sources: protects the file that still has them.
+    std::shared_ptr<const ProtectedOriginal> original;
     /// The record of leftovers next to the target, if there is one after the save (`findLeftovers`). It can also be about
     /// earlier saves.
     QString leftoverRecord;
@@ -133,6 +138,10 @@ struct NativeSaveOptions
     /// once, on this thread, and only if the replacement needs it (on Windows). No permit is held meanwhile, so it
     /// can wait for a reader that is protecting a file. `save` is not used any more then.
     std::function<void()> closeReaders;
+    /// Asked directly before each last look at the target, with the file that would be replaced: `save.destination` can be a
+    /// link that leads elsewhere by now. Without an answer, nothing is replaced. The lock is kept as long as the permit: until
+    /// the target was replaced and checked, or until another try. So no thread waits for one of them with the other.
+    std::function<std::optional<std::shared_lock<std::shared_mutex>>(const QString& target)> mayReplace;
     /// Whether the session surely still has the unsaved changes. Asked after a save that replaced nothing, also a cancelled
     /// one, before a complete temporary file is deleted. Without it, or with "no", the file stays.
     std::function<bool()> sessionHasChanges;

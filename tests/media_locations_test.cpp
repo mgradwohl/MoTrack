@@ -179,6 +179,15 @@ TEST(MediaLocations, CompareWholeFolderNames)
 #ifdef _WIN32
     const auto beside = temporary.filePath("LAB10") + "/beside.motrack";
     expectPictures(savedAndOpened(document, input, beside), beside, "images/");
+
+    // The same while the pictures are missing: they are found again when they are back.
+    const auto images = temporary.filePath("Lab10/images");
+    const auto away = temporary.filePath("away");
+    ASSERT_TRUE(QDir().rename(images, away));
+    const auto later = temporary.filePath("LAB10") + "/later.motrack";
+    const auto missing = savedAndOpened(document, input, later);
+    ASSERT_TRUE(QDir().rename(away, images));
+    expectPictures(missing, later, "images/");
 #endif
 
     // What Tracker then wrote names a missing file in Lab1. It must never lead to the file in Lab10.

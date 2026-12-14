@@ -5,6 +5,8 @@
 #include "main_window.hpp"
 #include "native_document.hpp"
 #include "native_files.hpp"
+#include "native_set_fixture.hpp"
+#include "native_set_input.hpp"
 #include "native_version5.hpp"
 #include "protected_originals.hpp"
 #include "reduced_documents.hpp"
@@ -108,6 +110,28 @@ TEST(WorkspaceInput, RefusesANativeFileThatIsNestedTooDeeply)
         message = error.what();
     }
     EXPECT_NE(message.find("nested too deeply"), std::string::npos) << message;
+}
+
+TEST(WorkspaceInput, StillRefusesVersion8)
+{
+    // prepareNativeSet can open this file. No command may do that before all of them can work with a set (#467).
+    QTemporaryDir temporary;
+    const auto path = temporary.filePath("lesson.motrack");
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    ASSERT_EQ(file.write(motrack::test::setFileBytes()), motrack::test::setFileBytes().size());
+    file.close();
+    ASSERT_EQ(motrack::prepareNativeSet(path).sources.size(), 4U);
+    std::string message;
+    try
+    {
+        (void)motrack::prepareWorkspaceInput(path);
+    }
+    catch (const motrack::ProjectError& error)
+    {
+        message = error.what();
+    }
+    EXPECT_EQ(message, "This project was saved by a newer MoTrack (format version 8). Open it with that version.");
 }
 
 TEST(WorkspaceInput, OpeningDamagedProjectsProtectsTheirFiles)
@@ -907,17 +931,17 @@ TEST(WorkspaceInput, SavingAnImageMemberAlsoPreservesAnUnopenedMovieMember)
     ASSERT_TRUE(QFile::remove(original));
     motrack::MainWindow imageView(workspace, image); // No movie editor is ever constructed.
     ASSERT_TRUE(workspace->session().history(image).setPointMassValue(workspace->session().project(image), 0, 29));
-    const auto output = temporary.filePath("mixed.trz");
-    ASSERT_TRUE(imageView.saveTrackerProject(output));
-    auto saved = motrack::prepareWorkspaceInput(temporary.filePath("mixed.motrack"));
+    const auto output = temporary.filePath("mixed.motrack");
+    ASSERT_TRUE(imageView.saveWorkspace(output));
+    auto saved = motrack::prepareWorkspaceInput(output);
     const auto snapshot = saved.group->prepareSave().snapshot;
     EXPECT_EQ(motrack::test::reduced(snapshot.members[0].document.project), motrack::test::reduced(movieProject));
     EXPECT_TRUE(snapshot.members[0].document.movie);
     EXPECT_EQ(snapshot.members[0].document.movieFrameTimes, (std::vector<double>{0, .125, .25, .375}));
     EXPECT_DOUBLE_EQ(motrack::test::reduced(snapshot.members[1].document.project).pointMasses.front().mass, 29);
     EXPECT_EQ(snapshot.archive->sourceDigest(), archive->sourceDigest());
-    const auto standard = motrack::TrackerArchive::open(output);
-    EXPECT_EQ(bytes(QDir(standard.root()).filePath("constant-rate.mov")), bytes(QDir(archive->root()).filePath("constant-rate.mov")));
+    EXPECT_EQ(bytes(QDir(snapshot.archive->root()).filePath("constant-rate.mov")),
+              bytes(QDir(archive->root()).filePath("constant-rate.mov")));
 }
 
 TEST(WorkspaceInput, AsyncArchiveCanBindEditorsAndSaveEditsFromBothMembers)

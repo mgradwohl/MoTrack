@@ -222,7 +222,7 @@ TEST(DamagedProject, AnOpenedProjectWithDamageSaysSoAndExplainsWhenAsked)
 
     ASSERT_TRUE(window.loadProject(lost));
     EXPECT_TRUE(notice.isVisible());
-    EXPECT_EQ(notice.text(), "Some of this project's saved data was lost. Tracker export is unavailable.");
+    EXPECT_EQ(notice.text(), "Some of this project's saved data was lost.");
     EXPECT_TRUE(show.isVisible());
     auto text = summary();
     EXPECT_TRUE(text.startsWith("What was lost:\nTrack “image mass”: its mass")) << text.toStdString();
@@ -241,7 +241,7 @@ TEST(DamagedProject, AnOpenedProjectWithDamageSaysSoAndExplainsWhenAsked)
     EXPECT_FALSE(open->informativeText().contains("What was lost")) << open->informativeText().toStdString();
     open->accept();
     EXPECT_TRUE(QTest::qWaitFor([&] { return window.findChild<QMessageBox*>("lostDataSummary") == nullptr; }));
-    EXPECT_EQ(notice.text(), "This project's file was changed outside MoTrack, so its values may be wrong. Tracker export is unavailable.");
+    EXPECT_EQ(notice.text(), "This project's file was changed outside MoTrack, so its values may be wrong.");
     text = summary();
     EXPECT_TRUE(text.startsWith("The file's checksum does not match its contents")) << text.toStdString();
     EXPECT_FALSE(text.contains("What was lost")) << text.toStdString();
@@ -270,10 +270,10 @@ TEST(DamagedProject, AWorkspaceTabShowsTheSameNotice)
     EXPECT_TRUE(QTest::qWaitFor([&] { return buttons.front()->isVisible(); }));
     const auto* notice = window.findChild<QLabel*>("sourceNotice");
     ASSERT_NE(notice, nullptr);
-    EXPECT_EQ(notice->text(), "Some of this project's saved data was lost. Tracker export is unavailable.");
+    EXPECT_EQ(notice->text(), "Some of this project's saved data was lost.");
 }
 
-TEST(DamagedProject, SavesNeverReplaceTheProtectedOriginalAndTrackerExportIsRefused)
+TEST(DamagedProject, SavesNeverReplaceTheProtectedOriginal)
 {
     QTemporaryDir temporary;
     ASSERT_TRUE(temporary.isValid());
@@ -297,11 +297,6 @@ TEST(DamagedProject, SavesNeverReplaceTheProtectedOriginalAndTrackerExportIsRefu
     EXPECT_EQ(status(), LostDataText::refusedDestination(motrack::DestinationCheck::SameContents, copy));
     EXPECT_EQ(digest(lost), original);
     EXPECT_EQ(digest(copy), original);
-
-    const auto tracker = temporary.filePath("export.trk");
-    EXPECT_FALSE(window.saveTrackerProject(tracker));
-    EXPECT_EQ(status(), LostDataText::damagedExport());
-    EXPECT_FALSE(QFile::exists(tracker));
 
     // Measurements are not written over the original either, and a CSV file says nothing about hidden tracks, so the
     // window does.
@@ -339,13 +334,6 @@ TEST(LostDataText, EveryDestinationRefusalNamesTheFileAndAnotherWay)
         EXPECT_FALSE(texts.contains(text));
         texts.push_back(text);
     }
-    motrack::PairedSaveResult result;
-    EXPECT_TRUE(LostDataText::pairedRefusal(result).isEmpty());
-    result.refusal = DestinationCheck::Unknown;
-    result.refusedPath = "b.motrack";
-    EXPECT_EQ(LostDataText::pairedRefusal(result), LostDataText::refusedDestination(DestinationCheck::Unknown, "b.motrack"));
-    result.damaged = true;
-    EXPECT_EQ(LostDataText::pairedRefusal(result), LostDataText::damagedExport());
 }
 
 TEST(LostDataText, AnUndamagedMemberOfADamagedArchiveSaysThatItsFileIsKept)
@@ -364,8 +352,7 @@ TEST(LostDataText, AnUndamagedMemberOfADamagedArchiveSaysThatItsFileIsKept)
     member.protectedOriginal = motrack::protectOriginal(path);
     ASSERT_FALSE(motrack::hasDamage(member));
     EXPECT_EQ(LostDataText::notice(member),
-              "Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged. Tracker export "
-              "is unavailable.");
+              "Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged.");
     EXPECT_FALSE(LostDataText::summary(member, false).front().contains("Save asks"));
     const auto summary = LostDataText::summary(member, true);
     ASSERT_EQ(summary.size(), 2);

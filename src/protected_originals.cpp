@@ -120,7 +120,7 @@ class Destination
             if (facts.sameAsInPlace != std::optional(true))
             {
                 facts.sameContents = original.contents ? holds(*original.contents)
-                                     : original.native ? holds(*original.native)
+                                     : original.native ? holds(*original.native, original.archivesCanBeUnread)
                                                        : std::nullopt;
             }
         }
@@ -146,15 +146,20 @@ class Destination
         {
             return DestinationCheck::Different;
         }
-        facts.sameContents = opened.contents ? holds(*opened.contents) : std::nullopt;
+        facts.sameContents = opened.contents ? holds(*opened.contents)
+                             : opened.native ? holds(*opened.native, opened.archivesCanBeUnread)
+                                             : std::nullopt;
         const bool ownFile = written && m_Identity == written->identity;
         if (elsewhere && !ownFile && m_Identity && m_Identity == opened.identity)
         {
             return facts.sameContents == std::optional(true) ? DestinationCheck::Protected : DestinationCheck::Unknown;
         }
         const auto result = detail::checkDestination(facts);
-        const bool copy = result == DestinationCheck::SameContents && facts.sameAsInPlace == std::optional(false) &&
-                          readFileContents(opened.physicalPath, m_Cancelled) == opened.contents;
+        const bool copy =
+            result == DestinationCheck::SameContents && facts.sameAsInPlace == std::optional(false) &&
+            (opened.native ? same(*opened.native, readNativeContents(opened.physicalPath, m_Cancelled), opened.archivesCanBeUnread) ==
+                                 std::optional(true)
+                           : readFileContents(opened.physicalPath, m_Cancelled) == opened.contents);
         return copy ? DestinationCheck::Different : result;
     }
 
@@ -205,7 +210,7 @@ class Destination
         return own ? std::optional(*own == expected) : std::nullopt;
     }
 
-    [[nodiscard]] std::optional<bool> holds(const NativeContents& expected)
+    [[nodiscard]] std::optional<bool> holds(const NativeContents& expected, bool archivesCanBeUnread)
     {
         const QFileInfo info(m_Path);
         if (!info.isFile() || isCancelled(m_Cancelled))
@@ -216,8 +221,18 @@ class Destination
         {
             return false;
         }
-        const auto compared = detail::compareNative(expected, native());
-        return compared == detail::NativeComparison::NoAnswer ? std::nullopt : std::optional(compared == detail::NativeComparison::Same);
+        return same(expected, native(), archivesCanBeUnread);
+    }
+
+    [[nodiscard]] static std::optional<bool> same(const NativeContents& expected, const NativeReading& found, bool archivesCanBeUnread)
+    {
+        const auto compared = detail::compareNative(expected, found);
+        if (compared == detail::NativeComparison::NoAnswer)
+        {
+            return std::nullopt;
+        }
+        return compared == detail::NativeComparison::Same ||
+               (archivesCanBeUnread && found && matchNativeContents(expected, *found) != NativeMatch::Different);
     }
 
     [[nodiscard]] const NativeReading& native()
@@ -383,6 +398,19 @@ protectNativeFile(const QString& path, const NativeContents& opened, const std::
                            original.native = *now;
                            return true;
                        });
+}
+
+std::shared_ptr<const ProtectedOriginal> protectKnownFile(const QString& place, const NativeContents& contents)
+{
+    auto original = std::make_shared<const ProtectedOriginal>(ProtectedOriginal{.physicalPath = place,
+                                                                                .contents = std::nullopt,
+                                                                                .native = contents,
+                                                                                .isNative = true,
+                                                                                .archivesCanBeUnread = true,
+                                                                                .identity = std::nullopt});
+    const std::unique_lock waitForReplacements(replacements());
+    list(original);
+    return original;
 }
 
 detail::NativeComparison detail::compareNative(const NativeReading& first, const NativeReading& second)

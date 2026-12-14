@@ -65,7 +65,7 @@ bool editMass(motrack::MainWindow& window, double value)
     return motrack::test::editMass(window, value);
 }
 
-TEST(PairedWorkspace, SavesIndexedMovieEditsAndNativeCompanionAfterSourceRemoval)
+TEST(PairedWorkspace, SavesIndexedMovieEditsAfterSourceRemoval)
 {
     QTemporaryDir temporary;
     const auto movieFixture = QString::fromUtf8(MOTRACK_FIXTURES) + "/../corpus/fixtures/linked-movie/";
@@ -78,7 +78,6 @@ TEST(PairedWorkspace, SavesIndexedMovieEditsAndNativeCompanionAfterSourceRemoval
     xml.replace(">constant-rate.avi<", ">../media/constant-rate.avi<");
     put(source, xml);
     ASSERT_TRUE(QFile::copy(movieFixture + "constant-rate.avi", mediaDirectory + "/constant-rate.avi"));
-    const auto target = temporary.filePath("saved.trk");
     const auto native = temporary.filePath("saved.motrack");
     {
         motrack::MainWindow window;
@@ -127,40 +126,36 @@ TEST(PairedWorkspace, SavesIndexedMovieEditsAndNativeCompanionAfterSourceRemoval
         EXPECT_TRUE(plot->accessibleName().contains("(cm)"));
         ASSERT_TRUE(QFile::remove(source));
         ASSERT_TRUE(QDir().rmdir(inputDirectory));
-        ASSERT_TRUE(window.saveTrackerProject(target));
+        ASSERT_TRUE(window.saveWorkspace(native));
         EXPECT_FALSE(window.isWindowModified());
-        const auto companion = motrack::readWorkspaceDocument(native);
-        EXPECT_TRUE(companion.movie && companion.alignMovieToClip);
-        EXPECT_EQ(companion.movieFrameTimes, (std::vector<double>{0.0, 0.125, 0.25, 0.375}));
-        EXPECT_DOUBLE_EQ(motrack::test::reduced(companion.project).pointMasses.front().mass, 7);
-        EXPECT_EQ(motrack::test::reduced(companion.project).lengthUnit, "cm");
-        if (!motrack::test::reduced(companion.project).calibration)
-            FAIL() << "Paired save lost the calibrated movie.";
-        ASSERT_EQ(motrack::test::reduced(companion.project).calibration->keyframes.size(), 1);
-        const auto key = motrack::test::reduced(companion.project).calibration->keyframes.front();
+        const auto saved = motrack::readWorkspaceDocument(native);
+        EXPECT_TRUE(saved.movie && saved.alignMovieToClip);
+        EXPECT_EQ(saved.movieFrameTimes, (std::vector<double>{0.0, 0.125, 0.25, 0.375}));
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(saved.project).pointMasses.front().mass, 7);
+        EXPECT_EQ(motrack::test::reduced(saved.project).lengthUnit, "cm");
+        if (!motrack::test::reduced(saved.project).calibration)
+            FAIL() << "The save lost the calibrated movie.";
+        ASSERT_EQ(motrack::test::reduced(saved.project).calibration->keyframes.size(), 1);
+        const auto key = motrack::test::reduced(saved.project).calibration->keyframes.front();
         EXPECT_DOUBLE_EQ(key.originX, 10);
         EXPECT_DOUBLE_EQ(key.originY, 18);
         EXPECT_DOUBLE_EQ(key.angleDegrees, 90);
         EXPECT_DOUBLE_EQ(key.scaleX, 4);
         EXPECT_DOUBLE_EQ(key.scaleY, 8);
-        EXPECT_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).calibration,
-                  motrack::test::reduced(companion.project).calibration);
-        EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).pointMasses.front().mass, 7);
         slider->setValue(2);
         ASSERT_TRUE(QTest::qWaitFor([canvas] { return canvas->accessibleName() == "Frame 2"; }));
     }
+    const auto calibration = motrack::test::reduced(motrack::readWorkspaceDocument(native).project).calibration;
     motrack::MainWindow reopened;
     ASSERT_TRUE(reopened.loadProject(native));
     auto* canvas = reopened.findChild<QWidget*>("videoCanvas");
     ASSERT_NE(canvas, nullptr);
     ASSERT_TRUE(QTest::qWaitFor([canvas] { return canvas->accessibleName() == "Frame 0"; }));
     ASSERT_TRUE(editMass(reopened, 9));
-    ASSERT_TRUE(reopened.saveTrackerProject(target));
+    ASSERT_TRUE(reopened.saveWorkspace(native));
     EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).pointMasses.front().mass, 9);
-    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).pointMasses.front().mass, 9);
-    EXPECT_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).lengthUnit, "cm");
-    EXPECT_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).calibration,
-              motrack::test::reduced(motrack::readWorkspaceDocument(native).project).calibration);
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).lengthUnit, "cm");
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).calibration, calibration);
 }
 
 TEST(PairedWorkspace, SavesImageAndMovieVectorAuthoringThroughDesktopHistory)
@@ -171,7 +166,6 @@ TEST(PairedWorkspace, SavesImageAndMovieVectorAuthoringThroughDesktopHistory)
         QTemporaryDir temporary;
         const auto directory = QString::fromUtf8(MOTRACK_FIXTURES) + "/../corpus/fixtures/vector-" + (movie ? "movie/" : "images/");
         const auto input = directory + (movie ? "linked-movie.trk" : "linked-images.trk");
-        const auto target = temporary.filePath("saved.trk");
         const auto native = temporary.filePath("saved.motrack");
         {
             motrack::MainWindow window;
@@ -191,24 +185,23 @@ TEST(PairedWorkspace, SavesImageAndMovieVectorAuthoringThroughDesktopHistory)
             ASSERT_TRUE(canvas->pick({4, 4}, true));
             remove->trigger();
             undo->trigger();
-            ASSERT_TRUE(window.saveTrackerProject(target));
-            const auto saved = motrack::test::reduced(motrack::importTrackerDocument(target).project);
+            ASSERT_TRUE(window.saveWorkspace(native));
+            const auto saved = motrack::test::reduced(motrack::readWorkspaceDocument(native).project);
             ASSERT_EQ(saved.vectors.size(), 4);
             EXPECT_EQ(saved.vectors.back().name, QString::fromUtf8("media vector β").toStdString());
             EXPECT_EQ(saved.vectors.back().samples,
                       (std::vector<motrack::VectorSample>{{.frame = 0, .tailX = 0, .tailY = 0, .componentX = 4, .componentY = 4}}));
-            EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).vectors, saved.vectors);
             redo->trigger();
-            ASSERT_TRUE(window.saveTrackerProject(target));
-            EXPECT_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).vectors.size(), 3);
+            ASSERT_TRUE(window.saveWorkspace(native));
+            EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).vectors.size(), 3);
             undo->trigger();
-            ASSERT_TRUE(window.saveTrackerProject(target));
+            ASSERT_TRUE(window.saveWorkspace(native));
             EXPECT_FALSE(window.isWindowModified());
         }
         motrack::MainWindow reopened;
         ASSERT_TRUE(reopened.loadProject(native));
-        ASSERT_TRUE(reopened.saveTrackerProject(target));
-        EXPECT_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).vectors.size(), 4);
+        ASSERT_TRUE(reopened.saveWorkspace(native));
+        EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).vectors.size(), 4);
     }
 }
 
@@ -219,7 +212,6 @@ TEST(PairedWorkspace, SavesMovieTrackCreationRenameAndDeletionThroughDesktopHist
     const auto input = temporary.filePath("input.trk");
     ASSERT_TRUE(QFile::copy(directory + "linked-movie.trk", input));
     ASSERT_TRUE(QFile::copy(directory + "constant-rate.mov", temporary.filePath("constant-rate.mov")));
-    const auto target = temporary.filePath("saved.trk");
     const auto native = temporary.filePath("saved.motrack");
     {
         motrack::MainWindow window;
@@ -241,18 +233,17 @@ TEST(PairedWorkspace, SavesMovieTrackCreationRenameAndDeletionThroughDesktopHist
         remove->trigger();
         undo->trigger();
         ASSERT_TRUE(QFile::remove(input));
-        ASSERT_TRUE(window.saveTrackerProject(target));
-        const auto saved = motrack::test::reduced(motrack::importTrackerDocument(target).project);
+        ASSERT_TRUE(window.saveWorkspace(native));
+        const auto saved = motrack::test::reduced(motrack::readWorkspaceDocument(native).project);
         ASSERT_EQ(saved.pointMasses.size(), 3);
         EXPECT_EQ(saved.pointMasses.back().name, QString::fromUtf8("new movie β").toStdString());
         EXPECT_EQ(saved.pointMasses.back().mass, 4);
         EXPECT_EQ(saved.pointMasses.back().marks, (std::vector<motrack::Mark>{{.frame = 0, .x = 8, .y = 4}}));
-        EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).pointMasses.back(), saved.pointMasses.back());
         redo->trigger();
-        ASSERT_TRUE(window.saveTrackerProject(target));
-        EXPECT_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).pointMasses.size(), 2);
+        ASSERT_TRUE(window.saveWorkspace(native));
+        EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).pointMasses.size(), 2);
         undo->trigger();
-        ASSERT_TRUE(window.saveTrackerProject(target));
+        ASSERT_TRUE(window.saveWorkspace(native));
         EXPECT_FALSE(window.isWindowModified());
     }
     motrack::MainWindow reopened;
@@ -260,8 +251,8 @@ TEST(PairedWorkspace, SavesMovieTrackCreationRenameAndDeletionThroughDesktopHist
     auto* plot = reopened.findChild<QWidget*>("positionPlot");
     ASSERT_NE(plot, nullptr);
     ASSERT_TRUE(QTest::qWaitFor([plot] { return plot->accessibleName().endsWith("Time (s)"); }));
-    ASSERT_TRUE(reopened.saveTrackerProject(target));
-    EXPECT_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).pointMasses.size(), 3);
+    ASSERT_TRUE(reopened.saveWorkspace(native));
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).pointMasses.size(), 3);
     EXPECT_EQ(bytes(temporary.filePath("constant-rate.mov")), bytes(directory + "constant-rate.mov"));
 }
 
@@ -270,7 +261,6 @@ TEST(PairedWorkspace, SavesMovingMovieCalibrationAtOriginalFramesWithUndoRedo)
     QTemporaryDir temporary;
     const auto directory = QString::fromUtf8(MOTRACK_FIXTURES) + "/../corpus/fixtures/keyed-movie-0/";
     const auto source = temporary.filePath("input.trk");
-    const auto target = temporary.filePath("saved.trk");
     const auto native = temporary.filePath("saved.motrack");
     ASSERT_TRUE(QFile::copy(directory + "linked-movie.trk", source));
     ASSERT_TRUE(QFile::copy(directory + "constant-rate.mov", temporary.filePath("constant-rate.mov")));
@@ -321,14 +311,14 @@ TEST(PairedWorkspace, SavesMovingMovieCalibrationAtOriginalFramesWithUndoRedo)
         EXPECT_TRUE(plot->accessibleName().contains("(cm)"));
         ASSERT_TRUE(QFile::remove(source));
         undo->trigger();
-        ASSERT_TRUE(window.saveTrackerProject(target));
+        ASSERT_TRUE(window.saveWorkspace(native));
         const auto undone = motrack::readWorkspaceDocument(native);
         if (!motrack::test::reduced(undone.project).calibration)
             FAIL() << "Undo save lost movie calibration.";
         EXPECT_EQ(motrack::test::reduced(undone.project).calibration->keyframes.size(), 2);
         ASSERT_TRUE(redo->isEnabled());
         redo->trigger();
-        ASSERT_TRUE(window.saveTrackerProject(target));
+        ASSERT_TRUE(window.saveWorkspace(native));
     }
     const auto saved = motrack::readWorkspaceDocument(native);
     EXPECT_EQ(motrack::test::reduced(saved.project).lengthUnit, "cm");
@@ -352,15 +342,13 @@ TEST(PairedWorkspace, SavesMovingMovieCalibrationAtOriginalFramesWithUndoRedo)
     EXPECT_DOUBLE_EQ(keys[2].angleDegrees, 0);
     EXPECT_DOUBLE_EQ(keys[2].scaleX, 8);
     EXPECT_DOUBLE_EQ(keys[2].scaleY, 16);
-    EXPECT_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).calibration,
-              motrack::test::reduced(saved.project).calibration);
     motrack::MainWindow reopened;
     ASSERT_TRUE(reopened.loadProject(native));
     auto* plot = reopened.findChild<QWidget*>("positionPlot");
     ASSERT_TRUE(plot);
     ASSERT_TRUE(QTest::qWaitFor([plot] { return plot->accessibleName().endsWith("Time (s)"); }));
-    ASSERT_TRUE(reopened.saveTrackerProject(target));
-    EXPECT_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).calibration,
+    ASSERT_TRUE(reopened.saveWorkspace(native));
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).calibration,
               motrack::test::reduced(saved.project).calibration);
 }
 
@@ -385,7 +373,6 @@ TEST(PairedWorkspace, SavesMovingVectorAxesThroughDesktopHistoryAndNativeReopen)
                 ASSERT_TRUE(QFile::copy(directory + image, temporary.filePath(image)));
             }
         }
-        const auto target = temporary.filePath("saved.trk");
         const auto native = temporary.filePath("saved.motrack");
         const auto vectors = motrack::test::reduced(motrack::importTrackerDocument(input).project).vectors;
         {
@@ -409,14 +396,14 @@ TEST(PairedWorkspace, SavesMovingVectorAxesThroughDesktopHistoryAndNativeReopen)
             ASSERT_TRUE(video->pick({6, 22}, false));
             ASSERT_TRUE(QFile::remove(input));
             undo->trigger();
-            ASSERT_TRUE(window.saveTrackerProject(target));
+            ASSERT_TRUE(window.saveWorkspace(native));
             const auto undone = motrack::readWorkspaceDocument(native);
             if (!motrack::test::reduced(undone.project).calibration)
                 FAIL() << "Undo save lost vector calibration.";
             EXPECT_EQ(motrack::test::reduced(undone.project).calibration->keyframes.size(), 2);
             ASSERT_TRUE(redo->isEnabled());
             redo->trigger();
-            ASSERT_TRUE(window.saveTrackerProject(target));
+            ASSERT_TRUE(window.saveWorkspace(native));
             EXPECT_FALSE(window.isWindowModified());
         }
         const auto saved = motrack::readWorkspaceDocument(native);
@@ -433,24 +420,20 @@ TEST(PairedWorkspace, SavesMovingVectorAxesThroughDesktopHistoryAndNativeReopen)
         EXPECT_DOUBLE_EQ(keys[2].originY, 16);
         EXPECT_DOUBLE_EQ(keys[2].angleDegrees, 0);
         EXPECT_EQ(motrack::test::reduced(saved.project).vectors, vectors);
-        EXPECT_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).calibration,
-                  motrack::test::reduced(saved.project).calibration);
         motrack::MainWindow reopened;
         ASSERT_TRUE(reopened.loadProject(native));
-        ASSERT_TRUE(reopened.saveTrackerProject(target));
-        EXPECT_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).vectors, vectors);
+        ASSERT_TRUE(reopened.saveWorkspace(native));
+        EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).vectors, vectors);
     }
 }
 
-TEST(PairedWorkspace, SavesArchivedMovieClipsAndBothCopiesAfterOriginalRemoval)
+TEST(PairedWorkspace, SavesArchivedMovieClipsAfterOriginalRemoval)
 {
     QTemporaryDir temporary;
     const auto fixturePath = QString::fromUtf8(MOTRACK_FIXTURES) + "/../corpus/fixtures/linked-mov/archived-movie.trz";
     const auto source = temporary.filePath("original.trz");
-    const auto standard = temporary.filePath("saved.trz");
     const auto native = temporary.filePath("saved.motrack");
     ASSERT_TRUE(QFile::copy(fixturePath, source));
-    const auto original = motrack::TrackerArchive::open(fixturePath);
     motrack::MainWindow window;
     auto openArchive = [&](const QString& path)
     {
@@ -513,7 +496,7 @@ TEST(PairedWorkspace, SavesArchivedMovieClipsAndBothCopiesAfterOriginalRemoval)
                        });
     settings->trigger();
     ASSERT_TRUE(accepted);
-    ASSERT_TRUE(window.saveTrackerProject(standard));
+    ASSERT_TRUE(window.saveWorkspace(native));
     EXPECT_FALSE(window.isWindowModified());
     ASSERT_TRUE(QFile::remove(source));
     undo->trigger();
@@ -523,43 +506,36 @@ TEST(PairedWorkspace, SavesArchivedMovieClipsAndBothCopiesAfterOriginalRemoval)
     redo->trigger();
     save->trigger();
     EXPECT_FALSE(window.isWindowModified());
-    const auto companion = motrack::readWorkspaceDocument(native);
-    EXPECT_TRUE(companion.movie && companion.alignMovieToClip);
-    EXPECT_EQ(companion.movieFrameTimes, (std::vector<double>{0.0, 0.125, 0.25, 0.375}));
-    EXPECT_EQ(motrack::test::reduced(companion.project).clip.firstFrame, 1);
-    EXPECT_EQ(motrack::test::reduced(companion.project).clip.stepSize, 2);
-    EXPECT_EQ(motrack::test::reduced(companion.project).clip.stepCount, 2);
-    ASSERT_TRUE(companion.archivePayload);
-    EXPECT_EQ(bytes(companion.archivePayload->sourcePath()), bytes(fixturePath));
+    const auto saved = motrack::readWorkspaceDocument(native);
+    EXPECT_TRUE(saved.movie && saved.alignMovieToClip);
+    EXPECT_EQ(saved.movieFrameTimes, (std::vector<double>{0.0, 0.125, 0.25, 0.375}));
+    EXPECT_EQ(motrack::test::reduced(saved.project).clip.firstFrame, 1);
+    EXPECT_EQ(motrack::test::reduced(saved.project).clip.stepSize, 2);
+    EXPECT_EQ(motrack::test::reduced(saved.project).clip.stepCount, 2);
+    ASSERT_TRUE(saved.archivePayload);
+    EXPECT_EQ(bytes(saved.archivePayload->sourcePath()), bytes(fixturePath));
     ASSERT_TRUE(window.loadProject(native));
     ASSERT_TRUE(editMass(window, 9));
-    ASSERT_TRUE(window.saveTrackerProject(standard));
-    ASSERT_TRUE(openArchive(standard));
+    ASSERT_TRUE(window.saveWorkspace(native));
+    ASSERT_TRUE(window.loadProject(native));
     ASSERT_TRUE(QTest::qWaitFor([plot] { return plot->accessibleName().endsWith("Time (s)"); }));
     slider->setValue(1);
     ASSERT_TRUE(QTest::qWaitFor([canvas] { return canvas->accessibleName() == "Frame 3"; }));
-    const auto exported = motrack::TrackerArchive::open(standard);
-    const auto project = motrack::test::reduced(motrack::importTrackerDocument(exported.projectPath("experiment.trk")).project);
+    const auto reopened = motrack::readWorkspaceDocument(native);
+    const auto project = motrack::test::reduced(reopened.project);
     EXPECT_DOUBLE_EQ(project.pointMasses.at(0).mass, 9);
     EXPECT_EQ(project.clip.firstFrame, 1);
     EXPECT_EQ(project.clip.stepSize, 2);
     EXPECT_EQ(project.clip.stepCount, 2);
-    for (const auto& member : QStringList{"second.trk",
-                                          "constant-rate.mov",
-                                          "images/frame0.png",
-                                          "images/frame1.png",
-                                          "images/frame2.png",
-                                          "images/frame3.png",
-                                          QString::fromUtf8("support/notes é.txt"),
-                                          "support/opaque.bin"})
-        EXPECT_EQ(bytes(QDir(exported.root()).filePath(member)), bytes(QDir(original.root()).filePath(member)));
+    ASSERT_TRUE(reopened.archivePayload);
+    EXPECT_EQ(bytes(reopened.archivePayload->sourcePath()), bytes(fixturePath));
 }
 
 TEST(PairedWorkspace, ReopenedSingleFrameMovieCanExpandToTheCompleteIndexedSource)
 {
     QTemporaryDir temporary;
     const auto source = QString::fromUtf8(MOTRACK_FIXTURES) + "/../corpus/fixtures/linked-movie/linked-movie.trk";
-    const auto target = temporary.filePath("single.trk");
+    const auto native = temporary.filePath("single.motrack");
     motrack::MainWindow window;
     ASSERT_TRUE(window.loadProject(source));
     auto* plot = window.findChild<QWidget*>("positionPlot");
@@ -599,19 +575,19 @@ TEST(PairedWorkspace, ReopenedSingleFrameMovieCanExpandToTheCompleteIndexedSourc
         settings->trigger();
         ASSERT_TRUE(accepted);
         ASSERT_EQ(maximum, 3);
-        ASSERT_TRUE(window.saveTrackerProject(target));
-        const auto saved = motrack::readWorkspaceDocument(temporary.filePath("single.motrack"));
+        ASSERT_TRUE(window.saveWorkspace(native));
+        const auto saved = motrack::readWorkspaceDocument(native);
         EXPECT_EQ(motrack::test::reduced(saved.project).clip.sourceFrameCount, 4);
         EXPECT_EQ(motrack::test::reduced(saved.project).clip.firstFrame, expand ? 0 : 2);
         EXPECT_EQ(motrack::test::reduced(saved.project).clip.stepCount, expand ? 4 : 1);
         EXPECT_EQ(motrack::test::reduced(saved.project).pointMasses,
                   motrack::test::reduced(motrack::importTrackerDocument(source).project).pointMasses);
         if (!expand)
-            ASSERT_TRUE(window.loadProject(target));
+            ASSERT_TRUE(window.loadProject(native));
     }
     slider->setValue(3);
     ASSERT_TRUE(QTest::qWaitFor([canvas] { return canvas->accessibleName() == "Frame 3"; }));
-    EXPECT_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).clip.stepCount, 4);
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).clip.stepCount, 4);
 }
 
 TEST(PairedWorkspace, ShorterLinkedMovieKeepsSavedClipAndMeasurementsReadable)
@@ -644,10 +620,6 @@ TEST(PairedWorkspace, ShorterLinkedMovieKeepsSavedClipAndMeasurementsReadable)
     EXPECT_EQ(motrack::test::reduced(saved.project).clip.stepCount, 5);
     EXPECT_EQ(motrack::test::reduced(saved.project).pointMasses, motrack::test::reduced(original).pointMasses);
     EXPECT_EQ(saved.movieFrameTimes, (std::vector<double>{0.0, 0.125, 0.25, 0.375}));
-    const auto standard = temporary.filePath("unchanged.trk");
-    put(standard, "existing output");
-    EXPECT_FALSE(window.saveTrackerProject(standard));
-    EXPECT_EQ(bytes(standard), "existing output");
     ASSERT_TRUE(window.loadProject(native));
     EXPECT_EQ(slider->maximum(), 4);
     EXPECT_FALSE(window.isWindowModified());
@@ -664,41 +636,34 @@ TEST(PairedWorkspace, ShorterLinkedMovieKeepsSavedClipAndMeasurementsReadable)
     EXPECT_EQ(motrack::test::reduced(retrimmed.project).pointMasses, motrack::test::reduced(original).pointMasses);
 }
 
-TEST(PairedWorkspace, SavesEditedLinkedAndArchivedProjectsAndUsesThePairForOrdinarySave)
+TEST(PairedWorkspace, SavesEditedLinkedAndArchivedProjectsAndOrdinarySaveUsesTheSameFile)
 {
     for (const bool archive : {false, true})
     {
         SCOPED_TRACE(archive);
         QTemporaryDir temporary;
         motrack::MainWindow window;
-        EXPECT_FALSE(window.saveTrackerProject(temporary.filePath("empty.trk")));
+        EXPECT_FALSE(window.saveWorkspace(temporary.filePath("empty.motrack")));
         ASSERT_TRUE(window.loadProject(fixture(archive ? "archived-images.trz" : "linked-images.trk")));
         ASSERT_TRUE(editMass(window, 5));
-        const auto target = temporary.filePath(archive ? "saved.trz" : "saved.trk");
-        ASSERT_TRUE(window.saveTrackerProject(target));
-        EXPECT_FALSE(window.isWindowModified());
         const auto nativePath = temporary.filePath("saved.motrack");
+        ASSERT_TRUE(window.saveWorkspace(nativePath));
+        EXPECT_FALSE(window.isWindowModified());
         const auto native = motrack::readWorkspaceDocument(nativePath);
         EXPECT_DOUBLE_EQ(motrack::test::reduced(native.project).pointMasses.at(0).mass, 5);
         if (archive)
         {
-            const auto standard = motrack::TrackerArchive::open(target);
-            EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(standard.projectPath("experiment.trk")).project)
-                                 .pointMasses.at(0)
-                                 .mass,
-                             5);
             ASSERT_TRUE(native.archivePayload);
             EXPECT_EQ(bytes(native.archivePayload->sourcePath()), bytes(fixture("archived-images.trz")));
         }
         else
         {
-            EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).pointMasses.at(0).mass, 5);
             const auto sequence = motrack::ImageSequence::open(nativePath, motrack::test::reduced(native.project).clip);
             if (!sequence)
-                FAIL() << "The native companion lost its image sequence.";
+                FAIL() << "The saved project lost its image sequence.";
             const auto frame = sequence->readStep(0);
             if (!frame)
-                FAIL() << "The native companion lost its first frame.";
+                FAIL() << "The saved project lost its first frame.";
             EXPECT_EQ(frame->image, QImage(fixture("images/frame0.png")));
         }
         ASSERT_TRUE(editMass(window, 7));
@@ -760,11 +725,10 @@ TEST(PairedWorkspace, SavesMediaClipSettingsAndReopensTheSameSourceFramesThrough
         ASSERT_TRUE(accepted);
         ASSERT_TRUE(window.isWindowModified());
         EXPECT_EQ(slider->maximum(), 1);
-        const auto standard = temporary.filePath("clip.trk");
         const auto native = temporary.filePath("clip.motrack");
-        ASSERT_TRUE(window.saveTrackerProject(standard));
+        ASSERT_TRUE(window.saveWorkspace(native));
         EXPECT_FALSE(window.isWindowModified());
-        const auto trimmed = motrack::test::reduced(motrack::importTrackerDocument(standard).project);
+        const auto trimmed = motrack::test::reduced(motrack::readWorkspaceDocument(native).project);
         EXPECT_EQ(trimmed.clip.firstFrame, 1);
         EXPECT_EQ(trimmed.clip.stepSize, 2);
         EXPECT_EQ(trimmed.clip.stepCount, 2);
@@ -773,11 +737,11 @@ TEST(PairedWorkspace, SavesMediaClipSettingsAndReopensTheSameSourceFramesThrough
         EXPECT_TRUE(window.isWindowModified());
         save->trigger();
         EXPECT_FALSE(window.isWindowModified());
-        EXPECT_EQ(motrack::test::reduced(motrack::importTrackerDocument(standard).project).clip.firstFrame, 0);
+        EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).clip.firstFrame, 0);
         redo->trigger();
         save->trigger();
         EXPECT_FALSE(window.isWindowModified());
-        EXPECT_EQ(motrack::test::reduced(motrack::importTrackerDocument(standard).project), trimmed);
+        EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project), trimmed);
         ASSERT_TRUE(window.loadProject(native));
         EXPECT_EQ(slider->maximum(), 1);
         const auto reopened = motrack::readWorkspaceDocument(native);
@@ -810,7 +774,7 @@ TEST(PairedWorkspace, SavesMediaClipSettingsAndReopensTheSameSourceFramesThrough
     }
 }
 
-TEST(PairedWorkspace, SavesLongNativeAndPairedNamesThroughDesktopActions)
+TEST(PairedWorkspace, SavesLongNamesThroughDesktopActions)
 {
     for (const auto& stem : {QString(240, 'a'), QString::fromUtf8("é").repeated(120)})
     {
@@ -819,17 +783,14 @@ TEST(PairedWorkspace, SavesLongNativeAndPairedNamesThroughDesktopActions)
         motrack::MainWindow window;
         ASSERT_TRUE(window.loadProject(fixture()));
         ASSERT_TRUE(editMass(window, 5));
-        const auto target = temporary.filePath(stem + ".trk");
         const auto native = temporary.filePath(stem + ".motrack");
         ASSERT_TRUE(window.saveWorkspace(native));
-        ASSERT_TRUE(window.saveTrackerProject(target));
         EXPECT_FALSE(window.isWindowModified());
         ASSERT_TRUE(editMass(window, 7));
         auto* save = window.findChild<QAction*>("saveProject");
         ASSERT_NE(save, nullptr);
         save->trigger();
         EXPECT_FALSE(window.isWindowModified());
-        EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).pointMasses.at(0).mass, 7);
         EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(native).project).pointMasses.at(0).mass, 7);
         ASSERT_TRUE(window.loadProject(native));
         auto* canvas = window.findChild<QWidget*>("videoCanvas");
@@ -840,56 +801,44 @@ TEST(PairedWorkspace, SavesLongNativeAndPairedNamesThroughDesktopActions)
 
 TEST(PairedWorkspace, NativeCopiesCannotOverwritePendingPairedOutputs)
 {
-    for (const bool knownPending : {false, true})
-    {
-        SCOPED_TRACE(knownPending);
-        QTemporaryDir temporary;
-        const auto target = temporary.filePath("saved.trk");
-        auto earlier = motrack::importTrackerDocument(fixture());
-        ASSERT_EQ(motrack::writePairedDocuments(target, earlier, fixture()).status, motrack::PairedSaveStatus::Saved);
-        motrack::TrackEdits edits;
-        ASSERT_TRUE(edits.setPointMassValue(earlier.project, 0, 5));
-        std::atomic_bool cancelled{false};
-        const auto partial =
-            motrack::writePairedDocuments(target,
-                                          earlier,
-                                          fixture(),
-                                          &cancelled,
-                                          [&cancelled](auto state) { cancelled = state == motrack::PairedSaveProgress::StandardSaved; });
-        ASSERT_EQ(partial.status, motrack::PairedSaveStatus::RecoveryRequired);
-        const auto standardBytes = bytes(target);
-        const auto nativeBytes = bytes(partial.nativePath);
-        const auto journalBytes = bytes(partial.recoveryPath);
-        motrack::MainWindow window;
-        ASSERT_TRUE(window.loadProject(fixture()));
-        ASSERT_TRUE(editMass(window, 7));
-        if (knownPending)
-            EXPECT_FALSE(window.saveTrackerProject(target));
-        EXPECT_FALSE(window.saveWorkspace(partial.nativePath));
-        EXPECT_TRUE(window.statusBar()->currentMessage().contains("Save your work under another name"));
-        EXPECT_TRUE(window.isWindowModified());
-        EXPECT_EQ(bytes(target), standardBytes);
-        EXPECT_EQ(bytes(partial.nativePath), nativeBytes);
-        EXPECT_EQ(bytes(partial.recoveryPath), journalBytes);
+    QTemporaryDir temporary;
+    const auto target = temporary.filePath("saved.trk");
+    auto earlier = motrack::importTrackerDocument(fixture());
+    ASSERT_EQ(motrack::writePairedDocuments(target, earlier, fixture()).status, motrack::PairedSaveStatus::Saved);
+    motrack::TrackEdits edits;
+    ASSERT_TRUE(edits.setPointMassValue(earlier.project, 0, 5));
+    std::atomic_bool cancelled{false};
+    const auto partial =
+        motrack::writePairedDocuments(target,
+                                      earlier,
+                                      fixture(),
+                                      &cancelled,
+                                      [&cancelled](auto state) { cancelled = state == motrack::PairedSaveProgress::StandardSaved; });
+    ASSERT_EQ(partial.status, motrack::PairedSaveStatus::RecoveryRequired);
+    const auto standardBytes = bytes(target);
+    const auto nativeBytes = bytes(partial.nativePath);
+    const auto journalBytes = bytes(partial.recoveryPath);
+    motrack::MainWindow window;
+    ASSERT_TRUE(window.loadProject(fixture()));
+    ASSERT_TRUE(editMass(window, 7));
+    EXPECT_FALSE(window.saveWorkspace(partial.nativePath));
+    EXPECT_TRUE(window.statusBar()->currentMessage().contains("Save your work under another name"));
+    EXPECT_TRUE(window.isWindowModified());
+    EXPECT_EQ(bytes(target), standardBytes);
+    EXPECT_EQ(bytes(partial.nativePath), nativeBytes);
+    EXPECT_EQ(bytes(partial.recoveryPath), journalBytes);
 #ifndef Q_OS_WIN
-        const auto alias = temporary.filePath("alias.motrack");
-        ASSERT_TRUE(QFile::link(partial.nativePath, alias));
-        EXPECT_FALSE(window.saveWorkspace(alias));
-        EXPECT_EQ(bytes(partial.nativePath), nativeBytes);
+    const auto alias = temporary.filePath("alias.motrack");
+    ASSERT_TRUE(QFile::link(partial.nativePath, alias));
+    EXPECT_FALSE(window.saveWorkspace(alias));
+    EXPECT_EQ(bytes(partial.nativePath), nativeBytes);
 #endif
-        const auto copy = temporary.filePath("copy.motrack");
-        ASSERT_TRUE(window.saveWorkspace(copy));
-        EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(copy).project).pointMasses.at(0).mass, 7);
-        EXPECT_EQ(bytes(target), standardBytes);
-        EXPECT_EQ(bytes(partial.nativePath), nativeBytes);
-        EXPECT_EQ(bytes(partial.recoveryPath), journalBytes);
-        if (!knownPending)
-            EXPECT_FALSE(window.saveTrackerProject(target));
-        ASSERT_TRUE(window.saveTrackerProject(target, true));
-        EXPECT_FALSE(QFileInfo::exists(partial.recoveryPath));
-        EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(partial.nativePath).project).pointMasses.at(0).mass, 7);
-        EXPECT_FALSE(window.isWindowModified());
-    }
+    const auto copy = temporary.filePath("copy.motrack");
+    ASSERT_TRUE(window.saveWorkspace(copy));
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(copy).project).pointMasses.at(0).mass, 7);
+    EXPECT_EQ(bytes(target), standardBytes);
+    EXPECT_EQ(bytes(partial.nativePath), nativeBytes);
+    EXPECT_EQ(bytes(partial.recoveryPath), journalBytes);
 }
 
 TEST(PairedWorkspace, NativeCopiesRespectAnActiveSiblingSaveLock)
@@ -912,189 +861,6 @@ TEST(PairedWorkspace, NativeCopiesRespectAnActiveSiblingSaveLock)
     lock.unlock();
     ASSERT_TRUE(window.saveWorkspace(target));
     EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(target).project).pointMasses.at(0).mass, 7);
-}
-
-TEST(PairedWorkspace, RecoversAnOlderPairThenSavesCurrentEdits)
-{
-    QTemporaryDir temporary;
-    const auto target = temporary.filePath("saved.trk");
-    auto earlier = motrack::importTrackerDocument(fixture());
-    motrack::TrackEdits edits;
-    ASSERT_TRUE(edits.setPointMassValue(earlier.project, 0, 5));
-    std::atomic_bool cancelled{false};
-    const auto partial =
-        motrack::writePairedDocuments(target,
-                                      earlier,
-                                      fixture(),
-                                      &cancelled,
-                                      [&cancelled](auto state) { cancelled = state == motrack::PairedSaveProgress::StandardSaved; });
-    ASSERT_EQ(partial.status, motrack::PairedSaveStatus::RecoveryRequired);
-    motrack::MainWindow window;
-    ASSERT_TRUE(window.loadProject(fixture()));
-    ASSERT_TRUE(editMass(window, 7));
-    EXPECT_FALSE(window.saveTrackerProject(target));
-    EXPECT_TRUE(window.isWindowModified());
-    EXPECT_FALSE(window.saveTrackerProject(target)); // Recovery requires an explicit request.
-    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).pointMasses.at(0).mass, 5);
-    ASSERT_TRUE(window.saveTrackerProject(target, true));
-    EXPECT_FALSE(window.isWindowModified());
-    EXPECT_FALSE(QFile::exists(partial.recoveryPath));
-    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).pointMasses.at(0).mass, 7);
-    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(partial.nativePath).project).pointMasses.at(0).mass, 7);
-}
-
-TEST(PairedWorkspace, ExternalRecoveryChangesRequireReconfirmationBeforeWritingTheCurrentSnapshot)
-{
-    for (const bool replaced : {false, true})
-    {
-        SCOPED_TRACE(replaced);
-        QTemporaryDir temporary;
-        const auto target = temporary.filePath("saved.trk");
-        std::atomic_bool cancelled{false};
-        const auto interrupt = [&cancelled](auto state)
-        {
-            cancelled = state == motrack::PairedSaveProgress::StandardSaved;
-        };
-        auto external = motrack::importTrackerDocument(fixture());
-        const auto first = motrack::writePairedDocuments(target, external, fixture(), &cancelled, interrupt);
-        ASSERT_EQ(first.status, motrack::PairedSaveStatus::RecoveryRequired);
-        motrack::MainWindow window;
-        ASSERT_TRUE(window.loadProject(fixture()));
-        ASSERT_TRUE(editMass(window, 5));
-        EXPECT_FALSE(window.saveTrackerProject(target));
-        ASSERT_EQ(motrack::recoverPairedDocuments(first.recoveryPath).status, motrack::PairedSaveStatus::Saved);
-        if (replaced)
-        {
-            motrack::TrackEdits edits;
-            ASSERT_TRUE(edits.setPointMassValue(external.project, 0, 7));
-            cancelled = false;
-            const auto second = motrack::writePairedDocuments(target, external, fixture(), &cancelled, interrupt);
-            ASSERT_EQ(second.status, motrack::PairedSaveStatus::RecoveryRequired);
-            const auto standard = bytes(target);
-            const auto native = bytes(second.nativePath);
-            const auto journal = bytes(second.recoveryPath);
-            EXPECT_FALSE(window.saveTrackerProject(target, true));
-            EXPECT_TRUE(window.isWindowModified());
-            EXPECT_EQ(bytes(target), standard);
-            EXPECT_EQ(bytes(second.nativePath), native);
-            EXPECT_EQ(bytes(second.recoveryPath), journal);
-        }
-        if (!replaced)
-        {
-            // Somebody else finished that save, so nobody agreed to replace what is there now (#255).
-            const auto standard = bytes(target);
-            const auto native = bytes(first.nativePath);
-            EXPECT_FALSE(window.saveTrackerProject(target, true));
-            EXPECT_TRUE(window.isWindowModified());
-            EXPECT_FALSE(QFile::exists(first.recoveryPath));
-            EXPECT_EQ(bytes(target), standard);
-            EXPECT_EQ(bytes(first.nativePath), native);
-            continue;
-        }
-        ASSERT_TRUE(window.saveTrackerProject(target, true));
-        EXPECT_FALSE(window.isWindowModified());
-        EXPECT_FALSE(QFile::exists(first.recoveryPath));
-        EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).pointMasses.at(0).mass, 5);
-        EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(first.nativePath).project).pointMasses.at(0).mass, 5);
-    }
-}
-
-TEST(PairedWorkspace, UnidentifiedJournalsRequireConfirmationAfterRepairOrReplacement)
-{
-    for (int change = 0; change < 3; ++change)
-    {
-        SCOPED_TRACE(change); // Repaired, replaced, or completed externally.
-        QTemporaryDir temporary;
-        const auto target = temporary.filePath("saved.trk");
-        std::atomic_bool cancelled{false};
-        const auto interrupt = [&cancelled](auto state)
-        {
-            cancelled = state == motrack::PairedSaveProgress::StandardSaved;
-        };
-        auto external = motrack::importTrackerDocument(fixture());
-        const auto first = motrack::writePairedDocuments(target, external, fixture(), &cancelled, interrupt);
-        ASSERT_EQ(first.status, motrack::PairedSaveStatus::RecoveryRequired);
-        const auto journal = bytes(first.recoveryPath);
-        put(first.recoveryPath, "unreadable journal");
-        motrack::MainWindow window;
-        ASSERT_TRUE(window.loadProject(fixture()));
-        ASSERT_TRUE(editMass(window, 5));
-        EXPECT_FALSE(window.saveTrackerProject(target));
-        put(first.recoveryPath, journal);
-        if (change != 0)
-            ASSERT_EQ(motrack::recoverPairedDocuments(first.recoveryPath).status, motrack::PairedSaveStatus::Saved);
-        if (change == 1)
-        {
-            motrack::TrackEdits edits;
-            ASSERT_TRUE(edits.setPointMassValue(external.project, 0, 7));
-            cancelled = false;
-            ASSERT_EQ(motrack::writePairedDocuments(target, external, fixture(), &cancelled, interrupt).status,
-                      motrack::PairedSaveStatus::RecoveryRequired);
-        }
-        if (change != 2)
-        {
-            const auto standard = bytes(target);
-            const auto pending = bytes(first.recoveryPath);
-            const bool hasNative = QFile::exists(first.nativePath);
-            const auto native = hasNative ? bytes(first.nativePath) : QByteArray{};
-            EXPECT_FALSE(window.saveTrackerProject(target, true));
-            EXPECT_TRUE(window.isWindowModified());
-            EXPECT_EQ(bytes(target), standard);
-            EXPECT_EQ(bytes(first.recoveryPath), pending);
-            EXPECT_EQ(QFile::exists(first.nativePath), hasNative);
-            if (hasNative)
-                EXPECT_EQ(bytes(first.nativePath), native);
-        }
-        if (change == 2)
-        {
-            // Somebody else finished that save, so nobody agreed to replace what is there now (#255).
-            const auto standard = bytes(target);
-            const auto native = bytes(first.nativePath);
-            EXPECT_FALSE(window.saveTrackerProject(target, true));
-            EXPECT_TRUE(window.isWindowModified());
-            EXPECT_FALSE(QFile::exists(first.recoveryPath));
-            EXPECT_EQ(bytes(target), standard);
-            EXPECT_EQ(bytes(first.nativePath), native);
-            continue;
-        }
-        ASSERT_TRUE(window.saveTrackerProject(target, true));
-        EXPECT_FALSE(window.isWindowModified());
-        EXPECT_FALSE(QFile::exists(first.recoveryPath));
-        EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).pointMasses.at(0).mass, 5);
-        EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(first.nativePath).project).pointMasses.at(0).mass, 5);
-    }
-}
-
-TEST(PairedWorkspace, RecoveryConflictsKeepCurrentEditsAndBothDestinations)
-{
-    QTemporaryDir temporary;
-    const auto target = temporary.filePath("saved.trk");
-    std::atomic_bool cancelled{false};
-    const auto partial =
-        motrack::writePairedDocuments(target,
-                                      motrack::importTrackerDocument(fixture()),
-                                      fixture(),
-                                      &cancelled,
-                                      [&cancelled](auto state) { cancelled = state == motrack::PairedSaveProgress::StandardSaved; });
-    ASSERT_EQ(partial.status, motrack::PairedSaveStatus::RecoveryRequired);
-    const auto preparedStandard = bytes(target);
-    put(target, "external change");
-    motrack::MainWindow window;
-    ASSERT_TRUE(window.loadProject(fixture()));
-    ASSERT_TRUE(editMass(window, 7));
-    EXPECT_FALSE(window.saveTrackerProject(target));
-    EXPECT_FALSE(window.saveTrackerProject(target, true));
-    EXPECT_TRUE(window.isWindowModified());
-    EXPECT_TRUE(window.statusBar()->currentMessage().contains("Could not finish the interrupted save"));
-    EXPECT_EQ(bytes(target), "external change");
-    EXPECT_FALSE(QFile::exists(partial.nativePath));
-    EXPECT_TRUE(QFile::exists(partial.recoveryPath));
-    put(target, preparedStandard);
-    ASSERT_TRUE(window.saveTrackerProject(target, true));
-    EXPECT_FALSE(window.isWindowModified());
-    EXPECT_FALSE(QFile::exists(partial.recoveryPath));
-    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).pointMasses.at(0).mass, 7);
-    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(partial.nativePath).project).pointMasses.at(0).mass, 7);
 }
 
 TEST(PairedWorkspace, AppliesPreparedOpensAfterSavingAndRejectsCanceledResults)
@@ -1143,14 +909,14 @@ TEST(PairedWorkspace, AppliesPreparedOpensAfterSavingAndRejectsCanceledResults)
                                        processed = true;
                                        release.release();
                                    });
-                const auto target = temporary.filePath(failSave ? "missing/saved.trk" : "saved.trk");
-                EXPECT_EQ(window.saveTrackerProject(target), !failSave);
+                const auto target = temporary.filePath(failSave ? "missing/saved.motrack" : "saved.motrack");
+                EXPECT_EQ(window.saveWorkspace(target), !failSave);
                 EXPECT_TRUE(processed);
                 if (cancel)
                 {
                     ASSERT_TRUE(
                         QTest::qWaitFor([&] { return window.statusBar()->currentMessage().startsWith("Could not open this project: "); }));
-                    EXPECT_TRUE(window.windowTitle().contains(failSave ? "linked-images.trk" : "saved.trk"));
+                    EXPECT_TRUE(window.windowTitle().contains(failSave ? "linked-images.trk" : "saved.motrack"));
                 }
                 else
                 {
@@ -1158,11 +924,7 @@ TEST(PairedWorkspace, AppliesPreparedOpensAfterSavingAndRejectsCanceledResults)
                 }
                 if (!failSave)
                 {
-                    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).pointMasses.at(0).mass, 2);
-                    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(temporary.filePath("saved.motrack")).project)
-                                         .pointMasses.at(0)
-                                         .mass,
-                                     2);
+                    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(target).project).pointMasses.at(0).mass, 2);
                 }
             }
         }
@@ -1192,58 +954,14 @@ TEST(PairedWorkspace, DoesNotApplySaveCompletionToAReplacementDocument)
                            EXPECT_TRUE(window.loadProject(fixture()));
                            release.release();
                        });
-    const auto target = temporary.filePath("old.trk");
-    EXPECT_FALSE(window.saveTrackerProject(target));
+    const auto target = temporary.filePath("old.motrack");
+    EXPECT_FALSE(window.saveWorkspace(target));
     EXPECT_TRUE(window.windowTitle().contains("linked-images.trk"));
     EXPECT_FALSE(window.isWindowModified());
-    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(target).project).pointMasses.at(0).mass, 2);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(target).project).pointMasses.at(0).mass, 2);
 }
 
-TEST(PairedWorkspace, CancellationPreservesBothExistingFilesAndNewerEdits)
-{
-    QTemporaryDir temporary;
-    QSemaphore entered;
-    QSemaphore release;
-    motrack::MainWindow window;
-    ASSERT_TRUE(window.loadProject(fixture()));
-    ASSERT_TRUE(editMass(window, 5));
-    const auto target = temporary.filePath("saved.trk");
-    const auto native = temporary.filePath("saved.motrack");
-    put(target, "previous standard");
-    put(native, "previous native");
-    auto* pool = &window.executionServices().savePool();
-    ASSERT_NE(pool, nullptr);
-    pool->start(
-        [&]
-        {
-            entered.release();
-            static_cast<void>(release.tryAcquire(1, 5000));
-        });
-    ASSERT_TRUE(entered.tryAcquire(1, 5000));
-    bool clicked = false;
-    QTimer::singleShot(0,
-                       &window,
-                       [&]
-                       {
-                           if (auto* cancel = window.findChild<QPushButton*>("cancelPairedSave"))
-                           {
-                               cancel->click();
-                               clicked = true;
-                           }
-                           EXPECT_FALSE(window.saveTrackerProject(target));
-                           EXPECT_FALSE(window.close());
-                           release.release();
-                       });
-    EXPECT_FALSE(window.saveTrackerProject(target));
-    EXPECT_TRUE(clicked);
-    EXPECT_TRUE(window.isWindowModified());
-    EXPECT_EQ(bytes(target), "previous standard");
-    EXPECT_EQ(bytes(native), "previous native");
-    EXPECT_TRUE(window.statusBar()->currentMessage().startsWith("Save canceled."));
-    EXPECT_EQ(window.findChild<QDialog*>("pairedSaveProgress"), nullptr);
-}
-
-TEST(PairedWorkspace, StaleCompletionAndNativeOnlySaveLeaveStandardEditsDirty)
+TEST(PairedWorkspace, EditsMadeWhileSavingStayUnsaved)
 {
     QTemporaryDir temporary;
     QSemaphore entered;
@@ -1252,8 +970,7 @@ TEST(PairedWorkspace, StaleCompletionAndNativeOnlySaveLeaveStandardEditsDirty)
     ASSERT_TRUE(window.loadProject(fixture()));
     auto* pool = &window.executionServices().savePool();
     auto* create = window.findChild<QAction*>("newPointMass");
-    auto* undo = window.findChild<QAction*>("undoEdit");
-    ASSERT_TRUE(pool && create && undo);
+    ASSERT_TRUE(pool && create);
     pool->start(
         [&]
         {
@@ -1268,37 +985,29 @@ TEST(PairedWorkspace, StaleCompletionAndNativeOnlySaveLeaveStandardEditsDirty)
                            create->trigger();
                            release.release();
                        });
-    const auto target = temporary.filePath("saved.trk");
-    EXPECT_FALSE(window.saveTrackerProject(target));
+    const auto target = temporary.filePath("saved.motrack");
+    EXPECT_FALSE(window.saveWorkspace(target));
     EXPECT_TRUE(window.isWindowModified());
-    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(temporary.filePath("saved.motrack")).project).pointMasses.size(), 1u);
-    ASSERT_TRUE(window.saveWorkspace(temporary.filePath("newer-copy.motrack")));
-    EXPECT_TRUE(window.isWindowModified());
-    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(temporary.filePath("newer-copy.motrack")).project).pointMasses.size(),
-              2u);
-    undo->trigger();
-    EXPECT_TRUE(window.isWindowModified());
-    ASSERT_TRUE(window.saveTrackerProject(target));
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(target).project).pointMasses.size(), 1u);
+    ASSERT_TRUE(window.saveWorkspace(target));
+    EXPECT_EQ(motrack::test::reduced(motrack::readWorkspaceDocument(target).project).pointMasses.size(), 2u);
     EXPECT_FALSE(window.isWindowModified());
 }
 
-TEST(PairedWorkspace, RejectsUnsupportedEditsAndWrongDestinationsWithoutReplacingFiles)
+TEST(PairedWorkspace, SavesOnlyUnderAMoTrackNameInAnExistingFolder)
 {
     QTemporaryDir temporary;
     motrack::MainWindow window;
     ASSERT_TRUE(window.loadProject(fixture()));
-    const auto target = temporary.filePath("saved.trk");
-    const auto native = temporary.filePath("saved.motrack");
-    put(target, "previous standard");
-    put(native, "previous native");
-    EXPECT_FALSE(window.saveTrackerProject(temporary.filePath("wrong.trz")));
-    EXPECT_FALSE(window.saveTrackerProject(temporary.filePath("missing/saved.trk")));
-    ASSERT_TRUE(window.loadProject(QString::fromUtf8(MOTRACK_FIXTURES) + "/movie.trk"));
     ASSERT_TRUE(editMass(window, 5));
-    EXPECT_FALSE(window.saveTrackerProject(target));
+    const auto tracker = temporary.filePath("saved.trk");
+    put(tracker, "previous standard");
+    EXPECT_FALSE(window.saveWorkspace(tracker, true));
+    EXPECT_FALSE(window.saveWorkspace(temporary.filePath("saved.trz"), true));
+    EXPECT_FALSE(window.saveWorkspace(temporary.filePath("missing/saved.motrack"), true));
     EXPECT_TRUE(window.isWindowModified());
-    EXPECT_EQ(bytes(target), "previous standard");
-    EXPECT_EQ(bytes(native), "previous native");
+    EXPECT_EQ(bytes(tracker), "previous standard");
+    EXPECT_FALSE(QFileInfo::exists(temporary.filePath("saved.trz")));
 }
 
 TEST(PairedWorkspace, PendingOpensInvalidateTheNativeSaveChooser)
@@ -1352,95 +1061,13 @@ TEST(PairedWorkspace, PendingOpensInvalidateTheNativeSaveChooser)
     EXPECT_EQ(bytes(target), "keep existing destination");
 }
 
-TEST(PairedWorkspace, PendingOpenInvalidatesRecoveryConfirmationAndItsSaveDestination)
-{
-    QTemporaryDir temporary;
-    const auto target = temporary.filePath("saved.trk");
-    std::atomic_bool cancelled{false};
-    const auto partial =
-        motrack::writePairedDocuments(target,
-                                      motrack::importTrackerDocument(fixture()),
-                                      fixture(),
-                                      &cancelled,
-                                      [&cancelled](auto state) { cancelled = state == motrack::PairedSaveProgress::StandardSaved; });
-    ASSERT_EQ(partial.status, motrack::PairedSaveStatus::RecoveryRequired);
-    const auto originalStandard = bytes(target);
-    const auto originalRecord = bytes(partial.recoveryPath);
-    const auto replacement = temporary.filePath("replacement.trk");
-    auto other = motrack::importTrackerDocument(fixture());
-    motrack::TrackEdits edits;
-    ASSERT_TRUE(edits.setPointMassValue(other.project, 0, 7));
-    motrack::writeTrackerDocument(replacement, other, fixture());
-    const auto originalReplacement = bytes(replacement);
-    motrack::MainWindow window;
-    window.show();
-    ASSERT_TRUE(window.loadProject(fixture()));
-    EXPECT_FALSE(window.saveTrackerProject(target));
-    auto* action = window.findChild<QAction*>("saveProject");
-    ASSERT_NE(action, nullptr);
-    QTimer poll;
-    QTimer discard;
-    QTimer watchdog;
-    bool confirmed = false;
-    bool replaced = false;
-    QObject::connect(&discard,
-                     &QTimer::timeout,
-                     &window,
-                     []
-                     {
-                         if (auto* message = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
-                         {
-                             if (auto* button = message->button(QMessageBox::Discard))
-                                 button->click();
-                         }
-                     });
-    QObject::connect(&poll,
-                     &QTimer::timeout,
-                     &window,
-                     [&]
-                     {
-                         // The outer confirmation remains on the stack throughout this callback.
-                         auto* message = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-                         if (!message || !message->button(QMessageBox::Yes))
-                             return;
-                         poll.stop();
-                         discard.start(10);
-                         window.openProject(replacement);
-                         EXPECT_TRUE(window.executionServices().analysisPool().waitForDone(5000));
-                         QCoreApplication::sendPostedEvents();
-                         replaced = window.windowTitle().contains("replacement.trk");
-                         EXPECT_TRUE(replaced);
-                         discard.stop();
-                         confirmed = true;
-                         message->button(QMessageBox::Yes)->click();
-                     });
-    QObject::connect(&watchdog,
-                     &QTimer::timeout,
-                     &window,
-                     []
-                     {
-                         if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
-                             dialog->reject();
-                     });
-    poll.start(10);
-    watchdog.start(7000);
-    action->trigger();
-    EXPECT_TRUE(confirmed && replaced);
-    EXPECT_EQ(bytes(target), originalStandard);
-    EXPECT_EQ(bytes(partial.recoveryPath), originalRecord);
-    EXPECT_FALSE(QFile::exists(partial.nativePath));
-    EXPECT_EQ(bytes(replacement), originalReplacement);
-    EXPECT_FALSE(QFile::exists(temporary.filePath("replacement.motrack")));
-}
-
 TEST(PairedWorkspace, DestroyingTheWindowDuringSaveCancelsAndReleasesTheWorker)
 {
-    for (const auto [native, throughMenu] : {std::pair{false, false}, std::pair{true, false}, std::pair{true, true}})
+    for (const bool throughMenu : {false, true})
     {
-        SCOPED_TRACE(native);
         SCOPED_TRACE(throughMenu);
         QTemporaryDir temporary;
-        const auto target = temporary.filePath(native ? "saved.motrack" : "saved.trk");
+        const auto target = temporary.filePath("saved.motrack");
         put(target, "previous destination");
         QSemaphore entered;
         QSemaphore release;
@@ -1481,8 +1108,7 @@ TEST(PairedWorkspace, DestroyingTheWindowDuringSaveCancelsAndReleasesTheWorker)
                     }
                     return;
                 }
-                if (window && (native ? window->statusBar()->currentMessage() == "Saving project…"
-                                      : window->findChild<QDialog*>("pairedSaveProgress") != nullptr))
+                if (window && window->statusBar()->currentMessage() == "Saving project…")
                 {
                     poll.stop();
                     window.reset();
@@ -1506,7 +1132,7 @@ TEST(PairedWorkspace, DestroyingTheWindowDuringSaveCancelsAndReleasesTheWorker)
             EXPECT_TRUE(choseFile);
         }
         else
-            EXPECT_FALSE(native ? window->saveWorkspace(target) : window->saveTrackerProject(target));
+            EXPECT_FALSE(window->saveWorkspace(target));
         EXPECT_EQ(window, nullptr);
         EXPECT_EQ(bytes(target), "previous destination");
     }
@@ -1514,33 +1140,16 @@ TEST(PairedWorkspace, DestroyingTheWindowDuringSaveCancelsAndReleasesTheWorker)
 
 TEST(PairedWorkspace, WindowDestructionDuringSaveDialogsLeavesNoDanglingWidgets)
 {
-    // The chooser, the recovery confirmation, and discard prompts from close/open.
-    for (const int phase : {0, 3, 4, 5, 6, 7})
+    // The chooser, and discard prompts from close/open.
+    for (const int phase : {0, 4, 5, 6, 7})
     {
         SCOPED_TRACE(phase);
         QTemporaryDir temporary;
-        const auto standard = temporary.filePath("saved.trk");
+        const auto saved = temporary.filePath("saved.motrack");
         const auto replacement = temporary.filePath("replacement.trk");
         ASSERT_TRUE(QFile::copy(fixture(), replacement));
-        QString journal;
-        QByteArray standardBefore;
-        if (phase == 3)
-        {
-            std::atomic_bool cancelled{false};
-            const auto interrupted = motrack::writePairedDocuments(standard,
-                                                                   motrack::importTrackerDocument(fixture()),
-                                                                   fixture(),
-                                                                   &cancelled,
-                                                                   [&cancelled](auto state)
-                                                                   { cancelled = state == motrack::PairedSaveProgress::StandardSaved; });
-            ASSERT_EQ(interrupted.status, motrack::PairedSaveStatus::RecoveryRequired);
-            journal = interrupted.recoveryPath;
-            standardBefore = bytes(standard);
-        }
         auto window = std::make_unique<motrack::MainWindow>();
         ASSERT_TRUE(window->loadProject(fixture()));
-        if (phase == 3)
-            EXPECT_FALSE(window->saveTrackerProject(standard));
         if (phase >= 4)
             ASSERT_TRUE(editMass(*window, 5));
         QTimer poll;
@@ -1571,9 +1180,9 @@ TEST(PairedWorkspace, WindowDestructionDuringSaveDialogsLeavesNoDanglingWidgets)
                          });
         poll.start(10);
         watchdog.start(4000);
-        if (phase < 4)
+        if (phase == 0)
         {
-            window->findChild<QAction*>(phase == 0 ? "saveWorkspace" : "saveProject")->trigger();
+            window->findChild<QAction*>("saveWorkspace")->trigger();
         }
         else if (phase == 4)
             static_cast<void>(window->close());
@@ -1585,18 +1194,12 @@ TEST(PairedWorkspace, WindowDestructionDuringSaveDialogsLeavesNoDanglingWidgets)
             EXPECT_FALSE(window->openImageSequence({fixture("images/frame0.png")}, 25));
         ASSERT_TRUE(QTest::qWaitFor([&] { return !window; }, 4500));
         EXPECT_TRUE(destroyed);
-        if (phase == 3)
-        {
-            EXPECT_EQ(bytes(standard), standardBefore);
-            EXPECT_TRUE(QFileInfo::exists(journal));
-        }
-        else
-            EXPECT_FALSE(QFileInfo::exists(standard));
+        EXPECT_FALSE(QFileInfo::exists(saved));
     }
 }
 
 #ifndef Q_OS_WIN
-TEST(PairedWorkspace, RetainsRestoredMediaBindingsAfterPairedSaveAndSourceRemoval)
+TEST(PairedWorkspace, RetainsRestoredMediaBindingsAfterSaveAndSourceRemoval)
 {
     QTemporaryDir temporary;
     ASSERT_TRUE(QDir(temporary.path()).mkpath("import"));
@@ -1614,7 +1217,7 @@ TEST(PairedWorkspace, RetainsRestoredMediaBindingsAfterPairedSaveAndSourceRemova
         const auto name = "frame" + QString::number(frame) + ".png";
         ASSERT_TRUE(QFile::copy(fixture("images/" + name), media + '/' + name));
     }
-    ASSERT_TRUE(window.saveTrackerProject(temporary.filePath("exports/first.trk")));
+    ASSERT_TRUE(window.saveWorkspace(temporary.filePath("exports/first.motrack")));
     ASSERT_TRUE(QFile::remove(input));
     ASSERT_TRUE(QFile::remove(alias));
     ASSERT_TRUE(QDir(temporary.path()).rmdir("import"));
@@ -1626,18 +1229,15 @@ TEST(PairedWorkspace, RetainsRestoredMediaBindingsAfterPairedSaveAndSourceRemova
     slider->setValue(0);
     EXPECT_EQ(canvas->accessibleName(), "Frame 0");
     ASSERT_TRUE(editMass(window, 7));
-    ASSERT_TRUE(window.saveWorkspace(temporary.filePath("exports/native-copy.motrack")));
-    const auto output = temporary.filePath("exports/second.trk");
-    ASSERT_TRUE(window.saveTrackerProject(output));
+    const auto output = temporary.filePath("exports/second.motrack");
+    ASSERT_TRUE(window.saveWorkspace(output));
     EXPECT_FALSE(window.isWindowModified());
-    const auto standard = motrack::importTrackerDocument(output);
-    const auto native = motrack::readWorkspaceDocument(temporary.filePath("exports/second.motrack"));
-    EXPECT_DOUBLE_EQ(motrack::test::reduced(standard.project).pointMasses.at(0).mass, 7);
-    EXPECT_EQ(motrack::test::reduced(standard.project).clip.mediaReferences, motrack::test::reduced(native.project).clip.mediaReferences);
+    const auto native = motrack::readWorkspaceDocument(output);
+    EXPECT_DOUBLE_EQ(motrack::test::reduced(native.project).pointMasses.at(0).mass, 7);
     for (int frame = 0; frame < 4; ++frame)
     {
         const auto name = "frame" + QString::number(frame) + ".png";
-        EXPECT_EQ(motrack::test::reduced(standard.project).clip.mediaReferences.at(frame), ("../media/" + name).toStdString());
+        EXPECT_EQ(motrack::test::reduced(native.project).clip.mediaReferences.at(frame), ("../media/" + name).toStdString());
     }
 }
 #endif

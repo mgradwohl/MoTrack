@@ -1,8 +1,9 @@
 # Standard and native paired saving
 
 **No command uses paired saves any more** ([#469](https://github.com/mgradwohl/MoTrack/issues/469)): Save writes only a
-`.motrack`. Only tests still call this code, until [#471](https://github.com/mgradwohl/MoTrack/issues/471) removes it. No
-version with paired saves was released, so nothing has to be recovered.
+`.motrack`. The windows have no code for it any more, and what this page says about
+dialogs is history. Tests still call the session and library code, until
+[#471](https://github.com/mgradwohl/MoTrack/issues/471) removes it. No version with paired saves was released, so nothing has to be recovered.
 
 Status: the internal paired writer, explicit recovery adapter, per-output session checkpoints and
 desktop paired Save/recovery controls are merged. Final session revision 58540b7 passed all six

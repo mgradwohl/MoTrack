@@ -69,13 +69,10 @@ class MainWindow final : public QMainWindow
     bool saveMeasurements(const QString& path);
     /// `nameChosen`: the user has just chosen `path` in a file dialog (SaveExpectation::nameChosen).
     bool saveWorkspace(const QString& path, bool nameChosen = false);
-    /// Normal Save action, including whole-source paired saving and recovery prompts in a workspace.
+    /// The Save command: the project's own `.motrack`, or a question for its name.
     bool saveCurrentWorkspace();
     /// Commits text typed in the inspector that shows no problem, before a command that reads the document.
     void commitTypedInput();
-    /// Writes a Tracker file and its `.motrack`. No command calls it, only tests, until #470 removes the Tracker writers:
-    /// MoTrack opens Tracker files and saves only `.motrack` (#469).
-    bool saveTrackerProject(const QString& path, bool recoverPending = false, bool nameChosen = false);
     /// Shared services outlive every borrowing view; default construction creates one workspace owner.
     [[nodiscard]] WorkspaceServices& executionServices();
 
@@ -104,17 +101,10 @@ class MainWindow final : public QMainWindow
     /// What the status bar says when an action's document, track or value has changed since the action started.
     [[nodiscard]] static QString staleText();
     [[nodiscard]] bool viewModified() const;
-    [[nodiscard]] bool viewRequiresPairedSave() const;
     [[nodiscard]] QString viewSourcePath() const;
     [[nodiscard]] QString viewNativeSavePath() const;
-    [[nodiscard]] QString viewStandardSavePath() const;
-    [[nodiscard]] QString viewRecoveryPath() const;
     [[nodiscard]] DocumentSession::SaveCheckpoint viewCheckpoint() const;
-    bool saveBoundWorkspace(const QString& path, bool paired, bool recoverPending, bool nameChosen);
-    /// Finishes the interrupted save, before a save to `replacing` that the user agreed to.
-    bool recoverBoundWorkspace(const QString& replacing);
-    /// Paired-save success text, naming archive members the standard archive omitted.
-    [[nodiscard]] QString pairedSavedMessage() const;
+    bool saveBoundWorkspace(const QString& path, bool nameChosen);
     struct PreparedProject;
     [[nodiscard]] static PreparedProject prepareProject(const QString& path, const std::atomic_bool* cancelled);
     bool applyProject(const QString& path, PreparedProject prepared, const std::atomic_bool* cancelled);
@@ -123,8 +113,8 @@ class MainWindow final : public QMainWindow
     void refuseLostData(const std::vector<MissingData>& missing);
     /// Explains the open project's damage (LostDataText::summary), built when it is asked for.
     void showLostData();
-    /// Whether every Tracker export of the open project is refused because of lost data (LostDataText::notice).
-    [[nodiscard]] bool trackerExportRefused() const;
+    /// Whether the open project, or another one in its file, lost data (LostDataText::notice).
+    [[nodiscard]] bool hasLostDataNotice() const;
     /// Defer owned open results during a save. Each completion must recheck its cancellation flag.
     void completeAfterSave(std::function<void()> completion);
     void displayStep(int step);
@@ -149,16 +139,15 @@ class MainWindow final : public QMainWindow
     void cancelMovieOpen();
     void releaseArchive();
     bool chooseWorkspacePath();
-    bool saveTrackerWithRecoveryPrompt(const QString& path, bool nameChosen = false);
     /// Runs `save`. When it was refused because a file is not as this session knows it, asks what to do, and repeats it
     /// with the user's consent or saves under another name.
     bool saveOrAsk(const std::function<bool()>& save);
-    /// Yes: replace these files, or write deleted ones again. Retry: check them again. Save: use another name.
-    QMessageBox::StandardButton askAboutChangedFiles(const std::vector<TargetConflict>& refused);
+    /// Yes: replace the file, or write a deleted one again. Retry: check it again. Save: use another name.
+    QMessageBox::StandardButton askAboutChangedFile(const TargetConflict& refused);
     void finishSaving();
     /// Why a save was refused that would have replaced files changed by somebody else (#255), and how to keep the work;
-    /// empty without one. A pair must be saved as a pair again: a copy of its native file alone leaves it unsaved.
-    [[nodiscard]] static QString changedTargets(const std::vector<TargetConflict>& conflicts, bool paired);
+    /// empty without one.
+    [[nodiscard]] static QString changedTargets(const std::vector<TargetConflict>& conflicts);
     /// Why the last save was refused, until `saveOrAsk` asks about it.
     std::vector<TargetConflict> m_RefusedTargets;
     /// What the user agreed to replace. The next save uses it up.

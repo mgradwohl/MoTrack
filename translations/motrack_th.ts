@@ -125,6 +125,8 @@
     <message><source>%1: %2 is next to it and may have newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: มี %2 อยู่ข้างๆ และอาจมีงานที่ใหม่กว่า</translation></message>
     <message><source>%1 is next to this Tracker file and may have newer work. Which one do you want to open?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">มี %1 อยู่ข้างไฟล์ Tracker นี้และอาจมีงานที่ใหม่กว่า คุณต้องการเปิดไฟล์ใด</translation></message>
     <message><source>Open %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">เปิด %1</translation></message>
+    <message><source>Saved projects keep them unchanged; their names may show the author's folder or user names.</source><translation type="unfinished"></translation></message>
+    <message><source>Cannot revert while a save is pending.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ไม่สามารถย้อนกลับได้ขณะที่มีการบันทึกค้างอยู่</translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -387,6 +389,9 @@
     <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">การแทนที่ %1 จะทำให้การเปลี่ยนแปลงเหล่านั้นสูญหาย</translation></message>
     <message><source>Save &amp;as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">บันทึกเป็น(&amp;A)…</translation></message>
     <message><source>An earlier save of %1 was interrupted. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">การบันทึก %1 ก่อนหน้านี้ถูกขัดจังหวะ โปรดบันทึกงานของคุณด้วยชื่ออื่น</translation></message>
+    <message><source>MoTrack cannot read the copy of the original Tracker file kept in this project (%1) Its saved measurements are shown unchanged.</source><translation type="unfinished"></translation></message>
+    <message><source>An earlier MoTrack read the Tracker file's frame shift, calibration keys, frame data or mass unit differently, and the measurements it saved could not be updated safely. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
+    <message><source>The links to this project's Tracker tracks could not be restored. Measurements are unchanged.</source><translation type="unfinished"></translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
@@ -506,6 +511,7 @@
     <message><source>Some of this track's data was lost, so it is hidden. Its remaining data stays in the file.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ข้อมูลบางส่วนของแทรคนี้สูญหาย จึงถูกซ่อนไว้ ข้อมูลที่เหลือยังคงอยู่ในไฟล์</translation></message>
     <message><source>Track with lost data</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">แทรคที่ข้อมูลสูญหาย</translation></message>
     <message><source>%1 (data lost)</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 (ข้อมูลสูญหาย)</translation></message>
+    <message><source>It refers to a deleted track.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">แทรคนี้อ้างอิงถึงแทรคที่ถูกลบ</translation></message>
   </context>
   <context>
     <name>LostDataText</name>
@@ -549,6 +555,10 @@
     <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged. Tracker export is unavailable.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">การทดลองอื่นในไฟล์ต้นฉบับของโครงงานนี้มีข้อมูลสูญหาย MoTrack จึงคงไฟล์นั้นไว้โดยไม่เปลี่ยนแปลง ส่งออกเป็น Tracker ไม่ได้</translation></message>
     <message><source>MoTrack keeps the original file, %1, unchanged, so that nothing more of it is lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack คงไฟล์ต้นฉบับ %1 ไว้โดยไม่เปลี่ยนแปลง เพื่อไม่ให้ข้อมูลในไฟล์สูญหายเพิ่มอีก</translation></message>
     <message><source>Save asks for a new name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">คำสั่งบันทึกจะถามชื่อใหม่</translation></message>
+    <message><source>Another experiment in this project's original file lost data, so MoTrack keeps that file unchanged.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">การทดลองอื่นในไฟล์ต้นฉบับของโครงงานนี้มีข้อมูลสูญหาย MoTrack จึงคงไฟล์นั้นไว้โดยไม่เปลี่ยนแปลง</translation></message>
+    <message><source>This project's file was changed outside MoTrack, so its values may be wrong.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ไฟล์ของโครงงานนี้ถูกเปลี่ยนแปลงภายนอก MoTrack ค่าต่าง ๆ จึงอาจไม่ถูกต้อง</translation></message>
+    <message><source>Some of this project's saved data was lost.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">ข้อมูลที่บันทึกไว้บางส่วนของโครงงานนี้สูญหาย</translation></message>
+    <message><source>MoTrack cannot restore lost data.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack ไม่สามารถกู้คืนข้อมูลที่สูญหายได้</translation></message>
   </context>
   <context>
     <name>Vector</name>

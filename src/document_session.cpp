@@ -82,6 +82,16 @@ void DocumentSession::addOpenedFile(KnownTarget file)
     m_SaveState.addOpenedFile(std::move(file));
 }
 
+void DocumentSession::joinSet(SetContent content)
+{
+    m_SaveState.saveNowhere();
+    if (content == SetContent::LacksThis)
+    {
+        history.invalidateSaved(SaveTarget::Native);
+        m_SavedProjects.fill({});
+    }
+}
+
 const QString& DocumentSession::nativeSavePath() const
 {
     return m_SaveState.nativeSavePath();
