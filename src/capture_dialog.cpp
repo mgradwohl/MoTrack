@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -113,7 +114,7 @@ QString automaticTarget(const QDir& folder, const QDateTime& time, int candidate
 
 } // namespace
 
-CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* parent, RecordingBases bases)
+CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* parent, RecordingBases bases, LeftoverSearch search)
     : QDialog(parent), m_Bases(std::move(bases)), m_Pipeline(std::make_unique<CapturePipeline>()), m_Source(std::move(source))
 {
     setObjectName("captureDialog");
@@ -195,7 +196,8 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
             this,
             [this](const QString& message)
             {
-                m_Folder.reset(); // What it contains is kept and offered later, unless it is empty.
+                if (m_Folder)
+                    m_Failed.emplace_back(std::exchange(m_Folder, {}), m_Place); // It is offered at once, unless it is empty.
                 m_Result.reset();
                 m_CloseAfterSave = false;
                 setState(m_CameraActive ? State::Previewing : State::Unavailable, tr("The recording failed: %1").arg(message));
@@ -244,6 +246,7 @@ CaptureDialog::CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* pare
                                           .arg(m_StallLimit.count() / 1000));
                 }
             });
+    m_Search = std::move(search);
     static_cast<void>(findRoot());
     setState(State::Unavailable);
     connect(&m_Searching,
@@ -685,13 +688,22 @@ void CaptureDialog::searchLeftovers()
         return;
     }
     m_Searching.setFuture(QtConcurrent::run(
-        [bases = m_Bases, cancelled = m_Cancelled]
-        { return std::make_shared<std::vector<RecordingLeftover>>(findRecordingLeftovers(existingRecordingRoots(bases), *cancelled)); }));
+        [bases = m_Bases, cancelled = m_Cancelled, search = m_Search, failed = std::exchange(m_Failed, {})]() mutable
+        {
+            search.now = QDateTime::currentDateTimeUtc();
+            const auto roots = existingRecordingRoots(bases);
+            auto found = std::make_shared<std::vector<RecordingLeftover>>();
+            for (auto& [folder, place] : failed)
+                if (auto leftover = examineFailedRecording(std::move(folder), place, roots, *cancelled, search))
+                    found->push_back(std::move(*leftover));
+            std::ranges::move(findRecordingLeftovers(roots, *cancelled, search), std::back_inserter(*found));
+            return found;
+        }));
 }
 
 void CaptureDialog::offerLeftovers()
 {
-    if (m_Closed || busy(m_State) || m_Question || m_Leftover || m_CopySave || m_Comparing || m_Leftovers.empty())
+    if (m_Closed || busy(m_State) || m_Question || m_Leftover || m_CopySave || m_Comparing || m_AskingToClose || m_Leftovers.empty())
         return;
     m_Leftover = std::move(m_Leftovers.front());
     m_Leftovers.pop_front();
@@ -923,6 +935,7 @@ void CaptureDialog::deleteCopy()
     const auto percent = std::make_shared<std::atomic_int>(0);
     connect(progress, &QProgressDialog::canceled, this, [stop] { *stop = true; });
     auto* timer = new QTimer(progress);
+    connect(progress, &QProgressDialog::canceled, timer, &QTimer::stop); // Otherwise, its next value would show it again.
     connect(timer, &QTimer::timeout, progress, [progress, percent] { progress->setValue(std::min(percent->load(), 99)); });
     timer->start(100);
     auto* watcher = new QFutureWatcher<RemovalResult>(this);
@@ -1058,7 +1071,10 @@ bool CaptureDialog::confirmClose()
     else
         question->setDefaultButton(QMessageBox::Cancel);
     connect(question, &QObject::destroyed, &lifetime, [&questionAlive] { questionAlive = false; });
+    m_AskingToClose = true;
     (void)question->exec();
+    if (self)
+        m_AskingToClose = false;
     const auto choice = self && questionAlive ? question->standardButton(question->clickedButton()) : QMessageBox::Cancel;
     if (questionAlive)
         delete question;
@@ -1067,6 +1083,8 @@ bool CaptureDialog::confirmClose()
     if (choice != QMessageBox::Save)
     {
         m_DiscardConfirmed = choice == QMessageBox::Discard;
+        if (!m_DiscardConfirmed)
+            offerLeftovers(); // Unless it still records.
         return m_DiscardConfirmed;
     }
     // Keep: saved automatically (whatever the Ask setting) and opened, then the window closes. The

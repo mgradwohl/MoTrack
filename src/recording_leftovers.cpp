@@ -39,7 +39,8 @@ class Examination
     {}
 
     /// Nothing if the student has nothing to decide.
-    [[nodiscard]] std::optional<RecordingLeftover> run()
+    /// `ownerEnded`: this program itself made the folder, and nobody writes to it any more.
+    [[nodiscard]] std::optional<RecordingLeftover> run(bool ownerEnded = false)
     {
         const auto read = m_Folder->readState();
         if (!read && (read.error() == StateProblem::Unknown || read.error() == StateProblem::Unreadable))
@@ -47,7 +48,7 @@ class Examination
         m_HasFinalState = read && read->phase != RecordingPhase::Recording && read->phase != RecordingPhase::Finishing;
         const bool begun = read && (read->phase == RecordingPhase::Recording || read->phase == RecordingPhase::Finishing);
         // Without a lock file, its owner can be about to make one.
-        if (!m_Folder->recording().hadLockFile() && (!read || begun) &&
+        if (!ownerEnded && !m_Folder->recording().hadLockFile() && (!read || begun) &&
             !isUnchangedForADay(m_Folder->recording().folder().path(), m_Search->now))
             return std::nullopt;
         m_State = read.value_or(RecordingState{.phase = RecordingPhase::Finished});
@@ -272,6 +273,19 @@ findRecordingLeftovers(const std::vector<RecordingRoot>& roots, const std::atomi
         }
     }
     return cancelled ? std::vector<RecordingLeftover>{} : std::move(found);
+}
+
+std::optional<RecordingLeftover> examineFailedRecording(std::shared_ptr<CaptureFolder> folder,
+                                                        RecordingPlace place,
+                                                        const std::vector<RecordingRoot>& roots,
+                                                        const std::atomic_bool& cancelled,
+                                                        const LeftoverSearch& search)
+{
+    auto& calls = search.calls ? *search.calls : detail::systemReplacementCalls();
+    QStringList paths;
+    for (const auto& root : roots)
+        paths << root.folder.path();
+    return Examination(std::move(folder), place, paths, calls, search, cancelled).run(true);
 }
 
 } // namespace motrack

@@ -7,6 +7,7 @@
 #include "capture_folder.hpp"
 #include "filesystem_path.hpp"
 #include "native_replacement_calls.hpp"
+#include "replacement_calls.hpp"
 
 #include <QDir>
 #include <QFile>
@@ -320,6 +321,36 @@ TEST_F(RecordingLeftovers, AnInterruptedSaveIsConfirmedByTheContentOnly)
     }
     expectRemoved();
     EXPECT_EQ(contentOf(target()), CLIP);
+}
+
+TEST_F(RecordingLeftovers, ASavedCopyCannotChangeUntilTheRecordingIsGone)
+{
+    motrack::test::HookedCalls calls;
+    m_Search.calls = &calls;
+    int removals = 0;
+    calls.before = [&](const motrack::test::CallEvent& event)
+    {
+        if (event.call != motrack::test::Call::Remove || !event.path.endsWith("capture.mov"))
+            return;
+        ++removals;
+#ifdef Q_OS_WIN
+        EXPECT_FALSE(QFile(target()).open(QIODevice::ReadWrite));
+        EXPECT_FALSE(QFile::remove(target()));
+#endif
+    };
+    write(target(), CLIP);
+    leave(saving(), CLIP);
+    expectRemoved();
+    EXPECT_EQ(removals, 1);
+    EXPECT_EQ(contentOf(target()), CLIP);
+}
+
+TEST_F(RecordingLeftovers, ADamagedStateWithoutARecordingIsShownAgainAfterLater)
+{
+    leave(std::nullopt, {});
+    write(m_Path + "/state.json", "damaged");
+    expectOffered(LeftoverKind::NotConfirmed);
+    expectOffered(LeftoverKind::NotConfirmed); // Now without a lock file.
 }
 
 TEST_F(RecordingLeftovers, AMovedRecordingCannotBeConfirmed)

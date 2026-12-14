@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace motrack
@@ -59,5 +60,12 @@ struct LeftoverSearch
 /// on the GUI thread. If it is cancelled, it returns nothing.
 [[nodiscard]] std::vector<RecordingLeftover>
 findRecordingLeftovers(const std::vector<RecordingRoot>& roots, const std::atomic_bool& cancelled, const LeftoverSearch& search = {});
+/// The same for a recording that has just failed, and whose locks this program still has. It needs no state: on a full drive, none
+/// can be written.
+[[nodiscard]] std::optional<RecordingLeftover> examineFailedRecording(std::shared_ptr<CaptureFolder> folder,
+                                                                      RecordingPlace place,
+                                                                      const std::vector<RecordingRoot>& roots,
+                                                                      const std::atomic_bool& cancelled,
+                                                                      const LeftoverSearch& search = {});
 
 } // namespace motrack

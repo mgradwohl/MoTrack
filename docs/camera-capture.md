@@ -111,6 +111,8 @@ from a newer version, or, without a lock file and a finished state, until it has
 - **MoTrack only checks the usual rights of the folders** on Linux and macOS, and not all access control lists.
 - **The folders are opened and locked on the GUI thread** when the window opens or a recording starts. That can take a moment if the
   data folder is on a slow network drive.
+- **If a drive changes a file's times when it is closed,** MoTrack reads the whole saved file again to check it. On a slow drive, the
+  save then takes longer.
 - **Some drives say that data is stored before it is.** Some cannot sync files at all; MoTrack then always asks about its copy.
 - **If `state.json` cannot be written,** for example on a full disk, a recording that was saved or discarded can be offered again. If
   an old "recording" also cannot be removed, a finished movie that can no longer be opened counts as never finished.

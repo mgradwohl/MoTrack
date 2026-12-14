@@ -14,9 +14,11 @@
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <filesystem>
 #include <optional>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace
@@ -286,6 +288,21 @@ TEST_F(RecordingSaveTest, ARealOtherDriveWorksToo)
     GTEST_SKIP() << "This computer has no other drive that the tests may use.";
 }
 
+TEST_F(RecordingSaveTest, ATargetThatAnotherProgramHasOpenForAMomentIsWaitedFor)
+{
+    int blocked = 0;
+    m_Calls.answer = [&](const CallEvent& event)
+    {
+        return event.call == Call::OpenOwn && event.path == target() && ++blocked <= 3
+                   ? std::optional(CallAnswer{.result = CallResult::Blocked, .error = 32, .cause = "in use"})
+                   : std::nullopt;
+    };
+    m_Calls.paused = [] {};
+    EXPECT_EQ(m_Save.saveAs(target(), false, Way::Copy).result, RecordingSaveResult::Saved);
+    EXPECT_EQ(m_Calls.pauses, 3);
+    expectFolderGone();
+}
+
 TEST_F(RecordingSaveTest, ACopyCannotChangeBetweenTheCheckAndTheDeletion)
 {
     int tries = 0;
@@ -313,6 +330,7 @@ TEST_F(RecordingSaveTest, ACopyThatWasChangedInPlaceRightAfterItWasWrittenDoesNo
     {
         if (event.call != Call::OpenOwn || event.path != target() || std::exchange(changed, true))
             return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50)); // Some systems count time in steps.
         QFile other(target());
         ASSERT_TRUE(other.open(QIODevice::ReadWrite));
         ASSERT_EQ(other.write("X"), 1);

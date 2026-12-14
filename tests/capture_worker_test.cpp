@@ -151,6 +151,26 @@ TEST_F(CaptureWorker, ARecordingThatFailsIsOfferedAtOnce)
     EXPECT_EQ(motrack::findRecordingLeftovers(roots, cancelled).size(), 1U);
 }
 
+TEST_F(CaptureWorker, ARecordingThatFillsTheDriveIsOfferedWithoutAState)
+{
+    QSignalSpy failed(m_Pipeline.get(), &CapturePipeline::recordingFailed);
+    m_Pipeline->setBeforeFrame(
+        [](qint64 frames)
+        {
+            if (frames == 3)
+                throw std::runtime_error("the drive is full");
+        });
+    failStates(2, 100); // Only "recording" was written.
+    record(5);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !failed.isEmpty(); }));
+    ASSERT_EQ(phase(), RecordingPhase::Recording);
+    std::vector<motrack::RecordingRoot> roots;
+    roots.push_back(std::move(*motrack::ownRecordingRoot(m_Directory.path())));
+    const std::atomic_bool cancelled{false};
+    EXPECT_TRUE(motrack::examineFailedRecording(m_Folder, motrack::RecordingPlace::Own, roots, cancelled));
+    EXPECT_GT(QFileInfo(m_Clip).size(), 0);
+}
+
 TEST_F(CaptureWorker, ARecordingWithoutAFrameLeavesNothingBehind)
 {
     QSignalSpy failed(m_Pipeline.get(), &CapturePipeline::recordingFailed);

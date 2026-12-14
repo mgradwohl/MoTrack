@@ -335,7 +335,17 @@ bool RecordingSave::isTheWrittenCopy(const QString& clipPath) const
 
 bool RecordingSave::check()
 {
-    auto saved = m_Calls->openOwn(m_Target, OwnAccess::Read);
+    const auto openTarget = [this](OwnAccess access)
+    {
+        auto file = m_Calls->openOwn(m_Target, access);
+        for (int attempt = 0; attempt < 20 && !file && file.error().result == CallResult::Blocked; ++attempt)
+        {
+            m_Calls->pause(50); // For example a virus scanner.
+            file = m_Calls->openOwn(m_Target, access);
+        }
+        return file;
+    };
+    auto saved = openTarget(OwnAccess::Read);
     if (!saved || capturePlaceOf(m_Target, m_Roots) != CapturePlace::Outside)
         return false;
     m_Saved = std::move(*saved);
@@ -350,12 +360,7 @@ bool RecordingSave::check()
         return false;
     if (!sameFile(*m_Saved, *m_Clip))
     {
-        auto fixed = m_Calls->openOwn(m_Target, OwnAccess::Fixed);
-        for (int attempt = 0; attempt < 20 && !fixed && fixed.error().result == CallResult::Blocked; ++attempt)
-        {
-            m_Calls->pause(50); // For example a virus scanner.
-            fixed = m_Calls->openOwn(m_Target, OwnAccess::Fixed);
-        }
+        auto fixed = openTarget(OwnAccess::Fixed);
         if (!fixed || sameFile(**fixed, *m_Clip))
             return false;
         m_Saved = std::move(*fixed);

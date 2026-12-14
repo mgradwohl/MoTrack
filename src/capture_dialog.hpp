@@ -23,6 +23,7 @@
 #include <deque>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 class QCheckBox;
@@ -66,7 +67,8 @@ class CaptureDialog final : public QDialog
 
     explicit CaptureDialog(std::unique_ptr<CameraSource> source,
                            QWidget* parent = nullptr,
-                           RecordingBases bases = standardRecordingBases());
+                           RecordingBases bases = standardRecordingBases(),
+                           LeftoverSearch search = {});
     /// Waits for a save or a removal in progress, then stops the camera and finishes a movie. It never deletes a recording, except
     /// after closeConfirmed() with a confirmed Discard.
     ~CaptureDialog() override;
@@ -179,7 +181,10 @@ class CaptureDialog final : public QDialog
     QFuture<Save> m_Saving;
     QFutureSynchronizer<RemovalResult> m_Removing; ///< All of them. Nothing waits for one except for the destructor.
     bool m_Comparing = false;                      ///< Before the deletion of a copy. Nothing else is asked meanwhile.
+    bool m_AskingToClose = false;
     bool m_SearchAgain = false;
+    LeftoverSearch m_Search;
+    std::vector<std::pair<std::shared_ptr<CaptureFolder>, RecordingPlace>> m_Failed; ///< Recordings for the next search, still locked.
     QSet<QString> m_Later; ///< The folders that this window does not ask about again.
     QFutureWatcher<Leftovers> m_Searching;
     std::shared_ptr<std::atomic_bool> m_Cancelled = std::make_shared<std::atomic_bool>(false); ///< For the search and the comparison.

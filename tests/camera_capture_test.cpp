@@ -779,7 +779,7 @@ class LeftoverQuestion : public ::testing::Test
     {
         auto source = std::make_unique<FakeCamera>();
         m_Camera = source.get();
-        m_Dialog = std::make_unique<motrack::CaptureDialog>(std::move(source), nullptr, m_Waiting.bases());
+        m_Dialog = std::make_unique<motrack::CaptureDialog>(std::move(source), nullptr, m_Waiting.bases(), m_Search);
         m_Dialog->setCaptureFolders({m_Captures.path()});
         m_Dialog->show();
     }
@@ -836,6 +836,7 @@ class LeftoverQuestion : public ::testing::Test
 
     QTemporaryDir m_Captures;
     Waiting m_Waiting;
+    motrack::LeftoverSearch m_Search;
     QPointer<FakeCamera> m_Camera;
     std::unique_ptr<motrack::CaptureDialog> m_Dialog;
 };
@@ -1007,6 +1008,63 @@ TEST_F(LeftoverQuestion, DestroyingTheWindowDuringASearchOrASaveLosesNothing)
     EXPECT_TRUE(m_Waiting.folders().isEmpty());
 }
 
+TEST_F(LeftoverQuestion, LaterCountsForTheWholeWindow)
+{
+    leaveMovie();
+    std::atomic_int searches{0};
+    m_Search.content = [&](const QString& path, const std::atomic_bool& cancelled)
+    {
+        ++searches;
+        return motrack::clipContent(path, cancelled);
+    };
+    openWindow();
+    click("captureLeftoverQuestion", "captureLeftoverLater");
+    ASSERT_TRUE(waitForState(*m_Dialog, State::Previewing));
+    // A recording that fails starts another search.
+    child<QPushButton>(*m_Dialog, "captureRecord")->click();
+    child<QPushButton>(*m_Dialog, "captureRecord")->click();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return searches == 2; }));
+    QTest::qWait(300);
+    EXPECT_FALSE(m_Dialog->findChild<QMessageBox*>("captureLeftoverQuestion"));
+    EXPECT_EQ(m_Waiting.folders().size(), 1);
+}
+
+TEST_F(LeftoverQuestion, DestroyingTheWindowDuringAComparisonKeepsTheCopy)
+{
+    motrack::test::HookedCalls calls;
+    std::atomic_bool compare{false};
+    std::atomic_bool waiting{false};
+    std::atomic_bool go{false};
+    calls.answer = [&](const motrack::test::CallEvent& event)
+    {
+        using motrack::detail::CallAnswer;
+        return event.call == motrack::test::Call::Sync && event.path.startsWith(m_Captures.path())
+                   ? std::optional(CallAnswer{.result = motrack::detail::CallResult::NotSupported, .error = 1, .cause = {}})
+                   : std::nullopt;
+    };
+    calls.before = [&](const motrack::test::CallEvent& event)
+    {
+        if (event.call != motrack::test::Call::OpenOwn || !compare.exchange(false))
+            return;
+        waiting = true;
+        while (!go)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    openWindow();
+    m_Dialog->setSaving(calls, motrack::RecordingSave::Way::Copy);
+    Q_EMIT m_Camera->started();
+    record(*m_Dialog, *m_Camera);
+    child<QPushButton>(*m_Dialog, "captureRecord")->click();
+    click("captureCopyQuestion", "captureCopyDelete");
+    compare = true;
+    click("captureCopyDeleteQuestion", "captureCopyDeleteConfirm");
+    ASSERT_TRUE(QTest::qWaitFor([&] { return waiting.load(); }));
+    m_Dialog->closeConfirmed(); // Stops the comparison.
+    go = true;
+    m_Dialog.reset();
+    EXPECT_EQ(m_Waiting.folders().size(), 1);
+}
+
 TEST_F(LeftoverQuestion, ALongComparisonCanBeCancelledAndKeepsTheCopy)
 {
     motrack::test::HookedCalls calls;
@@ -1029,6 +1087,15 @@ TEST_F(LeftoverQuestion, ALongComparisonCanBeCancelledAndKeepsTheCopy)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
     };
     leaveMovie(); // It must not be offered during the comparison.
+    std::atomic_bool searchOn{false};
+    std::atomic_bool searched{false};
+    m_Search.content = [&](const QString& path, const std::atomic_bool& cancelled)
+    {
+        while (!searchOn && !cancelled)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        searched = true;
+        return motrack::clipContent(path, cancelled);
+    };
     openWindow();
     m_Dialog->setSaving(calls, motrack::RecordingSave::Way::Copy);
     Q_EMIT m_Camera->started();
@@ -1040,9 +1107,13 @@ TEST_F(LeftoverQuestion, ALongComparisonCanBeCancelledAndKeepsTheCopy)
     ASSERT_TRUE(QTest::qWaitFor([&] { return waiting.load(); }));
     auto* progress = child<QProgressDialog>(*m_Dialog, "captureCopyProgress");
     EXPECT_TRUE(QTest::qWaitFor([&] { return progress->isVisible(); }, 10'000));
-    QTest::qWait(250); // The search is done by now, and the progress was updated.
+    searchOn = true; // The search ends while the files are compared.
+    ASSERT_TRUE(QTest::qWaitFor([&] { return searched.load(); }));
+    QTest::qWait(400);
     EXPECT_FALSE(m_Dialog->findChild<QMessageBox*>("captureLeftoverQuestion"));
     progress->findChild<QPushButton*>()->click(); // Cancel.
+    QTest::qWait(250);
+    EXPECT_FALSE(progress->isVisible()); // It does not come back while the drive is slow.
     go = true;
     EXPECT_TRUE(waitForQuestion());
     EXPECT_TRUE(statusText(*m_Dialog).contains("could not remove this recording"));
