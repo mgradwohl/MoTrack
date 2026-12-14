@@ -942,7 +942,7 @@ void WorkspaceWindow::openFiles(RequestedFiles requested)
         batch.files.push_back({.path = std::move(file), .chosen = std::nullopt, .id = {}});
         ++batch.accepted;
     }
-    refreshLabels(); // Save tabset waits until requested files, which may include a tabset, have opened.
+    refreshLabels();
     // Start after the caller returns: a drop or file-open event finishes before any summary is shown.
     QTimer::singleShot(0, this, &WorkspaceWindow::continueRequestedFiles);
 }
@@ -964,7 +964,7 @@ void WorkspaceWindow::openChosenFile(const QString& path, LaunchFileKind entry)
     m_Chosen.insert(id, item);
     m_Pending->setCurrentItem(item);
     m_Pending->show();
-    refreshLabels(); // Save tabset waits for it too, since a chosen project may be a tabset.
+    refreshLabels();
     QTimer::singleShot(0, this, &WorkspaceWindow::continueRequestedFiles);
 }
 

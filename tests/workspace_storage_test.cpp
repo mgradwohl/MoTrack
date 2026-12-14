@@ -163,6 +163,8 @@ TEST(WorkspaceStorage, NamesANewerMoTrackForABundleWithUnknownEntries)
     EXPECT_EQ(bundleRefusal({{"project.json", newer}, {"tracker/source.trz", "archive"}, {"media/0", "video"}}), NEWER);
     EXPECT_EQ(bundleRefusal({{"project.json", newer}}), NEWER);
     EXPECT_EQ(bundleRefusal({{"media/0", "video"}, {"project.json", claim("8", R"(,"kind":"archive-group")")}}), NEWER);
+    // A test has the "C" locale, as a program without MoTrack's locale setup. The names of the other entries are no reason to stop.
+    EXPECT_EQ(bundleRefusal({{"支持/é 😀.png", "picture"}, {"project.json", newer}}), NEWER);
     // An archive that this version cannot open does not hide the version either.
     EXPECT_EQ(bundleRefusal({{"project.json", newer}, {"tracker/source.trz", "not an archive"}}), NEWER);
     EXPECT_EQ(bundleRefusal({{"project.json", claim("7", R"(,"requires":["later"])")}, {"media/0", "video"}}),

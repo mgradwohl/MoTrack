@@ -53,7 +53,6 @@ MODEL_LIBRARIES = (
     "motrack_expression",
     "motrack_filters",
     "motrack_fit",
-    "motrack_image_package",
     "motrack_input",
     "motrack_java_math",
     "motrack_library",
