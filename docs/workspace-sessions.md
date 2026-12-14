@@ -523,8 +523,8 @@ hold a `ReplacementPermit` for that step. A failed open reports `MissingDataErro
 
 A tabset is a `.trk` whose root is Tracker's `TFrame` instead of a `TrackerPanel`. Its `tabs` property is a
 `String[][]` of {absolute, relative} paths, one per Tracker tab; it owns no experiment data. `tracker_tabset`
-reads and writes it through [`motrack_osp`](osp-xmlcontrol.md#tracker-import-and-export), like every Tracker import
-and export since B1. `tracker::loadTabset` reads `tabs` and `basepath` with Tracker's accessors and MoTrack's import
+reads it through [`motrack_osp`](osp-xmlcontrol.md#tracker-import-and-export), like every Tracker import
+since B1. `tracker::loadTabset` reads `tabs` and `basepath` with Tracker's accessors and MoTrack's import
 policy refuses malformed entries on top of it. Files therefore read as Tracker reads them: entities and element-like
 text stay literal, a document type is inert and a blank line ends the `tabs` array. A saved `basepath` string replaces
 the tabset's folder as the first base, as `XMLControlElement.getString` returns it (Tracker never writes one).
@@ -570,55 +570,25 @@ place.
 **Files with a `.motrack` next to them.** The tabset decides what opens, so nothing is asked. One message at the end names
 these files (maintainer decision of 2026-12-13), except where the tabset lists that `.motrack` too.
 
-**Writing.** **No command writes a tabset any more** ([#469](https://github.com/mgradwohl/MoTrack/issues/469)). The
-library still can (`saveTrackerTabsetFiles`), for tests only, until [#470](https://github.com/mgradwohl/MoTrack/issues/470).
-
-A new tabset is written as `XMLControlElement.toString` writes it (LF line breaks, no final one). Saving over an
-existing tabset edits it instead, with the same O8 check as every standard export: each entry that still names its
-listed file in Tracker's search order keeps its bytes, together with the repeats Tracker writes for each further tab
-of an archive. An entry is rewritten only when its relative path no longer finds the file from the base, for
-example after the tabset moved alone. An entry naming an archive member keeps its `archive!/member` form. While such
-entries name members of an open archive, every entry of that archive keeps its place, whatever the tab order (its
-tabs need not be adjacent), and the archive gets no entry of its own; one is rewritten, still naming its member, only
-when its relative path no longer finds it. A new tabset lists an archive whole. Entries whose files are not open keep
-their place: a file that failed to open, was not found, or was not opened because an open was canceled or the window
-closed stays listed, and the summary says so; so does a member entry whose archive is not open or no longer lists it.
-Only entries of files the user closed are removed (closing an archive removes its member entries too), unless a tabset opened
-since then lists the file again. A file id names a file only while it exists, so the window keeps each closed file's
-name and id from the moment it closed, and an entry is removed only while its file still has both: a later file given
-a deleted file's id, or a file another program saved over by renaming a new one into place, keeps its entry. A repeat
-that does not follow its file's entry is removed too, since each file opens once. The summary names every removed entry. A nested tabset whose files are open stays one entry. Saving an
-unchanged set therefore leaves the file byte for byte, except entries whose relative path no longer finds their file,
-which are repaired. Otherwise only the changed paths, removed entries and new entries differ; new entries follow the
-kept ones, and other properties and line breaks stay. Entries that Tracker cannot read because of their index order are rewritten in order whenever
-anything changes. A tabset MoTrack cannot read is not replaced.
+**Writing.** MoTrack does not write tabsets. The commands went with
+[#469](https://github.com/mgradwohl/MoTrack/issues/469) and the library code with
+[#470](https://github.com/mgradwohl/MoTrack/issues/470).
 
 **Deliberate differences from Tracker 6.3.5.**
 
-- OSP's relative-path search uses `String.startsWith`, so it treats `/data/a` as an ancestor of `/data/ab`;
-  MoTrack requires a path-component boundary. Both keep OSP's five-level climb, the Windows drive root and the
-  absolute fallback, so Tracker resolves MoTrack's output. OSP has no UNC case and can climb above a share;
-  MoTrack treats `//server/share` like a drive root.
 - Tracker writes a `.trz` once per experiment tab, and reopening such a tabset duplicates those tabs; MoTrack
   opens each file once. Identity folds case only on Windows, so distinct files on case-sensitive volumes stay distinct.
-- Tracker silently lists a saved file even when its tab has newer edits; MoTrack asks first, and also lists it as
-  last saved when told not to save. Tracker offers to save changed or new media as a project; MoTrack reports them as
-  not included until saved as Tracker projects.
 - Tracker never opens a file located for a missing entry, and fails to load a tabset whose only experiment was
   located; MoTrack opens it where the entry is listed
   ([#333](https://github.com/mgradwohl/MoTrack/issues/333), reproduced in the Tracker 6.3.5 GUI).
-- Tracker saves only open tabs; saving over an existing tabset, MoTrack keeps the entries of files that did not open
-  and drops only those of files the user closed.
-- Tracker does not check whether the tabset would overwrite an experiment; MoTrack refuses.
 - Tracker offers to load a listed numbered image as its whole sequence; MoTrack opens that single image. An
   animated image opens as a movie so its frames are kept.
-- Tracker requires ascending `[n]` indices; MoTrack also reads other orders. It keeps such a file as it was read when
-  nothing changes and writes changed entries in ascending order.
+- Tracker requires ascending `[n]` indices; MoTrack also reads other orders.
 - Tracker opens an archive's experiments after every file listed after the archive (its loader queues them last),
   so a resave loses the listed order ([#326](https://github.com/mgradwohl/MoTrack/issues/326)); MoTrack opens them
   where the archive is listed.
 - For an entry naming an archive member, Tracker opens only that member and saves its tab by the archive's path
-  (`TrackerPanel.openedFromPath`), so its resave reopens every member; MoTrack keeps the `archive!/member` entry. MoTrack
+  (`TrackerPanel.openedFromPath`), so its resave reopens every member. MoTrack
   opens the whole archive with the other members hidden, so that the member is saved with all of it.
 - Tracker reads a member path only after a lowercase archive extension such as `.trz`, `.zip` or `.jar`
   (`ResourceLoader.isZipEntry`). On Windows `java.io.File` turns `!/` into `!\`, but the lookup is retried through
@@ -626,30 +596,24 @@ anything changes. A tabset MoTrack cannot read is not replaced.
   against the release JAR, not through the GUI;
   [#325](https://github.com/mgradwohl/MoTrack/issues/325#issuecomment-7092357767)). MoTrack reads a member after
   `.trz` in any letter case on every platform. A member inside a `.zip` (`lab.zip!/run.trk`) is not opened yet
-  ([#382](https://github.com/mgradwohl/MoTrack/issues/382)): the entry is kept and reported as not open, while the
+  ([#382](https://github.com/mgradwohl/MoTrack/issues/382)): the entry is reported as not open, while the
   whole `.zip` opens as an experiment ([#224](https://github.com/mgradwohl/MoTrack/issues/224)).
 
-**Evidence.** Unit tests cover the exact OSP layout, reading as Tracker's line reader does, parser refusals, in-place
-edits with exact expected bytes (CRLF, CDATA, removed and inserted paths, appended entries, out-of-order indices),
-entry reuse, `basepath`, relative paths on each platform, resolution order, nesting/duplicate/cycle/depth/size bounds,
-cancellation, atomic writes and Unicode paths. Desktop tests cover ordered opening of a movie, an experiment and an
+**Evidence.** Unit tests cover the exact OSP layout, reading as Tracker's line reader does (CRLF, CDATA, out-of-order
+indices), parser refusals, `basepath`, resolution order, nesting/duplicate/cycle/depth/size bounds, cancellation and
+Unicode paths. `tests/tabset_files.hpp` writes their tabsets in Tracker's layout. Desktop tests cover ordered opening of a movie, an experiment and an
 archive with selection and independent histories; locating and skipping missing files, including a located tabset; two
 tabsets arriving together; a listed file that fails, with B1's diagnostic; a native file with reset Tracker links;
-canceling partway; destroying the window during a prompt; and the note about files with a `.motrack` next to them. In Linux CI the pinned Tracker
-opens MoTrack's tabset through its normal loader after the folder is moved (so only relative paths resolve), must load
-all three experiments in order with their independently expected masses and samples, and writes its own tabset.
-MoTrack must resolve that to the same two files after everything moves again and save the same files over it without
-changing a byte. MoTrack then edits its own tabset in place (the archive first, another experiment added), and Tracker
-must reopen every tab of the edited set, in Tracker's own order, with its data. Archive members: unit tests cover the
-`!/` spelling, resolution only where the archive lists the member (NFC, exact case, Finder metadata, the absolute
-fallback), expansion duplicates, and saving that keeps member entries in place, reports missing ones, drops them with a
-closed archive and repairs one after the tabset moves alone. Desktop tests open a member entry as that tab alone with
-the archive's other experiment hidden, save an edit as `.motrack`, share one archive between member and whole entries, and
-report missing archives, missing members and an unreadable member. The Linux CI check writes its own set with a member entry: MoTrack must resolve it
-and keep it while adding a tab, and after the folder moves Tracker must reopen just that member where it is listed,
-with the other experiments, and save that tab as the archive. `corpus.py check` resolves the published tabset beside
-its archive (copied under their published names from the library cache, or skipped with a note when it is not cached)
-and saves it back byte for byte.
+canceling partway; destroying the window during a prompt; and the note about files with a `.motrack` next to them.
+
+In Linux CI the pinned Tracker opens two tabsets that the checker writes, one with an archive member, and saves them
+again. After the folder moves, so that only relative paths resolve, MoTrack must find every file of all four tabsets in
+order and open every experiment. Archive members: unit tests cover the `!/` spelling, resolution only where the archive
+lists the member (NFC, exact case, Finder metadata, the absolute fallback) and expansion duplicates. Desktop tests open a
+member entry as that tab alone with the archive's other experiment hidden, save an edit as `.motrack`, share one archive
+between member and whole entries, and report missing archives, missing members and an unreadable member. `corpus.py check`
+resolves the published tabset beside its archive (copied under their published names from the library cache, or skipped
+with a note when it is not cached).
 
 ## Several experiments in one .motrack (design)
 

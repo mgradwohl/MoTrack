@@ -3,7 +3,6 @@
 #include "protected_originals.hpp"
 #include "track_edits.hpp"
 #include "tracker_archive.hpp"
-#include "tracker_tabset.hpp"
 #include "tracker_writer.hpp"
 #include "workspace_storage.hpp"
 
@@ -206,15 +205,7 @@ TEST_F(ProtectedWriters, EachWriterChecksAgainJustBeforeItReplacesTheFile)
         {.name = "member.motrack", .write = [&](const QString& to) { motrack::writeNativeDocument(to, member); }, .checks = 3},
         {.name = "group.motrack", .write = [&](const QString& to) { motrack::writeNativeArchiveGroup(to, group); }, .checks = 3},
         {.name = "export.trk", .write = [&](const QString& to) { motrack::writeTrackerDocument(to, document, fixture()); }, .checks = 1},
-        {.name = "export.trz", .write = [&](const QString& to) { motrack::writeTrackerArchiveDocument(to, member); }, .checks = 2},
-        {.name = "set.trk",
-         .write =
-             [&](const QString& to)
-         {
-             if (!motrack::saveTrackerTabset(to, std::vector<motrack::TabsetEntry>{}))
-                 throw std::runtime_error("Could not save the tabset.");
-         },
-         .checks = 1}};
+        {.name = "export.trz", .write = [&](const QString& to) { motrack::writeTrackerArchiveDocument(to, member); }, .checks = 2}};
     motrack::detail::setProtectionObserver(
         [](motrack::detail::ProtectionStep step, const QString& file)
         {
@@ -252,34 +243,6 @@ TEST_F(ProtectedWriters, EachWriterChecksAgainJustBeforeItReplacesTheFile)
     }
     motrack::detail::setProtectionObserver(nullptr);
     beforeCheck = nullptr;
-}
-
-TEST_F(ProtectedWriters, ATabsetIsRefusedWithItsReason)
-{
-    // A saved tabset, since anything else is not replaced in any case.
-    ASSERT_TRUE(motrack::saveTrackerTabset(path("set.trk"), std::vector<motrack::TabsetEntry>{}).has_value());
-    const auto saved = bytes("set.trk");
-    auto original = protectOriginal(path("set.trk"));
-    expectRefused("set.trk",
-                  [](const QString& to)
-                  {
-                      if (!motrack::saveTrackerTabset(to, std::vector<motrack::TabsetEntry>{}))
-                          throw std::runtime_error("Could not save the tabset.");
-                  });
-
-    const std::vector<QString> projects;
-    const auto refused = motrack::saveTrackerTabsetFiles(path("set.trk"), projects, path(""));
-    EXPECT_EQ(refused.status, motrack::TabsetSave::Status::Failed);
-    EXPECT_EQ(refused.refusal, std::optional(DestinationCheck::Protected));
-    EXPECT_FALSE(refused.diagnostic.empty());
-    EXPECT_EQ(refused.diagnostic.find(path("").toStdString()), std::string::npos);
-    EXPECT_EQ(bytes("set.trk"), saved);
-    EXPECT_EQ(files(), QStringList{"set.trk"});
-
-    original.reset();
-    const auto allowed = motrack::saveTrackerTabsetFiles(path("set.trk"), projects, path(""));
-    EXPECT_EQ(allowed.status, motrack::TabsetSave::Status::Saved) << allowed.diagnostic;
-    EXPECT_EQ(allowed.refusal, std::nullopt);
 }
 
 TEST_F(ProtectedWriters, OtherSavesAreToldThatADamagedFileIsStillBeingRead)

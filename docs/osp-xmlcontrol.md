@@ -133,8 +133,7 @@ Slice B1 moved `motrack_project` off QDom; QtXml is now only a test dependency.
   doctored output (a changed prolog, epilog, gap, line break or node byte); each one is refused.
 - **Tabsets** ([`tracker_tabset.hpp`](../src/tracker_tabset.hpp), [Tracker tabsets](workspace-sessions.md#tracker-tabsets))
   read their `TFrame` root with `tracker::loadTabset` (`tabs`, and `basepath` as `getString` returns it) and keep
-  MoTrack's entry refusals on top. A new tabset is written with `write`; saving over an existing one edits it with
-  `SourceEdits` under the same O8 check, so an unchanged set renders byte-identical.
+  MoTrack's entry refusals on top. MoTrack does not write tabsets.
 - **Guards.** Guards for Tracker behavior stay: numeric and timing checks, dense-array budgets, snapping,
   coordinate inversion, table formats (#64), vector sums (#63), schemas audited for identity edits and the
   name codec; the audited schemas still refuse duplicate fields. QDom layout guards are gone: unique-property

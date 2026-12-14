@@ -8,6 +8,7 @@
 #include "native_version5.hpp"
 #include "reduced_documents.hpp"
 #include "save_dialogs.hpp"
+#include "tabset_files.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_tabset.hpp"
 #include "workspace_document.hpp"
@@ -77,7 +78,7 @@ std::vector<QString> tabLabels(motrack::WorkspaceWindow& window)
 
 void writeTabset(const QString& path, const std::vector<TabsetEntry>& entries)
 {
-    ASSERT_TRUE(motrack::saveTrackerTabset(path, entries).has_value());
+    ASSERT_TRUE(motrack::test::writeTabsetFile(path, entries));
 }
 
 TabsetEntry absoluteEntry(const QString& path)
@@ -86,11 +87,10 @@ TabsetEntry absoluteEntry(const QString& path)
     return {.absolute = file, .relative = file};
 }
 
-/// The entry MoTrack itself writes for `path` in the tabset `set`, so that saving the set back keeps it wherever the
-/// checkout and the temporary folder are.
+/// The entry of `path` in the tabset `set`, with both of its paths.
 TabsetEntry listedEntry(const QString& path, const QString& set)
 {
-    return motrack::tabsetEntry(canonical(path), canonical(QFileInfo(set).absolutePath()));
+    return motrack::test::tabsetEntry(canonical(path), canonical(QFileInfo(set).absolutePath()));
 }
 
 /// Answer the expected modal dialogs in order; any other or late dialog is rejected after a bound.

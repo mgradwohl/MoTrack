@@ -15,6 +15,7 @@
 #include "native_version5.hpp"
 #include "protected_originals.hpp"
 #include "session_files.hpp"
+#include "tabset_files.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_tabset.hpp"
 #include "workspace_context.hpp"
@@ -648,8 +649,9 @@ TEST_F(TrackerOnlySave, AnOpenedTabsetIsAnOriginalUntilTheSessionEnds)
 {
     const auto list = [&](const QString& tabset, const QString& file)
     {
-        const std::vector entries{motrack::tabsetEntry(QFileInfo(file).canonicalFilePath(), QFileInfo(path(".")).canonicalFilePath())};
-        return motrack::saveTrackerTabset(path(tabset), entries).has_value();
+        const std::vector entries{
+            motrack::test::tabsetEntry(QFileInfo(file).canonicalFilePath(), QFileInfo(path(".")).canonicalFilePath())};
+        return motrack::test::writeTabsetFile(path(tabset), entries);
     };
     ASSERT_TRUE(QFile::copy(path("lab.trk"), path("second.trk")));
     ASSERT_TRUE(list("inner.trk", path("lab.trk")));
@@ -696,16 +698,16 @@ TEST_F(TrackerOnlySave, EveryFileOfATabsetIsAnOriginalAtEachLevel)
     {
         std::vector<motrack::TabsetEntry> entries;
         for (const auto& file : listed)
-            entries.push_back(motrack::tabsetEntry(path(file), path(".")));
-        return motrack::saveTrackerTabset(path(tabset), entries).has_value();
+            entries.push_back(motrack::test::tabsetEntry(path(file), path(".")));
+        return motrack::test::writeTabsetFile(path(tabset), entries);
     };
     ASSERT_TRUE(QFile::copy(path("lab.trk"), path("second.trk")));
     put(path("broken.trk"), "<?xml version=\"1.0\"?>\n<object class=\"org.opensourcephysics.cabrillo.tracker.TFrame\">\n<property");
-    const std::vector archived{motrack::tabsetMemberEntry(
+    const std::vector archived{motrack::test::tabsetMemberEntry(
         path("group.trz"), required(motrack::trackerArchiveProjectNames(path("group.trz"))).values().front(), path("."))};
     // outer > middle > inner > deep, which are one entry each, and beside them every other kind of tabset.
     ASSERT_TRUE(list("empty.trk", {}));
-    ASSERT_TRUE(motrack::saveTrackerTabset(path("member.trk"), archived).has_value());
+    ASSERT_TRUE(motrack::test::writeTabsetFile(path("member.trk"), archived));
     ASSERT_TRUE(list("deep.trk", {"lab.trk", "outer.trk", "empty.trk", "empty.trk", "broken.trk", "member.trk"}));
     ASSERT_TRUE(list("inner.trk", {"deep.trk"}));
     ASSERT_TRUE(list("middle.trk", {"inner.trk"}));
@@ -735,13 +737,13 @@ TEST_F(TrackerOnlySave, EveryFileOfATabsetIsAnOriginalAtEachLevel)
 TEST_F(TrackerOnlySave, ATabsetThatWasListedBeforeHidesNoOtherFile)
 {
     ASSERT_TRUE(QFile::copy(path("lab.trk"), path("second.trk")));
-    ASSERT_TRUE(motrack::saveTrackerTabset(path("inner.trk"), std::vector{motrack::tabsetEntry(path("lab.trk"), path("."))}).has_value());
+    ASSERT_TRUE(motrack::test::writeTabsetFile(path("inner.trk"), std::vector{motrack::test::tabsetEntry(path("lab.trk"), path("."))}));
     if (!symbolicLink(path("inner.trk"), path("z.trz")))
         GTEST_SKIP() << "No links can be made here.";
-    const std::vector entries{motrack::tabsetMemberEntry(path("z.trz"), "x.trk", path(".")),
-                              motrack::tabsetEntry(path("second.trk"), path(".")),
-                              motrack::tabsetEntry(path("inner.trk"), path("."))};
-    ASSERT_TRUE(motrack::saveTrackerTabset(path("outer.trk"), entries).has_value());
+    const std::vector entries{motrack::test::tabsetMemberEntry(path("z.trz"), "x.trk", path(".")),
+                              motrack::test::tabsetEntry(path("second.trk"), path(".")),
+                              motrack::test::tabsetEntry(path("inner.trk"), path("."))};
+    ASSERT_TRUE(motrack::test::writeTabsetFile(path("outer.trk"), entries));
     Window window;
     auto input = motrack::prepareWorkspaceInput(path("outer.trk"), nullptr, window.model.files());
     EXPECT_EQ(input.tabsetFiles.size(), 2); // outer.trk and inner.trk
@@ -759,7 +761,7 @@ TEST_F(TrackerOnlySave, ATabsetThatIsNestedTooDeepIsAnOriginalToo)
     };
     put(name(motrack::MAX_TABSET_DEPTH + 1), "not read");
     for (int level = motrack::MAX_TABSET_DEPTH; level >= 0; --level)
-        ASSERT_TRUE(motrack::saveTrackerTabset(name(level), std::vector{motrack::tabsetEntry(name(level + 1), path("."))}).has_value());
+        ASSERT_TRUE(motrack::test::writeTabsetFile(name(level), std::vector{motrack::test::tabsetEntry(name(level + 1), path("."))}));
     Window window;
     auto input = motrack::prepareWorkspaceInput(name(0), nullptr, window.model.files());
     EXPECT_EQ(input.tabsetFiles.size(), static_cast<std::size_t>(motrack::MAX_TABSET_DEPTH) + 1);
@@ -773,7 +775,7 @@ TEST_F(TrackerOnlySave, ATabsetReportsEachFileBeforeItReadsIt)
 {
     const auto list = [&](const QString& tabset, const QString& file)
     {
-        EXPECT_TRUE(motrack::saveTrackerTabset(path(tabset), std::vector{motrack::tabsetEntry(path(file), path("."))}).has_value());
+        EXPECT_TRUE(motrack::test::writeTabsetFile(path(tabset), std::vector{motrack::test::tabsetEntry(path(file), path("."))}));
     };
     list("inner.trk", "lab.trk");
     list("outer.trk", "inner.trk");
@@ -801,8 +803,8 @@ TEST_F(TrackerOnlySave, ATabsetReportsEachFileBeforeItReadsIt)
     EXPECT_EQ(parsed.front().status, motrack::TabsetItemStatus::Missing);
     // An archive is read to find the member.
     const auto member = required(motrack::trackerArchiveProjectNames(path("group.trz"))).values().front();
-    ASSERT_TRUE(motrack::saveTrackerTabset(path("outer.trk"), std::vector{motrack::tabsetMemberEntry(path("group.trz"), member, path("."))})
-                    .has_value());
+    ASSERT_TRUE(motrack::test::writeTabsetFile(path("outer.trk"),
+                                               std::vector{motrack::test::tabsetMemberEntry(path("group.trz"), member, path("."))}));
     EXPECT_EQ(expand({}).front().status, motrack::TabsetItemStatus::Resolved);
     EXPECT_EQ(expand({.reading = [&](const QString& file) { put(file, "no archive"); }}).front().status,
               motrack::TabsetItemStatus::Missing);
@@ -1007,12 +1009,13 @@ TEST_F(TrackerOnlySave, AFileThatIsBeingOpenedIsFoundAfterItWasRenamed)
 {
     const auto list = [&](const QString& tabset, const std::vector<motrack::TabsetEntry>& entries)
     {
-        ASSERT_TRUE(motrack::saveTrackerTabset(path(tabset), entries).has_value());
+        ASSERT_TRUE(motrack::test::writeTabsetFile(path(tabset), entries));
     };
     ASSERT_TRUE(QFile::copy(path("lab.trk"), path("second.trk")));
     ASSERT_TRUE(QFile::copy(path("group.trz"), path("listed.trz")));
-    list("inner.trk", {motrack::tabsetEntry(path("second.trk"), path(".")), motrack::tabsetEntry(path("listed.trz"), path("."))});
-    list("outer.trk", {motrack::tabsetEntry(path("inner.trk"), path("."))});
+    list("inner.trk",
+         {motrack::test::tabsetEntry(path("second.trk"), path(".")), motrack::test::tabsetEntry(path("listed.trz"), path("."))});
+    list("outer.trk", {motrack::test::tabsetEntry(path("inner.trk"), path("."))});
     put(path("unrelated.trk"), "unrelated");
     const bool stamps = motrack::localFileStamp(path("lab.trk")).has_value();
     motrack::WorkspaceSession session;
