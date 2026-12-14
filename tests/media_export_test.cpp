@@ -21,6 +21,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
 
@@ -760,14 +761,25 @@ TEST(MediaExport, AWaitingCopyCanBeCancelled)
     Export lesson;
     const auto request = lesson.request(Movie);
     std::optional<motrack::StoredMediaPause> pause;
-    std::jthread window;
+    // std::thread and a guard, as Apple's libc++ has no std::jthread. Also if nobody waits, the thread must end.
+    std::thread window;
+    std::atomic_bool over{false};
+    const QScopeGuard end(
+        [&]
+        {
+            over = true;
+            if (window.joinable())
+                window.join();
+        });
     lesson.options.progress = [&](qint64, qint64)
     {
+        if (window.joinable())
+            return;
         pause.emplace(lesson.project);
-        window = std::jthread(
-            [&request]
+        window = std::thread(
+            [&]
             {
-                while (motrack::detail::waitingForStoredMedia() == 0)
+                while (!over && motrack::detail::waitingForStoredMedia() == 0)
                     std::this_thread::yield();
                 request.cancelled->store(true);
             });
