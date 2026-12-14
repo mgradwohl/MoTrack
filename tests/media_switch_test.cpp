@@ -1104,7 +1104,7 @@ TEST(MediaSwitch, TheServicesReportTheDamageOfACancelledFrame)
     std::size_t tries = 0;
     for (auto time = std::chrono::milliseconds(50); found.empty() && time < std::chrono::seconds(20); time *= 2)
     {
-        services.requestFrame(lesson.request(MovieOne, FRAMES - 1));
+        services.requestFrame(lesson.request(MovieOne, 30)); // Near enough that the worker reads on to it, through the damage.
         std::this_thread::sleep_for(time);
         services.requestFrame(lesson.request(MovieOne, 0));
         ++tries;
