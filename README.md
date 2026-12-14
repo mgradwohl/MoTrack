@@ -162,11 +162,13 @@ and frame count. After **Stop**, the clip is saved as a QuickTime `.mov` file na
 if that folder cannot be used), then opens at once as a new experiment, as **Open video** does. The window
 stays open for the next take. To rename or move a clip, tick **Ask where to save each recording**,
 which offers **Save as…** before the clip opens. If the captures folder cannot be created or written,
-MoTrack says so and asks where to save instead; **Discard recording** then drops the clip.
+MoTrack says so and asks where to save instead; **Discard recording** drops the clip after a second question.
 
 Closing the capture window or the workspace during a recording asks whether to stop and keep the clip
 (it is saved and opened, then the window closes) or to discard it. A clip waiting for a location asks
-before it is discarded. If the camera stops, disconnects or changes its frame size during a recording,
+before it is discarded. MoTrack deletes a recording only after it has checked the saved file, or after you confirm
+that it should be discarded. If one is left over, for example after a crash, MoTrack offers to save it when you open the capture window
+again. If the camera stops, disconnects or changes its frame size during a recording,
 the frames recorded so far are kept and saved. A failed recording or a camera error leaves the
 workspace unchanged.
 

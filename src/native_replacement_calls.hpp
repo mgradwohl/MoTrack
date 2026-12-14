@@ -57,7 +57,9 @@ enum class OwnAccess : std::uint8_t
 {
     Read,  ///< Only for reading. Others can read, replace and delete it.
     Share, ///< The same, but nobody can open it `Alone` meanwhile. For a file that is used as a project.
-    Alone  ///< `Blocked` while a save writes it, or while any MoTrack has it open with `Share`. For deleting it.
+    /// Others can only read it. On Windows, nobody can change, replace, move or delete it meanwhile. Elsewhere the same as `Read`.
+    Fixed,
+    Alone ///< `Blocked` while a save writes it, or while any MoTrack has it open with `Share`. For deleting it.
 };
 
 enum class IfExists : std::uint8_t

@@ -508,6 +508,11 @@ void WorkspaceWindow::setCameraSourceFactory(CameraSourceFactory factory)
     m_CameraSources = std::move(factory);
 }
 
+void WorkspaceWindow::setRecordingBases(RecordingBases bases)
+{
+    m_RecordingBases = std::move(bases);
+}
+
 CaptureDialog* WorkspaceWindow::captureFromCamera()
 {
     if (m_Capture)
@@ -518,7 +523,7 @@ CaptureDialog* WorkspaceWindow::captureFromCamera()
     }
     if (!m_CameraSources)
         return nullptr;
-    auto* dialog = new CaptureDialog(m_CameraSources(), this);
+    auto* dialog = new CaptureDialog(m_CameraSources(), this, m_RecordingBases ? *m_RecordingBases : standardRecordingBases());
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     connect(dialog,
             &CaptureDialog::recordingSaved,
@@ -1906,9 +1911,9 @@ void WorkspaceWindow::closeEvent(QCloseEvent* event)
         }
     stopRequestedFiles(); // Requests that arrived during the prompts do not open into a closed window.
     setBusy(false);
-    // The recording was confirmed for discarding above; its window removes the temporary file.
+    // It deletes a recording only if that was confirmed above.
     if (m_Capture)
-        m_Capture->discardAndClose();
+        m_Capture->closeConfirmed();
     event->accept();
 }
 

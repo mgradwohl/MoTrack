@@ -1,26 +1,36 @@
 #pragma once
 
 #include "camera_source.hpp"
+#include "capture_folder.hpp"
 #include "capture_pipeline.hpp"
+#include "recording_folder.hpp"
+#include "recording_leftovers.hpp"
+#include "recording_save.hpp"
 
 #include <QDateTime>
 #include <QDialog>
 #include <QElapsedTimer>
 #include <QFuture>
+#include <QFutureSynchronizer>
+#include <QFutureWatcher>
+#include <QPointer>
+#include <QSet>
 #include <QStringList>
 #include <QTimer>
 
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <memory>
 #include <optional>
+#include <utility>
+#include <vector>
 
 class QCheckBox;
 class QComboBox;
 class QLabel;
-class QLockFile;
+class QMessageBox;
 class QPushButton;
-class QTemporaryDir;
 
 namespace motrack
 {
@@ -32,11 +42,11 @@ class CapturePreview;
 /// (Movies/MoTrack, else Documents/MoTrack) and handed to the workspace, which opens it as a new
 /// experiment through the normal movie path; the window stays open for the next take. "Ask where to save
 /// each recording", or a captures folder that cannot be created, asks for a location instead. No network
-/// listener is involved. The clip is recorded into a private temporary folder, and an experiment only ever
+/// listener is involved. The clip is recorded into MoTrack's own folder, and an experiment only ever
 /// refers to the saved file. Closing asks first while a recording exists that is not saved yet (while
-/// recording or finishing, or a finished clip waiting for its location); discarding, failing or
-/// destroying the window removes the temporary folder after the movie file is closed. Lives on the GUI
-/// thread; recording and saving run on workers.
+/// recording or finishing, or a finished clip waiting for its location). Only a confirmed Discard deletes it.
+/// Recordings that an earlier run left behind are offered when the window opens. Lives on the GUI
+/// thread; recording, saving, searching and deleting run on workers.
 class CaptureDialog final : public QDialog
 {
     Q_OBJECT
@@ -55,15 +65,18 @@ class CaptureDialog final : public QDialog
         Saving,
     };
 
-    explicit CaptureDialog(std::unique_ptr<CameraSource> source, QWidget* parent = nullptr);
-    /// Waits for a save in progress (it keeps the user's recording), then stops the camera, closes any
-    /// movie and removes the temporary folder.
+    explicit CaptureDialog(std::unique_ptr<CameraSource> source,
+                           QWidget* parent = nullptr,
+                           RecordingBases bases = standardRecordingBases(),
+                           LeftoverSearch search = {});
+    /// Waits for a save or a removal in progress, then stops the camera and finishes a movie. It never deletes a recording, except
+    /// after closeConfirmed() with a confirmed Discard.
     ~CaptureDialog() override;
     CaptureDialog(const CaptureDialog&) = delete;
     CaptureDialog& operator=(const CaptureDialog&) = delete;
 
     [[nodiscard]] State state() const;
-    /// The current recording's temporary file, or empty when there is none.
+    /// The current recording in MoTrack's own folder, or empty when there is none.
     [[nodiscard]] QString temporaryRecording() const;
     /// The latest finished recording; its path is the saved file once saving succeeded.
     [[nodiscard]] const std::optional<CaptureResult>& recording() const;
@@ -82,9 +95,12 @@ class CaptureDialog final : public QDialog
     /// and opens it, then closes the window, and returns false like Cancel. Runs a modal question, so the
     /// caller must expect this window (or its own owner) to be gone afterwards.
     bool confirmClose();
-    /// Stops and discards any unsaved recording without asking, then closes. A save in progress finishes.
-    void discardAndClose();
-    /// Esc, the title-bar close and Close: confirmClose(), then discardAndClose(). While saving, the
+    /// With other calls of the system, for tests. They must live longer than this window.
+    void setSaving(detail::ReplacementCalls& calls, RecordingSave::Way way);
+    /// Closes without asking. It deletes an unsaved recording only if the answer to the last confirmClose() was Discard. Every other
+    /// one is finished and kept in MoTrack's own folder. A save in progress finishes.
+    void closeConfirmed();
+    /// Esc, the title-bar close and Close: confirmClose(), then closeConfirmed(). While saving, the
     /// window closes once the clip is saved and opened.
     void reject() override;
     /// How long a recording may receive no frames before the window says so (5 s by default).
@@ -108,18 +124,53 @@ class CaptureDialog final : public QDialog
     void chooseDestination();
     /// Saves into folder under a free automatic name, or at chosen (replacing it) when that is set.
     void startSaving(const QString& folder, const QString& chosen);
-    void finishSaving(const CaptureSave& save, const QString& folder);
+    struct Save
+    {
+        QString path;
+        RecordingSaveReport report;
+        std::shared_ptr<RecordingSave> saving;
+    };
+    using Leftovers = std::shared_ptr<std::vector<RecordingLeftover>>;
+    /// Looks for recordings that an earlier run left behind, away from this thread.
+    void searchLeftovers();
+    /// Asks about the next one, unless the window is busy or already asks something.
+    void offerLeftovers();
+    /// With `problem`, a save of it has just failed.
+    void askAboutLeftover(const QString& problem = {});
+    void saveLeftover();
+    void askToDiscardLeftover();
+    /// "Later": the next search finds it again.
+    void releaseLeftover();
+    [[nodiscard]] QString leftoverText(const RecordingLeftover& leftover) const;
+    [[nodiscard]] QString leftoverDetails(const RecordingLeftover& leftover) const;
+    /// After a save that the drive could not confirm. Everything except for two explicit answers keeps MoTrack's copy.
+    void askAboutCopy(const QString& path);
+    void confirmDeletingCopy();
+    void deleteCopy();
+    /// A question of this window that does not block the program. Its text is never read as HTML.
+    QMessageBox* ask(const char* name, const QString& title, const QString& text);
+    void backToCamera(const QString& message);
+    void finishSaving(const Save& save, const QString& folder);
+    /// Why a save failed, and where the recording is now.
+    [[nodiscard]] QString saveProblem(const Save& save) const;
+    /// Where an unsaved recording waits.
+    [[nodiscard]] QString waitingPlace() const;
+    /// Deletes the recording after a confirmed Discard, away from this thread.
+    void removeRecording();
+    /// The folder for the next recording. Shows if it is not MoTrack's own one.
+    [[nodiscard]] std::optional<RecordingRoot> findRoot();
     void showProgress(qint64 frames, qint64 dropped, qint64 duration);
-    void releaseTemporary();
     /// The camera failed or disappeared: a recording ends with the frames so far, otherwise capture stops.
     void cameraLost(const QString& message);
     void setState(State state, const QString& message = {});
     [[nodiscard]] QString summary(const CaptureResult& result) const;
 
-    // Destroyed in reverse order: the camera stops delivering, the pipeline closes the movie, then the
-    // temporary folder is removed.
-    std::unique_ptr<QTemporaryDir> m_Temporary;
-    std::unique_ptr<QLockFile> m_TemporaryLock;
+    RecordingBases m_Bases;
+    detail::ReplacementCalls* m_Calls = nullptr;
+    RecordingSave::Way m_Way = RecordingSave::Way::Any;
+    // Destroyed in reverse order: the camera stops delivering, the pipeline finishes the movie, then the folder is released.
+    std::shared_ptr<CaptureFolder> m_Folder;
+    RecordingPlace m_Place = RecordingPlace::Own;
     std::unique_ptr<CapturePipeline> m_Pipeline;
     std::unique_ptr<CameraSource> m_Source;
     std::optional<CaptureResult> m_Result;
@@ -127,7 +178,22 @@ class CaptureDialog final : public QDialog
     QString m_LastSaved;
     QStringList m_Folders = defaultCaptureFolders();
     QDateTime m_StoppedAt;
-    QFuture<CaptureSave> m_Saving;
+    QFuture<Save> m_Saving;
+    QFutureSynchronizer<RemovalResult> m_Removing; ///< All of them. Nothing waits for one except for the destructor.
+    bool m_Comparing = false;                      ///< Before the deletion of a copy. Nothing else is asked meanwhile.
+    bool m_AskingToClose = false;
+    bool m_SearchAgain = false;
+    LeftoverSearch m_Search;
+    std::vector<std::pair<std::shared_ptr<CaptureFolder>, RecordingPlace>> m_Failed; ///< Recordings for the next search, still locked.
+    QSet<QString> m_Later; ///< The folders that this window does not ask about again.
+    QFutureWatcher<Leftovers> m_Searching;
+    std::shared_ptr<std::atomic_bool> m_Cancelled = std::make_shared<std::atomic_bool>(false); ///< For the search and the comparison.
+    std::deque<RecordingLeftover> m_Leftovers;
+    std::optional<RecordingLeftover> m_Leftover; ///< The one that the student is asked about or saves.
+    qsizetype m_LeftoverCount = 0;
+    std::shared_ptr<CaptureFolder> m_CopyFolder; ///< Of the copy that the student is asked about.
+    std::shared_ptr<RecordingSave> m_CopySave;
+    QPointer<QMessageBox> m_Question;
     QList<CameraDevice> m_Devices;
     QComboBox* m_Camera = nullptr;
     QComboBox* m_Format = nullptr;
@@ -135,6 +201,7 @@ class CaptureDialog final : public QDialog
     CapturePreview* m_Preview = nullptr;
     QLabel* m_Status = nullptr;
     QLabel* m_Elapsed = nullptr;
+    QLabel* m_PlaceNote = nullptr;
     QPushButton* m_Record = nullptr;
     QPushButton* m_Save = nullptr;
     QPushButton* m_Discard = nullptr;
@@ -147,6 +214,8 @@ class CaptureDialog final : public QDialog
     bool m_CameraActive = false;
     bool m_Closed = false;
     bool m_CloseAfterSave = false;
+    bool m_DiscardConfirmed = false; ///< The answer to the last confirmClose().
+    bool m_Discarding = false;       ///< The window closes, and that answer counts.
     bool m_StallReported = false;
 };
 
