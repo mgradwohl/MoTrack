@@ -703,11 +703,16 @@ with its revision, and the sources that could not be opened. Sources without a s
 - **Save the media as a file…:** `mediaExport(document)` captures what a worker needs. Give it to `exportMedia` or
   `exportPictures` on an analysis worker, not on the one for saves. `suggestedMediaName` is for the file dialog. To stop the
   copy, set `cancelled` of the request. For a conflict, ask, and call it again with the conflict as consent.
-  The request only knows this session. Add the `linked` media of all other windows to it, so that the copy does not replace
-  a video that one of them uses.
+  The request only knows this session. Add the projects and the linked media of all other windows to `pathsInUse`, so that
+  the copy does not replace a file that one of them uses. If media is damaged, the report offers [an incomplete
+  copy](native-format.md#damaged-media-in-a-copy): ask, and call it again with the offer as `agreed`.
 
-Still to do with the commands: the question for a Save As of a set over the file of another open project (the windows ask it
-only for a project without a set, #545), a save that leaves damaged media out, and a copy that also stores linked media.
+A Save As of a set never replaces a file that another project of the session saves to, or that is just being opened (#545).
+`writeNativeSet` asks `SessionFiles::otherUser` before any work and again directly before the replacement, and
+`NativeSaveReport::user` names the project.
+
+Still to do with the commands: the text for that refusal, a save that leaves damaged media out, and a copy that also stores
+linked media.
 
 Tests: `WorkspaceSets.*`, `WorkspaceSetSaving.*`, `MediaSwitch.*`.
 

@@ -6,6 +6,7 @@
 
 #include <QFileInfo>
 #include <QString>
+#include <QUuid>
 
 #include <atomic>
 #include <memory>
@@ -20,8 +21,15 @@ namespace motrack::detail
 class SessionFilesGuard
 {
   public:
-    SessionFilesGuard(std::shared_ptr<SessionFiles> files, QString path, bool alsoSaveTargets)
-        : m_Files(std::move(files)), m_Path(std::move(path)), m_AlsoSaveTargets(alsoSaveTargets)
+    struct Refuses
+    {
+        bool originals = false;   ///< A file that a project was, or could have been, opened from.
+        bool saveTargets = false; ///< A file that any project saves to, or did.
+        /// For a save of this source: a file that another project saves to now, or that is just being opened (#545).
+        std::optional<QUuid> otherThan = {};
+    };
+    SessionFilesGuard(std::shared_ptr<SessionFiles> files, QString path, const Refuses& refuses)
+        : m_Files(std::move(files)), m_Path(std::move(path)), m_Refuses(refuses)
     {}
 
     /// Nothing if the save may go on.
@@ -33,8 +41,7 @@ class SessionFilesGuard
         {
             return std::nullopt;
         }
-        const auto file = m_Files->check(m_Path, cancelled);
-        if (mayReplace(file) || cancelled->load())
+        if (mayReplace(m_Path, cancelled) || cancelled->load())
         {
             return std::nullopt;
         }
@@ -42,8 +49,11 @@ class SessionFilesGuard
         report.path = place;
         report.outcome = NativeSaveOutcome::Refused;
         report.refusal = NativeSaveRefusal::SessionFile;
+        report.user = m_User;
         report.problem = {.step = NativeSaveStep::Target,
-                          .message = file == SessionFile::PossiblyOriginal
+                          .message = m_User && !m_User->source ? "This file is just being opened."
+                                     : m_User                  ? "Another open project saves to this file."
+                                     : m_Found == SessionFile::PossiblyOriginal
                                          ? "This file could be one that a project of this window was opened from."
                                          : "A project of this window was opened from this file or saves to it.",
                           .cause = {}};
@@ -55,18 +65,27 @@ class SessionFilesGuard
         auto replacing = m_Files->replacing(); // From here on, nobody begins to open the file.
         // Always, also if nothing was opened since `look`: if the original was moved or deleted, a file that was only a copy
         // of it can be the last one now.
-        return mayReplace(m_Files->check(target)) ? std::optional(std::move(replacing)) : std::nullopt;
+        return mayReplace(target, nullptr) ? std::optional(std::move(replacing)) : std::nullopt;
+    }
+    /// The other project that the last look has found.
+    [[nodiscard]] const std::optional<FileUser>& user() const noexcept
+    {
+        return m_User;
     }
 
   private:
-    [[nodiscard]] bool mayReplace(SessionFile file) const
+    [[nodiscard]] bool mayReplace(const QString& path, const std::atomic_bool* cancelled)
     {
-        return file == SessionFile::None || (!m_AlsoSaveTargets && file == SessionFile::SaveTarget);
+        m_User = m_Refuses.otherThan ? m_Files->otherUser(path, *m_Refuses.otherThan) : std::nullopt;
+        m_Found = !m_User && m_Refuses.originals ? m_Files->check(path, cancelled) : SessionFile::None;
+        return !m_User && (m_Found == SessionFile::None || (!m_Refuses.saveTargets && m_Found == SessionFile::SaveTarget));
     }
 
     std::shared_ptr<SessionFiles> m_Files;
     QString m_Path;
-    bool m_AlsoSaveTargets; ///< Whether a file that a project only saves to is refused too.
+    Refuses m_Refuses;
+    std::optional<FileUser> m_User;
+    SessionFile m_Found = SessionFile::None;
 };
 
 } // namespace motrack::detail

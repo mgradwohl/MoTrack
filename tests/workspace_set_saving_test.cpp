@@ -973,6 +973,67 @@ TEST(WorkspaceSetSaving, TheConsentIsNeverForTheSameFile)
     EXPECT_EQ(readAll(saving.elsewhere), "Another file.");
 }
 
+/// #545: a file dialog has asked, but it does not know that another tab uses the file.
+TEST(WorkspaceSetSaving, SaveAsNeverReplacesTheFileOfAnotherOpenProject)
+{
+    Saving saving;
+    const auto theirs = saving.base + "/Theirs.motrack";
+    writeAll(theirs, setFileBytes());
+    const auto other = saving.open(theirs);
+    const auto content = readAll(theirs);
+    const auto expectRefused = [&](const QString& to, std::optional<QUuid> user)
+    {
+        SCOPED_TRACE(to.toStdString());
+        const auto request = saving.begin({.consent = {}, .nameChosen = true, .leaveOut = {}});
+        const auto report = saving.write(request, to);
+        EXPECT_EQ(report.outcome, NativeSaveOutcome::Refused);
+        EXPECT_EQ(report.refusal, NativeSaveRefusal::SessionFile);
+        EXPECT_FALSE(report.replaced());
+        ASSERT_TRUE(report.user && report.problem);
+        EXPECT_EQ(report.user->source, user);
+        EXPECT_EQ(saving.sets.completeSave(request, to, report), SaveOutcome::Failed);
+        EXPECT_EQ(readAll(theirs), content);
+        EXPECT_EQ(saving.sets.savePath(saving.opened.set), saving.path);
+    };
+    expectRefused(theirs, other.set);
+    std::error_code error;
+    std::filesystem::create_symlink(motrack::toFilesystemPath(theirs), motrack::toFilesystemPath(saving.elsewhere), error);
+    if (!error)
+    {
+        expectRefused(saving.elsewhere, other.set);
+        EXPECT_TRUE(QFile::remove(saving.elsewhere));
+    }
+
+    // Somebody is just opening the file, also if that begins during the save.
+    writeAll(saving.elsewhere, "Another file.");
+    {
+        const motrack::OpeningFile opening(saving.session.files(), saving.elsewhere);
+        expectRefused(saving.elsewhere, std::nullopt);
+    }
+    std::unique_ptr<motrack::OpeningFile> late;
+    saving.calls.before = [&](const CallEvent& event)
+    {
+        if (event.call == Call::Sync && !late)
+            late = std::make_unique<motrack::OpeningFile>(saving.session.files(), saving.elsewhere);
+    };
+    expectRefused(saving.elsewhere, std::nullopt);
+    EXPECT_TRUE(late);
+    EXPECT_EQ(readAll(saving.elsewhere), "Another file.");
+    saving.calls.before = {};
+    late.reset();
+
+    // The file is free again when the other project saves elsewhere or is closed.
+    for (const auto tab : std::vector(saving.session.tabs()))
+        saving.session.hideDocument(tab);
+    ASSERT_TRUE(saving.sets.release(other.set));
+    const auto request = saving.begin({.consent = {}, .nameChosen = true, .leaveOut = {}});
+    const auto report = saving.write(request, theirs);
+    EXPECT_EQ(report.outcome, NativeSaveOutcome::Saved);
+    EXPECT_EQ(saving.sets.completeSave(request, theirs, report), SaveOutcome::Saved);
+    const auto again = saving.begin();
+    EXPECT_EQ(saving.write(again, theirs).outcome, NativeSaveOutcome::Saved); // Its own file is never refused.
+}
+
 TEST(WorkspaceSetSaving, AFailedSaveUnderANewNameChangesNothing)
 {
     Incomplete saving;

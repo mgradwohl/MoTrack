@@ -41,6 +41,9 @@ struct MediaExportRequest
     QUuid document;
     std::shared_ptr<SessionFiles> files; ///< Shared with the session, so that a worker sees what is opened meanwhile.
     std::vector<LinkedMedia> linked;
+    /// More files that nothing may be written over: the files of other windows, as their projects and linked media. A session does
+    /// not know them, so the window adds them here. Each one counts also if it is missing now.
+    std::vector<QString> pathsInUse = {};
     std::shared_ptr<std::atomic_bool> cancelled; ///< Set it to stop the copy. The worker then deletes what it wrote.
 };
 
@@ -51,6 +54,9 @@ struct MediaExportOptions
     std::function<void(qint64 done, qint64 total)> progress = {};
     bool nameChosen = false; ///< The student has just chosen the name in a file dialog, which asks before it replaces a file.
     std::vector<TargetConflict> consent = {}; ///< The conflict of an earlier report, if the student agreed to replace that file.
+    /// `NativeSaveReport::possible` of an earlier report, if the student agreed to a copy that is not complete. It allows only what it
+    /// names: if another picture cannot be copied either, the copy is refused again, with a new offer.
+    std::optional<MediaLoss> agreed = {};
 };
 
 /// A name for a file dialog: the stored name as every system can have it, with room for what a copy needs beside it. It has
@@ -63,7 +69,10 @@ struct MediaExportOptions
 /// - **An existing file is only replaced with `nameChosen` or with consent.** Never a file of this session
 ///   (`SessionFile`): a project, a Tracker file, or linked media of an open experiment. Never one that is protected.
 /// - The name must be possible on every system (`InvalidTarget`), and not the one of a project or a Tracker file.
-/// - If a block is damaged, nothing is written. `damage` is for `WorkspaceSets::mediaDamaged`.
+/// - **If a block is damaged, nothing is written.** `damage` is for `WorkspaceSets::mediaDamaged`. If the document has only this file,
+///   as a movie, `possible` then offers a copy with the bytes as they are. With that consent, the report has the outcome
+///   `SavedWithLoss` and names all damaged blocks, and the file is compared with what the project file has. There is no offer if the
+///   record or the place of the media is damaged, because nobody knows then which bytes are its own, or if the system cannot read it.
 ///
 /// `problem->writing` says what went wrong with the content, and `problem->media` is `reference`. The file is a new one for the
 /// system: its date is the one of the copy. It has the usual rights, or the ones of the file that it replaces.
@@ -74,8 +83,11 @@ exportMedia(const MediaExportRequest& request, int reference, const QString& pat
 /// be new or empty (`Exists`), so no picture is ever replaced, and no other file gets between them. A new folder appears when the
 /// last picture is in it. An empty one stays the student's own, with its rights: the pictures are first written into a temporary
 /// folder inside it, and get their names when all are complete. If one cannot, the others go again. The same picture is written once, also
-/// if the sequence shows it more than once. For `problem->media`, see above. If one picture is damaged, the others can still be copied one
-/// by one with `exportMedia`.
+/// if the sequence shows it more than once. For `problem->media`, see above.
+///
+/// **If pictures cannot be read, nothing is written,** and the rest of the sequence is checked, so that `possible` names all of them.
+/// With that consent, "all or nothing" holds for the others: they keep their names and so their numbers, and the outcome is
+/// `SavedWithLoss`. There is no offer if no picture is good.
 [[nodiscard]] NativeSaveReport
 exportPictures(const MediaExportRequest& request, const QString& folder, const MediaExportOptions& options = {});
 

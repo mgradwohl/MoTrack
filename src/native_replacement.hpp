@@ -4,12 +4,14 @@
 #include "native_leftovers.hpp"
 #include "protected_originals.hpp"
 #include "save_targets.hpp"
+#include "session_files.hpp"
 #include "stored_media.hpp"
 
 #include <QString>
 #include <QStringList>
 #include <QUuid>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -17,6 +19,7 @@
 #include <optional>
 #include <shared_mutex>
 #include <string>
+#include <vector>
 
 class QFile;
 
@@ -29,6 +32,8 @@ namespace motrack
 enum class NativeSaveOutcome : std::uint8_t
 {
     Saved, ///< The new file is in place. Also if the drive has no way to confirm it (`SaveConfirmation`).
+    /// Only for a copy of media: as `Saved`, but **it is not all of the media, or not its right bytes** (`loss`). Say so.
+    SavedWithLoss,
     /// The new file is in place, but the drive reported an error when it was asked to confirm that. The project stays marked
     /// as changed.
     SavedNotConfirmed,
@@ -96,6 +101,35 @@ struct NativeSaveProblem
     std::optional<int> media = {};
 };
 
+/// What a copy of damaged media (media_export.hpp) does not have, or would not have.
+struct MediaLoss
+{
+    enum class Kind : std::uint8_t
+    {
+        MissingPictures, ///< Every picture of the copy is right, but some are not there. The others keep their names.
+        /// A single file with the bytes as the project file has them now. Some of them are wrong, so it may not play, or may show
+        /// wrong pictures. But a program for repairs can perhaps get something out of it.
+        WrongBytes
+    };
+    struct Picture
+    {
+        int reference = 0; ///< The first one that shows it.
+        QString name;
+        MediaFailure reason = MediaFailure::Damaged; ///< Or `Unreadable`, or `Missing`.
+    };
+    Kind kind = Kind::MissingPictures;
+    std::vector<Picture> missing = {};
+    int copied = 0; ///< How many pictures the copy has.
+    /// For `WrongBytes`, from 0. In an offer, only the first one that was found.
+    std::vector<qint64> damagedBlocks = {};
+
+    /// The system could not read a picture. That is no damage, so **offer another try first.**
+    [[nodiscard]] bool mayBeTemporary() const
+    {
+        return std::ranges::contains(missing, MediaFailure::Unreadable, &Picture::reason);
+    }
+};
+
 struct NativeSaveReport
 {
     NativeSaveOutcome outcome = NativeSaveOutcome::Failed;
@@ -109,6 +143,7 @@ struct NativeSaveReport
     /// For `Leftovers`: why `leftoverRecord` is in the way. The student can move that file to another folder.
     std::optional<LeftoverRecordProblem> recordProblem;
     std::optional<DestinationCheck> check; ///< Why the target is protected.
+    std::optional<FileUser> user;          ///< Only for `SessionFile` from `writeNativeSet`: the other project that uses the target.
     /// Empty for a conflict, a cancelled save and a good one. With `SavedNotConfirmed` and `SavedNotAsExpected`, it says what
     /// went wrong after the replacement.
     std::optional<NativeSaveProblem> problem;
@@ -120,6 +155,11 @@ struct NativeSaveReport
     /// The file could be there, but could not be checked: it could not be read, or its content is another one now. It can
     /// still be the only copy of the changes.
     bool temporaryUnchecked = false;
+    /// Only from `exportMedia` and `exportPictures`, if damage stopped them: what can be copied nevertheless. Show it, and pass it as
+    /// `MediaExportOptions::agreed` if the student wants that. Nothing if there is no such copy.
+    std::optional<MediaLoss> possible;
+    /// The copy is in its place, or could be, and this is what it does not have. The outcome is never `Saved` then.
+    std::optional<MediaLoss> loss;
     /// Only from `exportPictures` into a folder that was there, if it failed: files in that folder that this copy may have put
     /// there. Some can be the student's own by now, so MoTrack left them. Never offer to delete them.
     QStringList uncertainFiles;

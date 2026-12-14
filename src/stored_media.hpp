@@ -54,6 +54,12 @@ struct StoredMediaDamage
     std::optional<qint64> block = {};
 };
 
+enum class DamagedBlocks : std::uint8_t
+{
+    Refuse,
+    Give
+};
+
 /// One media file inside a project file, as a device of its own. Its position 0 is the first byte of the media, and it
 /// ends with the media. No other byte of the project file can be read.
 ///
@@ -89,6 +95,16 @@ class StoredMedia final : public QIODevice
     /// Lets the next read try again after `Paused`, `Unreadable` or `Changed`. If there was no file after a pause, or another
     /// project was there, that read opens the file again. Damaged and missing media keep their failure.
     void retry() noexcept;
+    struct Block
+    {
+        QByteArray bytes;
+        bool damaged = false; ///< Never with `DamagedBlocks::Refuse`.
+    };
+    /// A whole block. `Give` is only for a copy that the user has agreed to: then a block that does not match its checksum is no
+    /// failure, and has the bytes that are in its place in the project file. `damage` tells the first such block. Nothing for every
+    /// other failure, and also if the record of the media or the place where it begins is damaged: then nobody knows which bytes
+    /// are its own.
+    [[nodiscard]] std::optional<Block> block(qint64 index, DamagedBlocks damaged);
     /// Whether it is read from this version of this project file now.
     [[nodiscard]] bool isIn(const QString& projectFile, const QUuid& saveId) const;
 

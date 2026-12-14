@@ -2172,7 +2172,8 @@ identities, clip settings and calibration, and no data refers to another experim
 ### Getting the media out
 
 **Save the media as a file…** writes one stored media file with all of its bytes. Each block is checked during the copy,
-and a damaged block stops it without leaving a file. An existing file is replaced only after a question. **It must exist
+and a damaged block stops it without leaving a file, until the student has [agreed to an incomplete
+copy](#damaged-media-in-a-copy). An existing file is replaced only after a question. **It must exist
 before the portable `.trz` export is removed,** because otherwise a student could not get the video out of MoTrack
 again.
 
@@ -2197,14 +2198,14 @@ project nor the session. What the design left open:
 - Each block is checked before it is written. Then the file is read back and compared with the block table and the digest.
   The bytes can come from the system's cache, so this does not prove what is on the drive.
 - **A damaged block stops the copy, and nothing is left.** The report names the media and the block, and the project file is
-  then [protected](#damaged-media). If one picture of a sequence is damaged, no folder appears, but each of the others can
-  be copied alone. There is no way yet to get the undamaged part of a movie.
+  then [protected](#damaged-media). It also says [what can be copied nevertheless](#damaged-media-in-a-copy).
 - **It never replaces** a project or a Tracker file of the session, a protected file, or the linked media of an open
   experiment. It also does not write to a place where linked media is missing, because the copy would be taken for it. A
   video that is linked after the copy has started is not known. **Nor are the files of other windows:** each session only
   knows its own, and the services know no session. So with consent, a copy can replace a video that another window has
-  linked. The command must add the linked media of all windows to `MediaExportRequest::linked` (step 8).
-  `SessionFiles::otherUser` (#545) does not help there: it knows only the same session, and the check of a copy is stricter.
+  linked. The command must pass the files of all other windows, their projects and their linked media, in
+  `MediaExportRequest::pathsInUse` (step 8). `SessionFiles::otherUser` (#545) does not help there: it knows only the same
+  session, and the check of a copy is stricter.
 - **Names** must be possible on every system, at most 240 bytes long, without a dot at the start, because Linux and macOS
   hide such files, without `.motrack`, `.trk` or `.trz` at the end, and not the one of a lock or record of MoTrack, such as
   `Ball.mp4~media`.
@@ -2222,6 +2223,29 @@ project nor the session. What the design left open:
   chose,** there is no record, because the temporary folder is visible inside it. Only if the crash comes while the pictures
   get their names, some of them are there already, each one complete, and the others are still in the temporary folder. The
   student can delete both. The next copy into this folder is refused, because it is not empty.
+
+#### Damaged media in a copy
+
+**The maintainer decided on 2026-12-14** (poll): if some pictures of a sequence are damaged, MoTrack offers to save all
+undamaged ones, and names the missing ones. A damaged video can be saved as it is after a warning, because a program for
+repairs can perhaps still get a part out of it.
+
+As built, the first try writes nothing. Its report has an offer (`NativeSaveReport::possible`), and the copy that follows the
+student's consent (`MediaExportOptions::agreed`) has the outcome `SavedWithLoss` and says what is wrong (`loss`). **So it is never
+taken for a good copy.** The window must show both.
+
+- **A sequence:** after the first bad picture, the others are read too, so that the offer names all of them, and the student is
+  asked once. The consent holds only for these pictures. If there is one more at the second try, nothing is written, and there is
+  a new offer. "All or nothing" holds for the good ones. They keep their names, so the numbers show where one is missing.
+- **A video** (in the code: a document with only one stored file, so a single picture too): the copy has the bytes that
+  the project file has now, in full length. The report names each damaged block of 256 KiB. The file is read back and
+  compared with exactly these bytes.
+- **No offer for a video whose record is damaged, or whose header in the project file is.** Then nobody knows which bytes
+  are right, or where they begin, so the report could not say what is wrong with the copy.
+- **A file that the system cannot read is not damaged.** For a video, there is only another try. In a sequence, such pictures are
+  in the offer too, because a drive can stay like that, but `MediaLoss::mayBeTemporary` says that the window must offer another
+  try first. The same offer names pictures that an earlier save left out of the project.
+- If the project file changed, or if no picture is good, there is no offer.
 
 ### Order of the work
 
@@ -2287,5 +2311,6 @@ depend on the drive run on ext4, NTFS and APFS, and not only on `tmpfs`.
   that is no proof of damage. If the error stays, no save of that project would be possible, also to another file. But
   [new work can always be saved](#damaged-media). So step 5 must offer, after another failed try, to save without that
   media to another file, as for damaged media.
-- **For #469's poll:** all texts, saving damaged media "as it is" (besides leaving it out), leaving out the original
+- **For #469's poll:** all texts, keeping damaged media "as it is" in a saved project (besides leaving it out; a copy of a
+  video as a file is [decided](#damaged-media-in-a-copy)), leaving out the original
   file name, and which file the window uses after several experiments were saved together.

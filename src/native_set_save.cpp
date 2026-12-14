@@ -263,15 +263,13 @@ detail::writeNativeSet(const SetSaveRequest& request, const QString& path, const
     saving.writing.progress = options.progress;
     saving.expectation = {.targets = request.checkpoint.targets, .consent = request.consent, .nameChosen = request.nameChosen};
     saving.sessionHasChanges = stillOpen(request.session);
-    if (request.leftOut.empty())
-    {
-        return write(request.content, path, saving, calls, cancelled, false);
-    }
-    // A file that this set alone saves to is fine: an earlier try can have ended there without a clear answer.
-    detail::SessionFilesGuard guard(request.files, path, false);
+    // The set's own file is fine, also if an earlier try ended there without a clear answer. If sources are left out, their file
+    // must stay, whoever uses it.
+    const bool isComplete = request.leftOut.empty();
+    SessionFilesGuard guard(request.files, path, {.originals = !isComplete, .saveTargets = false, .otherThan = request.operation.source});
     if (auto refused = guard.look(cancelled))
     {
-        if (refused->problem)
+        if (refused->problem && !refused->user)
         {
             refused->problem->message += " The new file would not have " + experimentNames(request.leftOut) + ". Choose another name.";
         }
@@ -281,10 +279,20 @@ detail::writeNativeSet(const SetSaveRequest& request, const QString& path, const
     {
         return guard.lookAgain(target);
     };
+    const auto save = [&]
+    {
+        auto report = write(request.content, path, saving, calls, cancelled, false);
+        report.user = report.refusal == NativeSaveRefusal::SessionFile ? guard.user() : std::nullopt;
+        return report;
+    };
+    if (isComplete)
+    {
+        return save();
+    }
     // From now on, for all writers of this process. It does not matter whether the file is there at the moment: it can come
     // back, or have another name.
     auto original = request.opened.state.native ? protectKnownFile(request.opened.place, *request.opened.state.native) : nullptr;
-    auto report = write(request.content, path, saving, calls, cancelled, false);
+    auto report = save();
     report.original = std::move(original);
     return report;
 }
@@ -293,7 +301,7 @@ NativeSaveReport
 detail::writeNativeSetCopy(const SetCopyRequest& request, const QString& path, const SetWriteOptions& options, ReplacementCalls& calls)
 {
     const auto* const cancelled = request.operation.cancelled.get();
-    detail::SessionFilesGuard guard(request.files, path, true);
+    detail::SessionFilesGuard guard(request.files, path, {.originals = true, .saveTargets = true});
     if (auto refused = guard.look(cancelled))
     {
         return *std::move(refused);

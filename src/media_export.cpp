@@ -97,6 +97,10 @@ class Progress
             m_Tell(m_Done, m_Total);
         }
     }
+    [[nodiscard]] qint64 done() const
+    {
+        return m_Done;
+    }
 
   private:
     const std::function<void(qint64, qint64)>& m_Tell;
@@ -159,10 +163,86 @@ bool hasContent(const QString& path, const MediaRecord& record, const std::atomi
     return file && hasContent(**file, record, [cancelled](qint64) { return cancelled == nullptr || !cancelled->load(); });
 }
 
-/// Copies all bytes into an empty file. Each block is checked before this gets it. At the end, the file is read back and
-/// compared with the block table and the digest.
-void copyMedia(StoredMedia& media, int reference, QFileDevice& output, Progress& progress, const std::atomic_bool& cancelled)
+/// Throws unless all bytes were written.
+void writeBytes(QFileDevice& output, QByteArrayView bytes, int reference)
 {
+    for (qint64 done = 0; done < bytes.size();)
+    {
+        errno = 0;
+        const auto written = output.write(bytes.data() + done, bytes.size() - done);
+        if (written <= 0 || output.error() != QFileDevice::NoError)
+        {
+            const auto failure = failureOfWrite(output);
+            const auto cause = output.errorString();
+            throw NativeWriteError(failure,
+                                   failure == Failure::NoSpace    ? "There is not enough space for the file."
+                                   : failure == Failure::TooLarge ? "This drive cannot have a file of this size."
+                                                                  : "The file could not be written.",
+                                   reference,
+                                   cause);
+        }
+        done += written;
+    }
+}
+
+struct Copied
+{
+    MediaRecord record; ///< Of the bytes that were written.
+    std::vector<qint64> damagedBlocks;
+};
+
+/// Gives all blocks in order to `take`, and tells `progress` of each one. Throws at the first one that cannot be used.
+void readMedia(StoredMedia& media,
+               int reference,
+               DamagedBlocks damaged,
+               Progress& progress,
+               const std::atomic_bool& cancelled,
+               const std::function<void(qint64 index, const StoredMedia::Block& block)>& take)
+{
+    requireStored(media, reference);
+    media.setCancelled(&cancelled);
+    for (qint64 index = 0; index < mediaBlockCount(media.size()); ++index)
+    {
+        if (cancelled.load())
+        {
+            throw NativeWriteError(Failure::Cancelled, "The copy was canceled.", reference);
+        }
+        const auto block = media.block(index, damaged);
+        requireStored(media, reference);
+        if (!block)
+        {
+            throw NativeWriteError(Failure::MediaUnreadable, "The media could not be read from its project file.", reference);
+        }
+        take(index, *block);
+        progress.advance(block->bytes.size());
+    }
+}
+
+/// Copies all bytes into an empty file. Each block is checked before it is written. At the end, the file is read back and
+/// compared with the block table and the digest, or with what was written if there are damaged blocks.
+Copied copyMedia(
+    StoredMedia& media, int reference, QFileDevice& output, DamagedBlocks damaged, Progress& progress, const std::atomic_bool& cancelled)
+{
+    Copied result{.record = media.record(), .damagedBlocks = {}};
+    readMedia(media,
+              reference,
+              damaged,
+              progress,
+              cancelled,
+              [&](qint64 index, const StoredMedia::Block& block)
+              {
+                  writeBytes(output, block.bytes, reference);
+                  if (block.damaged)
+                  {
+                      result.damagedBlocks.push_back(index);
+                      const auto hash = QCryptographicHash::hash(block.bytes, QCryptographicHash::Sha256);
+                      result.record.blocks.replace(index * hash.size(), hash.size(), hash);
+                  }
+              });
+    if (!result.damagedBlocks.empty())
+    {
+        result.record.digest = mediaDigest(result.record.size, result.record.blocks);
+    }
     const auto requireRunning = [&]
     {
         if (cancelled.load())
@@ -170,61 +250,31 @@ void copyMedia(StoredMedia& media, int reference, QFileDevice& output, Progress&
             throw NativeWriteError(Failure::Cancelled, "The copy was canceled.", reference);
         }
     };
-    requireStored(media, reference);
-    media.setCancelled(&cancelled);
-    if (!media.seek(0))
-    {
-        throw NativeWriteError(Failure::MediaUnreadable, "The media could not be read from its project file.", reference);
-    }
-    QByteArray buffer(MEDIA_BLOCK_BYTES, Qt::Uninitialized);
-    for (qint64 at = 0; at < media.size();)
-    {
-        requireRunning();
-        const auto count = media.read(buffer.data(), (std::min)(MEDIA_BLOCK_BYTES, media.size() - at));
-        requireStored(media, reference);
-        if (count <= 0)
-        {
-            throw NativeWriteError(Failure::MediaUnreadable, "The media could not be read from its project file.", reference);
-        }
-        const auto block = QByteArrayView(buffer).first(count);
-        for (qint64 done = 0; done < count;)
-        {
-            errno = 0;
-            const auto written = output.write(block.data() + done, count - done);
-            if (written <= 0 || output.error() != QFileDevice::NoError)
-            {
-                const auto failure = failureOfWrite(output);
-                const auto cause = output.errorString();
-                throw NativeWriteError(failure,
-                                       failure == Failure::NoSpace    ? "There is not enough space for the file."
-                                       : failure == Failure::TooLarge ? "This drive cannot have a file of this size."
-                                                                      : "The file could not be written.",
-                                       reference,
-                                       cause);
-            }
-            done += written;
-        }
-        at += count;
-        progress.advance(count);
-    }
     const auto checked = [&](qint64 bytes)
     {
         requireRunning();
         progress.advance(bytes);
         return true;
     };
-    if (!output.flush() || !hasContent(output, media.record(), checked))
+    if (!output.flush() || !hasContent(output, result.record, checked))
     {
         throw NativeWriteError(Failure::CheckFailed, "The copied file does not have the right bytes.", reference, output.errorString());
     }
     requireRunning();
+    return result;
 }
 
 class MediaContent final : public detail::ReplacementContent
 {
   public:
-    MediaContent(StoredMedia& media, int reference, Progress& progress) : m_Media(media), m_Reference(reference), m_Progress(progress)
+    MediaContent(StoredMedia& media, int reference, DamagedBlocks damaged, Progress& progress)
+        : m_Media(media), m_Reference(reference), m_Damaged(damaged), m_Progress(progress),
+          m_Copied{.record = media.record(), .damagedBlocks = {}}
     {}
+    [[nodiscard]] const std::vector<qint64>& damagedBlocks() const
+    {
+        return m_Copied.damagedBlocks;
+    }
     [[nodiscard]] std::string what() const override
     {
         return "file";
@@ -235,11 +285,11 @@ class MediaContent final : public detail::ReplacementContent
     }
     void write(QFile& output, const Writing& /*to*/, const std::atomic_bool* cancelled) override
     {
-        copyMedia(m_Media, m_Reference, output, m_Progress, *cancelled);
+        m_Copied = copyMedia(m_Media, m_Reference, output, m_Damaged, m_Progress, *cancelled);
     }
     [[nodiscard]] bool isIn(const QString& path, const std::atomic_bool* cancelled) const override
     {
-        return hasContent(path, m_Media.record(), cancelled);
+        return hasContent(path, m_Copied.record, cancelled);
     }
     [[nodiscard]] bool isWholeIn(const QString& /*path*/) const override
     {
@@ -249,17 +299,24 @@ class MediaContent final : public detail::ReplacementContent
   private:
     StoredMedia& m_Media;
     int m_Reference;
+    DamagedBlocks m_Damaged;
     Progress& m_Progress;
+    Copied m_Copied;
 };
 
 // ---- What may be a target
 
-/// The files of the session, and the linked media of its documents.
+/// The files of the session, the linked media of its documents, and the files that the request names.
 class Targets
 {
   public:
-    Targets(const MediaExportRequest& request, const QString& path) : m_Guard(request.files, path, true)
+    Targets(const MediaExportRequest& request, const QString& path) : m_Guard(request.files, path, {.originals = true, .saveTargets = true})
     {
+        for (const auto& used : request.pathsInUse)
+        {
+            m_InUse.insert(detail::filePlace(used));
+        }
+        m_InUse.erase(QString()); // Its folder is not there, so nothing can be written into it.
         for (const auto& document : request.linked)
         {
             for (const auto& reference : document.references)
@@ -268,7 +325,7 @@ class Targets
                 const auto linked = known.isEmpty() ? resolveLocalMediaPath(document.projectPath, reference) : physicalLocalFilePath(known);
                 if (!linked.isEmpty())
                 {
-                    m_Linked.insert(detail::filePlace(linked));
+                    m_InUse.insert(detail::filePlace(linked));
                 }
             }
         }
@@ -282,7 +339,7 @@ class Targets
                 return refused;
             }
         }
-        if (!isLinked(path))
+        if (!isInUse(path))
         {
             return std::nullopt;
         }
@@ -290,12 +347,12 @@ class Targets
         report.path = detail::filePlace(path);
         report.outcome = Outcome::Refused;
         report.refusal = NativeSaveRefusal::SessionFile;
-        report.problem = {.step = Step::Target, .message = "An open experiment uses this file as its video or picture.", .cause = {}};
+        report.problem = {.step = Step::Target, .message = "An open project uses this file.", .cause = {}};
         return report;
     }
     std::optional<std::shared_lock<std::shared_mutex>> lookAgain(const QString& target)
     {
-        return isLinked(target) ? std::nullopt : m_Guard.lookAgain(target);
+        return isInUse(target) ? std::nullopt : m_Guard.lookAgain(target);
     }
 
     /// Folders are only for `exportPictures`, which replaces none. So no check of files is needed for them, and none can give an
@@ -307,11 +364,11 @@ class Targets
 
   private:
     /// Also if the linked file is missing: otherwise the copy would be taken for it. And if it would be in the new folder.
-    [[nodiscard]] bool isLinked(const QString& path) const
+    [[nodiscard]] bool isInUse(const QString& path) const
     {
         const auto place = detail::filePlace(path);
         const auto inside = place + '/';
-        return std::ranges::any_of(m_Linked,
+        return std::ranges::any_of(m_InUse,
                                    [&](const QString& linked)
                                    {
                                        return linked == place ||
@@ -321,7 +378,7 @@ class Targets
     }
 
     detail::SessionFilesGuard m_Guard;
-    std::set<QString> m_Linked;
+    std::set<QString> m_InUse;
 };
 
 // ---- The report
@@ -431,11 +488,86 @@ struct Picture
     StoredMedia* media = nullptr;
 };
 
+/// Whether a sequence can be copied without this picture. A changed project file, for example, says nothing about a picture.
+bool canBeLeftOut(const Picture& picture)
+{
+    const auto failure = picture.media->failure();
+    return failure == MediaFailure::Damaged || failure == MediaFailure::Unreadable || failure == MediaFailure::Missing;
+}
+
+MediaLoss::Picture missing(const Picture& picture)
+{
+    return {.reference = picture.reference, .name = picture.name, .reason = picture.media->failure()};
+}
+
+bool isAgreed(const std::optional<MediaLoss>& agreed, const Picture& picture)
+{
+    return agreed && agreed->kind == MediaLoss::Kind::MissingPictures &&
+           std::ranges::any_of(agreed->missing,
+                               [&](const MediaLoss::Picture& known)
+                               { return known.reference == picture.reference && known.name == picture.name; });
+}
+
+/// A picture cannot be copied, and nobody has agreed to that. Reads the ones from `unread` on, so that the student is asked only
+/// once.
+NativeSaveReport offerTheOthers(
+    const QString& path, const std::vector<Picture>& pictures, std::size_t unread, Progress& progress, const std::atomic_bool& cancelled)
+{
+    MediaLoss offer{.kind = MediaLoss::Kind::MissingPictures};
+    const Picture* first = nullptr;
+    for (std::size_t i = 0; i < pictures.size(); ++i)
+    {
+        const auto& picture = pictures[i];
+        if (i >= unread && picture.media->failure() == MediaFailure::None)
+        {
+            try
+            {
+                readMedia(*picture.media, picture.reference, DamagedBlocks::Refuse, progress, cancelled, [](qint64, const auto&) {});
+            }
+            catch (const NativeWriteError& error)
+            {
+                if (!canBeLeftOut(picture))
+                {
+                    auto stopped = failed(path, error);
+                    for (const auto& known : pictures)
+                    {
+                        stopped.damage = stopped.damage ? stopped.damage : *known.media->damage();
+                    }
+                    return stopped;
+                }
+            }
+        }
+        if (picture.media->failure() == MediaFailure::None)
+        {
+            ++offer.copied;
+            continue;
+        }
+        first = first != nullptr ? first : &picture;
+        offer.missing.push_back(missing(picture));
+    }
+    auto report = first != nullptr ? checkStored(path, *first->media, first->reference) : std::nullopt;
+    if (!report)
+    {
+        return failed(path, Step::Write, "There is no picture that could be copied.");
+    }
+    for (const auto& picture : pictures)
+    {
+        report->damage = report->damage ? report->damage : *picture.media->damage();
+    }
+    if (offer.copied > 0)
+    {
+        report->possible = std::move(offer);
+    }
+    return *std::move(report);
+}
+
 class FolderWriter
 {
   public:
-    FolderWriter(QString path, Targets& targets, ReplacementCalls& calls, const std::atomic_bool& cancelled)
-        : m_Path(std::move(path)), m_Parent(QFileInfo(m_Path).path()), m_Targets(targets), m_Calls(calls), m_Cancelled(cancelled)
+    FolderWriter(
+        QString path, Targets& targets, const std::optional<MediaLoss>& agreed, ReplacementCalls& calls, const std::atomic_bool& cancelled)
+        : m_Path(std::move(path)), m_Parent(QFileInfo(m_Path).path()), m_Targets(targets), m_Agreed(agreed), m_Calls(calls),
+          m_Cancelled(cancelled)
     {
         m_Report.path = m_Path;
     }
@@ -555,23 +687,50 @@ class FolderWriter
         m_Files.reserve(std::ssize(pictures));
         for (const auto& picture : pictures)
         {
-            const auto path = QDir(m_Temporary).filePath(picture.name);
-            auto file = m_Calls.create(path, {});
-            if (!file)
+            const auto before = progress.done();
+            try
             {
-                return fail(Step::Create, '"' + picture.name.toStdString() + "\" could not be created.", file.error());
+                if (!writePicture(picture, progress))
+                {
+                    return false;
+                }
             }
-            m_Files.push_back(path);
-            copyMedia(*picture.media, picture.reference, **file, progress, m_Cancelled);
-            const auto synced = m_Calls.sync(**file);
-            if (!synced.done() && synced.result != CallResult::NotSupported)
+            catch (const NativeWriteError&)
             {
-                return fail(Step::Sync, "A picture could not be written to the drive.", synced);
+                // Without any picture, there is nothing to agree to.
+                if (!canBeLeftOut(picture) || !isAgreed(m_Agreed, picture) || (&picture == &pictures.back() && m_Files.size() == 1))
+                {
+                    throw;
+                }
+                if (const auto removed = m_Calls.removeByName(m_Files.back()); !removed.done())
+                {
+                    return fail(Step::Write, "A part of a damaged picture could not be deleted.", removed);
+                }
+                m_Files.pop_back();
+                progress.advance(before + (2 * picture.media->size()) - progress.done());
             }
-            m_Synced = m_Synced && synced.done();
         }
         // Its names. An error is told with the one of the folder's own name.
         m_Names = m_Calls.syncFolder(m_Temporary);
+        return true;
+    }
+
+    bool writePicture(const Picture& picture, Progress& progress)
+    {
+        const auto path = QDir(m_Temporary).filePath(picture.name);
+        auto file = m_Calls.create(path, {});
+        if (!file)
+        {
+            return fail(Step::Create, '"' + picture.name.toStdString() + "\" could not be created.", file.error());
+        }
+        m_Files.push_back(path);
+        std::ignore = copyMedia(*picture.media, picture.reference, **file, DamagedBlocks::Refuse, progress, m_Cancelled);
+        const auto synced = m_Calls.sync(**file);
+        if (!synced.done() && synced.result != CallResult::NotSupported)
+        {
+            return fail(Step::Sync, "A picture could not be written to the drive.", synced);
+        }
+        m_Synced = m_Synced && synced.done();
         return true;
     }
 
@@ -767,6 +926,7 @@ class FolderWriter
     QString m_Path;
     QString m_Parent;
     Targets& m_Targets;
+    const std::optional<MediaLoss>& m_Agreed;
     ReplacementCalls& m_Calls;
     const std::atomic_bool& m_Cancelled;
     NativeSaveReport m_Report;
@@ -889,7 +1049,11 @@ NativeSaveReport detail::exportMedia(const MediaExportRequest& request,
         return *std::move(full);
     }
     Progress progress(options.progress, 2 * media.size());
-    MediaContent content(media, reference, progress);
+    using enum MediaLoss::Kind;
+    // A picture of a sequence is different: the sequence can be copied without it.
+    const bool isAlone = request.stored->references.size() == 1;
+    const bool asStored = isAlone && options.agreed && options.agreed->kind == WrongBytes;
+    MediaContent content(media, reference, asStored ? DamagedBlocks::Give : DamagedBlocks::Refuse, progress);
     NativeSaveOptions saving;
     saving.expectation = {.targets = {}, .consent = options.consent, .nameChosen = options.nameChosen};
     saving.mayReplace = [&targets](const QString& target)
@@ -902,6 +1066,15 @@ NativeSaveReport detail::exportMedia(const MediaExportRequest& request,
     };
     auto report = replaceFile(content, path, saving, calls, cancelled);
     report.damage = *damage;
+    if (!content.damagedBlocks().empty() && (report.replaced() || report.outcome == Outcome::Unclear))
+    {
+        report.loss = MediaLoss{.kind = WrongBytes, .missing = {}, .copied = 0, .damagedBlocks = content.damagedBlocks()};
+        report.outcome = report.outcome == Outcome::Saved ? Outcome::SavedWithLoss : report.outcome;
+    }
+    else if (isAlone && !asStored && media.failure() == MediaFailure::Damaged && report.damage && report.damage->block)
+    {
+        report.possible = MediaLoss{.kind = WrongBytes, .missing = {}, .copied = 0, .damagedBlocks = {*report.damage->block}};
+    }
     return report;
 }
 
@@ -928,17 +1101,30 @@ NativeSaveReport detail::exportPictures(const MediaExportRequest& request,
         return std::move(*report);
     }
     const auto& media = std::get<0>(opened);
-    const auto pictures = picturesOf(*request.stored, media);
+    const auto all = picturesOf(*request.stored, media);
+    std::vector<Picture> pictures; // The ones that nothing is known about.
     qint64 total = 0;
     qint64 largest = 0;
-    for (const auto& picture : pictures)
+    bool isRefused = false;
+    for (const auto& picture : all)
     {
-        if (auto unusable = checkStored(place, *picture.media, picture.reference))
+        auto unusable = checkStored(place, *picture.media, picture.reference);
+        if (unusable && !canBeLeftOut(picture))
         {
             return *std::move(unusable);
         }
-        total += picture.media->size();
-        largest = (std::max)(largest, picture.media->size());
+        isRefused = isRefused || (unusable && !isAgreed(options.agreed, picture));
+        if (!unusable)
+        {
+            pictures.push_back(picture);
+            total += picture.media->size();
+            largest = (std::max)(largest, picture.media->size());
+        }
+    }
+    if (isRefused || pictures.empty())
+    {
+        Progress reading(options.progress, total);
+        return offerTheOthers(place, all, 0, reading, *cancelled);
     }
     if (auto full = checkSpace(place, space(Targets::isFolder(place) ? place : QFileInfo(place).path()), total, largest))
     {
@@ -953,19 +1139,20 @@ NativeSaveReport detail::exportPictures(const MediaExportRequest& request,
         {
             requireUnprotectedDestination(place, cancelled);
         }
-        withSaveDestinationLockOnly(
-            place,
-            [&](const QString& target)
-            {
-                try
-                {
-                    report = FolderWriter(QDir::fromNativeSeparators(target), targets, calls, *cancelled).write(pictures, progress);
-                }
-                catch (...)
-                {
-                    thrown = std::current_exception();
-                }
-            });
+        withSaveDestinationLockOnly(place,
+                                    [&](const QString& target)
+                                    {
+                                        try
+                                        {
+                                            report =
+                                                FolderWriter(QDir::fromNativeSeparators(target), targets, options.agreed, calls, *cancelled)
+                                                    .write(pictures, progress);
+                                        }
+                                        catch (...)
+                                        {
+                                            thrown = std::current_exception();
+                                        }
+                                    });
     }
     catch (const SaveDestinationError& error)
     {
@@ -991,9 +1178,35 @@ NativeSaveReport detail::exportPictures(const MediaExportRequest& request,
     {
         std::rethrow_exception(thrown);
     }
-    if (report.problem && report.problem->media)
+    const auto culprit = std::ranges::find_if(
+        all,
+        [&](const Picture& picture)
+        { return report.problem && report.problem->media == std::optional(picture.reference) && canBeLeftOut(picture); });
+    if (culprit != all.end())
     {
-        report.damage = *media.at(static_cast<std::size_t>(*report.problem->media))->damage();
+        // What the writer could not delete must still be known.
+        auto offer = offerTheOthers(place, all, static_cast<std::size_t>(culprit - all.begin()) + 1, progress, *cancelled);
+        offer.temporaryFile = std::move(report.temporaryFile);
+        offer.leftoverRecord = std::move(report.leftoverRecord);
+        return offer;
+    }
+    MediaLoss loss{.kind = MediaLoss::Kind::MissingPictures};
+    for (const auto& picture : all)
+    {
+        report.damage = report.damage ? report.damage : *picture.media->damage();
+        if (picture.media->failure() == MediaFailure::None)
+        {
+            ++loss.copied;
+        }
+        else
+        {
+            loss.missing.push_back(missing(picture));
+        }
+    }
+    if (!loss.missing.empty() && report.replaced())
+    {
+        report.loss = std::move(loss);
+        report.outcome = report.outcome == Outcome::Saved ? Outcome::SavedWithLoss : report.outcome;
     }
     return report;
 }

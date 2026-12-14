@@ -123,6 +123,8 @@ QString nameOf(NativeSaveOutcome outcome)
     {
     case NativeSaveOutcome::Saved:
         return "SAVED";
+    case NativeSaveOutcome::SavedWithLoss: // Only for copies of media.
+        return "SAVED, WITH LOSS";
     case NativeSaveOutcome::SavedNotConfirmed:
         return "SAVED, NOT CONFIRMED";
     case NativeSaveOutcome::SavedNotAsExpected:
