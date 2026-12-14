@@ -1025,13 +1025,14 @@ TEST_F(LeftoverQuestion, TellsTheStudentAboutLittleSpace)
     Q_EMIT m_Camera->started();
     auto* note = child<QLabel>(*m_Dialog, "captureSpaceNote");
     EXPECT_TRUE(note->isHidden());
-    m_FreeSpace = motrack::LEAST_FREE_SPACE - 1; // Too little.
+    m_FreeSpace = motrack::LEAST_SPACE_TO_START - 1; // Too little.
     child<QPushButton>(*m_Dialog, "captureRecord")->click();
     EXPECT_EQ(m_Dialog->state(), State::Previewing);
     EXPECT_TRUE(statusText(*m_Dialog).contains("cannot record, because the drive is almost full"));
+    EXPECT_TRUE(note->text().contains("before you record"));
     EXPECT_TRUE(m_Waiting.folders().isEmpty());
 
-    m_FreeSpace = motrack::LEAST_FREE_SPACE + 1; // Little, but enough to start.
+    m_FreeSpace = motrack::LEAST_SPACE_TO_START; // Little, but enough to start.
     record(*m_Dialog, *m_Camera, 2);
     EXPECT_FALSE(note->isHidden());
     EXPECT_TRUE(note->text().contains("may end early"));

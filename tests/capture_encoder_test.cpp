@@ -1,5 +1,6 @@
 #include "capture_encoder.hpp"
 
+#include "capture_pipeline.hpp"
 #include "video_reader.hpp"
 
 #include <QFile>
@@ -16,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -223,6 +225,32 @@ TEST(CaptureEncoder, AFullDriveLosesNoFrameIfRoomCanBeMade)
         EXPECT_TRUE(encoder.madeRoom());
         expectWholeMovie(path, frames);
     }
+}
+
+TEST(CaptureEncoder, TheReserveIsEnoughForTheFramesThatWaitInTheEncoder)
+{
+    // 4K frames that hardly compress, as fast as possible, so that every thread of the encoder holds one.
+    QImage image(3840, 2160, QImage::Format_RGB32);
+    std::uint32_t value = 1;
+    for (int y = 0; y < image.height(); ++y)
+        for (auto& pixel : std::span(reinterpret_cast<QRgb*>(image.scanLine(y)), static_cast<std::size_t>(image.width())))
+        {
+            value = value * 1'664'525u + 1'013'904'223u;
+            pixel = 0xff000000u | (value >> 8);
+        }
+    QTemporaryDir temporary;
+    const auto path = temporary.filePath("4k.mov");
+    FullDrive drive{.space = 20'000'000, .room = motrack::RECORDING_RESERVE};
+    motrack::CaptureEncoder encoder(path, drive.output());
+    int frames = 0;
+    for (; frames < 30 && !encoder.madeRoom(); ++frames)
+        ASSERT_TRUE(encoder.write(motrack::captureImageFromQImage(image), microseconds{frames * 33'000}));
+    ASSERT_TRUE(encoder.madeRoom());
+    EXPECT_EQ(encoder.finish().frames, frames);
+    RecordProperty("reserveLeft", std::to_string(drive.space));
+    const std::atomic_bool cancelled{false};
+    EXPECT_EQ(motrack::buildMovieIndex(path, motrack::VideoOrientation::Display, cancelled).frameTimes.size(),
+              static_cast<std::size_t>(frames));
 }
 
 TEST(CaptureEncoder, AFullDriveWithoutRoomIsAnError)

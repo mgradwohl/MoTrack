@@ -126,6 +126,16 @@ class CaptureFolderTest : public testing::Test
     QTemporaryDir m_Directory;
 };
 
+TEST_F(CaptureFolderTest, ANewerMoTrackKeepsItsReserve)
+{
+    auto folder = finished();
+    write(m_Folder + "/reserve", "space");
+    write(m_Folder + "/state.json", R"({"format": 99})");
+    ASSERT_EQ(folder.readState().error_or(StateProblem::Missing), StateProblem::Unknown);
+    EXPECT_EQ(folder.remove({.phase = RecordingPhase::Discarded}), RemovalResult::Kept);
+    EXPECT_TRUE(QFileInfo::exists(m_Folder + "/reserve"));
+}
+
 TEST_F(CaptureFolderTest, TheReserveReallyTakesSpace)
 {
     auto folder = finished();

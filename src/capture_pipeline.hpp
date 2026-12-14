@@ -15,6 +15,7 @@
 #include <vector>
 
 class QDateTime;
+class QFile;
 class QVideoFrame;
 
 namespace motrack
@@ -59,10 +60,13 @@ struct CaptureResult
     bool driveFull = false;
 };
 
-/// Space that is set aside to finish a recording if the drive gets full: what FFmpeg still has in memory, one frame and the index.
-constexpr qint64 RECORDING_RESERVE = qint64{16} << 20;
+/// Space that is set aside to finish a recording if the drive gets full: for the frames that the encoder still holds (one for each
+/// of its few threads, and the current one) and for the index. Even 4K frames that cannot be compressed fit.
+constexpr qint64 RECORDING_RESERVE = qint64{64} << 20;
 /// A recording ends if less than this is free. Otherwise, the drive would get full for other programs too.
 constexpr qint64 LEAST_FREE_SPACE = qint64{200} << 20;
+/// No recording starts below this. The reserve takes some of it, and without more, the recording would end at once.
+constexpr qint64 LEAST_SPACE_TO_START = qint64{300} << 20;
 
 /// Frame-interval statistics for the times of written frames, in order: the median interval, the
 /// longest one, and how many exceed 1.5 times the median. All zero with fewer than two frames.
@@ -105,6 +109,8 @@ class CapturePipeline final : public QObject
     /// How to ask for the free space of the drive with a folder, or -1 (RecordingBases). The worker asks about once a second during a
     /// recording. Without it, only a failed write ends the recording. Only before startRecording().
     void setFreeSpace(std::function<qint64(const QString&)> freeSpace);
+    /// For tests: writes to the movie instead of the system (CaptureOutput). Only before startRecording().
+    void setWrite(std::function<std::int64_t(QFile&, const char*, std::int64_t)> write);
     /// For tests: called on the worker before each frame of a recording, with the number of frames so far. What it throws counts as
     /// an error while writing. Only before startRecording().
     void setBeforeFrame(std::function<void(qint64)> hook);

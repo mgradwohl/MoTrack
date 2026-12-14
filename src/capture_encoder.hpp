@@ -97,6 +97,8 @@ class CaptureEncoder
 {
   public:
     static constexpr int TIMESCALE = 90'000;
+    /// How many frames FFmpeg may encode at the same time.
+    static constexpr int MOST_THREADS = 4;
     /// The most that one more frame adds to the index at the end of the movie.
     static constexpr int INDEX_BYTES_PER_FRAME = 24;
 

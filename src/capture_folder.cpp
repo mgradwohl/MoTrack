@@ -145,6 +145,7 @@ bool CaptureFolder::mayRemove(const RecordingState& reason)
     {
     case RecordingPhase::Saved:
     case RecordingPhase::Discarded:
+        releaseReserve();                      // The state needs some space too.
         static_cast<void>(writeState(reason)); // For the next start, if this one ends now. It was already decided.
         return true;
     case RecordingPhase::Removing:
@@ -158,9 +159,6 @@ bool CaptureFolder::mayRemove(const RecordingState& reason)
 
 RemovalResult CaptureFolder::remove(const RecordingState& reason, const std::optional<QString>& clip)
 {
-    // First, because the state needs some space too. It contains nothing of the recording.
-    if (reason.phase == RecordingPhase::Saved || reason.phase == RecordingPhase::Discarded)
-        releaseReserve();
     if (!mayRemove(reason) || !deleteFile(clipPath(), clip))
         return RemovalResult::Kept;
     // The state goes last, so that the next start goes on if this one ends in between.

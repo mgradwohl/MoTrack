@@ -509,7 +509,8 @@ std::expected<RecordingRoot, FolderProblem> temporaryRecordingRoot(const QString
 qint64 freeSpaceOf(const QString& folder)
 {
     const QStorageInfo drive(folder);
-    return drive.isValid() && drive.isReady() ? drive.bytesAvailable() : -1;
+    // Some drives answer with 0 for everything, because they do not know it.
+    return drive.isValid() && drive.isReady() && drive.bytesTotal() > 0 ? drive.bytesAvailable() : -1;
 }
 
 RecordingBases standardRecordingBases()

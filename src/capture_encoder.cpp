@@ -7,12 +7,14 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/cpu.h>
 #include <libavutil/error.h>
 #include <libavutil/mathematics.h>
 #include <libavutil/mem.h>
 #include <libswscale/swscale.h>
 }
 
+#include <algorithm>
 #include <cstdio>
 #include <optional>
 #include <string>
@@ -424,7 +426,8 @@ struct CaptureEncoder::Impl
         codec->time_base = TRACK_TIME_BASE;
         codec->flags |= AV_CODEC_FLAG_QSCALE;
         codec->global_quality = FF_QP2LAMBDA * JPEG_QUANTIZER;
-        codec->thread_count = 0;
+        // Each thread can hold a frame that is not written yet, and all of them must fit into the reserve (RECORDING_RESERVE).
+        codec->thread_count = std::min(av_cpu_count(), MOST_THREADS);
         if ((format->oformat->flags & AVFMT_GLOBALHEADER) != 0)
             codec->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
         requireSuccess(avcodec_open2(codec.get(), encoder, nullptr), "Could not open the Motion JPEG encoder");

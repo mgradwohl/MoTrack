@@ -180,6 +180,7 @@ struct CapturePipeline::Shared
     std::shared_ptr<CaptureFolder> folder;
     FrameTimeField timeField = FrameTimeField::StartTime;
     std::function<qint64(const QString&)> freeSpace;
+    std::function<std::int64_t(QFile&, const char*, std::int64_t)> write;
     std::function<void(qint64)> beforeFrame; // Set before the recording starts, and then only read.
     QSize previewBound{960, 540};
     qint64 dropped = 0;
@@ -327,7 +328,6 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
         {
             noteFinishing(*recording);
             const auto summary = recording->encoder->finish();
-            driveFull = driveFull || recording->encoder->madeRoom();
             recording->folder->releaseReserve();
             noteFinished(*recording, summary);
             const auto intervals = captureIntervals(recording->times);
@@ -405,7 +405,8 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
                 {
                     recording->encoder = std::make_unique<CaptureEncoder>(
                         recording->path,
-                        CaptureOutput{.makeRoom = [folder = recording->folder.get()] { return folder->releaseReserve(); }, .write = {}});
+                        CaptureOutput{.makeRoom = [folder = recording->folder.get()] { return folder->releaseReserve(); },
+                                      .write = shared.write});
                 }
                 catch (const std::exception& error)
                 {
@@ -480,7 +481,7 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
         Q_EMIT owner->progressQueued(frames, dropped, elapsed);
         if (recording->encoder->madeRoom())
         {
-            finish(queueDropped, false);
+            finish(queueDropped, false, true);
             continue;
         }
         if (const auto now = steady_clock::now(); shared.freeSpace && now - recording->spaceChecked >= std::chrono::seconds(1))
@@ -561,6 +562,12 @@ void CapturePipeline::setFreeSpace(std::function<qint64(const QString&)> freeSpa
 {
     const std::scoped_lock lock(m_Shared->mutex);
     m_Shared->freeSpace = std::move(freeSpace);
+}
+
+void CapturePipeline::setWrite(std::function<std::int64_t(QFile&, const char*, std::int64_t)> write)
+{
+    const std::scoped_lock lock(m_Shared->mutex);
+    m_Shared->write = std::move(write);
 }
 
 void CapturePipeline::setBeforeFrame(std::function<void(qint64)> hook)

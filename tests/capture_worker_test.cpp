@@ -186,6 +186,45 @@ TEST_F(CaptureWorker, TheReserveIsThereDuringARecordingAndGoneAfterwards)
     EXPECT_FALSE(finished.front().front().value<motrack::CaptureResult>().driveFull);
 }
 
+TEST_F(CaptureWorker, AFailedWriteUsesTheReserveAndEndsTheRecording)
+{
+    QSignalSpy finished(m_Pipeline.get(), &CapturePipeline::recordingFinished);
+    // The drive is full after 2000 bytes, until the reserve is gone.
+    m_Pipeline->setWrite([path = m_Path + "/reserve"](QFile& file, const char* bytes, std::int64_t size) -> std::int64_t
+                         { return file.pos() + size > 2'000 && QFileInfo::exists(path) ? -1 : file.write(bytes, size); });
+    ASSERT_TRUE(m_Pipeline->startRecording(m_Folder));
+    const auto sink = m_Pipeline->frameSink();
+    for (int frame = 0; frame < 400 && finished.isEmpty(); ++frame)
+    {
+        QVideoFrame next(QImage(640, 480, QImage::Format_RGB32));
+        next.setStartTime(5'000'000 + frame * 33'000);
+        sink(next);
+        QTest::qWait(1);
+    }
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !finished.isEmpty(); }));
+    const auto result = finished.front().front().value<motrack::CaptureResult>();
+    EXPECT_TRUE(result.driveFull);
+    EXPECT_GT(result.frames, 0);
+    EXPECT_EQ(phase(), RecordingPhase::Finished);
+    const std::atomic_bool cancelled{false};
+    EXPECT_EQ(motrack::buildMovieIndex(m_Clip, motrack::VideoOrientation::Display, cancelled).frameTimes.size(),
+              static_cast<std::size_t>(result.frames));
+}
+
+TEST_F(CaptureWorker, AStoppedRecordingThatNeedsTheReserveDidNotEndByItself)
+{
+    QSignalSpy finished(m_Pipeline.get(), &CapturePipeline::recordingFinished);
+    m_Pipeline->setWrite([path = m_Path + "/reserve"](QFile& file, const char* bytes, std::int64_t size) -> std::int64_t
+                         { return file.pos() > 0 && QFileInfo::exists(path) ? -1 : file.write(bytes, size); });
+    record(2); // After the header, FFmpeg keeps such small frames in its buffer until the end.
+    m_Pipeline->stopRecording();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !finished.isEmpty(); }));
+    const auto result = finished.front().front().value<motrack::CaptureResult>();
+    EXPECT_EQ(result.frames, 2);
+    EXPECT_FALSE(result.driveFull);
+    EXPECT_FALSE(QFileInfo::exists(m_Path + "/reserve"));
+}
+
 TEST_F(CaptureWorker, AFullDriveIsNoticedBeforeTheFirstFrame)
 {
     QSignalSpy failed(m_Pipeline.get(), &CapturePipeline::recordingFailed);

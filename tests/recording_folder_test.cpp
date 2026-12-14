@@ -72,6 +72,16 @@ class RecordingFolder : public testing::Test
     QTemporaryDir m_Directory;
 };
 
+TEST(FreeSpace, IsUnknownIfTheDriveDoesNotKnowIt)
+{
+    const QTemporaryDir directory;
+    EXPECT_GT(motrack::freeSpaceOf(directory.path()), 0);
+#ifdef Q_OS_LINUX
+    EXPECT_EQ(motrack::freeSpaceOf("/proc"), -1); // It says 0 for everything.
+#endif
+    EXPECT_EQ(motrack::freeSpaceOf(directory.filePath("missing")), -1);
+}
+
 TEST_F(RecordingFolder, ThePlacesAreMadeOnceAndUsedAgain)
 {
     const auto first = root().folder.path();
