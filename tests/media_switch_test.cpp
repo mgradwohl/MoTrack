@@ -21,6 +21,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 #include <gtest/gtest.h>
@@ -29,6 +30,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <future>
 #include <memory>
@@ -119,7 +121,7 @@ enum Experiment : std::uint8_t
 };
 
 /// Writes a project with two experiments of one movie and one of four pictures.
-void writeLesson(const QString& path, const QByteArray& movie = media().movie)
+void writeLesson(const QString& path, const QByteArray& movie = media().movie, const QByteArray& firstPicture = media().pictures.front())
 {
     const QTemporaryDir folder;
     motrack::NativeSave save;
@@ -147,7 +149,7 @@ void writeLesson(const QString& path, const QByteArray& movie = media().movie)
         const auto name = QString("%1.bmp").arg(names.size());
         references.push_back({.media = static_cast<int>(save.media.size()), .name = name});
         names.push_back(name.toStdString());
-        add(name, picture);
+        add(name, names.size() == 1 ? firstPicture : picture);
     }
     const auto linked = setFixture("linked-images.trk");
     auto document = motrack::importTrackerDocument(linked);
@@ -310,6 +312,93 @@ struct Lesson
     }
 };
 
+/// The local header of some media, from the start of its content.
+qint64 localHeader(const QByteArray& content)
+{
+    const auto at = lessonBytes().indexOf(content);
+    return lessonBytes().lastIndexOf("PK\x03\x04", at) - at;
+}
+
+/// A file of which one byte cannot be read for a while.
+class UnreadableFile final : public QFile
+{
+  public:
+    UnreadableFile(const QString& path, qint64 position, std::shared_ptr<std::atomic_bool> armed)
+        : QFile(path), m_Position(position), m_Armed(std::move(armed))
+    {}
+
+  protected:
+    qint64 readData(char* data, qint64 size) override
+    {
+        if (*m_Armed && pos() <= m_Position && pos() + size > m_Position)
+        {
+            setErrorString("The drive does not answer.");
+            return -1;
+        }
+        return QFile::readData(data, size);
+    }
+
+  private:
+    qint64 m_Position;
+    std::shared_ptr<std::atomic_bool> m_Armed;
+};
+
+/// Stops whoever comes to it first, until the test lets it go on.
+class Gate
+{
+  public:
+    void arm()
+    {
+        m_Armed = true;
+    }
+    void pass()
+    {
+        if (m_Armed.exchange(false))
+        {
+            m_Reached = true;
+            while (!m_Open)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    [[nodiscard]] bool isReached() const
+    {
+        return m_Reached;
+    }
+    void open()
+    {
+        m_Open = true;
+    }
+
+  private:
+    std::atomic_bool m_Armed;
+    std::atomic_bool m_Reached;
+    std::atomic_bool m_Open;
+};
+
+/// Stored media of a document that opens its file through `open`.
+motrack::OpenedStoredMedia openWith(const StoredDocumentMedia& stored, const QUuid& document, const motrack::detail::OpenProjectFile& open)
+{
+    std::vector<motrack::ExpectedMedia> expected;
+    for (const auto& reference : stored.references)
+        expected.push_back(reference.media);
+    return motrack::detail::openStoredMedia(
+        open(stored.projectFile).value(), stored.projectFile, stored.saveId, expected, nullptr, document, open);
+}
+
+/// Reads all of it from the start. A reader that nobody wakes up any more gives the failure `Paused` at the end.
+QByteArray readOrGiveUp(motrack::StoredMedia& device)
+{
+    std::atomic_bool cancelled{false};
+    device.setCancelled(&cancelled);
+    device.retry();
+    device.seek(0);
+    auto bytes = std::async(std::launch::async, [&device] { return device.readAll(); });
+    cancelled = bytes.wait_for(std::chrono::seconds(10)) != std::future_status::ready;
+    auto result = bytes.get();
+    device.setCancelled(nullptr);
+    return result;
+}
+
 void expectFrame(const std::optional<MovieFrame>& frame, int number)
 {
     ASSERT_TRUE(frame) << "The movie ended before frame " << number;
@@ -398,7 +487,8 @@ TEST(MediaSwitch, FramesAreRightWhileTheProjectIsSavedAgainAndAgain)
     for (int frame = 0; frame < FRAMES; ++frame)
         requests.push_back(lesson.request(MovieOne, (frame * 7) % FRAMES, pointer));
     {
-        const std::jthread frames(
+        // std::thread and a guard, as Apple's libc++ has no std::jthread. Also if a save throws, the thread must end.
+        std::thread frames(
             [&]
             {
                 motrack::MovieWorker worker(0); // Without a cache.
@@ -410,6 +500,12 @@ TEST(MediaSwitch, FramesAreRightWhileTheProjectIsSavedAgainAndAgain)
                         ++read;
                     }
             });
+        const QScopeGuard end(
+            [&]
+            {
+                stop = true;
+                frames.join();
+            });
         for (int save = 0; save < 6; ++save)
         {
             const int already = read;
@@ -417,7 +513,6 @@ TEST(MediaSwitch, FramesAreRightWhileTheProjectIsSavedAgainAndAgain)
             lesson.blockReplacement(save % 2);
             lesson.save(lesson.path);
         }
-        stop = true;
     }
     EXPECT_EQ(wrong, 0);
 }
@@ -697,6 +792,252 @@ TEST(MediaSwitch, PicturesAreReadAgainAfterTheFileWasGone)
     }
 }
 
+/// The pause ends while the other project is there, for example because the student swaps two files.
+TEST(MediaSwitch, PicturesComeBackWithTheirProject)
+{
+    Lesson lesson;
+    const auto& original = media().pictures;
+    const auto opened = motrack::openStoredPictures(*lesson.stored(Pictures), lesson.document(Pictures));
+    const auto sequence = motrack::ImageSequence::open({}, opened.pictures);
+    ASSERT_TRUE(sequence);
+    const auto expectStep = [&](int step, MediaFailure failure)
+    {
+        SCOPED_TRACE(step);
+        const auto frame = sequence->readStep(step);
+        ASSERT_TRUE(frame);
+        EXPECT_EQ(frame->failure, failure);
+        EXPECT_EQ(frame->image, failure == MediaFailure::None ? QImage::fromData(original.at(static_cast<std::size_t>(step))) : QImage());
+        EXPECT_FALSE(frame->damage);
+    };
+    {
+        const StoredMediaPause pause(lesson.path);
+        ASSERT_TRUE(QFile::rename(lesson.path, lesson.elsewhere));
+        // Another picture in place of the first one, with the same size. The others are in both projects.
+        ASSERT_NO_FATAL_FAILURE(writeLesson(lesson.path, media().movie, noisePicture(99)));
+    }
+    expectStep(0, MediaFailure::Changed);
+    expectStep(0, MediaFailure::Changed);
+    expectStep(1, MediaFailure::None);
+    {
+        const StoredMediaPause pause(lesson.path); // Windows does not let anybody write to it otherwise.
+        ASSERT_TRUE(QFile::remove(lesson.path));
+        ASSERT_NO_FATAL_FAILURE(writeLesson(lesson.path, media().movie, noisePicture(98)));
+    }
+    expectStep(0, MediaFailure::Changed);
+    expectStep(2, MediaFailure::None);
+    // Without a pause, so that only the next read can notice it.
+    ASSERT_TRUE(QFile::remove(lesson.path));
+    ASSERT_TRUE(QFile::rename(lesson.elsewhere, lesson.path));
+    for (const int step : {0, 1, 2, 3})
+        expectStep(step, MediaFailure::None);
+    EXPECT_TRUE(opened.pictures.front()->isIn(lesson.path, lesson.sets.saveId(lesson.opened.set)));
+}
+
+/// The pause opens a file in which the place of one picture is damaged. That is damage like any other.
+TEST(MediaSwitch, APauseFindsADamagedEntry)
+{
+    Lesson lesson;
+    const auto& pictures = media().pictures;
+    const auto opened = motrack::openStoredMedia(*lesson.stored(Pictures), lesson.document(Pictures));
+    ASSERT_EQ(opened.media.size(), 4U);
+    {
+        const StoredMediaPause pause(lesson.path);
+        ASSERT_NO_FATAL_FAILURE(damage(lesson.path, pictures[1], localHeader(pictures[1])));
+    }
+    auto& damaged = *opened.media[1];
+    for (int tries = 0; tries < 2; ++tries)
+    {
+        EXPECT_TRUE(readOrGiveUp(damaged).isEmpty());
+        EXPECT_EQ(damaged.failure(), MediaFailure::Damaged);
+    }
+    for (const std::size_t other : {0U, 2U, 3U})
+        EXPECT_EQ(readOrGiveUp(*opened.media[other]), pictures[other]);
+    const auto found = *damaged.damage();
+    ASSERT_TRUE(found);
+    EXPECT_EQ(found->projectFile, lesson.path);
+    EXPECT_EQ(found->saveId, lesson.sets.saveId(lesson.opened.set));
+    EXPECT_EQ(found->name, "1.bmp");
+    EXPECT_TRUE(found->media);
+    EXPECT_FALSE(found->block);
+    const auto request = lesson.sets.mediaDamaged(*found);
+    ASSERT_TRUE(request);
+    EXPECT_TRUE(lesson.sets.savePath(lesson.opened.set).isEmpty());
+    EXPECT_EQ(motrack::protectDamagedFile(*request), ProtectionAnswer::Protected);
+}
+
+/// The drive does not give that place when the pause ends, and gives it later.
+TEST(MediaSwitch, AnEntryThatCannotBeReadForAWhileComesBack)
+{
+    Lesson lesson;
+    const auto& pictures = media().pictures;
+    const auto armed = std::make_shared<std::atomic_bool>(false);
+    const auto position = lessonBytes().indexOf(pictures[1]) + localHeader(pictures[1]);
+    const auto open = [&](const QString& path) -> std::expected<std::unique_ptr<QFile>, motrack::StoredMediaState>
+    {
+        auto file = std::make_unique<UnreadableFile>(path, position, armed);
+        if (!file->open(QIODevice::ReadOnly | QIODevice::Unbuffered))
+            return std::unexpected(motrack::StoredMediaState::Unreadable);
+        return file;
+    };
+    const auto opened = openWith(*lesson.stored(Pictures), lesson.document(Pictures), open);
+    ASSERT_EQ(opened.media.size(), 4U);
+    *armed = true;
+    {
+        const StoredMediaPause pause(lesson.path);
+    }
+    for (int tries = 0; tries < 2; ++tries)
+    {
+        EXPECT_TRUE(readOrGiveUp(*opened.media[1]).isEmpty());
+        EXPECT_EQ(opened.media[1]->failure(), MediaFailure::Unreadable);
+        EXPECT_FALSE(*opened.media[1]->damage());
+    }
+    for (const std::size_t other : {0U, 2U, 3U})
+        EXPECT_EQ(readOrGiveUp(*opened.media[other]), pictures[other]);
+    *armed = false;
+    EXPECT_EQ(readOrGiveUp(*opened.media[1]), pictures[1]);
+    EXPECT_EQ(opened.media[1]->failure(), MediaFailure::None);
+}
+
+// ---- Two saves at the same time
+
+/// One save replaces the old file, while another one takes a reader from there to its new file.
+TEST(MediaSwitch, AReaderThatMovesAwayIsNotPausedThere)
+{
+    Lesson lesson;
+    ASSERT_TRUE(QFile::copy(lesson.path, lesson.elsewhere));
+    const auto& pictures = media().pictures;
+    Gate gate;
+    // Another reader holds up the pause, because it is in the middle of a block.
+    const auto fault = std::make_shared<Fault>();
+    fault->onRead = [&gate]
+    {
+        gate.pass();
+    };
+    const auto open = [&](const QString& path) -> std::expected<std::unique_ptr<QFile>, motrack::StoredMediaState>
+    {
+        auto file = std::make_unique<FaultyFile>(path, fault);
+        if (!file->open(QIODevice::ReadOnly))
+            return std::unexpected(motrack::StoredMediaState::Unreadable);
+        return file;
+    };
+    const auto slow = openWith(*lesson.stored(Pictures), QUuid::createUuid(), open);
+    const auto moving = motrack::openStoredMedia(*lesson.stored(Pictures), lesson.document(Pictures));
+    ASSERT_FALSE(slow.media.empty() || moving.media.empty());
+
+    gate.arm();
+    auto reading = std::async(std::launch::async, [&] { return slow.media[0]->readAll(); });
+    EXPECT_TRUE(soon([&] { return gate.isReached(); }));
+    std::atomic_bool done{false};
+    auto replacing = std::async(std::launch::async,
+                                [&]
+                                {
+                                    const StoredMediaPause pause(lesson.path);
+                                    while (!done)
+                                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                                });
+    const QScopeGuard end( // The futures wait for their threads, also if this test ends early.
+        [&]
+        {
+            gate.open();
+            done = true;
+        });
+    std::this_thread::sleep_for(std::chrono::milliseconds(200)); // Now it waits for the block.
+    const std::vector documents{lesson.document(Pictures)};
+    const auto saveId = lesson.stored(Pictures)->saveId;
+    motrack::switchStoredMedia(lesson.elsewhere, saveId, documents);
+    EXPECT_TRUE(moving.media[0]->isIn(lesson.elsewhere, saveId));
+    gate.open();
+    EXPECT_EQ(readOrGiveUp(*moving.media[0]), pictures[0]); // That pause does not concern it.
+    done = true;
+    replacing.get();
+    EXPECT_EQ(reading.get(), pictures[0]);
+    EXPECT_EQ(readOrGiveUp(*moving.media[1]), pictures[1]);
+    EXPECT_TRUE(moving.media[0]->isIn(lesson.elsewhere, saveId));
+}
+
+/// The same at the end of the replacement, which opens the old place again.
+TEST(MediaSwitch, AReaderThatMovedAwayIsNotTakenBack)
+{
+    Lesson lesson;
+    ASSERT_TRUE(QFile::copy(lesson.path, lesson.elsewhere));
+    const auto& pictures = media().pictures;
+    Gate oldPlace;
+    Gate newPlace;
+    const auto open = [&](const QString& path)
+    {
+        auto file = motrack::detail::openProjectFile(path);
+        (path == lesson.path ? oldPlace : newPlace).pass();
+        return file;
+    };
+    const auto opened = openWith(*lesson.stored(Pictures), lesson.document(Pictures), open);
+    ASSERT_FALSE(opened.media.empty());
+    auto& picture = *opened.media[0];
+    const std::vector documents{lesson.document(Pictures)};
+    const auto saveId = lesson.stored(Pictures)->saveId;
+    std::optional<StoredMediaPause> pause(std::in_place, lesson.path);
+    oldPlace.arm();
+    newPlace.arm();
+    auto moving = std::async(std::launch::async, [&] { motrack::switchStoredMedia(lesson.elsewhere, saveId, documents); });
+    EXPECT_TRUE(soon([&] { return newPlace.isReached(); }));
+    auto ending = std::async(std::launch::async, [&] { pause.reset(); });
+    const QScopeGuard end( // The futures wait for their threads, also if this test ends early.
+        [&]
+        {
+            newPlace.open();
+            oldPlace.open();
+        });
+    EXPECT_TRUE(soon([&] { return oldPlace.isReached(); }));
+    newPlace.open();
+    moving.get();
+    EXPECT_TRUE(picture.isIn(lesson.elsewhere, saveId));
+    oldPlace.open();
+    ending.get();
+    EXPECT_TRUE(picture.isIn(lesson.elsewhere, saveId));
+    EXPECT_EQ(readOrGiveUp(picture), pictures[0]);
+    {
+        const StoredMediaPause there(lesson.elsewhere);
+        EXPECT_FALSE(picture.isIn(lesson.elsewhere, saveId)); // The list knows where it is now.
+    }
+    EXPECT_EQ(readOrGiveUp(*opened.media[1]), pictures[1]);
+}
+
+TEST(MediaSwitch, ReadersGoOnWhileTwoFilesAreReplaced)
+{
+    Lesson lesson;
+    ASSERT_TRUE(QFile::copy(lesson.path, lesson.elsewhere));
+    const auto opened = motrack::openStoredMedia(*lesson.stored(Pictures), lesson.document(Pictures));
+    ASSERT_EQ(opened.media.size(), 4U);
+    const auto saveId = lesson.stored(Pictures)->saveId;
+    const std::vector documents{lesson.document(Pictures)};
+    std::atomic_bool done{false};
+    const auto replace = [&](const QString& path)
+    {
+        while (!done)
+        {
+            const StoredMediaPause pause(path);
+        }
+    };
+    auto first = std::async(std::launch::async, replace, lesson.path);
+    auto second = std::async(std::launch::async, replace, lesson.elsewhere);
+    auto moving = std::async(std::launch::async,
+                             [&]
+                             {
+                                 for (int round = 0; round < 50; ++round)
+                                     motrack::switchStoredMedia(round % 2 == 0 ? lesson.elsewhere : lesson.path, saveId, documents);
+                             });
+    const QScopeGuard end([&] { done = true; });
+    int wrong = 0;
+    for (std::size_t round = 0; round < 60; ++round)
+        wrong += readOrGiveUp(*opened.media[round % 4]) == media().pictures[round % 4] ? 0 : 1;
+    moving.get();
+    done = true;
+    first.get();
+    second.get();
+    EXPECT_EQ(wrong, 0);
+    for (std::size_t number = 0; number < 4; ++number)
+        EXPECT_EQ(readOrGiveUp(*opened.media[number]), media().pictures[number]);
+}
+
 /// The content is written before the pause, and the media is read back after it. Both take long for a large file.
 TEST(MediaSwitch, ThePauseCoversOnlyTheReplacement)
 {
@@ -777,6 +1118,14 @@ TEST(MediaSwitch, MediaThatWasLeftOutIsMissing)
     EXPECT_TRUE(result.image.isNull());
     EXPECT_EQ(result.failure, MediaFailure::Missing);
     EXPECT_FALSE(result.damage);
+
+    // Also if the worker still has the picture from the time when the movie was there, and the other way round.
+    motrack::MovieWorker other;
+    lesson.expectFrame(other, 0);
+    const auto left = other.readFrame(lesson.request(MovieOne, 0, std::make_shared<const StoredDocumentMedia>(movie)));
+    EXPECT_TRUE(left.image.isNull());
+    EXPECT_EQ(left.failure, MediaFailure::Missing);
+    lesson.expectFrame(other, 0);
 }
 
 // ---- The index
@@ -1065,6 +1414,57 @@ TEST(MediaSwitch, AMovedReaderReportsDamageBeforeItsSaveIsComplete)
             EXPECT_TRUE(lesson.sets.savePath(lesson.opened.set).isEmpty());
             EXPECT_EQ(motrack::checkDestination(to), DestinationCheck::Protected);
         }
+}
+
+/// The frame was requested before the first save, read after it, and reported after the second one.
+TEST(MediaSwitch, DamageOfAVersionBetweenTwoSavesDoesNotStopTheNewOne)
+{
+    Lesson lesson;
+    const auto old = lesson.stored(MovieOne);
+    const auto first = lesson.save(lesson.path);
+    lesson.damageMovie(lesson.path);
+    const auto found = lesson.foundDamage(old);
+    EXPECT_EQ(found.saveId, writtenId(first));
+    EXPECT_TRUE(found.newContents);
+    lesson.damageMovie(lesson.path); // Repairs it.
+    ASSERT_TRUE(lesson.save(lesson.path).replaced());
+    EXPECT_FALSE(lesson.sets.mediaDamaged(found));
+    EXPECT_EQ(lesson.sets.savePath(lesson.opened.set), lesson.path);
+}
+
+/// No source reads from the damaged file any more, but the next save would replace it.
+TEST(MediaSwitch, DamageOfTheSaveTargetCountsWithoutItsSources)
+{
+    for (const bool saveAs : {false, true})
+    {
+        SCOPED_TRACE(saveAs);
+        Lesson lesson;
+        const auto linked = setFixture("linked-images.trk");
+        auto incoming = std::make_unique<motrack::DocumentSession>();
+        incoming->replace(motrack::importTrackerDocument(linked),
+                          linked,
+                          motrack::DocumentSourceKind::Project,
+                          motrack::readSourceTarget(linked, linked));
+        const auto other = lesson.session.addDocument(incoming, linked);
+        ASSERT_TRUE(lesson.sets.add(lesson.opened.set, other.source));
+        const auto old = lesson.stored(MovieOne);
+        lesson.damageMovie(lesson.path);
+        const auto found = lesson.foundDamage(old);
+        std::vector<QUuid> sources;
+        for (const auto& source : lesson.opened.sources)
+            sources.push_back(source.source);
+        for (const int number : {MovieOne, MovieTwo, Pictures})
+            lesson.session.hideDocument(lesson.document(number));
+        for (const auto& source : sources)
+            ASSERT_TRUE(lesson.sets.remove(source, motrack::WorkspaceDiscard::Confirmed));
+        if (saveAs)
+            lesson.save(lesson.elsewhere);
+        ASSERT_EQ(lesson.sets.savePath(lesson.opened.set), saveAs ? lesson.elsewhere : lesson.path);
+        const auto request = lesson.sets.mediaDamaged(found);
+        ASSERT_TRUE(request);
+        EXPECT_EQ(lesson.sets.savePath(lesson.opened.set), saveAs ? lesson.elsewhere : QString());
+        EXPECT_EQ(motrack::protectDamagedFile(*request), ProtectionAnswer::Protected);
+    }
 }
 
 TEST(MediaSwitch, ADamagedProjectFileIsProtectedToo)

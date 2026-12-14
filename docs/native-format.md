@@ -1901,6 +1901,10 @@ as long as MoTrack runs and up to 64 MiB, and never one of media with a damaged 
   gives "paused", and is read again after the save.
 - If the file is gone after the pause, or a virus scanner keeps it for a moment, a request gives "could not be read", and
   the next one tries again. This holds for pictures too. Their file is then opened on the window's thread.
+  The same if another project was in the place for a moment: its pictures are never shown, because each block is checked.
+- If only the entry of some media is damaged after the pause, that is damage of this media, as below.
+- A pause of one place and a move to another one can meet, for example if a Save as runs while the old file is replaced. A
+  reader is always in exactly one place: the one that moved away is neither paused nor opened again by the old place.
 - A pause knows the file by its path. A reader that opened it under another name, through a hard link, is not closed. Then
   the save fails as for a reader in another program.
 

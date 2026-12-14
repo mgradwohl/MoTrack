@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -46,8 +47,6 @@ struct StoredMediaDamage
     QUuid saveId;        ///< Of the version that is damaged.
     /// If this is another version than the reader expected: what it holds.
     std::optional<NativeContents> newContents = {};
-    /// A save of this session wrote that version. The session may not have heard of it yet (`WorkspaceSets::completeSave`).
-    bool saved = false;
     /// The damaged media, and the name that the document gives it. Nothing and empty if the file itself is damaged.
     std::optional<MediaRecord> media = {};
     QString name = {};
@@ -87,8 +86,8 @@ class StoredMedia final : public QIODevice
     /// While a save has closed the file, a read waits until it is open again. With this flag, it only waits as long as the
     /// flag is not set, and then fails with `Paused`. The caller keeps the flag alive until it sets another one or null.
     void setCancelled(const std::atomic_bool* cancelled) noexcept;
-    /// Lets the next read try again after `Paused` or `Unreadable`. If there was no file after a pause, that read opens it.
-    /// Damage, and media that changed or is missing, keep their failure.
+    /// Lets the next read try again after `Paused`, `Unreadable` or `Changed`. If there was no file after a pause, or another
+    /// project was there, that read opens the file again. Damaged and missing media keep their failure.
     void retry() noexcept;
     /// Whether it is read from this version of this project file now.
     [[nodiscard]] bool isIn(const QString& projectFile, const QUuid& saveId) const;
@@ -217,14 +216,17 @@ namespace detail
 /// prevent that others write. The error is `InUse` or `Unreadable`.
 [[nodiscard]] std::expected<std::unique_ptr<QFile>, StoredMediaState> openProjectFile(const QString& path);
 
+using OpenProjectFile = std::function<std::expected<std::unique_ptr<QFile>, StoredMediaState>(const QString& path)>;
+
 /// `openStoredMedia` for a file that is already open, for example one whose reads fail in a test. `path` leads to it. It
-/// never waits, so a writer can use it for its own file during a `StoredMediaPause`.
+/// never waits, so a writer can use it for its own file during a `StoredMediaPause`. `open` opens the file again later.
 [[nodiscard]] OpenedStoredMedia openStoredMedia(std::unique_ptr<QFile> file,
                                                 const QString& path,
                                                 const QUuid& saveId,
                                                 std::span<const ExpectedMedia> expected,
                                                 const std::atomic_bool* cancelled = nullptr,
-                                                const QUuid& document = {});
+                                                const QUuid& document = {},
+                                                const OpenProjectFile& open = openProjectFile);
 
 /// For tests: how many reads and openings wait for the end of a pause now.
 [[nodiscard]] int waitingForStoredMedia() noexcept;
