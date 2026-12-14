@@ -124,8 +124,10 @@ class MainWindow final : public QMainWindow
     void displayFrame(const ImageFrame& frame, const QString& failureMessage, bool advanceTracking = true);
     void requestMovieFrame(int frame);
     void scheduleMovieIndex(const QString& path, bool standalone);
-    /// Shows or hides the note that the open movie's file seems cut short (MovieIndex::cut).
-    void showMovieCut(const std::optional<MovieCut>& cut);
+    /// Shows or hides the notes that the open movie's file seems cut short (MovieIndex::cut), and that the times in it are
+    /// wrong (MovieIndex::storedTimes).
+    void showMovieNotes(const std::optional<MovieCut>& cut, StoredTimes times);
+    [[nodiscard]] static QString movieCutReason(const MovieCut& cut);
     void setPlaying(bool playing);
     void schedulePlayback();
     void startAutoTracking();

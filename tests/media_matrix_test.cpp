@@ -1639,6 +1639,81 @@ TEST(MovieIndexBuilder, KeepsNoTimesThatAreOutOfOrder)
     expectNothing(built({{.time = 0}, {.time = 40, .derived = true}, {.time = 80, .derived = true}, {.time = 80}}), 4);
 }
 
+/// The index of frames with these stored times and the times that FFmpeg made of them, in milliseconds.
+motrack::MovieIndex
+builtFromStored(const std::vector<std::optional<std::int64_t>>& stored, const std::vector<std::int64_t>& guessed, std::uint64_t packets)
+{
+    motrack::detail::MovieIndexBuilder builder({.numerator = 1, .denominator = 1000});
+    for (std::size_t number = 0; number < stored.size(); ++number)
+        builder.add({.ordinal = number,
+                     .presentationTime = std::chrono::milliseconds(guessed.at(number)),
+                     .presentationTicks = guessed.at(number),
+                     .storedTicks = stored[number],
+                     .image = {}});
+    return builder.finish(packets);
+}
+
+// Some programs write the time at which a frame is decoded into both fields (#460).
+TEST(MovieIndexBuilder, GivesTimesOfDecodingToTheFramesInTheOrderInWhichTheyAreShown)
+{
+    const std::vector<std::optional<std::int64_t>> stored{0, 66, 33, 133, 100, 166};
+    const std::vector<std::int64_t> late{0, 33, 66, 133, 166, 200};
+    for (const auto& guessed : {late, std::vector<std::int64_t>{0, 66, 33, 133, 100, 166}})
+    {
+        const auto index = builtFromStored(stored, guessed, 6);
+        EXPECT_EQ(index.storedTimes, motrack::StoredTimes::Reordered);
+        ASSERT_EQ(index.frameTimes.size(), 6U);
+        const std::vector<double> expected{0.0, 0.033, 0.066, 0.1, 0.133, 0.166};
+        for (std::size_t number = 0; number < expected.size(); ++number)
+            EXPECT_DOUBLE_EQ(index.frameTimes[number], expected[number]) << number;
+        EXPECT_TRUE(index.presentationTimes.empty()); // The reader never returns these times.
+        EXPECT_TRUE(index.timeBase.known());
+    }
+    // They start at any time.
+    const auto later = builtFromStored({-40, 40, 0, 80}, {-40, 0, 40, 80}, 4);
+    EXPECT_EQ(later.storedTimes, motrack::StoredTimes::Reordered);
+    EXPECT_EQ(later.frameTimes, (std::vector<double>{0.0, 0.04, 0.08, 0.12}));
+}
+
+TEST(MovieIndexBuilder, KeepsNoTimeIfTheStoredOnesGoBackAndNothingShowsTheRightOnes)
+{
+    const auto expectRefused = [](const motrack::MovieIndex& index)
+    {
+        EXPECT_EQ(index.storedTimes, motrack::StoredTimes::Refused);
+        EXPECT_EQ(index.frameCount, 4);
+        EXPECT_TRUE(index.frameTimes.empty());
+        EXPECT_TRUE(index.presentationTimes.empty());
+        EXPECT_TRUE(index.knownTimes.empty());
+        EXPECT_FALSE(index.timeBase.known());
+    };
+    const std::vector<std::int64_t> increasing{0, 40, 80, 120};
+    expectRefused(builtFromStored({0, 80, 40, 120}, increasing, 0)); // They also go back in the file.
+    expectRefused(builtFromStored({0, 80, 40, 160}, increasing, 4)); // A gap: nobody knows between which frames.
+    expectRefused(builtFromStored({0, 80, 40, 80}, increasing, 4));  // Two frames with the same time.
+    expectRefused(builtFromStored({0, 3, 1, 5}, increasing, 4));     // Steps of 1 and 2 ticks are not the same.
+    expectRefused(builtFromStored({0, 80, 40, std::nullopt}, increasing, 4));
+    expectRefused(builtFromStored({std::nullopt, 80, 40, 120}, increasing, 4)); // Also after a frame without one.
+    expectRefused(builtFromStored({0, 40, 40, 80}, {0, 40, 40, 80}, 4));        // Repeated, but in the right order.
+}
+
+// An edit list hides the first two frames of 0 3 1 2 6 4 5 (the number shown, in the order stored). The other times are still
+// evenly spaced, but frame 3 is missing between 2 and 4.
+TEST(MovieIndexBuilder, KeepsNoTimeIfAFrameOfTheFileIsNotShown)
+{
+    const auto index = builtFromStored({2, 3, 5, 6, 4}, {0, 1, 2, 3, 4}, 7);
+    EXPECT_EQ(index.storedTimes, motrack::StoredTimes::Refused);
+    EXPECT_TRUE(index.frameTimes.empty());
+    EXPECT_EQ(builtFromStored({2, 3, 5, 6, 4}, {0, 1, 2, 3, 4}, 5).storedTimes, motrack::StoredTimes::Reordered);
+}
+
+TEST(MovieIndexBuilder, ChangesNoStoredTimesThatIncrease)
+{
+    const auto index = builtFromStored({0, 40, 90, 120}, {0, 40, 90, 120}, 4);
+    EXPECT_EQ(index.storedTimes, motrack::StoredTimes::Used);
+    EXPECT_EQ(index.frameTimes, (std::vector<double>{0.0, 0.04, 0.09, 0.12}));
+    EXPECT_EQ(index.presentationTimes.size(), 4U);
+}
+
 TEST(PresentationClock, ForgetsTheEarlierFramesWhenReset)
 {
     motrack::PresentationClock clock;

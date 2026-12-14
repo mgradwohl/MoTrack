@@ -387,6 +387,14 @@
     <message><source>%1 is still open, but its tab is hidden. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 on yhä avoinna, mutta sen välilehti on piilotettu. Sen päälle tallentaminen korvaisi sen tallennetun työn. Tallenna työsi toisella nimellä.</translation></message>
     <message><source>%1 is open in another tab. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 on avoinna toisessa välilehdessä. Sen päälle tallentaminen korvaisi sen tallennetun työn. Tallenna työsi toisella nimellä.</translation></message>
     <message><source>%1 is just being opened. Saving over it would replace its saved work. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 on juuri avautumassa. Sen päälle tallentaminen korvaisi sen tallennetun työn. Tallenna työsi toisella nimellä.</translation></message>
+    <message><source>MoTrack corrected the frame times of this video.</source><translation type="unfinished"></translation></message>
+    <message><source>The file gives the times at which its frames are decoded, not those at which they are shown. These times are evenly spaced, so MoTrack gave them to the frames in the order in which they are shown.</source><translation type="unfinished"></translation></message>
+    <message><source>MoTrack cannot use the frame times of this video.</source><translation type="unfinished"></translation></message>
+    <message><source>The times in the file go back or repeat, and nothing shows the right ones. Velocity and acceleration need a frame duration from the experiment instead.</source><translation type="unfinished"></translation></message>
+    <message><source>They go back or repeat, and nothing shows the right ones.</source><translation type="unfinished"></translation></message>
+    <message><source>MoTrack uses the times that are saved in the experiment.</source><translation type="unfinished"></translation></message>
+    <message><source>MoTrack uses the frame duration of the experiment.</source><translation type="unfinished"></translation></message>
+    <message><source>So MoTrack cannot show velocity and acceleration for this video.</source><translation type="unfinished"></translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>
