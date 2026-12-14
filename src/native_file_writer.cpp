@@ -848,6 +848,8 @@ class FileWriter
         case MediaFailure::None:
             return;
         case MediaFailure::Unreadable:
+        case MediaFailure::Paused: // The writer waits, so it never finds this.
+        case MediaFailure::Missing:
             fail(item, Failure::MediaUnreadable, "could not be read from its project file.");
         case MediaFailure::Damaged:
             fail(item, Failure::MediaDamaged, "is damaged in its project file.");
