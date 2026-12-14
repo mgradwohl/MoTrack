@@ -209,6 +209,7 @@ struct Recording
     std::unique_ptr<CaptureEncoder> encoder;
     QString path;
     FrameTimeField timeField = FrameTimeField::StartTime;
+    qint64 reserved = 0; // Bytes that are set aside to finish the recording.
     std::optional<CaptureClock> clock;
     std::optional<QSize> size;
     std::vector<microseconds> times;
@@ -395,7 +396,9 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
             if (*command == Shared::Command::Start && recording)
             {
                 static_cast<void>(recording->folder->writeState({.phase = RecordingPhase::Recording}));
-                if (recording->folder->makeReserve(RECORDING_RESERVE) == CaptureFolder::Reserve::Full)
+                const auto reserve = recording->folder->makeReserve(RECORDING_RESERVE);
+                recording->reserved = reserve == CaptureFolder::Reserve::Made ? RECORDING_RESERVE : 0;
+                if (reserve == CaptureFolder::Reserve::Full)
                 {
                     removeEmpty(*recording);
                     fail(QCoreApplication::translate("motrack::CapturePipeline", "The drive is full."));
@@ -488,7 +491,7 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
         {
             recording->spaceChecked = now;
             const auto free = shared.freeSpace(recording->path.section(u'/', 0, -2));
-            if (free >= 0 && free < LEAST_FREE_SPACE)
+            if (free >= 0 && free + recording->reserved < LEAST_FREE_SPACE)
                 finish(queueDropped, false, true);
         }
     }

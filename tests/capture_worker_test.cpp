@@ -268,6 +268,53 @@ TEST_F(CaptureWorker, ADriveThatCannotSetSpaceAsideStillRecords)
     EXPECT_EQ(phase(), RecordingPhase::Finished);
 }
 
+TEST_F(CaptureWorker, TheReserveCountsAsFreeSpace)
+{
+    QSignalSpy finished(m_Pipeline.get(), &CapturePipeline::recordingFinished);
+    std::atomic_int asked = 0;
+    m_Pipeline->setFreeSpace(
+        [&asked](const QString&)
+        {
+            ++asked;
+            return motrack::LEAST_FREE_SPACE - motrack::RECORDING_RESERVE;
+        });
+    m_Pipeline->setBeforeFrame(
+        [](qint64 frames)
+        {
+            if (frames == 2)
+                QThread::msleep(1'100); // It asks once a second.
+        });
+    record(5);
+    m_Pipeline->stopRecording();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !finished.isEmpty(); }));
+    const auto result = finished.front().front().value<motrack::CaptureResult>();
+    EXPECT_GT(asked, 0);
+    EXPECT_FALSE(result.driveFull);
+    EXPECT_EQ(result.frames, 5);
+}
+
+TEST_F(CaptureWorker, WithoutAReserveARecordingEndsEarlier)
+{
+    QSignalSpy finished(m_Pipeline.get(), &CapturePipeline::recordingFinished);
+    m_Calls.answer = [](const CallEvent& event)
+    {
+        return event.call == Call::Allocate ? std::optional(CallAnswer{.result = CallResult::NotSupported, .error = 1, .cause = {}})
+                                            : std::nullopt;
+    };
+    m_Pipeline->setFreeSpace([](const QString&) { return motrack::LEAST_FREE_SPACE - 1; });
+    m_Pipeline->setBeforeFrame(
+        [](qint64 frames)
+        {
+            if (frames == 2)
+                QThread::msleep(1'100); // It asks once a second.
+        });
+    record(5);
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !finished.isEmpty(); }));
+    const auto result = finished.front().front().value<motrack::CaptureResult>();
+    EXPECT_TRUE(result.driveFull);
+    EXPECT_EQ(result.frames, 3);
+}
+
 TEST_F(CaptureWorker, ARecordingEndsWhileThereIsStillSpace)
 {
     QSignalSpy finished(m_Pipeline.get(), &CapturePipeline::recordingFinished);
@@ -276,7 +323,7 @@ TEST_F(CaptureWorker, ARecordingEndsWhileThereIsStillSpace)
         [&asked](const QString& folder)
         {
             asked = folder;
-            return motrack::LEAST_FREE_SPACE - 1;
+            return motrack::LEAST_FREE_SPACE - motrack::RECORDING_RESERVE - 1;
         });
     m_Pipeline->setBeforeFrame(
         [](qint64 frames)

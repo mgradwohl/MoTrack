@@ -1255,6 +1255,14 @@
         <source>The drive where MoTrack records is almost full (%1 left). Make some space before you record.</source>
         <translation type="unfinished"></translation>
     </message>
+    <message>
+        <source>MoTrack cannot record, because the drive is almost full (%1 left). Make some space on the drive with this folder and try again: %2</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>There is very little space left on the drive where MoTrack records (%1). You can only make a short recording.</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 
 <context>

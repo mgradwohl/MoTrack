@@ -63,11 +63,11 @@ struct CaptureResult
 /// Space that is set aside to finish a recording if the drive gets full: for the frames that the encoder still holds (one for each
 /// of its few threads, and the current one) and for the index. Even 4K frames that hardly compress fit.
 constexpr qint64 RECORDING_RESERVE = qint64{64} << 20;
-/// A recording ends if less than this is free. Otherwise, the drive would get full for other programs too.
+/// No recording starts if less than this is free, and a running one ends. Otherwise, the drive would get full for other programs
+/// too. The reserve counts as free space, because it is deleted at the end.
 constexpr qint64 LEAST_FREE_SPACE = qint64{200} << 20;
-/// No recording starts below this. The reserve takes some of it, so about 36 MB are left for the movie, which a 4K camera
-/// can fill in seconds. The window warns about that.
-constexpr qint64 LEAST_SPACE_TO_START = qint64{300} << 20;
+/// Below this, the window says that a recording can only be short. It can still start: a school account may never have more.
+constexpr qint64 VERY_LITTLE_SPACE = qint64{300} << 20;
 
 /// Frame-interval statistics for the times of written frames, in order: the median interval, the
 /// longest one, and how many exceed 1.5 times the median. All zero with fewer than two frames.

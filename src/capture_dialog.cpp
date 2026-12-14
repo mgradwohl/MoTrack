@@ -437,10 +437,11 @@ void CaptureDialog::toggleRecording()
     const auto root = findRoot();
     if (root && root->place == RecordingPlace::Temporary && !noteWasShown)
         return; // The place has changed. The student reads the note first, and clicks again.
-    if (root && m_FreeSpace >= 0 && m_FreeSpace < LEAST_SPACE_TO_START)
+    if (root && m_FreeSpace >= 0 && m_FreeSpace < LEAST_FREE_SPACE)
     {
-        m_Status->setText(tr("MoTrack cannot record, because the drive is almost full (%1 left). Make some space and try again.")
-                              .arg(QLocale().formattedDataSize(m_FreeSpace)));
+        m_Status->setText(tr("MoTrack cannot record, because the drive is almost full (%1 left). Make some space on the drive with this "
+                             "folder and try again: %2")
+                              .arg(QLocale().formattedDataSize(m_FreeSpace), QDir::toNativeSeparators(root->folder.path())));
         return;
     }
     auto folder = root ? LockedRecording::create(*root) : std::unexpected(FolderProblem::Failed);
@@ -1043,9 +1044,11 @@ std::optional<RecordingRoot> CaptureDialog::findRoot()
     m_FreeSpace = root && m_Bases.freeSpace ? m_Bases.freeSpace(root->folder.path()) : -1;
     constexpr qint64 LITTLE = qint64{1} << 30;
     m_SpaceNote->setVisible(m_FreeSpace >= 0 && m_FreeSpace < LITTLE);
-    const auto note = m_FreeSpace < LEAST_SPACE_TO_START
-                          ? tr("The drive where MoTrack records is almost full (%1 left). Make some space before you record.")
-                          : tr("There is little space left on the drive where MoTrack records (%1). A long recording may end early.");
+    const auto note =
+        m_FreeSpace < LEAST_FREE_SPACE ? tr("The drive where MoTrack records is almost full (%1 left). Make some space before you record.")
+        : m_FreeSpace < VERY_LITTLE_SPACE
+            ? tr("There is very little space left on the drive where MoTrack records (%1). You can only make a short recording.")
+            : tr("There is little space left on the drive where MoTrack records (%1). A long recording may end early.");
     m_SpaceNote->setText(note.arg(QLocale().formattedDataSize(std::max<qint64>(m_FreeSpace, 0))));
     return root ? std::optional(std::move(*root)) : std::nullopt;
 }

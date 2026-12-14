@@ -102,10 +102,11 @@ from a newer version, or, without a lock file and a finished state, until it has
 An unfinished movie usually cannot be opened, so MoTrack finishes it while there is still space
 ([#475](https://github.com/mgradwohl/MoTrack/issues/475)):
 
-- **Before a recording:** below 1 GB of free space, the window says that a long recording may end early. Below 300 MB, no recording
-  starts.
-- **During a recording,** MoTrack checks the free space about once a second, and ends the recording below 200 MB. The window says why.
-  The recording is finished and saved as usual, with every frame recorded up to then.
+- **Before a recording:** below 1 GB of free space, the window says that a long recording may end early, and below 300 MB, that only a
+  short one is possible. Below 200 MB, no recording starts, and the window names the folder and the free space.
+- **During a recording,** MoTrack checks the free space about once a second, and ends the recording below 200 MB. The reserve (see
+  below) counts as free space. The window says why. The recording is finished and saved as usual, with every frame recorded up to
+  then.
 - **If the drive gets full anyway,** for example because of a quota or another program, MoTrack uses its reserve: 64 MB that it sets
   aside in the recording's folder before the first frame. When a write fails, it deletes the reserve, writes the same data again and
   finishes the movie. The reserve has to hold the few frames that are still being encoded, and the index with about 12 bytes for each
