@@ -74,7 +74,8 @@ For every "Supported" row the tests check:
   and in the stamped program stream, no seek lands on a frame the reader can show. In the H.264 transport
   stream only the seeks to its two key frames land. Where a seek does not land, the movie worker's code decodes
   from the first frame instead, which this test does not cover
-  ([#434](https://github.com/mgradwohl/MoTrack/issues/434) is about its cost).
+  ([#434](https://github.com/mgradwohl/MoTrack/issues/434) is about its cost);
+- that [no seek leads to a picture that is not in the movie](#after-a-seek).
 
 Three rows have a last frame without a timestamp of its own: the AVI with B-frames, and the two program
 streams that are a single pack whose one PES packet holds all eight pictures, so that only the first picture is
@@ -252,6 +253,26 @@ to each frame of the whole movie. `NeverShowsAWrongFrame*` cuts every clip at 16
 by the index. In both, every frame must be equal to the same frame of the whole movie. No program stream with
 repeated fields is tested. Only `DecideEnd.*` tests the longer gap after a frame with repeated fields: in a
 transport stream, its duration already includes them.
+
+## After a seek
+
+**After a seek, the reader returns nothing until a key frame was decoded**
+([#455](https://github.com/mgradwohl/MoTrack/issues/455)). A seek can start at a frame that needs an earlier one. Some
+decoders, such as the one for MPEG-4 Part 2, then use a grey picture instead, and return what they make of it with the right
+time and without an error. Marks and measurements would be made on a picture that is not in the movie.
+
+- **The decoder says what a key frame is.** A few never do, for example those for Sorenson Video 1, Apple Video, QuickTime
+  Animation and Microsoft Video 1. For them, the container's mark counts, unless the decoder says that the frame needed
+  another one.
+- **In a transport stream, the container's mark does not count.** To find a time there, FFmpeg marks every packet.
+- **If the wanted frame does not come,** the movie worker reads from the first frame. That is right but slower
+  ([#434](https://github.com/mgradwohl/MoTrack/issues/434)). In transport streams with MPEG-4 Part 2, this is now so for most
+  frames. Before, most seeks there led to a wrong picture.
+
+Tests: `MediaMatrix.ASeekNeverLeadsToAPictureThatIsNotInTheMovie` seeks to every frame of movies in eight containers, with and
+without B-frames, and `MovieWorkerSeek.*` steps back through a transport stream with the movie worker. FFmpeg cannot make movies
+for every decoder that MoTrack reads. Not tested like this are, for example, VC-1, Sorenson Video 3, Indeo, VP8, VP9 and AV1.
+H.264 and HEVC are only tested with the short clips of the matrix.
 
 ## When a movie's file cannot be read
 

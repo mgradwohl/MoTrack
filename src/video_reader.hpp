@@ -172,7 +172,8 @@ class VideoReader
     VideoReader(const VideoReader&) = delete;
     VideoReader& operator=(const VideoReader&) = delete;
 
-    /// Seeks to a keyframe at or before the timestamp and resets decode ordinals.
+    /// Seeks to a keyframe at or before the timestamp and resets decode ordinals. Until a key frame was decoded, no frame is
+    /// returned, because it may not be in the movie (#455). So the wanted frame may not come.
     [[nodiscard]] bool seekTo(std::chrono::nanoseconds time);
     /// Returns the next frame, or an empty value once the decoder has drained.
     [[nodiscard]] std::optional<MovieFrame> readNext();

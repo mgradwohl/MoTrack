@@ -42,6 +42,7 @@ extern "C" {
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -228,6 +229,8 @@ struct Recipe
     bool bottomUp = false;
     const char* encoderOptions = "";
     const char* muxerOptions = "";
+    /// The container marks every frame as a key frame, as a faulty program may write it. For tests only, not for a clip.
+    bool everyFrameMarked = false;
     /// Every frame shows frame 0's picture, as in a recording of a still scene. For tests only, not for a clip.
     bool still = false;
     /// Every frame is given the first one's duration, whatever its ticks say. For tests only, not for a clip.
@@ -1032,6 +1035,8 @@ std::optional<QByteArray> generate(const Recipe& recipe)
     {
         auto& packet = *packets.at(position);
         packet.dts = static_cast<std::int64_t>(position) - delay;
+        if (recipe.everyFrameMarked)
+            packet.flags |= AV_PKT_FLAG_KEY;
         generatorLog() += " " + std::to_string(packet.pts) + ((packet.flags & AV_PKT_FLAG_KEY) != 0 ? "K" : "");
         muxer.write(packet);
     }
@@ -2059,6 +2064,128 @@ TEST(MediaMatrix, AFrameFoundBySeekingToItsTimeIsThatFrame)
             EXPECT_TRUE(seekLands(clip, 0)) << clip.file;
         }
     }
+}
+
+/// How a complete movie answers when every frame is sought as the movie worker does (#455).
+struct SeekResults
+{
+    int right = 0;
+    int wrong = 0;
+    int none = 0;
+    /// The first frame was found by a seek.
+    bool first = false;
+};
+
+SeekResults seekToEveryFrame(const QString& path)
+{
+    std::vector<motrack::MovieFrame> whole;
+    motrack::VideoReader reference(path);
+    while (auto frame = reference.readNext())
+        whole.push_back(std::move(*frame));
+    SeekResults results;
+    for (const auto& wanted : whole)
+    {
+        const auto& time = wanted.presentationTime;
+        if (!time)
+            continue;
+        motrack::VideoReader reader(path);
+        std::optional<motrack::MovieFrame> found;
+        if (reader.seekTo(*time))
+        {
+            do
+                found = reader.readNext();
+            while (found && found->presentationTime && *found->presentationTime < *time);
+        }
+        if (!found || found->presentationTime != time)
+            ++results.none;
+        else if (found->image == wanted.image)
+        {
+            ++results.right;
+            results.first = results.first || &wanted == &whole.front();
+        }
+        else
+            ++results.wrong;
+    }
+    return results;
+}
+
+// After a seek, some decoders replace a frame that they did not read with a grey one, and show what they make of it
+// with the right time (#455). The matrix clips test the decoders that never mark a key frame, such as qtrle and rpza.
+TEST(MediaMatrix, ASeekNeverLeadsToAPictureThatIsNotInTheMovie)
+{
+    struct Format
+    {
+        const char* muxer;
+        std::vector<const char*> encoders;
+    };
+    const std::vector<Format> formats{
+        {.muxer = "mpegts", .encoders = {"mpeg4", "mpeg2video", "mpeg1video"}},
+        {.muxer = "vob", .encoders = {"mpeg2video", "mpeg1video", "mpeg4"}},
+        {.muxer = "avi", .encoders = {"mpeg4", "msmpeg4v2", "msmpeg4", "wmv1", "wmv2", "mpeg2video", "h263p", "flv"}},
+        {.muxer = "asf", .encoders = {"wmv1", "wmv2", "msmpeg4", "mpeg4"}},
+        {.muxer = "matroska", .encoders = {"mpeg4", "mpeg2video", "mpeg1video", "msmpeg4"}},
+        {.muxer = "mp4", .encoders = {"mpeg4", "mpeg2video", "mpeg1video"}},
+        {.muxer = "mov", .encoders = {"mpeg4", "mpeg2video", "h263p", "svq1"}},
+        {.muxer = "flv", .encoders = {"flv"}},
+    };
+    const QTemporaryDir directory;
+    int right = 0;
+    for (const auto& format : formats)
+        for (const auto* encoder : format.encoders)
+            for (const int bFrames : {0, 2})
+                for (const auto& [frames, keyInterval] : {std::pair{8, 8}, std::pair{40, 15}, std::pair{31, 10}})
+                {
+                    const bool hasBFrames = std::string_view(encoder) == "mpeg4" || std::string_view(encoder).starts_with("mpeg");
+                    if (bFrames > 0 && !hasBFrames)
+                        continue;
+                    const auto name = std::format("{} {} B{} {}/{}", format.muxer, encoder, bFrames, frames, keyInterval);
+                    SCOPED_TRACE(name);
+                    const auto movie = generate({.file = "movie",
+                                                 .muxer = format.muxer,
+                                                 .encoder = encoder,
+                                                 .format = std::string_view(encoder) == "svq1" ? AV_PIX_FMT_YUV410P : AV_PIX_FMT_YUV420P,
+                                                 .rate = {.num = 30, .den = 1},
+                                                 .timeBase = {.num = 1, .den = 30},
+                                                 .ticks = every(1, frames),
+                                                 .bFrames = bFrames,
+                                                 .keyInterval = keyInterval});
+                    ASSERT_TRUE(movie);
+                    const auto results = seekToEveryFrame(writeFile(directory, "movie", *movie));
+                    EXPECT_EQ(results.wrong, 0);
+                    // Most seeks have to work, or stepping back through a long movie gets slow. A transport stream is #434.
+                    if (std::string_view(format.muxer) != "mpegts")
+                    {
+                        EXPECT_TRUE(results.first);
+                        EXPECT_GE(results.right, 2 * frames / 3);
+                    }
+                    right += results.right;
+                }
+    EXPECT_GT(right, 0);
+}
+
+// The decoder knows better which frames need another one.
+TEST(MediaMatrix, ASeekIsRightAlsoIfTheContainerMarksEveryFrameAsAKeyFrame)
+{
+    const QTemporaryDir directory;
+    for (const auto* muxer : {"avi", "mov", "matroska"})
+        for (const int bFrames : {0, 2})
+        {
+            SCOPED_TRACE(testing::Message() << muxer << " B" << bFrames);
+            const auto movie = generate({.file = "movie",
+                                         .muxer = muxer,
+                                         .encoder = "mpeg4",
+                                         .format = AV_PIX_FMT_YUV420P,
+                                         .timeBase = {.num = 1, .den = 25},
+                                         .ticks = every(1, 31),
+                                         .bFrames = bFrames,
+                                         .keyInterval = 10,
+                                         .everyFrameMarked = true});
+            ASSERT_TRUE(movie);
+            const auto results = seekToEveryFrame(writeFile(directory, "movie", *movie));
+            EXPECT_EQ(results.wrong, 0);
+            if (bFrames == 0) // Otherwise, a seek in the AVI movie leads past the key frame.
+                EXPECT_TRUE(results.first);
+        }
 }
 
 // The movie worker seeks from wherever it has read to. The reader keeps the newest packet back until it has read

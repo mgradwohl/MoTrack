@@ -1364,6 +1364,11 @@ struct VideoReader::Impl
                 lastKey = packet->pos;
             }
             packet->opaque = std::bit_cast<void*>(static_cast<std::uintptr_t>(++packetsRead));
+            // To find a time in a transport stream, FFmpeg marks every packet as a key frame, so its marks mean nothing.
+            if (needsKeyFrame && !isTransportStream && (packet->flags & AV_PKT_FLAG_KEY) != 0)
+            {
+                markedPackets.push_back(packetsRead);
+            }
             std::swap(packet, newest);
             if (std::exchange(hasNewest, true))
             {
@@ -1576,6 +1581,48 @@ struct VideoReader::Impl
                 .repeatedFields = frame.repeat_pict};
     }
 
+    /// Whether a frame needed no other one, so that it is right also after a seek (#455).
+    [[nodiscard]] bool isKeyFrame(const AVFrame& frame) const
+    {
+        const auto* descriptor = avcodec_descriptor_get(codec->codec_id);
+        if ((frame.flags & AV_FRAME_FLAG_KEY) != 0 || (descriptor != nullptr && (descriptor->props & AV_CODEC_PROP_INTRA_ONLY) != 0))
+        {
+            return true;
+        }
+        // Some decoders, such as those for Sorenson Video 1 and QuickTime Animation, never say it. The container's mark counts
+        // unless the decoder says that the frame needed another one.
+        const bool mayBe = frame.pict_type == AV_PICTURE_TYPE_NONE || frame.pict_type == AV_PICTURE_TYPE_I;
+        return mayBe && std::ranges::contains(markedPackets, std::bit_cast<std::uintptr_t>(frame.opaque));
+    }
+
+    /// The next frame in the order in which they are shown, or nothing at the end. It is valid until the next call.
+    const AVFrame* nextDecoded()
+    {
+        // Not even the frames that the decoder already holds are returned after a failed read.
+        requireReadable();
+        while (!ended)
+        {
+            if (receiveFrame())
+            {
+                // From here on, a file that grows is a read error: opening the movie again would start at its beginning.
+                positioned = true;
+                return decoded.get();
+            }
+            if (!sendNextPacket())
+            {
+                readEnd();
+            }
+        }
+        if (endFrames.empty())
+        {
+            return nullptr;
+        }
+        decoded = std::move(endFrames.front());
+        endFrames.pop_front();
+        positioned = true;
+        return decoded.get();
+    }
+
     MovieFrame takeFrame(const AVFrame& frame, bool convertPixels)
     {
         std::optional<std::chrono::nanoseconds> time;
@@ -1605,6 +1652,8 @@ struct VideoReader::Impl
     std::unique_ptr<AVPacket, FreePacket> newest{av_packet_alloc()};
     /// How many video packets were read since the movie was opened. A packet's number is its AVPacket::opaque.
     std::uint64_t packetsRead = 0;
+    /// The numbers of the packets that the container marked as key frames since the last seek, while `needsKeyFrame`.
+    std::vector<std::uint64_t> markedPackets;
     /// Where the last video packet with a key frame was in the file, or -1.
     std::int64_t lastKey = -1;
     /// Where the container check started; see `containerEnd`.
@@ -1631,6 +1680,8 @@ struct VideoReader::Impl
     /// The packet sent last was marked as corrupt.
     bool lastSentMarked = false;
     bool afterSeek = false;
+    /// No key frame was decoded since the last seek, so what the decoder returns may not be in the movie (#455).
+    bool needsKeyFrame = false;
     /// The demuxer reached the end of the file. What is left to show is in `endFrames`.
     bool ended = false;
     VideoOrientation mode;
@@ -1776,6 +1827,8 @@ bool VideoReader::seekTo(std::chrono::nanoseconds time)
     m_Impl->lastSentMarked = false;
     m_Impl->lastShown.reset();
     m_Impl->afterSeek = true;
+    m_Impl->needsKeyFrame = true;
+    m_Impl->markedPackets.clear();
     m_Impl->ended = false;
     m_Impl->endFrames.clear();
     m_Impl->cut.reset();
@@ -1831,29 +1884,22 @@ std::optional<MovieFrame> VideoReader::readFrame(bool convertPixels)
 
 std::optional<MovieFrame> VideoReader::decodeNext(bool convertPixels)
 {
-    // Not even the frames that the decoder already holds are returned after a failed read.
-    m_Impl->requireReadable();
-    while (!m_Impl->ended)
+    for (;;)
     {
-        if (m_Impl->receiveFrame())
+        const auto* frame = m_Impl->nextDecoded();
+        if (frame == nullptr)
         {
-            // From here on, a file that grows is a read error: opening the movie again would start at its beginning.
-            m_Impl->positioned = true;
-            return m_Impl->takeFrame(*m_Impl->decoded, convertPixels);
+            return std::nullopt;
         }
-        if (!m_Impl->sendNextPacket())
+        if (!m_Impl->needsKeyFrame || m_Impl->isKeyFrame(*frame))
         {
-            m_Impl->readEnd();
+            m_Impl->needsKeyFrame = false;
+            return m_Impl->takeFrame(*frame, convertPixels);
         }
+        // Its time still counts for the frames after it.
+        static_cast<void>(m_Impl->takeFrame(*frame, false));
+        m_Impl->nextOrdinal = 0;
     }
-    if (m_Impl->endFrames.empty())
-    {
-        return std::nullopt;
-    }
-    const auto frame = std::move(m_Impl->endFrames.front());
-    m_Impl->endFrames.pop_front();
-    m_Impl->positioned = true;
-    return m_Impl->takeFrame(*frame, convertPixels);
 }
 
 std::shared_ptr<const MovieTimeline> retainMovieTimeline(const QString& path, VideoOrientation orientation, MovieIndex& index)

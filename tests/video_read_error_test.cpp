@@ -779,6 +779,36 @@ TEST(MovieReadErrorGrowth, ASeekInAnAsfMovieThatHasGrownGivesTheRightPictures)
     }
 }
 
+/// After a seek in a transport stream, the MPEG-4 decoder made pictures from a grey one and reported nothing (#455).
+TEST(MovieWorkerSeek, SteppingBackThroughATransportStreamShowsItsOwnPictures)
+{
+    const QTemporaryDir directory;
+    const auto path = directory.filePath("movie.ts");
+    for (const int bFrames : {0, 2})
+    {
+        SCOPED_TRACE(bFrames);
+        ASSERT_NO_THROW(writeMovie(path, {"TransportMpeg4", "mpegts", "mpeg4", bFrames}));
+        VideoReader reader(path);
+        const auto whole = readAll(reader);
+        ASSERT_EQ(whole.size(), static_cast<std::size_t>(FRAMES));
+        motrack::MovieWorker worker(0);
+        motrack::MovieFrameRequest request{.token = {.document = QUuid::createUuid(),
+                                                     .kind = motrack::WorkspaceJob::Frame,
+                                                     .cancelled = std::make_shared<std::atomic_bool>(false)},
+                                           .media = QUuid::createUuid(),
+                                           .path = path,
+                                           .orientation = VideoOrientation::Display,
+                                           .archive = {}};
+        for (int frame = FRAMES - 1; frame >= 0; --frame)
+        {
+            const auto& expected = whole[static_cast<std::size_t>(frame)];
+            request.frame = frame;
+            request.timestamp = expected.presentationTime;
+            EXPECT_EQ(worker.readFrame(request).image, expected.image) << frame;
+        }
+    }
+}
+
 /// The window's worker keeps its reader. It shows the right picture or none, and the right one again after that.
 TEST(MovieReadErrorGrowth, TheWorkerShowsTheRightPictureOrNoneInAnAsfMovieThatGrows)
 {
