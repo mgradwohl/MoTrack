@@ -20,8 +20,9 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
 
-# tools/, for corpus_library: python -I leaves the script's directory off sys.path.
+# tools/, for dev_sdk and corpus_library: python -I leaves the script's directory off sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dev_sdk  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -167,6 +168,11 @@ def fetch_file(path, artifact):
         verify_file(path, artifact)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
+    # One server that does not answer for a moment must not fail a CI job.
+    dev_sdk.with_retries(artifact["url"], lambda: download_file(path, artifact))
+
+
+def download_file(path, artifact):
     pending = None
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", suffix=".part", delete=False) as output:
@@ -181,6 +187,11 @@ def fetch_file(path, artifact):
                     if remaining < 0:
                         raise ValueError("Corpus download exceeds its pinned size")
                     output.write(block)
+                # Reading in blocks, http.client ends a body that the server cut short as if it were complete.
+                received = artifact["bytes"] - remaining
+                expected = response.headers.get("Content-Length")
+                if expected is not None and received < int(expected):
+                    raise ConnectionError(f"received {received} of {expected} bytes")
         verify_file(pending, artifact)
         pending.replace(path)
     finally:
