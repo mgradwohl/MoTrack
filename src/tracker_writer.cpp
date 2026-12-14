@@ -23,7 +23,6 @@
 #include <string>
 #include <unordered_set>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace motrack
@@ -39,34 +38,9 @@ void require(bool valid)
     }
 }
 
-std::atomic<detail::CompositionObserver> observer{nullptr};
-
-/// Runs a composition and returns its export, or the refusal it threw.
-template <typename Compose> detail::CompositionOutcome outcomeOf(const Compose& compose)
-{
-    try
-    {
-        return compose();
-    }
-    catch (const ProjectError& error)
-    {
-        return detail::CompositionRefusal{.message = error.what()};
-    }
-}
-
-/// The export of an outcome, or its refusal thrown again.
-std::string exported(detail::CompositionOutcome outcome)
-{
-    if (const auto* refusal = std::get_if<detail::CompositionRefusal>(&outcome))
-    {
-        throw ProjectError(refusal->message);
-    }
-    return std::get<std::string>(std::move(outcome));
-}
-
-/// The production composition of a typed document (B2.4b): the descriptor composition. `source` is the document's
-/// source view with the bindings its owner kept, which only B1's composition reads.
-std::string composeProduction(const model::TrackerDocument& document, const TrackerSource& source, const ExportMedia& media)
+/// The export of a typed document: the descriptor composition. `source` is the document's source view with the bindings
+/// its owner kept, which only B1's composition reads.
+std::string renderTrackerDocumentImpl(const model::TrackerDocument& document, const TrackerSource& source, const ExportMedia& media)
 {
     if (document.associations() != model::Associations::Known)
     {
@@ -77,36 +51,6 @@ std::string composeProduction(const model::TrackerDocument& document, const Trac
         throw ProjectError("Tracker export requires original object associations.");
     }
     return composeTrackerExport(document, media);
-}
-
-/// Production export: the descriptor composition of the typed document. Under an installed observer (tests and the
-/// corpus probe) B1's composition of the document's legacy view is composed as well and the two are reported.
-std::string renderTrackerDocumentImpl(const model::TrackerDocument& document, const TrackerSource& source, const ExportMedia& media)
-{
-    const auto report = observer.load();
-    if (!report)
-    {
-        return composeProduction(document, source, media);
-    }
-    auto descriptor = outcomeOf([&] { return composeProduction(document, source, media); });
-    report({.legacy = outcomeOf([&] { return detail::composeLegacyExport(legacyProject(document), source, media); }),
-            .descriptor = descriptor});
-    return exported(std::move(descriptor));
-}
-
-/// B1's composition of a reduced model, which only tests reach (B3 deletes it). Under an installed observer the
-/// descriptor composition of the typed document the model converts to is composed as well and the two are reported.
-std::string renderTrackerProjectImpl(const LegacyProject& project, const TrackerSource& source)
-{
-    const ExportMedia media{};
-    const auto report = observer.load();
-    if (!report)
-    {
-        return detail::composeLegacyExport(project, source, media);
-    }
-    auto legacy = outcomeOf([&] { return detail::composeLegacyExport(project, source, media); });
-    report(detail::compareWithDescriptorComposition(project, source, media, legacy));
-    return exported(std::move(legacy));
 }
 
 void writeXml(const QString& path, const std::string& xml)
@@ -133,19 +77,9 @@ void requireLocalReference(const std::string& reference)
 
 } // namespace
 
-void detail::setCompositionObserver(CompositionObserver installed) noexcept
-{
-    observer.store(installed);
-}
-
-detail::CompositionObserver detail::compositionObserver() noexcept
-{
-    return observer.load();
-}
-
 std::string renderTrackerProject(const LegacyProject& project, const TrackerSource& source)
 {
-    return renderTrackerProjectImpl(project, source);
+    return detail::composeLegacyExport(project, source, {});
 }
 
 void writeTrackerProject(const QString& path, const LegacyProject& project, const TrackerSource& source)

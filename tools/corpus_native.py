@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import shutil
 import tempfile
+import xml.dom.minidom as minidom
 import zipfile
 
 import corpus
@@ -83,12 +84,12 @@ def edited_expectation(case, edit):
     if edit == UNEDITED:
         return original, case
     if edit == "mass":
-        return corpus.mass_roundtrip_expected(case), case
+        return corpus.mass_edit_expected(case), case
     if edit in {"marks", "empty-marks", "first-mark"}:
         # corpus.py states "first-mark" for Tracker's own file; here the project comes from the original one.
-        return {**corpus.mark_roundtrip_expected(case, edit), "source_version": original["source_version"]}, case
+        return {**corpus.mark_edit_expected(case, edit), "source_version": original["source_version"]}, case
     if edit in {"vectors", "empty-vectors", "first-vector"}:
-        expected = corpus.vector_roundtrip_expected(case, edit)
+        expected = corpus.vector_edit_expected(case, edit)
         return {**expected, **{key: original[key] for key in ("length_unit", "mass_unit", "time_unit")}}, case
     if edit in {"snap-origin", "snap-vector"}:
         # Tracker would move these tails to the origin and to vector A's tip. MoTrack keeps what the user marked.
@@ -96,41 +97,41 @@ def edited_expectation(case, edit):
         sample["tail"] = [321.0, 240.0] if edit == "snap-origin" else [14.0, 16.0]
         return original, case
     if edit in {"clip", "clip-boundary"}:
-        return {**corpus.clip_roundtrip_expected(case, edit == "clip-boundary"), "vectors": original["vectors"]}, case
+        return corpus.clip_edit_expected(case, edit == "clip-boundary"), case
     if edit in {"clip-timing", "clip-timing-range"}:
         timing = corpus.clip_timing_expected(edit == "clip-timing-range")
-        return (corpus.clip_timing_roundtrip_expected(case, edit == "clip-timing-range"),
+        return (corpus.clip_timing_edit_expected(case, edit == "clip-timing-range"),
                 {**case, "session_time_samples": timing["time_samples"], "session_frame_duration_ms": timing["frame_duration_ms"]})
     if edit == "keyed-calibration":
-        return (corpus.keyed_calibration_roundtrip_expected(case),
+        return (corpus.keyed_calibration_edit_expected(case),
                 {**case, "session_calibration": corpus.keyed_calibration_expected(True)})
     if edit == "mixed-calibration":
-        return (corpus.mixed_calibration_roundtrip_expected(case),
+        return (corpus.mixed_calibration_edit_expected(case),
                 {**case, "session_calibration": corpus.mixed_calibration_expected(case, True, normalized=False)})
-    simple = {"mass-unit": corpus.mass_unit_roundtrip_expected, "time-unit": corpus.time_unit_roundtrip_expected,
-              "length-unit": corpus.length_unit_roundtrip_expected, "calibration": corpus.calibration_roundtrip_expected,
-              "media": corpus.linked_media_roundtrip_expected}
+    simple = {"mass-unit": corpus.mass_unit_edit_expected, "time-unit": corpus.time_unit_edit_expected,
+              "length-unit": corpus.length_unit_edit_expected, "calibration": corpus.calibration_edit_expected,
+              "media": corpus.linked_media_edit_expected}
     if edit in simple:
         return simple[edit](case), case
     if edit in corpus.RENAME_MODES:
-        return corpus.rename_roundtrip_expected(case, edit)
+        return corpus.rename_edit_expected(case, edit)
     if edit.startswith("create-"):
-        create = corpus.create_mass_roundtrip_expected if edit.endswith("-mass") else corpus.create_vector_roundtrip_expected
+        create = corpus.create_mass_edit_expected if edit.endswith("-mass") else corpus.create_vector_edit_expected
         return create(case, edit.startswith("create-empty-"))
     if edit.startswith("delete-"):
-        return corpus.deletion_roundtrip_expected(case, edit)
+        return corpus.deletion_edit_expected(case, edit)
     if edit in {"media-clip", "media-clip-single"}:
         return corpus.linked_media_clip_expected(case, edit == "media-clip-single")
     if edit == "media-calibration":
         return corpus.linked_movie_calibration_expected(case)
     if edit == "media-keyed-calibration":
-        expected, edited = corpus.keyed_movie_roundtrip_expected(case)
+        expected, edited = corpus.keyed_movie_edit_expected(case)
         return expected, {**edited, "session_calibration": corpus.keyed_movie_calibration(case, True, normalized=False)}
     if edit == "media-vectors-keyed-calibration":
-        expected, edited = corpus.media_vector_roundtrip_expected(case, "keyed-calibration")
+        expected, edited = corpus.media_vector_edit_expected(case, "keyed-calibration")
         return expected, {**edited, "session_calibration": corpus.keyed_vector_calibration(case, True, normalized=False)}
-    for prefix, expectation in (("movie-tracks-", corpus.movie_tracks_roundtrip_expected),
-                                ("media-vectors-", corpus.media_vector_roundtrip_expected)):
+    for prefix, expectation in (("movie-tracks-", corpus.movie_tracks_edit_expected),
+                                ("media-vectors-", corpus.media_vector_edit_expected)):
         if edit.startswith(prefix):
             return expectation(case, edit.removeprefix(prefix))
     raise ValueError(f"{case['id']}: no expected values for the edit {edit}")
@@ -309,7 +310,7 @@ def check_members(documents, members, edit, digests, archive, *, alone, toleranc
             own = ("media" if edit.startswith("archive-group") else edit) if first else UNEDITED
             check_document(document, case, own, tolerance, where)
         else:
-            expected = corpus.secondary_archive_roundtrip_expected(case)
+            expected = corpus.secondary_archive_edit_expected(case)
             corpus.compare(expected, document["project"], tolerance, where + ".project")
             corpus.compare(EDITED_KEY_FRAMES[edit], document["key_frames"], tolerance, where + ".key_frames")
 
@@ -383,7 +384,7 @@ def original_selected_track(case, cache):
         return case["session_selected_track"]
     if "session_names" in case:
         return case["session_names"]["selected_track"]
-    with corpus.minidom.parse(str(source_path(case, cache))) as document:
+    with minidom.parse(str(source_path(case, cache))) as document:
         names = ["".join(part.data for part in node.childNodes) for node in document.documentElement.childNodes
                  if node.nodeName == "property" and node.getAttribute("name") == "selectedtrack"]
     return names[-1] if names else None
