@@ -682,7 +682,9 @@ TEST(WorkspaceSetSaving, AnUnclearSaveStaysUnsavedUntilALaterOne)
         if (event.call == Call::Rename && event.path == saving.path)
         {
             QFile::remove(saving.path);
-            writeAll(saving.path, "Something else.");
+            // Not writeAll: on Windows the save still has the file open, so this can fail.
+            QFile other(saving.path);
+            std::ignore = other.open(QIODevice::WriteOnly) && other.write("Something else.") > 0;
         }
     };
     const auto report = saving.write(request, saving.path);
