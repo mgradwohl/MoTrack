@@ -313,16 +313,26 @@ class MovieIndexBuilder
 
     /// Adds the next frame. Only its times are used.
     void add(const MovieFrame& frame);
-    /// Ends the movie and returns its index. Call it once, after the last frame.
-    [[nodiscard]] MovieIndex finish();
+    /// Ends the movie and returns its index. Call it once, after the last frame. `packetsWithIncreasingTimes`: see
+    /// VideoReader, for the whole movie, or 0 if it was cut short.
+    [[nodiscard]] MovieIndex finish(std::uint64_t packetsWithIncreasingTimes = 0);
 
   private:
     /// Once a frame has no time, the complete series ends and knownTimes takes over the times found so far.
     void endCompleteSeries();
     /// Makes the derived times directly before the next frame unknown.
     void withdrawDerivedRun();
+    void clearTimes();
+    /// Gives the stored times to the frames in the order in which they are shown, if that is certainly right (#460).
+    [[nodiscard]] bool reorderStoredTimes();
 
     MovieIndex m_Index;
+    /// The stored time of each frame, while every frame has one.
+    std::vector<std::int64_t> m_Stored;
+    bool m_AllStored = true;
+    std::optional<std::int64_t> m_LastStored;
+    /// A frame's stored time is not later than that of the last frame before it that has one, or FFmpeg changed it.
+    bool m_StoredContradict = false;
     FrameTimeBase m_TimeBase;
     science::TimestampPrecision m_Precision;
     std::optional<double> m_Start;

@@ -35,6 +35,9 @@ struct MovieFrame
     /// This frame's own timestamp is not known to be where the derived times directly before it end, so nothing
     /// confirms them. readNext() has already returned them; buildMovieIndex() withdraws them.
     bool contradictsDerived = false;
+    /// The presentation time that the file stores for this frame, in the same ticks, or nothing. FFmpeg can give
+    /// presentationTicks another value if the stored times look wrong (#460).
+    std::optional<std::int64_t> storedTicks = {};
     QImage image;
 };
 
@@ -136,7 +139,8 @@ struct MovieIndex
     /// Seconds from the first frame, one for every frame and strictly increasing. Empty when a frame has no time
     /// or the times do not increase: a document has a time for every frame or for none.
     std::vector<double> frameTimes;
-    /// The absolute timestamps behind frameTimes, for seeking; empty when frameTimes are.
+    /// The absolute timestamps behind frameTimes, for seeking; empty when frameTimes are, and for StoredTimes::Reordered: a
+    /// reader does not return those times, so a frame can only be found by counting from the start.
     std::vector<std::chrono::nanoseconds> presentationTimes;
     /// The video stream's time base, to which frameTimes were quantized before rescaling to nanoseconds, with the
     /// precision inferred from the timestamps themselves (#335). Known exactly when frameTimes are.
@@ -152,6 +156,7 @@ struct MovieIndex
     /// Set when the end of the movie is not whole (#415), usually because the file was cut short. If it is not
     /// set, the file can still have been cut short: some cuts leave no trace (docs/media-formats.md).
     std::optional<MovieCut> cut;
+    StoredTimes storedTimes = StoredTimes::Used;
 };
 
 /// Decodes a local movie in presentation order, from a file of its own or from inside a project file. Each reader belongs
@@ -193,6 +198,9 @@ class VideoReader
     /// Set if the end of the movie is not whole (#415), once readNext() or skipNext() has returned nothing. A seek
     /// clears it.
     [[nodiscard]] std::optional<MovieCut> cut() const noexcept;
+    /// How many packets with a frame were read so far, if each has a later presentation time than the one stored before it, and
+    /// otherwise 0 (#460). If the frames are shown in another order than they are stored, these are the times of decoding.
+    [[nodiscard]] std::uint64_t packetsWithIncreasingTimes() const noexcept;
     /// Why every call now throws VideoReadError, for example after buildMovieIndex() returned an empty index.
     [[nodiscard]] MediaFailure failure() const noexcept;
 

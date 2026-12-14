@@ -206,6 +206,12 @@ struct Movie
     /// Writes a Matroska movie without an index.
     bool live = false;
     int keyInterval = 10;
+    /// Writes the decoding times as presentation times, as some programs do (#460).
+    bool onlyDecodingTimes = false;
+    /// Gives this frame the presentation time of the one shown before it (#463). 0 changes nothing.
+    int repeatedTime = 0;
+    /// With onlyDecodingTimes: decoding starts before 0, and the edit list of an MP4 file hides the frames before that.
+    bool decodingStartsBeforeZero = false;
 };
 
 inline std::ostream& operator<<(std::ostream& stream, const Movie& movie)
@@ -266,10 +272,21 @@ inline void writeMovie(const QString& path, const Movie& movie, int frames = FRA
     frame->width = codec->width;
     frame->height = codec->height;
     require(av_frame_get_buffer(frame.get(), 0) >= 0, "No frame buffer.");
+    std::optional<std::int64_t> firstDecoding;
     const auto drain = [&]
     {
         while (avcodec_receive_packet(codec.get(), packet.get()) >= 0)
         {
+            if (movie.repeatedTime > 0 && packet->pts == movie.repeatedTime)
+                --packet->pts;
+            if (movie.onlyDecodingTimes)
+            {
+                // With B-frames, decoding starts before 0. An MP4 file would leave out what is shown before 0.
+                firstDecoding = firstDecoding.value_or(packet->dts);
+                if (!movie.decodingStartsBeforeZero)
+                    packet->dts -= *firstDecoding;
+                packet->pts = packet->dts;
+            }
             av_packet_rescale_ts(packet.get(), codec->time_base, stream->time_base);
             packet->stream_index = stream->index;
             require(av_interleaved_write_frame(format.get(), packet.get()) >= 0, "A packet was not written.");

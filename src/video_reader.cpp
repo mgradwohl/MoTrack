@@ -1187,6 +1187,7 @@ struct VideoReader::Impl
         av_packet_unref(newest.get());
         hasNewest = false;
         packetsRead = 0;
+        timesIncreaseAsStored = true;
         lastSentMarked = false;
         lastShown.reset();
         lastKey = -1;
@@ -1374,6 +1375,9 @@ struct VideoReader::Impl
                 lastKey = packet->pos;
             }
             packet->opaque = std::bit_cast<void*>(static_cast<std::uintptr_t>(++packetsRead));
+            timesIncreaseAsStored =
+                timesIncreaseAsStored && packet->pts != AV_NOPTS_VALUE && (packetsRead == 1 || packet->pts > lastStored);
+            lastStored = packet->pts;
             if (soughtTime && (packet->flags & AV_PKT_FLAG_KEY) != 0)
             {
                 markedPackets.push_back(packetsRead);
@@ -1647,6 +1651,7 @@ struct VideoReader::Impl
                 .presentationTicks = stamp.ticks,
                 .timeDerived = stamp.derived,
                 .contradictsDerived = stamp.contradictsDerived,
+                .storedTicks = frame.pts != AV_NOPTS_VALUE ? std::optional(frame.pts) : std::nullopt,
                 .image = convertPixels ? convertFrame(frame) : QImage{}};
     }
 
@@ -1666,6 +1671,8 @@ struct VideoReader::Impl
     /// The time of the last seek, until a key frame was decoded. Until then, what the decoder returns may not be in the movie
     /// (#455).
     std::optional<std::chrono::nanoseconds> soughtTime;
+    /// The presentation time of the last packet read.
+    std::int64_t lastStored = 0;
     /// Where the last video packet with a key frame was in the file, or -1.
     std::int64_t lastKey = -1;
     /// Where the container check started; see `containerEnd`.
@@ -1691,6 +1698,8 @@ struct VideoReader::Impl
     bool hasNewest = false;
     /// The packet sent last was marked as corrupt.
     bool lastSentMarked = false;
+    /// The presentation time of each packet read so far is later than that of the one stored before it (#460).
+    bool timesIncreaseAsStored = true;
     bool afterSeek = false;
     /// The demuxer reached the end of the file. What is left to show is in `endFrames`.
     bool ended = false;
@@ -1854,6 +1863,11 @@ std::optional<MovieCut> VideoReader::cut() const noexcept
     return m_Impl->cut;
 }
 
+std::uint64_t VideoReader::packetsWithIncreasingTimes() const noexcept
+{
+    return m_Impl->timesIncreaseAsStored ? m_Impl->packetsRead : 0;
+}
+
 MediaFailure VideoReader::failure() const noexcept
 {
     return m_Impl->failure();
@@ -1926,7 +1940,8 @@ std::shared_ptr<const MovieTimeline> retainMovieTimeline(const QString& path, Vi
                                                                .displayOrientation = orientation == VideoOrientation::Display,
                                                                .frameCount = index.frameCount,
                                                                .presentationTimes = std::move(index.presentationTimes),
-                                                               .cut = index.cut});
+                                                               .cut = index.cut,
+                                                               .storedTimes = index.storedTimes});
 }
 
 bool matchesMovieTimeline(const MovieTimeline& timeline, const QString& path, VideoOrientation orientation)
@@ -1969,8 +1984,72 @@ void detail::MovieIndexBuilder::withdrawDerivedRun()
     m_DerivedRun = 0;
 }
 
+void detail::MovieIndexBuilder::clearTimes()
+{
+    m_DerivedRun = 0;
+    m_Index.frameTimes.clear();
+    m_Index.presentationTimes.clear();
+    m_Index.untimedFrames.clear();
+    m_Index.knownTimes.clear();
+    m_Index.derivedTimes = 0;
+}
+
+bool detail::MovieIndexBuilder::reorderStoredTimes()
+{
+    if (!m_AllStored || m_Stored.size() < 3 || !m_TimeBase.known())
+    {
+        return false;
+    }
+    std::ranges::sort(m_Stored);
+    std::int64_t shortest = std::numeric_limits<std::int64_t>::max();
+    std::int64_t longest = 0;
+    for (std::size_t frame = 1; frame < m_Stored.size(); ++frame)
+    {
+        const auto step = m_Stored[frame] - m_Stored[frame - 1];
+        shortest = std::min(shortest, step);
+        longest = std::max(longest, step);
+    }
+    // An encoder gives a frame the decoding time of one that is shown a few frames earlier or later. Only if all the steps are
+    // the same does that not matter. They can differ by a tick, because times are rounded to whole ticks.
+    constexpr std::int64_t FINE_STEP = 10;
+    if (shortest <= 0 || longest - shortest > 1 || (longest != shortest && shortest < FINE_STEP))
+    {
+        return false;
+    }
+    const AVRational timeBase{.num = m_TimeBase.numerator, .den = m_TimeBase.denominator};
+    const auto nanoseconds = [timeBase](std::int64_t ticks)
+    {
+        return std::chrono::nanoseconds(av_rescale_q(ticks, timeBase, AVRational{.num = 1, .den = 1'000'000'000}));
+    };
+    const auto start = std::chrono::duration<double>(nanoseconds(m_Stored.front())).count();
+    m_Precision = science::TimestampPrecision({.numerator = m_TimeBase.numerator, .denominator = m_TimeBase.denominator});
+    m_Index.frameTimes.reserve(m_Stored.size());
+    for (const auto ticks : m_Stored)
+    {
+        m_Index.frameTimes.push_back(std::chrono::duration<double>(nanoseconds(ticks)).count() - start);
+        m_Precision.add(ticks);
+    }
+    return true;
+}
+
 void detail::MovieIndexBuilder::add(const MovieFrame& frame)
 {
+    if (frame.storedTicks)
+    {
+        // FFmpeg can also change a time without such a pair, if another frame has none.
+        const bool changed = frame.presentationTicks && frame.presentationTicks != frame.storedTicks;
+        m_StoredContradict = m_StoredContradict || changed || (m_LastStored && *frame.storedTicks <= *m_LastStored);
+        m_LastStored = frame.storedTicks;
+    }
+    if (m_AllStored && frame.storedTicks)
+    {
+        m_Stored.push_back(*frame.storedTicks);
+    }
+    else
+    {
+        m_AllStored = false;
+        m_Stored.clear();
+    }
     if (!m_Ordered)
     {
         ++m_Index.frameCount;
@@ -1997,12 +2076,7 @@ void detail::MovieIndexBuilder::add(const MovieFrame& frame)
     if (m_Latest && !(relative > *m_Latest))
     {
         m_Ordered = false;
-        m_DerivedRun = 0;
-        m_Index.frameTimes.clear();
-        m_Index.presentationTimes.clear();
-        m_Index.untimedFrames.clear();
-        m_Index.knownTimes.clear();
-        m_Index.derivedTimes = 0;
+        clearTimes();
         return;
     }
     if (!frame.timeDerived)
@@ -2031,8 +2105,18 @@ void detail::MovieIndexBuilder::add(const MovieFrame& frame)
     }
 }
 
-MovieIndex detail::MovieIndexBuilder::finish()
+MovieIndex detail::MovieIndexBuilder::finish(std::uint64_t packetsWithIncreasingTimes)
 {
+    // If the stored times go back (#460) or repeat (#463), FFmpeg guesses others, also for later frames. They can increase and
+    // still be wrong, so none is kept.
+    if (!m_Ordered || m_StoredContradict)
+    {
+        clearTimes();
+        // A packet whose frame is not shown, for example because of an edit list, takes its time with it. The other times can then
+        // still be evenly spaced and belong to the wrong frames.
+        const bool reordered = m_StoredContradict && packetsWithIncreasingTimes == m_Stored.size() && reorderStoredTimes();
+        m_Index.storedTimes = reordered ? StoredTimes::Reordered : StoredTimes::Refused;
+    }
     if (m_DerivedRun > MAX_UNCHECKED_DERIVED_FRAMES)
     {
         withdrawDerivedRun();
@@ -2077,8 +2161,9 @@ MovieIndex buildMovieIndex(VideoReader& reader, const std::atomic_bool& cancelle
             const auto frame = builder.frameCount() == 0 ? reader.readNext() : reader.skipNext();
             if (!frame)
             {
-                auto index = builder.finish();
-                index.cut = reader.cut();
+                const auto cut = reader.cut();
+                auto index = builder.finish(cut ? 0 : reader.packetsWithIncreasingTimes()); // A cut movie can miss frames at its end.
+                index.cut = cut;
                 return index;
             }
             if (builder.frameCount() == MAX_INDEXED_FRAMES)
