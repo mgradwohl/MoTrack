@@ -121,6 +121,10 @@
     <message><source>%1 could not be opened.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1을(를) 열 수 없습니다.</translation></message>
     <message><source>%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker project and cannot be included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: 저장된 데이터 일부가 손실되었거나 변경되었을 수 있으므로 Tracker 프로젝트로 저장할 수 없고 포함할 수도 없습니다.</translation></message>
     <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform></translation></message>
+    <message><source>%1 is open. Some of its files have a MoTrack project next to them, which you can open yourself.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1을(를) 열었습니다. 일부 파일 옆에 MoTrack 프로젝트가 있으며 직접 열 수 있습니다.</translation></message>
+    <message><source>%1: %2 is next to it and may have newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: 옆에 %2이(가) 있으며 더 최신 작업이 들어 있을 수 있습니다.</translation></message>
+    <message><source>%1 is next to this Tracker file and may have newer work. Which one do you want to open?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">이 Tracker 파일 옆에 %1이(가) 있으며 더 최신 작업이 들어 있을 수 있습니다. 어느 것을 여시겠습니까?</translation></message>
+    <message><source>Open %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 열기</translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -381,6 +385,8 @@
     <message><source>Project changed elsewhere</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">프로젝트가 다른 곳에서 변경됨</translation></message>
     <message><source>MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack이 %1을(를) 열 때 확인하지 못해 더 새로운 작업이 있는지 알 수 없습니다.</translation></message>
     <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1을(를) 바꾸면 해당 변경 내용이 손실됩니다.</translation></message>
+    <message><source>Save &amp;as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">다른 이름으로 저장(&amp;A)…</translation></message>
+    <message><source>An earlier save of %1 was interrupted. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1의 이전 저장이 중단되었습니다. 작업을 다른 이름으로 저장하세요.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

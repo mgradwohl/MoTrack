@@ -188,6 +188,7 @@ class WorkspaceSession
     /// Stop tracking/playback for a close decision, retaining in-flight frame/index requests so
     /// a canceled/failed close leaves the visible experiment usable.
     void stopActivity(QUuid document);
+    /// Cancels its jobs and all operations that write it, also the save of its set and a copy that has other sources too.
     void cancelSourceWork(QUuid source);
 
     /// At most two pending save/recovery operations across this workspace; busy returns nullopt

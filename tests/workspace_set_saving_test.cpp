@@ -441,6 +441,20 @@ TEST(WorkspaceSetSaving, TheSelectedTabIsRememberedWhileAnotherProjectIsActive)
     EXPECT_EQ(request.content.view.selected, numbered(SecondMember));
 }
 
+TEST(WorkspaceSetSaving, TheTabThatReplacesAHiddenOneIsRememberedToo)
+{
+    Saving saving;
+    const auto other = saving.openOther();
+    saving.session.showDocument(saving.document(Stored));
+    saving.session.hideDocument(saving.document(Stored));
+    ASSERT_EQ(saving.session.activeDocument(), saving.document(Linked)); // The next tab, and not the first one of the set.
+    saving.session.showDocument(other.documents.front());
+    const auto request = saving.begin();
+    ASSERT_EQ(request.content.view.shown.size(), 2U);
+    ASSERT_NE(request.content.view.shown.front(), numbered(Linked));
+    EXPECT_EQ(request.content.view.selected, numbered(Linked));
+}
+
 // ---- Media
 
 TEST(WorkspaceSetSaving, MediaThatWasLeftOutStaysNamed)
@@ -668,7 +682,9 @@ TEST(WorkspaceSetSaving, AnUnclearSaveStaysUnsavedUntilALaterOne)
         if (event.call == Call::Rename && event.path == saving.path)
         {
             QFile::remove(saving.path);
-            writeAll(saving.path, "Something else.");
+            // Not writeAll: on Windows the save still has the file open, so this can fail.
+            QFile other(saving.path);
+            std::ignore = other.open(QIODevice::WriteOnly) && other.write("Something else.") > 0;
         }
     };
     const auto report = saving.write(request, saving.path);
@@ -1392,6 +1408,80 @@ TEST(WorkspaceSetSaving, TheSameProjectTwiceGetsOtherIdsOnlyInTheCopy)
     EXPECT_EQ(request->content.sources.front().groupId, numbered(0));
     EXPECT_EQ(request->content.sources.front().experiments.front().id, numbered(FirstMember));
     EXPECT_EQ(saving.sets.completeSave(*request, saving.path, {}), SaveOutcome::Failed);
+}
+
+/// The session does not notice that the original is deleted. But from then on, its backup is the only file with all sources.
+TEST(WorkspaceSetSaving, ACopyNeverReplacesTheLastCopyOfAnOpenProject)
+{
+    for (const bool throughLink : {false, true})
+    {
+        SCOPED_TRACE(throughLink);
+        Saving saving;
+        writeAll(saving.elsewhere, setFileBytes());
+        const auto unrelated = saving.base + "/Unrelated.motrack";
+        writeAll(unrelated, "Another file.");
+        const auto link = saving.base + "/Link.motrack";
+        const auto leadTo = [&](const QString& file)
+        {
+            std::error_code error;
+            std::filesystem::create_symlink(motrack::toFilesystemPath(file), motrack::toFilesystemPath(link), error);
+            return !error;
+        };
+        if (throughLink && !leadTo(saving.elsewhere))
+        {
+            GTEST_SKIP() << "This system allows no links.";
+        }
+        ASSERT_EQ(saving.session.files()->check(saving.elsewhere), SessionFile::None);
+        const auto copy = saving.sets.beginCopy(saving.document(Linked), {.nameChosen = true});
+        ASSERT_TRUE(copy);
+        bool deleted = false;
+        saving.calls.before = [&](const CallEvent& event)
+        {
+            if (event.call != Call::Sync || deleted)
+            {
+                return;
+            }
+            deleted = QFile::remove(saving.path);
+            EXPECT_TRUE(deleted);
+            if (throughLink) // The writer still replaces the file that the link led to.
+            {
+                EXPECT_TRUE(QFile::remove(link));
+                EXPECT_TRUE(leadTo(unrelated));
+            }
+        };
+        const auto report = motrack::detail::writeNativeSetCopy(*copy, throughLink ? link : saving.elsewhere, {}, saving.calls);
+        EXPECT_TRUE(saving.sets.completeCopy(*copy));
+        EXPECT_TRUE(deleted);
+        EXPECT_EQ(report.outcome, NativeSaveOutcome::Refused);
+        EXPECT_EQ(report.refusal, NativeSaveRefusal::SessionFile);
+        EXPECT_EQ(readAll(saving.elsewhere), setFileBytes());
+        EXPECT_EQ(readAll(unrelated), "Another file.");
+    }
+}
+
+TEST(WorkspaceSetSaving, CancellingASourceCancelsItsCopies)
+{
+    Saving saving;
+    const auto source = saving.session.sourceId(saving.document(Linked));
+    const auto other = saving.session.sourceId(saving.document(Stored));
+    ASSERT_NE(source, other);
+    for (const bool everything : {false, true})
+    {
+        SCOPED_TRACE(everything);
+        const auto copy =
+            everything ? saving.sets.beginCopy({.nameChosen = true}) : saving.sets.beginCopy(saving.document(Linked), {.nameChosen = true});
+        ASSERT_TRUE(copy);
+        saving.session.cancelSourceWork(other);
+        EXPECT_EQ(copy->operation.cancelled->load(), everything); // A copy without that source goes on.
+        saving.session.cancelSourceWork(source);
+        EXPECT_TRUE(copy->operation.cancelled->load());
+        const auto report = motrack::detail::writeNativeSetCopy(*copy, saving.elsewhere, {}, saving.calls);
+        EXPECT_EQ(report.outcome, NativeSaveOutcome::Cancelled);
+        EXPECT_FALSE(QFile::exists(saving.elsewhere));
+        EXPECT_TRUE(saving.session.hasPendingOperations(source)); // Until the worker has ended.
+        EXPECT_TRUE(saving.sets.completeCopy(*copy));
+        EXPECT_FALSE(saving.session.hasPendingOperations(source));
+    }
 }
 
 TEST(WorkspaceSetSaving, ACopyNeverReplacesAFileOfTheSession)

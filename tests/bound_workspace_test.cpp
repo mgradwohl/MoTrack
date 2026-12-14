@@ -1,6 +1,7 @@
 #include "inspector_input.hpp"
 #include "main_window.hpp"
 #include "reduced_documents.hpp"
+#include "save_dialogs.hpp"
 #include "template_tracker.hpp"
 #include "track_identity.hpp"
 #include "tracker_archive.hpp"
@@ -218,7 +219,7 @@ bool sameFolderAndName(const QString& path, const QString& expected)
            QFileInfo(actual.absolutePath()).canonicalFilePath() == QFileInfo(wanted.absolutePath()).canonicalFilePath();
 }
 
-TEST(BoundWorkspace, ZipExperimentsSaveToANewTrzPairAndNeverReplaceTheZip)
+TEST(BoundWorkspace, ZipExperimentsSaveToANewProjectAndNeverReplaceTheZip)
 {
     QTemporaryDir temporary;
     ASSERT_TRUE(temporary.isValid());
@@ -243,81 +244,28 @@ TEST(BoundWorkspace, ZipExperimentsSaveToANewTrzPairAndNeverReplaceTheZip)
     EXPECT_FALSE(view.saveTrackerProject(zip));
     EXPECT_EQ(fileBytes(zip), original);
 
-    // Save asks for a Tracker archive and its companion, offering a .trz with the .zip's name beside it, as Tracker's
-    // archive export always writes .trz.
+    // Save offers a .motrack file with the .zip's name beside it. Later saves update it without a question.
     auto* save = view.findChild<QAction*>("saveProject");
     ASSERT_NE(save, nullptr);
-    const auto trz = temporary.filePath("Library Lab.trz");
-    QStringList offered;
-    QTimer poll;
-    QObject::connect(&poll,
-                     &QTimer::timeout,
-                     &view,
-                     [&]
-                     {
-                         auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
-                         if (!dialog)
-                             return;
-                         offered = dialog->selectedFiles();
-                         if (offered.size() == 1 && sameFolderAndName(offered.front(), trz))
-                             QMetaObject::invokeMethod(dialog, "accept");
-                     });
-    QTimer watchdog;
-    watchdog.setSingleShot(true);
-    QObject::connect(&watchdog,
-                     &QTimer::timeout,
-                     &view,
-                     []
-                     {
-                         if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget()))
-                             dialog->reject();
-                     });
-    poll.start(10);
-    watchdog.start(10000);
+    const motrack::test::AcceptOfferedNames names;
     save->trigger();
-    poll.stop();
-    watchdog.stop();
-    ASSERT_EQ(offered.size(), 1);
-    EXPECT_TRUE(sameFolderAndName(offered.front(), trz)) << offered.front().toStdString();
+    EXPECT_EQ(names.names, QStringList{"Library Lab.motrack"});
     EXPECT_FALSE(view.isWindowModified());
-    EXPECT_EQ(fileBytes(zip), original);
-    EXPECT_EQ(QFileInfo(session.standardSavePath(source)).canonicalFilePath(), QFileInfo(trz).canonicalFilePath());
-    const auto companion = temporary.filePath("Library Lab.motrack");
-    EXPECT_EQ(QFileInfo(session.nativeSavePath(source)).canonicalFilePath(), QFileInfo(companion).canonicalFilePath());
-
-    // Later saves update that pair without asking again.
+    const auto own = temporary.filePath("Library Lab.motrack");
+    EXPECT_EQ(QFileInfo(session.nativeSavePath(source)).canonicalFilePath(), QFileInfo(own).canonicalFilePath());
     ASSERT_TRUE(editMass(view, 7));
-    int asked = 0;
-    QTimer refuse;
-    QObject::connect(&refuse,
-                     &QTimer::timeout,
-                     &view,
-                     [&]
-                     {
-                         if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget()))
-                         {
-                             ++asked;
-                             dialog->reject();
-                         }
-                     });
-    refuse.start(10);
     save->trigger();
-    refuse.stop();
-    EXPECT_EQ(asked, 0);
+    EXPECT_EQ(names.names.size(), 1);
     EXPECT_FALSE(view.isWindowModified());
-    EXPECT_EQ(fileBytes(zip), original);
-    const auto standard = motrack::TrackerArchive::open(trz);
-    EXPECT_EQ(standard.projects(), (QStringList{"experiment.trk", "second.trk"}));
-    EXPECT_DOUBLE_EQ(
-        motrack::test::reduced(motrack::importTrackerDocument(standard.projectPath("experiment.trk")).project).pointMasses.front().mass, 7);
-    // The companion embeds the original .zip bytes and reopens with the edit.
-    const auto native = motrack::readArchiveGroup(companion);
+    // It embeds the original .zip bytes and reopens with the edit.
+    const auto native = motrack::readArchiveGroup(own);
     EXPECT_EQ(native.archive->sourceDigest(), QCryptographicHash::hash(original, QCryptographicHash::Sha256));
     ASSERT_EQ(native.members.size(), 2u);
     EXPECT_DOUBLE_EQ(motrack::test::reduced(native.members[0].document.project).pointMasses.front().mass, 7);
+    EXPECT_EQ(fileBytes(zip), original);
 }
 
-TEST(BoundWorkspace, ZipExperimentsOfferAFreeNameWhenTheTrzOrItsCompanionExists)
+TEST(BoundWorkspace, ZipExperimentsOfferAFreeNameWhenAnotherProjectHasTheName)
 {
     QTemporaryDir temporary;
     ASSERT_TRUE(temporary.isValid());
@@ -376,12 +324,12 @@ TEST(BoundWorkspace, ZipExperimentsOfferAFreeNameWhenTheTrzOrItsCompanionExists)
     poll.stop();
     watchdog.stop();
     ASSERT_EQ(offered.size(), 1);
-    EXPECT_TRUE(sameFolderAndName(offered.front(), temporary.filePath("Library Lab (3).trz"))) << offered.front().toStdString();
+    EXPECT_TRUE(sameFolderAndName(offered.front(), temporary.filePath("Library Lab (3).motrack"))) << offered.front().toStdString();
     EXPECT_TRUE(view.isWindowModified());
     EXPECT_EQ(fileBytes(zip), original);
     EXPECT_EQ(fileBytes(unrelated), unrelatedBytes);
     EXPECT_EQ(fileBytes(companion), companionBytes);
-    EXPECT_FALSE(QFileInfo::exists(temporary.filePath("Library Lab (3).trz")));
+    EXPECT_FALSE(QFileInfo::exists(temporary.filePath("Library Lab (3).motrack")));
 }
 
 TEST(BoundWorkspace, RejectsDuplicateEditorsAndKeepsRecordsAfterLastViewReleasesTheWorkspace)
@@ -435,7 +383,7 @@ TEST(BoundWorkspace, MovieIndexesAreOwnedByTheRightRecordAndRejectObsoleteOrInva
     EXPECT_EQ(motrack::readArchiveGroup(saved).members[0].document.movieFrameTimes, (std::vector<double>{0, .125, .25, .375}));
 }
 
-TEST(BoundWorkspace, RefusesExtraSnapshotsAndKeepsExportCopiesSeparateFromSaveCheckpoints)
+TEST(BoundWorkspace, RefusesExtraSnapshotsUntilTheOthersEnd)
 {
     QTemporaryDir temporary;
     auto workspace = std::make_shared<motrack::WorkspaceContext>();
@@ -448,14 +396,9 @@ TEST(BoundWorkspace, RefusesExtraSnapshotsAndKeepsExportCopiesSeparateFromSaveCh
     if (!a.has_value() || !b.has_value())
         FAIL() << "Expected two available snapshots.";
     EXPECT_FALSE(view.saveWorkspace(temporary.filePath("busy.motrack")));
-    EXPECT_FALSE(view.exportTrackerArchive(temporary.filePath("busy.trz")));
     EXPECT_FALSE(QFileInfo::exists(temporary.filePath("busy.motrack")));
     (void)model.completeSave(*a, {}, {});
     (void)model.completeSave(*b, {}, {});
-    const auto before = model.nativeSavePath(source.source);
-    ASSERT_TRUE(view.exportTrackerArchive(temporary.filePath("copy.trz")));
-    EXPECT_TRUE(view.isWindowModified());
-    EXPECT_EQ(model.nativeSavePath(source.source), before);
     ASSERT_TRUE(view.saveWorkspace(temporary.filePath("saved.motrack")));
     EXPECT_FALSE(view.isWindowModified());
 }

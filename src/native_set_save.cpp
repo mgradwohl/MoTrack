@@ -10,7 +10,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <cstdint>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -270,7 +269,6 @@ class SessionFilesGuard
         {
             return std::nullopt;
         }
-        m_CheckedAt = m_Files->generation();
         const auto file = m_Files->check(m_Path, cancelled);
         if (mayReplace(file) || cancelled->load())
         {
@@ -288,12 +286,12 @@ class SessionFilesGuard
         return report;
     }
     /// As NativeSaveOptions::mayReplace.
-    std::optional<std::shared_lock<std::shared_mutex>> lookAgain()
+    std::optional<std::shared_lock<std::shared_mutex>> lookAgain(const QString& target)
     {
         auto replacing = m_Files->replacing(); // From here on, nobody begins to open the file.
-        const auto now = m_Files->generation();
-        const bool same = std::exchange(m_CheckedAt, now) == now;
-        return same || mayReplace(m_Files->check(m_Path)) ? std::optional(std::move(replacing)) : std::nullopt;
+        // Always, also if nothing was opened since `look`: if the original was moved or deleted, a file that was only a copy
+        // of it can be the last one now.
+        return mayReplace(m_Files->check(target)) ? std::optional(std::move(replacing)) : std::nullopt;
     }
 
   private:
@@ -305,7 +303,6 @@ class SessionFilesGuard
     std::shared_ptr<SessionFiles> m_Files;
     QString m_Path;
     bool m_AlsoSaveTargets; ///< Whether a file that a project only saves to is refused too.
-    std::optional<std::uint64_t> m_CheckedAt;
 };
 
 } // namespace
@@ -332,9 +329,9 @@ detail::writeNativeSet(const SetSaveRequest& request, const QString& path, const
         }
         return *std::move(refused);
     }
-    saving.mayReplace = [&guard]
+    saving.mayReplace = [&guard](const QString& target)
     {
-        return guard.lookAgain();
+        return guard.lookAgain(target);
     };
     // From now on, for all writers of this process. It does not matter whether the file is there at the moment: it can come
     // back, or have another name.
@@ -357,9 +354,9 @@ detail::writeNativeSetCopy(const SetCopyRequest& request, const QString& path, c
     saving.writing.progress = options.progress;
     saving.expectation = {.targets = {}, .consent = request.consent, .nameChosen = request.nameChosen};
     saving.sessionHasChanges = stillOpen(request.session);
-    saving.mayReplace = [&guard]
+    saving.mayReplace = [&guard](const QString& target)
     {
-        return guard.lookAgain();
+        return guard.lookAgain(target);
     };
     return write(request.content, path, saving, calls, cancelled, true);
 }
