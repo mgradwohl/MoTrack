@@ -25,6 +25,8 @@ struct SetWriteOptions
 /// Saves the set to `path`. Its media stays as it was: linked media stays linked, and stored media is copied from the files
 /// that have it. Give the result to `WorkspaceSets::completeSave`, also if it is no success. It throws only what `progress`
 /// threw and errors such as too little memory. Then nothing was replaced, and the save must be completed with an empty report.
+/// It refuses a file that another project of this session saves to, or that is just being opened (`NativeSaveRefusal::SessionFile`
+/// with `user`), before any work and again directly before the replacement.
 [[nodiscard]] NativeSaveReport writeNativeSet(const SetSaveRequest& request, const QString& path, const SetWriteOptions& options = {});
 
 /// The same for a copy. It also refuses a file that a project of this session was opened from or saves to

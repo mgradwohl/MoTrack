@@ -129,6 +129,27 @@ OpeningFile::~OpeningFile()
     std::erase_if(m_Files->m_Openings, [this](const auto& opening) { return opening.owner == this; });
 }
 
+SaveClaim::SaveClaim(std::shared_ptr<SessionFiles> files, const QUuid& source) : m_Files(std::move(files)), m_Source(source)
+{}
+
+SaveClaim::~SaveClaim()
+{
+    release();
+}
+
+void SaveClaim::take(const QString& path)
+{
+    const std::scoped_lock lock(m_Files->m_Mutex);
+    std::erase_if(m_Files->m_Claims, [this](const auto& claim) { return claim.owner == this; });
+    m_Files->m_Claims.push_back({.owner = this, .source = m_Source, .path = path});
+}
+
+void SaveClaim::release()
+{
+    const std::scoped_lock lock(m_Files->m_Mutex);
+    std::erase_if(m_Files->m_Claims, [this](const auto& claim) { return claim.owner == this; });
+}
+
 void SessionFiles::openedForSession(const std::vector<KnownTarget>& files)
 {
     const std::scoped_lock lock(m_Mutex);
@@ -205,10 +226,10 @@ SessionFile SessionFiles::check(const QString& path, const std::atomic_bool* can
         return SessionFile::PossiblyOriginal;
     }
     // The file system is asked without the lock, because a network drive can take long to answer.
-    const auto [sources, originals, unread, openings] = [&]
+    const auto [sources, originals, unread, openings, claims] = [&]
     {
         const std::scoped_lock lock(m_Mutex);
-        return std::tuple(m_Sources, m_Originals, m_Unread, m_Openings);
+        return std::tuple(m_Sources, m_Originals, m_Unread, m_Openings, m_Claims);
     }();
     // First what needs no reading.
     auto result = SessionFile::None;
@@ -239,6 +260,10 @@ SessionFile SessionFiles::check(const QString& path, const std::atomic_bool* can
     {
         return result;
     }
+    if (std::ranges::any_of(claims, [&](const auto& claim) { return isOneFile(place, detail::filePlace(claim.path)); }))
+    {
+        result = (std::max)(result, SessionFile::SaveTarget);
+    }
     for (const auto& source : sources)
     {
         const bool saves =
@@ -257,18 +282,18 @@ SessionFile SessionFiles::check(const QString& path, const std::atomic_bool* can
     return result;
 }
 
-std::optional<FileUser> SessionFiles::otherUser(const QString& path, const QUuid& source) const
+std::optional<FileUser> SessionFiles::otherUser(const QString& path, const QUuid& source, const SaveClaim* own) const
 {
     const auto place = detail::filePlace(path);
     if (place.isEmpty())
     {
         return std::nullopt; // Nobody can say which file it is, and then the save fails anyway.
     }
-    // Without the lock, as in `check`. Both at once, because an opened file moves from one to the other.
-    const auto [sources, openings] = [&]
+    // Without the lock, as in `check`. All at once, because an opened file and a saved one move from one to the other.
+    const auto [sources, openings, claims] = [&]
     {
         const std::scoped_lock lock(m_Mutex);
-        return std::pair(m_Sources, m_Openings);
+        return std::tuple(m_Sources, m_Openings, m_Claims);
     }();
     std::optional<FileUser> result;
     for (const auto& entry : sources)
@@ -280,6 +305,17 @@ std::optional<FileUser> SessionFiles::otherUser(const QString& path, const QUuid
                 return std::nullopt;
             }
             result = FileUser{.source = entry.id};
+        }
+    }
+    for (const auto& claim : claims)
+    {
+        if (claim.owner == own)
+        {
+            break;
+        }
+        if (!result && claim.source != source && isOneFile(place, detail::filePlace(claim.path)))
+        {
+            result = FileUser{.source = claim.source};
         }
     }
     const auto isOpening = [&](const auto& opening)

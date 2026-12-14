@@ -330,6 +330,22 @@ class SystemCalls final : public ReplacementCalls
     {
         QThread::msleep(static_cast<unsigned long>(milliseconds));
     }
+    CallAnswer createFolder(const QString& path) override
+    {
+        return answerOf(CreateDirectoryW(extended(path).c_str(), nullptr));
+    }
+    CallAnswer renameFolder(const QString& from, const QString& to) override
+    {
+        return answerOf(MoveFileExW(extended(from).c_str(), extended(to).c_str(), MOVEFILE_WRITE_THROUGH));
+    }
+    CallAnswer moveFile(const QString& from, const QString& to) override
+    {
+        return answerOf(MoveFileExW(extended(from).c_str(), extended(to).c_str(), MOVEFILE_WRITE_THROUGH));
+    }
+    CallAnswer removeFolder(const QString& path) override
+    {
+        return answerOf(RemoveDirectoryW(extended(path).c_str()));
+    }
     CallAnswer syncFolder(const QString& /*path*/) override
     {
         // No call for this was measured on Windows. So MoTrack does not try one, and does not say that it did.
@@ -496,12 +512,14 @@ class SystemCalls final : public ReplacementCalls
     }
     CallAnswer rename(QFile& /*file*/, const QString& from, const QString& to, IfExists exists) override
     {
+        return exists == IfExists::Replace ? answerOf(::rename(toFilesystemPath(from).c_str(), toFilesystemPath(to).c_str()))
+                                           : renameToNew(from, to);
+    }
+    /// Refuses a name that is in use, or says that the drive cannot do that.
+    static CallAnswer renameToNew(const QString& from, const QString& to)
+    {
         const auto source = toFilesystemPath(from);
         const auto target = toFilesystemPath(to);
-        if (exists == IfExists::Replace)
-        {
-            return answerOf(::rename(source.c_str(), target.c_str()));
-        }
 #ifdef Q_OS_DARWIN
         const int status = ::renamex_np(source.c_str(), target.c_str(), RENAME_EXCL);
 #else
@@ -546,6 +564,34 @@ class SystemCalls final : public ReplacementCalls
     void pause(int milliseconds) override
     {
         QThread::msleep(static_cast<unsigned long>(milliseconds));
+    }
+    CallAnswer createFolder(const QString& path) override
+    {
+        return answerOf(::mkdir(toFilesystemPath(path).c_str(), 0777)); // The umask takes the usual rights away.
+    }
+    CallAnswer renameFolder(const QString& from, const QString& to) override
+    {
+        auto refusing = renameToNew(from, to);
+        if (refusing.result != CallResult::NotSupported)
+        {
+            return refusing;
+        }
+        if (present(to) != std::optional(false))
+        {
+            return answer(CallResult::Exists, EEXIST);
+        }
+        // For a folder, this call itself refuses everything but an empty one, also a link.
+        const int status = ::rename(toFilesystemPath(from).c_str(), toFilesystemPath(to).c_str());
+        return status != 0 && (errno == ENOTEMPTY || errno == ENOTDIR || errno == EEXIST) ? answer(CallResult::Exists, errno)
+                                                                                          : answerOf(status);
+    }
+    CallAnswer moveFile(const QString& from, const QString& to) override
+    {
+        return renameToNew(from, to);
+    }
+    CallAnswer removeFolder(const QString& path) override
+    {
+        return answerOf(::rmdir(toFilesystemPath(path).c_str()));
     }
     CallAnswer syncFolder(const QString& path) override
     {

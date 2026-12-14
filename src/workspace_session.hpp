@@ -63,7 +63,9 @@ struct WorkspaceSaveRequest
     std::variant<WorkspaceDocumentSnapshot, ArchiveGroupSession::SaveRequest> snapshot;
     /// The conflicts of an earlier refused save that the user agreed to replace (TargetConflict::found).
     std::vector<TargetConflict> consent = {};
-    bool nameChosen = false; ///< The user has just chosen the name in a file dialog (SaveExpectation::nameChosen).
+    bool nameChosen = false;               ///< The user has just chosen the name in a file dialog (SaveExpectation::nameChosen).
+    std::shared_ptr<SaveClaim> claim = {}; ///< As in SetSaveRequest.
+    std::shared_ptr<SessionFiles> files = {};
 };
 
 struct WorkspaceRecoveryRequest
@@ -76,6 +78,7 @@ struct WorkspaceRecoveryRequest
 };
 
 class WorkspaceSets;
+struct MediaExportRequest;
 struct StoredDocumentMedia;
 
 /// Owner-thread document registry, independent of widgets and worker pools. Views borrow records only
@@ -103,6 +106,10 @@ class WorkspaceSession
     /// Where the media of this document is, if that is inside a project file. Only a source of a set can have this.
     /// **Then the references are no paths.** The pointer changes when the media must be opened again in another file.
     [[nodiscard]] std::shared_ptr<const StoredDocumentMedia> storedMedia(QUuid document) const;
+
+    /// For **Save the media as a file…** (media_export.hpp). Nothing if the media of this document is not inside a project file.
+    /// It captures everything that a worker needs, so the document can change or be closed meanwhile.
+    [[nodiscard]] std::optional<MediaExportRequest> mediaExport(QUuid document) const;
 
     /// A file that was opened but is no source, as a tabset: no version-8 save replaces it until this session
     /// ends. WorkspaceContext does this already for a tabset that it opens, with the state that its worker read; then this

@@ -212,9 +212,14 @@ QString otherRecordPath(const QString& path)
 class DestinationLock
 {
   public:
-    explicit DestinationLock(const QString& recoveryPath) : m_Primary(lockPath(recoveryPath))
+    explicit DestinationLock(const QString& recoveryPath) : DestinationLock(lockPath(recoveryPath), recoveryPath)
+    {}
+    /// Without a recovery record, it is the lock of a media copy.
+    DestinationLock(const QString& path, const QString& recoveryPath) : m_Primary(path)
     {
         acquire(m_Primary);
+        if (recoveryPath.isEmpty())
+            return;
         const QFileInfo info(recoveryPath);
         const auto legacy = '.' + recordStem(info.fileName()) + ".motrack-save.lock";
         const auto legacyPath = info.absoluteDir().filePath(legacy);
@@ -229,13 +234,34 @@ class DestinationLock
     }
 
   private:
+    /// Whether something of the student has the name of the lock. An empty file can be a lock that is just being made.
+    static bool isNoLock(const QString& path)
+    {
+        if (QFileInfo(path).isDir())
+            return true;
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly))
+            return false;
+        constexpr qint64 LONGEST_NUMBER = 24;
+        const auto start = file.readLine(LONGEST_NUMBER);
+        bool isNumber = false;
+        std::ignore = start.trimmed().toLongLong(&isNumber); // A lock begins with the number of its process.
+        return !start.isEmpty() && !isNumber;
+    }
+
     static void acquire(QLockFile& lock)
     {
         lock.setStaleLockTime(0);
         if (lock.tryLock(0))
             return;
         if (lock.error() == QLockFile::LockFailedError)
+        {
+            if (isNoLock(lock.fileName()))
+                throw ProjectError(
+                    '"' + QFileInfo(lock.fileName()).fileName().toStdString() +
+                    "\" is in the way. MoTrack needs this name for a moment. Move it to another folder, or choose another name.");
             throw SaveDestinationError(SaveDestinationConflict::Busy);
+        }
         throw ProjectError("Could not create the project save lock in the destination directory.");
     }
 
@@ -682,31 +708,60 @@ std::array<QString, 2> pairedPaths(const QString& standardPath)
 
 namespace
 {
-/// The file that a save to `path` replaces, and the recovery record whose lock it needs.
-std::pair<QString, QString> lockedDestination(const QString& path)
+struct LockedDestination
+{
+    QString physical; ///< The file that is replaced.
+    QString lock;
+    QString recovery; ///< The record of an interrupted paired save. Empty for a copy of media.
+};
+
+LockedDestination lockedDestination(const QString& path)
 {
     const auto physical = physicalLocalFilePath(path);
     require(!physical.isEmpty(), "Could not resolve the project destination.");
     const QFileInfo target(physical);
     const auto parent = QFileInfo(target.absolutePath()).canonicalFilePath();
     require(!parent.isEmpty(), "The destination directory must exist.");
-    require(!target.completeBaseName().isEmpty() && safeName(target.fileName()), "Invalid project filename.");
-    return {physical, QDir(parent).filePath(recordName(target.completeBaseName()))};
+    require(safeName(target.fileName()), "Invalid project filename.");
+    if (!isProjectFileName(target.fileName()))
+    {
+        // Copying a movie can take minutes, and a project beside it can be saved meanwhile. So no project can have this lock,
+        // whatever its name is: all locks of projects end with "~" or ".lock".
+        return {.physical = physical, .lock = QDir(parent).filePath(target.fileName() + "~media"), .recovery = {}};
+    }
+    require(!target.completeBaseName().isEmpty(), "Invalid project filename.");
+    const auto recovery = QDir(parent).filePath(recordName(target.completeBaseName()));
+    return {.physical = physical, .lock = lockPath(recovery), .recovery = recovery};
 }
 } // namespace
 
+bool isProjectFileName(const QString& name)
+{
+    constexpr std::array ENDINGS{".motrack", ".trk", ".trz"};
+    return std::ranges::any_of(ENDINGS,
+                               [&name](const char* ending) { return name.endsWith(QLatin1StringView(ending), Qt::CaseInsensitive); });
+}
+
+bool isSaveHelperName(const QString& name)
+{
+    // QLockFile uses .rmlock for a moment, when it removes the lock of a program that has ended.
+    static const QRegularExpression helpers(R"(~(media)?(\.rmlock)?$|\.motrack-leftover\.json$|!left$)",
+                                            QRegularExpression::CaseInsensitiveOption);
+    return name.contains(helpers);
+}
+
 void withSaveDestinationLockOnly(const QString& path, const std::function<void(const QString&)>& work)
 {
-    const auto [physical, recovery] = lockedDestination(path);
-    const DestinationLock lock(recovery);
-    work(physical);
+    const auto destination = lockedDestination(path);
+    const DestinationLock lock(destination.lock, destination.recovery);
+    work(destination.physical);
 }
 
 QString saveDestinationLockPath(const QString& path)
 {
     try
     {
-        return lockPath(lockedDestination(path).second);
+        return lockedDestination(path).lock;
     }
     catch (const ProjectError&)
     {
@@ -718,9 +773,9 @@ void withSaveDestinationLock(const QString& path, const std::atomic_bool* cancel
 {
     checkCancelled(cancelled);
     const auto destination = lockedDestination(path);
-    const auto& [physical, recovery] = destination;
-    const DestinationLock lock(recovery);
-    if (present(recovery) || present(otherRecordPath(recovery)))
+    const auto& [physical, lockFile, recovery] = destination;
+    const DestinationLock lock(lockFile, recovery);
+    if (!recovery.isEmpty() && (present(recovery) || present(otherRecordPath(recovery))))
         throw SaveDestinationError(SaveDestinationConflict::PendingRecovery);
     checkProtection([&] { requireUnprotectedDestination(physical, cancelled); });
     checkCancelled(cancelled);

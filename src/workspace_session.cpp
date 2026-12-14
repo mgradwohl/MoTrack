@@ -1,10 +1,12 @@
 #include "workspace_session.hpp"
 
+#include "media_export.hpp"
 #include "model/commands.hpp"
 #include "tracker_archive.hpp"
 #include "workspace_sets.hpp"
 
 #include <QDir>
+#include <QScopeGuard>
 
 #include <algorithm>
 #include <cmath>
@@ -62,6 +64,32 @@ const WorkspaceSets& WorkspaceSession::sets() const noexcept
 std::shared_ptr<const StoredDocumentMedia> WorkspaceSession::storedMedia(QUuid document) const
 {
     return findDocument(document).stored;
+}
+
+std::optional<MediaExportRequest> WorkspaceSession::mediaExport(QUuid document) const
+{
+    const auto& stored = findDocument(document).stored;
+    if (!stored)
+    {
+        return std::nullopt;
+    }
+    MediaExportRequest request{
+        .stored = stored, .document = document, .files = m_Files, .linked = {}, .cancelled = std::make_shared<std::atomic_bool>(false)};
+    for (const auto& entry : m_Documents)
+    {
+        if (entry->stored)
+        {
+            continue;
+        }
+        const auto& content = this->document(entry->id);
+        if (!content.archivePayload)
+        {
+            request.linked.push_back({.projectPath = entry->source->mediaProjectPath,
+                                      .references = content.project.media().references,
+                                      .locations = content.mediaLocations});
+        }
+    }
+    return request;
 }
 
 void WorkspaceSession::reserveAddition(std::size_t count)
@@ -139,7 +167,10 @@ QUuid WorkspaceSession::appendMember(QUuid sourceId, std::unique_ptr<DocumentSes
     reserveAddition(1);
     entry->member = source.group->append(incoming);
     if (!source.set.isNull())
+    {
         source.group->joinSet(SetContent::HasThis); // The new member could have made it a pair.
+        updateSavePaths(source);
+    }
     const auto id = entry->id;
     m_Documents.push_back(std::move(entry));
     m_Tabs.push_back(id);
@@ -508,6 +539,8 @@ std::optional<WorkspaceSaveRequest> WorkspaceSession::beginSave(QUuid id, std::v
         return std::nullopt;
     WorkspaceSaveRequest result{.operation = {}, .snapshot = snapshot(source), .consent = std::move(consent)};
     result.operation = newOperation(source.id);
+    result.files = m_Files;
+    result.claim = std::make_shared<SaveClaim>(m_Files, source.id);
     m_Operations.push_back({.token = result.operation, .kind = OperationKind::Save});
     return result;
 }
@@ -552,6 +585,7 @@ void WorkspaceSession::finishOperation(const WorkspaceOperation& token)
 
 SaveOutcome WorkspaceSession::completeSave(const WorkspaceSaveRequest& request, const QString& destination, const NativeSaveResult& result)
 {
+    const auto ending = qScopeGuard([&] { request.claim->release(); }); // After `savesTo`, so the file always has a user.
     auto* source = operationSource(request.operation, OperationKind::Save);
     if (!source)
         return SaveOutcome::Replaced;
@@ -611,6 +645,12 @@ SaveExpectation expectation(const WorkspaceSaveRequest& request, const std::shar
 
 NativeSaveResult writeWorkspaceNative(const WorkspaceSaveRequest& request, const QString& path, const PairedSaveObserver& observer)
 {
+    request.claim->take(path); // `completeSave` ends it. No other project may take the file before.
+    if (request.nameChosen && request.files->otherUser(path, request.operation.source, request.claim.get()))
+    {
+        request.claim->release();
+        throw SaveDestinationError(SaveDestinationConflict::Busy);
+    }
     if (const auto* group = std::get_if<ArchiveGroupSession::SaveRequest>(&request.snapshot))
         return writeNativeArchiveGroup(
             path, group->snapshot, request.operation.cancelled.get(), observer, expectation(request, group->checkpoint.group.targets));

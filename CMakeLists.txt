@@ -121,6 +121,7 @@ add_library(motrack_project STATIC
     src/local_media_path.cpp
     src/lost_data_text.cpp
     src/measurements.cpp
+    src/media_export.cpp
     src/missing_data.cpp
     src/native_checksum.cpp
     src/native_container.cpp
@@ -502,6 +503,7 @@ if(BUILD_TESTING)
         tests/library_paths_test.cpp
         tests/library_search_test.cpp
         tests/measurements_test.cpp
+        tests/media_export_test.cpp
         tests/media_locations_test.cpp
         tests/model/command_sequence_test.cpp
         tests/model/commands_test.cpp

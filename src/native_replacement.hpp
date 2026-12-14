@@ -4,10 +4,15 @@
 #include "native_leftovers.hpp"
 #include "protected_originals.hpp"
 #include "save_targets.hpp"
+#include "session_files.hpp"
 #include "stored_media.hpp"
 
+#include <QByteArray>
 #include <QString>
+#include <QStringList>
+#include <QUuid>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -15,6 +20,9 @@
 #include <optional>
 #include <shared_mutex>
 #include <string>
+#include <vector>
+
+class QFile;
 
 namespace motrack
 {
@@ -25,6 +33,8 @@ namespace motrack
 enum class NativeSaveOutcome : std::uint8_t
 {
     Saved, ///< The new file is in place. Also if the drive has no way to confirm it (`SaveConfirmation`).
+    /// Only for a copy of media: as `Saved`, but **it is not all of the media, or not its right bytes** (`loss`). Say so.
+    SavedWithLoss,
     /// The new file is in place, but the drive reported an error when it was asked to confirm that. The project stays marked
     /// as changed.
     SavedNotConfirmed,
@@ -62,6 +72,7 @@ enum class NativeSaveRefusal : std::uint8_t
     Unopenable,  ///< It exists, but cannot be opened, or is no file.
     SessionFile, ///< A project of this session was, or could have been, opened from it, or saves to it (`mayReplace`).
     Leftovers,   ///< The record of leftovers cannot be read, or is full (`leftoverRecord`). It is never replaced then.
+    Exists,      ///< Only for a folder of pictures: there is a file, or a folder that is not empty.
     Project      ///< The project itself cannot be written like this (`NativeWriteFailure::Refused`).
 };
 
@@ -91,11 +102,45 @@ struct NativeSaveProblem
     std::optional<int> media = {};
 };
 
+/// What a copy of damaged media (media_export.hpp) does not have, or would not have.
+struct MediaLoss
+{
+    enum class Kind : std::uint8_t
+    {
+        MissingPictures, ///< Every picture of the copy is right, but some are not there. The others keep their names.
+        /// A single file with the bytes as the project file has them now. Some of them are wrong, so it may not play, or may show
+        /// wrong pictures. But a program for repairs can perhaps get something out of it.
+        WrongBytes
+    };
+    struct Picture
+    {
+        int reference = 0; ///< The first one that shows it.
+        QString name;
+        MediaFailure reason = MediaFailure::Damaged; ///< Or `Unreadable`, or `Missing`.
+        QByteArray digest;                           ///< Which picture it is (MediaRecord::digest). Empty if its record is damaged.
+        /// Only without a digest: the document and the version of the project file, where `reference` says which one it is.
+        QUuid document = {};
+        QUuid saveId = {};
+    };
+    Kind kind = Kind::MissingPictures;
+    std::vector<Picture> missing = {};
+    int copied = 0;                         ///< How many pictures the copy has.
+    std::vector<qint64> damagedBlocks = {}; ///< For `WrongBytes`: all of them, from 0.
+    QByteArray digest = {};                 ///< For `WrongBytes`: which video it is (MediaRecord::digest).
+
+    /// The system could not read a picture. That is no damage, so **offer another try first.**
+    [[nodiscard]] bool mayBeTemporary() const
+    {
+        return std::ranges::contains(missing, MediaFailure::Unreadable, &Picture::reason);
+    }
+};
+
 struct NativeSaveReport
 {
     NativeSaveOutcome outcome = NativeSaveOutcome::Failed;
+    bool inPlace = false;                  ///< The replacement worked.
     QString path;                          ///< The file that was, or would have been, replaced. Links are followed.
-    std::optional<CheckedNativeFile> file; ///< What was saved. Only if the replacement worked.
+    std::optional<CheckedNativeFile> file; ///< What was saved. Only then, and only for a project.
     SaveConfirmation confirmation = SaveConfirmation::NotSupported;
     std::uint64_t observation = 0; ///< As in `NativeSaveResult`, if the replacement worked.
     std::optional<TargetConflict> conflict;
@@ -103,6 +148,7 @@ struct NativeSaveReport
     /// For `Leftovers`: why `leftoverRecord` is in the way. The student can move that file to another folder.
     std::optional<LeftoverRecordProblem> recordProblem;
     std::optional<DestinationCheck> check; ///< Why the target is protected.
+    std::optional<FileUser> user;          ///< Only for `SessionFile` from `writeNativeSet`: the other project that uses the target.
     /// Empty for a conflict, a cancelled save and a good one. With `SavedNotConfirmed` and `SavedNotAsExpected`, it says what
     /// went wrong after the replacement.
     std::optional<NativeSaveProblem> problem;
@@ -114,6 +160,14 @@ struct NativeSaveReport
     /// The file could be there, but could not be checked: it could not be read, or its content is another one now. It can
     /// still be the only copy of the changes.
     bool temporaryUnchecked = false;
+    /// Only from `exportMedia` and `exportPictures`, if damage stopped them: what can be copied nevertheless. Show it, and pass it as
+    /// `MediaExportOptions::agreed` if the student wants that. Nothing if there is no such copy.
+    std::optional<MediaLoss> possible;
+    /// The copy is in its place, or could be, and this is what it does not have. The outcome is never `Saved` then.
+    std::optional<MediaLoss> loss;
+    /// Only from `exportPictures` into a folder that was there, if it failed: files in that folder that this copy may have put
+    /// there. Some can be the student's own by now, so MoTrack left them. Never offer to delete them.
+    QStringList uncertainFiles;
     /// Only from `writeNativeSet`, after a save that left out unreadable sources: protects the file that still has them.
     std::shared_ptr<const ProtectedOriginal> original;
     /// Only from `writeNativeSet` and `writeNativeSetCopy`, if damaged stored media stopped the save: for
@@ -127,7 +181,7 @@ struct NativeSaveReport
 
     [[nodiscard]] bool replaced() const noexcept
     {
-        return file.has_value();
+        return inPlace;
     }
 };
 
@@ -146,9 +200,9 @@ struct NativeSaveOptions
     /// can read all media, does not need them closed. It is not called if nothing was replaced, or if that is unclear: then the
     /// readers can open the file when the save returns.
     std::function<void()> readersMayOpen = {};
-    /// Asked directly before each last look at the target, with the file that would be replaced: `save.destination` can be a
-    /// link that leads elsewhere by now. Without an answer, nothing is replaced. The lock is kept as long as the permit: until
-    /// the target was replaced and checked, or until another try. So no thread waits for one of them with the other.
+    /// Asked before each last look at the target, with the file that would be replaced: `save.destination` can be a link that
+    /// leads elsewhere by now. Without an answer, nothing is replaced. The lock is taken before the permit, as by all writers,
+    /// and kept until the target was replaced and checked, or until another try.
     std::function<std::optional<std::shared_lock<std::shared_mutex>>(const QString& target)> mayReplace;
     /// Whether the session surely still has the unsaved changes. Asked after a save that replaced nothing, also a cancelled
     /// one, before a complete temporary file is deleted. Without it, or with "no", the file stays.
@@ -159,7 +213,8 @@ struct NativeSaveOptions
 /// worker. **At every moment, the old file or the new one is complete.** It never asks anything: to repeat the save after a
 /// conflict, pass the conflict as consent.
 ///
-/// `cancelled` counts until the new file is complete, checked and on the drive. The replacement is not cancelled.
+/// `cancelled` counts until the new file is complete, checked and on the drive. The replacement is not cancelled. Only if it
+/// needs another try and the new file is closed by then, the file must be compared again, and that can be cancelled.
 ///
 /// It only throws what `checkLocal` or `progress` threw, if that is no ProjectError of the writer, and errors such as too
 /// little memory. Nothing was replaced then.
@@ -173,6 +228,46 @@ saveNativeFile(NativeSave save, const NativeSaveOptions& options = {}, const std
 namespace detail
 {
 class ReplacementCalls;
+
+/// What a new file will hold. `replaceFile` does everything else, and is the only code that replaces a file for a student.
+class ReplacementContent
+{
+  public:
+    struct Writing
+    {
+        QString path;                   ///< The file that will be replaced.
+        QUuid id;                       ///< The one in the record of leftovers. A project gets it as its save ID.
+        bool replacesKnownFile = false; ///< There is a file, or the session had one there.
+    };
+
+    ReplacementContent() = default;
+    virtual ~ReplacementContent() = default;
+    ReplacementContent(const ReplacementContent&) = delete;
+    ReplacementContent& operator=(const ReplacementContent&) = delete;
+    ReplacementContent(ReplacementContent&&) = delete;
+    ReplacementContent& operator=(ReplacementContent&&) = delete;
+
+    [[nodiscard]] virtual std::string what() const = 0; ///< For messages, as "project file".
+    [[nodiscard]] virtual bool canBeCalled(const QString& path) const = 0;
+    /// Writes everything into an empty file and checks it. Throws NativeWriteError. Nothing may keep the target open then.
+    virtual void write(QFile& output, const Writing& to, const std::atomic_bool* cancelled) = 0;
+    /// Only after `write`. Whether this is the written file. False also if it cannot be read, or if it was cancelled.
+    [[nodiscard]] virtual bool isIn(const QString& path, const std::atomic_bool* cancelled) const = 0;
+    /// Also every byte that `isIn` did not read, for a file that nobody had open for a moment. Only asked after a good `isIn`.
+    [[nodiscard]] virtual bool isWholeIn(const QString& path) const = 0;
+    /// What the session knows of the target then. Nothing for a file that no project saves to.
+    [[nodiscard]] virtual std::optional<motrack::NativeContents> native() const
+    {
+        return std::nullopt;
+    }
+};
+
+/// The steps of `saveNativeFile` for any content. `options.writing` is not used.
+[[nodiscard]] NativeSaveReport replaceFile(ReplacementContent& content,
+                                           const QString& destination,
+                                           const NativeSaveOptions& options,
+                                           ReplacementCalls& calls,
+                                           const std::atomic_bool* cancelled = nullptr);
 
 /// With other calls of the system, for tests.
 [[nodiscard]] NativeSaveReport saveNativeFile(NativeSave save,

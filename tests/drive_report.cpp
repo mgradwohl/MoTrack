@@ -97,6 +97,14 @@ QString nameOf(Call call)
         return "delete";
     case Call::SyncFolder:
         return "sync folder";
+    case Call::CreateFolder:
+        return "Create a folder";
+    case Call::RenameFolder:
+        return "Rename a folder";
+    case Call::FillFolder:
+        return "Move a file";
+    case Call::RemoveFolder:
+        return "Delete a folder";
     case Call::OpenOwn:
         return "open a file of MoTrack";
     case Call::Claim:
@@ -115,6 +123,8 @@ QString nameOf(NativeSaveOutcome outcome)
     {
     case NativeSaveOutcome::Saved:
         return "SAVED";
+    case NativeSaveOutcome::SavedWithLoss: // Only for copies of media.
+        return "SAVED, WITH LOSS";
     case NativeSaveOutcome::SavedNotConfirmed:
         return "SAVED, NOT CONFIRMED";
     case NativeSaveOutcome::SavedNotAsExpected:

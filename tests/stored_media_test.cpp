@@ -1328,27 +1328,33 @@ TEST(StoredMedia, AFileThatGetsShorterHasChanged)
     EXPECT_EQ(opened.media[0]->failure(), MediaFailure::Changed);
 }
 
-/// The message must not depend on a second error. The damage is what the check showed.
+/// The block was wrong twice, so the message must not depend on a later error. But if it cannot be read the second time, nobody
+/// knows whether it is damaged.
 TEST(StoredMedia, ASaveIdThatCannotBeReadAgainShowsNoChange)
 {
-    Project project;
-    ASSERT_NO_FATAL_FAILURE(writeProject(project, {{.name = "media", .bytes = mediaBytes(MEDIA_BLOCK)}}));
-    const auto fault = std::make_shared<Fault>();
-    const auto opened = project.open(fault);
-    ASSERT_EQ(opened.media.size(), 1U);
-    ASSERT_NO_FATAL_FAILURE(damage(project, project.positions[0]));
-    fault->onRead = [fault = fault.get(), first = fault->reads + 1]
+    for (const int goodReads : {1, 2})
     {
-        if (fault->reads > first)
+        SCOPED_TRACE(goodReads);
+        Project project;
+        ASSERT_NO_FATAL_FAILURE(writeProject(project, {{.name = "media", .bytes = mediaBytes(MEDIA_BLOCK)}}));
+        const auto fault = std::make_shared<Fault>();
+        const auto opened = project.open(fault);
+        ASSERT_EQ(opened.media.size(), 1U);
+        ASSERT_NO_FATAL_FAILURE(damage(project, project.positions[0]));
+        fault->onRead = [fault = fault.get(), last = fault->reads + goodReads]
         {
-            fault->failReadsFrom = 0;
-            fault->failedReadResult = 0;
-        }
-    };
-    char byte = 0;
-    EXPECT_EQ(opened.media[0]->read(&byte, 1), -1);
-    EXPECT_EQ(fault->failedReads, 1);
-    EXPECT_EQ(opened.media[0]->failure(), MediaFailure::Damaged);
+            if (fault->reads > last)
+            {
+                fault->failReadsFrom = 0;
+                fault->failedReadResult = 0;
+            }
+        };
+        char byte = 0;
+        EXPECT_EQ(opened.media[0]->read(&byte, 1), -1);
+        EXPECT_EQ(fault->failedReads, 1);
+        EXPECT_EQ(opened.media[0]->failure(), goodReads == 1 ? MediaFailure::Unreadable : MediaFailure::Damaged);
+        EXPECT_EQ(opened.media[0]->damage()->has_value(), goodReads == 2);
+    }
 }
 
 TEST(StoredMedia, AReaderKeepsTheOldFileWhenItIsReplaced)

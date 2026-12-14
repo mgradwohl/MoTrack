@@ -20,7 +20,12 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <tuple>
 #include <utility>
+
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#endif
 
 #ifdef Q_OS_WIN
 #include "filesystem_path.hpp"
@@ -254,6 +259,17 @@ bool waitFor(std::condition_variable& changed,
     return result;
 }
 
+/// Linux then asks the drive again. Elsewhere, a second read can get the same bytes from the system's memory.
+void forgetCached([[maybe_unused]] const QFile& file, [[maybe_unused]] qint64 offset, [[maybe_unused]] qint64 size)
+{
+#ifdef Q_OS_LINUX
+    // The system only forgets whole pages, so the ones at both ends are included.
+    constexpr qint64 LARGEST_PAGE = 65536;
+    const auto from = offset - (offset % LARGEST_PAGE);
+    std::ignore = posix_fadvise(file.handle(), from, offset + size + LARGEST_PAGE - from, POSIX_FADV_DONTNEED);
+#endif
+}
+
 } // namespace
 
 /// The one open project file of some stored media. One thread reads, and the save worker closes the file or puts another
@@ -268,6 +284,7 @@ struct detail::StoredMediaFile
         std::optional<qint64> position; ///< In the project file.
         /// Why this version has no position for it (`MediaPlace`).
         MediaFailure failure = MediaFailure::None;
+        QUuid version; ///< The last one that surely had it. Another project can be in the place meanwhile.
     };
     struct Block
     {
@@ -279,6 +296,7 @@ struct detail::StoredMediaFile
     {
         MediaFailure failure = MediaFailure::Unreadable;
         std::optional<StoredMediaDamage> damage = {};
+        QByteArray stored = {}; ///< Only for a block that does not match its checksum: what is there.
     };
 
     /// Why another version comes in the place of this one.
@@ -320,7 +338,11 @@ struct detail::StoredMediaFile
         {
             return static_cast<std::size_t>(known - m_Slots.begin());
         }
-        m_Slots.push_back({.size = record.size, .digest = record.digest, .position = position, .failure = MediaFailure::None});
+        m_Slots.push_back({.size = record.size,
+                           .digest = record.digest,
+                           .position = position,
+                           .failure = MediaFailure::None,
+                           .version = m_Version.directory.saveId});
         return m_Slots.size() - 1;
     }
 
@@ -343,7 +365,7 @@ struct detail::StoredMediaFile
         {
             return std::unexpected(Refusal{.failure = MediaFailure::Unreadable});
         }
-        const auto& [size, digest, start, failure] = m_Slots.at(slot);
+        const auto& [size, digest, start, failure, version] = m_Slots.at(slot);
         if (!start)
         {
             Refusal refusal{.failure = failure};
@@ -354,17 +376,28 @@ struct detail::StoredMediaFile
             }
             return std::unexpected(std::move(refusal));
         }
+        const auto offset = index * MEDIA_BLOCK_BYTES;
+        const auto count = (std::min)(MEDIA_BLOCK_BYTES, record.size - offset);
         QByteArray bytes;
-        try
+        bool isGood = false;
+        // A bad cable or memory can give wrong bytes without an error. Only a block that is wrong twice is called damaged.
+        for (int tries = 0; tries < 2 && !isGood; ++tries)
         {
-            const auto offset = index * MEDIA_BLOCK_BYTES;
-            bytes = readPart(*m_Version.file, *start + offset, (std::min)(MEDIA_BLOCK_BYTES, record.size - offset));
+            try
+            {
+                if (tries > 0)
+                {
+                    forgetCached(*m_Version.file, *start + offset, count);
+                }
+                bytes = readPart(*m_Version.file, *start + offset, count);
+            }
+            catch (const ContainerReadError&)
+            {
+                return std::unexpected(Refusal{.failure = MediaFailure::Unreadable});
+            }
+            isGood = matchesMediaBlock(record, index, bytes);
         }
-        catch (const ContainerReadError&)
-        {
-            return std::unexpected(Refusal{.failure = MediaFailure::Unreadable});
-        }
-        if (!matchesMediaBlock(record, index, bytes))
+        if (!isGood)
         {
             if (m_Version.hasChanged())
             {
@@ -373,7 +406,7 @@ struct detail::StoredMediaFile
             auto damage = m_Version.damage();
             damage.media = record;
             damage.block = index;
-            return std::unexpected(Refusal{.failure = MediaFailure::Damaged, .damage = std::move(damage)});
+            return std::unexpected(Refusal{.failure = MediaFailure::Damaged, .damage = std::move(damage), .stored = std::move(bytes)});
         }
         if (m_Blocks.size() == MAX_KEPT_MEDIA_BLOCKS)
         {
@@ -676,11 +709,10 @@ bool detail::StoredMediaFile::use(FileVersion next, const std::vector<MediaRecor
     std::vector<MediaPlace> places;
     {
         const std::scoped_lock lock(m_Mutex);
-        const bool sameVersion = next.directory.saveId == m_Version.directory.saveId;
         places.reserve(m_Slots.size());
         for (const auto& slot : m_Slots)
         {
-            places.push_back(placeOf(next.directory, media, found, {slot.size, slot.digest}, sameVersion));
+            places.push_back(placeOf(next.directory, media, found, {slot.size, slot.digest}, slot.version == next.directory.saveId));
         }
     }
     if (std::ranges::contains(places, MediaFailure::Damaged, &MediaPlace::failure) && next.hasChanged())
@@ -713,6 +745,7 @@ bool detail::StoredMediaFile::use(FileVersion next, const std::vector<MediaRecor
         {
             m_Slots[i].position = places[i].position;
             m_Slots[i].failure = places[i].failure;
+            m_Slots[i].version = places[i].position ? next.directory.saveId : m_Slots[i].version;
         }
         if (next.directory.saveId == m_Version.directory.saveId)
         {
@@ -842,35 +875,53 @@ qint64 StoredMedia::readData(char* data, qint64 maximum)
     {
         return -1;
     }
-    if (m_File->isLost(m_Slot) && !openLost(*m_File, m_Slot, m_Cancelled))
-    {
-        m_Failure = MediaFailure::Paused;
-        return -1;
-    }
     const auto from = pos();
     const auto count = (std::min)(maximum, m_Record.size - from);
     qint64 done = 0;
     while (done < count)
     {
         const auto at = from + done;
-        const auto block = m_File->block(m_Record, m_Slot, at / MEDIA_BLOCK_BYTES, m_Cancelled);
-        if (!block)
+        const auto found = block(at / MEDIA_BLOCK_BYTES, DamagedBlocks::Refuse);
+        if (!found)
         {
-            // Not even the bytes before it are returned, so nobody can take the failure for an end.
-            m_Failure = block.error().failure;
-            if (block.error().damage)
-            {
-                *m_Damage = block.error().damage;
-                (*m_Damage)->name = m_Name;
-            }
-            return -1;
+            return -1; // Not even the bytes before it are returned, so nobody can take the failure for an end.
         }
         const auto offset = at % MEDIA_BLOCK_BYTES;
-        const auto part = (std::min)(count - done, block->size() - offset);
-        std::memcpy(data + done, block->constData() + offset, static_cast<std::size_t>(part));
+        const auto part = (std::min)(count - done, found->bytes.size() - offset);
+        std::memcpy(data + done, found->bytes.constData() + offset, static_cast<std::size_t>(part));
         done += part;
     }
     return done;
+}
+
+std::optional<StoredMedia::Block> StoredMedia::block(qint64 index, DamagedBlocks damaged)
+{
+    if (m_Failure != MediaFailure::None)
+    {
+        return std::nullopt;
+    }
+    if (m_File->isLost(m_Slot) && !openLost(*m_File, m_Slot, m_Cancelled))
+    {
+        m_Failure = MediaFailure::Paused;
+        return std::nullopt;
+    }
+    auto found = m_File->block(m_Record, m_Slot, index, m_Cancelled);
+    if (found)
+    {
+        return Block{.bytes = *std::move(found)};
+    }
+    auto& refusal = found.error();
+    if (refusal.damage && !*m_Damage)
+    {
+        *m_Damage = std::move(refusal.damage);
+        (*m_Damage)->name = m_Name;
+    }
+    if (damaged == DamagedBlocks::Give && !refusal.stored.isEmpty())
+    {
+        return Block{.bytes = std::move(refusal.stored), .damaged = true};
+    }
+    m_Failure = refusal.failure;
+    return std::nullopt;
 }
 
 qint64 StoredMedia::writeData(const char* /*data*/, qint64 /*size*/)

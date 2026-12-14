@@ -13,6 +13,7 @@
 #include "replacement_calls.hpp"
 #include "save_targets.hpp"
 #include "stored_media.hpp"
+#include "test_switches.hpp"
 #include "tracker_archive.hpp"
 
 #include <QDir>
@@ -1543,6 +1544,49 @@ TEST(NativeReplacement, ALostAnswerIsNoticedWithoutIdentities)
                 EXPECT_TRUE(saving.isSaved(report));
             }
         }
+    }
+}
+
+/// What the next permit cancels, since an observer is a plain function.
+std::atomic_bool* cancelAtPermit = nullptr;
+
+/// On a drive without stamps, the project is read again before each try to replace by name. The student cancels directly before.
+TEST(NativeReplacement, ACancelledRetryReplacesNothing)
+{
+    const HiddenFileIdentities hidden;
+    for (const bool existing : {true, false})
+    {
+        SCOPED_TRACE(existing);
+        Saving saving(Drive::ByName);
+        if (existing)
+        {
+            saving.openOld();
+        }
+        const auto before = QFile::exists(saving.target) ? bytesOf(saving.target) : QByteArray();
+        bool blocked = false;
+        saving.calls.answer = [&, usual = saving.calls.answer](const CallEvent& event) -> std::optional<CallAnswer>
+        {
+            if (event.call == Call::ByName && event.path == saving.target && !blocked)
+            {
+                blocked = true;
+                cancelAtPermit = &saving.cancelled;
+                return HookedCalls::failure(CallResult::Exists);
+            }
+            return usual ? usual(event) : std::nullopt;
+        };
+        const ObservedProtection observed(
+            [](motrack::detail::ProtectionStep step, const QString&)
+            {
+                if (step == motrack::detail::ProtectionStep::Checking && cancelAtPermit != nullptr)
+                {
+                    *std::exchange(cancelAtPermit, nullptr) = true;
+                }
+            });
+        const auto report = saving.save();
+        EXPECT_TRUE(saving.cancelled);
+        EXPECT_EQ(report.outcome, Outcome::Cancelled) << Saving::describe(report);
+        EXPECT_EQ(QFile::exists(saving.target) ? bytesOf(saving.target) : QByteArray(), before);
+        EXPECT_TRUE(report.temporaryFile.isEmpty());
     }
 }
 

@@ -376,32 +376,121 @@ struct TemporaryFile
     }
 };
 
-class NativeSaver
+/// A version-8 file.
+class ProjectContent final : public detail::ReplacementContent
 {
   public:
-    NativeSaver(NativeSave save,
-                const NativeSaveOptions& options,
-                const detail::NativeWriting& writing,
-                ReplacementCalls& calls,
-                const std::atomic_bool* cancelled)
-        : m_Save(std::move(save)), m_Options(options), m_Writing(writing), m_Calls(calls), m_Cancelled(cancelled)
+    ProjectContent(NativeSave save, const NativeSaveOptions& options, const detail::NativeWriting& writing)
+        : m_Save(std::move(save)), m_Options(options), m_Writing(writing)
+    {}
+
+    [[nodiscard]] std::string what() const override
+    {
+        return "project file";
+    }
+    [[nodiscard]] bool canBeCalled(const QString& path) const override
+    {
+        return path.endsWith(".motrack", Qt::CaseInsensitive);
+    }
+    void write(QFile& output, const Writing& to, const std::atomic_bool* cancelled) override
+    {
+        auto writing = m_Options.writing;
+        writing.readMediaBack = writing.readMediaBack || (to.replacesKnownFile && hasStoredMedia());
+        auto content = m_Writing;
+        content.saveId = to.id;
+        m_Save.destination = to.path;
+        m_File = detail::writeNativeFile(output, m_Save, writing, content, cancelled);
+        m_Save = {}; // Its media can be in the target, which must be closed on some drives.
+        if (writing.readMediaBack && !m_File->mediaReadBack())
+        {
+            throw NativeWriteError(NativeWriteFailure::CheckFailed, "The media in the new project file was not checked.");
+        }
+    }
+    [[nodiscard]] bool isIn(const QString& path, const std::atomic_bool* cancelled) const override
+    {
+        return m_File && readNativeContents(path, cancelled) == m_File->contents();
+    }
+    [[nodiscard]] bool isWholeIn(const QString& path) const override
+    {
+        return m_File && hasAllMedia(path, *m_File);
+    }
+    [[nodiscard]] std::optional<NativeContents> native() const override
+    {
+        return m_File ? std::optional(m_File->contents()) : std::nullopt;
+    }
+    [[nodiscard]] std::optional<CheckedNativeFile> take()
+    {
+        return std::move(m_File);
+    }
+
+  private:
+    [[nodiscard]] bool hasStoredMedia() const
+    {
+        return std::ranges::any_of(m_Save.media, [](const MediaToSave& media) { return std::holds_alternative<MediaInProject>(media); });
+    }
+
+    [[nodiscard]] static bool hasAllMedia(const QString& path, const CheckedNativeFile& written)
+    {
+        std::vector<ExpectedMedia> expected;
+        for (const auto& record : written.media())
+        {
+            if (!record.missing)
+            {
+                expected.push_back({.record = record, .name = QStringLiteral("media")});
+            }
+        }
+        auto file = detail::openProjectFile(path); // Without the wait for the end of this save.
+        if (!file)
+        {
+            return false;
+        }
+        auto opened = detail::openStoredMedia(std::move(*file), path, written.contents().saveId, expected);
+        if (opened.state != StoredMediaState::SameVersion || opened.media.size() != expected.size())
+        {
+            return false;
+        }
+        QByteArray buffer(MEDIA_BLOCK_BYTES, Qt::Uninitialized);
+        return std::ranges::all_of(opened.media,
+                                   [&buffer](const auto& media)
+                                   {
+                                       qint64 total = 0;
+                                       for (auto count = media->read(buffer.data(), buffer.size()); count > 0;
+                                            count = media->read(buffer.data(), buffer.size()))
+                                       {
+                                           total += count;
+                                       }
+                                       return media->failure() == MediaFailure::None && total == media->size();
+                                   });
+    }
+
+    NativeSave m_Save;
+    const NativeSaveOptions& m_Options;
+    const detail::NativeWriting& m_Writing;
+    std::optional<CheckedNativeFile> m_File;
+};
+
+class FileReplacer
+{
+  public:
+    FileReplacer(detail::ReplacementContent& content,
+                 QString destination,
+                 const NativeSaveOptions& options,
+                 ReplacementCalls& calls,
+                 const std::atomic_bool* cancelled)
+        : m_Content(content), m_Destination(std::move(destination)), m_Options(options), m_Calls(calls), m_Cancelled(cancelled)
     {}
 
     NativeSaveReport run()
     {
-        const auto& path = m_Save.destination;
+        const auto& path = m_Destination;
         const auto physical = path.isEmpty() ? QString() : physicalLocalFilePath(path);
         m_Report.path = QDir::fromNativeSeparators(physical);
         // A link's name says nothing about the file that a save would replace.
-        const auto isProject = [](const QString& name)
-        {
-            return name.endsWith(".motrack", Qt::CaseInsensitive);
-        };
         const auto refuseTarget = [this]
         {
-            refuse(NativeSaveRefusal::InvalidTarget, "The project cannot be saved under this name.");
+            refuse(NativeSaveRefusal::InvalidTarget, "The " + m_Content.what() + " cannot have this name.");
         };
-        if (!isProject(path) || !isProject(physical) || !QFileInfo(QFileInfo(physical).path()).isDir())
+        if (!m_Content.canBeCalled(path) || !m_Content.canBeCalled(physical) || !QFileInfo(QFileInfo(physical).path()).isDir())
         {
             refuseTarget();
             return std::move(m_Report);
@@ -414,7 +503,7 @@ class NativeSaver
             const auto save = [&](const QString& target)
             {
                 locked = true;
-                if (!isProject(target)) // The link leads elsewhere by now.
+                if (!m_Content.canBeCalled(target)) // The link leads elsewhere by now.
                 {
                     refuseTarget();
                     return;
@@ -524,7 +613,6 @@ class NativeSaver
         m_Report.path = m_Path;
         m_Folder = QFileInfo(m_Path).path();
         m_Place = detail::filePlace(m_Path);
-        m_Save.destination = m_Path;
         if (!goesOn() || !look(m_Cancelled) || !accept() || !checkRecord() || !findWays() || !goesOn() || !writeTemporary() || !goesOn())
         {
             return; // That was the last point where the save can be cancelled.
@@ -572,13 +660,13 @@ class NativeSaver
                     return true;
                 }
                 return target.error().result == CallResult::Blocked
-                           ? refuse(NativeSaveRefusal::InUse, "Another program is using the project file.", target.error())
+                           ? refuse(NativeSaveRefusal::InUse, "Another program is using the " + m_Content.what() + '.', target.error())
                            : refuse(NativeSaveRefusal::Unopenable, "The file that would be replaced cannot be opened.", target.error());
             }
             m_Old = std::move(*target);
             if (m_Calls.readOnly(m_Path, *m_Old))
             {
-                return refuse(NativeSaveRefusal::ReadOnly, "The project file is read-only.");
+                return refuse(NativeSaveRefusal::ReadOnly, "The " + m_Content.what() + " is read-only.");
             }
             m_Reading = readNow(m_Path, std::move(earlier), whole, cancelled);
             if (isCancelled(cancelled))
@@ -668,15 +756,11 @@ class NativeSaver
         return true;
     }
 
-    /// Whether the new file could be the only one with its stored media once it has replaced the target.
-    [[nodiscard]] bool needsMediaReadBack() const
+    /// Whether the session had a file here, also if it is gone: a reader can still have it open.
+    [[nodiscard]] bool replacesKnownFile() const
     {
-        const bool stored =
-            std::ranges::any_of(m_Save.media, [](const MediaToSave& media) { return std::holds_alternative<MediaInProject>(media); });
-        // If the session's own file is gone, a reader can still have it open.
-        return stored &&
-               (targetExists() ||
-                std::ranges::any_of(knownStates(), [](const TargetState& state) { return state.kind == TargetState::Kind::File; }));
+        return targetExists() ||
+               std::ranges::any_of(knownStates(), [](const TargetState& state) { return state.kind == TargetState::Kind::File; });
     }
 
     // ---- The record of leftovers. Its entry is on the drive before the temporary file is created.
@@ -757,7 +841,7 @@ class NativeSaver
             m_NameIsForeign = taken;
             if (!taken || attempt == ATTEMPTS)
             {
-                return fail(Step::Create, "The new project file could not be created.", file.error());
+                return fail(Step::Create, "The new " + m_Content.what() + " could not be created.", file.error());
             }
             std::ignore = detail::forgetLeftover(m_Calls, m_Path, m_Recorded);
             m_NameIsForeign = false;
@@ -766,17 +850,14 @@ class NativeSaver
 
     bool writeTemporary()
     {
-        auto writing = m_Options.writing;
-        writing.readMediaBack = writing.readMediaBack || needsMediaReadBack();
         if (!createTemporary())
         {
             return false;
         }
-        auto content = m_Writing;
-        content.saveId = m_SaveId;
         try
         {
-            m_File = detail::writeNativeFile(*m_Temporary.file, m_Save, writing, content, m_Cancelled);
+            m_Content.write(*m_Temporary.file, {.path = m_Path, .id = m_SaveId, .replacesKnownFile = replacesKnownFile()}, m_Cancelled);
+            m_Written = true;
         }
         catch (const NativeWriteError& error)
         {
@@ -796,11 +877,6 @@ class NativeSaver
             }
             return false;
         }
-        m_Save = {}; // Its media can be in the target, which must be closed on some drives.
-        if (writing.readMediaBack && !m_File->mediaReadBack())
-        {
-            return fail(Step::Write, "The media in the new project file was not checked.");
-        }
         if (m_Old)
         {
             m_Calls.takeRights(*m_Temporary.file, *m_Old);
@@ -808,7 +884,7 @@ class NativeSaver
         const auto synced = m_Calls.sync(*m_Temporary.file);
         if (!synced.done() && synced.result != CallResult::NotSupported)
         {
-            return fail(Step::Sync, "The new project file could not be written to the drive.", synced);
+            return fail(Step::Sync, "The new " + m_Content.what() + " could not be written to the drive.", synced);
         }
         m_Synced = synced.done();
         m_Temporary.complete = true;
@@ -882,9 +958,28 @@ class NativeSaver
     }
 
     /// Whether this is the file that was written. `false` also if it cannot be read.
-    [[nodiscard]] bool hasOurContent(const QString& path) const
+    [[nodiscard]] bool hasOurContent(const QString& path, const std::atomic_bool* cancelled = nullptr) const
     {
-        return m_File && readNativeContents(path) == m_File->contents();
+        return m_Written && m_Content.isIn(path, cancelled);
+    }
+
+    /// For a new file that was closed for an earlier try, so that only its content can tell. That can take as long as the copy.
+    /// So it is read without a permit, because protecting any file would wait for it. `checked` is the stamp of the good file,
+    /// and another call reads the content only if that changed. Under the permit, `checked` must still be right. This can be
+    /// cancelled, also if the content is right: a cancelled save replaces nothing.
+    bool isStillOurs(std::optional<LocalFileStamp>& checked, const std::optional<CallAnswer>& firstError)
+    {
+        const auto& path = m_Temporary.path;
+        const auto now = localFileStamp(path);
+        if (now && now == checked)
+        {
+            return goesOn();
+        }
+        const bool ours = couldBePresent(path) && hasOurContent(path, m_Cancelled);
+        checked = ours && now && localFileStamp(path) == now ? now : std::nullopt;
+        return goesOn() && (ours || fail(Step::Replace,
+                                         "The temporary " + m_Content.what() + " cannot be recognised any more.",
+                                         firstError.value_or(CallAnswer{})));
     }
 
     /// Only a clear answer means that it is gone.
@@ -897,7 +992,7 @@ class NativeSaver
     {
         No,
         Yes,
-        Unclear
+        Unknown ///< Only the content of the target can tell.
     };
     /// After a call that said anything but "done". Network drives can lose an answer, or repeat a call that worked.
     Moved whereIsIt()
@@ -913,20 +1008,20 @@ class NativeSaver
             return Moved::Yes;
         }
         m_Temporary.file.reset();
-        return hasOurContent(m_Path) ? Moved::Yes : Moved::Unclear;
+        return Moved::Unknown;
     }
 
     void unclear(const CallAnswer& answer)
     {
-        fail(Step::Replace, "Nobody can say whether the project file was replaced.", answer);
+        fail(Step::Replace, "Nobody can say whether the " + m_Content.what() + " was replaced.", answer);
         m_Report.outcome = Outcome::Unclear;
         // The next save must not take its own file for the one of somebody else. What was known before stays known.
-        if (const auto& targets = m_Options.expectation.targets; targets && m_File)
+        if (const auto& targets = m_Options.expectation.targets; targets && m_Content.native())
         {
             targets->add(model::SaveTarget::Native,
                          {.path = m_Name,
                           .place = m_Place,
-                          .state = {.kind = TargetState::Kind::File, .contents = {}, .native = m_File->contents()}});
+                          .state = {.kind = TargetState::Kind::File, .contents = {}, .native = m_Content.native()}});
         }
     }
 
@@ -954,7 +1049,7 @@ class NativeSaver
         }
         catch (const std::exception& error)
         {
-            return fail(Step::Replace, std::string("The project file is still in use: ") + error.what());
+            return fail(Step::Replace, "The " + m_Content.what() + " is still in use: " + error.what());
         }
     }
 
@@ -966,15 +1061,28 @@ class NativeSaver
         auto way = firstWay(exists);
         std::optional<CallAnswer> firstError;
         CallAnswer notSupported;
+        std::optional<LocalFileStamp> checked;
         for (int tries = 0; way && tries < MOST_TRIES; ++tries)
         {
             if (exists && (*way == PlainRename || *way == ByName) && !m_ReadersClosed && !closeReaders())
             {
                 return;
             }
+            if (!m_Temporary.file && !isStillOurs(checked, firstError))
+            {
+                return;
+            }
             CallAnswer answer;
             bool asExpected = false;
+            bool unknown = false;
             {
+                // The lock of the session comes before the permit, as everywhere (`SessionFiles::replacing`).
+                const auto unused = m_Options.mayReplace ? m_Options.mayReplace(m_Path) : std::shared_lock<std::shared_mutex>();
+                if (!unused)
+                {
+                    refuse(NativeSaveRefusal::SessionFile, "A project that is open uses this file.");
+                    return;
+                }
                 std::optional<ReplacementPermit> permit;
                 try
                 {
@@ -985,17 +1093,10 @@ class NativeSaver
                     refuseProtected(error);
                     return;
                 }
-                // If it was closed for an earlier try, only its content can tell. This can take long, so it comes before the last
-                // look at the target.
-                if (!m_Temporary.file && (!couldBePresent(m_Temporary.path) || !hasOurContent(m_Temporary.path)))
+                // Normally, this only compares stamps. It reads the content again if the drive has none or if the file changed, and
+                // that can be cancelled. It comes before the last look at the target.
+                if (!m_Temporary.file && !isStillOurs(checked, firstError))
                 {
-                    fail(Step::Replace, "The temporary project file cannot be recognised any more.", firstError.value_or(CallAnswer{}));
-                    return;
-                }
-                const auto unused = m_Options.mayReplace ? m_Options.mayReplace(m_Path) : std::shared_lock<std::shared_mutex>();
-                if (!unused)
-                {
-                    refuse(NativeSaveRefusal::SessionFile, "A project that is open uses this file.");
                     return;
                 }
                 if (!look(nullptr) || !accept())
@@ -1009,12 +1110,9 @@ class NativeSaver
                     continue;
                 }
                 answer = moveToTarget(*way, exists ? IfExists::Replace : IfExists::Refuse);
-                if (const auto moved = answer.done() ? Moved::Yes : whereIsIt(); moved == Moved::Unclear)
-                {
-                    unclear(answer);
-                    return;
-                }
-                else if (moved == Moved::Yes)
+                const auto moved = answer.done() ? Moved::Yes : whereIsIt();
+                unknown = moved == Moved::Unknown;
+                if (moved == Moved::Yes)
                 {
                     answer = {};
                 }
@@ -1022,6 +1120,16 @@ class NativeSaver
                 {
                     asExpected = finishGuarded([&] { return checkNames(*way); });
                 }
+            }
+            if (unknown) // Without the permit, because it can read the whole file.
+            {
+                if (!hasOurContent(m_Path))
+                {
+                    unclear(answer);
+                    return;
+                }
+                answer = {};
+                asExpected = finishGuarded([&] { return checkNames(*way); });
             }
             if (answer.done())
             {
@@ -1061,15 +1169,15 @@ class NativeSaver
             default:
                 break;
             }
-            fail(Step::Replace, "The project file could not be replaced.", firstError.value_or(answer));
+            fail(Step::Replace, "The " + m_Content.what() + " could not be replaced.", firstError.value_or(answer));
             return;
         }
         if (firstError)
         {
-            fail(Step::Replace, "The project file could not be replaced.", *firstError);
+            fail(Step::Replace, "The " + m_Content.what() + " could not be replaced.", *firstError);
             return;
         }
-        fail(Step::Replace, "This drive has no safe way to replace the project file.", notSupported);
+        fail(Step::Replace, "This drive has no safe way to replace the " + m_Content.what() + '.', notSupported);
     }
 
     // ---- After the replacement. Nothing here makes it a failed save.
@@ -1090,7 +1198,7 @@ class NativeSaver
         }
         catch (const std::exception& error)
         {
-            unexpected(std::string("The saved project file could not be checked: ") + error.what());
+            unexpected("The saved " + m_Content.what() + " could not be checked: " + error.what());
             return false;
         }
     }
@@ -1104,20 +1212,20 @@ class NativeSaver
         {
             // A rename does nothing if both names are the same file (measured on Linux).
             m_Report.temporaryFile = m_Temporary.path;
-            m_Report.temporaryComplete = own ? localFileIdentity(m_Temporary.path) == own : hasOurContent(m_Temporary.path);
+            m_Report.temporaryComplete = own && localFileIdentity(m_Temporary.path) == own; // Or `checkContent` says it.
             m_Report.temporaryUnchecked = !m_Report.temporaryComplete;
-            unexpected("The temporary name of the new project file is still in use.");
+            unexpected("The temporary name of the new " + m_Content.what() + " is still in use.");
             good = false;
         }
         m_ContentUnknown = !own;
         if (own && localFileIdentity(m_Path) != own)
         {
-            unexpected("Another file has the name of the project now.");
+            unexpected("Another file has the name of the " + m_Content.what() + " now.");
             good = false;
         }
         if (way == ReplacementWay::Rename && m_Old && m_LinksBefore && m_Calls.links(*m_Old) != *m_LinksBefore - 1)
         {
-            unexpected("Another program changed the old project file while it was replaced.");
+            unexpected("Another program changed the old " + m_Content.what() + " while it was replaced.");
             good = false;
         }
         return good;
@@ -1127,52 +1235,22 @@ class NativeSaver
     /// have been changed then, so the media is read too.
     bool checkContent(ReplacementWay way)
     {
-        const auto& written = m_Report.file;
-        if (!written || (m_ContentUnknown && readNativeContents(m_Path) != written->contents()))
+        if (m_ContentUnknown && m_Report.temporaryUnchecked)
         {
-            unexpected("The saved project file is not the one that was written, or cannot be read.");
+            m_Report.temporaryComplete = hasOurContent(m_Temporary.path);
+            m_Report.temporaryUnchecked = !m_Report.temporaryComplete;
+        }
+        if (m_ContentUnknown && !hasOurContent(m_Path))
+        {
+            unexpected("The saved " + m_Content.what() + " is not the one that was written, or cannot be read.");
             return false;
         }
-        if (way == ReplacementWay::ByName && !hasAllMedia(*written))
+        if (way == ReplacementWay::ByName && !m_Content.isWholeIn(m_Path))
         {
-            unexpected("The media in the saved project file is not what was written, or cannot be read.");
+            unexpected("The content of the saved " + m_Content.what() + " is not what was written, or cannot be read.");
             return false;
         }
         return true;
-    }
-
-    [[nodiscard]] bool hasAllMedia(const CheckedNativeFile& written) const
-    {
-        std::vector<ExpectedMedia> expected;
-        for (const auto& record : written.media())
-        {
-            if (!record.missing)
-            {
-                expected.push_back({.record = record, .name = QStringLiteral("media")});
-            }
-        }
-        auto file = detail::openProjectFile(m_Path); // Without the wait for the end of this save.
-        if (!file)
-        {
-            return false;
-        }
-        auto opened = detail::openStoredMedia(std::move(*file), m_Path, written.contents().saveId, expected);
-        if (opened.state != StoredMediaState::SameVersion || opened.media.size() != expected.size())
-        {
-            return false;
-        }
-        QByteArray buffer(MEDIA_BLOCK_BYTES, Qt::Uninitialized);
-        return std::ranges::all_of(opened.media,
-                                   [&buffer](const auto& media)
-                                   {
-                                       qint64 total = 0;
-                                       for (auto count = media->read(buffer.data(), buffer.size()); count > 0;
-                                            count = media->read(buffer.data(), buffer.size()))
-                                       {
-                                           total += count;
-                                       }
-                                       return media->failure() == MediaFailure::None && total == media->size();
-                                   });
     }
 
     void finish(ReplacementWay way, bool asExpected)
@@ -1180,7 +1258,7 @@ class NativeSaver
         // Closing them is the end of the old file.
         m_Temporary.file.reset();
         m_Old.reset();
-        m_Report.file = std::move(m_File);
+        m_Report.inPlace = true;
         m_Report.outcome = Outcome::SavedNotAsExpected; // Until everything below says something better.
         if (m_Options.readersMayOpen)
         {
@@ -1196,12 +1274,12 @@ class NativeSaver
             [&]
             {
                 // Also if something is wrong with it: then the next save finds another file and asks.
-                if (const auto& targets = m_Options.expectation.targets)
+                if (const auto& targets = m_Options.expectation.targets; targets && m_Content.native())
                 {
                     targets->saved(model::SaveTarget::Native,
                                    {.path = m_Name,
                                     .place = m_Place,
-                                    .state = {.kind = TargetState::Kind::File, .contents = {}, .native = m_Report.file->contents()}});
+                                    .state = {.kind = TargetState::Kind::File, .contents = {}, .native = m_Content.native()}});
                 }
                 return true;
             });
@@ -1283,9 +1361,9 @@ class NativeSaver
         m_Report.temporaryUnchecked = !ours;
     }
 
-    NativeSave m_Save;
+    detail::ReplacementContent& m_Content;
+    QString m_Destination; ///< As the caller names it.
     const NativeSaveOptions& m_Options;
-    const detail::NativeWriting& m_Writing;
     ReplacementCalls& m_Calls;
     const std::atomic_bool* m_Cancelled;
 
@@ -1302,7 +1380,7 @@ class NativeSaver
     QString m_Recorded; ///< The name in the record. Empty before the first entry.
     QUuid m_SaveId;
     bool m_NameIsForeign = false; ///< The file with that name is surely not the one of this save.
-    std::optional<CheckedNativeFile> m_File;
+    bool m_Written = false;       ///< `m_Content` can say now which file is the new one.
     std::optional<int> m_LinksBefore;
     bool m_Synced = false;
     bool m_Moving = false; ///< A call that gives the new file the target's name was made.
@@ -1318,7 +1396,23 @@ NativeSaveReport detail::saveNativeFile(NativeSave save,
                                         ReplacementCalls& calls,
                                         const std::atomic_bool* cancelled)
 {
-    return NativeSaver(std::move(save), options, writing, calls, cancelled).run();
+    const auto destination = save.destination;
+    ProjectContent content(std::move(save), options, writing);
+    auto report = replaceFile(content, destination, options, calls, cancelled);
+    if (report.replaced())
+    {
+        report.file = content.take();
+    }
+    return report;
+}
+
+NativeSaveReport detail::replaceFile(ReplacementContent& content,
+                                     const QString& destination,
+                                     const NativeSaveOptions& options,
+                                     ReplacementCalls& calls,
+                                     const std::atomic_bool* cancelled)
+{
+    return FileReplacer(content, destination, options, calls, cancelled).run();
 }
 
 NativeSaveReport saveNativeFile(NativeSave save, const NativeSaveOptions& options, const std::atomic_bool* cancelled)

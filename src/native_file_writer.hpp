@@ -125,6 +125,7 @@ enum class NativeWriteFailure : std::uint8_t
     MediaDamaged,      ///< Stored media does not match its checksums.
     ArchiveUnreadable, ///< The temporary copy of a Tracker archive could not be read, or is not the same any more.
     NoSpace,           ///< The drive is full.
+    TooLarge,          ///< Only for a copy of media: the drive cannot have a file of this size (FAT32: 4 GiB).
     WriteFailed,
     CheckFailed ///< The written file is not what was to be saved, or could not be read again.
 };
