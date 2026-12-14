@@ -1,0 +1,297 @@
+#include "recording_leftovers.hpp"
+
+#include "local_media_path.hpp"
+#include "native_replacement_calls.hpp"
+#include "recording_save.hpp"
+#include "video_reader.hpp"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+
+#include <algorithm>
+#include <exception>
+#include <expected>
+#include <optional>
+#include <utility>
+
+namespace motrack
+{
+namespace
+{
+
+using detail::CallResult;
+using detail::OwnAccess;
+
+constexpr qint64 CHUNK = qint64{1} << 20;
+// Without a lock file, the owner can be about to make one.
+constexpr qint64 DAY_SECONDS = qint64{24} * 60 * 60;
+
+/// Whether nothing in the folder was changed for a day. False if nobody can say it.
+bool isOld(const QString& folder, const QDateTime& now)
+{
+    const auto old = [&now](const QFileInfo& info)
+    {
+        const auto modified = info.lastModified();
+        const auto changed = info.metadataChangeTime();
+        return modified.isValid() && modified.secsTo(now) >= DAY_SECONDS && (!changed.isValid() || changed.secsTo(now) >= DAY_SECONDS);
+    };
+    return old(QFileInfo(folder)) &&
+           std::ranges::all_of(QDir(folder).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot), old);
+}
+
+/// Looks at one recording, whose locks are held.
+class Examination
+{
+  public:
+    Examination(std::shared_ptr<CaptureFolder> folder,
+                RecordingPlace place,
+                const QStringList& roots,
+                detail::ReplacementCalls& calls,
+                const LeftoverSearch& search,
+                const std::atomic_bool& cancelled)
+        : m_Folder(std::move(folder)), m_Place(place), m_Roots(&roots), m_Calls(&calls), m_Search(&search), m_Cancelled(&cancelled)
+    {}
+
+    /// Nothing if the student has nothing to decide.
+    [[nodiscard]] std::optional<RecordingLeftover> run()
+    {
+        const auto read = m_Folder->readState();
+        if (!read && (read.error() == StateProblem::Unknown || read.error() == StateProblem::Unreadable))
+            return std::nullopt;
+        m_HasFinalState = read && read->phase != RecordingPhase::Recording && read->phase != RecordingPhase::Finishing;
+        const bool begun = read && (read->phase == RecordingPhase::Recording || read->phase == RecordingPhase::Finishing);
+        if (!m_Folder->recording().hadLockFile() && (!read || begun) && !isOld(m_Folder->recording().folder().path(), m_Search->now))
+            return std::nullopt;
+        m_State = read.value_or(RecordingState{.phase = RecordingPhase::Finished});
+        if (read &&
+            (read->phase == RecordingPhase::Removing || read->phase == RecordingPhase::Discarded || read->phase == RecordingPhase::Saved))
+        {
+            static_cast<void>(m_Folder->remove(*read)); // It was decided before.
+            return std::nullopt;
+        }
+        const auto size = clipSize();
+        if (!size)
+            return std::nullopt;
+        if (read && read->phase == RecordingPhase::Saving)
+        {
+            if (*size > 0)
+                removePart();
+            if (m_Folder->recording().isFolderLocked() && isSaved())
+            {
+                auto saved = *read;
+                saved.phase = RecordingPhase::Saved;
+                static_cast<void>(m_Folder->remove(saved));
+                return std::nullopt;
+            }
+        }
+        if (*size == 0)
+            return withoutData(read);
+        return withData(read && read->phase == RecordingPhase::Recording);
+    }
+
+  private:
+    [[nodiscard]] RecordingLeftover offered(LeftoverKind kind) const
+    {
+        return {.folder = m_Folder, .place = m_Place, .kind = kind, .state = m_State};
+    }
+
+    /// After the search, there is no lock file any more. Without this, the recording would then look like one whose owner is about to
+    /// make it, and wait for a day.
+    void noteFinished()
+    {
+        if (std::exchange(m_HasFinalState, true))
+            return;
+        m_State.phase = RecordingPhase::Finished;
+        static_cast<void>(m_Folder->writeState(m_State));
+    }
+
+    /// 0 if there is none. Nothing if nobody can say it, or if it is no regular file.
+    [[nodiscard]] std::optional<qint64> clipSize() const
+    {
+        const auto clip = m_Calls->openOwn(m_Folder->clipPath(), OwnAccess::Read);
+        if (clip)
+            return (*clip)->size();
+        return clip.error().result == CallResult::Missing ? std::optional<qint64>(0) : std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<RecordingLeftover> withoutData(const std::expected<RecordingState, StateProblem>& read)
+    {
+        // The student has not heard yet that these could not be confirmed.
+        const bool uncertain =
+            read ? read->phase == RecordingPhase::Saving || read->phase == RecordingPhase::Kept : read.error() == StateProblem::Damaged;
+        if (uncertain)
+            return offered(LeftoverKind::NotConfirmed);
+        static_cast<void>(m_Folder->remove({.phase = RecordingPhase::Removing}));
+        return std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<RecordingLeftover> withData(bool neverFinished)
+    {
+        if (!neverFinished)
+            noteFinished();
+        const auto clip = m_Folder->clipPath();
+        const auto before = localFileStamp(clip);
+        switch (m_Search->content(clip, *m_Cancelled))
+        {
+        case ClipContent::Movie:
+            noteFinished();
+            return offered(LeftoverKind::Movie);
+        case ClipContent::Unreadable:
+            return std::nullopt;
+        case ClipContent::NoMovie:
+            if (*m_Cancelled)
+                return std::nullopt;
+            // Only MoTrack's own note of a program that has ended proves it. Everything else is for the student.
+            if (neverFinished && m_Folder->recording().hadLockFile() && before && localFileStamp(clip) == before &&
+                m_Folder->remove({.phase = RecordingPhase::Removing}, before->identity) != RemovalResult::Kept)
+                return std::nullopt;
+            break;
+        case ClipContent::Uncertain:
+            break;
+        }
+        noteFinished();
+        return offered(LeftoverKind::OnlyData);
+    }
+
+    [[nodiscard]] bool hasRecordedContent(QFile& file) const
+    {
+        if (m_State.sha256.isEmpty() || m_State.size != file.size() || !file.seek(0))
+            return false;
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        for (auto left = file.size(); left > 0;)
+        {
+            const auto bytes = file.read(std::min(left, CHUNK));
+            if (bytes.isEmpty() || *m_Cancelled)
+                return false;
+            hash.addData(bytes);
+            left -= bytes.size();
+        }
+        return hash.result() == m_State.sha256;
+    }
+
+    /// Whether the recording is certainly at the target now. What was written down about it proves nothing without its content.
+    [[nodiscard]] bool isSaved() const
+    {
+        const auto& target = m_State.target;
+        if (target.isEmpty() || QFileInfo(target).isSymLink() || capturePlaceOf(target, *m_Roots) != CapturePlace::Outside)
+            return false;
+        {
+            QFile writable(target); // Windows only syncs a file that is open for writing.
+            if (!writable.open(QIODevice::ReadWrite | QIODevice::ExistingOnly | QIODevice::Unbuffered) || !m_Calls->sync(writable).done())
+                return false;
+        }
+        const auto folder = m_Calls->syncFolder(QFileInfo(target).absolutePath()).result;
+        if (folder != CallResult::Done && folder != CallResult::NotSupported && folder != CallResult::NotAllowed)
+            return false;
+        const auto saved = m_Calls->openOwn(target, OwnAccess::Fixed);
+        if (!saved)
+            return false;
+        const auto before = localFileStamp(**saved);
+        if (!before || !isRecording(**saved) || localFileStamp(**saved) != before)
+            return false;
+        const auto now = m_Calls->openOwn(target, OwnAccess::Read); // Its name can have become a link.
+        return now && localFileStamp(**now) == before;
+    }
+
+    [[nodiscard]] bool isRecording(QFile& saved) const
+    {
+        const auto clip = m_Calls->openOwn(m_Folder->clipPath(), OwnAccess::Read);
+        if (!clip)
+            return clip.error().result == CallResult::Missing && hasRecordedContent(saved);
+        const auto same = equivalentLocalFiles(m_State.target, m_Folder->clipPath());
+        if (!same)
+            return false;
+        return *same ? detail::nameCount(*m_Calls, saved) >= 2
+                     : detail::sameContents(saved, **clip, [this](qint64) { return !*m_Cancelled; });
+    }
+
+    /// Deletes what an interrupted copy left beside the target, if the clip certainly contains all of it. Its name is random and
+    /// was written down before the copy began, so MoTrack made it.
+    void removePart() const
+    {
+        if (m_State.part.isEmpty() || m_State.target.isEmpty())
+            return;
+        const auto path = QFileInfo(m_State.target).absoluteDir().filePath(m_State.part);
+        auto part = m_Calls->openOwn(path, OwnAccess::Alone);
+        const auto clip = m_Calls->openOwn(m_Folder->clipPath(), OwnAccess::Read);
+        if (!part || !clip || (*part)->size() > (*clip)->size())
+            return;
+        for (auto left = (*part)->size(); left > 0;)
+        {
+            const auto bytes = (*part)->read(std::min(left, CHUNK));
+            if (bytes.isEmpty() || (*clip)->read(bytes.size()) != bytes || *m_Cancelled)
+                return;
+            left -= bytes.size();
+        }
+        if (m_Folder->recording().stillOurs())
+            static_cast<void>(m_Calls->remove(**part, path));
+    }
+
+    std::shared_ptr<CaptureFolder> m_Folder;
+    RecordingPlace m_Place;
+    const QStringList* m_Roots;
+    detail::ReplacementCalls* m_Calls;
+    const LeftoverSearch* m_Search;
+    const std::atomic_bool* m_Cancelled;
+    RecordingState m_State;
+    bool m_HasFinalState = false;
+};
+
+} // namespace
+
+ClipContent clipContent(const QString& path, const std::atomic_bool& cancelled)
+{
+    if (cancelled)
+        return ClipContent::Unreadable;
+    // The reader opens it itself. The caller compares the file before and after.
+    if (!detail::systemReplacementCalls().openOwn(path, OwnAccess::Read))
+        return ClipContent::Unreadable;
+    try
+    {
+        VideoReader reader(path);
+        return reader.readNext() ? ClipContent::Movie : ClipContent::Uncertain;
+    }
+    catch (const VideoReadError&)
+    {
+        return ClipContent::Unreadable;
+    }
+    catch (const NoMovieError&)
+    {
+        return ClipContent::NoMovie;
+    }
+    catch (const std::exception&) // Also too little memory.
+    {
+        return ClipContent::Uncertain;
+    }
+}
+
+std::vector<RecordingLeftover>
+findRecordingLeftovers(const std::vector<RecordingRoot>& roots, const std::atomic_bool& cancelled, const LeftoverSearch& search)
+{
+    auto& calls = search.calls ? *search.calls : detail::systemReplacementCalls();
+    QStringList paths;
+    for (const auto& root : roots)
+        paths << root.folder.path();
+    std::vector<RecordingLeftover> found;
+    for (const auto& root : roots)
+    {
+        for (const auto& name : QDir(root.folder.path()).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name))
+        {
+            if (cancelled)
+                return {};
+            if (!isRecordingFolderName(name))
+                continue;
+            auto locked = LockedRecording::leftover(root, name);
+            if (!locked)
+                continue; // Another MoTrack has it, or nobody can say it.
+            auto folder = std::make_shared<CaptureFolder>(std::move(*locked), calls);
+            if (auto leftover = Examination(std::move(folder), root.place, paths, calls, search, cancelled).run())
+                found.push_back(std::move(*leftover));
+        }
+    }
+    return cancelled ? std::vector<RecordingLeftover>{} : std::move(found);
+}
+
+} // namespace motrack

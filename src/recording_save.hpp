@@ -30,6 +30,26 @@ enum class RecordingSaveResult : std::uint8_t
     Failed           ///< Nothing was placed at the target (`cause`).
 };
 
+/// Whether a file is in a folder that MoTrack cleans up.
+enum class CapturePlace : std::uint8_t
+{
+    Outside,
+    Inside,
+    Unknown ///< Nobody can say it.
+};
+/// `captureRoots` are the paths of all known folders that contain recordings.
+[[nodiscard]] CapturePlace capturePlaceOf(const QString& target, const QStringList& captureRoots);
+
+namespace detail
+{
+/// Gets the number of compared bytes from time to time, and says whether to go on.
+using CompareProgress = std::function<bool(qint64)>;
+/// False if anything is different or cannot be read.
+[[nodiscard]] bool sameContents(QFile& first, QFile& second, const CompareProgress& progress = {});
+/// How many names the open file has. 0 if nobody can say it.
+[[nodiscard]] int nameCount(ReplacementCalls& calls, QFile& file);
+} // namespace detail
+
 struct RecordingSaveReport
 {
     RecordingSaveResult result = RecordingSaveResult::Failed;
@@ -56,21 +76,13 @@ class RecordingSave
     };
     /// With `replace`, the student has confirmed that an existing file is replaced.
     [[nodiscard]] RecordingSaveReport saveAs(const QString& target, bool replace, Way way = Way::Any);
-    /// Gets the number of compared bytes from time to time, and says whether to go on.
-    using Progress = std::function<bool(qint64)>;
+    using Progress = detail::CompareProgress;
     /// After `SavedAndKept`, if the student confirmed it. No file was open during the question, so the student could open the saved
     /// one or remove the drive, and another program could change it. So every byte is compared first. Nothing is deleted if
     /// anything is different or cannot be read, or if `progress` says no.
     [[nodiscard]] RemovalResult deleteCopy(const Progress& progress = {});
 
   private:
-    enum class Place : std::uint8_t
-    {
-        Outside,
-        Inside,
-        Unknown
-    };
-    [[nodiscard]] Place placeOf(const QString& target) const;
     /// Nothing if the target now has a new file, or could have one. Otherwise, why it has not.
     [[nodiscard]] std::optional<RecordingSaveReport> place(bool replace);
     [[nodiscard]] std::optional<RecordingSaveReport> placeCopy(bool replace);

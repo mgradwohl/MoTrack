@@ -151,7 +151,7 @@ add_library(motrack_workspace STATIC src/image_sequence.cpp src/main_window.cpp 
     src/desktop_launch.cpp src/track_list_model.cpp src/track_selection.cpp
     src/inspector/field_presentation.cpp src/inspector/field_editors.cpp src/inspector/inspector_panel.cpp)
 set_target_properties(motrack_workspace PROPERTIES AUTOMOC ON)
-add_library(motrack_media STATIC src/capture_encoder.cpp src/capture_folder.cpp src/recording_folder.cpp src/recording_save.cpp src/recording_state.cpp src/template_tracker.cpp src/video_reader.cpp)
+add_library(motrack_media STATIC src/capture_encoder.cpp src/capture_folder.cpp src/recording_folder.cpp src/recording_leftovers.cpp src/recording_save.cpp src/recording_state.cpp src/template_tracker.cpp src/video_reader.cpp)
 target_include_directories(motrack_media PUBLIC src)
 # The index infers the timestamps' precision with the Qt-free motion kernels (#335).
 # Movies inside a project file come from motrack_project.
@@ -516,7 +516,7 @@ if(BUILD_TESTING)
     set_tests_properties(workspace workspace_archives workspace_shell save_conflicts save_conflict_pairs save_conflict_recovery save_conflict_question tracker_only_save workspace_tabset workspace_saving workspace_document ui_translations
         document_session document_session_journals camera_capture workspace_text desktop_launch menu_open track_ui
         PROPERTIES TIMEOUT 60)
-    add_executable(motrack_media_tests tests/capture_encoder_test.cpp tests/capture_folder_test.cpp tests/recording_folder_test.cpp tests/recording_save_test.cpp tests/recording_state_test.cpp tests/template_tracker_test.cpp tests/video_frame_conversion_test.cpp
+    add_executable(motrack_media_tests tests/capture_encoder_test.cpp tests/capture_folder_test.cpp tests/recording_folder_test.cpp tests/recording_leftovers_test.cpp tests/recording_save_test.cpp tests/recording_state_test.cpp tests/template_tracker_test.cpp tests/video_frame_conversion_test.cpp
         tests/video_reader_test.cpp)
     # The tests encode synthetic movies and drive swscale with FFmpeg's own types.
     target_link_libraries(motrack_media_tests PRIVATE motrack_media motrack_project motrack_ffmpeg GTest::gtest_main)

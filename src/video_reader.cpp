@@ -87,13 +87,18 @@ std::optional<QTransform> displayOrientation(const std::uint8_t* data, std::size
         static_cast<double>(a) / UNIT, static_cast<double>(b) / UNIT, static_cast<double>(c) / UNIT, static_cast<double>(d) / UNIT, 0, 0);
 }
 
+std::string errorText(int result)
+{
+    std::array<char, AV_ERROR_MAX_STRING_SIZE> message{};
+    av_strerror(result, message.data(), message.size());
+    return message.data();
+}
+
 void requireSuccess(int result, std::string_view operation)
 {
     if (result < 0)
     {
-        std::array<char, AV_ERROR_MAX_STRING_SIZE> message{};
-        av_strerror(result, message.data(), message.size());
-        throw VideoError(std::string(operation) + ": " + message.data());
+        throw VideoError(std::string(operation) + ": " + errorText(result));
     }
 }
 
@@ -1230,7 +1235,10 @@ struct VideoReader::Impl
         const auto result = avformat_open_input(&input, name.toUtf8().constData(), nullptr, nullptr);
         format.reset(input);
         requireReadable();
-        requireSuccess(result, "Could not recognize the movie format");
+        constexpr auto UNRECOGNIZED = "Could not recognize the movie format";
+        if (result == AVERROR_INVALIDDATA) // Not for too little memory, for example.
+            throw NoMovieError(UNRECOGNIZED + std::string(": ") + errorText(result));
+        requireSuccess(result, UNRECOGNIZED);
         const auto streams = avformat_find_stream_info(format.get(), nullptr);
         requireReadable();
         requireSuccess(streams, "Could not read the movie streams");

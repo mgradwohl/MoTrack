@@ -42,7 +42,12 @@ bool sameFile(const QFile& first, const QFile& second)
     return identity && localFileIdentity(second) == identity;
 }
 
-bool sameBytes(QFile& first, QFile& second, const RecordingSave::Progress& progress = {})
+} // namespace
+
+namespace detail
+{
+
+bool sameContents(QFile& first, QFile& second, const CompareProgress& progress)
 {
     if (first.size() != second.size() || !first.seek(0) || !second.seek(0))
         return false;
@@ -59,8 +64,7 @@ bool sameBytes(QFile& first, QFile& second, const RecordingSave::Progress& progr
     return true;
 }
 
-/// How many names the open file has. 0 if nobody can say it.
-int nameCount([[maybe_unused]] detail::ReplacementCalls& calls, QFile& file)
+int nameCount([[maybe_unused]] ReplacementCalls& calls, QFile& file)
 {
 #ifdef Q_OS_WIN
     return calls.links(file).value_or(0);
@@ -70,7 +74,7 @@ int nameCount([[maybe_unused]] detail::ReplacementCalls& calls, QFile& file)
 #endif
 }
 
-} // namespace
+} // namespace detail
 
 RecordingSave::RecordingSave(CaptureFolder& folder, RecordingState known, QStringList captureRoots)
     : RecordingSave(folder, std::move(known), std::move(captureRoots), detail::systemReplacementCalls())
@@ -80,29 +84,29 @@ RecordingSave::RecordingSave(CaptureFolder& folder, RecordingState known, QStrin
     : m_Folder(&folder), m_Known(std::move(known)), m_Roots(std::move(captureRoots)), m_Calls(&calls)
 {}
 
-RecordingSave::Place RecordingSave::placeOf(const QString& target) const
+CapturePlace capturePlaceOf(const QString& target, const QStringList& captureRoots)
 {
     constexpr std::array NAMES{
         QLatin1StringView("motrack-recording-"), QLatin1StringView("motrack-recordings-"), QLatin1StringView("motrack-capture-")};
     auto folder = QFileInfo(QFileInfo(target).absolutePath()).canonicalFilePath();
     if (folder.isEmpty())
-        return Place::Unknown;
+        return CapturePlace::Unknown;
     while (true)
     {
         const QFileInfo info(folder);
         if (std::ranges::any_of(NAMES, [&](auto name) { return info.fileName().startsWith(name, Qt::CaseInsensitive); }))
-            return Place::Inside;
-        for (const auto& root : m_Roots)
+            return CapturePlace::Inside;
+        for (const auto& root : captureRoots)
         {
             // Compared as files: another drive letter or a network path can lead to the same folder.
             const auto same = equivalentLocalFiles(folder, root);
             if (!same)
-                return Place::Unknown;
+                return CapturePlace::Unknown;
             if (*same)
-                return Place::Inside;
+                return CapturePlace::Inside;
         }
         if (info.isRoot() || info.absolutePath() == folder)
-            return Place::Outside;
+            return CapturePlace::Outside;
         folder = info.absolutePath();
     }
 }
@@ -139,8 +143,8 @@ RecordingSaveReport RecordingSave::saveAs(const QString& target, bool replace, W
     {
         return RecordingSaveReport{.result = result, .hasClip = clipIsThere() == std::optional(true), .cause = cause};
     };
-    if (const auto where = placeOf(m_Target); where != Place::Outside)
-        return refused(where == Place::Inside ? RecordingSaveResult::InCaptureFolder : RecordingSaveResult::CannotCheck);
+    if (const auto where = capturePlaceOf(m_Target, m_Roots); where != CapturePlace::Outside)
+        return refused(where == CapturePlace::Inside ? RecordingSaveResult::InCaptureFolder : RecordingSaveResult::CannotCheck);
     if (!replace && m_Calls->present(m_Target) != std::optional(false))
         return refused(RecordingSaveResult::TargetExists);
     if (!m_Folder->recording().stillOurs())
@@ -321,13 +325,13 @@ bool RecordingSave::isTheWrittenCopy(const QString& clipPath) const
         return true;
     // Some drives give a file another number after a rename, or none at all. Then only its content can show it, if it is
     // certainly not the same file as the clip.
-    return equivalentLocalFiles(m_Target, clipPath) == std::optional(false) && sameBytes(*m_Saved, *m_Clip);
+    return equivalentLocalFiles(m_Target, clipPath) == std::optional(false) && detail::sameContents(*m_Saved, *m_Clip);
 }
 
 bool RecordingSave::check()
 {
     auto saved = m_Calls->openOwn(m_Target, OwnAccess::Read);
-    if (!saved || placeOf(m_Target) != Place::Outside)
+    if (!saved || capturePlaceOf(m_Target, m_Roots) != CapturePlace::Outside)
         return false;
     m_Saved = std::move(*saved);
     const auto there = clipIsThere();
@@ -342,12 +346,12 @@ bool RecordingSave::check()
     if (!sameFile(*m_Saved, *m_Clip))
         return isTheWrittenCopy(clipPath);
     // One file. It must have a second name, or else nothing was moved, and deleting the clip would delete the recording.
-    return nameCount(*m_Calls, *m_Saved) >= 2;
+    return detail::nameCount(*m_Calls, *m_Saved) >= 2;
 }
 
 RemovalResult RecordingSave::deleteCopy(const Progress& progress)
 {
-    if (m_Known.phase != RecordingPhase::Kept || m_Target.isEmpty() || placeOf(m_Target) != Place::Outside)
+    if (m_Known.phase != RecordingPhase::Kept || m_Target.isEmpty() || capturePlaceOf(m_Target, m_Roots) != CapturePlace::Outside)
         return RemovalResult::Kept;
     const auto clipPath = m_Folder->clipPath();
     // Until the clip is gone, Windows lets nobody change or delete the saved file.
@@ -362,7 +366,7 @@ RemovalResult RecordingSave::deleteCopy(const Progress& progress)
     const auto same = equivalentLocalFiles(m_Target, clipPath);
     if (!same)
         return RemovalResult::Kept;
-    if (*same ? nameCount(*m_Calls, **saved) < 2 : !sameBytes(**saved, **clip, progress))
+    if (*same ? detail::nameCount(*m_Calls, **saved) < 2 : !detail::sameContents(**saved, **clip, progress))
         return RemovalResult::Kept;
     // Both names still lead to the files that were compared, and nobody changed those meanwhile.
     if (localFileStamp(**saved) != savedBefore || localFileStamp(m_Target) != savedBefore || localFileStamp(clipPath) != clipBefore)
