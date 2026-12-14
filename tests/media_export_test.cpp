@@ -1195,6 +1195,55 @@ TEST(MediaExport, TheLockOfTheSessionComesBeforeThePermit)
     }
 }
 
+/// The windows save with the lock of the session from the start (#545). Meanwhile, others wait for each of the two locks alone.
+TEST(MediaExport, ACopyAndASaveNeverWaitForEachOther)
+{
+    Export lesson;
+    const auto linked = lesson.linked + "/linked-images.trk";
+    auto incoming = std::make_unique<motrack::DocumentSession>();
+    incoming->replace(
+        motrack::importTrackerDocument(linked), linked, motrack::DocumentSourceKind::Project, motrack::readSourceTarget(linked, linked));
+    const auto own = lesson.session.addDocument(incoming, linked).documents.front();
+    const auto save = lesson.session.beginSave(own);
+    ASSERT_TRUE(save);
+    const auto request = lesson.request(Movie);
+    const auto& files = lesson.session.files();
+    writeAll(lesson.base + "/damaged", "damaged");
+    std::atomic_int running{2};
+    const auto untilDone = [&](const std::function<void()>& step)
+    {
+        return std::async(std::launch::async,
+                          [&running, step]
+                          {
+                              while (running > 0)
+                                  step();
+                          });
+    };
+    auto opening = untilDone([&] { const motrack::OpeningFile file(files, linked); });
+    auto protecting = untilDone([&] { std::ignore = motrack::protectOriginal(lesson.base + "/damaged"); });
+    auto saving = std::async(std::launch::async,
+                             [&]
+                             {
+                                 const QScopeGuard end([&] { --running; });
+                                 int saved = 0;
+                                 for (int round = 0; round < 15; ++round)
+                                 {
+                                     const auto replacing = files->replacing();
+                                     saved +=
+                                         motrack::writeWorkspaceNative(*save, lesson.base + QString("/Own %1.motrack").arg(round)).saved;
+                                 }
+                                 return saved;
+                             });
+    {
+        const QScopeGuard end([&] { --running; });
+        for (int round = 0; round < 15; ++round)
+            expectSaved(lesson.copyTo(lesson.out + QString("/Ball %1.mp4").arg(round), request));
+    }
+    EXPECT_EQ(saving.get(), 15);
+    opening.get();
+    protecting.get();
+}
+
 /// Long content, as the one of a movie. Each time that it is compared, another project of this process protects its file.
 class SlowContent final : public motrack::detail::ReplacementContent
 {

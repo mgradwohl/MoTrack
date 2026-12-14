@@ -991,8 +991,12 @@ TEST(MediaSwitch, AReaderThatMovedAwayIsNotTakenBack)
     newPlace.open();
     moving.get();
     EXPECT_TRUE(picture.isIn(lesson.elsewhere, saveId));
-    oldPlace.open();
-    ending.get();
+    {
+        const StoredMediaPause next(lesson.elsewhere); // Also if it is paused again, because that is another pause.
+        oldPlace.open();
+        ending.get();
+        EXPECT_FALSE(picture.isIn(lesson.path, saveId));
+    }
     EXPECT_TRUE(picture.isIn(lesson.elsewhere, saveId));
     EXPECT_EQ(readOrGiveUp(picture), pictures[0]);
     {
@@ -1035,6 +1039,34 @@ TEST(MediaSwitch, ReadersGoOnWhileTwoFilesAreReplaced)
     first.get();
     second.get();
     EXPECT_EQ(wrong, 0);
+    for (std::size_t number = 0; number < 4; ++number)
+        EXPECT_EQ(readOrGiveUp(*opened.media[number]), media().pictures[number]);
+}
+
+/// Every picture has the same size. So in our project, the damaged record could be the one of any missing picture.
+TEST(MediaSwitch, DamageOfAnotherProjectIsNotOurs)
+{
+    Lesson lesson;
+    const auto stored = lesson.stored(Pictures);
+    const auto opened = motrack::openStoredMedia(*stored, lesson.document(Pictures));
+    ASSERT_EQ(opened.media.size(), 4U);
+    {
+        const StoredMediaPause pause(lesson.path);
+        ASSERT_TRUE(QFile::rename(lesson.path, lesson.elsewhere));
+        ASSERT_NO_FATAL_FAILURE(writeLesson(lesson.path, media().movie, noisePicture(99)));
+        const auto digest = stored->references.at(1).media.record.digest.toHex();
+        const auto digit = std::ranges::find_if(digest, [](char one) { return one >= '0' && one <= '9'; });
+        ASSERT_NE(digit, digest.end());
+        ASSERT_NO_FATAL_FAILURE(damage(lesson.path, digest, digit - digest.begin()));
+    }
+    for (int tries = 0; tries < 3; ++tries)
+        for (const std::size_t number : {0U, 1U})
+        {
+            EXPECT_TRUE(readOrGiveUp(*opened.media[number]).isEmpty());
+            EXPECT_EQ(opened.media[number]->failure(), MediaFailure::Changed);
+            EXPECT_FALSE(*opened.media[number]->damage());
+        }
+    ASSERT_TRUE(QFile::remove(lesson.path) && QFile::rename(lesson.elsewhere, lesson.path));
     for (std::size_t number = 0; number < 4; ++number)
         EXPECT_EQ(readOrGiveUp(*opened.media[number]), media().pictures[number]);
 }
@@ -1127,6 +1159,42 @@ TEST(MediaSwitch, MediaThatWasLeftOutIsMissing)
     EXPECT_TRUE(left.image.isNull());
     EXPECT_EQ(left.failure, MediaFailure::Missing);
     lesson.expectFrame(other, 0);
+}
+
+/// Two windows write to the same two files in turn. Each of them knows only its own saves.
+TEST(MediaSwitch, ASaveThatFailsSaysWhy)
+{
+    for (const bool likeWindows : {false, true})
+    {
+        SCOPED_TRACE(likeWindows);
+        Lesson first;
+        Lesson second;
+        std::atomic_int silent{0};
+        std::atomic_int conflicts{0};
+        std::atomic_int saved{0};
+        const auto work = [&](Lesson& lesson, int start)
+        {
+            lesson.calls.likeWindows = likeWindows;
+            for (int round = 0; round < 12; ++round)
+            {
+                const auto to = (round + start) % 2 == 0 ? first.path : second.path;
+                const auto request = lesson.begin(true);
+                const auto report = lesson.write(request, to);
+                std::ignore = lesson.sets.completeSave(request, to, report);
+                const bool isConflict = report.outcome == NativeSaveOutcome::Conflict;
+                const bool isExplained = isConflict ? report.conflict && report.conflict->path == to : report.problem.has_value();
+                silent += report.outcome == NativeSaveOutcome::Saved || isExplained ? 0 : 1;
+                conflicts += isConflict ? 1 : 0;
+                saved += report.replaced() ? 1 : 0;
+            }
+        };
+        auto other = std::async(std::launch::async, [&] { work(second, 1); });
+        work(first, 0);
+        other.get();
+        EXPECT_EQ(silent, 0);
+        EXPECT_GT(conflicts, 0); // The other window has replaced the file that this one saved.
+        EXPECT_GT(saved, 0);
+    }
 }
 
 // ---- The index

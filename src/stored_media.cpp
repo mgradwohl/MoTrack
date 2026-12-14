@@ -268,6 +268,7 @@ struct detail::StoredMediaFile
         std::optional<qint64> position; ///< In the project file.
         /// Why this version has no position for it (`MediaPlace`).
         MediaFailure failure = MediaFailure::None;
+        QUuid version; ///< The last one that surely had it. Another project can be in the place meanwhile.
     };
     struct Block
     {
@@ -320,7 +321,11 @@ struct detail::StoredMediaFile
         {
             return static_cast<std::size_t>(known - m_Slots.begin());
         }
-        m_Slots.push_back({.size = record.size, .digest = record.digest, .position = position, .failure = MediaFailure::None});
+        m_Slots.push_back({.size = record.size,
+                           .digest = record.digest,
+                           .position = position,
+                           .failure = MediaFailure::None,
+                           .version = m_Version.directory.saveId});
         return m_Slots.size() - 1;
     }
 
@@ -343,7 +348,7 @@ struct detail::StoredMediaFile
         {
             return std::unexpected(Refusal{.failure = MediaFailure::Unreadable});
         }
-        const auto& [size, digest, start, failure] = m_Slots.at(slot);
+        const auto& [size, digest, start, failure, version] = m_Slots.at(slot);
         if (!start)
         {
             Refusal refusal{.failure = failure};
@@ -676,11 +681,10 @@ bool detail::StoredMediaFile::use(FileVersion next, const std::vector<MediaRecor
     std::vector<MediaPlace> places;
     {
         const std::scoped_lock lock(m_Mutex);
-        const bool sameVersion = next.directory.saveId == m_Version.directory.saveId;
         places.reserve(m_Slots.size());
         for (const auto& slot : m_Slots)
         {
-            places.push_back(placeOf(next.directory, media, found, {slot.size, slot.digest}, sameVersion));
+            places.push_back(placeOf(next.directory, media, found, {slot.size, slot.digest}, slot.version == next.directory.saveId));
         }
     }
     if (std::ranges::contains(places, MediaFailure::Damaged, &MediaPlace::failure) && next.hasChanged())
@@ -713,6 +717,7 @@ bool detail::StoredMediaFile::use(FileVersion next, const std::vector<MediaRecor
         {
             m_Slots[i].position = places[i].position;
             m_Slots[i].failure = places[i].failure;
+            m_Slots[i].version = places[i].position ? next.directory.saveId : m_Slots[i].version;
         }
         if (next.directory.saveId == m_Version.directory.saveId)
         {
