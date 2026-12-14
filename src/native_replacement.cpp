@@ -392,9 +392,18 @@ class NativeSaver
         const auto& path = m_Save.destination;
         const auto physical = path.isEmpty() ? QString() : physicalLocalFilePath(path);
         m_Report.path = QDir::fromNativeSeparators(physical);
-        if (!path.endsWith(".motrack", Qt::CaseInsensitive) || physical.isEmpty() || !QFileInfo(QFileInfo(physical).path()).isDir())
+        // A link's name says nothing about the file that a save would replace.
+        const auto isProject = [](const QString& name)
+        {
+            return name.endsWith(".motrack", Qt::CaseInsensitive);
+        };
+        const auto refuseTarget = [this]
         {
             refuse(NativeSaveRefusal::InvalidTarget, "The project cannot be saved under this name.");
+        };
+        if (!isProject(path) || !isProject(physical) || !QFileInfo(QFileInfo(physical).path()).isDir())
+        {
+            refuseTarget();
             return std::move(m_Report);
         }
         m_Name = QFileInfo(path).absoluteFilePath();
@@ -405,6 +414,11 @@ class NativeSaver
             const auto save = [&](const QString& target)
             {
                 locked = true;
+                if (!isProject(target)) // The link leads elsewhere by now.
+                {
+                    refuseTarget();
+                    return;
+                }
                 try
                 {
                     saveTo(target);
@@ -976,6 +990,12 @@ class NativeSaver
                 if (!m_Temporary.file && (!couldBePresent(m_Temporary.path) || !hasOurContent(m_Temporary.path)))
                 {
                     fail(Step::Replace, "The temporary project file cannot be recognised any more.", firstError.value_or(CallAnswer{}));
+                    return;
+                }
+                const auto unused = m_Options.mayReplace ? m_Options.mayReplace(m_Path) : std::shared_lock<std::shared_mutex>();
+                if (!unused)
+                {
+                    refuse(NativeSaveRefusal::SessionFile, "A project that is open uses this file.");
                     return;
                 }
                 if (!look(nullptr) || !accept())

@@ -46,6 +46,9 @@ class DocumentSession
     [[nodiscard]] const QString& sourcePath() const;
     [[nodiscard]] const std::vector<KnownTarget>& openedFiles() const noexcept; ///< SaveState::openedFiles
     void addOpenedFile(KnownTarget file);                                       ///< SaveState::addOpenedFile
+    /// Only a set saves this document from now on (SaveState::saveNowhere). The caller has finished its own saves and
+    /// recoveries. With `LacksThis`, there is also nothing to revert to until the set was saved.
+    void joinSet(SetContent content);
     [[nodiscard]] const QString& nativeSavePath() const;
     [[nodiscard]] const QString& standardSavePath() const;
     /// First unresolved record; later destinations never discard earlier interrupted saves.
