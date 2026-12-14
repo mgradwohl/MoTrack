@@ -63,7 +63,9 @@ struct WorkspaceSaveRequest
     std::variant<WorkspaceDocumentSnapshot, ArchiveGroupSession::SaveRequest> snapshot;
     /// The conflicts of an earlier refused save that the user agreed to replace (TargetConflict::found).
     std::vector<TargetConflict> consent = {};
-    bool nameChosen = false; ///< The user has just chosen the name in a file dialog (SaveExpectation::nameChosen).
+    bool nameChosen = false;               ///< The user has just chosen the name in a file dialog (SaveExpectation::nameChosen).
+    std::shared_ptr<SaveClaim> claim = {}; ///< As in SetSaveRequest.
+    std::shared_ptr<SessionFiles> files = {};
 };
 
 struct WorkspaceRecoveryRequest

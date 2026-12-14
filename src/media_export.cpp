@@ -191,17 +191,18 @@ struct Copied
     std::vector<qint64> damagedBlocks;
 };
 
-/// Gives all blocks in order to `take`, and tells `progress` of each one. Throws at the first one that cannot be used.
+/// Gives all blocks from `first` on to `take`, and tells `progress` of each one. Throws at the first one that cannot be used.
 void readMedia(StoredMedia& media,
                int reference,
                DamagedBlocks damaged,
                Progress& progress,
                const std::atomic_bool& cancelled,
-               const std::function<void(qint64 index, const StoredMedia::Block& block)>& take)
+               const std::function<void(qint64 index, const StoredMedia::Block& block)>& take,
+               qint64 first = 0)
 {
     requireStored(media, reference);
     media.setCancelled(&cancelled);
-    for (qint64 index = 0; index < mediaBlockCount(media.size()); ++index)
+    for (qint64 index = first; index < mediaBlockCount(media.size()); ++index)
     {
         if (cancelled.load())
         {
@@ -219,18 +220,28 @@ void readMedia(StoredMedia& media,
 }
 
 /// Copies all bytes into an empty file. Each block is checked before it is written. At the end, the file is read back and
-/// compared with the block table and the digest, or with what was written if there are damaged blocks.
-Copied copyMedia(
-    StoredMedia& media, int reference, QFileDevice& output, DamagedBlocks damaged, Progress& progress, const std::atomic_bool& cancelled)
+/// compared with the block table and the digest, or with what was written if there are damaged blocks. Only the `agreed` ones are
+/// copied. Without `agreed`, the media counts as damaged after the first one, and nothing more of it can be read.
+Copied copyMedia(StoredMedia& media,
+                 int reference,
+                 QFileDevice& output,
+                 const std::vector<qint64>* agreed,
+                 Progress& progress,
+                 const std::atomic_bool& cancelled)
 {
     Copied result{.record = media.record(), .damagedBlocks = {}};
     readMedia(media,
               reference,
-              damaged,
+              agreed != nullptr ? DamagedBlocks::Give : DamagedBlocks::Refuse,
               progress,
               cancelled,
               [&](qint64 index, const StoredMedia::Block& block)
               {
+                  if (block.damaged && !std::ranges::contains(*agreed, index))
+                  {
+                      throw NativeWriteError(
+                          Failure::MediaDamaged, '"' + media.name().toStdString() + "\" is damaged in its project file.", reference);
+                  }
                   writeBytes(output, block.bytes, reference);
                   if (block.damaged)
                   {
@@ -267,8 +278,8 @@ Copied copyMedia(
 class MediaContent final : public detail::ReplacementContent
 {
   public:
-    MediaContent(StoredMedia& media, int reference, DamagedBlocks damaged, Progress& progress)
-        : m_Media(media), m_Reference(reference), m_Damaged(damaged), m_Progress(progress),
+    MediaContent(StoredMedia& media, int reference, const std::vector<qint64>* agreed, Progress& progress)
+        : m_Media(media), m_Reference(reference), m_Agreed(agreed), m_Progress(progress),
           m_Copied{.record = media.record(), .damagedBlocks = {}}
     {}
     [[nodiscard]] const std::vector<qint64>& damagedBlocks() const
@@ -285,7 +296,7 @@ class MediaContent final : public detail::ReplacementContent
     }
     void write(QFile& output, const Writing& /*to*/, const std::atomic_bool* cancelled) override
     {
-        m_Copied = copyMedia(m_Media, m_Reference, output, m_Damaged, m_Progress, *cancelled);
+        m_Copied = copyMedia(m_Media, m_Reference, output, m_Agreed, m_Progress, *cancelled);
     }
     [[nodiscard]] bool isIn(const QString& path, const std::atomic_bool* cancelled) const override
     {
@@ -299,7 +310,7 @@ class MediaContent final : public detail::ReplacementContent
   private:
     StoredMedia& m_Media;
     int m_Reference;
-    DamagedBlocks m_Damaged;
+    const std::vector<qint64>* m_Agreed;
     Progress& m_Progress;
     Copied m_Copied;
 };
@@ -497,7 +508,8 @@ bool canBeLeftOut(const Picture& picture)
 
 MediaLoss::Picture missing(const Picture& picture)
 {
-    return {.reference = picture.reference, .name = picture.name, .reason = picture.media->failure()};
+    return {
+        .reference = picture.reference, .name = picture.name, .reason = picture.media->failure(), .digest = picture.media->record().digest};
 }
 
 bool isAgreed(const std::optional<MediaLoss>& agreed, const Picture& picture)
@@ -505,7 +517,10 @@ bool isAgreed(const std::optional<MediaLoss>& agreed, const Picture& picture)
     return agreed && agreed->kind == MediaLoss::Kind::MissingPictures &&
            std::ranges::any_of(agreed->missing,
                                [&](const MediaLoss::Picture& known)
-                               { return known.reference == picture.reference && known.name == picture.name; });
+                               {
+                                   return known.reference == picture.reference && known.name == picture.name &&
+                                          known.digest == picture.media->record().digest;
+                               });
 }
 
 /// A picture cannot be copied, and nobody has agreed to that. Reads the ones from `unread` on, so that the student is asked only
@@ -724,7 +739,7 @@ class FolderWriter
             return fail(Step::Create, '"' + picture.name.toStdString() + "\" could not be created.", file.error());
         }
         m_Files.push_back(path);
-        std::ignore = copyMedia(*picture.media, picture.reference, **file, DamagedBlocks::Refuse, progress, m_Cancelled);
+        std::ignore = copyMedia(*picture.media, picture.reference, **file, nullptr, progress, m_Cancelled);
         const auto synced = m_Calls.sync(**file);
         if (!synced.done() && synced.result != CallResult::NotSupported)
         {
@@ -1052,8 +1067,10 @@ NativeSaveReport detail::exportMedia(const MediaExportRequest& request,
     using enum MediaLoss::Kind;
     // A picture of a sequence is different: the sequence can be copied without it.
     const bool isAlone = request.stored->references.size() == 1;
-    const bool asStored = isAlone && options.agreed && options.agreed->kind == WrongBytes;
-    MediaContent content(media, reference, asStored ? DamagedBlocks::Give : DamagedBlocks::Refuse, progress);
+    const auto digest = media.record().digest;
+    const bool isAgreedVideo = options.agreed && options.agreed->kind == WrongBytes && options.agreed->digest == digest;
+    const auto agreed = isAgreedVideo ? options.agreed->damagedBlocks : std::vector<qint64>{};
+    MediaContent content(media, reference, isAlone ? &agreed : nullptr, progress);
     NativeSaveOptions saving;
     saving.expectation = {.targets = {}, .consent = options.consent, .nameChosen = options.nameChosen};
     saving.mayReplace = [&targets](const QString& target)
@@ -1068,12 +1085,32 @@ NativeSaveReport detail::exportMedia(const MediaExportRequest& request,
     report.damage = *damage;
     if (!content.damagedBlocks().empty() && (report.replaced() || report.outcome == Outcome::Unclear))
     {
-        report.loss = MediaLoss{.kind = WrongBytes, .missing = {}, .copied = 0, .damagedBlocks = content.damagedBlocks()};
+        report.loss = MediaLoss{.kind = WrongBytes, .missing = {}, .copied = 0, .damagedBlocks = content.damagedBlocks(), .digest = digest};
         report.outcome = report.outcome == Outcome::Saved ? Outcome::SavedWithLoss : report.outcome;
     }
-    else if (isAlone && !asStored && media.failure() == MediaFailure::Damaged && report.damage && report.damage->block)
+    else if (isAlone && media.failure() == MediaFailure::None && report.damage && report.damage->block && report.problem &&
+             report.problem->writing == Failure::MediaDamaged)
     {
-        report.possible = MediaLoss{.kind = WrongBytes, .missing = {}, .copied = 0, .damagedBlocks = {*report.damage->block}};
+        // The rest too, so that the student is asked only once, and knows all of it.
+        MediaLoss offer{.kind = WrongBytes, .missing = {}, .copied = 0, .damagedBlocks = {}, .digest = digest};
+        const auto note = [&](qint64 index, const StoredMedia::Block& block)
+        {
+            if (block.damaged)
+            {
+                offer.damagedBlocks.push_back(index);
+            }
+        };
+        try
+        {
+            readMedia(media, reference, DamagedBlocks::Give, progress, *cancelled, note, *report.damage->block);
+            report.possible = std::move(offer);
+        }
+        catch (const NativeWriteError& error)
+        {
+            const auto stopped = failed(place, error);
+            report.outcome = stopped.outcome;
+            report.problem = stopped.problem;
+        }
     }
     return report;
 }

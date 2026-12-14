@@ -4,6 +4,7 @@
 #include "save_observation.hpp"
 
 #include <QHash>
+#include <QScopeGuard>
 #include <QSet>
 #include <QStringList>
 
@@ -494,6 +495,7 @@ std::optional<SetSaveRequest> WorkspaceSets::beginSave(QUuid id, SetSaveOptions 
                           .leftOut = std::move(leftOut),
                           .opened = set.state.openedFiles().front(),
                           .files = m_Session.m_Files,
+                          .claim = std::make_shared<SaveClaim>(m_Session.m_Files, id),
                           .session = m_Alive};
     m_Session.m_Operations.push_back({.token = result.operation, .kind = WorkspaceSession::OperationKind::Set});
     return result;
@@ -515,6 +517,7 @@ SaveOutcome WorkspaceSets::completeSave(const SetSaveRequest& request, const QSt
     {
         m_Written.push_back(report.file->contents().saveId);
     }
+    const auto ending = qScopeGuard([&] { request.claim->release(); }); // After `savesTo`, so the file always has a user.
     if (!isPending(request.operation, WorkspaceSession::OperationKind::Set))
     {
         return SaveOutcome::Replaced;

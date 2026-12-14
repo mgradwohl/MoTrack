@@ -709,7 +709,10 @@ with its revision, and the sources that could not be opened. Sources without a s
 
 A Save As of a set never replaces a file that another project of the session saves to, or that is just being opened (#545).
 `writeNativeSet` asks `SessionFiles::otherUser` before any work and again directly before the replacement, and
-`NativeSaveReport::user` names the project.
+`NativeSaveReport::user` names the project. A save also has a claim on its file (`SaveClaim`) from before its first byte until
+`completeSave`, because its project does not know the file before. If two saves want the same new file, the first one gets it.
+Saves of projects without a set have a claim too, and no copy replaces a file with one. A save that wrote nothing gives up its
+claim at once.
 
 Still to do with the commands: the text for that refusal, a save that leaves damaged media out, and a copy that also stores
 linked media.

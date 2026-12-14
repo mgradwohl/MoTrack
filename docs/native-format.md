@@ -2173,8 +2173,8 @@ identities, clip settings and calibration, and no data refers to another experim
 
 **Save the media as a file…** writes one stored media file with all of its bytes. Each block is checked during the copy,
 and a damaged block stops it without leaving a file, until the student has [agreed to an incomplete
-copy](#damaged-media-in-a-copy). An existing file is replaced only after a question. **It must exist
-before the portable `.trz` export is removed,** because otherwise a student could not get the video out of MoTrack
+copy](#damaged-media-in-a-copy). An existing file is replaced only after a question. **It had to exist
+before the portable `.trz` export was removed,** because otherwise a student could not get the video out of MoTrack
 again.
 
 Media inside a file never silently becomes a link, and a link never silently becomes a copy. Each change is a choice of
@@ -2239,13 +2239,20 @@ taken for a good copy.** The window must show both.
   a new offer. "All or nothing" holds for the good ones. They keep their names, so the numbers show where one is missing.
 - **A video** (in the code: a document with only one stored file, so a single picture too): the copy has the bytes that
   the project file has now, in full length. The report names each damaged block of 256 KiB. The file is read back and
-  compared with exactly these bytes.
+  compared with exactly these bytes. The offer comes after the whole video was read, so it names all damaged blocks. The consent
+  holds only for this video and these blocks. If another one is damaged at the second try, nothing is written, and there is a new
+  offer.
 - **No offer for a video whose record is damaged, or whose header in the project file is.** Then nobody knows which bytes
   are right, or where they begin, so the report could not say what is wrong with the copy.
 - **A file that the system cannot read is not damaged.** For a video, there is only another try. In a sequence, such pictures are
   in the offer too, because a drive can stay like that, but `MediaLoss::mayBeTemporary` says that the window must offer another
   try first. The same offer names pictures that an earlier save left out of the project.
 - If the project file changed, or if no picture is good, there is no offer.
+- **The window must suggest a new name for such a copy** (step 8). The library replaces a file after the usual question, also an
+  earlier good copy of the same video.
+
+**Wrong bytes are read a second time before anybody calls them damaged.** Linux is asked to forget its copy in memory first. On
+the other systems, the second read can get the same bytes from memory. Then the block counts as damaged until the next try.
 
 ### Order of the work
 

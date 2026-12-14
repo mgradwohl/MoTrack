@@ -82,6 +82,7 @@ struct SetSaveRequest
     std::vector<StoppedSource> leftOut;
     KnownTarget opened; ///< The file that the set was opened from. With `leftOut`, only this one has those sources.
     std::shared_ptr<SessionFiles> files;
+    std::shared_ptr<SaveClaim> claim;  ///< On the file that the save writes, from the writer until `completeSave`.
     std::weak_ptr<const void> session; ///< Ends with the session, and the unsaved changes with it.
 };
 

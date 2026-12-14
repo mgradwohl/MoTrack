@@ -7,6 +7,7 @@
 #include "session_files.hpp"
 #include "stored_media.hpp"
 
+#include <QByteArray>
 #include <QString>
 #include <QStringList>
 #include <QUuid>
@@ -116,12 +117,13 @@ struct MediaLoss
         int reference = 0; ///< The first one that shows it.
         QString name;
         MediaFailure reason = MediaFailure::Damaged; ///< Or `Unreadable`, or `Missing`.
+        QByteArray digest;                           ///< Which picture it is (MediaRecord::digest).
     };
     Kind kind = Kind::MissingPictures;
     std::vector<Picture> missing = {};
-    int copied = 0; ///< How many pictures the copy has.
-    /// For `WrongBytes`, from 0. In an offer, only the first one that was found.
-    std::vector<qint64> damagedBlocks = {};
+    int copied = 0;                         ///< How many pictures the copy has.
+    std::vector<qint64> damagedBlocks = {}; ///< For `WrongBytes`: all of them, from 0.
+    QByteArray digest = {};                 ///< For `WrongBytes`: which video it is (MediaRecord::digest).
 
     /// The system could not read a picture. That is no damage, so **offer another try first.**
     [[nodiscard]] bool mayBeTemporary() const

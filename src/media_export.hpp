@@ -55,7 +55,11 @@ struct MediaExportOptions
     bool nameChosen = false; ///< The student has just chosen the name in a file dialog, which asks before it replaces a file.
     std::vector<TargetConflict> consent = {}; ///< The conflict of an earlier report, if the student agreed to replace that file.
     /// `NativeSaveReport::possible` of an earlier report, if the student agreed to a copy that is not complete. It allows only what it
-    /// names: if another picture cannot be copied either, the copy is refused again, with a new offer.
+    /// names, for this media: if another picture cannot be copied either, or if another block of the video is damaged, the copy is
+    /// refused again, with a new offer.
+    ///
+    /// **Suggest a new name for such a copy.** With `nameChosen`, it replaces an existing file as every copy does, and that could be a
+    /// good copy from before.
     std::optional<MediaLoss> agreed = {};
 };
 
@@ -70,9 +74,10 @@ struct MediaExportOptions
 ///   (`SessionFile`): a project, a Tracker file, or linked media of an open experiment. Never one that is protected.
 /// - The name must be possible on every system (`InvalidTarget`), and not the one of a project or a Tracker file.
 /// - **If a block is damaged, nothing is written.** `damage` is for `WorkspaceSets::mediaDamaged`. If the document has only this file,
-///   as a movie, `possible` then offers a copy with the bytes as they are. With that consent, the report has the outcome
-///   `SavedWithLoss` and names all damaged blocks, and the file is compared with what the project file has. There is no offer if the
-///   record or the place of the media is damaged, because nobody knows then which bytes are its own, or if the system cannot read it.
+///   as a movie, the rest is read too, and `possible` then offers a copy with the bytes as they are and names all damaged blocks. With that
+///   consent, the report has the outcome `SavedWithLoss` and names all damaged blocks, and the file is compared with what the project file
+///   has. There is no offer if the record or the place of the media is damaged, because nobody knows then which bytes are its own, or if
+///   the system cannot read it.
 ///
 /// `problem->writing` says what went wrong with the content, and `problem->media` is `reference`. The file is a new one for the
 /// system: its date is the one of the copy. It has the usual rights, or the ones of the file that it replaces.

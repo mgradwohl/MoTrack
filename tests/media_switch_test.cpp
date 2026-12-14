@@ -866,6 +866,63 @@ TEST(MediaSwitch, APauseFindsADamagedEntry)
     EXPECT_EQ(motrack::protectDamagedFile(*request), ProtectionAnswer::Protected);
 }
 
+/// Gives a wrong byte without any error, as often as `times` says.
+class WrongFile final : public QFile
+{
+  public:
+    WrongFile(const QString& path, qint64 position, std::shared_ptr<int> times)
+        : QFile(path), m_Position(position), m_Times(std::move(times))
+    {}
+
+  protected:
+    qint64 readData(char* data, qint64 size) override
+    {
+        const auto from = pos();
+        const auto count = QFile::readData(data, size);
+        if (*m_Times > 0 && from <= m_Position && from + count > m_Position)
+        {
+            --*m_Times;
+            data[m_Position - from] = static_cast<char>(data[m_Position - from] ^ 1);
+        }
+        return count;
+    }
+
+  private:
+    qint64 m_Position;
+    std::shared_ptr<int> m_Times;
+};
+
+/// Bad memory or a bad cable is no damage of the file.
+TEST(MediaSwitch, ABlockIsOnlyDamagedIfItIsWrongTwice)
+{
+    Lesson lesson;
+    const auto& picture = media().pictures[1];
+    const auto wrong = std::make_shared<int>(0);
+    const auto open = [&](const QString& path) -> std::expected<std::unique_ptr<QFile>, motrack::StoredMediaState>
+    {
+        auto file = std::make_unique<WrongFile>(path, lessonBytes().indexOf(picture) + 5, wrong);
+        if (!file->open(QIODevice::ReadOnly | QIODevice::Unbuffered))
+            return std::unexpected(motrack::StoredMediaState::Unreadable);
+        return file;
+    };
+    const auto opened = openWith(*lesson.stored(Pictures), lesson.document(Pictures), open);
+    ASSERT_EQ(opened.media.size(), 4U);
+    auto& device = *opened.media[1];
+    *wrong = 2;
+    EXPECT_TRUE(device.readAll().isEmpty());
+    EXPECT_EQ(device.failure(), MediaFailure::Damaged);
+    ASSERT_TRUE(device.damage()->has_value());
+    EXPECT_EQ((*device.damage())->block, 0);
+
+    const auto again = openWith(*lesson.stored(Pictures), lesson.document(Pictures), open);
+    ASSERT_EQ(again.media.size(), 4U);
+    *wrong = 1;
+    EXPECT_EQ(again.media[1]->readAll(), picture);
+    EXPECT_EQ(*wrong, 0);
+    EXPECT_EQ(again.media[1]->failure(), MediaFailure::None);
+    EXPECT_FALSE(*again.media[1]->damage());
+}
+
 /// The drive does not give that place when the pause ends, and gives it later.
 TEST(MediaSwitch, AnEntryThatCannotBeReadForAWhileComesBack)
 {

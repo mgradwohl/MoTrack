@@ -6,6 +6,7 @@
 #include "workspace_sets.hpp"
 
 #include <QDir>
+#include <QScopeGuard>
 
 #include <algorithm>
 #include <cmath>
@@ -535,6 +536,8 @@ std::optional<WorkspaceSaveRequest> WorkspaceSession::beginSave(QUuid id, std::v
         return std::nullopt;
     WorkspaceSaveRequest result{.operation = {}, .snapshot = snapshot(source), .consent = std::move(consent)};
     result.operation = newOperation(source.id);
+    result.files = m_Files;
+    result.claim = std::make_shared<SaveClaim>(m_Files, source.id);
     m_Operations.push_back({.token = result.operation, .kind = OperationKind::Save});
     return result;
 }
@@ -579,6 +582,7 @@ void WorkspaceSession::finishOperation(const WorkspaceOperation& token)
 
 SaveOutcome WorkspaceSession::completeSave(const WorkspaceSaveRequest& request, const QString& destination, const NativeSaveResult& result)
 {
+    const auto ending = qScopeGuard([&] { request.claim->release(); }); // After `savesTo`, so the file always has a user.
     auto* source = operationSource(request.operation, OperationKind::Save);
     if (!source)
         return SaveOutcome::Replaced;
@@ -638,6 +642,12 @@ SaveExpectation expectation(const WorkspaceSaveRequest& request, const std::shar
 
 NativeSaveResult writeWorkspaceNative(const WorkspaceSaveRequest& request, const QString& path, const PairedSaveObserver& observer)
 {
+    request.claim->take(path); // `completeSave` ends it. No other project may take the file before.
+    if (request.nameChosen && request.files->otherUser(path, request.operation.source, request.claim.get()))
+    {
+        request.claim->release();
+        throw SaveDestinationError(SaveDestinationConflict::Busy);
+    }
     if (const auto* group = std::get_if<ArchiveGroupSession::SaveRequest>(&request.snapshot))
         return writeNativeArchiveGroup(
             path, group->snapshot, request.operation.cancelled.get(), observer, expectation(request, group->checkpoint.group.targets));

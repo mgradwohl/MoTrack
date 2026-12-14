@@ -11,6 +11,7 @@
 
 #include "filesystem_path.hpp"
 #include "native_version5.hpp"
+#include "paired_save.hpp"
 #include "protected_originals.hpp"
 #include "tabset_files.hpp"
 #include "tracker_archive.hpp"
@@ -40,6 +41,7 @@
 #include <stdexcept>
 #include <system_error>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -810,6 +812,33 @@ TEST_F(SessionFilesCheck, TheFilesThatProjectsSaveToAreKnown)
     window.close(other); // A closed project saves to nothing.
     for (const QString name : {"first.motrack", "own.motrack", "late.motrack"})
         expectFile(window, path(name), SessionFile::None);
+}
+
+/// As for a set: the window of the first project does not know its new file yet.
+TEST_F(SessionFilesCheck, TheFileOfAnUnfinishedSaveIsNotReplacedByAnotherProject)
+{
+    ASSERT_TRUE(QFile::copy(path("lab.trk"), path("second.trk")));
+    Window window;
+    const auto one = window.open(path("lab.trk"));
+    const auto other = window.open(path("second.trk"));
+    window.setMass(one, 1);
+    window.setMass(other, 2);
+    const auto chosen = path("new.motrack");
+    const auto first = required(window.model.beginSave(one));
+    auto second = required(window.model.beginSave(other));
+    second.nameChosen = true;
+    const auto written = motrack::writeWorkspaceNative(first, chosen);
+    ASSERT_TRUE(written.saved);
+    const auto user = window.model.files()->otherUser(chosen, window.model.sourceId(other));
+    ASSERT_TRUE(user);
+    EXPECT_EQ(user->source, window.model.sourceId(one));
+    const auto content = bytes(chosen);
+    EXPECT_THROW(std::ignore = motrack::writeWorkspaceNative(second, chosen), motrack::SaveDestinationError);
+    EXPECT_EQ(bytes(chosen), content);
+    EXPECT_EQ(window.model.completeSave(second, chosen, {}), SaveOutcome::Failed);
+    EXPECT_EQ(window.model.completeSave(first, chosen, written), SaveOutcome::Saved);
+    EXPECT_TRUE(window.model.isModified(window.model.sourceId(other)));
+    EXPECT_EQ(window.native(one, chosen), SaveOutcome::Saved); // Its own file.
 }
 
 // This goes with the paired saves (#470).

@@ -20,7 +20,12 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <tuple>
 #include <utility>
+
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#endif
 
 #ifdef Q_OS_WIN
 #include "filesystem_path.hpp"
@@ -254,6 +259,17 @@ bool waitFor(std::condition_variable& changed,
     return result;
 }
 
+/// Linux then asks the drive again. Elsewhere, a second read can get the same bytes from the system's memory.
+void forgetCached([[maybe_unused]] const QFile& file, [[maybe_unused]] qint64 offset, [[maybe_unused]] qint64 size)
+{
+#ifdef Q_OS_LINUX
+    // The system only forgets whole pages, so the ones at both ends are included.
+    constexpr qint64 LARGEST_PAGE = 65536;
+    const auto from = offset - (offset % LARGEST_PAGE);
+    std::ignore = posix_fadvise(file.handle(), from, offset + size + LARGEST_PAGE - from, POSIX_FADV_DONTNEED);
+#endif
+}
+
 } // namespace
 
 /// The one open project file of some stored media. One thread reads, and the save worker closes the file or puts another
@@ -360,17 +376,28 @@ struct detail::StoredMediaFile
             }
             return std::unexpected(std::move(refusal));
         }
+        const auto offset = index * MEDIA_BLOCK_BYTES;
+        const auto count = (std::min)(MEDIA_BLOCK_BYTES, record.size - offset);
         QByteArray bytes;
-        try
+        bool isGood = false;
+        // A bad cable or memory can give wrong bytes without an error. Only a block that is wrong twice is called damaged.
+        for (int tries = 0; tries < 2 && !isGood; ++tries)
         {
-            const auto offset = index * MEDIA_BLOCK_BYTES;
-            bytes = readPart(*m_Version.file, *start + offset, (std::min)(MEDIA_BLOCK_BYTES, record.size - offset));
+            try
+            {
+                if (tries > 0)
+                {
+                    forgetCached(*m_Version.file, *start + offset, count);
+                }
+                bytes = readPart(*m_Version.file, *start + offset, count);
+            }
+            catch (const ContainerReadError&)
+            {
+                return std::unexpected(Refusal{.failure = MediaFailure::Unreadable});
+            }
+            isGood = matchesMediaBlock(record, index, bytes);
         }
-        catch (const ContainerReadError&)
-        {
-            return std::unexpected(Refusal{.failure = MediaFailure::Unreadable});
-        }
-        if (!matchesMediaBlock(record, index, bytes))
+        if (!isGood)
         {
             if (m_Version.hasChanged())
             {

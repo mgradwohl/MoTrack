@@ -8,6 +8,7 @@
 
 #include <QFileInfo>
 #include <QHash>
+#include <QScopeGuard>
 
 #include <algorithm>
 #include <cstddef>
@@ -263,10 +264,24 @@ detail::writeNativeSet(const SetSaveRequest& request, const QString& path, const
     saving.writing.progress = options.progress;
     saving.expectation = {.targets = request.checkpoint.targets, .consent = request.consent, .nameChosen = request.nameChosen};
     saving.sessionHasChanges = stillOpen(request.session);
+    // Another project must not take this file before the session knows of it. `completeSave` ends the claim.
+    request.claim->take(path);
+    bool keepsClaim = false;
+    const auto ending = qScopeGuard(
+        [&]
+        {
+            if (!keepsClaim)
+            {
+                request.claim->release();
+            }
+        });
     // The set's own file is fine, also if an earlier try ended there without a clear answer. If sources are left out, their file
     // must stay, whoever uses it.
     const bool isComplete = request.leftOut.empty();
-    SessionFilesGuard guard(request.files, path, {.originals = !isComplete, .saveTargets = false, .otherThan = request.operation.source});
+    SessionFilesGuard guard(
+        request.files,
+        path,
+        {.originals = !isComplete, .saveTargets = false, .otherThan = request.operation.source, .claim = request.claim.get()});
     if (auto refused = guard.look(cancelled))
     {
         if (refused->problem && !refused->user)
@@ -283,6 +298,7 @@ detail::writeNativeSet(const SetSaveRequest& request, const QString& path, const
     {
         auto report = write(request.content, path, saving, calls, cancelled, false);
         report.user = report.refusal == NativeSaveRefusal::SessionFile ? guard.user() : std::nullopt;
+        keepsClaim = report.replaced() || report.outcome == NativeSaveOutcome::Unclear;
         return report;
     };
     if (isComplete)

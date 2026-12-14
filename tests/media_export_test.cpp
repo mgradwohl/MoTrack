@@ -611,8 +611,12 @@ TEST(MediaExport, TheOtherPicturesOfADamagedSequenceCanBeCopied)
 TEST(MediaExport, WithoutAnyGoodPictureThereIsNoOffer)
 {
     Export lesson;
-    lesson.options.agreed = motrack::MediaLoss{
-        .missing = {{.reference = 0, .name = "b.png"}, {.reference = 1, .name = "a.png"}, {.reference = 3, .name = "c.png"}}};
+    motrack::MediaLoss all;
+    const auto stored = lesson.request(Pictures).stored->references;
+    for (const auto& [reference, name] : {std::pair{0, "b.png"}, {1, "a.png"}, {3, "c.png"}})
+        all.missing.push_back(
+            {.reference = reference, .name = name, .digest = stored.at(static_cast<std::size_t>(reference)).media.record.digest});
+    lesson.options.agreed = all;
     expectSaved(lesson.copyPictures(lesson.out + "/All", lesson.request(Pictures))); // Nothing is missing, whatever was agreed.
     for (const int number : {0, 1, 2})
         ASSERT_NO_FATAL_FAILURE(lesson.damage(picture(number), 50));
@@ -659,8 +663,24 @@ TEST(MediaExport, ADamagedMovieCanBeCopiedAsItIs)
     expectFailed(refused, NativeWriteFailure::MediaDamaged);
     ASSERT_TRUE(refused.possible);
     EXPECT_EQ(refused.possible->kind, motrack::MediaLoss::Kind::WrongBytes);
-    EXPECT_EQ(refused.possible->damagedBlocks, std::vector<qint64>{0});
+    EXPECT_EQ(refused.possible->damagedBlocks, (std::vector<qint64>{0, 3})); // All of them.
     EXPECT_EQ(readAll(lesson.target), "my own film");
+
+    // The consent holds only for this video and what the offer says. Otherwise, there is a new offer.
+    auto less = *refused.possible;
+    less.damagedBlocks = {0};
+    auto another = *refused.possible;
+    another.digest[0] = static_cast<char>(another.digest[0] ^ 1);
+    for (const auto& agreed : {less, another})
+    {
+        lesson.options.agreed = agreed;
+        const auto again = lesson.copyTo(lesson.target);
+        expectFailed(again, NativeWriteFailure::MediaDamaged);
+        EXPECT_FALSE(again.loss);
+        ASSERT_TRUE(again.possible);
+        EXPECT_EQ(again.possible->damagedBlocks, (std::vector<qint64>{0, 3}));
+        EXPECT_EQ(readAll(lesson.target), "my own film");
+    }
 
     lesson.options.agreed = refused.possible;
     const auto report = lesson.copyTo(lesson.target);
@@ -684,12 +704,50 @@ TEST(MediaExport, ADamagedMovieCanBeCopiedAsItIs)
     const auto unconfirmed = lesson.copyTo(lesson.out + "/Other.mp4");
     EXPECT_EQ(unconfirmed.outcome, NativeSaveOutcome::SavedNotConfirmed);
     EXPECT_TRUE(unconfirmed.loss);
+
+    // The system says that the replacement failed, but it worked. Then the file is compared with what was written.
+    const auto lost = lesson.out + "/Lost answer.mp4";
+    lesson.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
+    {
+        return event.call == Call::Rename || event.call == Call::PlainRename || event.call == Call::Keep
+                   ? std::optional(HookedCalls::failure(CallResult::NotSupported))
+                   : std::nullopt;
+    };
+    lesson.calls.likeWindows = true;
+    lesson.calls.loseAnswerFor = lost;
+    EXPECT_EQ(lesson.copyTo(lost).outcome, NativeSaveOutcome::SavedWithLoss);
+    EXPECT_EQ(readAll(lost), expected);
+}
+
+/// If the rest cannot be read, nobody knows how much is damaged, so there is only another try.
+TEST(MediaExport, AMovieThatCannotBeReadToItsEndHasNoOffer)
+{
+    Export lesson;
+    ASSERT_NO_FATAL_FAILURE(lesson.damage(movie(), BLOCK + 5));
+    const auto away = lesson.base + "/away";
+    lesson.calls.before = [&](const CallEvent& event)
+    {
+        if (event.call == Call::Remove && QFile::exists(lesson.project)) // The part that was written goes.
+        {
+            const motrack::StoredMediaPause pause(lesson.project);
+            QFile::rename(lesson.project, away);
+        }
+    };
+    const auto report = lesson.copyTo(lesson.target);
+    EXPECT_TRUE(QFile::exists(away));
+    expectFailed(report, NativeWriteFailure::MediaUnreadable);
+    EXPECT_TRUE(report.damage);
+    EXPECT_FALSE(report.possible || report.loss);
 }
 
 /// The consent changes nothing for a good movie, and nothing where nobody knows which bytes are the right ones.
 TEST(MediaExport, OnlyBlocksAreCopiedAsTheyAre)
 {
-    const auto agreed = motrack::MediaLoss{.kind = motrack::MediaLoss::Kind::WrongBytes, .missing = {}, .copied = 0, .damagedBlocks = {0}};
+    const auto agreed = motrack::MediaLoss{.kind = motrack::MediaLoss::Kind::WrongBytes,
+                                           .missing = {},
+                                           .copied = 0,
+                                           .damagedBlocks = {0},
+                                           .digest = Export().request(Movie).stored->references.front().media.record.digest};
     {
         Export lesson;
         lesson.options.agreed = agreed;
@@ -942,6 +1000,14 @@ TEST(MediaExport, FilesThatTheRequestNamesAreNeverReplaced)
     expectRefused(lesson.copyPictures(lesson.sequence, pictures), NativeSaveRefusal::SessionFile);
     EXPECT_EQ(Export::names(lesson.out), QStringList{"Other window.mp4"});
     expectSaved(lesson.copyTo(lesson.target, request));
+
+    // Nor the file of a save that has not been completed.
+    const auto saving = lesson.out + "/Saving.mp4";
+    motrack::SaveClaim claim(lesson.session.files(), QUuid::createUuid());
+    claim.take(saving);
+    expectRefused(lesson.copyTo(saving), NativeSaveRefusal::SessionFile);
+    claim.release();
+    expectSaved(lesson.copyTo(saving));
 }
 
 /// The student's own file or folder has the name that the lock needs.

@@ -24,6 +24,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -35,6 +37,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -1032,6 +1035,173 @@ TEST(WorkspaceSetSaving, SaveAsNeverReplacesTheFileOfAnotherOpenProject)
     EXPECT_EQ(saving.sets.completeSave(request, theirs, report), SaveOutcome::Saved);
     const auto again = saving.begin();
     EXPECT_EQ(saving.write(again, theirs).outcome, NativeSaveOutcome::Saved); // Its own file is never refused.
+}
+
+/// Two projects get the same new name. The first one has written the file, but its window does not know it yet.
+struct Both : Saving
+{
+    QString theirs = base + "/Theirs.motrack";
+    QString chosen = base + "/New.motrack";
+    OpenedSet other;
+
+    Both()
+    {
+        writeAll(theirs, setFileBytes());
+        other = open(theirs);
+        setMass(opened.sources.front().documents.front(), 41);
+        setMass(other.sources.front().documents.front(), 42);
+    }
+    SetSaveRequest saveAs(const OpenedSet& project)
+    {
+        auto request = sets.beginSave(project.set, {.consent = {}, .nameChosen = true, .leaveOut = {}});
+        if (!request)
+            throw std::runtime_error("The save did not begin.");
+        return *std::move(request);
+    }
+};
+
+void expectTaken(const NativeSaveReport& report, QUuid user)
+{
+    EXPECT_EQ(report.outcome, NativeSaveOutcome::Refused);
+    EXPECT_EQ(report.refusal, NativeSaveRefusal::SessionFile);
+    EXPECT_FALSE(report.replaced());
+    ASSERT_TRUE(report.user);
+    EXPECT_EQ(report.user->source, user);
+}
+
+TEST(WorkspaceSetSaving, AFileOfASaveThatIsNotCompletedIsNeverReplaced)
+{
+    Both both;
+    const auto first = both.saveAs(both.opened);
+    const auto second = both.saveAs(both.other);
+    const auto written = both.write(first, both.chosen);
+    ASSERT_EQ(written.outcome, NativeSaveOutcome::Saved);
+    const auto content = readAll(both.chosen);
+
+    const auto refused = both.write(second, both.chosen);
+    expectTaken(refused, both.opened.set);
+    EXPECT_EQ(readAll(both.chosen), content);
+    EXPECT_EQ(both.sets.completeSave(second, both.chosen, refused), SaveOutcome::Failed);
+    EXPECT_TRUE(both.sets.isModified(both.other.set));
+
+    // A copy of everything does not replace it either.
+    {
+        const auto copy = both.sets.beginCopy({.consent = {}, .nameChosen = true, .leaveOut = {}});
+        ASSERT_TRUE(copy);
+        const auto report = motrack::detail::writeNativeSetCopy(*copy, both.chosen, {}, both.calls);
+        EXPECT_EQ(report.refusal, NativeSaveRefusal::SessionFile);
+        EXPECT_TRUE(both.sets.completeCopy(*copy));
+        EXPECT_EQ(readAll(both.chosen), content);
+    }
+    EXPECT_EQ(both.sets.completeSave(first, both.chosen, written), SaveOutcome::Saved);
+
+    // Now the project saves there. Its own next save works, also while the other one tries again.
+    const auto third = both.saveAs(both.other);
+    const auto own = both.saveAs(both.opened);
+    expectTaken(both.write(third, both.chosen), both.opened.set);
+    const auto saved = both.write(own, both.chosen);
+    EXPECT_EQ(saved.outcome, NativeSaveOutcome::Saved);
+    EXPECT_EQ(both.sets.completeSave(own, both.chosen, saved), SaveOutcome::Saved);
+    // The other project saves to its own file as before.
+    const auto theirs = both.write(third, both.theirs);
+    EXPECT_EQ(theirs.outcome, NativeSaveOutcome::Saved);
+    EXPECT_EQ(both.sets.completeSave(third, both.theirs, theirs), SaveOutcome::Saved);
+}
+
+TEST(WorkspaceSetSaving, ASaveThatWroteNothingKeepsNoFile)
+{
+    enum End : std::uint8_t
+    {
+        Failed,
+        Cancelled,
+        Abandoned,
+        Completed
+    };
+    for (const auto end : {Failed, Cancelled, Abandoned, Completed})
+    {
+        SCOPED_TRACE(static_cast<int>(end));
+        Both both;
+        auto first = std::optional(both.saveAs(both.opened));
+        auto report = NativeSaveReport{};
+        if (end == Failed)
+        {
+            both.calls.answer = [](const CallEvent& event)
+            {
+                return event.call == Call::Sync ? std::optional(HookedCalls::failure()) : std::nullopt;
+            };
+            report = both.write(*first, both.chosen);
+            EXPECT_EQ(report.outcome, NativeSaveOutcome::Failed);
+            both.calls.answer = {};
+        }
+        else if (end == Cancelled)
+        {
+            *first->operation.cancelled = true;
+            report = both.write(*first, both.chosen);
+            EXPECT_EQ(report.outcome, NativeSaveOutcome::Cancelled);
+        }
+        else
+        {
+            first->claim->take(both.chosen); // As if the writer had stopped in the middle.
+            if (end == Completed)
+                EXPECT_EQ(both.sets.completeSave(*first, both.chosen, {}), SaveOutcome::Failed);
+            else
+                first.reset();
+        }
+        const auto second = both.saveAs(both.other);
+        const auto written = both.write(second, both.chosen);
+        EXPECT_EQ(written.outcome, NativeSaveOutcome::Saved);
+        EXPECT_EQ(both.sets.completeSave(second, both.chosen, written), SaveOutcome::Saved);
+    }
+}
+
+TEST(WorkspaceSetSaving, OfTwoSavesAtTheSameTimeOneGetsTheFile)
+{
+    // First in a fixed order: the second one begins in the middle of the first one.
+    {
+        Both both;
+        const auto first = both.saveAs(both.opened);
+        const auto second = both.saveAs(both.other);
+        HookedCalls others;
+        std::optional<NativeSaveReport> refused;
+        both.calls.before = [&](const CallEvent& event)
+        {
+            if (event.call == Call::Sync && !refused)
+                refused = motrack::detail::writeNativeSet(second, both.chosen, {}, others);
+        };
+        const auto written = both.write(first, both.chosen);
+        EXPECT_EQ(written.outcome, NativeSaveOutcome::Saved);
+        ASSERT_TRUE(refused);
+        expectTaken(*refused, both.opened.set);
+        EXPECT_EQ(both.sets.completeSave(second, both.chosen, *refused), SaveOutcome::Failed);
+        EXPECT_EQ(both.sets.completeSave(first, both.chosen, written), SaveOutcome::Saved);
+    }
+    // Then as it comes.
+    for (int round = 0; round < 5; ++round)
+    {
+        Both both;
+        const std::array projects{both.opened.set, both.other.set};
+        const std::array requests{both.saveAs(both.opened), both.saveAs(both.other)};
+        std::array<HookedCalls, 2> calls;
+        std::atomic_int ready{0};
+        const auto write = [&](std::size_t number)
+        {
+            ++ready;
+            while (ready < 2)
+                std::this_thread::yield();
+            return motrack::detail::writeNativeSet(requests.at(number), both.chosen, {}, calls.at(number));
+        };
+        auto other = std::async(std::launch::async, write, 1U);
+        const auto mine = write(0);
+        const std::array reports{mine, other.get()};
+        const std::size_t winner = reports[0].replaced() ? 0 : 1;
+        EXPECT_EQ(reports.at(winner).outcome, NativeSaveOutcome::Saved);
+        expectTaken(reports.at(1 - winner), projects.at(winner));
+        for (const std::size_t number : {0U, 1U})
+            EXPECT_EQ(both.sets.completeSave(requests.at(number), both.chosen, reports.at(number)),
+                      number == winner ? SaveOutcome::Saved : SaveOutcome::Failed);
+        EXPECT_EQ(both.sets.savePath(projects.at(winner)), both.chosen);
+        EXPECT_TRUE(both.sets.isModified(projects.at(1 - winner)));
+    }
 }
 
 TEST(WorkspaceSetSaving, AFailedSaveUnderANewNameChangesNothing)

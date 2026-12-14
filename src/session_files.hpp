@@ -24,7 +24,7 @@ enum class SessionFile : std::uint8_t
 {
     None,
     PossiblyOriginal, ///< Nobody can say that it is not a file that was opened.
-    SaveTarget,       ///< An open project saves to it, or did.
+    SaveTarget,       ///< An open project saves to it, or did, or is about to.
     Original          ///< It was opened in this session, also if its project is closed now.
 };
 
@@ -59,6 +59,27 @@ class OpeningFile
     std::shared_ptr<SessionFiles> m_Files;
 };
 
+/// The file that a save is about to write, from before its first byte until its project knows the result. So another project does
+/// not replace a file that was written a moment ago. A request has one, and it ends with the request at the latest.
+class SaveClaim
+{
+  public:
+    SaveClaim(std::shared_ptr<SessionFiles> files, const QUuid& source);
+    ~SaveClaim();
+    SaveClaim(const SaveClaim&) = delete;
+    SaveClaim& operator=(const SaveClaim&) = delete;
+    SaveClaim(SaveClaim&&) = delete;
+    SaveClaim& operator=(SaveClaim&&) = delete;
+    /// Call it before `SessionFiles::otherUser`. It asks nothing, and replaces what this claim had before.
+    void take(const QString& path);
+    /// The save wrote nothing, or its project knows the file now.
+    void release();
+
+  private:
+    std::shared_ptr<SessionFiles> m_Files;
+    QUuid m_Source;
+};
+
 /// Who uses a file that another project wants to replace.
 struct FileUser
 {
@@ -87,11 +108,12 @@ class SessionFiles
 
     /// With `cancelled` set, the answer says nothing.
     [[nodiscard]] SessionFile check(const QString& path, const std::atomic_bool* cancelled = nullptr) const;
-    /// Who would lose saved work if `source` replaced this file: another project that saves to it now, or one that is just
-    /// being opened from it. Another spelling of the name or a link to the file counts too. A file that a project was only
-    /// opened from does not, and neither does one that `source` itself saves to. To keep the answer true, call
+    /// Who would lose saved work if `source` replaced this file: another project that saves to it now or has a claim on it, or
+    /// one that is just being opened from it. With the `own` claim of the save, only claims that were taken before it count. So if
+    /// two saves want the same file, exactly the first one gets it. Another spelling of the name or a link to the file counts too. A file
+    /// that a project was only opened from does not, and neither does one that `source` itself saves to. To keep the answer true, call
     /// `replacing` before and hold it until the file is replaced.
-    [[nodiscard]] std::optional<FileUser> otherUser(const QString& path, const QUuid& source) const;
+    [[nodiscard]] std::optional<FileUser> otherUser(const QString& path, const QUuid& source, const SaveClaim* own = nullptr) const;
     /// A writer keeps this from before its last `check` or `otherUser` until it has replaced the file. Meanwhile, no worker
     /// begins to read a file to open it (OpeningFile). So an open reads the file either before the writer looks, and then
     /// the file is refused, or after the replacement.
@@ -99,11 +121,18 @@ class SessionFiles
 
   private:
     friend class OpeningFile;
+    friend class SaveClaim;
     struct Opening
     {
         const OpeningFile* owner;
         UnreadFile file;
         std::optional<KnownTarget> read;
+    };
+    struct Claim
+    {
+        const SaveClaim* owner;
+        QUuid source;
+        QString path;
     };
     struct Source
     {
@@ -121,6 +150,7 @@ class SessionFiles
     std::vector<KnownTarget> m_Originals; ///< Of no open source. Each state of a file is there once.
     std::vector<UnreadFile> m_Unread;     ///< The same, if the contents are not known.
     std::vector<Opening> m_Openings;
+    std::vector<Claim> m_Claims; ///< In the order in which they were taken.
     /// Taken before the other locks, and before a ReplacementPermit: a copy of media does not run on the thread for saves. Only a
     /// worker waits for it, because only OpeningFile takes it alone. Nobody may take it twice: if another thread waits for it
     /// alone, the second time can wait for ever.

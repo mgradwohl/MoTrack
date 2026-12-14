@@ -27,6 +27,7 @@ class SessionFilesGuard
         bool saveTargets = false; ///< A file that any project saves to, or did.
         /// For a save of this source: a file that another project saves to now, or that is just being opened (#545).
         std::optional<QUuid> otherThan = {};
+        const SaveClaim* claim = nullptr; ///< The one of that save. It was taken already.
     };
     SessionFilesGuard(std::shared_ptr<SessionFiles> files, QString path, const Refuses& refuses)
         : m_Files(std::move(files)), m_Path(std::move(path)), m_Refuses(refuses)
@@ -52,7 +53,7 @@ class SessionFilesGuard
         report.user = m_User;
         report.problem = {.step = NativeSaveStep::Target,
                           .message = m_User && !m_User->source ? "This file is just being opened."
-                                     : m_User                  ? "Another open project saves to this file."
+                                     : m_User                  ? "Another open project uses this file for its saved work."
                                      : m_Found == SessionFile::PossiblyOriginal
                                          ? "This file could be one that a project of this window was opened from."
                                          : "A project of this window was opened from this file or saves to it.",
@@ -76,7 +77,7 @@ class SessionFilesGuard
   private:
     [[nodiscard]] bool mayReplace(const QString& path, const std::atomic_bool* cancelled)
     {
-        m_User = m_Refuses.otherThan ? m_Files->otherUser(path, *m_Refuses.otherThan) : std::nullopt;
+        m_User = m_Refuses.otherThan ? m_Files->otherUser(path, *m_Refuses.otherThan, m_Refuses.claim) : std::nullopt;
         m_Found = !m_User && m_Refuses.originals ? m_Files->check(path, cancelled) : SessionFile::None;
         return !m_User && (m_Found == SessionFile::None || (!m_Refuses.saveTargets && m_Found == SessionFile::SaveTarget));
     }
