@@ -1010,20 +1010,15 @@ void CaptureDialog::removeRecording()
 {
     if (!m_Folder)
         return;
-    auto* watcher = new QFutureWatcher<RemovalResult>(this);
-    connect(watcher,
-            &QFutureWatcher<RemovalResult>::finished,
-            this,
-            [this, watcher]
-            {
-                if (watcher->result() == RemovalResult::Kept && !busy(m_State))
-                    m_Status->setText(tr("MoTrack could not remove this recording. It may be offered again later."));
-                watcher->deleteLater();
-            });
-    const auto removing =
+    auto removing =
         QtConcurrent::run([folder = std::exchange(m_Folder, {})] { return folder->remove({.phase = RecordingPhase::Discarded}); });
     m_Removing.addFuture(removing);
-    watcher->setFuture(removing);
+    removing.then(this,
+                  [this](RemovalResult result)
+                  {
+                      if (result == RemovalResult::Kept && !busy(m_State))
+                          m_Status->setText(tr("MoTrack could not remove this recording. It may be offered again later."));
+                  });
 }
 
 std::optional<RecordingRoot> CaptureDialog::findRoot()
