@@ -291,6 +291,8 @@ class WorkspaceSets
 
     WorkspaceSession& m_Session;
     std::vector<std::unique_ptr<Set>> m_Sets;
+    /// The versions that a finished save of this session wrote.
+    std::vector<QUuid> m_Written;
     /// Files with sources that a set was saved without. Nothing may replace them until the session ends.
     std::vector<std::shared_ptr<const ProtectedOriginal>> m_OnlyCopies;
     std::shared_ptr<const void> m_Alive = std::make_shared<const int>(0);

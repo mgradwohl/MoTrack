@@ -38,7 +38,11 @@ class WorkspaceServices final : public QObject
     [[nodiscard]] QThreadPool& requestPool();
 
   Q_SIGNALS:
+    /// Only for the newest request of a document.
     void frameDecoded(const motrack::MovieFrameResult& result);
+    /// A request found this damage, also one that was cancelled meanwhile and has no other answer. It comes before
+    /// `frameDecoded`. Pass it on to `WorkspaceSets::mediaDamaged`.
+    void damageFound(const motrack::StoredMediaDamage& damage);
     /// After `protect`, also if a save has changed the project since then.
     void damagedFileProtected(const motrack::StoredMediaDamage& damage, motrack::ProtectionAnswer answer);
 
