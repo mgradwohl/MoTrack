@@ -11,6 +11,7 @@
 #include "workspace_input.hpp"
 #include "workspace_window.hpp"
 
+#include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
 #include <QDialog>
@@ -30,6 +31,7 @@
 #include <QLocale>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -764,42 +766,6 @@ TEST(MenuOpen, SelectsAnOpenMovie)
     EXPECT_EQ(statusMessage(window), QString::fromUtf8("clip ñ.mov is already open."));
 }
 
-TEST(MenuOpen, WaitsDuringASavePromptAndHoldsTheTabsetSave)
-{
-    QTemporaryDir temporary;
-    const auto folder = unicodeFolder(temporary);
-    // Save tabset asks about unsaved Tracker projects, so the edited project is a Tracker file.
-    const auto edited = copied(fixture("point-mass.trk"), folder, QString::fromUtf8("edited ü.trk"));
-    (void)nativeCopy(folder, "chosen during the prompt.motrack");
-    auto context = std::make_shared<motrack::WorkspaceContext>();
-    motrack::WorkspaceWindow window(context);
-    window.show();
-    QSignalSpy finished(&window, &motrack::WorkspaceWindow::filesOpened);
-    window.openFiles({.files = {edited}});
-    (void)nextBatch(finished);
-    ASSERT_TRUE(editMass(window, 5));
-    auto& session = context->session();
-    // A file chosen from the menu while the question runs its nested event loop waits for the question.
-    bool chosen = false;
-    std::size_t sourcesDuringQuestion = 0;
-    ModalQuestion question(
-        "workspaceTabsetSaveQuestion",
-        QMessageBox::No,
-        [&] { chosen = chooseInMenu(window, "workspaceOpenProject", folder.path(), "chosen during the prompt.motrack"); },
-        [&] { sourcesDuringQuestion = session.sources().size(); });
-    const auto tabset = folder.filePath("set.trk");
-    // The chosen file may be a tabset, so the tabset is not saved while it is opening (#169).
-    EXPECT_FALSE(window.saveTabset(tabset));
-    EXPECT_TRUE(question.answered());
-    EXPECT_TRUE(chosen);
-    EXPECT_EQ(sourcesDuringQuestion, 1u);
-    EXPECT_FALSE(QFileInfo::exists(tabset));
-    EXPECT_EQ(statusMessage(window), "Wait until every file has finished opening before saving a tabset.");
-    EXPECT_TRUE(nextBatch(finished, 2).isEmpty());
-    EXPECT_EQ(session.sources().size(), 2u);
-    EXPECT_TRUE(session.isModified(session.sourceId(session.tabs().front())));
-}
-
 TEST(MenuOpen, CancelingARequestedFileKeepsFilesChosenMeanwhileQueued)
 {
     QTemporaryDir temporary;
@@ -919,6 +885,134 @@ TEST(DesktopLaunch, AStaleCheckResultAfterTheWindowClosedOpensNothing)
     EXPECT_EQ(finished.count(), 1);
 }
 
+/// The open question about a `.motrack` next to a Tracker file; fails the test if none comes.
+QMessageBox* companionQuestion(motrack::WorkspaceWindow& window)
+{
+    QMessageBox* question = nullptr;
+    if (!QTest::qWaitFor(
+            [&]
+            {
+                question = window.findChild<QMessageBox*>("companionQuestion");
+                return question && question->isVisible();
+            },
+            20000))
+        throw std::runtime_error("No question about the MoTrack file came.");
+    return question;
+}
+
+QByteArray content(const QString& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+}
+
+TEST(DesktopLaunch, ATrackerFileWithAMoTrackFileNextToItAsksWhichOneToOpen)
+{
+    QTemporaryDir temporary;
+    const auto folder = unicodeFolder(temporary);
+    const auto tracker = copied(fixture("point-mass.trk"), folder, "Lab & more.trk");
+    const auto native = nativeCopy(folder, "Lab & more.motrack");
+    const auto last = nativeCopy(folder, "last.motrack");
+    const auto before = std::pair(content(tracker), content(native));
+    const auto run = [&](const char* button, const QStringList& opened)
+    {
+        SCOPED_TRACE(button);
+        motrack::WorkspaceWindow window;
+        window.show();
+        QSignalSpy finished(&window, &motrack::WorkspaceWindow::filesOpened);
+        window.openFiles({.files = {tracker, last}});
+        auto* question = companionQuestion(window);
+        EXPECT_EQ(question->text(),
+                  "Lab & more.motrack is next to this Tracker file and may have newer work. Which one do you want to open?");
+        ASSERT_NE(question->defaultButton(), nullptr);
+        EXPECT_EQ(question->defaultButton()->text(), "Open Lab && more.motrack");
+        EXPECT_EQ(finished.count(), 0);
+        auto* answer = question->findChild<QAbstractButton*>(button);
+        (answer ? answer : question->button(QMessageBox::Cancel))->click();
+        EXPECT_TRUE(nextBatch(finished).isEmpty());
+        EXPECT_EQ(tabSources(window), canonicalPaths(opened));
+    };
+    run("openCompanion", {native, last});
+    run("openTrackerFile", {tracker, last});
+    run("cancel", {last});
+    EXPECT_EQ(std::pair(content(tracker), content(native)), before);
+}
+
+TEST(DesktopLaunch, ChoosingAMoTrackFileThatIsOpenSelectsItAndOneThatIsGoneIsReported)
+{
+    QTemporaryDir temporary;
+    const QDir folder(temporary.path());
+    const auto tracker = copied(fixture("point-mass.trk"), folder, "lab.trk");
+    const auto native = nativeCopy(folder, "lab.motrack");
+    motrack::WorkspaceWindow window;
+    window.show();
+    QSignalSpy finished(&window, &motrack::WorkspaceWindow::filesOpened);
+    window.openFiles({.files = {native}});
+    EXPECT_TRUE(nextBatch(finished).isEmpty());
+    window.openFiles({.files = {tracker}});
+    companionQuestion(window)->findChild<QAbstractButton*>("openCompanion")->click();
+    EXPECT_TRUE(nextBatch(finished, 2).isEmpty());
+    EXPECT_EQ(tabSources(window), canonicalPaths({native}));
+
+    const auto other = copied(fixture("point-mass.trk"), folder, "other.trk");
+    const auto gone = nativeCopy(folder, "other.motrack");
+    window.openFiles({.files = {other}});
+    auto* question = companionQuestion(window);
+    ASSERT_TRUE(QFile::remove(gone));
+    question->findChild<QAbstractButton*>("openCompanion")->click();
+    const auto problems = nextBatch(finished, 3);
+    ASSERT_EQ(problems.size(), 1);
+    EXPECT_TRUE(problems.front().contains("was not found")) << problems.front().toStdString();
+    EXPECT_EQ(tabSources(window), canonicalPaths({native}));
+}
+
+TEST(DesktopLaunch, AChosenTrackerFileAsksTooAndClosingTheWindowEndsTheQuestion)
+{
+    QTemporaryDir temporary;
+    const QDir folder(temporary.path());
+    const auto tracker = copied(fixture("point-mass.trk"), folder, "lab.trk");
+    (void)nativeCopy(folder, "lab.motrack");
+    motrack::WorkspaceWindow window;
+    window.show();
+    QSignalSpy finished(&window, &motrack::WorkspaceWindow::filesOpened);
+    window.openChosenFile(tracker, motrack::LaunchFileKind::Project);
+    companionQuestion(window)->findChild<QAbstractButton*>("openTrackerFile")->click();
+    (void)nextBatch(finished);
+    EXPECT_EQ(tabSources(window), canonicalPaths({tracker}));
+
+    const auto other = copied(fixture("point-mass.trk"), folder, "other.trk");
+    (void)nativeCopy(folder, "other.motrack");
+    window.openChosenFile(other, motrack::LaunchFileKind::Project);
+    const QPointer<QMessageBox> question(companionQuestion(window));
+    EXPECT_TRUE(window.close());
+    EXPECT_TRUE(QTest::qWaitFor([&] { return question.isNull(); }));
+    (void)nextBatch(finished, 2);
+    EXPECT_TRUE(window.context()->session().sources().empty());
+}
+
+TEST(DesktopLaunch, OnlyATrackerFileHasACompanionAndNobodyIsAskedInASmokeTest)
+{
+    QTemporaryDir temporary;
+    const QDir folder(temporary.path());
+    const auto tracker = copied(fixture("point-mass.trk"), folder, "lab.trk");
+    EXPECT_EQ(motrack::nativeCompanion(tracker), QString{});
+    ASSERT_TRUE(folder.mkdir("lab.motrack"));
+    EXPECT_EQ(motrack::nativeCompanion(tracker), QString{}) << "a folder is no project";
+    ASSERT_TRUE(folder.rmdir("lab.motrack"));
+    const auto native = nativeCopy(folder, "lab.motrack");
+    for (const auto* name : {"lab.trk", "lab.TRK", "lab.trz", "lab.zip"})
+        EXPECT_EQ(canonical(motrack::nativeCompanion(folder.filePath(name))), canonical(native)) << name;
+    for (const auto* name : {"lab.motrack", "lab.mov", "lab.png", "lab.1.trk"})
+        EXPECT_EQ(motrack::nativeCompanion(folder.filePath(name)), QString{}) << name;
+    // Save accepts the extension in any letter case.
+    const auto other = copied(fixture("point-mass.trk"), folder, "run.trk");
+    const auto shouted = nativeCopy(folder, "run.MOTRACK");
+    EXPECT_TRUE(QFileInfo(motrack::nativeCompanion(other)) == QFileInfo(shouted)); // Windows accepts both spellings.
+    const auto result = runSmokeLaunch({tracker}, folder.path());
+    EXPECT_EQ(result.exitCode, 0) << result.errors.toStdString();
+    EXPECT_EQ(result.opened, canonicalPaths({tracker}));
+}
+
 TEST(DesktopLaunch, ARequestedTabsetOpensItsFilesInPlaceBeforeTheNextRequestedFile)
 {
     QTemporaryDir temporary;
@@ -1034,11 +1128,10 @@ TEST(DesktopLaunch, ARequestDuringATabsetsMissingFilePromptWaitsForTheTabset)
     EXPECT_EQ(context->session().sources().size(), 1u);
 }
 
-TEST(DesktopLaunch, AMenuTabsetListingAnOpenFileReusesItAndSavesItsEntry)
+TEST(DesktopLaunch, AMenuTabsetListingAnOpenFileReusesIt)
 {
     QTemporaryDir temporary;
     const auto folder = unicodeFolder(temporary);
-    // A saved tabset lists Tracker files, so the projects are Tracker files.
     const auto open = copied(fixture("point-mass.trk"), folder, QString::fromUtf8("already open ü.trk"));
     const auto other = copied(fixture("point-mass.trk"), folder, "other.trk");
     const auto tabset = writeTabset(folder, "listing open.trk", {open, other});
@@ -1058,12 +1151,6 @@ TEST(DesktopLaunch, AMenuTabsetListingAnOpenFileReusesItAndSavesItsEntry)
     EXPECT_EQ(window.currentDocument(), openDocument);
     const auto sources = tabSources(window);
     EXPECT_EQ(QSet<QString>(sources.begin(), sources.end()), (QSet<QString>{canonical(open), canonical(other)}));
-    // A tabset saved now still lists the reused file.
-    const auto saved = folder.filePath("saved set.trk");
-    ASSERT_TRUE(window.saveTabset(saved));
-    const auto written = motrack::readTrackerTabset(saved);
-    ASSERT_TRUE(written.has_value()) << written.error();
-    EXPECT_EQ(written->entries.size(), 2u);
 }
 
 TEST(DesktopLaunch, OneFileIdentityMatchesHardLinksForRequestsAndTabsets)

@@ -165,7 +165,8 @@ load either ([#315](https://github.com/mgradwohl/MoTrack/issues/315)), opens nat
 as saved, the associations are dropped, the earlier `trackerReading` is kept, standard export refuses, and the window
 names the reason on every open. A native save keeps the source bytes, which then only have to parse.
 
-Every standard output below (linked `.trk`, existing and portable archives, paired saves) composes its edits from
+**No command writes these Tracker files any more** ([#469](https://github.com/mgradwohl/MoTrack/issues/469)); #470 deletes
+the code. Every standard output below (linked `.trk`, existing and portable archives, paired saves) composes its edits from
 the typed document through the field descriptors (`composeTrackerExport`, since B2.4b, [PR #437](https://github.com/mgradwohl/MoTrack/pull/437)) and then runs the
 admission checks, the last being a typed reimport of the output. The earlier composition, which diffed the reduced
 model against a fresh import of the source (B1), no longer writes anything. It still words the refusal of a document
@@ -845,25 +846,10 @@ checks green. Later revisions still require their own CI and review. Missing or 
 include the resolved source path while preserving an existing output.
 Paired native snapshot adoption, movies and arbitrary supporting-resource collection remain unfinished.
 
-### Desktop portable archive export
+### Portable archive export
 
-`File → Export portable archive…` chooses a `.trz` destination and runs the adapter on the
-session's bounded save worker with an immutable document snapshot. The filename chooser is guarded
-against document replacement and window destruction. Progress and cancellation remain on the GUI thread;
-closing or destroying the window cannot leave a worker borrowing its widgets. Prepared project opens
-wait until export bookkeeping has finished, and overlapping save/export requests are rejected.
-
-The shared action is available for imported linked-image documents and indexed MOV documents (see the movie package contract below). The writer remains the authoritative schema
-check, so an enabled action does not promise that every imported setting or edit is exportable. Missing
-source diagnostics identify the resolved file. A successful export preserves the source paths, native and
-Tracker checkpoints, title, dirty state and undo/redo history. Edits made programmatically during export
-remain unsaved; the status identifies that the exported snapshot predates them. Ordinary Save continues
-to use the previously selected native or paired destinations.
-
-Controller regressions cover clean/dirty export, undo/redo, ordinary Save after export, unsupported and
-missing inputs, cancellation, overlapping saves, queued project opens, stale filename dialogs and window
-destruction during both filename selection and worker progress. The four-PNG actual-Tracker acceptance
-above verifies the underlying format; new desktop-controller revisions require their own platform checks.
+**No command uses it any more** ([#469](https://github.com/mgradwohl/MoTrack/issues/469)). It goes with
+[#470](https://github.com/mgradwohl/MoTrack/issues/470).
 
 The locked export wrapper lives in the image-package adapter and calls the project library's synchronous
 destination-lock operation. This keeps the dependency one-way: project persistence never calls image
@@ -1046,10 +1032,9 @@ unsupported edits, file aliases and cancellation are refused without replacing a
 The existing 512 MiB total extracted-media and bounded archive/index/decoded-pixel limits apply.
 
 `writeTrackerMoviePackageCopy` uses the same destination lock and pending-recovery refusal as image
-export. The desktop's **Export portable archive…** command selects the movie adapter for indexed linked
-MOV imports, runs it on the bounded save worker, and retains the session's current title, save destinations,
-checkpoints, dirty state and undo/redo history. The copied archive has no automatic native companion;
-opening it enables the existing paired Save workflow, including a native companion when requested.
+export. The desktop's former **Export portable archive…** command selected the movie adapter for indexed linked
+MOV imports, ran it on the bounded save worker, and retained the session's current title, save destinations,
+checkpoints, dirty state and undo/redo history. The copied archive has no automatic native companion.
 
 Native tests cover source/native reopen and removal, relocation, complete movie bytes, clip edits,
 subsequent embedded native saving and archive resave, stale timing, corrupt sources, unsupported schemas,
@@ -1249,13 +1234,7 @@ archive a tab came from: `loadTRK` records the archive only as `openedFromPath` 
 ([TrackerIO.java#L2511-L2541](https://github.com/OpenSourcePhysics/tracker/blob/34b1b503f6cb55bee031d64ea916bf4f3262504d/src/org/opensourcephysics/cabrillo/tracker/TrackerIO.java#L2511-L2541)).
 Its archive export always writes `.trz`
 ([ExportZipDialog.java#L2851-L2853](https://github.com/OpenSourcePhysics/tracker/blob/34b1b503f6cb55bee031d64ea916bf4f3262504d/src/org/opensourcephysics/cabrillo/tracker/ExportZipDialog.java#L2851-L2853)).
-MoTrack's desktop **Save** of a `.zip` group therefore chooses a `.trz` (offering the `.zip`'s name in the same
-folder, or the next free name when that `.trz` or its `.motrack` already exists, so the default replaces nothing)
-and writes the usual pair with a same-stem `.motrack`; the paired writer refuses a `.zip` destination.
-Later saves use that pair. The `.zip` is never written, and the native companion embeds its exact bytes. Until
-the first paired save, a saved tabset lists the `.zip` itself, as Tracker lists `openedFromPath`. After it, MoTrack's
-tabset lists the saved `.trz`, where Tracker, which saved a separate `.trk`, would still list the `.zip`: a deliberate
-difference, since the `.trz` is where the edits are. An archive
+MoTrack's **Save** writes a `.motrack`, which embeds the exact bytes of the `.zip`. The `.zip` is never written. An archive
 without a `.trk` project is refused, as Tracker refuses it with "Not a Tracker file". Two more differences: a
 `.zip` holding both a project and root-level numbered images opens as the experiment (Tracker opens it as an image
 video), and `.jar` archives and zipped image sequences are not opened

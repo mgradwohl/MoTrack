@@ -320,7 +320,7 @@ bool MainWindow::saveBoundWorkspace(const QString& path, bool paired, bool recov
             : !result.native.conflicts.empty() ? changedTargets(result.native.conflicts, false)
             : !result.pair.conflicts.empty()   ? changedTargets(result.pair.conflicts, true)
             : result.conflict == SaveDestinationConflict::PendingRecovery
-                ? tr("An interrupted paired save needs recovery. Use Save Tracker project for this destination, or save a copy elsewhere.")
+                ? tr("An earlier save of %1 was interrupted. Save your work under another name.").arg(QFileInfo(path).fileName())
             : result.conflict == SaveDestinationConflict::Busy
                 ? tr("Another save is using this destination. Wait for it to finish and retry, or save a copy elsewhere.")
             : cancelled ? (recovering ? tr("Interrupted save recovered. Saving the current edits was canceled.")

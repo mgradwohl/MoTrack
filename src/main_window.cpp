@@ -17,6 +17,7 @@
 #include "paired_save.hpp"
 #include "position_plot.hpp"
 #include "protected_originals.hpp"
+#include "save_names.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_writer.hpp"
 #include "video_canvas.hpp"
@@ -97,39 +98,6 @@ QString physicalSourcePath(const QString& path)
     const QFileInfo info(path);
     const auto physical = info.canonicalFilePath();
     return physical.isEmpty() ? info.absoluteFilePath() : physical;
-}
-
-/// Where choosing a Tracker destination starts: the current standard destination or, for a `.zip` experiment that has
-/// none, a `.trz` with the same name beside it. Tracker never writes into the `.zip` and exports archives as `.trz` (#224).
-/// The offered name is free: when that `.trz` or its `.motrack` companion already exists (an unrelated archive, or one
-/// another open experiment saves to), " (2)", " (3)" and so on is added, so accepting the default replaces nothing.
-QString initialTrackerPath(const QString& standard, const QString& source)
-{
-    if (!standard.isEmpty() || !isTrackerZipPath(source))
-        return standard;
-    const QFileInfo zip(source);
-    const auto folder = zip.dir();
-    const auto taken = [&folder](const QString& name)
-    {
-        return QFileInfo::exists(folder.filePath(name + ".trz")) || QFileInfo::exists(folder.filePath(name + ".motrack"));
-    };
-    auto name = zip.completeBaseName();
-    for (int copy = 2; taken(name) && copy <= 99; ++copy)
-        name = QString("%1 (%2)").arg(zip.completeBaseName()).arg(copy);
-    return folder.filePath(name + ".trz");
-}
-
-bool isLinkedMediaDocument(const WorkspaceDocument& document)
-{
-    const auto& media = document.project.media();
-    if (!document.project.baseline() || document.archivePayload || document.archiveMember || !document.archiveReference.empty() ||
-        document.useDisplayOrientation || media.references.empty())
-        return false;
-    if (!document.movie)
-        return document.movieFrameTimes.empty();
-    return document.alignMovieToClip && !document.movieFrameTimes.empty() &&
-           std::cmp_equal(media.sourceFrameCount.value_or(0), document.movieFrameTimes.size()) && media.references.size() == 1 &&
-           QFileInfo(QString::fromStdString(media.references.front())).suffix().compare("mov", Qt::CaseInsensitive) == 0;
 }
 
 // Dialogs may lose their parent inside the nested event loop. Qt owns these heap children;
@@ -385,18 +353,10 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
     m_Save->setObjectName("saveProject");
     m_Save->setShortcut(QKeySequence::Save);
     m_Save->setEnabled(false);
-    m_SaveAs = fileMenu->addAction(tr("Save MoTrack copy &as…"));
+    m_SaveAs = fileMenu->addAction(tr("Save &as…"));
     m_SaveAs->setObjectName("saveWorkspace");
     m_SaveAs->setShortcut(QKeySequence::SaveAs);
     m_SaveAs->setEnabled(false);
-    m_SaveTracker = fileMenu->addAction(tr("Save &Tracker project…"));
-    m_SaveTracker->setObjectName("saveTrackerProject");
-    m_SaveTracker->setToolTip(tr("Save a Tracker file and a MoTrack companion."));
-    m_SaveTracker->setEnabled(false);
-    m_ExportArchive = fileMenu->addAction(tr("Export portable &archive…"));
-    m_ExportArchive->setObjectName("exportTrackerArchive");
-    m_ExportArchive->setToolTip(tr("Copy this experiment and its media into one portable Tracker archive."));
-    m_ExportArchive->setEnabled(false);
     m_Export = new QAction(tr("&Export measurements…"), this);
     m_Export->setObjectName("exportMeasurements");
     m_Export->setEnabled(false);
@@ -547,7 +507,7 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
             connect(menu, &QMenu::aboutToShow, m_Inspector, &InspectorPanel::commitHeld);
         }
     }
-    for (auto* action : {m_Save, m_SaveAs, m_SaveTracker, m_ExportArchive, m_Export, m_ExportPlot})
+    for (auto* action : {m_Save, m_SaveAs, m_Export, m_ExportPlot})
     {
         connect(action, &QAction::triggered, m_Inspector, &InspectorPanel::commitHeld);
     }
@@ -798,8 +758,6 @@ MainWindow::MainWindow(std::shared_ptr<WorkspaceServices> services)
                 }
             });
     connect(m_SaveAs, &QAction::triggered, this, &MainWindow::chooseWorkspacePath);
-    connect(m_SaveTracker, &QAction::triggered, this, &MainWindow::chooseTrackerPath);
-    connect(m_ExportArchive, &QAction::triggered, this, &MainWindow::chooseArchivePath);
     connect(m_Save, &QAction::triggered, this, &MainWindow::saveCurrentWorkspace);
     connect(m_Export,
             &QAction::triggered,
@@ -1454,7 +1412,6 @@ void MainWindow::scheduleMovieIndex(const QString& path, bool standalone)
                             if (const auto extent = indexedMediaExtent(m_Session.document.project, index.frameCount))
                                 m_Session.updateProject(model::adoptMediaExtent(m_Session.document.project, extent));
                         }
-                        m_ExportArchive->setEnabled(isLinkedMediaDocument(viewDocument()) && !trackerExportRefused());
                         refreshPlot();
                         showMovieCut(index.frameCount > 0 ? cut : std::nullopt);
                         return;
@@ -1535,7 +1492,6 @@ void MainWindow::activateProject(const QString& path)
     // A Tracker file of a project with damage could be incomplete or wrong (DamagedProjectExportError). An undamaged
     // member of a damaged archive shares its protection and its group's refusal.
     const bool damaged = trackerExportRefused();
-    m_SaveTracker->setEnabled(viewDocument().project.baseline() != nullptr && !damaged);
     const auto& sourceRefusal = viewDocument().trackerSourceRefusal;
     const bool bindingsReset = trackerBindingsReset(viewDocument());
     const bool readingOutdated = viewDocument().trackerReadingOutdated;
@@ -1562,7 +1518,6 @@ void MainWindow::activateProject(const QString& path)
         m_SourceNotice->show();
     }
     m_ShowLostData->setVisible(damaged);
-    m_ExportArchive->setEnabled(isLinkedMediaDocument(viewDocument()) && !trackerExportRefused());
     refreshEditViews();
     syncClipControls();
     setWindowTitle(tr("%1[*] — MoTrack").arg(QFileInfo(path).fileName()));
@@ -2594,10 +2549,13 @@ bool MainWindow::chooseWorkspacePath()
     if (m_Saving)
         return false;
     const auto checkpoint = viewCheckpoint();
-    const auto path = chooseSaveFile(this, tr("Save MoTrack project"), {}, tr("MoTrack projects (*.motrack)"), "motrack");
+    // Beside the opened file, which itself is never changed (#469).
+    const auto current = viewNativeSavePath();
+    const auto initial = current.isEmpty() ? suggestedSavePath(viewSourcePath(), "motrack") : current;
+    const auto path = chooseSaveFile(this, tr("Save MoTrack project"), initial, tr("MoTrack projects (*.motrack)"), "motrack");
     if (!path || checkpoint.identity != viewCheckpoint().identity)
         return false;
-    return saveOrAsk(false, [this, path = *path] { return saveWorkspace(path, true); });
+    return saveOrAsk([this, path = *path] { return saveWorkspace(path, true); });
 }
 
 void MainWindow::commitTypedInput()
@@ -2607,21 +2565,65 @@ void MainWindow::commitTypedInput()
 
 bool MainWindow::saveCurrentWorkspace()
 {
-    if (viewRequiresPairedSave() || (m_Workspace && !viewStandardSavePath().isEmpty()))
+    // Only after saveTrackerProject, which no command calls any more. Both go with #470.
+    if (viewRequiresPairedSave())
         return saveTrackerWithRecoveryPrompt(viewStandardSavePath());
-    // A .zip experiment saves as a Tracker pair like any other Tracker input, but never into the .zip: the first save
-    // chooses a .trz, which later saves update (#224).
-    if (m_Workspace && isTrackerZipPath(viewSourcePath()))
-    {
-        statusBar()->showMessage(tr("Save this ZIP experiment as a .trz Tracker archive; %1 itself is never changed.")
-                                     .arg(QFileInfo(viewSourcePath()).fileName()));
-        return chooseTrackerPath();
-    }
-    return viewNativeSavePath().isEmpty() ? chooseWorkspacePath()
-                                          : saveOrAsk(false, [this] { return saveWorkspace(viewNativeSavePath()); });
+    return viewNativeSavePath().isEmpty() ? chooseWorkspacePath() : saveOrAsk([this] { return saveWorkspace(viewNativeSavePath()); });
 }
 
-bool MainWindow::saveOrAsk(bool paired, const std::function<bool()>& save)
+QMessageBox::StandardButton MainWindow::askAboutChangedFiles(const std::vector<TargetConflict>& refused)
+{
+    const auto has = [&refused](TargetChange change)
+    {
+        return std::ranges::contains(refused, change, &TargetConflict::change);
+    };
+    const auto unreadable = [](const TargetConflict& conflict)
+    {
+        return conflict.found.kind == TargetState::Kind::Unchecked;
+    };
+    QStringList text;
+    QStringList changed;
+    for (const auto& conflict : refused)
+    {
+        const auto name = QFileInfo(conflict.path).fileName();
+        if (conflict.change == TargetChange::Changed)
+            changed.push_back(name);
+        text.push_back(conflict.change == TargetChange::Changed
+                           ? tr("%1 was changed by another window or program since you opened it.").arg(name)
+                       : conflict.change == TargetChange::Deleted ? tr("%1 was deleted or moved since you opened it.").arg(name)
+                       : unreadable(conflict)
+                           ? tr("MoTrack cannot read %1, so it cannot check whether it has newer work.").arg(name)
+                           : tr("MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.").arg(name));
+    }
+    // Nobody can say what would be lost in a file that cannot be read, so that one is never replaced.
+    const bool replaceable = !has(TargetChange::Unchecked);
+    // A file that could not be read when it was opened stays unknown, so another try cannot help.
+    const bool retry = !replaceable && std::ranges::all_of(refused,
+                                                           [&unreadable](const auto& conflict)
+                                                           { return conflict.change != TargetChange::Unchecked || unreadable(conflict); });
+    const bool loses = has(TargetChange::Changed);
+    if (!replaceable)
+        text.push_back(tr("Save your work under another name."));
+    else if (loses)
+        text.push_back(refused.size() == 1   ? tr("Replacing it loses those changes.")
+                       : changed.size() == 1 ? tr("Replacing %1 loses those changes.").arg(changed.front())
+                                             : tr("Replacing them loses those changes."));
+    else
+        text.push_back(tr("Save it there again?"));
+    std::vector<std::pair<QMessageBox::StandardButton, QString>> labels{{QMessageBox::Save, tr("Save as…")}};
+    const auto again = replaceable ? QMessageBox::Yes : retry ? QMessageBox::Retry : QMessageBox::NoButton;
+    if (again != QMessageBox::NoButton)
+        labels.emplace_back(again, retry ? tr("Try again") : loses ? tr("Replace") : tr("Save"));
+    return askSaveQuestion(this,
+                           tr("Project changed elsewhere"),
+                           text.join(' '),
+                           QMessageBox::Save | QMessageBox::Cancel | again,
+                           replaceable && !loses ? again : QMessageBox::Cancel, // Nothing is lost where no file is.
+                           "changedFileQuestion",
+                           labels);
+}
+
+bool MainWindow::saveOrAsk(const std::function<bool()>& save)
 {
     const QPointer<MainWindow> window(this); // A save and a question both run an event loop, which can close the window.
     for (;;)
@@ -2636,63 +2638,15 @@ bool MainWindow::saveOrAsk(bool paired, const std::function<bool()>& save)
         if (m_RefusedTargets.empty())
             return false;
         const auto refused = std::exchange(m_RefusedTargets, {});
-        const auto has = [&refused](TargetChange change)
-        {
-            return std::ranges::contains(refused, change, &TargetConflict::change);
-        };
-        const auto unreadable = [](const TargetConflict& conflict)
-        {
-            return conflict.found.kind == TargetState::Kind::Unchecked;
-        };
-        QStringList text;
-        QStringList changed;
-        for (const auto& conflict : refused)
-        {
-            const auto name = QFileInfo(conflict.path).fileName();
-            if (conflict.change == TargetChange::Changed)
-                changed.push_back(name);
-            text.push_back(
-                conflict.change == TargetChange::Changed ? tr("%1 was changed by another window or program since you opened it.").arg(name)
-                : conflict.change == TargetChange::Deleted ? tr("%1 was deleted or moved since you opened it.").arg(name)
-                : unreadable(conflict)
-                    ? tr("MoTrack cannot read %1, so it cannot check whether it has newer work.").arg(name)
-                    : tr("MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.").arg(name));
-        }
-        // Nobody can say what would be lost in a file that cannot be read, so that one is never replaced.
-        const bool replaceable = !has(TargetChange::Unchecked);
-        // A file that could not be read when it was opened stays unknown, so another try cannot help.
-        const bool retry =
-            !replaceable && std::ranges::all_of(refused,
-                                                [&unreadable](const auto& conflict)
-                                                { return conflict.change != TargetChange::Unchecked || unreadable(conflict); });
-        const bool loses = has(TargetChange::Changed);
-        if (!replaceable)
-            text.push_back(tr("Save your work under another name."));
-        else if (loses)
-            text.push_back(refused.size() == 1   ? tr("Replacing it loses those changes.")
-                           : changed.size() == 1 ? tr("Replacing %1 loses those changes.").arg(changed.front())
-                                                 : tr("Replacing them loses those changes."));
-        else
-            text.push_back(tr("Save it there again?"));
         const auto checkpoint = viewCheckpoint();
-        std::vector<std::pair<QMessageBox::StandardButton, QString>> labels{{QMessageBox::Save, tr("Save as…")}};
-        const auto again = replaceable ? QMessageBox::Yes : retry ? QMessageBox::Retry : QMessageBox::NoButton;
-        if (again != QMessageBox::NoButton)
-            labels.emplace_back(again, retry ? tr("Try again") : loses ? tr("Replace") : tr("Save"));
-        const auto choice = askSaveQuestion(this,
-                                            tr("Project changed elsewhere"),
-                                            text.join(' '),
-                                            QMessageBox::Save | QMessageBox::Cancel | again,
-                                            replaceable && !loses ? again : QMessageBox::Cancel, // Nothing is lost where no file is.
-                                            "changedFileQuestion",
-                                            labels);
+        const auto choice = askAboutChangedFiles(refused);
         if (!window || checkpoint.identity != viewCheckpoint().identity)
             return false;
         if (choice == QMessageBox::Save)
-            return paired ? chooseTrackerPath() : chooseWorkspacePath();
-        if (again == QMessageBox::NoButton || choice != again)
+            return chooseWorkspacePath();
+        if (choice != QMessageBox::Yes && choice != QMessageBox::Retry)
             return false;
-        if (replaceable)
+        if (choice == QMessageBox::Yes)
             m_SaveConsent = refused;
     }
 }
@@ -2781,7 +2735,7 @@ bool MainWindow::saveWorkspace(const QString& path, bool nameChosen)
             result.refusal                   ? LostDataText::refusedDestination(*result.refusal, path)
             : !result.save.conflicts.empty() ? changedTargets(result.save.conflicts, false)
             : result.conflict == SaveDestinationConflict::PendingRecovery
-                ? tr("An interrupted paired save needs recovery. Use Save Tracker project for this destination, or save a copy elsewhere.")
+                ? tr("An earlier save of %1 was interrupted. Save your work under another name.").arg(QFileInfo(path).fileName())
             : result.conflict == SaveDestinationConflict::Busy
                 ? tr("Another save is using this destination. Wait for it to finish and retry, or save a copy elsewhere.")
                 : tr("Could not save this project."));
@@ -2846,28 +2800,6 @@ void MainWindow::finishSaving()
     }
 }
 
-bool MainWindow::chooseTrackerPath()
-{
-    if (m_Saving)
-        return false;
-    if (trackerExportRefused())
-    {
-        statusBar()->showMessage(LostDataText::damagedExport()); // Before the file dialog: nothing would be written.
-        return false;
-    }
-    const auto checkpoint = viewCheckpoint();
-    const bool archive = static_cast<bool>(viewDocument().archivePayload);
-    const auto suffix = archive ? QStringLiteral("trz") : QStringLiteral("trk");
-    const auto path = chooseSaveFile(this,
-                                     tr("Save Tracker project and MoTrack companion"),
-                                     initialTrackerPath(viewStandardSavePath(), viewSourcePath()),
-                                     archive ? tr("Tracker archives (*.trz)") : tr("Tracker projects (*.trk)"),
-                                     suffix);
-    if (!path || checkpoint.identity != viewCheckpoint().identity)
-        return false;
-    return saveTrackerWithRecoveryPrompt(*path, true);
-}
-
 bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path, bool nameChosen)
 {
     if (m_Saving)
@@ -2914,12 +2846,12 @@ bool MainWindow::saveTrackerWithRecoveryPrompt(const QString& path, bool nameCho
     if (checkpoint.identity != current.identity || checkpoint.recoveryTransactions != current.recoveryTransactions)
         return false;
     // A repeated save must not finish another interrupted save, which nobody asked about.
-    return saveOrAsk(true,
-                     [this, destination, recovery, nameChosen, agreed = current.recoveryTransactions]
-                     {
-                         const bool sameSave = viewCheckpoint().recoveryTransactions == agreed;
-                         return saveTrackerProject(destination, recovery && sameSave, nameChosen);
-                     });
+    return saveOrAsk(
+        [this, destination, recovery, nameChosen, agreed = current.recoveryTransactions]
+        {
+            const bool sameSave = viewCheckpoint().recoveryTransactions == agreed;
+            return saveTrackerProject(destination, recovery && sameSave, nameChosen);
+        });
 }
 
 bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending, bool nameChosen)
@@ -3061,139 +2993,6 @@ bool MainWindow::saveTrackerProject(const QString& path, bool recoverPending, bo
         return false;
     }
     statusBar()->showMessage(pairedSavedMessage());
-    return true;
-}
-
-bool MainWindow::chooseArchivePath()
-{
-    if (m_Saving)
-        return false;
-    if (trackerExportRefused())
-    {
-        statusBar()->showMessage(LostDataText::damagedExport()); // Before the file dialog: nothing would be written.
-        return false;
-    }
-    const auto checkpoint = viewCheckpoint();
-    const auto path = chooseSaveFile(this, tr("Export portable archive"), {}, tr("Tracker archives (*.trz)"), "trz");
-    if (!path || checkpoint.identity != viewCheckpoint().identity)
-        return false;
-    return exportTrackerArchive(*path);
-}
-
-bool MainWindow::exportTrackerArchive(const QString& path)
-{
-    if (m_Saving)
-        return false;
-    if (!isLinkedMediaDocument(viewDocument()) || !path.endsWith(".trz", Qt::CaseInsensitive))
-    {
-        statusBar()->showMessage(tr("Choose a .trz filename for an imported image or indexed MOV project."));
-        return false;
-    }
-    struct ExportResult
-    {
-        bool saved = false;
-        QString diagnostic;
-        std::optional<SaveDestinationConflict> conflict = std::nullopt;
-        std::optional<DestinationCheck> refusal = std::nullopt; ///< Translated on the GUI thread.
-        bool damaged = false;
-    };
-    const auto workspace = m_Workspace;
-    auto request = workspace ? workspace->session().beginSave(m_WorkspaceDocument) : std::optional<WorkspaceSaveRequest>{};
-    if (workspace && !request)
-    {
-        statusBar()->showMessage(tr("The workspace already has two pending saves. Wait for one to finish."));
-        return false;
-    }
-    WorkspaceDocument document;
-    if (request)
-        document = std::move(std::get<WorkspaceDocumentSnapshot>(request->snapshot).document);
-    else
-        document = viewDocument();
-    const auto checkpoint = viewCheckpoint();
-    m_SaveCancelled = request ? request->operation.cancelled : std::make_shared<std::atomic_bool>(false);
-    const auto cancelled = m_SaveCancelled;
-    bool alive = true;
-    QEventLoop loop;
-    connect(this, &QObject::destroyed, &loop, [&alive] { alive = false; });
-    m_Saving = true;
-    auto* progress = new QDialog(this);
-    progress->setObjectName("imageArchiveProgress");
-    progress->setWindowTitle(tr("Exporting portable archive"));
-    progress->setWindowModality(Qt::WindowModal);
-    auto* layout = new QVBoxLayout(progress);
-    auto* label = new QLabel(tr("Copying the experiment and its media…"), progress);
-    auto* cancel = new QPushButton(tr("Cancel"), progress);
-    cancel->setObjectName("cancelImageArchiveExport");
-    layout->addWidget(label);
-    layout->addWidget(cancel);
-    const auto cancelExport = [progress, cancelled, label, cancel]
-    {
-        *cancelled = true;
-        label->setText(tr("Canceling export…"));
-        cancel->setEnabled(false);
-        progress->show();
-    };
-    connect(cancel, &QPushButton::clicked, progress, cancelExport);
-    connect(progress, &QDialog::rejected, progress, cancelExport);
-    progress->show();
-    QFutureWatcher<ExportResult> watcher;
-    connect(&watcher, &QFutureWatcher<ExportResult>::finished, &loop, &QEventLoop::quit);
-    watcher.setFuture(QtConcurrent::run(m_SavePool,
-                                        [path, cancelled, source = m_MediaProjectPath, document = std::move(document)]
-                                        {
-                                            try
-                                            {
-                                                if (document.movie)
-                                                    writeTrackerMoviePackageCopy(path, document, source, cancelled.get());
-                                                else
-                                                    writeTrackerImagePackageCopy(path, document, source, cancelled.get());
-                                                return ExportResult{.saved = true, .diagnostic = {}};
-                                            }
-                                            catch (const SaveDestinationError& error)
-                                            {
-                                                return ExportResult{.diagnostic = {}, .conflict = error.conflict()};
-                                            }
-                                            catch (const ProtectedDestinationError& error)
-                                            {
-                                                return ExportResult{.diagnostic = {}, .refusal = error.reason()};
-                                            }
-                                            catch (const DamagedProjectExportError&)
-                                            {
-                                                return ExportResult{.diagnostic = {}, .damaged = true};
-                                            }
-                                            catch (const std::exception& error)
-                                            {
-                                                return ExportResult{.saved = false, .diagnostic = QString::fromUtf8(error.what())};
-                                            }
-                                        }));
-    loop.exec();
-    const bool wasCancelled = cancelled->load();
-    if (workspace && request)
-        (void)workspace->session().completeSave(*request, {}, {}); // A copy never advances source save checkpoints.
-    if (!alive)
-        return false;
-    delete progress;
-    finishSaving();
-    const auto current = viewCheckpoint();
-    if (checkpoint.identity != current.identity)
-        return false;
-    const auto result = watcher.result();
-    if (!result.saved)
-    {
-        statusBar()->showMessage(
-            wasCancelled     ? tr("Export canceled. Existing files were kept.")
-            : result.damaged ? LostDataText::damagedExport()
-            : result.refusal ? LostDataText::refusedDestination(*result.refusal, path)
-            : result.conflict == SaveDestinationConflict::PendingRecovery
-                ? tr("An interrupted paired save needs recovery. Use Save Tracker project for this destination, or save a copy elsewhere.")
-            : result.conflict == SaveDestinationConflict::Busy
-                ? tr("Another save is using this destination. Wait for it to finish and retry, or save a copy elsewhere.")
-                : tr("Could not export the Tracker archive: %1").arg(result.diagnostic));
-        return false;
-    }
-    // Export is a separate copy: it never advances save checkpoints, changes the title or adopts a path.
-    statusBar()->showMessage(checkpoint.revision == current.revision ? tr("Portable Tracker archive exported.")
-                                                                     : tr("Archive exported. The project changed during export."));
     return true;
 }
 

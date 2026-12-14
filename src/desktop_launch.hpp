@@ -53,8 +53,14 @@ enum class RequestedFileState : std::uint8_t
 struct RequestedFileCheck
 {
     RequestedFileState state = RequestedFileState::Missing;
-    QUuid source{}; ///< The matching open source for AlreadyOpen.
+    QUuid source{};         ///< The matching open source for AlreadyOpen.
+    QString companion{};    ///< nativeCompanion of a file to open.
+    QString companionKey{}; ///< The companion's tabsetTargetKey, only if a tabset asked.
 };
+
+/// The existing `.motrack` with the same name next to a Tracker file, or empty. Its extension can have any letter case. It may have newer
+/// work, because MoTrack saves only `.motrack` (#469). It asks the file system, so never run this on the GUI thread.
+[[nodiscard]] QString nativeCompanion(const QString& path);
 
 /// Compares file-system identities, so case variants and aliases of one file match where the file system
 /// treats them as the same file (Windows and macOS by default). Never run this on the GUI thread.

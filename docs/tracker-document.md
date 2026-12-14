@@ -27,7 +27,8 @@ on the [dependency graph](dependency-graph.md) (C0), which the typed document bu
 **Checks that are gone.** [#473](https://github.com/mgradwohl/MoTrack/issues/473) removed the checks of written Tracker
 files: the corpus `roundtrip`, its native route, `compose-check`, and the observer that compared the two compositions.
 The sections below still name them where they describe how a slice was accepted. `native-check` and `resave-check`
-([description](../tests/corpus/README.md#run-the-checks)) replace them for reading and `.motrack`.
+([description](../tests/corpus/README.md#run-the-checks)) replace them for reading and `.motrack`. No command exports a Tracker file or makes a paired save any more
+([#469](https://github.com/mgradwohl/MoTrack/issues/469)); "production export" below means the library code that #470 deletes.
 
 The wave-1 exit gate holds after every slice: `native-check` with every edit, all native migrations,
 paired save and recovery, and the workspace tests pass. B2 intends no user-visible change except the
