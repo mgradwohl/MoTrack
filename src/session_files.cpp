@@ -318,7 +318,7 @@ std::optional<FileUser> SessionFiles::otherUser(const QString& path, const QUuid
 std::size_t SessionFiles::closedOriginals() const
 {
     const std::scoped_lock lock(m_Mutex);
-    return m_Originals.size();
+    return m_Originals.size() + m_Unread.size();
 }
 
 std::uint64_t SessionFiles::generation() const

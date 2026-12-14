@@ -84,7 +84,7 @@ class SessionFiles
     /// The same if its contents are not known. Without a stamp, it adds nothing if more is known of the file in this place.
     void openedForSession(const UnreadFile& file);
 
-    /// How many states of files are kept that no open source has. For tests.
+    /// How many files are kept that no open source has: each known state of a file, and those without known contents. For tests.
     [[nodiscard]] std::size_t closedOriginals() const;
 
     /// With `cancelled` set, the answer says nothing.
