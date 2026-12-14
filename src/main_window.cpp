@@ -2577,12 +2577,25 @@ bool MainWindow::saveOrAsk(const std::function<bool()>& save)
     for (;;)
     {
         m_RefusedTargets.clear();
+        m_OpenElsewhere.clear();
         const bool saved = save();
         if (!window)
             return false;
         m_SaveConsent.clear(); // Also when the save ended before it used it: it was for that one only.
         if (saved)
             return true;
+        if (const auto reason = std::exchange(m_OpenElsewhere, {}); !reason.isEmpty())
+        {
+            const auto checkpoint = viewCheckpoint();
+            const auto choice = askSaveQuestion(this,
+                                                tr("Project is open"),
+                                                reason,
+                                                QMessageBox::Save | QMessageBox::Cancel,
+                                                QMessageBox::Save,
+                                                "openProjectQuestion",
+                                                {{QMessageBox::Save, tr("Save as…")}});
+            return window && checkpoint.identity == viewCheckpoint().identity && choice == QMessageBox::Save && chooseWorkspacePath();
+        }
         if (m_RefusedTargets.empty())
             return false;
         const auto refused = std::exchange(m_RefusedTargets, {});
