@@ -41,7 +41,7 @@ enum class Call : std::uint8_t
     SyncFolder,
     CreateFolder,
     RenameFolder,
-    MoveFile,
+    FillFolder,
     RemoveFolder
 };
 
@@ -267,7 +267,7 @@ class HookedCalls final : public detail::ReplacementCalls
     }
     detail::CallAnswer moveFile(const QString& from, const QString& to) override
     {
-        return run(Call::MoveFile, to, [&] { return system().moveFile(from, to); });
+        return run(Call::FillFolder, to, [&] { return system().moveFile(from, to); });
     }
     detail::CallAnswer removeFolder(const QString& path) override
     {

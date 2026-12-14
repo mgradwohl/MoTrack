@@ -843,11 +843,11 @@ TEST(MediaExport, FilesThatAppearInAnEmptyFolderStay)
         };
         lesson.calls.after = [&](const CallEvent& event)
         {
-            if (late && event.call == Call::MoveFile && !QFile::exists(mine))
+            if (late && event.call == Call::FillFolder && !QFile::exists(mine))
                 writeAll(mine, "mine");
         };
         expectRefused(lesson.copyPictures(), NativeSaveRefusal::Exists);
-        EXPECT_EQ(lesson.calls.count(Call::MoveFile), late ? 2 : 0);
+        EXPECT_EQ(lesson.calls.count(Call::FillFolder), late ? 2 : 0);
         EXPECT_EQ(Export::names(lesson.sequence), QStringList{"a.png"});
         EXPECT_EQ(readAll(mine), "mine");
     }

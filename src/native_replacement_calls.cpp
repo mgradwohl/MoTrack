@@ -570,7 +570,7 @@ class SystemCalls final : public ReplacementCalls
     }
     CallAnswer renameFolder(const QString& from, const QString& to) override
     {
-        const auto refusing = renameToNew(from, to);
+        auto refusing = renameToNew(from, to);
         if (refusing.result != CallResult::NotSupported)
         {
             return refusing;
