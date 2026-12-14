@@ -81,7 +81,7 @@ struct PreparedSet
     std::vector<UnreadFile> unread;
     /// Set if the file is damaged, so MoTrack must not replace it.
     std::shared_ptr<const ProtectedOriginal> original;
-    /// Protects the files from this session's Tracker writer until the set is adopted or dropped.
+    /// Protects the files from the saves of this session until the set is adopted or dropped.
     std::vector<std::unique_ptr<OpeningFile>> opening;
 };
 

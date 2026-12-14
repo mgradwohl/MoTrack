@@ -876,7 +876,7 @@ TEST_F(SessionFilesCheck, TheIdentityOfADeletedFileCanBelongToANewOne)
     EXPECT_EQ(motrack::checkOpenedFiles(file, {&other, 1}), DestinationCheck::Unknown);
     EXPECT_EQ(motrack::checkOpenedFiles(file, {&same, 1}), DestinationCheck::Protected);
     const std::atomic_bool cancelled{true};
-    EXPECT_EQ(motrack::checkOpenedFiles(file, {&other, 1}, std::nullopt, &cancelled), DestinationCheck::Unknown);
+    EXPECT_EQ(motrack::checkOpenedFiles(file, {&other, 1}, &cancelled), DestinationCheck::Unknown);
 }
 
 } // namespace
