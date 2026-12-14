@@ -166,7 +166,7 @@ as saved, the associations are dropped, the earlier `trackerReading` is kept, st
 names the reason on every open. A native save keeps the source bytes, which then only have to parse.
 
 **No command writes these Tracker files any more** ([#469](https://github.com/mgradwohl/MoTrack/issues/469)); #470 deletes
-the code. Every standard output below (linked `.trk`, existing and portable archives, paired saves) composes its edits from
+the code. Every standard output below (linked `.trk`, existing archives, paired saves) composes its edits from
 the typed document through the field descriptors (`composeTrackerExport`, since B2.4b, [PR #437](https://github.com/mgradwohl/MoTrack/pull/437)) and then runs the
 admission checks, the last being a typed reimport of the output. The earlier composition, which diffed the reduced
 model against a fresh import of the source (B1), no longer writes anything. It still words the refusal of a document
@@ -603,9 +603,7 @@ metadata. An optional saved video_framecount must also match. Source path and pa
 Range edits patch only VideoClip's startframe, stepsize and stepcount. Original frame numbers, every
 image reference and all measurements remain, including marks and images outside the selected range.
 No media is cut, reordered or encoded. Native and desktop paired-save tests cover undo/redo, native
-reopen and source removal. Independent corpus cases check strided and single-frame linked clips,
-an edited existing image archive and a new portable image package; actual Tracker application
-load/resave/fresh-reopen acceptance for these new range cases remains pending.
+reopen and source removal.
 
 Every linked file must be readable before output is prepared. The adapter rebases known path fields,
 uses OSP-safe CDATA, validates the complete edited project by reparsing, and writes through QSaveFile.
@@ -688,7 +686,7 @@ elsewhere, so the stored form does not reach MoTrack
   after a save as before it.
 - **Difference from Tracker.** MoTrack also opens media whose reference differs from the stored name only
   in normalization, which Tracker reports as missing. The saved file keeps that reference unchanged.
-- MoTrack's own archive writers (image and movie packages, `.motrack` bundles) store only ASCII member
+- MoTrack's own archive writer (`.motrack` bundles) stores only ASCII member
   names. libarchive on macOS stores a non-ASCII name decomposed whatever form it is given, so a future
   writer of non-ASCII names must check the stored bytes against the references it writes.
 
@@ -777,7 +775,7 @@ independent pixel/time/geometry expectation. The destination/member-alias guards
 digest and later guards passed all six checks at `875c3fa` in
 [run 42534429062](https://github.com/mgradwohl/MoTrack/actions/runs/42534429062), including actual Tracker
 archive acceptance and 95.26% combined C++ coverage, before PR #121 merged. Broader ZIP/media support
-remains unfinished. Portable image packaging and paired recovery have their own contracts below.
+remains unfinished. Paired recovery has its own contract below.
 
 The additional two-experiment corpus case verifies that selected-member editing does not damage a
 second experiment sharing the same images. Its independent archive/XML oracle preserves that
@@ -813,52 +811,11 @@ checks at `d9651f9` in [run 42534998848](https://github.com/mgradwohl/MoTrack/ac
 with 95.72% combined coverage. Subsequent fixes retain their own current-head CI and review gates.
 
 
-## Creating a portable image archive
+## Tracker export of movies and independent vectors
 
-The internal `writeTrackerImagePackage` adapter exports an audited linked-image experiment to a new
-`.trz`. It retains the supported writer's schema/edit restrictions, copies each referenced image byte
-for byte, patches only the known ImageVideo references to generated archive member names, and preserves
-other source XML. The active document, undo state, native source envelope and original media remain unchanged.
-It is an export copy, not a new session save checkpoint or an automatically paired native save.
-An edited clip range/stride retains all source images and marks in the package, including those
-outside the clip. Single-frame packaging has independent native/XML/media coverage; its new actual
-Tracker application acceptance case remains pending.
-
-Preparation uses a private temporary directory, at most 4095 images plus one experiment, 512 MiB total
-extracted content and 544 MiB ZIP bytes, with 64 KiB copy buffers and cancellation checks. The generated
-ZIP uses DEFLATE with streaming data descriptors and has no trailing block padding. Java’s streaming
-ZIP reader rejects descriptors on stored entries, so uncompressed streaming entries are not compatible.
-The normal archive reader validates the package, then the image-package adapter decodes every staged
-PNG, JPEG or BMP before the destination is atomically replaced. Each header must describe positive
-dimensions of at most 32 Mi pixels; one image is decoded at a time and Qt's process-wide allocation
-limit remains unchanged. Other formats, corrupt pixels, oversized headers, output-file aliases,
-linked-media overwrites, missing images, movies, existing archive inputs, unsupported edits and
-nonportable image extensions are refused. The source path appears in image failure diagnostics.
-Image bytes are retained without transcoding; native tests cover PNG/JPEG/BMP, while the actual Tracker
-application acceptance fixture consists of four PNGs. Broader image-format acceptance remains pending.
-
-Native tests cover native close/reopen, removal of the original files, relocation, embedded native
-archive reopen and subsequent standard editing. Independent corpus checks cover exact inventory,
-unchanged image hashes and full XML preservation. Actual Tracker load/resave/fresh-reopen acceptance
-passed the `packaged-images` mode at `f8ea95f` in Linux job 128802309844 of
-[run 42503907010](https://github.com/mgradwohl/MoTrack/actions/runs/42503907010), with all six platform/coverage
-checks green. Later revisions still require their own CI and review. Missing or unreadable input diagnostics
-include the resolved source path while preserving an existing output.
-Paired native snapshot adoption, movies and arbitrary supporting-resource collection remain unfinished.
-
-### Portable archive export
-
-**No command uses it any more** ([#469](https://github.com/mgradwohl/MoTrack/issues/469)). It goes with
-[#470](https://github.com/mgradwohl/MoTrack/issues/470).
-
-The locked export wrapper lives in the image-package adapter and calls the project library's synchronous
-destination-lock operation. This keeps the dependency one-way: project persistence never calls image
-decoders. Linux's static linker exposed the previous wrapper placement as an unresolved package symbol;
-the correction passes the ten desktop-export cases, eight package cases and native replacement/stamp-lock
-regression locally on Windows, plus formatting and both changed source-file static analyses. Final
-revision 7a73ea7 then passed all six checks and review in [PR #130](https://github.com/mgradwohl/MoTrack/pull/130),
-[run 42549946662](https://github.com/mgradwohl/MoTrack/actions/runs/42549946662), including Linux build/setup,
-Windows/macOS and actual Tracker package acceptance, with 95.72% combined C++ line coverage.
+No command uses these writers any more ([#469](https://github.com/mgradwohl/MoTrack/issues/469)). They stay in the
+library until [#470](https://github.com/mgradwohl/MoTrack/issues/470) removes them. Its first steps removed the portable
+image and movie packages, which copied linked media into a new `.trz`. The test results below still name them.
 
 ### Linked constant-rate movie edits
 
@@ -1013,48 +970,6 @@ and **95.82% combined C++ line coverage (8887/9275)**. The isolated baseline and
 actual Tracker loading, saving and fresh-process reopening of both tabs, full media hashes and native reimport.
 Broader archived containers, filters, variable-rate timing and broader movie schemas remain unfinished.
 
-
-## Creating a portable movie archive
-
-`writeTrackerMoviePackage` creates a new `.trz` from an audited, fully indexed constant-rate linked MOV
-experiment. It shares the bounded staging/ZIP adapter used for images, preserving the one-way boundary:
-project persistence does not link media decoders. The package contains `experiment.trk` and
-`media/movie.mov`; the complete source movie is copied byte for byte, including frames excluded by a
-trimmed or strided clip. No transcode, frame renumbering or timestamp change is performed.
-
-The standalone movie writer validates mass/mark/clip-range, existing calibration and audited point-mass
-identity/membership edits, with unchanged timing against the retained source envelope. Staging clears runtime media bindings only in its
-private snapshot, so generated members resolve inside the package. Before atomic replacement, the
-normal archive reader reopens the ZIP, resolves its media, and FFmpeg decodes/indexes the staged movie.
-Its complete frame count and relative timestamps must match the retained document index. Corrupt media,
-changed timing, incomplete indexing, other containers (including AVI under #140), existing archives,
-unsupported edits, file aliases and cancellation are refused without replacing an existing destination.
-The existing 512 MiB total extracted-media and bounded archive/index/decoded-pixel limits apply.
-
-`writeTrackerMoviePackageCopy` uses the same destination lock and pending-recovery refusal as image
-export. The desktop's former **Export portable archive…** command selected the movie adapter for indexed linked
-MOV imports, ran it on the bounded save worker, and retained the session's current title, save destinations,
-checkpoints, dirty state and undo/redo history. The copied archive has no automatic native companion.
-
-Native tests cover source/native reopen and removal, relocation, complete movie bytes, clip edits,
-subsequent embedded native saving and archive resave, stale timing, corrupt sources, unsupported schemas,
-cancellation and shared save locks/recovery. Desktop cases exercise export after indexing, ordinary Save
-and undo/redo after export, cancellation, refusal of AVI, media removal/relocation, frame seeking and
-paired saving of the reopened package. Three independent corpus modes require actual Tracker acceptance:
-`packaged-movie`, `packaged-movie-clip` and `packaged-movie-clip-single`. All three passed actual Tracker
-load/save/fresh reopen in [PR #141](https://github.com/mgradwohl/MoTrack/pull/141), reviewed at `d0e1a66`;
-[CI 42583275559](https://github.com/mgradwohl/MoTrack/actions/runs/42583275559) passed all six checks with
-**95.83% combined C++ line coverage (8931/9320)**. The `packaged-movie-calibration` extension passed
-in PR #142. All seven `packaged-movie-keyed-calibration` variants passed in PR #143. Broader movie formats and full export authoring remain unfinished.
-
-Local Windows validation at `f18cecd` passes all ten CTest groups in **127.87 seconds** with
-**95.75% C++ line coverage (8897/9292)**, 90 Python corpus tests and all three native package
-export/oracle/reimport modes. All tracked C++ formatting and five changed-source static analyses pass.
-The three existing LLVM function-profile mismatch warnings remain visible.
-
-The subsequent review correction sends the shared image/MOV destination-refusal message through Qt
-translation and adds unfinished entries to all three catalogs. Its rebuilt package tests (12 cases),
-affected-source formatting/static analysis and catalog checks pass; package behavior is unchanged.
 
 ### Movie point-mass authoring
 

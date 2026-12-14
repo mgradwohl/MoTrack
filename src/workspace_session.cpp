@@ -519,28 +519,6 @@ std::variant<WorkspaceDocumentSnapshot, ArchiveGroupSession::SaveRequest> Worksp
                                      .checkpoint = source.standalone->saveCheckpoint()};
 }
 
-std::optional<WorkspaceTrackerRequest> WorkspaceSession::beginTrackerSave(QUuid id, TrackerSaveOptions options)
-{
-    const auto& source = *findDocument(id).source;
-    // A Tracker file could only name this media, and nobody could find it there.
-    if (std::ranges::any_of(m_Documents, [&](const auto& entry) { return entry->source == &source && entry->stored; }))
-        throw ProjectError("The media of this experiment is inside the project file, so a Tracker file cannot use it.");
-    if (isBusy())
-        return std::nullopt;
-    WorkspaceTrackerRequest result{
-        .operation = newOperation(source.id), .snapshot = snapshot(source), .files = m_Files, .options = std::move(options)};
-    m_Operations.push_back({.token = result.operation, .kind = OperationKind::TrackerFile});
-    return result;
-}
-
-bool WorkspaceSession::completeTrackerSave(const WorkspaceTrackerRequest& request)
-{
-    if (!operationSource(request.operation, OperationKind::TrackerFile))
-        return false;
-    finishOperation(request.operation);
-    return true;
-}
-
 void WorkspaceSession::updateSavePaths(const Source& source)
 {
     QStringList paths = source.group ? QStringList{source.group->nativeSavePath(), source.group->standardSavePath()}
@@ -683,15 +661,6 @@ PairedSaveResult writeWorkspacePair(const WorkspaceSaveRequest& request, const Q
                                 request.operation.cancelled.get(),
                                 observer,
                                 expectation(request, snapshot.checkpoint.targets));
-}
-
-TrackerSaveResult writeWorkspaceTracker(const WorkspaceTrackerRequest& request, const QString& path, const PairedSaveObserver& observer)
-{
-    const auto* cancelled = request.operation.cancelled.get();
-    if (const auto* group = std::get_if<ArchiveGroupSession::SaveRequest>(&request.snapshot))
-        return writeTrackerFile(path, group->snapshot, *request.files, request.options, cancelled, observer);
-    const auto& snapshot = std::get<WorkspaceDocumentSnapshot>(request.snapshot);
-    return writeTrackerFile(path, snapshot.document, snapshot.mediaProjectPath, *request.files, request.options, cancelled, observer);
 }
 
 PairedSaveResult recoverWorkspacePair(const WorkspaceRecoveryRequest& request, const PairedSaveObserver& observer)

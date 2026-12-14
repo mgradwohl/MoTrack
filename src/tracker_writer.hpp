@@ -36,24 +36,5 @@ void writeTrackerArchiveDocument(const QString& path, const WorkspaceDocument& d
 void writeTrackerArchiveDocuments(const QString& path,
                                   std::span<const WorkspaceDocument> documents,
                                   const std::atomic_bool* cancelled = nullptr);
-/// Create a portable .trz from an audited linked-image document, copying each image without conversion.
-/// The document and its native/source bindings stay unchanged. Existing archives, movies and unsupported edits are refused.
-/// Stage and validate the bounded package before atomic replacement; cancellation leaves the destination unchanged.
-/// PNG, JPEG and BMP frames are decoded before replacement, limited to 32 Mi pixels each. Other formats are refused.
-/// Implemented by the motrack_image_package media adapter; the project model does not link image decoders.
-void writeTrackerImagePackage(const QString& path,
-                              const WorkspaceDocument& document,
-                              const QString& mediaProjectPath,
-                              const std::atomic_bool* cancelled = nullptr);
-
-/// Create a portable .trz from an audited, fully indexed constant-rate linked MOV document.
-/// Copies the complete movie without transcoding; retains the standalone movie writer's edit limits.
-/// Re-indexes staged media before replacement. Existing archives, other containers and unsupported edits are refused.
-/// The shared media adapter owns decoding; the project model has no decoder dependency.
-/// Document/source bindings and save checkpoints stay unchanged; cancellation preserves the destination.
-void writeTrackerMoviePackage(const QString& path,
-                              const WorkspaceDocument& document,
-                              const QString& mediaProjectPath,
-                              const std::atomic_bool* cancelled = nullptr);
 
 } // namespace motrack

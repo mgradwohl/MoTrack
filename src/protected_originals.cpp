@@ -127,7 +127,7 @@ class Destination
         return detail::checkDestination(facts);
     }
 
-    [[nodiscard]] DestinationCheck checkOpened(const ProtectedOriginal& opened, const std::optional<LocalFileStamp>& written)
+    [[nodiscard]] DestinationCheck checkOpened(const ProtectedOriginal& opened)
     {
         detail::DestinationFacts facts{.samePlace = m_Path == opened.physicalPath,
                                        .exists = m_Exists,
@@ -142,15 +142,10 @@ class Destination
             facts.sameAsInPlace = isFile(opened.physicalPath, opened.isNative);
         }
         const bool elsewhere = !facts.originalInPlace || facts.sameAsInPlace == std::optional(false);
-        if (elsewhere && written && localFileStamp(m_Path) == written)
-        {
-            return DestinationCheck::Different;
-        }
         facts.sameContents = opened.contents ? holds(*opened.contents)
                              : opened.native ? holds(*opened.native, opened.archivesCanBeUnread)
                                              : std::nullopt;
-        const bool ownFile = written && m_Identity == written->identity;
-        if (elsewhere && !ownFile && m_Identity && m_Identity == opened.identity)
+        if (elsewhere && m_Identity && m_Identity == opened.identity)
         {
             return facts.sameContents == std::optional(true) ? DestinationCheck::Protected : DestinationCheck::Unknown;
         }
@@ -490,10 +485,7 @@ DestinationCheck checkDestination(const QString& path, const std::atomic_bool* c
     return result;
 }
 
-DestinationCheck checkOpenedFiles(const QString& path,
-                                  std::span<const ProtectedOriginal> opened,
-                                  const std::optional<LocalFileStamp>& written,
-                                  const std::atomic_bool* cancelled)
+DestinationCheck checkOpenedFiles(const QString& path, std::span<const ProtectedOriginal> opened, const std::atomic_bool* cancelled)
 {
     if (opened.empty())
     {
@@ -508,7 +500,7 @@ DestinationCheck checkOpenedFiles(const QString& path,
     auto result = DestinationCheck::Different;
     for (const auto& original : opened)
     {
-        result = (std::max)(result, destination.checkOpened(original, written)); // The values are in order of importance.
+        result = (std::max)(result, destination.checkOpened(original)); // The values are in order of importance.
         if (result == DestinationCheck::Protected)
         {
             break;
