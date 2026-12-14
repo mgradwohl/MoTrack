@@ -2036,7 +2036,7 @@ void detail::MovieIndexBuilder::add(const MovieFrame& frame)
 {
     if (frame.storedTicks)
     {
-        m_StoredGoesBack = m_StoredGoesBack || (m_LastStored && *frame.storedTicks < *m_LastStored);
+        m_StoredContradict = m_StoredContradict || (m_LastStored && *frame.storedTicks <= *m_LastStored);
         m_LastStored = frame.storedTicks;
     }
     if (m_AllStored && frame.storedTicks)
@@ -2105,13 +2105,14 @@ void detail::MovieIndexBuilder::add(const MovieFrame& frame)
 
 MovieIndex detail::MovieIndexBuilder::finish(std::uint64_t packetsWithIncreasingTimes)
 {
-    // If the stored times go back, FFmpeg guesses others. They can increase and still be wrong, so none is kept (#460).
-    if (!m_Ordered || m_StoredGoesBack)
+    // If the stored times go back (#460) or repeat (#463), FFmpeg guesses others, also for later frames. They can increase and
+    // still be wrong, so none is kept.
+    if (!m_Ordered || m_StoredContradict)
     {
         clearTimes();
         // A packet whose frame is not shown, for example because of an edit list, takes its time with it. The other times can then
         // still be evenly spaced and belong to the wrong frames.
-        const bool reordered = m_StoredGoesBack && packetsWithIncreasingTimes == m_Stored.size() && reorderStoredTimes();
+        const bool reordered = m_StoredContradict && packetsWithIncreasingTimes == m_Stored.size() && reorderStoredTimes();
         m_Index.storedTimes = reordered ? StoredTimes::Reordered : StoredTimes::Refused;
     }
     if (m_DerivedRun > MAX_UNCHECKED_DERIVED_FRAMES)

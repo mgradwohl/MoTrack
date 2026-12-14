@@ -208,7 +208,9 @@ struct Movie
     int keyInterval = 10;
     /// Writes the decoding times as presentation times, as some programs do (#460).
     bool onlyDecodingTimes = false;
-    /// Then decoding starts before 0, and the edit list of an MP4 file hides the frames before that.
+    /// Gives this frame the presentation time of the one shown before it (#463). 0 changes nothing.
+    int repeatedTime = 0;
+    /// With onlyDecodingTimes: decoding starts before 0, and the edit list of an MP4 file hides the frames before that.
     bool decodingStartsBeforeZero = false;
 };
 
@@ -275,6 +277,8 @@ inline void writeMovie(const QString& path, const Movie& movie, int frames = FRA
     {
         while (avcodec_receive_packet(codec.get(), packet.get()) >= 0)
         {
+            if (movie.repeatedTime > 0 && packet->pts == movie.repeatedTime)
+                --packet->pts;
             if (movie.onlyDecodingTimes)
             {
                 // With B-frames, decoding starts before 0. An MP4 file would leave out what is shown before 0.

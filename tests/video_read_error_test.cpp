@@ -857,6 +857,36 @@ TEST(MovieFrameTimes, AMovieThatOnlyHasTimesOfDecodingGetsRightOnes)
         }
 }
 
+/// The file cannot say when the two frames are shown, and FFmpeg can then change the times of others (#463).
+TEST(MovieFrameTimes, ATimeThatRepeatsLeavesNoTimes)
+{
+    const QTemporaryDir directory;
+    const std::atomic_bool cancelled{false};
+    int written = 0;
+    for (const int bFrames : {0, 1, 2})
+        for (const int repeated : {1, 2, 3, 4, 5, 6, 20, FRAMES - 1})
+        {
+            SCOPED_TRACE(testing::Message() << bFrames << " B-frames, frame " << repeated);
+            const auto path = directory.filePath(QStringLiteral("%1-%2.mp4").arg(bFrames).arg(repeated));
+            Movie movie{.name = "RepeatedTime", .muxer = "mp4", .encoder = "mpeg4", .bFrames = bFrames};
+            movie.repeatedTime = repeated;
+            try
+            {
+                writeMovie(path, movie);
+            }
+            catch (const std::runtime_error&)
+            {
+                continue; // The file cannot show this frame before it is decoded.
+            }
+            ++written;
+            const auto index = motrack::buildMovieIndex(path, VideoOrientation::Display, cancelled);
+            EXPECT_EQ(index.frameCount, FRAMES);
+            EXPECT_EQ(index.storedTimes, motrack::StoredTimes::Refused);
+            EXPECT_TRUE(index.frameTimes.empty());
+        }
+    EXPECT_GE(written, 5);
+}
+
 TEST(MovieFrameTimes, AHiddenFrameLeavesNoTimes)
 {
     const QTemporaryDir directory;
