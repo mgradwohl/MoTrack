@@ -16,6 +16,10 @@
 #include <string>
 #include <utility>
 
+#ifndef Q_OS_WIN
+#include <sys/stat.h>
+#endif
+
 namespace
 {
 
@@ -119,6 +123,25 @@ TEST_F(RecordingFolder, AFolderThatOthersCanWriteToIsNotUsedOrChanged)
         ASSERT_TRUE(QFile::setPermissions(folder, owner | more));
         EXPECT_EQ(problemOf(ownRecordingRoot(path({}))), FolderProblem::Unsafe);
         EXPECT_TRUE(QFileInfo(folder).permissions().testFlag(more));
+    }
+}
+
+TEST_F(RecordingFolder, TheFoldersAreMadePrivateWhateverTheUserChoseForNewOnes)
+{
+    for (const mode_t mask : {0002, 0022, 0000})
+    {
+        const auto data = path(QString::number(mask));
+        ASSERT_TRUE(QDir().mkdir(data));
+        const auto before = ::umask(mask);
+        const auto made = ownRecordingRoot(data);
+        ::umask(before);
+        ASSERT_TRUE(made);
+        for (const auto& folder : {data + "/MoTrack", data + "/MoTrack/recordings"})
+        {
+            struct stat status{};
+            ASSERT_EQ(::stat(QFile::encodeName(folder).constData(), &status), 0);
+            EXPECT_EQ(status.st_mode & 0777, 0700U) << mask;
+        }
     }
 }
 #endif

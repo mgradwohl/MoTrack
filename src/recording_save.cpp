@@ -42,7 +42,7 @@ bool sameFile(const QFile& first, const QFile& second)
     return identity && localFileIdentity(second) == identity;
 }
 
-bool sameBytes(QFile& first, QFile& second)
+bool sameBytes(QFile& first, QFile& second, const RecordingSave::Progress& progress = {})
 {
     if (first.size() != second.size() || !first.seek(0) || !second.seek(0))
         return false;
@@ -53,6 +53,8 @@ bool sameBytes(QFile& first, QFile& second)
         if (bytes.size() != length || second.read(length) != bytes)
             return false;
         left -= length;
+        if (progress && !progress(first.size() - left))
+            return false;
     }
     return true;
 }
@@ -175,6 +177,7 @@ RecordingSaveReport RecordingSave::saveAs(const QString& target, bool replace, W
         m_Known.target = m_Target;
         if (!m_Folder->writeState(m_Known))
             static_cast<void>(m_Folder->forgetState());
+        close();
         return {.result = RecordingSaveResult::SavedAndKept, .hasClip = true};
     }
     const auto identity = localFileIdentity(*m_Clip);
@@ -323,9 +326,8 @@ bool RecordingSave::isTheWrittenCopy(const QString& clipPath) const
 
 bool RecordingSave::check()
 {
-    // Each call does it all again, so that `deleteCopy` asks the same. It never follows a link in the last part.
     auto saved = m_Calls->openOwn(m_Target, OwnAccess::Read);
-    if (!saved || placeOf(m_Target) != Place::Outside || (m_Saved && !sameFile(**saved, *m_Saved)))
+    if (!saved || placeOf(m_Target) != Place::Outside)
         return false;
     m_Saved = std::move(*saved);
     const auto there = clipIsThere();
@@ -343,17 +345,36 @@ bool RecordingSave::check()
     return nameCount(*m_Calls, *m_Saved) >= 2;
 }
 
-RemovalResult RecordingSave::deleteCopy()
+RemovalResult RecordingSave::deleteCopy(const Progress& progress)
 {
-    if (m_Known.phase != RecordingPhase::Kept || !m_Saved || !m_Clip || !check())
+    if (m_Known.phase != RecordingPhase::Kept || m_Target.isEmpty() || placeOf(m_Target) != Place::Outside)
         return RemovalResult::Kept;
-    const auto identity = localFileIdentity(*m_Clip);
-    if (!identity)
+    const auto clipPath = m_Folder->clipPath();
+    // Until the clip is gone, Windows lets nobody change or delete the saved file.
+    auto saved = m_Calls->openOwn(m_Target, OwnAccess::Fixed);
+    auto clip = m_Calls->openOwn(clipPath, OwnAccess::Read);
+    if (!saved || !clip)
         return RemovalResult::Kept;
-    close();
+    const auto savedBefore = localFileStamp(**saved);
+    const auto clipBefore = localFileStamp(**clip);
+    if (!savedBefore || !clipBefore)
+        return RemovalResult::Kept;
+    const auto same = equivalentLocalFiles(m_Target, clipPath);
+    if (!same)
+        return RemovalResult::Kept;
+    if (*same ? nameCount(*m_Calls, **saved) < 2 : !sameBytes(**saved, **clip, progress))
+        return RemovalResult::Kept;
+    // Both names still lead to the files that were compared, and nobody changed those meanwhile.
+    if (localFileStamp(**saved) != savedBefore || localFileStamp(m_Target) != savedBefore || localFileStamp(clipPath) != clipBefore)
+        return RemovalResult::Kept;
+    if (const auto now = m_Calls->openOwn(m_Target, OwnAccess::Read); !now || !sameFile(**now, **saved)) // It became a link.
+        return RemovalResult::Kept;
+    clip->reset(); // Otherwise, Windows does not delete it.
+    if (*same)
+        saved->reset();
     auto reason = m_Known;
     reason.phase = RecordingPhase::Discarded;
-    return m_Folder->remove(reason, identity);
+    return m_Folder->remove(reason, clipBefore->identity);
 }
 
 } // namespace motrack

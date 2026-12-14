@@ -6,6 +6,7 @@
 #include "filesystem_path.hpp"
 #include "replacement_calls.hpp"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -246,14 +247,75 @@ TEST_F(UnconfirmedSave, TheCopyIsDeletedWhenTheStudentConfirmsIt)
     expectFolderGone();
 }
 
-TEST_F(UnconfirmedSave, TheCopyStaysIfTheSavedFileIsNotTheSameAnyMore)
+TEST_F(UnconfirmedSave, TheSavedFileCanBeUsedWhileTheQuestionIsOpen)
 {
-    ASSERT_TRUE(QFile::rename(target(), target("moved.mov")));
+    {
+        QFile other(target());
+        EXPECT_TRUE(other.open(QIODevice::ReadWrite)); // Windows would refuse this if MoTrack still had it open.
+    }
+    ASSERT_TRUE(QFile::rename(target(), target("moved.mov"))); // Or the drive is gone.
     EXPECT_EQ(m_Save.deleteCopy(), RemovalResult::Kept);
     expectKept(RecordingPhase::Kept);
-    write(target(), "a movie"); // The same content, but another file.
+    ASSERT_TRUE(QFile::rename(target("moved.mov"), target()));
+    EXPECT_EQ(m_Save.deleteCopy(), RemovalResult::Removed);
+}
+
+TEST_F(UnconfirmedSave, TheCopyStaysIfTheSavedFileWasChangedInPlace)
+{
+    const auto time = QFileInfo(target()).lastModified();
+    {
+        QFile other(target());
+        ASSERT_TRUE(other.open(QIODevice::ReadWrite));
+        ASSERT_EQ(other.write("X"), 1);
+        ASSERT_TRUE(other.flush());
+        ASSERT_TRUE(other.setFileTime(time, QFileDevice::FileModificationTime)); // The same size and time as before.
+    }
     EXPECT_EQ(m_Save.deleteCopy(), RemovalResult::Kept);
     expectKept(RecordingPhase::Kept);
+}
+
+TEST_F(UnconfirmedSave, TheCopyStaysIfTheComparisonIsCancelled)
+{
+    EXPECT_EQ(m_Save.deleteCopy([](qint64) { return false; }), RemovalResult::Kept);
+    expectKept(RecordingPhase::Kept);
+}
+
+TEST_F(UnconfirmedSave, AChangeDuringTheComparisonIsNoticedOrImpossible)
+{
+    const auto change = [this](qint64)
+    {
+        QFile other(target());
+        const bool changed = other.open(QIODevice::Append) && other.write("X") == 1;
+#ifdef Q_OS_WIN
+        EXPECT_FALSE(changed);
+        EXPECT_FALSE(QFile::remove(target()));
+#else
+        EXPECT_TRUE(changed);
+#endif
+        return true;
+    };
+#ifdef Q_OS_WIN
+    EXPECT_EQ(m_Save.deleteCopy(change), RemovalResult::Removed);
+    EXPECT_EQ(contentOf(target()), "a movie");
+#else
+    EXPECT_EQ(m_Save.deleteCopy(change), RemovalResult::Kept);
+    expectKept(RecordingPhase::Kept);
+#endif
+}
+
+TEST_F(RecordingSaveTest, AHardLinkThatTheDriveDidNotConfirmCanAlsoLoseItsCopy)
+{
+    m_Calls.answer = [](const CallEvent& event)
+    {
+        const bool isClip = event.call == Call::Sync && event.path.isEmpty(); // Only the state was made through these calls.
+        return isClip ? std::optional(CallAnswer{.result = CallResult::Failed, .error = 5, .cause = {}}) : std::nullopt;
+    };
+    const auto report = m_Save.saveAs(target(), false);
+    m_Calls.answer = {};
+    ASSERT_EQ(report.result, RecordingSaveResult::SavedAndKept);
+    EXPECT_EQ(m_Save.deleteCopy(), RemovalResult::Removed);
+    EXPECT_EQ(contentOf(target()), "a movie");
+    expectFolderGone();
 }
 
 TEST_F(UnconfirmedSave, AFailedSaveAfterwardsKeepsTheQuestionOpen)

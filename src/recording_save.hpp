@@ -9,6 +9,7 @@
 #include <QStringList>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -55,9 +56,12 @@ class RecordingSave
     };
     /// With `replace`, the student has confirmed that an existing file is replaced.
     [[nodiscard]] RecordingSaveReport saveAs(const QString& target, bool replace, Way way = Way::Any);
-    /// After `SavedAndKept`, if the student confirmed it. Checks the saved file again first, and deletes nothing if it is not the
-    /// recording any more.
-    [[nodiscard]] RemovalResult deleteCopy();
+    /// Gets the number of compared bytes from time to time, and says whether to go on.
+    using Progress = std::function<bool(qint64)>;
+    /// After `SavedAndKept`, if the student confirmed it. No file was open during the question, so the student could open the saved
+    /// one or remove the drive, and another program could change it. So every byte is compared first. Nothing is deleted if
+    /// anything is different or cannot be read, or if `progress` says no.
+    [[nodiscard]] RemovalResult deleteCopy(const Progress& progress = {});
 
   private:
     enum class Place : std::uint8_t
