@@ -1075,6 +1075,13 @@ class FileReplacer
             bool asExpected = false;
             bool unknown = false;
             {
+                // The lock of the session comes before the permit, as everywhere (`SessionFiles::replacing`).
+                const auto unused = m_Options.mayReplace ? m_Options.mayReplace(m_Path) : std::shared_lock<std::shared_mutex>();
+                if (!unused)
+                {
+                    refuse(NativeSaveRefusal::SessionFile, "A project that is open uses this file.");
+                    return;
+                }
                 std::optional<ReplacementPermit> permit;
                 try
                 {
@@ -1089,12 +1096,6 @@ class FileReplacer
                 // that can be cancelled. It comes before the last look at the target.
                 if (!m_Temporary.file && !isStillOurs(checked, firstError))
                 {
-                    return;
-                }
-                const auto unused = m_Options.mayReplace ? m_Options.mayReplace(m_Path) : std::shared_lock<std::shared_mutex>();
-                if (!unused)
-                {
-                    refuse(NativeSaveRefusal::SessionFile, "A project that is open uses this file.");
                     return;
                 }
                 if (!look(nullptr) || !accept())

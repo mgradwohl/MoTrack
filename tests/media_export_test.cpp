@@ -11,8 +11,10 @@
 #include "native_set_fixture.hpp"
 #include "native_set_input.hpp"
 #include "native_set_save.hpp"
+#include "paired_save.hpp"
 #include "protected_originals.hpp"
 #include "replacement_calls.hpp"
+#include "session_files.hpp"
 #include "stored_media.hpp"
 #include "workspace_session.hpp"
 #include "workspace_sets.hpp"
@@ -1163,6 +1165,51 @@ TEST(MediaExport, ACrashLeavesARecord)
 }
 
 // ---- The replacement, for any content
+
+/// A copy does not run on the worker for saves, so both must take the two locks in the same order.
+TEST(MediaExport, TheLockOfTheSessionComesBeforeThePermit)
+{
+    enum Writer : std::uint8_t
+    {
+        Copy,
+        Folder,
+        Tracker
+    };
+    for (const auto writer : {Copy, Folder, Tracker})
+    {
+        SCOPED_TRACE(static_cast<int>(writer));
+        Export lesson;
+        const auto own = lesson.base + "/Own.trk";
+        static std::function<void()> beforePermit;
+        bool isHeld = false;
+        std::vector<std::future<void>> opening; // Each one waits until nobody has the lock of the session.
+        beforePermit = [&]
+        {
+            opening.push_back(
+                std::async(std::launch::async,
+                           [&] { const motrack::OpeningFile file(lesson.session.files(), lesson.linked + "/linked-images.trk"); }));
+            isHeld = opening.back().wait_for(std::chrono::milliseconds(300)) != std::future_status::ready;
+        };
+        motrack::detail::setProtectionObserver(
+            [](motrack::detail::ProtectionStep step, const QString&)
+            {
+                if (step == motrack::detail::ProtectionStep::Checking)
+                    beforePermit();
+            });
+        bool isSaved = false;
+        if (writer == Tracker)
+        {
+            const auto request = lesson.session.beginTrackerSave(lesson.opened.sources.at(Linked - 1).documents.front());
+            isSaved = request && motrack::writeWorkspaceTracker(*request, own).status == motrack::TrackerSaveStatus::Saved;
+        }
+        else
+            isSaved = (writer == Copy ? lesson.copyTo(lesson.target) : lesson.copyPictures()).replaced();
+        motrack::detail::setProtectionObserver(nullptr);
+        beforePermit = {};
+        EXPECT_TRUE(isSaved);
+        EXPECT_TRUE(isHeld); // At the last one, directly before the replacement.
+    }
+}
 
 /// Long content, as the one of a movie. Each time that it is compared, another project of this process protects its file.
 class SlowContent final : public motrack::detail::ReplacementContent

@@ -658,11 +658,10 @@ class FolderWriter
     /// One try to give the new folder its name.
     CallAnswer giveName()
     {
+        std::optional<std::shared_lock<std::shared_mutex>> unused; // Before the permit, as everywhere.
         std::optional<ReplacementPermit> permit;
-        std::optional<std::shared_lock<std::shared_mutex>> unused;
         if (!Targets::isFolder(m_Path))
         {
-            permit.emplace(m_Path);
             unused = m_Targets.lookAgain(m_Path);
             if (!unused)
             {
@@ -670,6 +669,7 @@ class FolderWriter
                 m_Refused = true;
                 return {};
             }
+            permit.emplace(m_Path);
         }
         auto moved = m_Calls.renameFolder(m_Temporary, m_Path);
         // A network drive can lose the answer of a call that worked.
