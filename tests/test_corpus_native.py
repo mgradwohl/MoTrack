@@ -189,13 +189,17 @@ class ResaveCheckTests(unittest.TestCase):
         output.add(name, source)
         output.publish()
 
-    def check(self, change=lambda project: None):
+    def check(self, change=lambda document: None):
         def run(command, **_):
             project = native.baseline(self.manifest["cases"][0])
             project["source_version"] = self.manifest["reference"]["version"]
             project.update(corpus.session_units(self.manifest["cases"][0], project))
-            change(project)
-            Path(command[-1]).write_text(json.dumps(project), encoding="utf-8")
+            self.assertEqual(command[1], "--import")
+            # As the fixture's XML has them, and as Tracker writes them for its marks.
+            document = {"project": project, "selected_track": "mass A", "saved_key_frames": [[0, 2], [0, 2], [1, 3]],
+                        "key_frames": [[0, 2], [0, 2], [1, 3]]}
+            change(document)
+            Path(command[-1]).write_text(json.dumps(document), encoding="utf-8")
         with patch.object(corpus, "run", side_effect=run), redirect_stdout(io.StringIO()) as output:
             native.check_resaves(self.manifest, self.cache, "probe")
         return output.getvalue()
@@ -208,7 +212,23 @@ class ResaveCheckTests(unittest.TestCase):
         self.publish()  # A second session replaces the files of the first one.
         self.check()
         with self.assertRaisesRegex(ValueError, "plot-guests.trk.length_unit"):
-            self.check(lambda project: project.update(length_unit="wrong"))
+            self.check(lambda document: document["project"].update(length_unit="wrong"))
+
+    def test_finds_lost_key_frames_and_a_lost_selection(self):
+        self.publish()
+        self.assertIn("key frames of 3 point masses", self.check())
+        for field, value in [("saved_key_frames", [[0], [0, 2], [1, 3]]),  # The last key is lost.
+                             ("saved_key_frames", [[], [], []]),  # All are lost. Every mark then still is a key frame.
+                             ("key_frames", [[0], [0, 2], [1, 3]]), ("selected_track", None), ("selected_track", "mass B")]:
+            with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "plot-guests.trk." + field):
+                self.check(lambda document: document.update({field: value}))
+
+    def test_fails_if_no_key_frames_were_compared(self):
+        manifest = corpus.load_manifest()
+        self.manifest = {**manifest, "cases": [case for case in manifest["cases"] if case["id"] == "independent-vectors"]}
+        self.publish("independent-vectors.trk")
+        with self.assertRaisesRegex(ValueError, "no file of Tracker has key frames"):
+            self.check(lambda document: document.update(selected_track=None, saved_key_frames=[], key_frames=[]))
 
     def test_refuses_missing_changed_and_old_files(self):
         self.publish()

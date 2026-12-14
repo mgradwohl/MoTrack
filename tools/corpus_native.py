@@ -377,6 +377,18 @@ def resaved_cases(manifest):
     return result
 
 
+def original_selected_track(case, cache):
+    """The track that the original file selects. The manifest names it, or it is read from the file without MoTrack."""
+    if "session_selected_track" in case:
+        return case["session_selected_track"]
+    if "session_names" in case:
+        return case["session_names"]["selected_track"]
+    with corpus.minidom.parse(str(source_path(case, cache))) as document:
+        names = ["".join(part.data for part in node.childNodes) for node in document.documentElement.childNodes
+                 if node.nodeName == "property" and node.getAttribute("name") == "selectedtrack"]
+    return names[-1] if names else None
+
+
 def has_tabsets(manifest):
     """Reduced manifests in tests may leave out the cases of the tabsets."""
     return set(TABSET_CASES) <= {case["id"] for case in manifest["cases"]}
@@ -483,18 +495,30 @@ def check_resaves(manifest, cache, probe):
         raise ValueError(f"resave-check: Tracker's copies are missing: {', '.join(missing) or 'all'}")
     probe = str(Path(probe).resolve())
     tolerance = manifest["tolerance"]
+    filled = 0
     with tempfile.TemporaryDirectory(prefix="resave-check-", dir=cache) as temporary:
         reports = Path(temporary)
         for name, case in cases.items():
             output = reports / "read.json"
-            corpus.run([probe, str(folder / name), str(output)])
+            corpus.run([probe, "--import", str(folder / name), str(output)])
+            document = json.loads(output.read_text(encoding="utf-8"))
             expected = baseline(case)
             # Tracker writes its own version and the units that it uses when a file has none.
             expected["source_version"] = manifest["reference"]["version"]
             expected.update(corpus.session_units(case, expected))
-            corpus.compare(expected, json.loads(output.read_text(encoding="utf-8")), tolerance, name)
+            corpus.compare(expected, document["project"], tolerance, name)
+            corpus.compare(original_selected_track(case, cache), document["selected_track"], tolerance, name + ".selected_track")
+            # The original files name no key frames, so every mark is one, and Tracker writes them all. MoTrack must have
+            # read the list itself: without it, it would take every mark too.
+            keys = [[sample["frame"] for sample in mass["samples"]] for mass in expected["point_masses"]]
+            corpus.compare(case.get("session_key_frames", keys), keys, tolerance, name + ".expected_key_frames")
+            corpus.compare(keys, document["saved_key_frames"], tolerance, name + ".saved_key_frames")
+            corpus.compare(keys, document["key_frames"], tolerance, name + ".key_frames")
+            filled += sum(bool(frames) for frames in keys)
+        if not filled:
+            raise ValueError("resave-check: no file of Tracker has key frames to compare")
         tabsets = has_tabsets(manifest)
         if tabsets:
             check_tracker_tabsets(manifest, probe, folder, reports)
-    print(f"resave-check: MoTrack reads the original values from all {len(cases)} files that Tracker saved"
+    print(f"resave-check: MoTrack reads the original values from all {len(cases)} files that Tracker saved, with the key frames of {filled} point masses"
           + (", and every experiment of its tabsets" if tabsets else ""))

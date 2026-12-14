@@ -390,7 +390,8 @@ add it to `nativeFormat` in the probe and to `NATIVE_FORMATS`.
 
 `resave-check` proves that MoTrack reads what Tracker itself writes. `session` keeps every file that Tracker saved, and
 two tabsets that Tracker saved, under `reports/tracker-output` in the cache. `resave-check` reads them with MoTrack and
-compares them with the expected values. It needs no Java, but it needs the output of a `session` run with the same
+compares them with the expected values, also the selected track and the key frames that Tracker wrote. At least one
+point mass must have key frames. It needs no Java, but it needs the output of a `session` run with the same
 manifest, and fails without it. CI runs it on Linux.
 
 Every export of the round trip also takes the **native route** (O5, slice B2.5;

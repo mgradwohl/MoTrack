@@ -14,6 +14,7 @@
 #include "model/descriptors.hpp"
 #include "model/document_dump.hpp"
 #include "model/document_history.hpp"
+#include "model/track_rows.hpp"
 #include "native_files.hpp"
 #include "native_version5.hpp"
 #include "protected_originals.hpp"
@@ -838,6 +839,66 @@ TEST(NativeDocument, DeletedTracksThatOthersNameStayDeletedAfterAReopenAndLaterE
     }
     const auto center = motrack::importTrackerDocument(fixture("../corpus/fixtures/center-of-mass.trk")).project;
     EXPECT_FALSE(center.graph().referencesTo(named(center, "mass A").id).empty()); // So the comparison above compares something.
+}
+
+TEST(NativeDocument, ListsTheTracksOfTheFileFirstAndThenCreatedOnesInTheOrderOfTheirCreation)
+{
+    // baseline.trk saves mass A, the axes, a vector and mass B, in this order. Names that sort the other way show that
+    // the order does not follow them. The track list shows tools, here the axes, after the other tracks.
+    auto document = baseline();
+    const auto vector = std::ranges::find(document.project.objects(), Family::Vector, &ObjectSlot::family);
+    ASSERT_NE(vector, document.project.objects().end());
+    document.project = applied(document.project, motrack::model::Remove{.object = vector->id});
+    for (const auto* name : {"z first created", "a second created"})
+    {
+        document.project = applied(document.project, required(motrack::model::createTrack(document.project, Family::PointMass, name)));
+    }
+    const auto check = [](const TrackerDocument& project)
+    {
+        std::vector<std::string> rows;
+        for (const auto& row : motrack::model::trackRows(project))
+        {
+            rows.push_back(row.label);
+        }
+        EXPECT_EQ(rows, (std::vector<std::string>{"mass A", "mass B", "z first created", "a second created", "axes"}));
+        std::vector<std::string> masses;
+        for (const auto& mass : motrack::legacyProject(project).pointMasses)
+        {
+            masses.push_back(mass.name);
+        }
+        EXPECT_EQ(masses, (std::vector<std::string>{"mass A", "mass B", "z first created", "a second created"}));
+    };
+    check(document.project);
+    const QTemporaryDir temporary;
+    const auto path = temporary.filePath("order.motrack");
+    motrack::writeWorkspaceDocument(path, document);
+    check(motrack::readWorkspaceDocument(path).project);
+}
+
+TEST(NativeDocument, LockedAxesStayLockedAfterImportAndReopen)
+{
+    const QByteArray saved = R"(<property name="locked" type="boolean">false</property>)";
+    const auto original = readBytes(fixture("native/baseline.trk"));
+    ASSERT_EQ(original.count(saved), 1);
+    const QTemporaryDir temporary;
+    const auto input = temporary.filePath("axes.trk");
+    const auto native = temporary.filePath("axes.motrack");
+    const auto locked = [](const TrackerDocument& project)
+    {
+        const auto& state = std::get<motrack::model::CoordinatesState>(*project.singleton(Role::Coordinates)->value);
+        return state.locked ? std::optional(*state.locked) : std::nullopt;
+    };
+    for (const bool value : {false, true})
+    {
+        SCOPED_TRACE(value);
+        auto xml = original;
+        xml.replace(saved, value ? R"(<property name="locked" type="boolean">true</property>)" : saved);
+        ASSERT_TRUE(writeBytes(input, xml));
+        const auto document = motrack::importTrackerDocument(input);
+        EXPECT_EQ(locked(document.project), std::optional(value));
+        motrack::writeWorkspaceDocument(native, document);
+        EXPECT_EQ(locked(motrack::readWorkspaceDocument(native).project), std::optional(value));
+    }
 }
 
 TEST(NativeDocument, AnElementThatLostItsBaselineNodeStaysUnbound)

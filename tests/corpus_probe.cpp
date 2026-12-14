@@ -1313,7 +1313,8 @@ QJsonArray boundReferences(const motrack::model::TrackerDocument& document)
     return result;
 }
 
-/// Everything that `corpus.py native-check` compares of one document, before it is saved and after it is opened again.
+/// Everything that `corpus.py native-check` compares of one document, before it is saved and after it is opened again, and
+/// what `resave-check` compares of a file that Tracker saved (`--import`).
 QJsonObject nativeSnapshot(const motrack::WorkspaceDocument& document, const QString& mediaProjectPath)
 {
     namespace model = motrack::model;
@@ -1325,6 +1326,7 @@ QJsonObject nativeSnapshot(const motrack::WorkspaceDocument& document, const QSt
     QJsonValue selected = QJsonValue::Null;
     QJsonArray tracks;
     QJsonArray keyFrames;
+    QJsonArray savedKeyFrames;
     for (const auto& object : project.objects())
     {
         if (object.role != model::Role::Track || object.state != model::ObjectState::Live)
@@ -1341,6 +1343,11 @@ QJsonObject nativeSnapshot(const motrack::WorkspaceDocument& document, const QSt
             for (const auto frame : model::loadedKeyFrames(*mass))
                 keys.append(frame);
             keyFrames.append(keys);
+            QJsonArray savedKeys;
+            if (mass->keyFrames)
+                for (const auto frame : *mass->keyFrames)
+                    savedKeys.append(frame);
+            savedKeyFrames.append(savedKeys);
         }
     }
     QJsonValue calibration = QJsonValue::Null;
@@ -1371,6 +1378,7 @@ QJsonObject nativeSnapshot(const motrack::WorkspaceDocument& document, const QSt
         {"tracks", tracks},
         {"selected_track", selected},
         {"key_frames", keyFrames},
+        {"saved_key_frames", savedKeyFrames}, // Without them, every mark is a key frame.
         {"calibration", calibration},
         {"frame_duration_ms", view.clip.frameDurationMs ? QJsonValue(*view.clip.frameDurationMs) : QJsonValue::Null},
         {"references", boundReferences(project)},
@@ -1720,6 +1728,12 @@ try
     if (args.size() == 7 && args[1] == "--native-save")
     {
         writeReport(args[6], nativeSave(args[2], args[3], args[4], QDir(args[5])));
+        return 0;
+    }
+    if (args.size() == 4 && args[1] == "--import")
+    {
+        static_cast<void>(readTrackerProjectWithParity(motrack::toFilesystemPath(args[2])));
+        writeReport(args[3], nativeSnapshot(motrack::importTrackerDocument(args[2]), args[2]));
         return 0;
     }
     if (args.size() >= 5 && args[1] == "--native-open")
@@ -2411,6 +2425,7 @@ try
                    " | --apply operations.json input.trk output.json"
                    " | --open input.trk|.trz|.zip output.json | --library-dump kind input output.json"
                    " | --native-edits output.json | --native-save format edit input directory output.json"
+                   " | --import input.trk output.json"
                    " | --native-open format output.json file.motrack..."
                    " | --export-<case> input.trk output.trk\n",
                    stderr);
