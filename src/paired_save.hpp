@@ -217,6 +217,10 @@ void writeTrackerMoviePackageCopy(const QString& path,
                                   const QString& mediaProjectPath,
                                   const std::atomic_bool* cancelled = nullptr);
 
+/// Whether a file with this name is a project or a Tracker file. Such files with the same base name share one save lock, which other
+/// versions of MoTrack know too. Every other file or folder is a copy of media, and has a lock of its own.
+[[nodiscard]] bool isProjectFileName(const QString& name);
+
 /// Invoke a writer synchronously with its canonical physical destination while holding the sibling save lock.
 /// Refuses pending recovery records. The callback must finish its write before returning and must not
 /// re-enter this destination's save operations; it cannot retain the borrowed path or change session state.

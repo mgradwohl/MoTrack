@@ -164,7 +164,8 @@ struct NativeSaveOptions
 /// worker. **At every moment, the old file or the new one is complete.** It never asks anything: to repeat the save after a
 /// conflict, pass the conflict as consent.
 ///
-/// `cancelled` counts until the new file is complete, checked and on the drive. The replacement is not cancelled.
+/// `cancelled` counts until the new file is complete, checked and on the drive. The replacement is not cancelled. Only if it
+/// needs another try and the new file is closed by then, the file must be compared again, and that can be cancelled.
 ///
 /// It only throws what `checkLocal` or `progress` threw, if that is no ProjectError of the writer, and errors such as too
 /// little memory. Nothing was replaced then.
@@ -201,8 +202,8 @@ class ReplacementContent
     [[nodiscard]] virtual bool canBeCalled(const QString& path) const = 0;
     /// Writes everything into an empty file and checks it. Throws NativeWriteError. Nothing may keep the target open then.
     virtual void write(QFile& output, const Writing& to, const std::atomic_bool* cancelled) = 0;
-    /// Only after `write`. Whether this is the written file. False also if it cannot be read.
-    [[nodiscard]] virtual bool isIn(const QString& path) const = 0;
+    /// Only after `write`. Whether this is the written file. False also if it cannot be read, or if it was cancelled.
+    [[nodiscard]] virtual bool isIn(const QString& path, const std::atomic_bool* cancelled) const = 0;
     /// Also every byte that `isIn` did not read, for a file that nobody had open for a moment. Only asked after a good `isIn`.
     [[nodiscard]] virtual bool isWholeIn(const QString& path) const = 0;
     /// What the session knows of the target then. Nothing for a file that no project saves to.

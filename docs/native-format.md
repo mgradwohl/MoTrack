@@ -2138,6 +2138,11 @@ which of these ways is used:
 closes its own and tries once more. **It never waits for readers while it holds the permit,** because a reader that is
 protecting a file waits for that permit. It repeats step 5 afterwards.
 
+If the new file had to be closed for a try that did not work, only its content shows that it is still the right one. That can
+take as long as the copy, for example for a stored movie. So it is read before the permit is taken, and under the permit only
+identity, size and times are compared. Where the drive does not give them, the content is read again under the permit, because
+nothing weaker is a proof. The student can cancel that.
+
 **If no way works,** the old file and the unsaved changes stay, and the window offers another name. The complete
 temporary file is deleted only when the session still has the changes. Measured on Windows: the deletion on close cannot
 be turned on again, but an ordinary delete through the same handle works.
@@ -2266,9 +2271,11 @@ project nor the session. What the design left open:
   (`replaceFile`), so it has the same temporary file, checks, confirmation, conflict and report. An existing file is only
   replaced if a file dialog has asked or if the student agreed to exactly this file. If it changes during the copy, the
   student is asked again.
-- **A whole sequence** (`exportPictures`): **all or nothing, into a folder of its own.** The folder must be new or empty. It
-  is written under a temporary name and gets its name when the last picture is in it. So no picture is ever replaced, and
-  no other file gets between them. The stored names stay. A picture that the sequence shows twice is written once.
+- **A whole sequence** (`exportPictures`): **all or nothing, into a folder of its own.** The folder must be new or empty,
+  so no picture is ever replaced, and no other file gets between them. A new folder is written under a temporary name and
+  gets its name when the last picture is in it. **An empty folder stays the student's own,** with its rights: the pictures
+  are written into a temporary folder inside it, and get their names when all are complete and checked. If one cannot get
+  its name, the ones before it are deleted again. The stored names stay. A picture that the sequence shows twice is written once.
 - Each block is checked before it is written. Then the file is read back and compared with the block table and the digest.
   The bytes can come from the system's cache, so this does not prove what is on the drive.
 - **A damaged block stops the copy, and nothing is left.** The report names the media and the block, and the project file is
@@ -2276,18 +2283,25 @@ project nor the session. What the design left open:
   be copied alone. There is no way yet to get the undamaged part of a movie.
 - **It never replaces** a project or a Tracker file of the session, a protected file, or the linked media of an open
   experiment. It also does not write to a place where linked media is missing, because the copy would be taken for it. A
-  video that is linked after the copy has started is not known.
-- **Names** must be possible on every system, at most 240 bytes long, and without `.motrack`, `.trk` or `.trz` at the end.
+  video that is linked after the copy has started is not known. **Nor are the files of other windows:** each session only
+  knows its own, and the services know no session. So with consent, a copy can replace a video that another window has
+  linked. The command must add the linked media of all windows to `MediaExportRequest::linked` (step 8).
+- **Names** must be possible on every system, at most 240 bytes long, without a dot at the start, because Linux and macOS
+  hide such files, and without `.motrack`, `.trk` or `.trz` at the end.
   `suggestedMediaName` changes the stored name like that.
 - **Space:** the free space is asked before the copy, and also whether the drive has FAT32, where a file is always smaller
   than 4 GiB. If the drive does not say it, the first failed write stops the copy.
 - **Date and rights** are the ones of a new file, because the project does not keep the old ones. A file that is replaced
   gives its rights to the new one, as for a save.
 - **The project can be saved during the copy.** The copy goes on in the new file. It must not run on the worker for saves,
-  or a save would wait for it. A movie has a lock of its own, also beside a project with the same name.
+  or a save would wait for it. A copy has a lock of its own (`Ball.mp4~media`), which no
+  project has, whatever its name is. Two copies to the same place still exclude each other.
 - **After a crash,** the [record](#leftovers) next to the target names the temporary file or folder. It is no project, so a
   look at it says "uncertain", and MoTrack never deletes it. The media is still in the project, so nothing is lost. On
-  Windows, the system usually deletes the file of a movie itself, but not a folder.
+  Windows, the system usually deletes the file of a movie itself, but not a folder. **In an empty folder that the student
+  chose,** there is no record, because the temporary folder is visible inside it. Only if the crash comes while the pictures
+  get their names, some of them are there already, each one complete, and the others are still in the temporary folder. The
+  student can delete both. The next copy into this folder is refused, because it is not empty.
 
 ### Order of the work
 

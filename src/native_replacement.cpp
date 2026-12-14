@@ -406,7 +406,7 @@ class ProjectContent final : public detail::ReplacementContent
             throw NativeWriteError(NativeWriteFailure::CheckFailed, "The media in the new project file was not checked.");
         }
     }
-    [[nodiscard]] bool isIn(const QString& path) const override
+    [[nodiscard]] bool isIn(const QString& path, const std::atomic_bool* /*cancelled*/) const override
     {
         return m_File && readNativeContents(path) == m_File->contents();
     }
@@ -958,9 +958,27 @@ class FileReplacer
     }
 
     /// Whether this is the file that was written. `false` also if it cannot be read.
-    [[nodiscard]] bool hasOurContent(const QString& path) const
+    [[nodiscard]] bool hasOurContent(const QString& path, const std::atomic_bool* cancelled = nullptr) const
     {
-        return m_Written && m_Content.isIn(path);
+        return m_Written && m_Content.isIn(path, cancelled);
+    }
+
+    /// For a new file that was closed for an earlier try, so that only its content can tell. That can take as long as the copy.
+    /// So it is read without a permit, because protecting any file would wait for it. `checked` is the stamp of the good file,
+    /// and another call reads the content only if that changed. Under the permit, `checked` must still be right.
+    bool isStillOurs(std::optional<LocalFileStamp>& checked, const std::optional<CallAnswer>& firstError)
+    {
+        const auto& path = m_Temporary.path;
+        const auto now = localFileStamp(path);
+        if (now && now == checked)
+        {
+            return true;
+        }
+        const bool ours = couldBePresent(path) && hasOurContent(path, m_Cancelled);
+        checked = ours && now && localFileStamp(path) == now ? now : std::nullopt;
+        return ours || (goesOn() && fail(Step::Replace,
+                                         "The temporary " + m_Content.what() + " cannot be recognised any more.",
+                                         firstError.value_or(CallAnswer{})));
     }
 
     /// Only a clear answer means that it is gone.
@@ -973,7 +991,7 @@ class FileReplacer
     {
         No,
         Yes,
-        Unclear
+        Unknown ///< Only the content of the target can tell.
     };
     /// After a call that said anything but "done". Network drives can lose an answer, or repeat a call that worked.
     Moved whereIsIt()
@@ -989,7 +1007,7 @@ class FileReplacer
             return Moved::Yes;
         }
         m_Temporary.file.reset();
-        return hasOurContent(m_Path) ? Moved::Yes : Moved::Unclear;
+        return Moved::Unknown;
     }
 
     void unclear(const CallAnswer& answer)
@@ -1042,14 +1060,20 @@ class FileReplacer
         auto way = firstWay(exists);
         std::optional<CallAnswer> firstError;
         CallAnswer notSupported;
+        std::optional<LocalFileStamp> checked;
         for (int tries = 0; way && tries < MOST_TRIES; ++tries)
         {
             if (exists && (*way == PlainRename || *way == ByName) && !m_ReadersClosed && !closeReaders())
             {
                 return;
             }
+            if (!m_Temporary.file && !isStillOurs(checked, firstError))
+            {
+                return;
+            }
             CallAnswer answer;
             bool asExpected = false;
+            bool unknown = false;
             {
                 std::optional<ReplacementPermit> permit;
                 try
@@ -1061,13 +1085,10 @@ class FileReplacer
                     refuseProtected(error);
                     return;
                 }
-                // If it was closed for an earlier try, only its content can tell. This can take long, so it comes before the last
-                // look at the target.
-                if (!m_Temporary.file && (!couldBePresent(m_Temporary.path) || !hasOurContent(m_Temporary.path)))
+                // Normally, this only compares stamps. It reads the content again if the drive has none or if the file changed, and
+                // that can be cancelled. It comes before the last look at the target.
+                if (!m_Temporary.file && !isStillOurs(checked, firstError))
                 {
-                    fail(Step::Replace,
-                         "The temporary " + m_Content.what() + " cannot be recognised any more.",
-                         firstError.value_or(CallAnswer{}));
                     return;
                 }
                 const auto unused = m_Options.mayReplace ? m_Options.mayReplace(m_Path) : std::shared_lock<std::shared_mutex>();
@@ -1087,12 +1108,9 @@ class FileReplacer
                     continue;
                 }
                 answer = moveToTarget(*way, exists ? IfExists::Replace : IfExists::Refuse);
-                if (const auto moved = answer.done() ? Moved::Yes : whereIsIt(); moved == Moved::Unclear)
-                {
-                    unclear(answer);
-                    return;
-                }
-                else if (moved == Moved::Yes)
+                const auto moved = answer.done() ? Moved::Yes : whereIsIt();
+                unknown = moved == Moved::Unknown;
+                if (moved == Moved::Yes)
                 {
                     answer = {};
                 }
@@ -1100,6 +1118,16 @@ class FileReplacer
                 {
                     asExpected = finishGuarded([&] { return checkNames(*way); });
                 }
+            }
+            if (unknown) // Without the permit, because it can read the whole file.
+            {
+                if (!hasOurContent(m_Path))
+                {
+                    unclear(answer);
+                    return;
+                }
+                answer = {};
+                asExpected = finishGuarded([&] { return checkNames(*way); });
             }
             if (answer.done())
             {
@@ -1182,7 +1210,7 @@ class FileReplacer
         {
             // A rename does nothing if both names are the same file (measured on Linux).
             m_Report.temporaryFile = m_Temporary.path;
-            m_Report.temporaryComplete = own ? localFileIdentity(m_Temporary.path) == own : hasOurContent(m_Temporary.path);
+            m_Report.temporaryComplete = own && localFileIdentity(m_Temporary.path) == own; // Or `checkContent` says it.
             m_Report.temporaryUnchecked = !m_Report.temporaryComplete;
             unexpected("The temporary name of the new " + m_Content.what() + " is still in use.");
             good = false;
@@ -1205,6 +1233,11 @@ class FileReplacer
     /// have been changed then, so the media is read too.
     bool checkContent(ReplacementWay way)
     {
+        if (m_ContentUnknown && m_Report.temporaryUnchecked)
+        {
+            m_Report.temporaryComplete = hasOurContent(m_Temporary.path);
+            m_Report.temporaryUnchecked = !m_Report.temporaryComplete;
+        }
         if (m_ContentUnknown && !hasOurContent(m_Path))
         {
             unexpected("The saved " + m_Content.what() + " is not the one that was written, or cannot be read.");

@@ -101,6 +101,8 @@ QString nameOf(Call call)
         return "Create a folder";
     case Call::RenameFolder:
         return "Rename a folder";
+    case Call::MoveFile:
+        return "Move a file";
     case Call::RemoveFolder:
         return "Delete a folder";
     case Call::OpenOwn:

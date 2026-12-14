@@ -212,9 +212,14 @@ QString otherRecordPath(const QString& path)
 class DestinationLock
 {
   public:
-    explicit DestinationLock(const QString& recoveryPath) : m_Primary(lockPath(recoveryPath))
+    explicit DestinationLock(const QString& recoveryPath) : DestinationLock(lockPath(recoveryPath), recoveryPath)
+    {}
+    /// Without a recovery record, it is the lock of a media copy.
+    DestinationLock(const QString& path, const QString& recoveryPath) : m_Primary(path)
     {
         acquire(m_Primary);
+        if (recoveryPath.isEmpty())
+            return;
         const QFileInfo info(recoveryPath);
         const auto legacy = '.' + recordStem(info.fileName()) + ".motrack-save.lock";
         const auto legacyPath = info.absoluteDir().filePath(legacy);
@@ -682,34 +687,52 @@ std::array<QString, 2> pairedPaths(const QString& standardPath)
 
 namespace
 {
-/// The file that a save to `path` replaces, and the recovery record whose lock it needs.
-std::pair<QString, QString> lockedDestination(const QString& path)
+struct LockedDestination
+{
+    QString physical; ///< The file that is replaced.
+    QString lock;
+    QString recovery; ///< The record of an interrupted paired save. Empty for a copy of media.
+};
+
+LockedDestination lockedDestination(const QString& path)
 {
     const auto physical = physicalLocalFilePath(path);
     require(!physical.isEmpty(), "Could not resolve the project destination.");
     const QFileInfo target(physical);
     const auto parent = QFileInfo(target.absolutePath()).canonicalFilePath();
     require(!parent.isEmpty(), "The destination directory must exist.");
-    require(!target.completeBaseName().isEmpty() && safeName(target.fileName()), "Invalid project filename.");
-    // A project and its Tracker file are saved together, so they share a lock. A movie with the same name does not: copying it
-    // can take minutes, and the project can be saved meanwhile.
-    const bool isProject = QStringList{"motrack", "trk", "trz", "zip"}.contains(target.suffix(), Qt::CaseInsensitive);
-    return {physical, QDir(parent).filePath(recordName(isProject ? target.completeBaseName() : target.fileName()))};
+    require(safeName(target.fileName()), "Invalid project filename.");
+    if (!isProjectFileName(target.fileName()))
+    {
+        // Copying a movie can take minutes, and a project beside it can be saved meanwhile. So no project can have this lock,
+        // whatever its name is: all locks of projects end with "~" or ".lock".
+        return {.physical = physical, .lock = QDir(parent).filePath(target.fileName() + "~media"), .recovery = {}};
+    }
+    require(!target.completeBaseName().isEmpty(), "Invalid project filename.");
+    const auto recovery = QDir(parent).filePath(recordName(target.completeBaseName()));
+    return {.physical = physical, .lock = lockPath(recovery), .recovery = recovery};
 }
 } // namespace
 
+bool isProjectFileName(const QString& name)
+{
+    constexpr std::array ENDINGS{".motrack", ".trk", ".trz"};
+    return std::ranges::any_of(ENDINGS,
+                               [&name](const char* ending) { return name.endsWith(QLatin1StringView(ending), Qt::CaseInsensitive); });
+}
+
 void withSaveDestinationLockOnly(const QString& path, const std::function<void(const QString&)>& work)
 {
-    const auto [physical, recovery] = lockedDestination(path);
-    const DestinationLock lock(recovery);
-    work(physical);
+    const auto destination = lockedDestination(path);
+    const DestinationLock lock(destination.lock, destination.recovery);
+    work(destination.physical);
 }
 
 QString saveDestinationLockPath(const QString& path)
 {
     try
     {
-        return lockPath(lockedDestination(path).second);
+        return lockedDestination(path).lock;
     }
     catch (const ProjectError&)
     {
@@ -721,9 +744,9 @@ void withSaveDestinationLock(const QString& path, const std::atomic_bool* cancel
 {
     checkCancelled(cancelled);
     const auto destination = lockedDestination(path);
-    const auto& [physical, recovery] = destination;
-    const DestinationLock lock(recovery);
-    if (present(recovery) || present(otherRecordPath(recovery)))
+    const auto& [physical, lockFile, recovery] = destination;
+    const DestinationLock lock(lockFile, recovery);
+    if (!recovery.isEmpty() && (present(recovery) || present(otherRecordPath(recovery))))
         throw SaveDestinationError(SaveDestinationConflict::PendingRecovery);
     checkProtection([&] { requireUnprotectedDestination(physical, cancelled); });
     checkCancelled(cancelled);

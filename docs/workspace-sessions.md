@@ -744,6 +744,8 @@ with its revision, and the sources that could not be opened. Sources without a s
 - **Save the media as a file…:** `mediaExport(document)` captures what a worker needs. Give it to `exportMedia` or
   `exportPictures` on an analysis worker, not on the one for saves. `suggestedMediaName` is for the file dialog. To stop the
   copy, set `cancelled` of the request. For a conflict, ask, and call it again with the conflict as consent.
+  The request only knows this session. Add the `linked` media of all other windows to it, so that the copy does not replace
+  a video that one of them uses.
 
 Still to do with the commands: the question for a Save As over the file of another open project, a save that leaves damaged media out, and a copy
 that also stores linked media.

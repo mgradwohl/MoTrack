@@ -335,29 +335,11 @@ class SystemCalls final : public ReplacementCalls
     }
     CallAnswer renameFolder(const QString& from, const QString& to) override
     {
-        const auto source = extended(from);
-        const auto target = extended(to);
-        const auto move = [&]
-        {
-            return answerOf(MoveFileExW(source.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH));
-        };
-        const auto attributes = GetFileAttributesW(target.c_str());
-        if (attributes == INVALID_FILE_ATTRIBUTES)
-        {
-            return move();
-        }
-        // Only an empty folder can go. For a link to a folder, this would delete the link.
-        if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0 || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
-            RemoveDirectoryW(target.c_str()) == 0)
-        {
-            return answer(CallResult::Exists, ERROR_ALREADY_EXISTS);
-        }
-        auto result = move();
-        if (!result.done())
-        {
-            CreateDirectoryW(target.c_str(), nullptr); // As it was.
-        }
-        return result;
+        return answerOf(MoveFileExW(extended(from).c_str(), extended(to).c_str(), MOVEFILE_WRITE_THROUGH));
+    }
+    CallAnswer moveFile(const QString& from, const QString& to) override
+    {
+        return answerOf(MoveFileExW(extended(from).c_str(), extended(to).c_str(), MOVEFILE_WRITE_THROUGH));
     }
     CallAnswer removeFolder(const QString& path) override
     {
@@ -529,12 +511,14 @@ class SystemCalls final : public ReplacementCalls
     }
     CallAnswer rename(QFile& /*file*/, const QString& from, const QString& to, IfExists exists) override
     {
+        return exists == IfExists::Replace ? answerOf(::rename(toFilesystemPath(from).c_str(), toFilesystemPath(to).c_str()))
+                                           : renameToNew(from, to);
+    }
+    /// Refuses a name that is in use, or says that the drive cannot do that.
+    static CallAnswer renameToNew(const QString& from, const QString& to)
+    {
         const auto source = toFilesystemPath(from);
         const auto target = toFilesystemPath(to);
-        if (exists == IfExists::Replace)
-        {
-            return answerOf(::rename(source.c_str(), target.c_str()));
-        }
 #ifdef Q_OS_DARWIN
         const int status = ::renamex_np(source.c_str(), target.c_str(), RENAME_EXCL);
 #else
@@ -586,10 +570,23 @@ class SystemCalls final : public ReplacementCalls
     }
     CallAnswer renameFolder(const QString& from, const QString& to) override
     {
+        const auto refusing = renameToNew(from, to);
+        if (refusing.result != CallResult::NotSupported)
+        {
+            return refusing;
+        }
+        if (present(to) != std::optional(false))
+        {
+            return answer(CallResult::Exists, EEXIST);
+        }
         // For a folder, this call itself refuses everything but an empty one, also a link.
         const int status = ::rename(toFilesystemPath(from).c_str(), toFilesystemPath(to).c_str());
         return status != 0 && (errno == ENOTEMPTY || errno == ENOTDIR || errno == EEXIST) ? answer(CallResult::Exists, errno)
                                                                                           : answerOf(status);
+    }
+    CallAnswer moveFile(const QString& from, const QString& to) override
+    {
+        return renameToNew(from, to);
     }
     CallAnswer removeFolder(const QString& path) override
     {

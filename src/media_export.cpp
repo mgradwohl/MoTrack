@@ -54,18 +54,14 @@ using Reference = StoredDocumentMedia::Reference;
 /// The lock and the record of leftovers have the name and some characters more. So 255 bytes would be too many.
 constexpr qsizetype LONGEST_TARGET_NAME = 240;
 
-/// Their names say what is in them. A movie with such a name would be taken for a broken project.
-bool hasProjectName(const QString& name)
-{
-    const QStringList endings{".motrack", ".trk", ".trz"};
-    return std::ranges::any_of(endings, [&name](const QString& ending) { return name.endsWith(ending, Qt::CaseInsensitive); });
-}
-
 /// The same on every system, so that the copy can also be taken to another computer.
 bool isPossibleTarget(const QString& path)
 {
     const auto name = QFileInfo(path).fileName().toUtf8();
-    return name.size() <= LONGEST_TARGET_NAME && isStoredMediaName(name.toStdString()) && !hasProjectName(QString::fromUtf8(name));
+    // A movie with the ending of a project would be taken for a broken one. With a dot at the start, the file would be hidden on
+    // Linux and macOS, and nobody would find it.
+    return name.size() <= LONGEST_TARGET_NAME && isStoredMediaName(name.toStdString()) && !name.startsWith('.') &&
+           !isProjectFileName(QString::fromUtf8(name));
 }
 
 // ---- The content
@@ -131,8 +127,9 @@ void requireStored(const StoredMedia& media, int reference)
     }
 }
 
-/// Whether the file has exactly these bytes. It is read block by block, and `checked` gets the size of each good one.
-bool hasContent(QFileDevice& file, const MediaRecord& record, const std::function<void(qint64)>& checked = {})
+/// Whether the file has exactly these bytes. It is read block by block, and `checked` gets the size of each good one. With its
+/// answer "false", it ends there, and the answer is "no".
+bool hasContent(QFileDevice& file, const MediaRecord& record, const std::function<bool(qint64)>& checked)
 {
     if (file.size() != record.size || !file.seek(0))
     {
@@ -148,18 +145,18 @@ bool hasContent(QFileDevice& file, const MediaRecord& record, const std::functio
             return false;
         }
         blocks += QCryptographicHash::hash(block, QCryptographicHash::Sha256);
-        if (checked)
+        if (!checked(size))
         {
-            checked(size);
+            return false;
         }
     }
     return mediaDigest(record.size, blocks) == record.digest;
 }
 
-bool hasContent(const QString& path, const MediaRecord& record)
+bool hasContent(const QString& path, const MediaRecord& record, const std::atomic_bool* cancelled)
 {
     const auto file = detail::openProjectFile(path);
-    return file && hasContent(**file, record);
+    return file && hasContent(**file, record, [cancelled](qint64) { return cancelled == nullptr || !cancelled->load(); });
 }
 
 /// Copies all bytes into an empty file. Each block is checked before this gets it. At the end, the file is read back and
@@ -214,6 +211,7 @@ void copyMedia(StoredMedia& media, int reference, QFileDevice& output, Progress&
     {
         requireRunning();
         progress.advance(bytes);
+        return true;
     };
     if (!output.flush() || !hasContent(output, media.record(), checked))
     {
@@ -239,9 +237,9 @@ class MediaContent final : public detail::ReplacementContent
     {
         copyMedia(m_Media, m_Reference, output, m_Progress, *cancelled);
     }
-    [[nodiscard]] bool isIn(const QString& path) const override
+    [[nodiscard]] bool isIn(const QString& path, const std::atomic_bool* cancelled) const override
     {
-        return hasContent(path, m_Media.record());
+        return hasContent(path, m_Media.record(), cancelled);
     }
     [[nodiscard]] bool isWholeIn(const QString& /*path*/) const override
     {
@@ -300,8 +298,8 @@ class Targets
         return isLinked(target) ? std::nullopt : m_Guard.lookAgain(target);
     }
 
-    /// Folders are only for `exportPictures`, whose last call replaces nothing but an empty one. So no check of files is needed
-    /// for them, and none can give an answer.
+    /// Folders are only for `exportPictures`, which replaces none. So no check of files is needed for them, and none can give an
+    /// answer.
     static bool isFolder(const QString& path)
     {
         return QFileInfo(path).isDir();
@@ -450,7 +448,7 @@ class FolderWriter
         {
             if (isFree() && createFolder() && writePictures(pictures, progress))
             {
-                moveToTarget();
+                m_IsThere ? fillTarget() : moveToTarget();
             }
         }
         catch (const NativeWriteError& error)
@@ -486,7 +484,7 @@ class FolderWriter
         return false;
     }
 
-    /// The call that gives the folder its name checks this again.
+    /// The calls that give the folder or its pictures their names check this again.
     bool isFree()
     {
         const QFileInfo found(m_Path);
@@ -496,12 +494,17 @@ class FolderWriter
         }
         const bool empty = found.isDir() && !found.isSymLink() && !found.isJunction() && found.isReadable() &&
                            QDir(m_Path).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+        m_IsThere = empty;
         return empty || exists();
     }
 
     bool createFolder()
     {
         const auto name = detail::randomTemporaryName();
+        if (m_IsThere)
+        {
+            return createFolder(QDir(m_Path).filePath(name)); // Inside, everybody sees it, so it needs no record.
+        }
         const auto recorded = detail::changeLeftoverRecord(
             m_Calls,
             m_Path,
@@ -526,7 +529,11 @@ class FolderWriter
             return false;
         }
         m_Recorded = name;
-        const auto folder = QDir(m_Parent).filePath(name);
+        return createFolder(QDir(m_Parent).filePath(name));
+    }
+
+    bool createFolder(const QString& folder)
+    {
         if (const auto created = m_Calls.createFolder(folder); !created.done())
         {
             return fail(Step::Create, "The new folder could not be created.", created);
@@ -560,38 +567,70 @@ class FolderWriter
         return true;
     }
 
-    void moveToTarget()
+    /// Another program, such as a virus scanner, can have a new picture open for a moment.
+    template <typename Work> CallAnswer patiently(const Work& work)
     {
-        constexpr int TRIES = 20; // Another program, such as a virus scanner, can have a new picture open for a moment.
+        constexpr int TRIES = 20;
         constexpr int WAIT_MS = 25;
-        CallAnswer moved;
-        for (int attempt = 1; attempt <= TRIES; ++attempt)
+        auto result = work();
+        for (int attempt = 1; attempt < TRIES && result.result == CallResult::Blocked; ++attempt)
         {
-            {
-                std::optional<ReplacementPermit> permit;
-                std::optional<std::shared_lock<std::shared_mutex>> unused;
-                if (!Targets::isFolder(m_Path))
-                {
-                    permit.emplace(m_Path);
-                    unused = m_Targets.lookAgain(m_Path);
-                    if (!unused)
-                    {
-                        m_Report = refused(m_Path, NativeSaveRefusal::SessionFile, "A project that is open uses this place.");
-                        return;
-                    }
-                }
-                moved = m_Calls.renameFolder(m_Temporary, m_Path);
-            }
-            // A network drive can lose the answer of a call that worked.
-            if (!moved.done() && m_Calls.present(m_Temporary) == std::optional(false) && holdsPictures())
+            m_Calls.pause(WAIT_MS);
+            result = work();
+        }
+        return result;
+    }
+
+    /// The student's folder stays, with its rights and its owner. All pictures are complete here, and only get their names in it.
+    /// If one cannot, `settle` deletes the ones before it.
+    void fillTarget()
+    {
+        const auto inside = QDir(m_Path).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+        if (inside != QStringList{QFileInfo(m_Temporary).fileName()})
+        {
+            exists();
+            return;
+        }
+        for (const auto& from : std::as_const(m_Files))
+        {
+            const auto to = QDir(m_Path).filePath(QFileInfo(from).fileName());
+            const auto identity = localFileIdentity(from);
+            auto moved = patiently([&] { return m_Calls.moveFile(from, to); });
+            // As below: a lost answer. Nobody else knows the temporary folder.
+            if (!moved.done() && m_Calls.present(from) == std::optional(false) && QFileInfo(to).isFile())
             {
                 moved = {};
             }
-            if (moved.result != CallResult::Blocked)
+            if (moved.result == CallResult::Exists)
             {
-                break;
+                exists();
+                return;
             }
-            m_Calls.pause(WAIT_MS);
+            if (!moved.done())
+            {
+                fail(Step::Replace,
+                     moved.result == CallResult::NotSupported
+                         ? "This drive has no safe way to put pictures into a folder. A new folder works."
+                         : "A picture could not get its name.",
+                     moved);
+                return;
+            }
+            m_Moved.emplace_back(to, identity);
+        }
+        if (!m_Calls.removeFolder(m_Temporary).done() && m_Calls.present(m_Temporary) != std::optional(false))
+        {
+            m_Report.temporaryFile = m_Temporary; // It is empty.
+        }
+        m_Names = m_Calls.syncFolder(m_Path);
+        confirm(m_Names);
+    }
+
+    void moveToTarget()
+    {
+        const auto moved = patiently([this] { return m_Refused ? CallAnswer{} : giveName(); });
+        if (m_Refused)
+        {
+            return;
         }
         if (moved.result == CallResult::Exists)
         {
@@ -603,9 +642,36 @@ class FolderWriter
             fail(Step::Replace, "The folder could not get its name.", moved);
             return;
         }
+        confirm(m_Calls.syncFolder(m_Parent));
+    }
+
+    /// One try to give the new folder its name.
+    CallAnswer giveName()
+    {
+        std::optional<ReplacementPermit> permit;
+        std::optional<std::shared_lock<std::shared_mutex>> unused;
+        if (!Targets::isFolder(m_Path))
+        {
+            permit.emplace(m_Path);
+            unused = m_Targets.lookAgain(m_Path);
+            if (!unused)
+            {
+                m_Report = refused(m_Path, NativeSaveRefusal::SessionFile, "A project that is open uses this place.");
+                m_Refused = true;
+                return {};
+            }
+        }
+        auto moved = m_Calls.renameFolder(m_Temporary, m_Path);
+        // A network drive can lose the answer of a call that worked.
+        const bool worked = !moved.done() && m_Calls.present(m_Temporary) == std::optional(false) && holdsPictures();
+        return worked ? CallAnswer{} : moved;
+    }
+
+    /// All pictures have their names. `names` is the answer for the folder in which the last ones were given.
+    void confirm(const CallAnswer& names)
+    {
         m_Report.inPlace = true;
-        auto parent = m_Calls.syncFolder(m_Parent);
-        for (const auto* const answer : {&m_Names, &parent})
+        for (const auto* const answer : {&std::as_const(m_Names), &names})
         {
             if (answer->result == CallResult::Failed)
             {
@@ -619,9 +685,9 @@ class FolderWriter
             }
         }
         m_Report.outcome = Outcome::Saved;
-        m_Report.confirmation = parent.result == CallResult::NotAllowed       ? SaveConfirmation::NotPossible
-                                : parent.done() && m_Names.done() && m_Synced ? SaveConfirmation::Confirmed
-                                                                              : SaveConfirmation::NotSupported;
+        m_Report.confirmation = names.result == CallResult::NotAllowed       ? SaveConfirmation::NotPossible
+                                : names.done() && m_Names.done() && m_Synced ? SaveConfirmation::Confirmed
+                                                                             : SaveConfirmation::NotSupported;
     }
 
     [[nodiscard]] bool holdsPictures() const
@@ -638,6 +704,15 @@ class FolderWriter
             for (const auto& file : m_Files)
             {
                 std::ignore = m_Calls.removeByName(file);
+            }
+            for (const auto& [path, identity] : m_Moved)
+            {
+                // If it is another file by now, it belongs to somebody else.
+                if (!identity || localFileIdentity(path) == identity)
+                {
+                    std::ignore = m_Calls.removeByName(path);
+                    m_Report.temporaryFile = m_Calls.present(path) != std::optional(false) ? path : m_Report.temporaryFile;
+                }
             }
             std::ignore = m_Calls.removeFolder(m_Temporary);
             if (m_Calls.present(m_Temporary) != std::optional(false))
@@ -662,6 +737,10 @@ class FolderWriter
     QString m_Recorded;
     QString m_Temporary; ///< Empty until it was created.
     QStringList m_Files; ///< All that were created in it.
+    /// The ones that have their place in the student's folder, with their identities.
+    std::vector<std::pair<QString, std::optional<QString>>> m_Moved;
+    bool m_IsThere = false; ///< The student chose an empty folder.
+    bool m_Refused = false;
     CallAnswer m_Names;
     bool m_Synced = true;
 };
@@ -709,15 +788,17 @@ detail::DriveSpace detail::driveSpace(const QString& folder)
 
 QString suggestedMediaName(const StoredDocumentMedia& stored, int reference)
 {
+    constexpr qsizetype LONGEST_ENDING = 32; // A longer one is no ending that a program knows.
     const std::vector<StoredReference> original{{.media = 0, .name = stored.references.at(static_cast<std::size_t>(reference)).media.name}};
     auto name = storedMediaNames(original).front().name;
-    if (hasProjectName(name))
+    if (name.startsWith('.'))
     {
-        name.replace(name.lastIndexOf('.'), 1, '_');
+        name.replace(0, 1, '_');
     }
     const auto dot = name.lastIndexOf('.');
-    auto base = dot > 0 ? name.first(dot) : name;
-    const auto ending = dot > 0 ? name.sliced(dot) : QString();
+    const bool hasEnding = dot > 0 && name.sliced(dot).toUtf8().size() <= LONGEST_ENDING;
+    auto base = hasEnding ? name.first(dot) : name;
+    auto ending = hasEnding ? name.sliced(dot) : QString();
     while (base.size() > 1 && base.toUtf8().size() + ending.toUtf8().size() > LONGEST_TARGET_NAME)
     {
         base.chop(base.size() > 2 && base.back().isLowSurrogate() ? 2 : 1);
@@ -726,7 +807,12 @@ QString suggestedMediaName(const StoredDocumentMedia& stored, int reference)
     {
         base.chop(1);
     }
-    return base + ending;
+    name = base + ending;
+    if (isProjectFileName(name))
+    {
+        name.replace(name.lastIndexOf('.'), 1, '_');
+    }
+    return name;
 }
 
 NativeSaveReport detail::exportMedia(const MediaExportRequest& request,
@@ -814,7 +900,7 @@ NativeSaveReport detail::exportPictures(const MediaExportRequest& request,
         total += picture.media->size();
         largest = (std::max)(largest, picture.media->size());
     }
-    if (auto full = checkSpace(place, space(QFileInfo(place).path()), total, largest))
+    if (auto full = checkSpace(place, space(Targets::isFolder(place) ? place : QFileInfo(place).path()), total, largest))
     {
         return *std::move(full);
     }

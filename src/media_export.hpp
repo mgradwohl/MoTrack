@@ -70,10 +70,12 @@ struct MediaExportOptions
 [[nodiscard]] NativeSaveReport
 exportMedia(const MediaExportRequest& request, int reference, const QString& path, const MediaExportOptions& options = {});
 
-/// Copies all pictures of a sequence into a folder of their own, under their stored names. **All or nothing:** the folder
-/// appears when the last picture is in it. It must be new or empty (`Exists`), so no picture is ever replaced, and no other
-/// file gets between them. The same picture is written once, also if the sequence shows it more than once. For `problem->media`,
-/// see above. If one picture is damaged, the others can still be copied one by one with `exportMedia`.
+/// Copies all pictures of a sequence into a folder of their own, under their stored names. **All or nothing.** The folder must
+/// be new or empty (`Exists`), so no picture is ever replaced, and no other file gets between them. A new folder appears when the
+/// last picture is in it. An empty one stays the student's own, with its rights: the pictures are first written into a temporary
+/// folder inside it, and get their names when all are complete. If one cannot, the others go again. The same picture is written once, also
+/// if the sequence shows it more than once. For `problem->media`, see above. If one picture is damaged, the others can still be copied one
+/// by one with `exportMedia`.
 [[nodiscard]] NativeSaveReport
 exportPictures(const MediaExportRequest& request, const QString& folder, const MediaExportOptions& options = {});
 

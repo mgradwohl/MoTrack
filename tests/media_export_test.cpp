@@ -25,9 +25,12 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -436,8 +439,17 @@ TEST(MediaExport, OnlyNamesThatEverySystemCanHave)
     Export lesson;
     const auto request = lesson.request(Movie);
     const auto pictures = lesson.request(Pictures);
-    const QStringList names{
-        "a:b.mp4", "what?.mp4", "CON.mp4", "lpt1", "end.", "end ", QString(241, 'x'), "a\u202Eb.mp4", "line\nbreak.mp4"};
+    const QStringList names{"a:b.mp4",
+                            ".hidden",
+                            ".hidden.mp4",
+                            "what?.mp4",
+                            "CON.mp4",
+                            "lpt1",
+                            "end.",
+                            "end ",
+                            QString(241, 'x'),
+                            "a\u202Eb.mp4",
+                            "line\nbreak.mp4"};
     for (const auto& name : names)
     {
         SCOPED_TRACE(name.toStdString());
@@ -476,6 +488,14 @@ TEST(MediaExport, ASuggestedNameCanAlwaysBeUsed)
     EXPECT_EQ(suggested("what?.mp4"), "what_.mp4");
     EXPECT_EQ(suggested("CON.mp4"), "_CON.mp4");
     EXPECT_EQ(suggested("old.trk"), "old_trk");
+    EXPECT_EQ(suggested(".hidden"), "_hidden");
+    EXPECT_EQ(suggested(".hidden.mp4"), "_hidden.mp4");
+    EXPECT_EQ(suggested(".motrack"), "_motrack");
+    // No ending that a program knows.
+    EXPECT_EQ(suggested("a." + QString(250, 'x')), "a." + QString(238, 'x'));
+    EXPECT_GT(suggested("a." + QString(245, QChar(0x00e4))).toUtf8().size(), 230);
+    // One that could be known stays.
+    EXPECT_EQ(suggested(QString(240, 'x') + ".jpeg"), QString(235, 'x') + ".jpeg");
     EXPECT_FALSE(suggested("").isEmpty());
     EXPECT_FALSE(suggested("...").isEmpty());
     const auto shortened = suggested(QString(120, QChar(0x843d)) + ".mp4");
@@ -673,6 +693,40 @@ TEST(MediaExport, TheProjectCanBeSavedMeanwhile)
     }
 }
 
+/// The names that could share a lock: a folder with the project's name, and a project with the whole name of the movie.
+TEST(MediaExport, ACopyNeverBlocksAProjectButAnotherCopyToTheSamePlace)
+{
+    for (const auto& [pictures, name, other] : {std::tuple(true, "Throw", "Throw.motrack"),
+                                                std::tuple(true, "Throw.zip", "Throw.motrack"),
+                                                std::tuple(false, "clip.mp4", "clip.mp4.motrack"),
+                                                std::tuple(false, "clip.mp4", "clip.trk"),
+                                                std::tuple(false, "clip.mp4", "clip.mp4~media.motrack")})
+    {
+        SCOPED_TRACE(name);
+        SCOPED_TRACE(other);
+        Export lesson;
+        const auto path = lesson.out + '/' + name;
+        const auto request = lesson.request(pictures ? Pictures : Movie);
+        int asked = 0;
+        lesson.options.progress = [&](qint64, qint64)
+        {
+            if (++asked > 1)
+                return;
+            EXPECT_NO_THROW(motrack::withSaveDestinationLock(lesson.out + '/' + other, nullptr, [](const QString&) {}));
+            const auto second = pictures ? motrack::exportPictures(request, path) : motrack::exportMedia(request, 0, path);
+            expectRefused(second, NativeSaveRefusal::Busy);
+        };
+        expectSaved(pictures ? lesson.copyPictures(path, request) : lesson.copyTo(path, request));
+        EXPECT_GT(asked, 1);
+        EXPECT_EQ(Export::names(lesson.out), QStringList{name});
+    }
+    // Other versions of MoTrack use these.
+    const QTemporaryDir folder;
+    const auto base = QFileInfo(folder.path()).canonicalFilePath();
+    for (const auto* const name : {"/Throw.motrack", "/Throw.trk", "/Throw.TRZ"})
+        EXPECT_EQ(motrack::saveDestinationLockPath(base + name), base + "/Throw~");
+}
+
 /// A save can need the project file closed for a moment.
 TEST(MediaExport, AWaitingCopyCanBeCancelled)
 {
@@ -747,13 +801,74 @@ TEST(MediaExport, APictureSequenceGetsAFolderOfItsOwn)
     EXPECT_EQ(Export::names(lesson.out), QStringList{"Pictures"});
     const auto all = picture(0).size() + picture(1).size() + picture(2).size();
     EXPECT_EQ(told.back(), std::pair(2 * all, 2 * all));
-    // An empty folder is what a file dialog creates.
+}
+
+/// A file dialog creates an empty folder. It stays the same one, with its rights, so nobody else can see the pictures.
+TEST(MediaExport, AnEmptyFolderIsFilledAndNotReplaced)
+{
+    Export lesson;
+    const auto folder = lesson.out + "/Empty";
     QDir(lesson.out).mkdir("Empty");
-    lesson.options.progress = {};
+    constexpr auto PRIVATELY = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
+    ASSERT_TRUE(QFile::setPermissions(folder, PRIVATELY));
+    const auto rights = QFileInfo(folder).permissions();
+    const auto identity = motrack::localFileIdentity(folder);
+    lesson.options.progress = [&](qint64, qint64)
+    {
+        EXPECT_EQ(Export::names(folder).size(), 1);     // Only the temporary folder: no picture has its name before all are complete.
+        EXPECT_EQ(Export::names(lesson.out).size(), 2); // And the lock. Nobody can look at the pictures beside the folder.
+    };
     writeAll(lesson.base + "/damaged", "damaged project");
     const auto original = motrack::protectOriginal(lesson.base + "/damaged"); // A folder is never taken for it.
-    expectSaved(lesson.copyPictures(lesson.out + "/Empty", lesson.request(Pictures)));
-    lesson.expectPictures(lesson.out + "/Empty");
+    expectSaved(lesson.copyPictures(folder, lesson.request(Pictures)));
+    lesson.expectPictures(folder);
+    EXPECT_EQ(QFileInfo(folder).permissions(), rights);
+    EXPECT_EQ(motrack::localFileIdentity(folder), identity);
+    EXPECT_EQ(Export::names(lesson.out), QStringList{"Empty"});
+}
+
+/// Between the first look and the last picture.
+TEST(MediaExport, FilesThatAppearInAnEmptyFolderStay)
+{
+    for (const bool late : {false, true})
+    {
+        SCOPED_TRACE(late);
+        Export lesson;
+        QDir(lesson.out).mkdir("Pictures");
+        const auto mine = lesson.sequence + "/a.png"; // The second picture.
+        lesson.options.progress = [&](qint64 done, qint64 total)
+        {
+            if (!late && done == total)
+                writeAll(mine, "mine");
+        };
+        lesson.calls.after = [&](const CallEvent& event)
+        {
+            if (late && event.call == Call::MoveFile && !QFile::exists(mine))
+                writeAll(mine, "mine");
+        };
+        expectRefused(lesson.copyPictures(), NativeSaveRefusal::Exists);
+        EXPECT_EQ(lesson.calls.count(Call::MoveFile), late ? 2 : 0);
+        EXPECT_EQ(Export::names(lesson.sequence), QStringList{"a.png"});
+        EXPECT_EQ(readAll(mine), "mine");
+    }
+}
+
+/// Somebody creates the folder while the pictures are copied.
+TEST(MediaExport, AnEmptyFolderThatAppearsStays)
+{
+    Export lesson;
+    std::optional<QString> identity;
+    lesson.options.progress = [&](qint64 done, qint64 total)
+    {
+        if (done != total)
+            return;
+        QDir(lesson.out).mkdir("Pictures");
+        identity = motrack::localFileIdentity(lesson.sequence);
+    };
+    expectRefused(lesson.copyPictures(), NativeSaveRefusal::Exists);
+    EXPECT_EQ(Export::names(lesson.out), QStringList{"Pictures"});
+    EXPECT_TRUE(Export::names(lesson.sequence).isEmpty());
+    EXPECT_EQ(motrack::localFileIdentity(lesson.sequence), identity);
 }
 
 TEST(MediaExport, PicturesNeverGoIntoAFolderWithOtherFiles)
@@ -832,6 +947,39 @@ TEST(MediaExport, EveryFailedCallLeavesNoPictures)
     }
 }
 
+TEST(MediaExport, EveryFailedCallLeavesAnEmptyFolderAsItWas)
+{
+    Export lesson;
+    const auto request = lesson.request(Pictures);
+    const auto& path = lesson.sequence;
+    QDir(lesson.out).mkdir("Pictures");
+    const auto identity = motrack::localFileIdentity(path);
+    expectSaved(lesson.copyPictures(path, request));
+    const auto counted = static_cast<int>(lesson.calls.log.size());
+    ASSERT_GT(counted, 10);
+    int refused = 0;
+    for (int number = 1; number <= counted; ++number)
+    {
+        SCOPED_TRACE(number);
+        for (const auto& name : Export::names(path))
+            ASSERT_TRUE(QFile::remove(path + '/' + name) || QDir(path).rmdir(name));
+        lesson.calls.log.clear();
+        lesson.calls.answer = [&](const CallEvent&) -> std::optional<CallAnswer>
+        {
+            return std::cmp_equal(lesson.calls.log.size(), number) ? std::optional(HookedCalls::failure()) : std::nullopt;
+        };
+        const auto report = lesson.copyPictures(path, request);
+        EXPECT_EQ(motrack::localFileIdentity(path), identity);
+        auto names = Export::names(path);
+        if (!report.temporaryFile.isEmpty())
+            EXPECT_TRUE(names.removeOne(QFileInfo(report.temporaryFile).fileName()));
+        EXPECT_EQ(names, report.replaced() ? (QStringList{"a.png", "b.png", "c.png"}) : QStringList());
+        EXPECT_TRUE(report.replaced() || report.problem);
+        refused += report.replaced() ? 0 : 1;
+    }
+    EXPECT_GT(refused, 5);
+}
+
 TEST(MediaExport, AVirusScannerDelaysTheFolder)
 {
     Export lesson;
@@ -890,6 +1038,179 @@ TEST(MediaExport, ACrashLeavesARecord)
         ASSERT_EQ(leftovers.files.size(), 1U);
         EXPECT_EQ(leftovers.files.front().state, motrack::LeftoverState::Uncertain);
     }
+}
+
+// ---- The replacement, for any content
+
+/// Long content, as the one of a movie. Each time that it is compared, another project of this process protects its file.
+class SlowContent final : public motrack::detail::ReplacementContent
+{
+  public:
+    explicit SlowContent(QString other) : m_Other(std::move(other))
+    {}
+    mutable int compared = 0;
+    mutable int blocked = 0;
+    mutable std::function<void()> comparing;
+
+    [[nodiscard]] std::string what() const override
+    {
+        return "file";
+    }
+    [[nodiscard]] bool canBeCalled(const QString&) const override
+    {
+        return true;
+    }
+    void write(QFile& output, const Writing&, const std::atomic_bool*) override
+    {
+        output.write("new");
+    }
+    [[nodiscard]] bool isIn(const QString& path, const std::atomic_bool* cancelled) const override
+    {
+        ++compared;
+        if (comparing)
+            comparing();
+        // It waits as long as somebody has a permit. Then this would wait for itself, so it goes on after a while.
+        m_Protecting.push_back(std::async(std::launch::async, [this] { std::ignore = motrack::protectOriginal(m_Other); }));
+        if (m_Protecting.back().wait_for(std::chrono::seconds(2)) != std::future_status::ready)
+            ++blocked;
+        return readAll(path) == "new" && (cancelled == nullptr || !cancelled->load());
+    }
+    [[nodiscard]] bool isWholeIn(const QString&) const override
+    {
+        return true;
+    }
+
+  private:
+    QString m_Other;
+    mutable std::vector<std::future<void>> m_Protecting;
+};
+
+struct Replacing
+{
+    QTemporaryDir folder;
+    QString base = QFileInfo(folder.path()).canonicalFilePath();
+    QString target = base + "/film.mp4";
+    QString other = base + "/damaged.motrack";
+    HookedCalls calls;
+    std::atomic_bool cancelled{false};
+
+    Replacing()
+    {
+        writeAll(other, "damaged project");
+        calls.likeWindows = true;
+    }
+    /// Only `ByName` works, and its first try says that something is in the way.
+    void onlyByName(bool twice)
+    {
+        calls.answer = [this, twice, tries = 0](const CallEvent& event) mutable -> std::optional<CallAnswer>
+        {
+            if (event.call == Call::Rename || event.call == Call::PlainRename || event.call == Call::Keep)
+                return HookedCalls::failure(CallResult::NotSupported);
+            return twice && event.call == Call::ByName && event.path == target && ++tries == 1
+                       ? std::optional(HookedCalls::failure(CallResult::Exists))
+                       : std::nullopt;
+        };
+    }
+    NativeSaveReport run(SlowContent& content)
+    {
+        motrack::NativeSaveOptions options;
+        options.sessionHasChanges = []
+        {
+            return true;
+        };
+        return motrack::detail::replaceFile(content, target, options, calls, &cancelled);
+    }
+};
+
+TEST(MediaExport, LongContentIsComparedWithoutThePermit)
+{
+    enum Case : std::uint8_t
+    {
+        AnotherTry,
+        LostAnswer,
+        BothNames
+    };
+    for (const auto what : {AnotherTry, LostAnswer, BothNames})
+    {
+        SCOPED_TRACE(static_cast<int>(what));
+        Replacing replacing;
+        replacing.onlyByName(what == AnotherTry);
+        if (what == LostAnswer)
+            replacing.calls.loseAnswerFor = replacing.target;
+        QString copy;
+        if (what == BothNames)
+            replacing.calls.answer = [&, only = replacing.calls.answer](const CallEvent& event) -> std::optional<CallAnswer>
+            {
+                if (event.call != Call::ByName || event.path != replacing.target)
+                    return only(event);
+                for (const auto& name : Export::names(replacing.base))
+                    if (name.size() == 26)
+                        copy = replacing.base + '/' + name;
+                QFile::copy(copy, replacing.target); // Both names are there after a rename that says "done".
+                return CallAnswer{};
+            };
+        SlowContent content(replacing.other);
+        const auto report = replacing.run(content);
+        EXPECT_TRUE(report.replaced());
+        EXPECT_EQ(report.outcome, what == BothNames ? NativeSaveOutcome::SavedNotAsExpected : NativeSaveOutcome::Saved);
+        EXPECT_EQ(report.temporaryFile, copy);
+        EXPECT_EQ(report.temporaryComplete, what == BothNames);
+        EXPECT_FALSE(report.temporaryUnchecked);
+        EXPECT_EQ(readAll(replacing.target), "new");
+        EXPECT_EQ(content.compared, 2);
+        EXPECT_EQ(content.blocked, 0);
+    }
+}
+
+/// After the comparison, only the stamp says that it is still the same file.
+TEST(MediaExport, AClosedFileThatChangesIsNotUsed)
+{
+    Replacing replacing;
+    replacing.onlyByName(true);
+    SlowContent content(replacing.other);
+    static std::function<void()> beforePermit;
+    int changed = 0;
+    beforePermit = [&]
+    {
+        if (content.compared != 1 || changed > 0)
+            return;
+        for (const auto& name : Export::names(replacing.base))
+            if (name.size() == 26)
+            {
+                writeAll(replacing.base + '/' + name, "bad");
+                ++changed;
+            }
+    };
+    motrack::detail::setProtectionObserver(
+        [](motrack::detail::ProtectionStep step, const QString&)
+        {
+            if (step == motrack::detail::ProtectionStep::Checking)
+                beforePermit();
+        });
+    const auto report = replacing.run(content);
+    motrack::detail::setProtectionObserver(nullptr);
+    beforePermit = {};
+    EXPECT_EQ(changed, 1);
+    EXPECT_FALSE(report.replaced());
+    EXPECT_FALSE(QFile::exists(replacing.target));
+}
+
+/// Without stamps, the content is compared again under the permit. Then the student can still stop it.
+TEST(MediaExport, TheLastComparisonCanBeCancelled)
+{
+    Replacing replacing;
+    replacing.onlyByName(true);
+    SlowContent content(replacing.other);
+    content.comparing = [&]
+    {
+        replacing.cancelled.store(content.compared == 2);
+    };
+    motrack::detail::hideFileIdentities(true);
+    const auto report = replacing.run(content);
+    motrack::detail::hideFileIdentities(false);
+    EXPECT_EQ(report.outcome, NativeSaveOutcome::Cancelled);
+    EXPECT_GE(content.compared, 2);
+    EXPECT_FALSE(QFile::exists(replacing.target));
 }
 
 } // namespace
