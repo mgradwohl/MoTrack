@@ -76,7 +76,6 @@
     <message><source>Opening canceled; the remaining tabset files were not opened.</source><translation type="unfinished"></translation></message>
     <message><source>%1: its links to the original Tracker tracks could not be restored, so it cannot be saved as a Tracker project. Open the original Tracker file again to include it.</source><translation type="unfinished"></translation></message>
     <message><source>%1: saved only as a MoTrack project. Use Save Tracker project… to include it.</source><translation type="unfinished"></translation></message>
-    <message><source>Save tabset</source><translation type="unfinished"></translation></message>
     <message><source>%1: changed media must be saved as a Tracker project before it can be included.</source><translation type="unfinished"></translation></message>
     <message><source>%1: image sequences must be saved as a Tracker project before they can be included.</source><translation type="unfinished"></translation></message>
     <message><source>Tabset not saved.</source><translation type="unfinished"></translation></message>

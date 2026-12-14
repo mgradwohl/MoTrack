@@ -775,7 +775,7 @@ independent pixel/time/geometry expectation. The destination/member-alias guards
 digest and later guards passed all six checks at `875c3fa` in
 [run 42534429062](https://github.com/mgradwohl/MoTrack/actions/runs/42534429062), including actual Tracker
 archive acceptance and 95.26% combined C++ coverage, before PR #121 merged. Broader ZIP/media support
-remains unfinished. Portable image packaging and paired recovery have their own contracts below.
+remains unfinished. Paired recovery has its own contract below.
 
 The additional two-experiment corpus case verifies that selected-member editing does not damage a
 second experiment sharing the same images. Its independent archive/XML oracle preserves that

@@ -684,10 +684,6 @@
         <translation type="unfinished" />
     </message>
     <message>
-        <source>Save tabset</source>
-        <translation type="unfinished" />
-    </message>
-    <message>
         <source>%1: changed media must be saved as a Tracker project before it can be included.</source>
         <translation type="unfinished" />
     </message>
