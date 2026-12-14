@@ -59,6 +59,8 @@ class OpenFolder
     };
     /// Until it is closed. Always `Taken` on Windows, where a lock file cannot be deleted while it is held.
     [[nodiscard]] Lock lock();
+    /// Deletes it if it is empty and its path still leads to it. It must not be used after that.
+    [[nodiscard]] bool removeEmpty();
 
   private:
     using Identity = std::array<std::uint64_t, 3>;
@@ -123,6 +125,8 @@ class LockedRecording
     }
     /// Whether both locks and the folder are still this one's. To be asked before each change.
     [[nodiscard]] bool stillOurs() const;
+    /// Deletes the folder if it is empty, and keeps the lock file until this is destroyed. False if the folder is still there.
+    [[nodiscard]] bool removeEmptyFolder();
 
   private:
     LockedRecording(OpenFolder folder, std::unique_ptr<QLockFile> lockFile, QByteArray lockText, bool folderLocked, bool hadLockFile);

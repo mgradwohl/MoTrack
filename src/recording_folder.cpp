@@ -381,6 +381,18 @@ OpenFolder::Lock OpenFolder::lock()
 
 #endif
 
+bool OpenFolder::removeEmpty()
+{
+    if (!stillNamed())
+        return false;
+#ifdef Q_OS_WIN
+    close(); // Windows does not delete it while it is open like this. The system only deletes an empty one.
+    return RemoveDirectoryW(qUtf16Printable(QDir::toNativeSeparators(m_Path))) != 0;
+#else
+    return ::rmdir(QFile::encodeName(m_Path).constData()) == 0;
+#endif
+}
+
 bool OpenFolder::stillNamed() const
 {
     const auto now = open(nullptr, {}, m_Path);
@@ -509,6 +521,11 @@ bool LockedRecording::stillOurs() const
         return false;
     const auto now = readLockFile(m_Folder.path() + QStringLiteral(".lock"));
     return now.state == LockFileState::Complete && now.text == m_LockText;
+}
+
+bool LockedRecording::removeEmptyFolder()
+{
+    return stillOurs() && m_Folder.removeEmpty();
 }
 
 bool isRecordingFolderName(const QString& name)
