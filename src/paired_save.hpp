@@ -2,7 +2,6 @@
 
 #include "protected_originals.hpp"
 #include "save_targets.hpp"
-#include "session_files.hpp"
 #include "workspace_document.hpp"
 
 #include <QHash>
@@ -143,79 +142,6 @@ NativeSaveResult writeNativeArchiveGroup(const QString& path,
                                          const std::atomic_bool* cancelled = nullptr,
                                          const PairedSaveObserver& observer = {},
                                          const SaveExpectation& expectation = {});
-
-/// Why writing only the Tracker file ended. Everything but Saved means that nothing was replaced.
-enum class TrackerSaveStatus : std::uint8_t
-{
-    Saved,
-    Cancelled,
-    Failed,   ///< For another reason, as for a full drive or an edit that Tracker files cannot hold: `diagnostic`.
-    Conflict, ///< The file is not as the session left it, or nobody was asked about it: `conflicts`.
-    Original, ///< This file was opened in this session, also if it is closed now. MoTrack never changes it.
-    /// Nobody can say that this is not such a file.
-    PossiblyOriginal,
-    SessionFile,    ///< A project of this session saves to this file, or did.
-    Protected,      ///< It is, or could be, the original of a damaged project that is open: `refusal`.
-    Damaged,        ///< The project, or a member of the group, has lost data (`hasDamage`).
-    Busy,           ///< Another save is writing to files with this name.
-    PendingRecovery ///< An interrupted paired save must be finished first.
-};
-
-struct TrackerSaveResult
-{
-    TrackerSaveStatus status = TrackerSaveStatus::Failed;
-    QString path;                               ///< The file itself, with links resolved. Empty if that failed.
-    QString diagnostic;                         ///< Not translated. Empty if it was saved.
-    std::vector<TargetConflict> conflicts = {}; ///< Pass it as consent if the user agrees to replace what was found.
-    std::optional<DestinationCheck> refusal = {};
-    /// After it was saved: the `.motrack` file with the same name beside it, if there is one. It was not read or changed.
-    /// It can be the project's own file, hold other work, or be newer.
-    QString nativeBeside;
-};
-
-struct TrackerSaveOptions
-{
-    std::vector<TargetConflict> consent = {}; ///< As in SaveExpectation.
-    /// The user has just chosen the name in a file dialog, which has asked about a file that is there. Without it, a file
-    /// that the session did not write is a conflict.
-    bool nameChosen = false;
-};
-
-/// Writes only the Tracker file, with the bytes that the pair would have, and replaces it in one step. There is no native
-/// companion and no recovery record. A document is written as .trk, and one from an archive as .trz. It changes no session,
-/// and `files` only remembers what was written.
-/// Worker only. `files` is asked before any work and again directly before the replacement. `cancelled` counts until then.
-/// The observer gets StandardPrepared and, directly after the replacement, StandardSaved. Then no file can begin to open
-/// (SessionFiles::replacing), so it must not wait for that, and not for protectOriginal either.
-[[nodiscard]] TrackerSaveResult writeTrackerFile(const QString& path,
-                                                 const WorkspaceDocument& document,
-                                                 const QString& mediaProjectPath,
-                                                 SessionFiles& files,
-                                                 const TrackerSaveOptions& options = {},
-                                                 const std::atomic_bool* cancelled = nullptr,
-                                                 const PairedSaveObserver& observer = {});
-/// The same for all members of a group, as one .trz.
-[[nodiscard]] TrackerSaveResult writeTrackerFile(const QString& path,
-                                                 const ArchiveGroup& group,
-                                                 SessionFiles& files,
-                                                 const TrackerSaveOptions& options = {},
-                                                 const std::atomic_bool* cancelled = nullptr,
-                                                 const PairedSaveObserver& observer = {});
-
-/// Export a standalone image archive copy under the same per-stem destination lock as paired saving.
-/// Refuses pending journals and file aliases; no session checkpoints or companion files are changed.
-/// Implemented by the image-package adapter, which depends on the project library.
-void writeTrackerImagePackageCopy(const QString& path,
-                                  const WorkspaceDocument& document,
-                                  const QString& mediaProjectPath,
-                                  const std::atomic_bool* cancelled = nullptr);
-
-/// Export an audited linked MOV archive copy under the same destination lock and recovery rules.
-/// Implemented by the media-package adapter; no companion or session save checkpoints are changed.
-void writeTrackerMoviePackageCopy(const QString& path,
-                                  const WorkspaceDocument& document,
-                                  const QString& mediaProjectPath,
-                                  const std::atomic_bool* cancelled = nullptr);
 
 /// Invoke a writer synchronously with its canonical physical destination while holding the sibling save lock.
 /// Refuses pending recovery records. The callback must finish its write before returning and must not

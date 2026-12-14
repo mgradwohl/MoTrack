@@ -1236,22 +1236,17 @@ TEST(TrackerArchiveWriter, LibarchiveWritersWorkInTheCThreadLocaleAndFlagNonAsci
 #endif
     QTemporaryDir temporary;
     ASSERT_TRUE(temporary.isValid());
-    const auto images = QString::fromUtf8("imágenes 😀");
-    ASSERT_TRUE(QDir(temporary.path()).mkdir(images));
-    auto xml = fileBytes(linkedImagesFixture());
-    xml.replace("images/frame", (images + "/frame").toUtf8());
-    const auto input = temporary.filePath(QString::fromUtf8("experimento é.trk"));
-    ASSERT_TRUE(writeFile(input, xml));
-    for (int frame = 0; frame < 4; ++frame)
+    const auto xml = fileBytes(linkedImagesFixture());
+    const std::array<QByteArray, 4> images{"images/frame0.png", "images/frame1.png", "images/frame2.png", "images/frame3.png"};
+    std::vector<motrack::test::ArchiveEntry> members{{.name = "experiment.trk", .bytes = xml}};
+    for (const auto& image : images)
     {
-        const auto name = "/frame" + QString::number(frame) + ".png";
-        ASSERT_TRUE(QFile::copy(linkedImagesFixture("images" + name), temporary.filePath(images + name)));
+        members.push_back({.name = image.constData(), .bytes = fileBytes(linkedImagesFixture(QString::fromUtf8(image)))});
     }
-    const auto document = motrack::importTrackerDocument(input);
 
-    // A portable media package and a native bundle around it, both written by libarchive.
+    // An archive with its images, and a native bundle around it, both written by libarchive.
     const auto package = temporary.filePath(QString::fromUtf8("paquete é 😀.trz"));
-    motrack::writeTrackerImagePackage(package, document, input);
+    ASSERT_TRUE(motrack::test::writeArchive(package, members));
     auto archive = std::make_shared<motrack::TrackerArchive>(motrack::TrackerArchive::open(package));
     ASSERT_EQ(archive->projects(), QStringList{"experiment.trk"});
     auto reopened = motrack::importTrackerDocument(archive->projectPath("experiment.trk"));

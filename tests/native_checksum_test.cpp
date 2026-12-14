@@ -481,8 +481,6 @@ TEST(NativeChecksum, AMismatchedFileIsProtectedAndCannotBeExported)
             };
             EXPECT_THROW(motrack::writeTrackerDocument(out("a.trk"), document, path), motrack::DamagedProjectExportError);
             EXPECT_THROW(motrack::writeTrackerArchiveDocument(out("a.trz"), document), motrack::DamagedProjectExportError);
-            EXPECT_THROW(motrack::writeTrackerImagePackage(out("b.trz"), document, path), motrack::DamagedProjectExportError);
-            EXPECT_THROW(motrack::writeTrackerMoviePackage(out("c.trz"), document, path), motrack::DamagedProjectExportError);
             const auto pair = motrack::writePairedDocuments(out("pair.trk"), document, path);
             EXPECT_EQ(pair.status, motrack::PairedSaveStatus::Failed);
             EXPECT_TRUE(pair.damaged);

@@ -123,15 +123,11 @@ enum class DestinationCheck : std::uint8_t
 /// - A copy of it is Different while the file itself is still in its place. Otherwise an archive that was saved without
 ///   edits, which has the same bytes, could never be saved again.
 /// - The identity alone only makes a file Unknown: file systems give the id of a deleted file to a new one.
-/// - `written` is the stamp of the file that the session put at `path`, if it did. With it, its own file is not taken for
-///   the original for one of these reasons. It still is if it is in the original's place.
 ///
 /// The answer for the file that counts most. The destination is read at most once for all of them, and no file after a
 /// Protected one is compared.
-[[nodiscard]] DestinationCheck checkOpenedFiles(const QString& path,
-                                                std::span<const ProtectedOriginal> opened,
-                                                const std::optional<LocalFileStamp>& written = std::nullopt,
-                                                const std::atomic_bool* cancelled = nullptr);
+[[nodiscard]] DestinationCheck
+checkOpenedFiles(const QString& path, std::span<const ProtectedOriginal> opened, const std::atomic_bool* cancelled = nullptr);
 
 namespace detail
 {

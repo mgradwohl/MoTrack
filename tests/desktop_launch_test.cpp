@@ -6,6 +6,7 @@
 #include "local_media_path.hpp"
 #include "main_window.hpp"
 #include "reduced_documents.hpp"
+#include "tabset_files.hpp"
 #include "tracker_tabset.hpp"
 #include "workspace_document.hpp"
 #include "workspace_input.hpp"
@@ -1023,9 +1024,9 @@ TEST(DesktopLaunch, ARequestedTabsetOpensItsFilesInPlaceBeforeTheNextRequestedFi
     const auto last = nativeCopy(folder, "last.motrack");
     const auto tabset = folder.filePath(QString::fromUtf8("set 測定.trk"));
     const auto directory = canonical(folder.path());
-    const std::vector<motrack::TabsetEntry> entries{motrack::tabsetEntry(canonical(listedA), directory),
-                                                    motrack::tabsetEntry(canonical(listedB), directory)};
-    ASSERT_TRUE(motrack::saveTrackerTabset(tabset, entries).has_value());
+    const std::vector<motrack::TabsetEntry> entries{motrack::test::tabsetEntry(canonical(listedA), directory),
+                                                    motrack::test::tabsetEntry(canonical(listedB), directory)};
+    ASSERT_TRUE(motrack::test::writeTabsetFile(tabset, entries));
     auto context = std::make_shared<motrack::WorkspaceContext>();
     motrack::WorkspaceWindow window(context);
     window.show();
@@ -1049,9 +1050,9 @@ QString writeTabset(const QDir& folder, const QString& name, const QStringList& 
     const auto path = folder.filePath(name);
     std::vector<motrack::TabsetEntry> entries;
     for (const auto& file : files)
-        entries.push_back(QFileInfo::exists(file) ? motrack::tabsetEntry(canonical(file), canonical(folder.path()))
+        entries.push_back(QFileInfo::exists(file) ? motrack::test::tabsetEntry(canonical(file), canonical(folder.path()))
                                                   : motrack::TabsetEntry{.absolute = std::nullopt, .relative = file.toStdString()});
-    EXPECT_TRUE(motrack::saveTrackerTabset(path, entries).has_value());
+    EXPECT_TRUE(motrack::test::writeTabsetFile(path, entries));
     return path;
 }
 

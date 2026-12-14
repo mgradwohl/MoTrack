@@ -1095,6 +1095,13 @@ TEST(TrackerArchive, ReadsUnicodeMembersInTheCLocaleAndRestoresCallerState)
     ASSERT_TRUE(notes.open(QIODevice::ReadOnly));
     EXPECT_FALSE(notes.readAll().isEmpty());
     EXPECT_EQ(uselocale(nullptr), callerLocale);
+    // The same where only the names of the projects are read, also for a project with such a name.
+    const QTemporaryDir temporary;
+    const auto path = temporary.filePath(QString::fromUtf8("paquete é 😀.trz"));
+    ASSERT_TRUE(motrack::test::writeStoredArchive(
+        path, {{.name = "支持/é.trk", .bytes = "<object/>"}, {.name = "vidéos/ñ.png", .bytes = "a"}}, true));
+    EXPECT_EQ(motrack::trackerArchiveProjectNames(path), QSet<QString>{QString::fromUtf8("支持/é.trk")});
+    EXPECT_EQ(uselocale(nullptr), callerLocale);
     EXPECT_EQ(globalLocale, std::setlocale(LC_CTYPE, nullptr));
     EXPECT_THROW(std::ignore = motrack::TrackerArchive::open(fixturePath("point-mass.trk")), motrack::ProjectError);
     EXPECT_EQ(uselocale(nullptr), callerLocale);

@@ -35,7 +35,7 @@ source tools/dev-env.sh
 cmake --workflow --preset dev
 ```
 
-The workflow runs the test groups one after another. After a build, `ctest --test-dir build/dev -j 6` runs six at a time. `motrack_tests` is split into groups by suite in `CMakeLists.txt`; a suite that no group names runs in `legacy_project`.
+The workflow runs the test groups one after another. After a build, `ctest --test-dir build/dev -j 6` runs six at a time. `motrack_tests` is split into groups by suite in `CMakeLists.txt`; a suite that no group names runs in `legacy_project`. Lists of source files, suites and test names in `CMakeLists.txt` have one entry per line, sorted, so that two branches that each add one rarely conflict.
 
 The checks report each tool's path and version against the pins, print how to fix anything missing or out of range, and then compile and link a Qt, FFmpeg and libarchive probe without fetching project dependencies. On Linux the probe also rejects a standard library other than GCC 14's libstdc++, and on macOS one other than Apple's libc++. Pass `-ToolsOnly` or `--tools-only` to skip the probe.
 
@@ -227,7 +227,7 @@ open/save flows, which left `workspace` too close to its budget; `workspace_savi
 runs `NonAsciiRoundTrip.*` and `WorkspaceLocale.*`, `desktop_launch` runs `DesktopLaunch.*` (which also starts the
 real `motrack` executable), `menu_open` runs the `MenuOpen.*` cases that choose files through the real File menu
 dialogs, `track_ui` runs the `TrackUi.*` cases of the track list and its selection, `save_conflicts`,
-`save_conflict_pairs`, `save_conflict_recovery` and `save_conflict_question` partition `SaveConflict*.*`, `tracker_only_save` runs `TrackerOnlySave.*`, and the two session groups
+`save_conflict_pairs`, `save_conflict_recovery` and `save_conflict_question` partition `SaveConflict*.*`, `session_files` runs `SessionFilesCheck.*`, and the two session groups
 partition `DocumentSession.*`.
 `document_session_journals` includes names matching `*Journal*`; `document_session` uses the complementary
 negative filter. Every current or future session case therefore runs exactly once. Each group retains

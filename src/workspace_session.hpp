@@ -1,6 +1,7 @@
 #pragma once
 
 #include "archive_group_session.hpp"
+#include "session_files.hpp"
 
 #include <array>
 #include <atomic>
@@ -65,16 +66,6 @@ struct WorkspaceSaveRequest
     bool nameChosen = false; ///< The user has just chosen the name in a file dialog (SaveExpectation::nameChosen).
 };
 
-/// For writing only a Tracker file (writeWorkspaceTracker). It is no WorkspaceSaveRequest, because its result must not
-/// complete a save of the project.
-struct WorkspaceTrackerRequest
-{
-    WorkspaceOperation operation;
-    std::variant<WorkspaceDocumentSnapshot, ArchiveGroupSession::SaveRequest> snapshot;
-    std::shared_ptr<SessionFiles> files; ///< Shared with the session, so that the writer sees what is opened meanwhile.
-    TrackerSaveOptions options = {};
-};
-
 struct WorkspaceRecoveryRequest
 {
     WorkspaceOperation operation;
@@ -113,7 +104,7 @@ class WorkspaceSession
     /// **Then the references are no paths.** The pointer changes when the media must be opened again in another file.
     [[nodiscard]] std::shared_ptr<const StoredDocumentMedia> storedMedia(QUuid document) const;
 
-    /// A file that was opened but is no source, as a tabset: the Tracker writer does not replace it until this session
+    /// A file that was opened but is no source, as a tabset: no version-8 save replaces it until this session
     /// ends. WorkspaceContext does this already for a tabset that it opens, with the state that its worker read; then this
     /// changes nothing. Otherwise it only keeps the name, so a file that is moved away is not recognized. Neither function
     /// asks the file system or waits for it, so both are safe on the GUI thread, also for a network drive.
@@ -196,13 +187,6 @@ class WorkspaceSession
     /// including failed/cancelled work, so its source cannot be destroyed while a write is outstanding.
     /// `consent`: the `conflicts` of the save that this one repeats, after the user agreed to replace those files.
     [[nodiscard]] std::optional<WorkspaceSaveRequest> beginSave(QUuid document, std::vector<TargetConflict> consent = {});
-    /// The same for writing only a Tracker file, as a copy: the project keeps its paths, its changes and its saved state,
-    /// whatever the result is. It counts as one of the two pending operations. The session remembers the file, so that
-    /// any of its projects can replace it later if nobody else changed it.
-    [[nodiscard]] std::optional<WorkspaceTrackerRequest> beginTrackerSave(QUuid document, TrackerSaveOptions options = {});
-    /// Ends the operation, after any result. False if it is not pending here, as after the session was replaced: then the
-    /// result does not belong to a project that is open.
-    [[nodiscard]] bool completeTrackerSave(const WorkspaceTrackerRequest& request);
     [[nodiscard]] std::optional<WorkspaceRecoveryRequest> beginRecovery(QUuid document);
     [[nodiscard]] SaveOutcome completeSave(const WorkspaceSaveRequest& request, const QString& destination, const NativeSaveResult& result);
     [[nodiscard]] SaveOutcome completePairedSave(const WorkspaceSaveRequest& request, const PairedSaveResult& result);
@@ -241,7 +225,6 @@ class WorkspaceSession
     {
         Save,
         Recovery,
-        TrackerFile,
         Set, ///< A save of a set. Its `WorkspaceOperation::source` is the set.
         SetCopy
     };
@@ -282,9 +265,6 @@ class WorkspaceSession
 writeWorkspaceNative(const WorkspaceSaveRequest& request, const QString& path, const PairedSaveObserver& observer = {});
 [[nodiscard]] PairedSaveResult
 writeWorkspacePair(const WorkspaceSaveRequest& request, const QString& path, const PairedSaveObserver& observer = {});
-/// Writes only the Tracker file (writeTrackerFile): .trk for a document, .trz for a document from an archive or a group.
-[[nodiscard]] TrackerSaveResult
-writeWorkspaceTracker(const WorkspaceTrackerRequest& request, const QString& path, const PairedSaveObserver& observer = {});
 [[nodiscard]] PairedSaveResult recoverWorkspacePair(const WorkspaceRecoveryRequest& request, const PairedSaveObserver& observer = {});
 
 } // namespace motrack

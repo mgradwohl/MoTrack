@@ -3,7 +3,9 @@
 #include "archive_fixture.hpp"
 #include "filesystem_path.hpp"
 #include "legacy_project.hpp"
+#include "local_media_path.hpp"
 #include "osp_layout.hpp"
+#include "tabset_files.hpp"
 #include "tracker_archive.hpp"
 
 #include <QDir>
@@ -41,18 +43,9 @@ void writeFile(const QString& path, std::string_view bytes)
     ASSERT_EQ(file.write(bytes.data(), static_cast<qint64>(bytes.size())), static_cast<qint64>(bytes.size()));
 }
 
-std::string readFile(const QString& path)
-{
-    QFile file(path);
-    EXPECT_TRUE(file.open(QIODevice::ReadOnly));
-    return file.readAll().toStdString();
-}
-
 void writeTabset(const QString& path, const std::vector<TabsetEntry>& entries)
 {
-    const auto xml = motrack::writeTrackerTabset(entries);
-    ASSERT_TRUE(xml.has_value()) << xml.error();
-    writeFile(path, *xml);
+    writeFile(path, motrack::test::tabsetXml(entries));
 }
 
 TabsetEntry relativeEntry(std::string relative)
@@ -103,18 +96,15 @@ std::string replaced(std::string text, std::string_view from, std::string_view t
     return text;
 }
 
-TEST(TrackerTabset, WritesOspXmlControlLayout)
+TEST(TrackerTabset, ReadsOspXmlControlLayout)
 {
     const std::vector<TabsetEntry> entries{
         {.absolute = "/data/run 1/ball.trk", .relative = "run 1/ball.trk"},
         {.absolute = "/data/R&D/cart's.trz", .relative = "R&D/cart's.trz"},
         relativeEntry("video.mov"),
     };
-    const auto xml = motrack::writeTrackerTabset(entries);
-    ASSERT_TRUE(xml.has_value()) << xml.error();
     // XMLControlElement.toString, which Tracker writes without a final line break.
-    EXPECT_EQ(*xml,
-              R"(<?xml version="1.0" encoding="UTF-8"?>
+    const std::string xml = R"(<?xml version="1.0" encoding="UTF-8"?>
 <object class="org.opensourcephysics.cabrillo.tracker.TFrame">
     <property name="tabs" type="array" class="[[Ljava.lang.String;">
         <property name="[0]" type="array" class="[Ljava.lang.String;">
@@ -129,15 +119,27 @@ TEST(TrackerTabset, WritesOspXmlControlLayout)
             <property name="[1]" type="string">video.mov</property>
         </property>
     </property>
-</object>)");
-    EXPECT_EQ(entriesOf(*xml), entries);
-    EXPECT_TRUE(motrack::isTrackerTabset(*xml));
+</object>)";
+    EXPECT_EQ(entriesOf(xml), entries);
+    EXPECT_TRUE(motrack::isTrackerTabset(xml));
     EXPECT_FALSE(motrack::isTrackerTabset(PANEL));
     EXPECT_FALSE(motrack::isTrackerTabset("<object"));
+    EXPECT_EQ(motrack::test::tabsetXml(entries), xml); // The other tests read this layout too.
+
+    // Tracker writes a frame without saveable tabs as a self-closing tabs array.
+    const std::string none = R"(<?xml version="1.0" encoding="UTF-8"?>
+<object class="org.opensourcephysics.cabrillo.tracker.TFrame">
+    <property name="tabs" type="array" class="[[Ljava.lang.String;"/>
+</object>)";
+    EXPECT_TRUE(entriesOf(none).empty());
+    EXPECT_EQ(motrack::test::tabsetXml({}), none);
+    // An absolute path may be empty, which is not the same as a missing one.
+    const std::vector<TabsetEntry> blank{{.absolute = "", .relative = "a.trk"}};
+    EXPECT_EQ(entriesOf(motrack::test::tabsetXml(blank)), blank);
 }
 
 // Deliberately lenient: OSP sizes an array from its last element, so Tracker cannot load out-of-order indices,
-// but MoTrack accepts any unique dense order. MoTrack always writes indices in ascending order.
+// but MoTrack accepts any unique dense order.
 TEST(TrackerTabset, ParsesIndicesInAnyOrderUnicodeAndIgnoresUnknownProperties)
 {
     const auto xml = std::string(R"(<?xml version="1.0" encoding="UTF-8"?>
@@ -156,20 +158,17 @@ TEST(TrackerTabset, ParsesIndicesInAnyOrderUnicodeAndIgnoresUnknownProperties)
                      "\xC3\xA9t\xC3\xA9.trk" + R"(</property>
         </property>
     </property>
+    <property name="after" type="string">also unused</property>
 </object>)";
     const auto parsed = motrack::parseTrackerTabset(xml);
     ASSERT_TRUE(parsed.has_value()) << parsed.error();
     ASSERT_EQ(parsed->entries.size(), 2U);
     EXPECT_EQ(parsed->entries[0].relative, "\xC3\xA9t\xC3\xA9.trk");
     EXPECT_EQ(parsed->entries[1], (TabsetEntry{.absolute = "/x/b.trk", .relative = "b.trk"}));
-    EXPECT_FALSE(parsed->ordered);
-    EXPECT_FALSE(parsed->nodes[1].ordered);
-    EXPECT_TRUE(parsed->nodes[0].ordered);
 
     const auto empty = motrack::parseTrackerTabset(std::string(TFRAME_OPEN).replace(TFRAME_OPEN.size() - 1, 1, "/>"));
     ASSERT_TRUE(empty.has_value()) << empty.error();
     EXPECT_TRUE(empty->entries.empty());
-    EXPECT_FALSE(empty->tabs);
 }
 
 TEST(TrackerTabset, ReadsTabsetsAsTrackersLineReaderDoes)
@@ -208,7 +207,9 @@ TEST(TrackerTabset, ReadsTabsetsAsTrackersLineReaderDoes)
     ASSERT_TRUE(unbased.has_value()) << unbased.error();
     EXPECT_FALSE(unbased->basepath);
     // CRLF, as Tracker writes on Windows.
-    EXPECT_EQ(entriesOf(std::string(TRACKER_WRITTEN)).size(), 2U);
+    EXPECT_EQ(
+        entriesOf(std::string(TRACKER_WRITTEN)),
+        (std::vector<TabsetEntry>{{.absolute = "C:/old/a.trk", .relative = "a.trk"}, {.absolute = "C:/old/b.trz", .relative = "b.trz"}}));
 
     // Unreadable XML is reported as Tracker import reports it.
     const auto windows1252 = motrack::parseTrackerTabset(document("", entry("caf\xE9.trk")));
@@ -266,203 +267,6 @@ TEST(TrackerTabset, RejectsMalformedOrUnsupportedStructure)
         many += entry(std::to_string(index), relative);
     EXPECT_FALSE(motrack::parseTrackerTabset(matrix(many)).has_value());
     EXPECT_FALSE(motrack::parseTrackerTabset(std::string(motrack::MAX_TRACKER_XML_BYTES + 1, ' ')).has_value());
-
-    EXPECT_FALSE(motrack::writeTrackerTabset(std::vector{relativeEntry("a]]>b.trk")}).has_value());
-    EXPECT_FALSE(motrack::writeTrackerTabset(std::vector{TabsetEntry{.absolute = "/a]]>", .relative = "a.trk"}}).has_value());
-    EXPECT_FALSE(motrack::writeTrackerTabset(std::vector{relativeEntry("")}).has_value());
-    EXPECT_FALSE(motrack::writeTrackerTabset(std::vector{relativeEntry("a\nb.trk")}).has_value());
-    EXPECT_FALSE(motrack::writeTrackerTabset(std::vector{relativeEntry("<![CDATA[a.trk")}).has_value());
-    EXPECT_FALSE(motrack::writeTrackerTabset(std::vector(motrack::MAX_TABSET_ENTRIES + 1, relativeEntry("a.trk"))).has_value());
-}
-
-TEST(TrackerTabset, SavingEditsOnlyTheChangedEntriesAndLeavesAnUnchangedSetByteForByte)
-{
-    const std::string original(TRACKER_WRITTEN);
-    const auto parsed = motrack::parseTrackerTabset(original);
-    ASSERT_TRUE(parsed.has_value()) << parsed.error();
-    const auto render = [&](const std::vector<TabsetEntry>& entries)
-    {
-        auto rendered = motrack::renderTrackerTabset(*parsed, entries);
-        EXPECT_TRUE(rendered.has_value()) << (rendered ? std::string{} : rendered.error());
-        if (rendered)
-            EXPECT_EQ(entriesOf(*rendered), entries);
-        return rendered.value_or(std::string{});
-    };
-    const auto a = parsed->entries[0];
-    const auto b = parsed->entries[1];
-    const TabsetEntry c{.absolute = "D:/new/R&D.mov", .relative = "../new/R&D.mov"};
-
-    EXPECT_EQ(render(parsed->entries), original);
-    // A changed entry has only its paths replaced, with CDATA where XML.requiresCDATA asks for it.
-    EXPECT_EQ(render({a, c}),
-              replaced(replaced(original, "C:/old/b.trz", "<![CDATA[D:/new/R&D.mov]]>"), ">b.trz<", "><![CDATA[../new/R&D.mov]]><"));
-    EXPECT_EQ(render({{.absolute = std::nullopt, .relative = a.relative}, b}),
-              replaced(original, "            <property name=\"[0]\" type=\"string\">C:/old/a.trk</property>\r\n", ""));
-    EXPECT_EQ(render({b}),
-              replaced(original,
-                       "        <property name=\"[0]\" type=\"array\" class=\"[Ljava.lang.String;\">\r\n"
-                       "            <property name=\"[0]\" type=\"string\">C:/old/a.trk</property>\r\n"
-                       "            <property name=\"[1]\" type=\"string\">a.trk</property>\r\n"
-                       "        </property>\r\n"
-                       "        <property name=\"[1]\" type=\"array\" class=\"[Ljava.lang.String;\">\r\n"
-                       "            <property name=\"[0]\" type=\"string\">C:/old/b.trz</property>\r\n"
-                       "            <property name=\"[1]\" type=\"string\">b.trz</property>\r\n",
-                       "        <property name=\"[0]\" type=\"array\" class=\"[Ljava.lang.String;\">\r\n"
-                       "            <property name=\"[0]\" type=\"string\">C:/old/b.trz</property>\r\n"
-                       "            <property name=\"[1]\" type=\"string\">b.trz</property>\r\n"));
-    // A new entry follows the others in OSP's layout and the file's own line breaks.
-    EXPECT_EQ(render({a, b, relativeEntry("c.mov")}),
-              replaced(original,
-                       "    </property>\r\n</object>",
-                       "        <property name=\"[2]\" type=\"array\" class=\"[Ljava.lang.String;\">\r\n"
-                       "            <property name=\"[1]\" type=\"string\">c.mov</property>\r\n"
-                       "        </property>\r\n"
-                       "    </property>\r\n</object>"));
-
-    // Entries without an absolute path receive one before their relative path.
-    const auto relativeOnly = motrack::writeTrackerTabset(std::vector{relativeEntry("a.trk")});
-    ASSERT_TRUE(relativeOnly.has_value());
-    const auto bare = motrack::parseTrackerTabset(*relativeOnly);
-    ASSERT_TRUE(bare.has_value());
-    const auto withAbsolute = motrack::renderTrackerTabset(*bare, std::vector{a});
-    ASSERT_TRUE(withAbsolute.has_value()) << withAbsolute.error();
-    EXPECT_EQ(*withAbsolute, motrack::writeTrackerTabset(std::vector{a}).value());
-
-    // Paths OSP cannot read back are refused as for a new tabset, here by the entry check and by the renderer.
-    EXPECT_FALSE(motrack::renderTrackerTabset(*parsed, std::vector{relativeEntry("a]]>.trk")}).has_value());
-    const auto refused = motrack::renderTrackerTabset(*parsed, std::vector{a, relativeEntry("<![CDATA[b.trz")});
-    ASSERT_FALSE(refused.has_value());
-    EXPECT_TRUE(refused.error().starts_with("Could not write the tabset:")) << refused.error();
-    EXPECT_FALSE(motrack::renderTrackerTabset(motrack::TrackerTabset{}, std::vector{a}).has_value());
-}
-
-TEST(TrackerTabset, SavingAddsMissingTabsAndRewritesOrderTrackerCannotRead)
-{
-    // An empty, self-closing TFrame receives a tabs array.
-    const auto empty = motrack::parseTrackerTabset(std::string(TFRAME_OPEN).replace(TFRAME_OPEN.size() - 1, 1, "/>"));
-    ASSERT_TRUE(empty.has_value());
-    const std::vector<TabsetEntry> entries{relativeEntry("a.trk"), {.absolute = "/x/b.trk", .relative = "b.trk"}};
-    const auto filled = motrack::renderTrackerTabset(*empty, entries);
-    ASSERT_TRUE(filled.has_value()) << filled.error();
-    EXPECT_EQ(entriesOf(*filled), entries);
-
-    const auto reversed = std::string(R"(<?xml version="1.0" encoding="UTF-8"?>
-<object class="org.opensourcephysics.cabrillo.tracker.TFrame">
-    <property name="tabs" type="array" class="[[Ljava.lang.String;">
-        <property name="[1]" type="array" class="[Ljava.lang.String;">
-            <property name="[1]" type="string">b.trk</property>
-        </property>
-        <property name="[0]" type="array" class="[Ljava.lang.String;">
-            <property name="[1]" type="string">a.trk</property>
-            <property name="[0]" type="string">/x/a.trk</property>
-        </property>
-    </property>
-    <property name="after" type="string">kept</property>
-</object>)");
-    const auto parsed = motrack::parseTrackerTabset(reversed);
-    ASSERT_TRUE(parsed.has_value()) << parsed.error();
-    // Unedited, the file is kept as it was read.
-    EXPECT_EQ(motrack::renderTrackerTabset(*parsed, parsed->entries).value(), reversed);
-    // Edited, Tracker's reading order is restored; the other property is untouched.
-    const std::vector<TabsetEntry> edited{parsed->entries[0], relativeEntry("c.trk")};
-    const auto rewritten = motrack::renderTrackerTabset(*parsed, edited);
-    ASSERT_TRUE(rewritten.has_value()) << rewritten.error();
-    const auto reread = motrack::parseTrackerTabset(*rewritten);
-    ASSERT_TRUE(reread.has_value()) << reread.error();
-    EXPECT_EQ(reread->entries, edited);
-    EXPECT_TRUE(reread->ordered);
-    EXPECT_TRUE(rewritten->ends_with("    <property name=\"after\" type=\"string\">kept</property>\n</object>")) << *rewritten;
-
-    // An entry whose own paths are out of order is rewritten in order when it changes.
-    auto inner = reversed;
-    inner.replace(inner.find("[1]\" type=\"array"), 3, "[9]");
-    inner = replaced(inner,
-                     "        <property name=\"[9]\" type=\"array\" class=\"[Ljava.lang.String;\">\n"
-                     "            <property name=\"[1]\" type=\"string\">b.trk</property>\n"
-                     "        </property>\n",
-                     "");
-    const auto single = motrack::parseTrackerTabset(inner);
-    ASSERT_TRUE(single.has_value()) << single.error();
-    ASSERT_TRUE(single->ordered);
-    ASSERT_FALSE(single->nodes[0].ordered);
-    const auto moved = std::vector{TabsetEntry{.absolute = "/y/a.trk", .relative = "a.trk"}};
-    const auto edit = motrack::renderTrackerTabset(*single, moved);
-    ASSERT_TRUE(edit.has_value()) << edit.error();
-    const auto again = motrack::parseTrackerTabset(*edit);
-    ASSERT_TRUE(again.has_value()) << again.error();
-    EXPECT_EQ(again->entries, moved);
-    EXPECT_TRUE(again->nodes[0].ordered);
-    // Any edit also rewrites an unchanged entry Tracker cannot read, since Tracker would refuse the whole tabset.
-    const auto appended = motrack::renderTrackerTabset(*single, std::vector{single->entries[0], relativeEntry("c.trk")});
-    ASSERT_TRUE(appended.has_value()) << appended.error();
-    const auto repaired = motrack::parseTrackerTabset(*appended);
-    ASSERT_TRUE(repaired.has_value()) << repaired.error();
-    EXPECT_EQ(repaired->entries, (std::vector{single->entries[0], relativeEntry("c.trk")}));
-    EXPECT_TRUE(repaired->nodes[0].ordered);
-
-    // Tracker writes a frame without saveable tabs as a self-closing tabs array, which receives the entries.
-    const std::string closed = R"(<?xml version="1.0" encoding="UTF-8"?>
-<object class="org.opensourcephysics.cabrillo.tracker.TFrame">
-    <property name="tabs" type="array" class="[[Ljava.lang.String;"/>
-</object>)";
-    const auto none = motrack::parseTrackerTabset(closed);
-    ASSERT_TRUE(none.has_value()) << none.error();
-    ASSERT_TRUE(none->tabs);
-    EXPECT_EQ(motrack::renderTrackerTabset(*none, std::vector<TabsetEntry>{}).value(), closed);
-    const auto opened = motrack::renderTrackerTabset(*none, entries);
-    ASSERT_TRUE(opened.has_value()) << opened.error();
-    EXPECT_EQ(entriesOf(*opened), entries);
-    EXPECT_TRUE(opened->starts_with(closed.substr(0, closed.find("    <property name=\"tabs\""))));
-
-    // An entry kept as it was read need not meet the rules for new paths, here an empty absolute path.
-    const auto blank = replaced(
-        *motrack::writeTrackerTabset(std::vector{TabsetEntry{.absolute = "x", .relative = "a.trk"}}), ">x</property>", "></property>");
-    const auto kept = motrack::parseTrackerTabset(blank);
-    ASSERT_TRUE(kept.has_value()) << kept.error();
-    ASSERT_EQ(kept->entries.front().absolute, "");
-    EXPECT_EQ(motrack::renderTrackerTabset(*kept, kept->entries).value(), blank);
-    const auto extended = motrack::renderTrackerTabset(*kept, std::vector{kept->entries.front(), relativeEntry("b.trk")});
-    ASSERT_TRUE(extended.has_value()) << extended.error();
-    EXPECT_EQ(entriesOf(*extended), (std::vector{kept->entries.front(), relativeEntry("b.trk")}));
-    EXPECT_FALSE(motrack::writeTrackerTabset(kept->entries).has_value());
-}
-
-TEST(TrackerTabset, ComputesTrackerRelativePaths)
-{
-#ifdef Q_OS_WIN
-    const QString root = "C:";
-#else
-    const QString root;
-#endif
-    const auto path = [&](const char* suffix)
-    {
-        return root + suffix;
-    };
-    EXPECT_EQ(motrack::tabsetRelativePath(path("/data/set/a.trk"), path("/data/set")), "a.trk");
-    EXPECT_EQ(motrack::tabsetRelativePath(path("/data/set/sub/a.trk"), path("/data/set/")), "sub/a.trk");
-    EXPECT_EQ(motrack::tabsetRelativePath(path("/data/other/a.trk"), path("/data/set")), "../other/a.trk");
-    EXPECT_EQ(motrack::tabsetRelativePath(path("/a/x.trk"), path("/a/1/2/3/4/5")), "../../../../../x.trk");
-    // OSP stops after five parent levels and stores the absolute path.
-    EXPECT_EQ(motrack::tabsetRelativePath(path("/a/x.trk"), path("/a/1/2/3/4/5/6")), path("/a/x.trk"));
-    // OSP's String.startsWith treats /data/a as an ancestor of /data/ab; MoTrack requires a component boundary.
-    EXPECT_EQ(motrack::tabsetRelativePath(path("/data/ab/x.trk"), path("/data/a")), "../ab/x.trk");
-    EXPECT_EQ(motrack::tabsetRelativePath("relative/x.trk", path("/data")), "relative/x.trk");
-#ifdef Q_OS_WIN
-    // A Windows drive is a usable common ancestor in OSP's climb; another drive is not.
-    EXPECT_EQ(motrack::tabsetRelativePath("C:/a/b.trk", "C:/x"), "../a/b.trk");
-    EXPECT_EQ(motrack::tabsetRelativePath("D:/a/b.trk", "C:/x"), "D:/a/b.trk");
-    EXPECT_EQ(motrack::tabsetRelativePath("c:\\Data\\Set\\A.trk", "C:/data/set"), "A.trk");
-    EXPECT_EQ(motrack::tabsetRelativePath("//server/share/a/b.trk", "//server/share/c"), "../a/b.trk");
-    EXPECT_EQ(motrack::tabsetRelativePath("//server/other/b.trk", "//server/share/c"), "//server/other/b.trk");
-#else
-    // OSP never climbs through the POSIX root.
-    EXPECT_EQ(motrack::tabsetRelativePath("/a/b.trk", "/x"), "/a/b.trk");
-    // Case differs on POSIX, so only the root is shared and the absolute path is stored.
-    EXPECT_EQ(motrack::tabsetRelativePath("/Data/Set/A.trk", "/data/set"), "/Data/Set/A.trk");
-#endif
-    const auto entry = motrack::tabsetEntry(path("/data/set/a.trk"), path("/data/set"));
-    EXPECT_EQ(entry.absolute, path("/data/set/a.trk").toStdString());
-    EXPECT_EQ(entry.relative, "a.trk");
 }
 
 TEST(TrackerTabset, ResolvesInTrackerOrder)
@@ -555,9 +359,7 @@ TEST(TrackerTabset, ResolvesAgainstASavedBasepathFirst)
     writeFile(base + "/set/a.trk", PANEL);
     writeFile(base + "/elsewhere/a.trk", PANEL);
     writeFile(base + "/set/b.trk", PANEL);
-    const auto xml = motrack::writeTrackerTabset(std::vector{relativeEntry("a.trk"), relativeEntry("b.trk")});
-    ASSERT_TRUE(xml.has_value());
-    const auto withBase = replaced(*xml,
+    const auto withBase = replaced(motrack::test::tabsetXml({relativeEntry("a.trk"), relativeEntry("b.trk")}),
                                    "    <property name=\"tabs\"",
                                    std::format("    <property name=\"basepath\" type=\"string\">{}</property>\n    <property name=\"tabs\"",
                                                QDir(base).filePath("elsewhere").toStdString()));
@@ -618,206 +420,29 @@ TEST(TrackerTabset, ExpansionFailuresThrowOnlyForTheRequestedTabset)
     EXPECT_FALSE(motrack::isTrackerTabsetFile(base + "/missing.trk"));
 }
 
-TEST(TrackerTabset, DropsAClosedFilesEntryOnlyWhileItsFileKeepsBothItsNameAndItsIdentity)
+TEST(TrackerTabset, NamesAFileByItsIdentityAndAMissingFileByItsName)
 {
     QTemporaryDir directory;
     ASSERT_TRUE(directory.isValid());
     const auto base = canonical(directory.path());
+    const auto missing = base + "/Missing.trk";
+#ifdef Q_OS_WIN
+    EXPECT_EQ(motrack::tabsetIdentityKey(missing), missing.toCaseFolded());
+#else
+    EXPECT_EQ(motrack::tabsetIdentityKey(missing), missing);
+#endif
     writeFile(base + "/a.trk", PANEL);
     writeFile(base + "/b.trk", PANEL);
-    const auto a = canonical(base + "/a.trk");
-    const auto b = canonical(base + "/b.trk");
-    const auto set = base + "/set.trk";
-    const std::vector<TabsetEntry> saved{relativeEntry("a.trk"), relativeEntry("b.trk")};
-    writeTabset(set, saved);
-    const auto existing = motrack::readTrackerTabset(set);
-    ASSERT_TRUE(existing.has_value()) << existing.error();
-    // The keys the window takes when the user closes a.trk.
-    const auto closedA = motrack::tabsetFileKeys(a);
-    const auto keysOfB = motrack::tabsetFileKeys(b);
-    if (!closedA.identity || !keysOfB.identity)
+    const auto a = motrack::tabsetIdentityKey(base + "/a.trk");
+    EXPECT_EQ(motrack::tabsetIdentityKey(base + "/a.trk"), a);
+    EXPECT_NE(motrack::tabsetIdentityKey(base + "/b.trk"), a);
+    if (!motrack::localFileIdentity(base + "/a.trk"))
         GTEST_SKIP() << "This file system answers no file ids.";
-    motrack::TabsetChanges changes;
-    const auto save = [&](const motrack::TabsetFileKeys& closed)
-    {
-        changes = {};
-        return motrack::tabsetEntries(std::vector<QString>{}, set, {}, &*existing, std::vector{closed}, &changes);
-    };
-    // The closed file, unchanged, leaves the set.
-    EXPECT_EQ(save(closedA), std::vector{saved[1]});
-    EXPECT_EQ(changes.closed, std::vector{saved[0]});
-    // Any disagreement keeps the entry: a name alone does not match a file that has an id now.
-    EXPECT_EQ(save({.name = closedA.name}), saved);
-    EXPECT_TRUE(changes.closed.empty());
-    // Saved over by renaming a new file into place, as atomic saves do, the closed file has another id. Whether the
-    // user meant to drop the new file is not known, so its entry stays.
-    writeFile(base + "/replacement.trk", PANEL);
+    // Another file that was renamed into its place, as atomic saves do, is another file.
     std::error_code error;
-    std::filesystem::rename(motrack::toFilesystemPath(base + "/replacement.trk"), motrack::toFilesystemPath(a), error);
+    std::filesystem::rename(motrack::toFilesystemPath(base + "/b.trk"), motrack::toFilesystemPath(base + "/a.trk"), error);
     ASSERT_FALSE(error) << error.message();
-    const auto replaced = motrack::tabsetFileKeys(a);
-    ASSERT_EQ(replaced.name, closedA.name);
-    ASSERT_NE(replaced.identity, closedA.identity);
-    EXPECT_EQ(save(closedA), saved);
-    EXPECT_TRUE(changes.closed.empty());
-    EXPECT_EQ(changes.unopened, saved);
-    // Deleted, the closed file's id can be given to a later file. That file keeps its entry: only an identity taken
-    // with the same name drops one.
-    ASSERT_TRUE(QFile::remove(a));
-    EXPECT_EQ(save({.name = closedA.name, .identity = keysOfB.identity}), saved);
-    EXPECT_TRUE(changes.closed.empty());
-    EXPECT_EQ(changes.unopened, saved);
-}
-
-TEST(TrackerTabset, KeepsEntriesThatStillNameTheirFiles)
-{
-    QTemporaryDir directory;
-    ASSERT_TRUE(directory.isValid());
-    // Canonical, so that relative paths compare equal where the temporary folder is a link (macOS /var).
-    const auto base = canonical(directory.path());
-    writeFile(base + "/a.trk", PANEL);
-    writeFile(base + "/b.trz", "not inspected");
-    writeFile(base + "/c.mov", "not inspected");
-    const auto a = canonical(base + "/a.trk");
-    const auto b = canonical(base + "/b.trz");
-    const auto c = canonical(base + "/c.mov");
-    const auto set = base + "/set.trk";
-    // As Tracker writes it: stale absolute paths from before the folder moved, and the archive once per tab.
-    const std::vector<TabsetEntry> saved{
-        {.absolute = "/moved/a.trk", .relative = "a.trk"},
-        {.absolute = "/moved/b.trz", .relative = "b.trz"},
-        {.absolute = "/moved/b.trz", .relative = "b.trz"},
-    };
-    writeTabset(set, saved);
-    const auto bytes = readFile(set);
-    const auto existing = motrack::readTrackerTabset(set);
-    ASSERT_TRUE(existing.has_value()) << existing.error();
-    const auto entries = [&](std::vector<QString> files)
-    {
-        return motrack::tabsetEntries(files, set, {}, &*existing);
-    };
-
-    // Saving the same files changes nothing, byte for byte.
-    EXPECT_EQ(entries({a, b}), saved);
-    ASSERT_TRUE(motrack::saveTrackerTabset(set, entries({a, b}), &*existing).has_value());
-    EXPECT_EQ(readFile(set), bytes);
-    // Reordered and added files keep the existing entries they still match; new entries follow.
-    EXPECT_EQ(entries({b, a}), (std::vector{saved[1], saved[2], saved[0]}));
-    EXPECT_EQ(entries({a, b, c}), (std::vector{saved[0], saved[1], saved[2], motrack::tabsetEntry(c, base)}));
-    EXPECT_EQ(entries({c, a, b}), (std::vector{motrack::tabsetEntry(c, base), saved[0], saved[1], saved[2]}));
-    // A file that is not listed keeps its entry unless the user closed it; either way the change is reported.
-    motrack::TabsetChanges changes;
-    EXPECT_EQ(motrack::tabsetEntries(std::vector{b}, set, {}, &*existing, {}, &changes), saved);
-    EXPECT_EQ(changes.unopened, std::vector{saved[0]});
-    EXPECT_TRUE(changes.closed.empty() && changes.repeated.empty());
-    const auto closed = std::vector{motrack::tabsetFileKeys(a)};
-    changes = {};
-    EXPECT_EQ(motrack::tabsetEntries(std::vector{b}, set, {}, &*existing, closed, &changes), (std::vector{saved[1], saved[2]}));
-    EXPECT_EQ(changes.closed, std::vector{saved[0]});
-    EXPECT_TRUE(changes.unopened.empty() && changes.repeated.empty());
-    // Without an existing tabset every entry is new.
-    EXPECT_EQ(motrack::tabsetEntries(std::vector{a}, set, {}), std::vector{motrack::tabsetEntry(a, base)});
-    // An entry naming no file stays where it is, with new entries after it.
-    writeTabset(set, {saved[0], relativeEntry("gone.trk"), saved[1]});
-    const auto withMissing = motrack::readTrackerTabset(set);
-    ASSERT_TRUE(withMissing.has_value()) << withMissing.error();
-    changes = {};
-    EXPECT_EQ(motrack::tabsetEntries(std::vector{a, c, b}, set, {}, &*withMissing, {}, &changes),
-              (std::vector{saved[0], relativeEntry("gone.trk"), motrack::tabsetEntry(c, base), saved[1]}));
-    EXPECT_EQ(changes.unopened, std::vector{relativeEntry("gone.trk")});
-    // MoTrack opens each file once, so a repeat that does not follow the file's entry is dropped, and reported.
-    writeTabset(set, {saved[0], saved[1], saved[0]});
-    const auto repeated = motrack::readTrackerTabset(set);
-    ASSERT_TRUE(repeated.has_value()) << repeated.error();
-    changes = {};
-    EXPECT_EQ(motrack::tabsetEntries(std::vector{a, b}, set, {}, &*repeated, {}, &changes), (std::vector{saved[0], saved[1]}));
-    EXPECT_EQ(changes.repeated, std::vector{saved[0]});
-    // After the tabset moves alone, an entry whose relative path no longer finds its file is rewritten.
-    writeFile(base + "/sets/moved.trk",
-              motrack::writeTrackerTabset(std::vector{TabsetEntry{.absolute = a.toStdString(), .relative = "a.trk"}}).value());
-    const auto alone = motrack::readTrackerTabset(base + "/sets/moved.trk");
-    ASSERT_TRUE(alone.has_value()) << alone.error();
-    EXPECT_EQ(motrack::tabsetEntries(std::vector{a}, base + "/sets/moved.trk", {}, &*alone),
-              std::vector{motrack::tabsetEntry(a, base + "/sets")});
-    writeFile(set, bytes);
-
-    // A saved basepath stays the base for new entries, so Tracker finds them where MoTrack wrote them.
-    const auto based = replaced(bytes,
-                                "    <property name=\"tabs\"",
-                                std::format("    <property name=\"basepath\" type=\"string\">{}</property>\n    <property name=\"tabs\"",
-                                            QDir(base).filePath("sub").toStdString()));
-    writeFile(base + "/sub/a.trk", PANEL);
-    writeFile(set, based);
-    const auto rebased = motrack::readTrackerTabset(set);
-    ASSERT_TRUE(rebased.has_value()) << rebased.error();
-    const auto inSub = canonical(base + "/sub/a.trk");
-    const auto withBase = motrack::tabsetEntries(std::vector{inSub, c}, set, {}, &*rebased);
-    ASSERT_EQ(withBase.size(), 4U);
-    EXPECT_EQ(withBase[0], saved[0]); // "a.trk" now names sub/a.trk through the basepath.
-    EXPECT_EQ(withBase[3].relative, "../c.mov");
-}
-
-TEST(TrackerTabset, SavingKeepsNestedTabsetsRefusesOtherFilesAndUsesTrackersExtension)
-{
-    QTemporaryDir directory;
-    ASSERT_TRUE(directory.isValid());
-    const auto base = canonical(directory.path());
-    for (const auto* name : {"/a.trk", "/c.trk", "/d.trk", "/panel.trk"})
-        writeFile(base + name, PANEL);
-    writeTabset(base + "/inner.trk", {relativeEntry("c.trk"), relativeEntry("d.trk")});
-    const auto top = base + "/top.trk";
-    writeTabset(top, {relativeEntry("a.trk"), relativeEntry("inner.trk"), relativeEntry("top.trk")});
-    const auto bytes = readFile(top);
-    const std::vector files{canonical(base + "/a.trk"), canonical(base + "/c.trk"), canonical(base + "/d.trk")};
-    using Status = motrack::TabsetSave::Status;
-
-    // The workspace holds the files the nested tabset opened; its entry stays for them, and the cycle stays too.
-    auto saved = motrack::saveTrackerTabsetFiles(top, files, {});
-    EXPECT_EQ(saved.status, Status::Saved) << saved.diagnostic;
-    EXPECT_EQ(saved.changes.unopened, std::vector{relativeEntry("top.trk")});
-    EXPECT_EQ(readFile(top), bytes);
-    // A listed file keeps an entry of its own even when a nested tabset opens it as well.
-    writeTabset(top, {relativeEntry("inner.trk"), relativeEntry("c.trk")});
-    EXPECT_EQ(motrack::saveTrackerTabsetFiles(top, files, {}).status, Status::Saved);
-    EXPECT_EQ(entriesOf(readFile(top)),
-              (std::vector{relativeEntry("inner.trk"), motrack::tabsetEntry(files[0], base), relativeEntry("c.trk")}));
-
-    // Other files are refused and left unchanged; a new tabset lists every file.
-    EXPECT_EQ(motrack::saveTrackerTabsetFiles(base + "/panel.trk", files, {}).status, Status::NotTabset);
-    EXPECT_EQ(readFile(base + "/panel.trk"), PANEL);
-    const auto broken = motrack::test::ospLayout(
-        R"(<object class="org.opensourcephysics.cabrillo.tracker.TFrame"><property name="tabs" type="string">a.trk</property></object>)");
-    writeFile(base + "/broken.trk", broken);
-    saved = motrack::saveTrackerTabsetFiles(base + "/broken.trk", files, {});
-    EXPECT_EQ(saved.status, Status::Unreadable);
-    EXPECT_FALSE(saved.diagnostic.empty());
-    EXPECT_EQ(readFile(base + "/broken.trk"), broken);
-    EXPECT_EQ(motrack::saveTrackerTabsetFiles(base + "/missing/new.trk", files, {}).status, Status::Failed);
-    EXPECT_EQ(motrack::saveTrackerTabsetFiles(base + "/new.trk", files, {}).status, Status::Saved);
-    EXPECT_EQ(entriesOf(readFile(base + "/new.trk")).size(), 3U);
-
-    // TrackerIO.fixXML: the extension becomes .trk.
-    EXPECT_EQ(motrack::trackerTabsetPath("/x/set.trz"), "/x/set.trk");
-    EXPECT_EQ(motrack::trackerTabsetPath("/x/Lab 3.5"), "/x/Lab 3.trk");
-    EXPECT_EQ(motrack::trackerTabsetPath("/x.y/lesson"), "/x.y/lesson.trk");
-    EXPECT_EQ(motrack::trackerTabsetPath("/x/lesson.TRK"), "/x/lesson.TRK");
-    EXPECT_EQ(motrack::trackerTabsetPath("lesson"), "lesson.trk");
-}
-
-TEST(TrackerTabset, SavesAtomicallyAndPreservesExistingFilesOnFailure)
-{
-    QTemporaryDir directory;
-    ASSERT_TRUE(directory.isValid());
-    const auto path = directory.filePath("\xE6\xB5\x8B\xE8\xAF\x95 set.trk");
-    const std::vector<TabsetEntry> entries{relativeEntry("a.trk")};
-    ASSERT_TRUE(motrack::saveTrackerTabset(path, entries).has_value());
-    const auto saved = readFile(path);
-    EXPECT_EQ(entriesOf(saved), entries);
-
-    EXPECT_FALSE(motrack::saveTrackerTabset(path, std::vector{relativeEntry("a]]>.trk")}).has_value());
-    EXPECT_EQ(readFile(path), saved);
-    EXPECT_FALSE(motrack::saveTrackerTabset(directory.filePath("missing/set.trk"), entries).has_value());
-    EXPECT_EQ(QDir(directory.path()).entryList(QDir::Files | QDir::Hidden).size(), 1);
+    EXPECT_NE(motrack::tabsetIdentityKey(base + "/a.trk"), a);
 }
 
 /// A small Tracker archive: two experiments, a member in a folder, one named in NFD, Finder metadata and a note.
@@ -842,16 +467,6 @@ TEST(TrackerTabset, ReadsArchiveMemberPathsAsOspsResourceLoaderDoes)
     EXPECT_EQ(motrack::tabsetArchiveMember("lab.trz!/a.trz!/run.trk"), (Member{.archive = "lab.trz", .member = "a.trz!/run.trk"}));
     for (const auto* path : {"lab.trk", "lab.zip!/run.trk", "lab!/x.trz!/run.trk", "lab.trz!/", "trz!/run.trk", "lab.trz!\\run.trk"})
         EXPECT_EQ(motrack::tabsetArchiveMember(path), std::nullopt) << path;
-    // A member entry is the archive's entry with the member after each path.
-    QTemporaryDir directory;
-    ASSERT_TRUE(directory.isValid());
-    const auto archive = canonical(directory.path()) + "/lab.trz";
-    const auto sets = canonical(directory.path()) + "/sets";
-    const auto whole = motrack::tabsetEntry(archive, sets);
-    const auto entry = motrack::tabsetMemberEntry(archive, "run.trk", sets);
-    EXPECT_EQ(entry.absolute, whole.absolute.value_or("") + "!/run.trk");
-    EXPECT_EQ(whole.absolute, QDir::fromNativeSeparators(archive).toStdString());
-    EXPECT_EQ(entry.relative, "../lab.trz!/run.trk");
 }
 
 TEST(TrackerTabset, ResolvesArchiveMembersOnlyWhereTheArchiveListsThem)
@@ -913,7 +528,7 @@ TEST(TrackerTabset, FindsAMemberStoredDecomposedUnderEitherSpelling)
     EXPECT_EQ(motrack::trackerArchiveProjectNames(archive), (QSet<QString>{"run.trk", QString::fromUtf8(composed)}));
     for (const auto& spelling : {decomposed, composed})
     {
-        // The entry keeps its own spelling, which is what a saved tabset writes back.
+        // The entry keeps its own spelling.
         const auto target = motrack::resolveTabsetTarget(relativeEntry(("mac.trz!/" + spelling).toStdString()), base + "/set", {});
         EXPECT_EQ(target, (motrack::TabsetTarget{.file = archive, .member = QString::fromUtf8(spelling)})) << spelling.toStdString();
     }
@@ -947,71 +562,6 @@ TEST(TrackerTabset, ExpandsArchiveMembersOnceAndNotAfterTheirWholeArchive)
     EXPECT_EQ(items[4].file, canonical(base + "/lab.trz"));
     EXPECT_TRUE(items[4].member.isEmpty());
     EXPECT_TRUE(items[5].file.isEmpty());
-}
-
-TEST(TrackerTabset, SavingKeepsArchiveMemberEntriesWhereTheyAreWhileTheirArchiveIsOpen)
-{
-    QTemporaryDir directory;
-    ASSERT_TRUE(directory.isValid());
-    const auto base = canonical(directory.path());
-    writeLabArchive(base + "/lab.trz");
-    writeFile(base + "/a.trk", PANEL);
-    writeFile(base + "/c.mov", "not inspected");
-    const auto lab = canonical(base + "/lab.trz");
-    const auto a = canonical(base + "/a.trk");
-    const auto c = canonical(base + "/c.mov");
-    const auto set = base + "/set.trk";
-    // As the published tabset spells them: an absolute path from another computer, and the member after the archive.
-    const std::vector<TabsetEntry> saved{
-        {.absolute = "G:/moved/lab.trz!/second.trk", .relative = "lab.trz!/second.trk"},
-        {.absolute = "G:/moved/a.trk", .relative = "a.trk"},
-        {.absolute = "G:/moved/lab.trz!/run.trk", .relative = "lab.trz!/run.trk"},
-        relativeEntry("lab.trz!/gone.trk"),
-        relativeEntry("gone.trz!/run.trk"),
-    };
-    writeTabset(set, saved);
-    const auto bytes = readFile(set);
-    const auto existing = motrack::readTrackerTabset(set);
-    ASSERT_TRUE(existing.has_value()) << existing.error();
-    motrack::TabsetChanges changes;
-    const auto entries = [&](std::vector<QString> files, std::vector<motrack::TabsetFileKeys> closed = {})
-    {
-        changes = {};
-        return motrack::tabsetEntries(files, set, {}, &*existing, closed, &changes);
-    };
-    const std::vector missing{saved[3], saved[4]};
-
-    // Unchanged: every entry keeps its bytes. The open archive gets no entry of its own; the missing member and the
-    // missing archive stay listed, and the summary says so.
-    EXPECT_EQ(entries({lab, a}), saved);
-    EXPECT_EQ(changes.unopened, missing);
-    EXPECT_TRUE(changes.closed.empty() && changes.repeated.empty());
-    auto result = motrack::saveTrackerTabsetFiles(set, std::vector{lab, a}, {});
-    EXPECT_EQ(result.status, motrack::TabsetSave::Status::Saved) << result.diagnostic;
-    EXPECT_EQ(readFile(set), bytes);
-    // Member entries are tabs of their own: they keep their places when the order of the sources changes.
-    EXPECT_EQ(entries({a, lab}), saved);
-    // A new file follows the kept entries; the member entries keep their bytes.
-    EXPECT_EQ(entries({lab, a, c}), (std::vector{saved[0], saved[1], saved[2], saved[3], saved[4], motrack::tabsetEntry(c, base)}));
-    // With the archive not open, its members are kept and reported, like any file that did not open.
-    EXPECT_EQ(entries({a}), saved);
-    EXPECT_EQ(changes.unopened, (std::vector{saved[0], saved[2], saved[3], saved[4]}));
-    // Closing the archive drops the entries naming its members, and the summary names them.
-    EXPECT_EQ(entries({a}, {motrack::tabsetFileKeys(lab)}), (std::vector{saved[1], saved[3], saved[4]}));
-    EXPECT_EQ(changes.closed, (std::vector{saved[0], saved[2]}));
-
-    // After the tabset moves alone, a member entry whose relative path no longer finds the member is rewritten, still
-    // naming that member; Tracker's absolute fallback found it.
-    writeFile(base + "/sets/moved.trk",
-              motrack::writeTrackerTabset(
-                  std::vector{TabsetEntry{.absolute = lab.toStdString() + "!/second.trk", .relative = "lab.trz!/second.trk"}})
-                  .value());
-    const auto alone = motrack::readTrackerTabset(base + "/sets/moved.trk");
-    ASSERT_TRUE(alone.has_value()) << alone.error();
-    const auto rewritten = motrack::tabsetEntries(std::vector{lab}, base + "/sets/moved.trk", {}, &*alone);
-    ASSERT_EQ(rewritten.size(), 1U);
-    EXPECT_EQ(rewritten.front(), motrack::tabsetMemberEntry(lab, "second.trk", base + "/sets"));
-    EXPECT_EQ(rewritten.front().relative, "../lab.trz!/second.trk");
 }
 
 } // namespace
