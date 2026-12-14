@@ -106,8 +106,8 @@ An unfinished movie usually cannot be opened, so MoTrack finishes it while there
 - **Before a recording:** below 1 GB of free space, the window says that a long recording may end early, and below 300 MB, that only a
   short one is possible. Below 200 MB, no recording starts, and the window names the folder and the free space.
 - **During a recording,** MoTrack checks the free space about once a second, and ends the recording below 150 MB. The reserve (see
-  below) counts as free space. So each recording can have at least 50 MB, if no other program fills the drive. The window says why. The recording is finished and saved as usual, with every frame recorded up to
-  then.
+  below) counts as free space. So each recording can have at least 50 MB, if no other program fills the drive. The window says
+  why. The recording is finished and saved as usual, with every frame recorded up to then.
 - **If the drive gets full anyway,** for example because of a quota or another program, MoTrack uses its reserve: 64 MB that it sets
   aside in the recording's folder before the first frame. When a write fails, it deletes the reserve, writes the same data again and
   finishes the movie. The reserve has to hold the few frames that are still being encoded, and the index with about 12 bytes for each
@@ -140,6 +140,9 @@ If that fails too, what was written so far is kept and [offered](#leftovers), bu
 - **Where folders cannot be locked,** such as on some network drives, MoTrack removes less on its own. Recordings from another
   computer with the same home folder are not offered, because their lock cannot be checked.
 - **A damaged lock that cannot be repaired** hides its recording. The window names its folder.
+- **On a full drive (less than 64 KB), earlier recordings are only named.** Until there is space, MoTrack neither offers them nor frees
+  the space that it could, such as the reserve of a recording that crashed. If the drive also cannot lock folders, the window can
+  name a recording that another MoTrack is using.
 - **On a shared account,** the next student is offered the recordings of earlier ones: time, length and size, but no picture.
 
 Paths can contain a student's name, so they are shown only in the window, never in logs.
