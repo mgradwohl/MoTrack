@@ -149,6 +149,21 @@ TEST(Calibration, SkipsUndefinedWorldPositions)
     EXPECT_FALSE(motrack::worldPosition(calibration, {.frame = 0, .x = 100, .y = 2}).has_value());
 }
 
+TEST(Calibration, SubtractsTheOriginBeforeItScales)
+{
+    // The mark is the next double after 16, so it is 2^-48 pixels from the origin. Two positions near 1.6e101 that are
+    // subtracted after scaling would lose most of this distance.
+    motrack::Calibration calibration;
+    calibration.keyframes = {{.frame = 0, .originX = 16, .originY = 16, .angleDegrees = 0, .scaleX = 1e-100, .scaleY = 2e-100}};
+    const auto point = motrack::worldPosition(calibration, {.frame = 1, .x = std::nextafter(16.0, 17.0), .y = 16});
+    if (!point)
+    {
+        FAIL() << "Missing world position close to the origin.";
+    }
+    EXPECT_NEAR(point->x, 3.552713678800501e85, 1e71); // 2^-48 / 1e-100
+    EXPECT_EQ(point->y, 0.0);
+}
+
 TEST(SpatialMeasurement, MeasuresDistanceAndInteriorAngles)
 {
     const motrack::WorldPoint origin{.x = 0.0, .y = 0.0};
