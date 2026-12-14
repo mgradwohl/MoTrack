@@ -1320,7 +1320,7 @@ struct VideoReader::Impl
         {
             return;
         }
-        if (stored == nullptr || reason == MediaFailure::Unreadable)
+        if (stored == nullptr || (reason != MediaFailure::Damaged && reason != MediaFailure::Changed))
         {
             throw VideoReadError("Could not read the video file.", reason);
         }

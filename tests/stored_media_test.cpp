@@ -31,6 +31,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -1439,6 +1440,11 @@ QByteArray encoded(const QImage& image, const char* format)
     return bytes;
 }
 
+std::vector<std::shared_ptr<StoredMedia>> shared(std::vector<std::unique_ptr<StoredMedia>> media)
+{
+    return {std::make_move_iterator(media.begin()), std::make_move_iterator(media.end())};
+}
+
 TEST(StoredMediaImages, EveryFormatAndNameGivesTheSamePictureAsItsOwnFile)
 {
     std::vector<NamedBytes> files;
@@ -1462,10 +1468,10 @@ TEST(StoredMediaImages, EveryFormatAndNameGivesTheSamePictureAsItsOwnFile)
     const motrack::model::ClipTimeline clip{.firstFrame = 1, .stepSize = 2};
     const auto own = motrack::ImageSequence::open(project.path, clip, references);
     auto opened = project.open();
-    const auto stored = motrack::ImageSequence::open(clip, std::move(opened.media));
+    const auto stored = motrack::ImageSequence::open(clip, shared(std::move(opened.media)));
     const motrack::model::ClipTimeline all;
     const auto ownAll = motrack::ImageSequence::open(project.path, all, references);
-    const auto storedAll = motrack::ImageSequence::open(all, project.open().media);
+    const auto storedAll = motrack::ImageSequence::open(all, shared(project.open().media));
     if (!own || !stored || !ownAll || !storedAll)
         FAIL() << "A sequence did not open.";
     EXPECT_EQ(stored->stepCount(), own->stepCount());
@@ -1516,7 +1522,7 @@ TEST(StoredMediaImages, ADamagedPictureIsAnErrorForItsFrameOnly)
         ASSERT_NO_FATAL_FAILURE(damage(project, project.positions[1] + MEDIA_BLOCK + 500));
         auto opened = project.open();
         EXPECT_EQ(opened.state, StoredMediaState::SameVersion); // The media is not read when it is opened.
-        const auto sequence = motrack::ImageSequence::open({}, std::move(opened.media));
+        const auto sequence = motrack::ImageSequence::open({}, shared(std::move(opened.media)));
         ASSERT_TRUE(sequence);
         for (const int step : {0, 1, 2, 1, 0, 1})
         {
@@ -1540,16 +1546,14 @@ TEST(StoredMediaImages, OneFileIsAMovieOrAPicture)
                                           {.name = "text.png", .bytes = "text"}}));
     const auto sequence = [&](std::size_t index)
     {
-        std::vector<std::unique_ptr<StoredMedia>> media;
-        media.push_back(project.open(index));
-        return motrack::ImageSequence::open({}, std::move(media));
+        return motrack::ImageSequence::open({}, std::vector<std::shared_ptr<StoredMedia>>{project.open(index)});
     };
     EXPECT_FALSE(sequence(0));
     const auto found = sequence(1);
     ASSERT_TRUE(found);
     EXPECT_EQ(found->readStep(0).value_or(motrack::ImageFrame{}).image, QImage::fromData(png));
     EXPECT_TRUE(sequence(2));
-    EXPECT_FALSE(motrack::ImageSequence::open({}, std::vector<std::unique_ptr<StoredMedia>>()));
+    EXPECT_FALSE(motrack::ImageSequence::open({}, std::vector<std::shared_ptr<StoredMedia>>()));
 }
 
 /// Saves local files in a new project, and then everything again from that project. Returns the second one.
@@ -1631,7 +1635,7 @@ TEST(StoredMediaWriter, SavedPicturesAreTheSame)
     Project project;
     ASSERT_NO_FATAL_FAILURE(saveTwice(project, paths));
     EXPECT_EQ(project.media.at(6).name, "0 (2).png");
-    const auto stored = motrack::ImageSequence::open({}, project.open().media);
+    const auto stored = motrack::ImageSequence::open({}, shared(project.open().media));
     ASSERT_TRUE(stored);
     ASSERT_EQ(stored->stepCount(), 12);
     for (int step = 0; step < 12; ++step)

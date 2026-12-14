@@ -38,7 +38,9 @@ WorkspaceServices::WorkspaceServices(std::shared_ptr<MovieWorker> worker)
                 bool alive = true;
                 QObject lifetime;
                 connect(this, &QObject::destroyed, &lifetime, [&alive] { alive = false; });
-                if (result.request.token.cancelled && !result.request.token.cancelled->load())
+                if (result.damage)
+                    Q_EMIT damageFound(*result.damage);
+                if (alive && result.request.token.cancelled && !result.request.token.cancelled->load())
                     Q_EMIT frameDecoded(result);
                 if (alive)
                     dispatchFrame();
@@ -47,6 +49,7 @@ WorkspaceServices::WorkspaceServices(std::shared_ptr<MovieWorker> worker)
 
 WorkspaceServices::~WorkspaceServices()
 {
+    m_Ending->store(true);
     if (m_ActiveFrame)
         cancel(*m_ActiveFrame);
     for (const auto& request : std::as_const(m_PendingFrames))
@@ -58,6 +61,23 @@ WorkspaceServices::~WorkspaceServices()
     m_AnalysisPool.waitForDone();
     m_SavePool.waitForDone();
     m_RequestPool.waitForDone();
+}
+
+void WorkspaceServices::protect(std::optional<ProtectionRequest> request)
+{
+    if (!request)
+        return;
+    auto* const watcher = new QFutureWatcher<ProtectionAnswer>(this);
+    connect(watcher,
+            &QFutureWatcher<ProtectionAnswer>::finished,
+            this,
+            [this, watcher, damage = request->damage]
+            {
+                watcher->deleteLater();
+                Q_EMIT damagedFileProtected(damage, watcher->result());
+            });
+    watcher->setFuture(QtConcurrent::run(
+        &m_SavePool, [request = *std::move(request), ending = m_Ending] { return protectDamagedFile(request, ending.get()); }));
 }
 
 QThreadPool& WorkspaceServices::analysisPool()

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "movie_worker.hpp"
+#include "workspace_sets.hpp"
 
 #include <QFutureWatcher>
 #include <QHash>
@@ -27,6 +28,8 @@ class WorkspaceServices final : public QObject
     void requestFrame(const MovieFrameRequest& request);
     /// Cancel and asynchronously release this document's decoder/cache; source ownership survives until then.
     void clearFrames(QUuid document);
+    /// Protects a damaged project file on the save worker. Pass on what `WorkspaceSets::mediaDamaged` returns, also nothing.
+    void protect(std::optional<ProtectionRequest> request);
     /// Borrowed pools; production callers must not change their limits. Analysis has two workers,
     /// saving one. Callers retain per-document cancellation/revision checks and bound submitted snapshots.
     [[nodiscard]] QThreadPool& analysisPool();
@@ -35,7 +38,13 @@ class WorkspaceServices final : public QObject
     [[nodiscard]] QThreadPool& requestPool();
 
   Q_SIGNALS:
+    /// Only for the newest request of a document.
     void frameDecoded(const motrack::MovieFrameResult& result);
+    /// A request found this damage, also one that was cancelled meanwhile and has no other answer. It comes before
+    /// `frameDecoded`. Pass it on to `WorkspaceSets::mediaDamaged`.
+    void damageFound(const motrack::StoredMediaDamage& damage);
+    /// After `protect`, also if a save has changed the project since then.
+    void damagedFileProtected(const motrack::StoredMediaDamage& damage, motrack::ProtectionAnswer answer);
 
   private:
     void dispatchFrame();
@@ -52,6 +61,7 @@ class WorkspaceServices final : public QObject
     QSet<QUuid> m_ClearFrames;
     QSet<QUuid> m_FrameDocuments;
     bool m_HadFrames = false;
+    std::shared_ptr<std::atomic_bool> m_Ending = std::make_shared<std::atomic_bool>(false);
 };
 
 } // namespace motrack

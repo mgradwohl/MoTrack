@@ -1,5 +1,6 @@
 #include "workspace_sets.hpp"
 
+#include "native_container.hpp"
 #include "save_observation.hpp"
 
 #include <QHash>
@@ -510,6 +511,10 @@ bool WorkspaceSets::isPending(const WorkspaceOperation& operation, WorkspaceSess
 
 SaveOutcome WorkspaceSets::completeSave(const SetSaveRequest& request, const QString& destination, const NativeSaveReport& report)
 {
+    if (report.file)
+    {
+        m_Written.push_back(report.file->contents().saveId);
+    }
     if (!isPending(request.operation, WorkspaceSession::OperationKind::Set))
     {
         return SaveOutcome::Replaced;
@@ -558,6 +563,10 @@ SaveOutcome WorkspaceSets::applySave(Set& set, const SetSaveRequest& request, co
         m_OnlyCopies.push_back(report.original);
     }
     switchMedia(request, *file, report.path, false);
+    if (std::ranges::any_of(set.damaged, [&](const auto& known) { return known.place == report.path && known.saveId == set.saveId; }))
+    {
+        saveElsewhere(set); // The damage of the new file was found before this.
+    }
     QHash<QUuid, const WrittenExperiment*> written;
     for (const auto& experiment : file->experiments())
     {
@@ -630,6 +639,110 @@ void WorkspaceSets::switchMedia(const SetSaveRequest& request, const CheckedNati
             (*found)->stored = std::move(next);
         }
     }
+}
+
+// ---- Damage
+
+void DamagedFile::protect(std::shared_ptr<const ProtectedOriginal> original)
+{
+    const std::scoped_lock lock(m_Mutex);
+    m_Original = std::move(original);
+}
+
+void WorkspaceSets::saveElsewhere(Set& set)
+{
+    set.state.saveNowhere();
+    m_Session.m_Files->savesTo(set.id, {});
+}
+
+std::optional<ProtectionRequest> WorkspaceSets::mediaDamaged(const StoredMediaDamage& damage)
+{
+    std::shared_ptr<DamagedFile> file;
+    std::optional<NativeContents> contents;
+    // Nobody here knows this version yet, because its save is not complete or another program wrote it. After its save, the
+    // sets say whether it still counts. The reader can have opened it for a version before that.
+    const bool isNew = damage.newContents && !std::ranges::contains(m_Written, damage.saveId);
+    for (const auto& owned : m_Sets)
+    {
+        auto& set = *owned;
+        if (std::ranges::any_of(set.damaged,
+                                [&](const auto& known) { return known.place == damage.projectFile && known.saveId == damage.saveId; }))
+        {
+            continue;
+        }
+        bool current = false;  // The set reads its media from this version.
+        bool replaced = false; // It reads from this place, but a save has put another version there.
+        for (const auto* const entry : entries(set.id))
+        {
+            if (entry->stored && entry->stored->projectFile == damage.projectFile)
+            {
+                (entry->stored->saveId == damage.saveId || isNew ? current : replaced) = true;
+            }
+        }
+        const auto targets = set.state.saveCheckpoint(0).targets->files(model::SaveTarget::Native);
+        const auto isDamaged = [&](const KnownTarget& target)
+        {
+            return target.place == damage.projectFile && target.state.native && target.state.native->saveId == damage.saveId;
+        };
+        const auto& opened = set.state.openedFiles();
+        const auto openedFile = std::ranges::find_if(opened, isDamaged);
+        const auto target = std::ranges::find_if(targets, isDamaged);
+        if (!current && (replaced || (openedFile == opened.end() && target == targets.end())))
+        {
+            continue;
+        }
+        if (!contents)
+        {
+            contents = target != targets.end()      ? target->state.native
+                       : openedFile != opened.end() ? openedFile->state.native
+                                                    : damage.newContents;
+        }
+        // Maybe none of its sources has media from there any more, but the next save would still replace the file.
+        if (current || set.saveId == damage.saveId)
+        {
+            saveElsewhere(set);
+            if (set.original && set.original->physicalPath == damage.projectFile)
+            {
+                continue; // That was known when the project was opened.
+            }
+        }
+        if (!file)
+        {
+            file = std::make_shared<DamagedFile>();
+        }
+        set.damaged.push_back({.place = damage.projectFile, .saveId = damage.saveId, .file = file});
+    }
+    return file && contents ? std::optional(ProtectionRequest{.damage = damage, .contents = *std::move(contents), .file = file})
+                            : std::nullopt;
+}
+
+ProtectionAnswer protectDamagedFile(const ProtectionRequest& request, const std::atomic_bool* cancelled)
+{
+    const auto file = request.file.lock();
+    if (!file)
+    {
+        return ProtectionAnswer::Closed;
+    }
+    const auto& place = request.damage.projectFile;
+    try
+    {
+        // If the file itself is damaged, nobody can compare it. The reader has found that nobody has replaced it.
+        file->protect(request.damage.media ? protectNativeFile(place, request.contents, cancelled)
+                                           : protectKnownFile(place, request.contents));
+    }
+    catch (const ContainerReadError&)
+    {
+        return ProtectionAnswer::Changed;
+    }
+    catch (const DestinationCheckCancelled&)
+    {
+        return ProtectionAnswer::Closed;
+    }
+    catch (const ProjectError&)
+    {
+        file->protect(protectKnownFile(place, request.contents));
+    }
+    return ProtectionAnswer::Protected;
 }
 
 // ---- Copies

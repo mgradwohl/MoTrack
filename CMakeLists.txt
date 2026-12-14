@@ -151,7 +151,7 @@ add_library(motrack_workspace STATIC src/image_sequence.cpp src/main_window.cpp 
     src/desktop_launch.cpp src/track_list_model.cpp src/track_selection.cpp
     src/inspector/field_presentation.cpp src/inspector/field_editors.cpp src/inspector/inspector_panel.cpp)
 set_target_properties(motrack_workspace PROPERTIES AUTOMOC ON)
-add_library(motrack_media STATIC src/capture_encoder.cpp src/capture_folder.cpp src/recording_folder.cpp src/recording_leftovers.cpp src/recording_save.cpp src/recording_state.cpp src/template_tracker.cpp src/video_reader.cpp)
+add_library(motrack_media STATIC src/capture_encoder.cpp src/stored_movie_index.cpp src/capture_folder.cpp src/recording_folder.cpp src/recording_leftovers.cpp src/recording_save.cpp src/recording_state.cpp src/template_tracker.cpp src/video_reader.cpp)
 target_include_directories(motrack_media PUBLIC src)
 # The index infers the timestamps' precision with the Qt-free motion kernels (#335).
 # Movies inside a project file come from motrack_project.
@@ -527,14 +527,16 @@ if(BUILD_TESTING)
     target_sources(motrack_media_tests PRIVATE tests/media_matrix_test.cpp)
     # Failed reads of movie files, in the reader, the index and the movie worker, which is in motrack_workspace.
     # The second file reads the same movies, and image sequences, from inside project files.
-    add_executable(motrack_read_error_tests tests/video_read_error_test.cpp tests/stored_media_test.cpp)
+    # The third file reads them while their projects are saved.
+    add_executable(motrack_read_error_tests tests/video_read_error_test.cpp tests/stored_media_test.cpp tests/media_switch_test.cpp)
     target_link_libraries(motrack_read_error_tests PRIVATE motrack_workspace motrack_media motrack_locale motrack_ffmpeg
         GTest::gtest Qt6::Test)
     target_compile_definitions(motrack_read_error_tests PRIVATE
         MOTRACK_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
-    add_test(NAME video_read_errors COMMAND motrack_read_error_tests "--gtest_filter=-StoredMedia*:*/StoredMedia*")
+    add_test(NAME video_read_errors COMMAND motrack_read_error_tests "--gtest_filter=-StoredMedia*:*/StoredMedia*:MediaSwitch.*")
     add_test(NAME stored_media COMMAND motrack_read_error_tests "--gtest_filter=StoredMedia*:*/StoredMedia*")
-    set_tests_properties(video_read_errors stored_media PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_test(NAME media_switch COMMAND motrack_read_error_tests "--gtest_filter=MediaSwitch.*")
+    set_tests_properties(video_read_errors stored_media media_switch PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     # The locale setup and comma-decimal formatting, in their own process: main() starts in a German or French
     # environment where one is installed, and the cases change the process's locales.
     add_executable(motrack_locale_tests tests/app_locale_test.cpp tests/locale_formats_test.cpp)
