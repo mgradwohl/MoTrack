@@ -1824,16 +1824,29 @@ VideoReader::VideoReader(std::unique_ptr<StoredMedia> media, VideoOrientation or
 
 VideoReader::~VideoReader() = default;
 
+bool VideoReader::canSeek() const noexcept
+{
+    // Without an index table, FFmpeg's MXF demuxer goes to an estimated place and gives the frames there the times that were
+    // asked for. Nothing shows then that they are others (#564).
+    return m_Impl->format == nullptr || std::string_view(m_Impl->format->iformat->name) != "mxf";
+}
+
 bool VideoReader::seekTo(std::chrono::nanoseconds time, std::chrono::nanoseconds before)
 {
     m_Impl->requireReadable();
+    if (!canSeek())
+    {
+        return false;
+    }
     // A seek starts anew, so the movie can be opened again without losing a frame. Without this, the next packet would be
     // a read error.
     if (m_Impl->grownPastEnd())
     {
         m_Impl->openMovie();
     }
-    const auto timestamp = av_rescale_q((time - before).count(), AVRational{.num = 1, .den = 1'000'000'000}, m_Impl->timeBase);
+    // The times come from the file, so any value is possible.
+    const auto from = std::max(time, std::chrono::nanoseconds::min() + before) - before;
+    const auto timestamp = av_rescale_q(from.count(), AVRational{.num = 1, .den = 1'000'000'000}, m_Impl->timeBase);
     const auto result = av_seek_frame(m_Impl->format.get(), m_Impl->streamIndex, timestamp, AVSEEK_FLAG_BACKWARD);
     m_Impl->requireReadable();
     if (result < 0)

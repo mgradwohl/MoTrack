@@ -184,9 +184,13 @@ class VideoReader
     VideoReader(const VideoReader&) = delete;
     VideoReader& operator=(const VideoReader&) = delete;
 
+    /// False if a seek could show another frame with the right time, as in MXF files (#564).
+    [[nodiscard]] bool canSeek() const noexcept;
     /// Seeks to a keyframe at or before the timestamp and resets decode ordinals. Until a key frame was decoded, no frame is
     /// returned, because it may not be in the movie (#455). If one of those is at the timestamp or later, the next call returns
     /// nothing, although this is not the end of the movie: the wanted frame cannot come any more.
+    ///
+    /// Returns false, and reads on as if it was not called, if not canSeek().
     ///
     /// A seek can lead behind the key frame that the wanted frame needs (#434). With `before`, it starts that much earlier, and
     /// the wanted frame is still the one at `time`.

@@ -364,6 +364,10 @@ reader does not rely on FFmpeg to report the failure:
   B-frames shown just before a key frame are stored after it. The worker then starts 1, 4 and 16 seconds earlier. Only if none of
   these leads to the exact time, it reads from the start. So a step back takes as long at the end of a movie as near its start. With
   more than 16 seconds between key frames, it can still take long.
+- **MXF files are always read from their start** ([#564](https://github.com/mgradwohl/MoTrack/issues/564)). Without an index table,
+  as after an interrupted recording, FFmpeg goes to an estimated place and gives the frames there the times that were asked for. So
+  the reader does not seek in them: forward it reads on, and a step back takes longer the further the frame is from the start. If
+  such a movie is damaged inside a project file, no frame after the damage is shown.
 - **A file that grows past an end that a read found** ([#482](https://github.com/mgradwohl/MoTrack/issues/482)). A
   demuxer that read up to the end can hold a packet that the end cut short, without marking it. FFmpeg's ASF demuxer
   (`.wmv`) decoded wrong pictures from it once the file had grown, with the right numbers and times. Opening reads up to
@@ -419,7 +423,8 @@ supported.
   non-square pixels, B-frames in HEVC, and realistic picture sizes (the clips are at most 192 × 144). Also
   MPEG-4 B-frames in AVI in the packed form that DivX and Xvid usually write, with a P-frame and a B-frame in
   one chunk: the clip has one frame in each chunk, as FFmpeg writes it, and FFmpeg cannot write the packed form.
-- **Containers the reader accepts but no clip uses:** Ogg, RealMedia, MXF and YUV4MPEG.
+- **Containers the reader accepts but no clip uses:** Ogg, RealMedia, MXF and YUV4MPEG. Only steps back are tested in
+  MXF, with generated MPEG-2 movies.
 - **Other orientation metadata.** The reader applies quarter turns and reflections from a QuickTime or MP4 track
   header. Clips cover the three turns. Reflections, rotation stored in Matroska and rotation by other angles
   (which the code ignores) have no clip.
