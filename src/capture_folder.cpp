@@ -128,7 +128,7 @@ bool CaptureFolder::mayRemove(const RecordingState& reason)
     case RecordingPhase::Removing:
         if (before && before->phase == RecordingPhase::Removing)
             return true;
-        return m_Recording.isFolderLocked() && !hasForeignFiles() && writeState(reason);
+        return m_Recording.isFolderLocked() && !m_Recording.wasRepaired() && !hasForeignFiles() && writeState(reason);
     default:
         return false;
     }

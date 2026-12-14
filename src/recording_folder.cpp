@@ -1,11 +1,14 @@
 #include "recording_folder.hpp"
 
+#include "native_replacement_calls.hpp"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 
+#include <algorithm>
 #include <utility>
 
 #ifdef Q_OS_WIN
@@ -13,7 +16,6 @@
 #include <qt_windows.h>
 #include <aclapi.h>
 // clang-format on
-#include <algorithm>
 #include <cstddef>
 #include <optional>
 #include <span>
@@ -35,6 +37,7 @@ namespace
 constexpr int TRIES = 8;
 // Qt writes less than this. A longer lock file is not one.
 constexpr qint64 MAX_LOCK_FILE = qint64{16} * 1024;
+constexpr qint64 DAY_SECONDS = qint64{24} * 60 * 60;
 constexpr QLatin1StringView RECORDING("motrack-recording-");
 constexpr QLatin1StringView TEMPORARY_ROOT("motrack-recordings-");
 
@@ -83,6 +86,13 @@ struct LockFileText
 
 /// Qt can take over a lock file that was cut short, although its owner may still run. So its process, program and computer
 /// must be there.
+bool isComplete(const QByteArray& text)
+{
+    const auto lines = text.split('\n');
+    return text.size() <= MAX_LOCK_FILE && lines.size() > 3 && lines.at(0).toLongLong() > 0 && !lines.at(1).trimmed().isEmpty() &&
+           !lines.at(2).trimmed().isEmpty();
+}
+
 LockFileText readLockFile(const QString& path)
 {
     if (isMissing(path))
@@ -94,10 +104,7 @@ LockFileText readLockFile(const QString& path)
     auto text = file.read(MAX_LOCK_FILE + 1);
     if (file.error() != QFileDevice::NoError)
         return {};
-    const auto lines = text.split('\n');
-    const bool complete = text.size() <= MAX_LOCK_FILE && lines.size() > 3 && lines.at(0).toLongLong() > 0 &&
-                          !lines.at(1).trimmed().isEmpty() && !lines.at(2).trimmed().isEmpty();
-    return {.state = complete ? LockFileState::Complete : LockFileState::Damaged, .text = std::move(text)};
+    return {.state = isComplete(text) ? LockFileState::Complete : LockFileState::Damaged, .text = std::move(text)};
 }
 
 #ifdef Q_OS_WIN
@@ -216,6 +223,43 @@ FolderProblem problem(int error)
 }
 
 #endif
+
+bool isUnchanged(const QFileInfo& info, const QDateTime& now)
+{
+    const auto modified = info.lastModified();
+    const auto changed = info.metadataChangeTime();
+    return modified.isValid() && modified.secsTo(now) >= DAY_SECONDS && (!changed.isValid() || changed.secsTo(now) >= DAY_SECONDS);
+}
+
+/// Whether the damaged lock file of this folder is certainly gone now. Nobody may be using it: an owner that is still writing it has
+/// it open, and its folder is new.
+bool removeDamagedLock(const QString& folder, const QDateTime& now)
+{
+    const auto path = folder + QStringLiteral(".lock");
+#ifdef Q_OS_WIN
+    // The folder itself cannot be locked here, so a second lock file keeps two programs apart. That one is never repaired.
+    const auto secondPath = folder + QStringLiteral(".repair.lock");
+    const auto second = readLockFile(secondPath).state;
+    if (second != LockFileState::Missing && second != LockFileState::Complete)
+        return false;
+    QLockFile repair(secondPath);
+    repair.setStaleLockTime(0);
+    if (!repair.tryLock(0))
+        return false;
+#endif
+    auto& calls = detail::systemReplacementCalls();
+    auto file = calls.openOwn(path, detail::OwnAccess::Alone);
+    if (!file)
+        return false;
+    const auto text = (*file)->read(MAX_LOCK_FILE + 1);
+    if ((*file)->error() != QFileDevice::NoError || isComplete(text))
+        return false;
+    if (!isUnchanged(QFileInfo(path), now) || !isUnchangedForADay(folder, now))
+        return false;
+    const auto removed = calls.remove(**file, path);
+    file->reset(); // On Windows, it is only gone now.
+    return removed.done() && isMissing(path);
+}
 
 } // namespace
 
@@ -453,7 +497,7 @@ LockedRecording::LockedRecording(
       m_HadLockFile(hadLockFile)
 {}
 
-std::expected<LockedRecording, FolderProblem> LockedRecording::lock(OpenFolder folder, bool isNew)
+std::expected<LockedRecording, FolderProblem> LockedRecording::lock(OpenFolder folder, bool isNew, const QDateTime& now)
 {
     const auto locked = folder.lock();
     if (locked == OpenFolder::Lock::Busy)
@@ -462,7 +506,8 @@ std::expected<LockedRecording, FolderProblem> LockedRecording::lock(OpenFolder f
         return std::unexpected(FolderProblem::Failed);
     const auto path = folder.path() + QStringLiteral(".lock");
     const auto before = readLockFile(path);
-    if (before.state == LockFileState::Damaged)
+    const bool damaged = before.state == LockFileState::Damaged;
+    if (damaged && (isNew || locked != OpenFolder::Lock::Taken || !removeDamagedLock(folder.path(), now)))
         return std::unexpected(FolderProblem::Damaged);
     if (before.state == LockFileState::Unreadable)
         return std::unexpected(FolderProblem::Failed);
@@ -475,11 +520,13 @@ std::expected<LockedRecording, FolderProblem> LockedRecording::lock(OpenFolder f
     auto after = readLockFile(path);
     if (after.state != LockFileState::Complete)
         return std::unexpected(FolderProblem::Failed);
-    return LockedRecording(std::move(folder),
+    LockedRecording result(std::move(folder),
                            std::move(file),
                            std::move(after.text),
                            locked == OpenFolder::Lock::Taken,
                            before.state == LockFileState::Complete);
+    result.m_WasRepaired = damaged;
+    return result;
 }
 
 std::expected<LockedRecording, FolderProblem> LockedRecording::create(const RecordingRoot& root)
@@ -492,7 +539,7 @@ std::expected<LockedRecording, FolderProblem> LockedRecording::create(const Reco
             return std::unexpected(folder.error());
         if (!folder)
             continue;
-        auto locked = lock(std::move(*folder), true);
+        auto locked = lock(std::move(*folder), true, {});
         if (locked)
             return locked;
         // The empty folder stays. Without its locks, it could be another program's by now.
@@ -503,7 +550,8 @@ std::expected<LockedRecording, FolderProblem> LockedRecording::create(const Reco
     return std::unexpected(problem);
 }
 
-std::expected<LockedRecording, FolderProblem> LockedRecording::leftover(const RecordingRoot& root, const QString& name)
+std::expected<LockedRecording, FolderProblem>
+LockedRecording::leftover(const RecordingRoot& root, const QString& name, const QDateTime& now)
 {
     if (!isRecordingFolderName(name))
         return std::unexpected(FolderProblem::Unsafe);
@@ -512,7 +560,7 @@ std::expected<LockedRecording, FolderProblem> LockedRecording::leftover(const Re
         return std::unexpected(folder.error());
     if (!folder->isPrivate(root.folder))
         return std::unexpected(FolderProblem::Unsafe);
-    return lock(std::move(*folder), false);
+    return lock(std::move(*folder), false, now);
 }
 
 bool LockedRecording::stillOurs() const
@@ -526,6 +574,13 @@ bool LockedRecording::stillOurs() const
 bool LockedRecording::removeEmptyFolder()
 {
     return stillOurs() && m_Folder.removeEmpty();
+}
+
+bool isUnchangedForADay(const QString& folder, const QDateTime& now)
+{
+    return isUnchanged(QFileInfo(folder), now) &&
+           std::ranges::all_of(QDir(folder).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot),
+                               [&now](const QFileInfo& entry) { return isUnchanged(entry, now); });
 }
 
 bool isRecordingFolderName(const QString& name)

@@ -25,21 +25,6 @@ using detail::CallResult;
 using detail::OwnAccess;
 
 constexpr qint64 CHUNK = qint64{1} << 20;
-// Without a lock file, the owner can be about to make one.
-constexpr qint64 DAY_SECONDS = qint64{24} * 60 * 60;
-
-/// Whether nothing in the folder was changed for a day. False if nobody can say it.
-bool isOld(const QString& folder, const QDateTime& now)
-{
-    const auto old = [&now](const QFileInfo& info)
-    {
-        const auto modified = info.lastModified();
-        const auto changed = info.metadataChangeTime();
-        return modified.isValid() && modified.secsTo(now) >= DAY_SECONDS && (!changed.isValid() || changed.secsTo(now) >= DAY_SECONDS);
-    };
-    return old(QFileInfo(folder)) &&
-           std::ranges::all_of(QDir(folder).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot), old);
-}
 
 /// Looks at one recording, whose locks are held.
 class Examination
@@ -62,7 +47,9 @@ class Examination
             return std::nullopt;
         m_HasFinalState = read && read->phase != RecordingPhase::Recording && read->phase != RecordingPhase::Finishing;
         const bool begun = read && (read->phase == RecordingPhase::Recording || read->phase == RecordingPhase::Finishing);
-        if (!m_Folder->recording().hadLockFile() && (!read || begun) && !isOld(m_Folder->recording().folder().path(), m_Search->now))
+        // Without a lock file, its owner can be about to make one.
+        if (!m_Folder->recording().hadLockFile() && (!read || begun) &&
+            !isUnchangedForADay(m_Folder->recording().folder().path(), m_Search->now))
             return std::nullopt;
         m_State = read.value_or(RecordingState{.phase = RecordingPhase::Finished});
         if (read &&
@@ -283,7 +270,7 @@ findRecordingLeftovers(const std::vector<RecordingRoot>& roots, const std::atomi
                 return {};
             if (!isRecordingFolderName(name))
                 continue;
-            auto locked = LockedRecording::leftover(root, name);
+            auto locked = LockedRecording::leftover(root, name, search.now);
             if (!locked)
                 continue; // Another MoTrack has it, or nobody can say it.
             auto folder = std::make_shared<CaptureFolder>(std::move(*locked), calls);

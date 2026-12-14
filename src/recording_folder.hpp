@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QDateTime>
 #include <QLockFile>
 #include <QString>
 
@@ -101,7 +102,11 @@ class LockedRecording
     /// A new, empty folder.
     [[nodiscard]] static std::expected<LockedRecording, FolderProblem> create(const RecordingRoot& root);
     /// One that another run of MoTrack left behind. It changes nothing except for the lock file.
-    [[nodiscard]] static std::expected<LockedRecording, FolderProblem> leftover(const RecordingRoot& root, const QString& name);
+    ///
+    /// A power cut can leave a lock file that was cut short, and it would hide the recording forever. It is replaced if nothing was
+    /// changed for a day before `now`, and nobody has it open. Otherwise, the answer is `Damaged`.
+    [[nodiscard]] static std::expected<LockedRecording, FolderProblem>
+    leftover(const RecordingRoot& root, const QString& name, const QDateTime& now = QDateTime::currentDateTimeUtc());
     LockedRecording(LockedRecording&& other) noexcept = default;
     LockedRecording& operator=(LockedRecording&& other) = delete;
     LockedRecording(const LockedRecording&) = delete;
@@ -123,6 +128,11 @@ class LockedRecording
     {
         return m_HadLockFile;
     }
+    /// Whether its lock file was damaged, so that nobody can say who had it. Then nothing is deleted without a question.
+    [[nodiscard]] bool wasRepaired() const noexcept
+    {
+        return m_WasRepaired;
+    }
     /// Whether both locks and the folder are still this one's. To be asked before each change.
     [[nodiscard]] bool stillOurs() const;
     /// Deletes the folder if it is empty, and keeps the lock file until this is destroyed. False if the folder is still there.
@@ -130,7 +140,7 @@ class LockedRecording
 
   private:
     LockedRecording(OpenFolder folder, std::unique_ptr<QLockFile> lockFile, QByteArray lockText, bool folderLocked, bool hadLockFile);
-    [[nodiscard]] static std::expected<LockedRecording, FolderProblem> lock(OpenFolder folder, bool isNew);
+    [[nodiscard]] static std::expected<LockedRecording, FolderProblem> lock(OpenFolder folder, bool isNew, const QDateTime& now);
 
     // Destroyed in reverse order: the lock file is released first. Otherwise, Qt could delete another program's new one.
     OpenFolder m_Folder;
@@ -138,7 +148,11 @@ class LockedRecording
     QByteArray m_LockText;
     bool m_FolderLocked = false;
     bool m_HadLockFile = false;
+    bool m_WasRepaired = false;
 };
+
+/// Whether nothing in the folder was changed for a day. False if nobody can say it.
+[[nodiscard]] bool isUnchangedForADay(const QString& folder, const QDateTime& now);
 
 /// `motrack-recording-` and 12 random digits. Only such a name counts as the folder of a recording.
 [[nodiscard]] bool isRecordingFolderName(const QString& name);

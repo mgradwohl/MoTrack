@@ -63,7 +63,8 @@ class CaptureFolder
     /// - `Saved`, after a save that was confirmed, and `Discarded`, after the student confirmed it. Then it goes on if this cannot
     ///   be written.
     /// - `Removing`, if MoTrack decided it without a question. Nothing is deleted if this cannot be written, if there is a file that
-    ///   is not MoTrack's, or if the folder cannot be locked. An earlier removal goes on.
+    ///   is not MoTrack's, if the folder cannot be locked, or if its lock file
+    ///   was damaged. An earlier removal goes on.
     /// Every other phase deletes nothing.
     /// With `clip` (`localFileIdentity`), it only deletes that file.
     [[nodiscard]] RemovalResult remove(const RecordingState& reason, const std::optional<QString>& clip = {});

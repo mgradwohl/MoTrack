@@ -6,6 +6,7 @@
 #include "capture_encoder.hpp"
 #include "capture_folder.hpp"
 #include "filesystem_path.hpp"
+#include "native_replacement_calls.hpp"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -245,6 +246,48 @@ TEST_F(RecordingLeftovers, WithoutALockFileAnOwnerGetsADay)
     m_Search.now = now;
     leave(RecordingState{.phase = RecordingPhase::Finished}, CLIP, false); // As after "Later".
     expectOffered(LeftoverKind::OnlyData);
+}
+
+TEST_F(RecordingLeftovers, ADamagedLockFileHidesARecordingOnlyForADay)
+{
+    const auto now = m_Search.now;
+    m_Content = ClipContent::NoMovie;
+    for (const auto& text : {QByteArray(""), QByteArray("2147483646\nMoTrack\n"), QByteArray(64, '\0')})
+    {
+        m_Search.now = now;
+        leave(RecordingState{.phase = RecordingPhase::Recording}, CLIP, false);
+        write(m_Path + ".lock", text);
+        expectLeftAlone();
+        EXPECT_EQ(contentOf(m_Path + ".lock"), text);
+
+        m_Search.now = now.addDays(2);
+        {
+            // Its owner is still writing it, or another program holds it.
+            auto user = motrack::detail::systemReplacementCalls().openOwn(m_Path + ".lock", motrack::detail::OwnAccess::Alone);
+            ASSERT_TRUE(user);
+            expectLeftAlone();
+        }
+        expectOffered(LeftoverKind::OnlyData); // Never removed: nobody can say who had it.
+        EXPECT_FALSE(QFileInfo::exists(m_Path + ".lock"));
+        EXPECT_FALSE(QFileInfo::exists(m_Path + ".repair.lock"));
+        ASSERT_TRUE(QDir(m_Path).removeRecursively());
+    }
+    leave(RecordingState{.phase = RecordingPhase::Finished}, {}, false);
+    write(m_Path + ".lock", "");
+    expectLeftAlone(); // Also without a recording.
+    leave(RecordingState{.phase = RecordingPhase::Discarded}, CLIP, false);
+    write(m_Path + ".lock", "");
+    expectRemoved(); // That was decided before.
+}
+
+TEST_F(RecordingLeftovers, ALockFileOfAnotherComputerIsNeverRepaired)
+{
+    leave(RecordingState{.phase = RecordingPhase::Finished}, CLIP, false);
+    const QByteArray text = "2147483646\nMoTrack\nanother-computer\nanother-id\nanother-boot\n";
+    write(m_Path + ".lock", text);
+    m_Search.now = m_Search.now.addYears(1);
+    expectLeftAlone();
+    EXPECT_EQ(contentOf(m_Path + ".lock"), text);
 }
 
 TEST_F(RecordingLeftovers, AFolderFromANewerVersionIsLeftAlone)
