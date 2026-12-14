@@ -1147,12 +1147,13 @@ TEST(WorkspaceSetSaving, AMovedOldFileIsFoundWithoutTheDigestOfItsArchive)
             writeAll(later, readAll(other.path));
             EXPECT_EQ(motrack::checkDestination(later), motrack::DestinationCheck::Different);
         }
-        auto changed = bytes;
-        const auto saveId = motrack::prepareNativeSet(renamed).saveId.toString(QUuid::WithoutBraces).toLatin1();
-        const auto nextId = QUuid::createUuid().toString(QUuid::WithoutBraces).toLatin1();
-        ASSERT_GT(changed.count(saveId), 0);
-        changed.replace(saveId, nextId);
-        writeAll(later, changed);
+        writeAll(later, withMissingTrackerFile()); // The same project, saved once more.
+        const auto before = motrack::readNativeContents(renamed);
+        const auto after = motrack::readNativeContents(later);
+        ASSERT_TRUE(before && after);
+        EXPECT_EQ(after->size, before->size);
+        EXPECT_EQ(after->archiveDigests, before->archiveDigests);
+        EXPECT_NE(after->saveId, before->saveId);
         EXPECT_EQ(motrack::checkDestination(later), motrack::DestinationCheck::Different);
         for (int i = 0; i < 2; ++i)
         {
