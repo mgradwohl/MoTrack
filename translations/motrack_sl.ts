@@ -121,6 +121,10 @@
     <message><source>%1 could not be opened.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1 ni bilo mogoče odpreti.</translation></message>
     <message><source>%1: some of its saved data was lost or may have been changed, so it cannot be saved as a Tracker project and cannot be included.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: del shranjenih podatkov je bil izgubljen ali morda spremenjen, zato ga ni mogoče shraniti kot projekt Tracker niti vključiti.</translation></message>
     <message numerus="yes"><source>%n saved step(s) without a position were ignored.</source><translation type="unfinished"><numerusform></numerusform><numerusform></numerusform><numerusform></numerusform><numerusform></numerusform></translation></message>
+    <message><source>%1 is open. Some of its files have a MoTrack project next to them, which you can open yourself.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Nabor %1 je odprt. Ob nekaterih njegovih datotekah je projekt MoTrack, ki ga lahko odprete sami.</translation></message>
+    <message><source>%1: %2 is next to it and may have newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">%1: zraven je %2, ki morda vsebuje novejše delo.</translation></message>
+    <message><source>%1 is next to this Tracker file and may have newer work. Which one do you want to open?</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Ob tej datoteki Tracker je %1, ki morda vsebuje novejše delo. Katero želite odpreti?</translation></message>
+    <message><source>Open %1</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Odpri %1</translation></message>
   </context>
   <context>
     <name>TrackerImagePackage</name>
@@ -381,6 +385,8 @@
     <message><source>Project changed elsewhere</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Projekt je bil spremenjen drugje</translation></message>
     <message><source>MoTrack could not check %1 when it was opened, so it does not know whether it has newer work.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">MoTrack datoteke %1 ob odprtju ni mogel preveriti, zato ne ve, ali vsebuje novejše delo.</translation></message>
     <message><source>Replacing %1 loses those changes.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Če zamenjate datoteko %1, bodo te spremembe izgubljene.</translation></message>
+    <message><source>Save &amp;as…</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Shrani &amp;kot…</translation></message>
+    <message><source>An earlier save of %1 was interrupted. Save your work under another name.</source><translatorcomment>Machine translation; review before marking finished.</translatorcomment><translation type="unfinished">Prejšnje shranjevanje datoteke %1 je bilo prekinjeno. Shranite svoje delo pod drugim imenom.</translation></message>
   </context>
   <context>
     <name>WorkspaceInput</name>

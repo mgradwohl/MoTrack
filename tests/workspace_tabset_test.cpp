@@ -7,6 +7,7 @@
 #include "main_window.hpp"
 #include "native_version5.hpp"
 #include "reduced_documents.hpp"
+#include "save_dialogs.hpp"
 #include "tracker_archive.hpp"
 #include "tracker_tabset.hpp"
 #include "workspace_document.hpp"
@@ -264,23 +265,10 @@ TEST(WorkspaceTabset, MissingFilesCanBeLocatedOrSkippedAndOtherProblemsAreReport
                 });
     motrack::WorkspaceWindow window;
     window.show();
-    auto* saveAction = window.findChild<QAction*>("saveTrackerTabset");
-    ASSERT_NE(saveAction, nullptr);
-    bool savedWhileOpening = true;
-    DialogScript script({[&](QWidget* widget)
-                         {
-                             if (widget->objectName() != "workspaceTabsetMissing")
-                                 return false;
-                             // A tabset that is still opening cannot be saved over itself with only some of its files.
-                             savedWhileOpening = saveAction->isEnabled() || window.saveTabset(set);
-                             return answer("workspaceTabsetMissing", QMessageBox::Yes)(widget);
-                         },
-                         chooseFile(experiment),
-                         answer("workspaceTabsetMissing", QMessageBox::No)});
+    DialogScript script(
+        {answer("workspaceTabsetMissing", QMessageBox::Yes), chooseFile(experiment), answer("workspaceTabsetMissing", QMessageBox::No)});
     ASSERT_TRUE(openTabset(window, set, 1));
     EXPECT_EQ(script.handled(), 3U);
-    EXPECT_FALSE(savedWhileOpening);
-    EXPECT_TRUE(saveAction->isEnabled());
     // The located file is also the next entry; each file opens once, unlike Tracker.
     EXPECT_EQ(window.context()->session().sources().size(), 1U);
     EXPECT_EQ(tabs(window)->count(), 1);
@@ -290,191 +278,6 @@ TEST(WorkspaceTabset, MissingFilesCanBeLocatedOrSkippedAndOtherProblemsAreReport
     EXPECT_TRUE(text.contains("set.trk")) << text.toStdString();
     EXPECT_TRUE(text.contains("gone.trk")) << text.toStdString();
     dismiss(window, box);
-
-    // Saving the set back keeps every entry, including those whose files did not open, and says so.
-    const auto bytes = readBytes(set);
-    ASSERT_TRUE(window.saveTabset(set));
-    box = problems(window);
-    ASSERT_NE(box, nullptr);
-    EXPECT_TRUE(box->informativeText().contains("moved.trk: not open, so the tabset still lists it as before."))
-        << box->informativeText().toStdString();
-    EXPECT_TRUE(box->informativeText().contains("gone.trk: not open")) << box->informativeText().toStdString();
-    dismiss(window, box);
-    EXPECT_EQ(readBytes(set), bytes);
-}
-
-TEST(WorkspaceTabset, SavingAsksToSaveChangedProjectsAndReopensTheSameSet)
-{
-    QTemporaryDir temporary;
-    ASSERT_TRUE(temporary.isValid());
-    const auto archive = temporary.filePath("group.trz");
-    const auto movie = temporary.filePath("clip.mov");
-    ASSERT_TRUE(QFile::copy(fixture("linked-images/multitab-images.trz"), archive));
-    ASSERT_TRUE(QFile::copy(fixture("linked-mov/constant-rate.mov"), movie));
-    const auto set = temporary.filePath("sets/lesson.trk");
-    ASSERT_TRUE(QDir().mkpath(temporary.filePath("sets")));
-    {
-        motrack::WorkspaceWindow window;
-        window.show();
-        QSignalSpy opened(window.context().get(), &motrack::WorkspaceContext::inputOpened);
-        ASSERT_TRUE(window.openProject(archive));
-        ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1; }));
-        ASSERT_TRUE(window.openMovie(movie));
-        ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 2; }));
-        const auto& session = window.context()->session();
-        const auto group = session.sources().front();
-        ASSERT_TRUE(window.showDocument(session.sourceDocuments(group).back()));
-        ASSERT_TRUE(editMass(window, 13));
-        ASSERT_TRUE(session.isModified(group));
-        DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Yes)});
-        ASSERT_TRUE(window.saveTabset(set));
-        EXPECT_EQ(script.handled(), 1U);
-        EXPECT_FALSE(session.isModified(group));
-    }
-    QFile file(set);
-    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
-    const auto tabset = motrack::parseTrackerTabset(file.readAll().toStdString());
-    file.close(); // Windows refuses to move an open file below.
-    ASSERT_TRUE(tabset.has_value());
-    const auto& entries = tabset->entries;
-    ASSERT_EQ(entries.size(), 2U);
-    EXPECT_EQ(entries[0].relative, "../group.trz");
-    EXPECT_EQ(entries[0].absolute, QDir::fromNativeSeparators(canonical(archive)).toStdString());
-    EXPECT_EQ(entries[1].relative, "../clip.mov");
-    const auto saved = motrack::TrackerArchive::open(archive);
-    EXPECT_DOUBLE_EQ(
-        motrack::test::reduced(motrack::importTrackerDocument(saved.projectPath(saved.projects().back())).project).pointMasses.front().mass,
-        13);
-
-    // Relocating the whole folder keeps the set usable: relative paths win over the stale absolute ones.
-    const auto relocated = temporary.filePath("relocated");
-    ASSERT_TRUE(QDir().mkpath(relocated + "/sets"));
-    ASSERT_TRUE(QFile::rename(archive, relocated + "/group.trz"));
-    ASSERT_TRUE(QFile::rename(movie, relocated + "/clip.mov"));
-    ASSERT_TRUE(QFile::rename(set, relocated + "/sets/lesson.trk"));
-    ASSERT_TRUE(QFile::remove(temporary.filePath("group.motrack")));
-    motrack::WorkspaceWindow reopened;
-    reopened.show();
-    ASSERT_TRUE(openTabset(reopened, relocated + "/sets/lesson.trk", 3));
-    auto& session = reopened.context()->session();
-    ASSERT_EQ(session.sources().size(), 2U);
-    EXPECT_EQ(canonical(session.sourcePath(session.sources().front())).toStdString(), canonical(relocated + "/group.trz").toStdString());
-    EXPECT_DOUBLE_EQ(
-        motrack::test::reduced(session.project(session.sourceDocuments(session.sources().front()).back())).pointMasses.front().mass, 13);
-}
-
-/// The relative entries of a saved tabset, in order.
-std::vector<std::string> relativeEntries(const QString& path)
-{
-    const auto tabset = motrack::parseTrackerTabset(readBytes(path).toStdString());
-    EXPECT_TRUE(tabset.has_value());
-    std::vector<std::string> entries;
-    if (tabset)
-        for (const auto& entry : tabset->entries)
-            entries.push_back(entry.relative);
-    return entries;
-}
-
-TEST(WorkspaceTabset, ListsAZipExperimentAsTrackerDoesUntilItIsSavedAsATrz)
-{
-    QTemporaryDir temporary;
-    ASSERT_TRUE(temporary.isValid());
-    const auto zip = temporary.filePath("library.zip");
-    ASSERT_TRUE(QFile::copy(fixture("linked-images/multitab-images.trz"), zip));
-    const auto original = readBytes(zip);
-    const auto set = temporary.filePath("set.trk");
-    writeTabset(set, {{.absolute = std::nullopt, .relative = "library.zip"}});
-    motrack::WorkspaceWindow window;
-    window.show();
-    // A listed .zip opens like a .trz, with a tab per experiment: Tracker opens every listed file through TrackerIO.
-    ASSERT_TRUE(openTabset(window, set, 2));
-    for (const auto& label : tabLabels(window))
-        EXPECT_TRUE(label.startsWith("library.zip")) << label.toStdString();
-    const auto& session = window.context()->session();
-    ASSERT_EQ(session.sources().size(), 1U);
-    const auto source = session.sources().front();
-    // Unchanged, the set lists the .zip itself, as Tracker lists the archive its tabs came from (openedFromPath).
-    const auto unchanged = temporary.filePath("unchanged.trk");
-    ASSERT_TRUE(window.saveTabset(unchanged));
-    EXPECT_EQ(relativeEntries(unchanged), std::vector<std::string>{"library.zip"});
-    // A changed .zip experiment is saved first, to the .trz chosen in the save dialog, and the set lists that.
-    const auto current = window.currentDocument();
-    ASSERT_TRUE(current);
-    ASSERT_TRUE(editMass(window, 13));
-    const auto trz = temporary.filePath("library.trz");
-    DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Yes), chooseFile(trz)});
-    const auto edited = temporary.filePath("edited.trk");
-    ASSERT_TRUE(window.saveTabset(edited));
-    EXPECT_EQ(script.handled(), 2U);
-    EXPECT_FALSE(session.isModified(source));
-    EXPECT_EQ(relativeEntries(edited), std::vector<std::string>{"library.trz"});
-    EXPECT_EQ(readBytes(zip), original);
-    const auto saved = motrack::TrackerArchive::open(trz);
-    const auto member = QString::fromStdString(session.document(*current).archiveMember.value_or(""));
-    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(saved.projectPath(member)).project).pointMasses.front().mass,
-                     13);
-}
-
-TEST(WorkspaceTabset, SavingRefusesCancelledSavesOpenProjectFilesAndSetsWithNothingToReference)
-{
-    QTemporaryDir temporary;
-    ASSERT_TRUE(temporary.isValid());
-    const auto archive = temporary.filePath("group.trz");
-    ASSERT_TRUE(QFile::copy(fixture("linked-images/multitab-images.trz"), archive));
-    const auto set = temporary.filePath("set.trk");
-    motrack::WorkspaceWindow window;
-    window.show();
-    QSignalSpy opened(window.context().get(), &motrack::WorkspaceContext::inputOpened);
-    ASSERT_TRUE(window.openProject(archive));
-    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1; }));
-    const auto& session = window.context()->session();
-    const auto group = session.sources().front();
-    ASSERT_TRUE(editMass(window, 21));
-    {
-        DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Cancel)});
-        EXPECT_FALSE(window.saveTabset(set));
-        EXPECT_EQ(script.handled(), 1U);
-    }
-    EXPECT_FALSE(QFile::exists(set));
-    EXPECT_TRUE(session.isModified(group));
-    {
-        // Not saving the changes lists the file as it was last saved, as Tracker lists every tab that has a file.
-        DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::No)});
-        EXPECT_TRUE(window.saveTabset(set));
-        EXPECT_EQ(script.handled(), 1U);
-    }
-    auto* box = problems(window);
-    ASSERT_NE(box, nullptr);
-    EXPECT_TRUE(box->informativeText().contains("group.trz: listed as last saved")) << box->informativeText().toStdString();
-    dismiss(window, box);
-    EXPECT_TRUE(session.isModified(group));
-    const auto listed = motrack::readTrackerTabset(set);
-    ASSERT_TRUE(listed.has_value()) << listed.error();
-    EXPECT_EQ(listed->entries.size(), 1U);
-    ASSERT_TRUE(QFile::remove(set));
-    {
-        DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Yes)});
-        // The project is saved, and as in Tracker a tabset ends in .trk, so its companion is never replaced.
-        EXPECT_TRUE(window.saveTabset(temporary.filePath("group.motrack")));
-        EXPECT_EQ(script.handled(), 1U);
-    }
-    EXPECT_FALSE(session.isModified(group));
-    EXPECT_TRUE(motrack::isTrackerTabsetFile(temporary.filePath("group.trk")));
-    // An existing file that the .trk name points to is replaced only when chosen.
-    EXPECT_FALSE(window.saveTabset(archive));
-    // An existing experiment that is not open is never replaced by a tabset either.
-    const auto experiment = temporary.filePath("experiment.trk");
-    ASSERT_TRUE(QFile::copy(fixture("linked-images/linked-images.trk"), experiment));
-    EXPECT_FALSE(window.saveTabset(experiment));
-    EXPECT_FALSE(motrack::isTrackerTabsetFile(experiment));
-    const auto saved = motrack::TrackerArchive::open(archive);
-    EXPECT_DOUBLE_EQ(motrack::test::reduced(motrack::importTrackerDocument(saved.projectPath(saved.projects().front())).project)
-                         .pointMasses.front()
-                         .mass,
-                     21);
-    EXPECT_TRUE(motrack::readArchiveGroup(temporary.filePath("group.motrack")).members.size() == 2U);
-    EXPECT_TRUE(window.saveTabset(set));
-    EXPECT_TRUE(QFile::exists(set));
 }
 
 TEST(WorkspaceTabset, LocatedTabsetsOpenInPlaceAndLaterTabsetsStillOpen)
@@ -566,14 +369,6 @@ TEST(WorkspaceTabset, FailedFilesAreReportedWhileTheOthersOpen)
     EXPECT_TRUE(box->informativeText().contains("broken.trk: Invalid Tracker XML: No OSP root object"))
         << box->informativeText().toStdString();
     dismiss(window, box);
-    // Saving the set back does not drop the file that failed to open.
-    const auto bytes = readBytes(set);
-    ASSERT_TRUE(window.saveTabset(set));
-    box = problems(window);
-    ASSERT_NE(box, nullptr);
-    EXPECT_TRUE(box->informativeText().contains("broken.trk: not open")) << box->informativeText().toStdString();
-    dismiss(window, box);
-    EXPECT_EQ(readBytes(set), bytes);
 }
 
 TEST(WorkspaceTabset, CancelingAnOpenStopsTheRemainingFiles)
@@ -645,183 +440,7 @@ TEST(WorkspaceTabset, DestroyingTheWindowDuringALocatePromptIsSafe)
     EXPECT_TRUE(context->session().sources().empty());
 }
 
-TEST(WorkspaceTabset, NativeOnlyAndChangedMediaSourcesAreReportedInsteadOfReferenced)
-{
-    QTemporaryDir temporary;
-    ASSERT_TRUE(temporary.isValid());
-    auto input = motrack::prepareWorkspaceInput(fixture("linked-images/linked-images.trk"));
-    auto document = input.document->document;
-    const auto native = temporary.filePath("native.motrack");
-    motrack::rebaseWorkspaceMedia(document, input.mediaProjectPath, native);
-    motrack::writeWorkspaceDocument(native, document);
-    const auto movie = temporary.filePath("clip.mov");
-    ASSERT_TRUE(QFile::copy(fixture("linked-mov/constant-rate.mov"), movie));
-    motrack::WorkspaceWindow window;
-    window.show();
-    QSignalSpy opened(window.context().get(), &motrack::WorkspaceContext::inputOpened);
-    ASSERT_TRUE(window.openProject(native));
-    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1; }));
-    ASSERT_TRUE(window.openMovie(movie));
-    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 2; }));
-    const auto set = temporary.filePath("set.trk");
-    ASSERT_TRUE(window.saveTabset(set));
-    auto* box = problems(window);
-    ASSERT_NE(box, nullptr);
-    EXPECT_TRUE(box->informativeText().contains("native.motrack"));
-    box->accept();
-    QFile file(set);
-    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
-    const auto tabset = motrack::parseTrackerTabset(file.readAll().toStdString());
-    ASSERT_TRUE(tabset.has_value());
-    ASSERT_EQ(tabset->entries.size(), 1U);
-    EXPECT_EQ(tabset->entries.front().relative, "clip.mov");
-}
-
-TEST(WorkspaceTabset, ProjectsThatLostDataAreReportedAndNeverListedAsMedia)
-{
-    QTemporaryDir temporary;
-    ASSERT_TRUE(temporary.isValid());
-    auto input = motrack::prepareWorkspaceInput(fixture("linked-images/linked-images.trk"));
-    auto document = input.document->document;
-    // A protected original has no save path at all, which once made it look like an unchanged video (B2.5).
-    const auto damaged = temporary.filePath("damaged.motrack");
-    motrack::rebaseWorkspaceMedia(document, input.mediaProjectPath, damaged);
-    motrack::writeWorkspaceDocument(damaged, document);
-    motrack::test::removeStoredField(damaged, "point-mass", "mass");
-    // A saved copy lists its loss, has a native save path and is not protected, but still cannot become a Tracker file.
-    const auto copy = temporary.filePath("copy.motrack");
-    auto listed = motrack::readWorkspaceDocument(damaged);
-    ASSERT_FALSE(listed.missingData.empty());
-    motrack::rebaseWorkspaceMedia(listed, damaged, copy);
-    motrack::writeWorkspaceDocument(copy, listed);
-    const auto movie = temporary.filePath("clip.mov");
-    ASSERT_TRUE(QFile::copy(fixture("linked-mov/constant-rate.mov"), movie));
-
-    motrack::WorkspaceWindow window;
-    window.show();
-    QSignalSpy opened(window.context().get(), &motrack::WorkspaceContext::inputOpened);
-    for (const auto& path : {damaged, copy})
-    {
-        const auto count = opened.count();
-        ASSERT_TRUE(window.openProject(path));
-        ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == count + 1; }));
-    }
-    ASSERT_TRUE(window.openMovie(movie));
-    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 3; }));
-    const auto& session = window.context()->session();
-    const auto sources = session.sources();
-    ASSERT_EQ(sources.size(), 3U);
-    EXPECT_TRUE(session.nativeSavePath(sources[0]).isEmpty()); // the protected original
-    EXPECT_TRUE(session.standardSavePath(sources[0]).isEmpty());
-    EXPECT_FALSE(session.nativeSavePath(sources[1]).isEmpty()); // the copy
-
-    const auto set = temporary.filePath("set.trk");
-    ASSERT_TRUE(window.saveTabset(set));
-    auto* box = problems(window);
-    ASSERT_NE(box, nullptr);
-    const auto text = box->informativeText();
-    EXPECT_TRUE(text.contains("damaged.motrack: some of its saved data was lost")) << text.toStdString();
-    EXPECT_TRUE(text.contains("copy.motrack: some of its saved data was lost")) << text.toStdString();
-    EXPECT_FALSE(text.contains("Save Tracker project")) << text.toStdString();
-    box->accept();
-    QFile file(set);
-    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
-    const auto tabset = motrack::parseTrackerTabset(file.readAll().toStdString());
-    ASSERT_TRUE(tabset.has_value());
-    ASSERT_EQ(tabset->entries.size(), 1U);
-    EXPECT_EQ(tabset->entries.front().relative, "clip.mov");
-}
-
-TEST(WorkspaceTabset, SavingOverTheOpenedTabsetKeepsItsBytesAndAddsOnlyNewTabs)
-{
-    QTemporaryDir temporary;
-    ASSERT_TRUE(temporary.isValid());
-    const auto set = temporary.filePath("lesson.trk");
-    // As Tracker on Windows writes a tabset (CRLF, no final line break), with a property Tracker ignores.
-    auto xml = motrack::writeTrackerTabset(std::vector{listedEntry(fixture("linked-images/linked-images.trk"), set),
-                                                       listedEntry(fixture("linked-mov/constant-rate.mov"), set)});
-    ASSERT_TRUE(xml.has_value());
-    auto original = QByteArray::fromStdString(*xml).replace("\n", "\r\n");
-    original.replace("    <property name=\"tabs\"",
-                     "    <property name=\"note\" type=\"string\">kept</property>\r\n    <property name=\"tabs\"");
-    {
-        QFile file(set);
-        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
-        ASSERT_EQ(file.write(original), original.size());
-    }
-    motrack::WorkspaceWindow window;
-    window.show();
-    ASSERT_TRUE(openTabset(window, set, 2));
-    // Saving the unchanged set back changes nothing.
-    ASSERT_TRUE(window.saveTabset(set));
-    EXPECT_EQ(readBytes(set), original);
-
-    // Save tabset as… offers the tabset opened last.
-    QString offered;
-    {
-        DialogScript script({[&](QWidget* widget)
-                             {
-                                 auto* dialog = qobject_cast<QFileDialog*>(widget);
-                                 if (!dialog || dialog->objectName() != "workspaceTabsetSaveDialog")
-                                     return false;
-                                 offered = dialog->selectedFiles().value(0);
-                                 dialog->reject();
-                                 return true;
-                             }});
-        EXPECT_FALSE(window.saveTabset());
-        EXPECT_EQ(script.handled(), 1U);
-    }
-    EXPECT_EQ(canonical(offered).toStdString(), canonical(set).toStdString());
-
-    // Another experiment adds one entry; the listed ones, the other property and the line breaks keep their bytes.
-    QSignalSpy opened(window.context().get(), &motrack::WorkspaceContext::inputOpened);
-    ASSERT_TRUE(window.openProject(fixture("linked-images/secondary-images.trk")));
-    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1; }));
-    ASSERT_TRUE(window.saveTabset(set));
-    const auto edited = readBytes(set);
-    const auto kept = original.left(original.lastIndexOf("    </property>\r\n</object>"));
-    EXPECT_TRUE(edited.startsWith(kept)) << edited.toStdString();
-    EXPECT_TRUE(edited.endsWith("    </property>\r\n</object>")) << edited.toStdString();
-    EXPECT_FALSE(edited.contains("\n\n"));
-    EXPECT_EQ(edited.count('\n'), edited.count("\r\n"));
-    const auto reread = motrack::parseTrackerTabset(edited.toStdString());
-    ASSERT_TRUE(reread.has_value()) << reread.error();
-    ASSERT_EQ(reread->entries.size(), 3U);
-    EXPECT_EQ(reread->entries[2].absolute,
-              QDir::fromNativeSeparators(canonical(fixture("linked-images/secondary-images.trk"))).toStdString());
-
-    // A file the user closes leaves the saved set; the others keep their entries.
-    auto& session = window.context()->session();
-    const auto open = session.sources();
-    const auto movie = std::ranges::find_if(open, [&](QUuid source) { return session.sourcePath(source).endsWith("constant-rate.mov"); });
-    ASSERT_NE(movie, open.end());
-    ASSERT_TRUE(window.closeSource(*movie));
-    ASSERT_TRUE(window.saveTabset(set));
-    auto* box = problems(window);
-    ASSERT_NE(box, nullptr);
-    EXPECT_TRUE(box->informativeText().contains("constant-rate.mov: closed, so the tabset no longer lists it."))
-        << box->informativeText().toStdString();
-    dismiss(window, box);
-    const auto closed = motrack::readTrackerTabset(set);
-    ASSERT_TRUE(closed.has_value()) << closed.error();
-    ASSERT_EQ(closed->entries.size(), 2U);
-    EXPECT_EQ(closed->entries[0], reread->entries[0]);
-    EXPECT_EQ(closed->entries[1], reread->entries[2]);
-
-    // A tabset MoTrack cannot read is not replaced.
-    const auto unreadable = temporary.filePath("unreadable.trk");
-    const QByteArray refused = "<object class=\"org.opensourcephysics.cabrillo.tracker.TFrame\">\n"
-                               "    <property name=\"tabs\" type=\"string\">a.trk</property>\n</object>\n";
-    {
-        QFile file(unreadable);
-        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
-        ASSERT_EQ(file.write(refused), refused.size());
-    }
-    EXPECT_FALSE(window.saveTabset(unreadable));
-    EXPECT_EQ(readBytes(unreadable), refused);
-}
-
-TEST(WorkspaceTabset, NativeMembersWithResetTrackerLinksOpenWithTheirNoticeAndStayOutOfSavedSets)
+TEST(WorkspaceTabset, NativeMembersWithResetTrackerLinksOpenWithTheirNotice)
 {
     QTemporaryDir temporary;
     ASSERT_TRUE(temporary.isValid());
@@ -858,146 +477,6 @@ TEST(WorkspaceTabset, NativeMembersWithResetTrackerLinksOpenWithTheirNoticeAndSt
     const auto* notice = view->findChild<QLabel*>("sourceNotice");
     ASSERT_NE(notice, nullptr);
     EXPECT_FALSE(notice->isHidden());
-
-    // Saving the set leaves it out with the reason, instead of pointing to a Tracker export that is refused.
-    const auto saved = temporary.filePath("saved.trk");
-    ASSERT_TRUE(window.saveTabset(saved));
-    box = problems(window);
-    ASSERT_NE(box, nullptr);
-    EXPECT_TRUE(box->informativeText().contains("stale.motrack: its links to the original Tracker tracks could not be restored"))
-        << box->informativeText().toStdString();
-    dismiss(window, box);
-    const auto written = motrack::readTrackerTabset(saved);
-    ASSERT_TRUE(written.has_value()) << written.error();
-    ASSERT_EQ(written->entries.size(), 1U);
-    EXPECT_TRUE(written->entries.front().relative.ends_with("secondary-images.trk"));
-}
-
-TEST(WorkspaceTabset, SavingWaitsForEveryOpenIncludingOnesStartedDuringItsPrompts)
-{
-    QTemporaryDir temporary;
-    ASSERT_TRUE(temporary.isValid());
-    const auto archive = temporary.filePath("group.trz");
-    ASSERT_TRUE(QFile::copy(fixture("linked-images/multitab-images.trz"), archive));
-    const auto set = temporary.filePath("set.trk");
-    writeTabset(set, {{.absolute = std::nullopt, .relative = "group.trz"}, absoluteEntry(fixture("linked-images/linked-images.trk"))});
-    const auto other = temporary.filePath("other.trk");
-    writeTabset(other, {absoluteEntry(fixture("linked-images/secondary-images.trk"))});
-    const auto bytes = readBytes(set);
-    motrack::WorkspaceWindow window;
-    window.show();
-    ASSERT_TRUE(openTabset(window, set, 3));
-    auto* saveAction = window.findChild<QAction*>("saveTrackerTabset");
-    ASSERT_NE(saveAction, nullptr);
-    EXPECT_TRUE(saveAction->isEnabled());
-
-    // Any open in progress may turn out to be a tabset, so saving waits for it.
-    QSignalSpy finished(&window, &motrack::WorkspaceWindow::tabsetFinished);
-    ASSERT_TRUE(window.openProject(other));
-    EXPECT_FALSE(saveAction->isEnabled());
-    EXPECT_FALSE(window.saveTabset(set));
-    ASSERT_TRUE(QTest::qWaitFor([&] { return finished.count() == 1; }, 20000));
-    EXPECT_TRUE(saveAction->isEnabled());
-    EXPECT_EQ(readBytes(set), bytes);
-
-    // An open that starts during one of Save tabset as…'s prompts stops the save after that prompt.
-    auto& session = window.context()->session();
-    const auto open = session.sources();
-    const auto group = std::ranges::find_if(open, [&](QUuid source) { return session.sourcePath(source).endsWith("group.trz"); });
-    ASSERT_NE(group, open.end());
-    ASSERT_TRUE(window.showDocument(session.sourceDocuments(*group).front()));
-    ASSERT_TRUE(editMass(window, 7));
-    bool started = false;
-    {
-        DialogScript script({[&](QWidget* widget)
-                             {
-                                 if (widget->objectName() != "workspaceTabsetSaveQuestion")
-                                     return false;
-                                 started = window.openProject(other).has_value();
-                                 return answer("workspaceTabsetSaveQuestion", QMessageBox::No)(widget);
-                             }});
-        EXPECT_FALSE(window.saveTabset(set));
-        EXPECT_EQ(script.handled(), 1U);
-    }
-    EXPECT_TRUE(started);
-    EXPECT_EQ(readBytes(set), bytes);
-    ASSERT_TRUE(QTest::qWaitFor([&] { return finished.count() == 2; }, 20000));
-}
-
-TEST(WorkspaceTabset, AFileClosedEarlierStaysInASetThatListsItEvenIfItThenFailsToOpen)
-{
-    QTemporaryDir temporary;
-    ASSERT_TRUE(temporary.isValid());
-    const auto clip = temporary.filePath("clip.mov");
-    ASSERT_TRUE(QFile::copy(fixture("linked-mov/constant-rate.mov"), clip));
-    ASSERT_TRUE(QFile::setPermissions(clip, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
-    motrack::WorkspaceWindow window;
-    window.show();
-    QSignalSpy opened(window.context().get(), &motrack::WorkspaceContext::inputOpened);
-    ASSERT_TRUE(window.openMovie(clip));
-    ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1; }));
-    auto& session = window.context()->session();
-    ASSERT_TRUE(window.closeSource(session.sources().front()));
-    // The movie is damaged after it was closed; a set that lists it then cannot open it.
-    {
-        QFile file(clip);
-        ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
-        ASSERT_GT(file.write("not a movie"), 0);
-    }
-    const auto set = temporary.filePath("set.trk");
-    writeTabset(set, {listedEntry(clip, set), listedEntry(fixture("linked-images/linked-images.trk"), set)});
-    const auto bytes = readBytes(set);
-    ASSERT_TRUE(openTabset(window, set, 1));
-    auto* box = problems(window);
-    ASSERT_NE(box, nullptr);
-    EXPECT_TRUE(box->informativeText().contains("clip.mov")) << box->informativeText().toStdString();
-    dismiss(window, box);
-    // Saving the set back keeps the movie's entry: listing it again undid the earlier close.
-    ASSERT_TRUE(window.saveTabset(set));
-    box = problems(window);
-    ASSERT_NE(box, nullptr);
-    EXPECT_TRUE(box->informativeText().contains("clip.mov: not open, so the tabset still lists it as before."))
-        << box->informativeText().toStdString();
-    dismiss(window, box);
-    EXPECT_EQ(readBytes(set), bytes);
-}
-
-TEST(WorkspaceTabset, AFileSavedOverAfterItWasClosedKeepsItsEntry)
-{
-    QTemporaryDir temporary;
-    ASSERT_TRUE(temporary.isValid());
-    const auto clip = temporary.filePath("clip.mov");
-    ASSERT_TRUE(QFile::copy(fixture("linked-mov/constant-rate.mov"), clip));
-    ASSERT_TRUE(QFile::setPermissions(clip, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
-    const auto set = temporary.filePath("set.trk");
-    writeTabset(set, {listedEntry(clip, set), listedEntry(fixture("linked-images/linked-images.trk"), set)});
-    const auto bytes = readBytes(set);
-    motrack::WorkspaceWindow window;
-    window.show();
-    ASSERT_TRUE(openTabset(window, set, 2));
-    auto& session = window.context()->session();
-    const auto open = session.sources();
-    const auto movie = std::ranges::find_if(open, [&](QUuid source) { return session.sourcePath(source).endsWith("clip.mov"); });
-    ASSERT_NE(movie, open.end());
-    const auto before = motrack::localFileIdentity(clip);
-    ASSERT_TRUE(window.closeSource(*movie));
-    // Another program saves over the closed movie by renaming a new file into place, as atomic saves do.
-    const auto replacement = temporary.filePath("replacement.mov");
-    ASSERT_TRUE(QFile::copy(fixture("linked-mov/constant-rate.mov"), replacement));
-    std::error_code error;
-    std::filesystem::rename(motrack::toFilesystemPath(replacement), motrack::toFilesystemPath(clip), error);
-    ASSERT_FALSE(error) << error.message();
-    if (!before)
-        GTEST_SKIP() << "This file system answers no file ids.";
-    ASSERT_NE(motrack::localFileIdentity(clip), before);
-    // The file the user closed is gone; the new one keeps the entry rather than being dropped unseen.
-    ASSERT_TRUE(window.saveTabset(set));
-    auto* box = problems(window);
-    ASSERT_NE(box, nullptr);
-    EXPECT_TRUE(box->informativeText().contains("clip.mov: not open, so the tabset still lists it as before."))
-        << box->informativeText().toStdString();
-    dismiss(window, box);
-    EXPECT_EQ(readBytes(set), bytes);
 }
 
 /// The archive member a document is, if any.
@@ -1007,7 +486,7 @@ QString memberOf(const motrack::WorkspaceSession& session, QUuid document)
     return member ? QString::fromStdString(*member) : QString{};
 }
 
-TEST(WorkspaceTabset, AnArchiveMemberEntryOpensThatExperimentAloneAndSavesItBackIntoItsArchive)
+TEST(WorkspaceTabset, AnArchiveMemberEntryOpensThatExperimentAlone)
 {
     QTemporaryDir temporary;
     ASSERT_TRUE(temporary.isValid());
@@ -1018,7 +497,7 @@ TEST(WorkspaceTabset, AnArchiveMemberEntryOpensThatExperimentAloneAndSavesItBack
     // As the published tabset spells it: the absolute path from the author's computer, and the member after the archive.
     const TabsetEntry member{.absolute = "G:/author/group.trz!/second.trk", .relative = "group.trz!/second.trk"};
     writeTabset(set, {member, listedEntry(fixture("linked-images/linked-images.trk"), set)});
-    const auto bytes = readBytes(set);
+    const auto original = readBytes(archive);
     {
         motrack::WorkspaceWindow window;
         window.show();
@@ -1037,45 +516,106 @@ TEST(WorkspaceTabset, AnArchiveMemberEntryOpensThatExperimentAloneAndSavesItBack
         ASSERT_TRUE(selected);
         EXPECT_EQ(memberOf(session, *selected), "second.trk");
 
-        // Saving the unchanged set keeps its bytes, the member entry included.
-        ASSERT_TRUE(window.saveTabset(set));
-        EXPECT_EQ(readBytes(set), bytes);
-        // The member stays editable: Save tabset saves it into its archive and the set still names the member.
+        // The member stays editable. Its edit is saved in a .motrack file, with the whole archive.
         ASSERT_TRUE(editMass(window, 17));
         ASSERT_TRUE(session.isModified(group));
-        {
-            DialogScript script({answer("workspaceTabsetSaveQuestion", QMessageBox::Yes)});
-            ASSERT_TRUE(window.saveTabset(set));
-            EXPECT_EQ(script.handled(), 1U);
-        }
+        const motrack::test::AcceptOfferedNames names;
+        ASSERT_TRUE(window.saveAll());
+        EXPECT_EQ(names.names, QStringList{"group.motrack"});
         EXPECT_FALSE(session.isModified(group));
-        EXPECT_EQ(readBytes(set), bytes);
-        const auto saved = motrack::TrackerArchive::open(archive);
-        EXPECT_EQ(saved.projects(), (QStringList{"experiment.trk", "second.trk"}));
-        EXPECT_DOUBLE_EQ(
-            motrack::test::reduced(motrack::importTrackerDocument(saved.projectPath("second.trk")).project).pointMasses.front().mass, 17);
-
-        // Another experiment adds an entry after the kept ones.
-        QSignalSpy opened(window.context().get(), &motrack::WorkspaceContext::inputOpened);
-        ASSERT_TRUE(window.openProject(fixture("linked-images/secondary-images.trk")));
-        ASSERT_TRUE(QTest::qWaitFor([&] { return opened.count() == 1; }));
-        ASSERT_TRUE(window.saveTabset(set));
-        const auto edited = motrack::readTrackerTabset(set);
-        ASSERT_TRUE(edited.has_value()) << edited.error();
-        ASSERT_EQ(edited->entries.size(), 3U);
-        EXPECT_EQ(edited->entries[0], member);
-        EXPECT_TRUE(edited->entries[2].relative.ends_with("secondary-images.trk"));
-        EXPECT_TRUE(readBytes(set).startsWith(bytes.left(bytes.lastIndexOf("    </property>\n</object>"))));
+        EXPECT_EQ(readBytes(archive), original);
+        const auto saved = motrack::readArchiveGroup(temporary.filePath("group.motrack"));
+        ASSERT_EQ(saved.members.size(), 2U);
+        const auto edited = std::ranges::find(saved.members, "second.trk", &motrack::ArchiveGroupMember::member);
+        ASSERT_NE(edited, saved.members.end());
+        EXPECT_DOUBLE_EQ(motrack::test::reduced(edited->document.project).pointMasses.front().mass, 17);
     }
-    // Reopened, the set shows the member again, with its saved edit.
-    motrack::WorkspaceWindow reopened;
-    reopened.show();
-    ASSERT_TRUE(openTabset(reopened, set, 3));
-    EXPECT_EQ(tabLabels(reopened)[0], "group.trz \u2014 second.trk");
-    const auto& session = reopened.context()->session();
-    const auto document = session.tabs().front();
-    EXPECT_EQ(memberOf(session, document), "second.trk");
-    EXPECT_DOUBLE_EQ(motrack::test::reduced(session.document(document).project).pointMasses.front().mass, 17);
+}
+
+// The maintainer's decision of 2026-12-13 (#469): a tabset opens what it lists, and then one message names the files
+// with a .motrack next to them.
+TEST(WorkspaceTabset, OneNoteNamesTheFilesWithAMoTrackProjectNextToThem)
+{
+    QTemporaryDir temporary;
+    ASSERT_TRUE(temporary.isValid());
+    const auto copied = [&](const QString& name)
+    {
+        EXPECT_TRUE(QFile::copy(QString::fromUtf8(MOTRACK_FIXTURES) + "/point-mass.trk", temporary.filePath(name)));
+        return TabsetEntry{.absolute = std::nullopt, .relative = name.toStdString()};
+    };
+    const auto touch = [&](const QString& name)
+    {
+        QFile file(temporary.filePath(name));
+        EXPECT_TRUE(file.open(QIODevice::WriteOnly));
+    };
+    const auto set = temporary.filePath("set.trk");
+    writeTabset(set, {copied("one.trk"), copied("two.trk"), copied("three.trk")});
+    touch("one.motrack");
+    touch("three.motrack");
+    {
+        motrack::WorkspaceWindow window;
+        window.show();
+        ASSERT_TRUE(openTabset(window, set, 3));
+        EXPECT_EQ(tabLabels(window), (std::vector<QString>{"one.trk", "two.trk", "three.trk"}));
+        EXPECT_EQ(window.findChild<QMessageBox*>("companionQuestion"), nullptr);
+        auto* box = problems(window);
+        ASSERT_NE(box, nullptr);
+        EXPECT_TRUE(box->text().startsWith("set.trk is open.")) << box->text().toStdString();
+        EXPECT_EQ(box->informativeText(),
+                  "one.trk: one.motrack is next to it and may have newer work.\n"
+                  "three.trk: three.motrack is next to it and may have newer work.");
+        dismiss(window, box);
+    }
+    // Equal names are told apart by their folders. A problem keeps its own heading.
+    for (const QString folder : {"a", "b"})
+    {
+        ASSERT_TRUE(QDir(temporary.path()).mkdir(folder));
+        ASSERT_TRUE(QFile::copy(temporary.filePath("one.trk"), temporary.filePath(folder + "/lab.trk")));
+    }
+    touch("b/lab.motrack");
+    touch("broken.trk");
+    const auto same = temporary.filePath("same.trk");
+    writeTabset(same,
+                {{.absolute = std::nullopt, .relative = "a/lab.trk"},
+                 {.absolute = std::nullopt, .relative = "b/lab.trk"},
+                 {.absolute = std::nullopt, .relative = "broken.trk"}});
+    {
+        motrack::WorkspaceWindow window;
+        window.show();
+        ASSERT_TRUE(openTabset(window, same, 2));
+        auto* box = problems(window);
+        ASSERT_NE(box, nullptr);
+        EXPECT_EQ(box->text(), "Some files listed in same.trk were not opened.");
+        const auto lines = box->informativeText().split('\n');
+        ASSERT_EQ(lines.size(), 3) << box->informativeText().toStdString();
+        EXPECT_TRUE(lines[0].startsWith("broken.trk: ")) << lines[0].toStdString();
+        EXPECT_TRUE(lines[1].startsWith("same.trk is open.")) << lines[1].toStdString();
+        EXPECT_TRUE(lines[2].contains(QDir::toNativeSeparators("/b/lab.trk: "))) << lines[2].toStdString();
+        dismiss(window, box);
+    }
+    // Nothing is said about a project that is open already.
+    {
+        motrack::MainWindow editor;
+        ASSERT_TRUE(editor.loadProject(temporary.filePath("two.trk")));
+        ASSERT_TRUE(editor.saveWorkspace(temporary.filePath("two.motrack"), true));
+        motrack::WorkspaceWindow window;
+        window.show();
+        ASSERT_TRUE(window.openProject(temporary.filePath("two.motrack")).has_value());
+        ASSERT_TRUE(QTest::qWaitFor([&] { return tabs(window)->count() == 1; }, 20000));
+        ASSERT_TRUE(openTabset(window, set, 4));
+        auto* box = problems(window);
+        ASSERT_NE(box, nullptr);
+        EXPECT_EQ(box->informativeText(),
+                  "one.trk: one.motrack is next to it and may have newer work.\n"
+                  "three.trk: three.motrack is next to it and may have newer work.");
+        dismiss(window, box);
+        ASSERT_TRUE(QFile::remove(temporary.filePath("two.motrack")));
+    }
+    motrack::WorkspaceWindow unattended;
+    unattended.setCompanionQuestion(false);
+    unattended.show();
+    ASSERT_TRUE(openTabset(unattended, set, 3));
+    EXPECT_EQ(unattended.findChild<QMessageBox*>("workspaceTabsetProblems"), nullptr);
 }
 
 TEST(WorkspaceTabset, ArchiveMemberEntriesShareOneEditableArchive)
@@ -1092,7 +632,6 @@ TEST(WorkspaceTabset, ArchiveMemberEntriesShareOneEditableArchive)
                  {.absolute = std::nullopt, .relative = "group.trz!/second.trk"},
                  {.absolute = std::nullopt, .relative = "group.trz"},
                  {.absolute = std::nullopt, .relative = "group.trz!/experiment.trk"}});
-    const auto bytes = readBytes(set);
     motrack::WorkspaceWindow window;
     window.show();
     // The archive opens once; the whole archive listed later shows its other experiment there.
@@ -1102,8 +641,6 @@ TEST(WorkspaceTabset, ArchiveMemberEntriesShareOneEditableArchive)
     auto& session = window.context()->session();
     ASSERT_EQ(session.sources().size(), 2U);
     EXPECT_EQ(window.findChild<QMessageBox*>("workspaceTabsetProblems"), nullptr);
-    ASSERT_TRUE(window.saveTabset(set));
-    EXPECT_EQ(readBytes(set), bytes);
 
     // A set naming a member of the open archive reuses it, and shows that member when it is hidden.
     const auto members = session.sourceDocuments(session.sources().front());
@@ -1118,7 +655,7 @@ TEST(WorkspaceTabset, ArchiveMemberEntriesShareOneEditableArchive)
     EXPECT_EQ(window.currentDocument(), *experiment);
 }
 
-TEST(WorkspaceTabset, MissingOrUnreadableArchiveMembersAreReportedAndTheirEntriesKept)
+TEST(WorkspaceTabset, MissingOrUnreadableArchiveMembersAreReported)
 {
     QTemporaryDir temporary;
     ASSERT_TRUE(temporary.isValid());
@@ -1136,7 +673,6 @@ TEST(WorkspaceTabset, MissingOrUnreadableArchiveMembersAreReportedAndTheirEntrie
                  {.absolute = "/nowhere/moved.trz!/ok.trk", .relative = "moved.trz!/ok.trk"},
                  {.absolute = std::nullopt, .relative = "lab.trz!/broken.trk"},
                  listedEntry(fixture("linked-images/linked-images.trk"), set)});
-    const auto bytes = readBytes(set);
     motrack::WorkspaceWindow window;
     window.show();
     {
@@ -1156,16 +692,6 @@ TEST(WorkspaceTabset, MissingOrUnreadableArchiveMembersAreReportedAndTheirEntrie
     auto& session = window.context()->session();
     ASSERT_EQ(session.sources().size(), 2U);
     EXPECT_EQ(tabLabels(window), (std::vector<QString>{"linked-images.trk"}));
-
-    // Saving the set back keeps every entry and names those that did not open.
-    ASSERT_TRUE(window.saveTabset(set));
-    box = problems(window);
-    ASSERT_NE(box, nullptr);
-    EXPECT_TRUE(box->informativeText().contains("lab.trz!/gone.trk: not open, so the tabset still lists it as before."))
-        << box->informativeText().toStdString();
-    EXPECT_TRUE(box->informativeText().contains("moved.trz!/ok.trk: not open")) << box->informativeText().toStdString();
-    dismiss(window, box);
-    EXPECT_EQ(readBytes(set), bytes);
 }
 
 } // namespace
