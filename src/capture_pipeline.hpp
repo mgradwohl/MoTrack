@@ -21,6 +21,8 @@ class QVideoFrame;
 namespace motrack
 {
 
+class CaptureFolder;
+
 /// Which clock stamped a recording's frames: the camera's own presentation times, or (for a camera that
 /// supplies none) the time each frame reached MoTrack. Neither is a nominal frame rate.
 enum class CaptureClock : std::uint8_t
@@ -70,8 +72,8 @@ struct CaptureIntervals
 /// thread anything. Frames enter through frameSink(), from any thread (Qt 6.8's backends deliver them
 /// on the GUI thread; the sink only queues them). While previewing, only the newest
 /// frame waits; while recording, a short queue absorbs bursts and a full queue drops (and counts) the
-/// arriving frame. Signals are delivered on the owner's thread. Destruction abandons a recording, closes
-/// its file and joins the worker before returning, so the owner may delete the file afterwards.
+/// arriving frame. Signals are delivered on the owner's thread. Destruction finishes a recording: it writes
+/// the frames that already wait and the end of the movie, without a time limit, and then joins the worker.
 class CapturePipeline final : public QObject
 {
     Q_OBJECT
@@ -93,10 +95,14 @@ class CapturePipeline final : public QObject
     /// Records frames that arrive from now on into a new movie at path, timing each by timeField (falling
     /// back to startTime when that field is unset). False while a recording is active.
     bool startRecording(const QString& path, FrameTimeField timeField = FrameTimeField::StartTime);
+    /// The same in a folder that remembers what has happened to the recording. The worker writes that down itself, because a
+    /// window that is being destroyed hears nothing any more. Nobody else may use the folder until the final signal.
+    bool startRecording(std::shared_ptr<CaptureFolder> folder, FrameTimeField timeField = FrameTimeField::StartTime);
     /// Writes the frames that arrived before this call, then finishes the movie: recordingFinished or
     /// recordingFailed follows.
     void stopRecording();
-    /// Abandons the recording without finishing the movie; recordingCancelled follows once its file is closed.
+    /// Only after the student confirmed Discard: ends the recording without finishing the movie, and deletes it if it is in a
+    /// CaptureFolder. recordingCancelled follows.
     void cancelRecording();
     /// True from startRecording() until the recording's final signal.
     [[nodiscard]] bool isRecording() const;
@@ -113,6 +119,7 @@ class CapturePipeline final : public QObject
 
   private:
     struct Shared;
+    bool start(const QString& path, std::shared_ptr<CaptureFolder> folder, FrameTimeField timeField);
     static void run(CapturePipeline* owner, Shared& shared);
     // Emitted by the worker; queued connections re-emit them as the public signals on the owner's thread.
     Q_SIGNAL void previewQueued(const QImage& image);

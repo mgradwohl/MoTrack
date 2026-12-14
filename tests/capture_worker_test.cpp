@@ -1,0 +1,173 @@
+// The worker that writes a recording also writes down what happened to it (#466): it finishes the movie if its window is
+// destroyed, and only a confirmed Discard deletes it.
+
+#include "capture_folder.hpp"
+#include "capture_pipeline.hpp"
+#include "replacement_calls.hpp"
+#include "video_reader.hpp"
+
+#include <QFile>
+#include <QFileInfo>
+#include <QImage>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QVideoFrame>
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <utility>
+
+namespace
+{
+
+using motrack::CaptureFolder;
+using motrack::CapturePipeline;
+using motrack::LockedRecording;
+using motrack::RecordingPhase;
+using motrack::StateProblem;
+using motrack::detail::CallAnswer;
+using motrack::detail::CallResult;
+using motrack::test::Call;
+using motrack::test::CallEvent;
+
+class CaptureWorker : public testing::Test
+{
+  protected:
+    void SetUp() override
+    {
+        m_Pipeline = std::make_unique<CapturePipeline>();
+        m_Folder = std::make_shared<CaptureFolder>(lock(), m_Calls);
+        m_Clip = m_Folder->clipPath();
+        m_Path = m_Folder->recording().folder().path();
+    }
+    void record(int frames)
+    {
+        ASSERT_TRUE(m_Pipeline->startRecording(m_Folder));
+        const auto sink = m_Pipeline->frameSink();
+        for (int frame = 0; frame < frames; ++frame)
+        {
+            QImage image(64, 48, QImage::Format_RGB32);
+            image.fill(QColor::fromHsv(frame * 40, 200, 200));
+            QVideoFrame next(image);
+            next.setStartTime(5'000'000 + frame * 33'000);
+            sink(next);
+        }
+    }
+    [[nodiscard]] std::optional<RecordingPhase> phase() const
+    {
+        const auto state = m_Folder->readState();
+        return state ? std::optional(state->phase) : std::nullopt;
+    }
+    void failStates(int from, int count)
+    {
+        m_Calls.answer = [from, count, seen = 0](const CallEvent& event) mutable
+        {
+            const bool isState = event.call == Call::Rename && event.path.endsWith("state.json");
+            const int number = isState ? ++seen : 0;
+            return number >= from && number < from + count
+                       ? std::optional(CallAnswer{.result = CallResult::Failed, .error = 5, .cause = "made up"})
+                       : std::nullopt;
+        };
+    }
+
+    motrack::test::HookedCalls m_Calls;
+    std::unique_ptr<CapturePipeline> m_Pipeline;
+    std::shared_ptr<CaptureFolder> m_Folder;
+    QString m_Clip;
+    QString m_Path;
+
+  private:
+    LockedRecording lock()
+    {
+        const auto root = motrack::ownRecordingRoot(m_Directory.path());
+        if (!root)
+            throw std::runtime_error("No place for the test.");
+        auto locked = LockedRecording::create(*root);
+        if (!locked)
+            throw std::runtime_error("No folder for the test.");
+        return std::move(*locked);
+    }
+    QTemporaryDir m_Directory;
+};
+
+TEST_F(CaptureWorker, AStoppedRecordingIsFinishedAndDescribed)
+{
+    QSignalSpy finished(m_Pipeline.get(), &CapturePipeline::recordingFinished);
+    record(5);
+    m_Pipeline->stopRecording();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !finished.isEmpty(); }));
+    const auto state = m_Folder->readState();
+    ASSERT_TRUE(state);
+    EXPECT_EQ(state->phase, RecordingPhase::Finished);
+    EXPECT_EQ(state->frames, 5);
+    EXPECT_EQ(state->durationUs, 4 * 33'000);
+    EXPECT_EQ(state->width, 64);
+    EXPECT_EQ(state->height, 48);
+    EXPECT_EQ(state->size, QFileInfo(m_Clip).size());
+    EXPECT_TRUE(state->ended);
+}
+
+TEST_F(CaptureWorker, ADestroyedWindowLosesNoFrameThatWaits)
+{
+    record(5); // Most of them still wait in the queue.
+    m_Pipeline.reset();
+    EXPECT_EQ(phase(), RecordingPhase::Finished);
+    EXPECT_EQ(m_Folder->readState()->frames, 5);
+    const std::atomic_bool cancelled{false};
+    EXPECT_EQ(motrack::buildMovieIndex(m_Clip, motrack::VideoOrientation::Display, cancelled).frameTimes.size(), 5U);
+}
+
+TEST_F(CaptureWorker, ADiscardIsCompletedAlsoIfTheWindowIsDestroyed)
+{
+    record(5);
+    m_Pipeline->cancelRecording();
+    m_Pipeline.reset();
+    EXPECT_FALSE(QFileInfo::exists(m_Path));
+}
+
+TEST_F(CaptureWorker, ARecordingWithoutAFrameLeavesNothingBehind)
+{
+    QSignalSpy failed(m_Pipeline.get(), &CapturePipeline::recordingFailed);
+    record(0);
+    m_Pipeline->stopRecording();
+    ASSERT_TRUE(QTest::qWaitFor([&] { return !failed.isEmpty(); }));
+    EXPECT_FALSE(QFileInfo::exists(m_Path));
+}
+
+TEST_F(CaptureWorker, AFinishedMovieIsNeverLeftWithTheStateRecording)
+{
+    failStates(2, 1); // "Finishing" cannot be written, and "finished" can.
+    record(3);
+    m_Pipeline.reset();
+    EXPECT_EQ(phase(), RecordingPhase::Finished);
+}
+
+TEST_F(CaptureWorker, IfNoStateCanBeWrittenTheOldOneIsRemoved)
+{
+    failStates(2, 2);
+    record(3);
+    m_Pipeline.reset();
+    EXPECT_EQ(m_Folder->readState(), std::unexpected(StateProblem::Missing));
+    EXPECT_TRUE(QFileInfo::exists(m_Clip));
+}
+
+TEST_F(CaptureWorker, AMovieThatTheDriveDidNotConfirmIsNotCalledFinished)
+{
+    m_Calls.answer = [](const CallEvent& event)
+    {
+        // The state has a name, and the movie was not made through these calls.
+        return event.call == Call::Sync && event.path.isEmpty()
+                   ? std::optional(CallAnswer{.result = CallResult::Failed, .error = 5, .cause = "made up"})
+                   : std::nullopt;
+    };
+    record(3);
+    m_Pipeline.reset();
+    EXPECT_EQ(phase(), RecordingPhase::Finishing);
+    EXPECT_TRUE(QFileInfo::exists(m_Clip));
+}
+
+} // namespace

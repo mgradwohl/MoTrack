@@ -68,13 +68,6 @@ int nameCount([[maybe_unused]] detail::ReplacementCalls& calls, QFile& file)
 #endif
 }
 
-/// Writes what the system still keeps in memory for this file to the drive.
-bool syncByName(detail::ReplacementCalls& calls, const QString& path)
-{
-    QFile file(path); // Windows only does it for a file that is open for writing.
-    return file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly | QIODevice::Unbuffered) && calls.sync(file).done();
-}
-
 } // namespace
 
 RecordingSave::RecordingSave(CaptureFolder& folder, RecordingState known, QStringList captureRoots)
@@ -151,7 +144,7 @@ RecordingSaveReport RecordingSave::saveAs(const QString& target, bool replace, W
     if (!m_Folder->recording().stillOurs())
         return refused(RecordingSaveResult::Failed);
     // Before it is opened without sharing writing. The placing itself changes only names.
-    m_Synced = syncByName(*m_Calls, m_Folder->clipPath());
+    m_Synced = m_Folder->syncClip();
     auto clip = m_Calls->openOwn(m_Folder->clipPath(), OwnAccess::Read);
     if (!clip)
         return refused(RecordingSaveResult::Failed, clip.error().cause);

@@ -87,6 +87,12 @@ bool CaptureFolder::forgetState()
     return folder == CallResult::Done || folder == CallResult::NotSupported;
 }
 
+bool CaptureFolder::syncClip()
+{
+    QFile file(clipPath()); // Windows only does it for a file that is open for writing.
+    return file.open(QIODevice::ReadWrite | QIODevice::ExistingOnly | QIODevice::Unbuffered) && m_Calls->sync(file).done();
+}
+
 bool CaptureFolder::deleteFile(const QString& path, const std::optional<QString>& expected)
 {
     if (!m_Recording.stillOurs())

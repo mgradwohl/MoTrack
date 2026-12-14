@@ -56,6 +56,9 @@ class CaptureFolder
     /// never deleted without a question.
     [[nodiscard]] bool forgetState();
 
+    /// Writes what the system still keeps in memory for the recording to the drive.
+    [[nodiscard]] bool syncClip();
+
     /// Deletes the recording, MoTrack's other files and then the folder, if it is empty. `reason.phase` says why this is allowed:
     /// - `Saved`, after a save that was confirmed, and `Discarded`, after the student confirmed it. Then it goes on if this cannot
     ///   be written.

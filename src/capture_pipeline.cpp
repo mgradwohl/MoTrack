@@ -1,6 +1,7 @@
 #include "capture_pipeline.hpp"
 
 #include "capture_encoder.hpp"
+#include "capture_folder.hpp"
 #include "filesystem_path.hpp"
 #include "lost_data_text.hpp"
 #include "protected_originals.hpp"
@@ -228,6 +229,7 @@ struct CapturePipeline::Shared
     std::deque<Item> queue;
     std::size_t queuedFrames = 0;
     QString path;
+    std::shared_ptr<CaptureFolder> folder;
     FrameTimeField timeField = FrameTimeField::StartTime;
     QSize previewBound{960, 540};
     qint64 dropped = 0;
@@ -252,6 +254,7 @@ namespace
 // The worker's recording; only the worker thread touches it.
 struct Recording
 {
+    std::shared_ptr<CaptureFolder> folder; // Destroyed after the encoder has closed its file.
     std::unique_ptr<CaptureEncoder> encoder;
     QString path;
     FrameTimeField timeField = FrameTimeField::StartTime;
@@ -260,6 +263,36 @@ struct Recording
     std::vector<microseconds> times;
     qint64 skipped = 0;
 };
+
+/// Before the end of the movie is written. From then on, it can be a finished recording.
+void noteFinishing(const Recording& recording)
+{
+    // An old "recording" would say that it was never finished, and let MoTrack delete it later if it cannot be opened.
+    if (recording.folder && !recording.folder->writeState({.phase = RecordingPhase::Finishing}))
+        static_cast<void>(recording.folder->forgetState());
+}
+
+/// After the movie was closed.
+void noteFinished(const Recording& recording, const CaptureSummary& summary)
+{
+    if (!recording.folder || !recording.folder->syncClip())
+        return; // "Finishing" stays. It is offered in the same way.
+    const auto size = recording.size.value_or(QSize());
+    static_cast<void>(recording.folder->writeState({.phase = RecordingPhase::Finished,
+                                                    .ended = QDateTime::currentMSecsSinceEpoch(),
+                                                    .frames = summary.frames,
+                                                    .durationUs = summary.duration.count(),
+                                                    .width = size.width(),
+                                                    .height = size.height(),
+                                                    .size = QFileInfo(recording.path).size()}));
+}
+
+/// A recording without a single frame. Its file is empty, so nothing is lost.
+void removeEmpty(const Recording& recording)
+{
+    if (recording.folder && QFileInfo(recording.path).size() == 0)
+        static_cast<void>(recording.folder->remove({.phase = RecordingPhase::Removing}));
+}
 
 } // namespace
 
@@ -322,19 +355,18 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
     };
     const auto finish = [&](qint64 queueDropped, bool sizeChanged)
     {
-        if (!recording->encoder)
+        if (!recording->encoder || recording->times.empty())
         {
+            recording->encoder.reset();
+            removeEmpty(*recording);
             fail(QCoreApplication::translate("motrack::CapturePipeline", "No frames were recorded."));
             return;
         }
         try
         {
+            noteFinishing(*recording);
             const auto summary = recording->encoder->finish();
-            if (summary.frames == 0)
-            {
-                fail(QCoreApplication::translate("motrack::CapturePipeline", "No frames were recorded."));
-                return;
-            }
+            noteFinished(*recording, summary);
             const auto intervals = captureIntervals(recording->times);
             const CaptureResult result{.path = recording->path,
                                        .frames = summary.frames,
@@ -372,8 +404,14 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
         {
             std::unique_lock lock(shared.mutex);
             shared.wake.wait(lock, [&] { return shared.quit || !shared.queue.empty(); });
-            if (shared.quit)
-                return; // Destruction abandons a recording; its encoder closes the file.
+            if (shared.queue.empty()) // So it has to quit.
+            {
+                const auto dropped = shared.dropped;
+                lock.unlock();
+                if (recording)
+                    finish(dropped, false);
+                return;
+            }
             item = std::move(shared.queue.front());
             shared.queue.pop_front();
             if (std::holds_alternative<Shared::Frame>(item))
@@ -382,6 +420,7 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
             {
                 recording.emplace();
                 recording->path = shared.path;
+                recording->folder = std::move(shared.folder);
                 recording->timeField = shared.timeField;
             }
             bound = shared.previewBound;
@@ -391,17 +430,23 @@ void CapturePipeline::run(CapturePipeline* owner, Shared& shared)
         {
             if (*command == Shared::Command::Start && recording)
             {
+                if (recording->folder)
+                    static_cast<void>(recording->folder->writeState({.phase = RecordingPhase::Recording}));
                 try
                 {
                     recording->encoder = std::make_unique<CaptureEncoder>(recording->path);
                 }
                 catch (const std::exception& error)
                 {
+                    removeEmpty(*recording);
                     fail(QString::fromUtf8(error.what()));
                 }
             }
             else if (recording && *command == Shared::Command::Cancel)
             {
+                recording->encoder.reset();
+                if (recording->folder)
+                    static_cast<void>(recording->folder->remove({.phase = RecordingPhase::Discarded}));
                 recording.reset();
                 Q_EMIT owner->cancelledQueued();
             }
@@ -470,8 +515,7 @@ CapturePipeline::~CapturePipeline()
         const std::scoped_lock lock(m_Shared->mutex);
         m_Shared->accepting = false;
         m_Shared->quit = true;
-        m_Shared->queue.clear();
-        m_Shared->queuedFrames = 0;
+        m_Shared->previewPending = true; // Nobody will see another preview image.
     }
     m_Shared->wake.notify_all();
     m_Worker.join();
@@ -513,6 +557,17 @@ void CapturePipeline::acknowledgePreview()
 
 bool CapturePipeline::startRecording(const QString& path, FrameTimeField timeField)
 {
+    return start(path, {}, timeField);
+}
+
+bool CapturePipeline::startRecording(std::shared_ptr<CaptureFolder> folder, FrameTimeField timeField)
+{
+    const auto path = folder->clipPath();
+    return start(path, std::move(folder), timeField);
+}
+
+bool CapturePipeline::start(const QString& path, std::shared_ptr<CaptureFolder> folder, FrameTimeField timeField)
+{
     if (m_Recording)
         return false;
     {
@@ -520,6 +575,7 @@ bool CapturePipeline::startRecording(const QString& path, FrameTimeField timeFie
         m_Shared->removeTrailingFrames(); // Only frames that arrive after the request are recorded.
         m_Shared->queue.emplace_back(Shared::Command::Start);
         m_Shared->path = path;
+        m_Shared->folder = std::move(folder);
         m_Shared->timeField = timeField;
         m_Shared->dropped = 0;
         m_Shared->recording = true;

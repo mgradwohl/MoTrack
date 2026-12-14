@@ -467,7 +467,7 @@ if(BUILD_TESTING)
         tests/workspace_document_test.cpp
         tests/document_session_test.cpp
         tests/ui_translations_test.cpp
-        tests/camera_capture_test.cpp
+        tests/camera_capture_test.cpp tests/capture_worker_test.cpp
         tests/non_ascii_round_trip_test.cpp
         tests/locale_display_test.cpp)
     target_link_libraries(motrack_workspace_tests PRIVATE motrack_workspace motrack_locale GTest::gtest Qt6::Test motrack_archive)
@@ -480,7 +480,7 @@ if(BUILD_TESTING)
         MOTRACK_EXECUTABLE="$<TARGET_FILE:motrack>")
     # Keep every case while bounding UI saving, persistence and session groups independently.
     add_test(NAME workspace COMMAND motrack_workspace_tests
-        "--gtest_filter=-PairedWorkspace.*:DocumentSession.*:WorkspaceDocument.*:WorkspaceShell.*:UiTranslations.*:CameraCapture.*:NonAsciiRoundTrip.*:WorkspaceLocale.*:DesktopLaunch.*:WorkspaceTabset.*:MenuOpen.*:TrackUi.*:Inspector.*:SaveConflict*.*:SaveOverOpenProject.*:TrackerOnlySave.*:BoundWorkspace.*:WorkspaceInput.*")
+        "--gtest_filter=-PairedWorkspace.*:DocumentSession.*:WorkspaceDocument.*:WorkspaceShell.*:UiTranslations.*:CameraCapture.*:CaptureWorker.*:NonAsciiRoundTrip.*:WorkspaceLocale.*:DesktopLaunch.*:WorkspaceTabset.*:MenuOpen.*:TrackUi.*:Inspector.*:SaveConflict*.*:SaveOverOpenProject.*:TrackerOnlySave.*:BoundWorkspace.*:WorkspaceInput.*")
     # Archives and other sources in a workspace: about half the time of the group above (#527).
     add_test(NAME workspace_archives COMMAND motrack_workspace_tests --gtest_filter=BoundWorkspace.*:WorkspaceInput.*)
     # The track list, its selection, what each track allows and the inspector, in their own time budget.
@@ -498,7 +498,7 @@ if(BUILD_TESTING)
     add_test(NAME tracker_only_save COMMAND motrack_workspace_tests "--gtest_filter=TrackerOnlySave.*")
     # Tabset open/save flows, which drive several files and dialogs each, in their own time budget.
     add_test(NAME workspace_tabset COMMAND motrack_workspace_tests --gtest_filter=WorkspaceTabset.*)
-    add_test(NAME camera_capture COMMAND motrack_workspace_tests --gtest_filter=CameraCapture.*)
+    add_test(NAME camera_capture COMMAND motrack_workspace_tests --gtest_filter=CameraCapture.*:CaptureWorker.*)
     # Command-line, drop and operating-system opening, including child launches of the real executable.
     add_test(NAME desktop_launch COMMAND motrack_workspace_tests --gtest_filter=DesktopLaunch.*)
     # Files chosen through the real File menu dialogs, in their own time budget.
