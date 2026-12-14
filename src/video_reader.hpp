@@ -120,6 +120,13 @@ class VideoReadError : public VideoError
     std::optional<std::uint64_t> m_Frame;
 };
 
+/// The file was read without an error, and its data is certainly no movie. A recording that was never finished is one.
+class NoMovieError : public VideoError
+{
+  public:
+    using VideoError::VideoError;
+};
+
 enum class VideoOrientation : std::uint8_t
 {
     Encoded,

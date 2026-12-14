@@ -1091,6 +1091,146 @@
         <source>Finishing the recording; the window closes once it is saved…</source>
         <translation type="unfinished" />
     </message>
+    <message>
+        <source>MoTrack cannot use its recordings folder. Unsaved recordings will wait in the system's temporary folder, which can be cleared at any time.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>MoTrack cannot record, because it cannot use its recordings folder or the system's temporary folder.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Choose where to save it.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>This drive could not confirm that the file is stored.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>It was being saved as: %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>This recording may not have been saved.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>MoTrack could not open this recording. You can save it as it is, but it will not open as an experiment.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>MoTrack could not confirm that a recording was saved. Its details could not be read.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>MoTrack could not confirm that this recording was saved.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>%1 s</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>'Later' keeps the recording. MoTrack will ask about it again.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>It is still in the system's temporary folder, which can be cleared at any time.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Recording found (%1 of %2)</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>&amp;Later</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>&amp;Save…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>&amp;Discard…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Discard this recording? This cannot be undone.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Choose where to save the recording.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Keep MoTrack's copy?</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Saved as %1. This drive could not confirm that the file is stored. MoTrack has kept its own copy. Check that you can open the saved file before you delete MoTrack's copy.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>&amp;Keep MoTrack's copy</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>&amp;Delete MoTrack's copy…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Delete MoTrack's copy?</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Delete MoTrack's copy of this recording? This cannot be undone.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>&amp;Delete</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Comparing the saved file with MoTrack's copy…</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>MoTrack could not remove this recording. It may be offered again later.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>It is still in MoTrack's recordings folder.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>MoTrack could not confirm that this recording was saved. It was being saved as: %1</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>MoTrack cannot save a recording in its own recordings folders. Choose another folder.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>MoTrack could not check this folder. Choose another one. The recording has not been deleted.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>The folder %1 does not exist.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>Could not find a free file name in %1.</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <source>MoTrack has not deleted it.</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 
 <context>
