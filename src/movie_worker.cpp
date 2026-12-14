@@ -13,17 +13,91 @@ bool cancelled(const MovieFrameRequest& request)
     return !request.token.cancelled || request.token.cancelled->load();
 }
 
+/// Whether a request names media that can be opened. A movie has one reference.
+bool hasMedia(const MovieFrameRequest& request)
+{
+    return request.stored ? request.stored->references.size() == 1 : !request.path.isEmpty();
+}
+
+/// Whether both are the same bytes with the same name. A damaged record proves nothing.
+bool sameMedia(const MovieFrameRequest& request, const std::shared_ptr<const StoredDocumentMedia>& stored, const QString& path)
+{
+    if (!request.stored || !stored)
+    {
+        return !request.stored && !stored && request.path == path;
+    }
+    const auto& first = request.stored->references.front().media;
+    const auto& second = stored->references.front().media;
+    return request.stored == stored ||
+           (first.name == second.name && first.record.size == second.record.size && first.record.digest == second.record.digest &&
+            !first.record.digest.isEmpty() && first.record.damage != MediaDamage::Record && second.record.damage != MediaDamage::Record);
+}
+
+MediaFailure failureOf(const OpenedStoredMedia& opened)
+{
+    return opened.state == StoredMediaState::Damaged   ? MediaFailure::Damaged
+           : opened.state == StoredMediaState::Changed ? MediaFailure::Changed
+                                                       : MediaFailure::Unreadable;
+}
+
 } // namespace
 
 MovieWorker::MovieWorker(qsizetype cacheBytes, OpenReader openReader)
     : m_OpenReader(std::move(openReader)), m_Cache(std::clamp(cacheBytes, qsizetype{0}, qsizetype{32} * 1024 * 1024))
 {}
 
-void MovieWorker::openReader(Decoder& decoder, const MovieFrameRequest& request) const
+void MovieWorker::closeReader(Decoder& decoder)
 {
     decoder.reader.reset();
+    decoder.device = nullptr;
     decoder.nextFrame = 0;
     decoder.sought = false;
+}
+
+void MovieWorker::noteDamage(const Decoder& decoder)
+{
+    if (!m_Damage && decoder.damage)
+    {
+        m_Damage = *decoder.damage;
+    }
+}
+
+void MovieWorker::openStoredReader(Decoder& decoder, const MovieFrameRequest& request)
+{
+    auto opened = [&request]
+    {
+        try
+        {
+            return openStoredMedia(*request.stored, request.token.document, request.token.cancelled.get());
+        }
+        catch (const ProjectError& error)
+        {
+            throw VideoError(error.what()); // It was cancelled.
+        }
+    }();
+    if (opened.media.empty())
+    {
+        m_Damage = m_Damage ? m_Damage : opened.damage;
+        throw VideoReadError("The project file with the video could not be read.", failureOf(opened));
+    }
+    auto& media = opened.media.front();
+    media->setCancelled(request.token.cancelled.get());
+    decoder.damage = media->damage();
+    auto* const device = media.get();
+    decoder.reader = std::make_unique<VideoReader>(std::move(media), request.orientation);
+    decoder.device = device;
+}
+
+void MovieWorker::openReader(Decoder& decoder, const MovieFrameRequest& request)
+{
+    noteDamage(decoder);
+    closeReader(decoder);
+    decoder.damage.reset();
+    if (request.stored)
+    {
+        openStoredReader(decoder, request);
+        return;
+    }
     decoder.reader =
         m_OpenReader ? m_OpenReader(request.path, request.orientation) : std::make_unique<VideoReader>(request.path, request.orientation);
 }
@@ -62,9 +136,16 @@ MovieWorker::Decoder& MovieWorker::decoder(const MovieFrameRequest& request)
     auto found = std::ranges::find(m_Decoders, request.token.document, &Decoder::document);
     if (found != m_Decoders.end())
     {
-        if (found->media == request.media && found->path == request.path && found->orientation == request.orientation &&
+        if (found->media == request.media && sameMedia(request, found->stored, found->path) && found->orientation == request.orientation &&
             found->archive == request.archive)
         {
+            if (found->stored != request.stored)
+            {
+                found->stored = request.stored;
+                // Normally, the save has moved the reader already. Otherwise it would keep the old file open.
+                if (found->device && !found->device->isIn(request.stored->projectFile, request.stored->saveId))
+                    closeReader(*found);
+            }
             m_Decoders.splice(m_Decoders.begin(), m_Decoders, found);
             return m_Decoders.front();
         }
@@ -78,7 +159,9 @@ MovieWorker::Decoder& MovieWorker::decoder(const MovieFrameRequest& request)
                            .path = request.path,
                            .orientation = request.orientation,
                            .archive = request.archive,
+                           .stored = request.stored,
                            .reader = {},
+                           .damage = {},
                            .nextFrame = 0});
     return m_Decoders.front();
 }
@@ -87,8 +170,9 @@ MovieFrameResult MovieWorker::readFrame(MovieFrameRequest request)
 {
     QImage image;
     auto failure = MediaFailure::None;
+    m_Damage.reset();
     if (!cancelled(request) && request.token.kind == WorkspaceJob::Frame && !request.token.document.isNull() && !request.media.isNull() &&
-        request.frame >= 0 && !request.path.isEmpty())
+        request.frame >= 0 && hasMedia(request))
     {
         auto& current = decoder(request); // Validate path/orientation/source identity before considering a cached frame.
         const FrameKey key{.document = request.token.document,
@@ -100,14 +184,21 @@ MovieFrameResult MovieWorker::readFrame(MovieFrameRequest request)
             image = *cached;
         else
         {
+            if (current.device)
+                current.device->setCancelled(request.token.cancelled.get());
             image = decodeFrame(current, request, failure);
+            noteDamage(current);
+            if (current.device)
+                current.device->setCancelled(nullptr); // The request can end before the decoder.
+            else
+                current.damage.reset(); // It is reported now.
             if (!image.isNull() && !cancelled(request) && image.sizeInBytes() <= m_Cache.maxCost())
                 m_Cache.insert(key, new QImage(image), image.sizeInBytes());
         }
     }
     if (cancelled(request))
         image = {};
-    return {.request = std::move(request), .image = std::move(image), .failure = failure};
+    return {.request = std::move(request), .image = std::move(image), .failure = failure, .damage = std::exchange(m_Damage, {})};
 }
 
 QImage MovieWorker::decodeFrame(Decoder& decoder, const MovieFrameRequest& request, MediaFailure& failure)
@@ -125,7 +216,7 @@ QImage MovieWorker::decodeFrame(Decoder& decoder, const MovieFrameRequest& reque
             auto image = seekFrame(decoder, request, *request.timestamp);
             if (!image.isNull())
                 return image;
-            decoder.reader.reset();
+            closeReader(decoder);
             if (cancelled(request))
                 return {};
         }
@@ -143,8 +234,7 @@ QImage MovieWorker::decodeFrame(Decoder& decoder, const MovieFrameRequest& reque
         // The frame was reached and is not the requested one. A reader that was cancelled, or is at the end, stays.
         if (image.isNull() && std::cmp_greater(decoder.nextFrame, request.frame))
         {
-            decoder.reader.reset();
-            decoder.nextFrame = 0;
+            closeReader(decoder);
         }
         return image;
     }
@@ -154,15 +244,13 @@ QImage MovieWorker::decodeFrame(Decoder& decoder, const MovieFrameRequest& reque
         // The damage can be between this reader and the frame. Only media in a project file can be damaged. Without a
         // reader, the movie could not be opened.
         const bool seekPast = failure == MediaFailure::Damaged && decoder.reader && !seekTried && request.timestamp && !cancelled(request);
-        decoder.reader.reset();
-        decoder.nextFrame = 0;
+        closeReader(decoder);
         if (seekPast)
             return seekPastDamage(decoder, request, *request.timestamp, failure);
     }
     catch (const VideoError&)
     {
-        decoder.reader.reset();
-        decoder.nextFrame = 0;
+        closeReader(decoder);
     }
     return {};
 }
@@ -186,10 +274,9 @@ MovieWorker::seekPastDamage(Decoder& decoder, const MovieFrameRequest& request, 
     }
     catch (const VideoError&)
     {
-        decoder.reader.reset(); // The first failure stays the reason.
+        closeReader(decoder); // The first failure stays the reason.
     }
-    decoder.reader.reset();
-    decoder.nextFrame = 0;
+    closeReader(decoder);
     return {};
 }
 

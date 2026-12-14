@@ -1902,7 +1902,34 @@ apply to it, and `AVSEEK_SIZE` is its length. No read or seek can leave it. As b
   the project's values can be wrong, and that includes which media belongs to which experiment.
 
 **Identity.** Stored media is identified by its size and digest, and not by the `.motrack` file. The movie index is
-reused across saves, and between experiments with the same media and decoder settings.
+reused across saves, and between experiments with the same media and decoder settings. As built (`storedMovieIndex`), the
+original name must be the same too, because FFmpeg can use it to choose the format. Only complete indexes are kept, for
+as long as MoTrack runs and up to 64 MiB, and never one of media with a damaged record.
+
+#### The readers during a save
+
+**A reader goes on in the new file after a save, and its owner does nothing.** The save worker moves it
+(`switchStoredMedia`), so no window waits. As built:
+
+- All open handles for stored media are in one list for the process. A reader asks for one block after the other, so it can
+  change the file between two blocks. Its position in the movie stays, and so do the checked blocks, because the new file
+  has media of the same size and digest. The decoder does not notice it.
+- After a replacement, all readers of this place move to the new file. After a save under another name, so do the readers
+  of the saved experiments. After a copy, nobody moves.
+- The new file is opened and checked like any other, and must have the expected save ID. If it cannot be opened, or does
+  not have all media of a reader, the reader stays with its old handle. It still shows the right frames.
+- **If the drive does not replace an open file,** the save worker first closes the file in all readers of the process and
+  waits for blocks that are being read (`StoredMediaPause`). This happens without the permit.
+- **The pause covers only the replacement, not the writing.** The content is written, read back and synced before it. The
+  pause ends when the writer has closed the new file, because until then its handle keeps readers out on Windows. The
+  check of all media after `MoveFileEx` comes later. So the pause does not grow with the size of the media. If nothing was
+  replaced, it ends when the writer returns, and the readers open the old file.
+- During such a pause, a request for a frame waits. It can be cancelled. Other frames wait behind it, also those of other
+  projects, because there is one worker for frames. A picture never waits, because it is read on the window's thread: it
+  gives "paused", and is read again after the save.
+- If the file is gone after the pause, a request gives "could not be read", and the next one tries again.
+- A pause knows the file by its path. A reader that opened it under another name, through a hard link, is not closed. Then
+  the save fails as for a reader in another program.
 
 #### Damaged media
 
@@ -1913,13 +1940,18 @@ reused across saves, and between experiments with the same media and decoder set
   the error too. A frame behind the damage is found with a seek. **If the damage is in a part that FFmpeg reads to open
   the movie or to find its frames, no frame can be shown:** for example the start, the index of an MP4, which is often
   at its end, or the end of an MPEG stream.
+  As built, the result of a frame, a picture or an index names the damaged media, its block and the version of the file
+  (`StoredMediaDamage`).
 - The autotracker stops at the first frame that it cannot read, and names it. It never skips a frame by itself.
 - The index is compared with the saved times and never replaces them without a question
   ([#476](https://github.com/mgradwohl/MoTrack/issues/476)). If every block matches but the times do not, the stored
   video is still the saved one. That is its own state, as is "could not be checked completely", and neither uses #476's
   text for a changed linked video.
 - **The damaged file is protected from the moment the damage is found,** when it opens, is read or is saved, until the
-  project is closed. So a repaired project, and one without the damaged media, is saved to another file.
+  project is closed. So a repaired project, and one without the damaged media, is saved to another file. As built, there is
+  one function for damage that is found later (`WorkspaceSets::mediaDamaged`). It takes the save path away at once, and a
+  worker then protects the file against other projects too. Damage in a version that a save has replaced since then is
+  ignored, because that version is gone.
 - **The student can choose a file to replace the damaged media** only if its size and digest are the same. Any other
   file is refused. The next save stores it again. If the digest and the block table do not match, one of them is wrong.
   The stored media is then still right if it matches either one completely, and so is a replacement.
@@ -2061,9 +2093,10 @@ file. Remote media is never downloaded for a copy. It counts as missing.
    number of links is one less than before. `rename` can report success and do nothing if both names are the same file
    (measured on Linux). If the result is unexpected, nothing is deleted, and the window says that another program may
    have changed the file.
-8. **Confirm the save** ([below](#confirming-a-save)), and let every reader switch to the new file.
+8. **Confirm the save** ([below](#confirming-a-save)), and let every reader
+   [switch to the new file](#the-readers-during-a-save).
 
-**As built (`saveNativeFile`),** steps 1 to 8 are one function for the save worker, without the switch of the readers. Its
+**As built (`saveNativeFile`),** steps 1 to 8 are one function for the save worker. `writeNativeSet` adds the switch of the readers. Its
 temporary file is in the record of [leftovers](#leftovers). It asks nothing: its report says what happened, and a conflict can be passed
 back as consent. Each call of the system is behind a small interface (`src/native_replacement_calls.hpp`), so that tests
 can let it fail, or let another program act before and after it. What the design left open:
@@ -2256,9 +2289,9 @@ the student.
 | --- | --- | --- |
 | 1 | #481: name the newer version for unknown entries (done) | — |
 | 2 | Version 8's envelope and container, with all checks, and protection. No command writes it. The container's reader (2a), the envelope (2b) and the reader of all sources (2c) are done, and so is the protection (2d). No window uses them yet | 1 |
-| 3 | The media source for movies and images, with block checks and damaged media. The source, and the readers that use it (3a), are done. The windows, the worker's switch to a new version, the reuse of the index and the protection are not (3b) | 2 |
+| 3 | The media source for movies and images, with block checks and damaged media. The source, and the readers that use it (3a), are done. So are the switch to a new version, the reuse of the index and the protection (3b), but no window uses them yet | 2 |
 | 4 | #255's [check for today's saves](workspace-sessions.md#files-that-changed) and its question (done) | — |
-| 5 | The writer. No command uses it. The content of a file and its check (5a), the temporary file, the replacement, the confirmation and the record of leftovers are done. The switch of the readers (5b) is open, and so are the tests on APFS and network drives. The test on exFAT and FAT32 must come before step 8 | 2, 3, 4 |
+| 5 | The writer. No command uses it. The content of a file and its check (5a), the temporary file, the replacement, the confirmation and the record of leftovers are done, and so is the switch of the readers (5b). It is not tested on Windows with real readers. The tests on APFS and network drives are open. The test on exFAT and FAT32 must come before step 8 | 2, 3, 4 |
 | 6 | The set of sources in the workspace session ([several experiments](workspace-sessions.md#several-experiments-in-one-motrack-design)). Opening, the membership, closing, saving and copies are done. No window or command uses them yet | 2 |
 | 7 | **Save the media as a file…** (the copy; its command comes with step 8) | 3 |
 | 8 | The commands and texts, **only after the writer was tested on a USB stick with exFAT and FAT32,** with [#469](https://github.com/mgradwohl/MoTrack/issues/469) (motrackWindows) | 5, 6, 7 |

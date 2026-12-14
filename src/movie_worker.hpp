@@ -1,5 +1,6 @@
 #pragma once
 
+#include "stored_media.hpp"
 #include "video_reader.hpp"
 #include "workspace_session.hpp"
 
@@ -21,6 +22,9 @@ struct MovieFrameRequest
     VideoOrientation orientation = VideoOrientation::Encoded;
     std::optional<std::chrono::nanoseconds> timestamp;
     std::shared_ptr<const TrackerArchive> archive;
+    /// `WorkspaceSession::storedMedia` at the time of the request. With it, the movie is inside the project file, and `path`
+    /// is not used.
+    std::shared_ptr<const StoredDocumentMedia> stored = {};
 };
 
 struct MovieFrameResult
@@ -29,6 +33,8 @@ struct MovieFrameResult
     QImage image;
     /// Why the requested frame could not be read, if reading the media failed.
     MediaFailure failure = MediaFailure::None;
+    /// Damage that was found on the way, for `WorkspaceSets::mediaDamaged`. The image can still be there, and is right then.
+    std::optional<StoredMediaDamage> damage = {};
 };
 
 /// Confined to one background thread. Two LRU decoders share a single cache, capped at 32 MiB.
@@ -38,6 +44,11 @@ struct MovieFrameResult
 /// it was reached (#477). Without a timestamp, frames are only counted from the start of the file. After a failed
 /// read, there is no image and the decoder is dropped; the next request opens the file again. Only if a block is damaged
 /// before the frame, the worker tries once more with a seek.
+///
+/// **A save needs nothing for stored media** (stored_media.hpp): the decoder goes on in the new file, at the same frame. A
+/// request from before the save is answered too, from either file, because the media is the same. If the save has closed
+/// the file for a moment, a request waits for it until it is cancelled. Cached frames stay if size, digest and name of the
+/// media are the same, whatever the project file is called.
 class MovieWorker
 {
   public:
@@ -73,13 +84,19 @@ class MovieWorker
         QString path;
         VideoOrientation orientation;
         std::shared_ptr<const TrackerArchive> archive;
+        std::shared_ptr<const StoredDocumentMedia> stored;
         std::unique_ptr<VideoReader> reader;
+        StoredMedia* device = nullptr;                                  ///< Of the reader, if its movie is stored.
+        std::shared_ptr<const std::optional<StoredMediaDamage>> damage; ///< Of the device. It can be found while the reader is opened.
         std::uint64_t nextFrame = 0;
         /// The reader has been positioned by a seek, so it did not count its frames from the start of the file.
         bool sought = false;
     };
     [[nodiscard]] Decoder& decoder(const MovieFrameRequest& request);
-    void openReader(Decoder& decoder, const MovieFrameRequest& request) const;
+    static void closeReader(Decoder& decoder);
+    void openReader(Decoder& decoder, const MovieFrameRequest& request);
+    void openStoredReader(Decoder& decoder, const MovieFrameRequest& request);
+    void noteDamage(const Decoder& decoder);
     [[nodiscard]] QImage decodeFrame(Decoder& decoder, const MovieFrameRequest& request, MediaFailure& failure);
     /// Reads on to the requested frame. Nothing if the movie ends, the frame has another time or the request is cancelled.
     [[nodiscard]] QImage readForward(Decoder& decoder, const MovieFrameRequest& request);
@@ -91,6 +108,7 @@ class MovieWorker
     void clearCache(QUuid document);
 
     OpenReader m_OpenReader;
+    std::optional<StoredMediaDamage> m_Damage; ///< Found during this request.
     QCache<FrameKey, QImage> m_Cache;
     std::list<Decoder> m_Decoders;
 };

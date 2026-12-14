@@ -23,24 +23,6 @@ namespace motrack
 // Opens a version-8 file with all of its sources in one step (docs/workspace-sessions.md, "Several experiments in one
 // .motrack"). No command or window uses it yet: `prepareWorkspaceInput` still refuses such a file.
 
-/// Where the media of one experiment is, if it is inside a project file. It never changes: after a save, the experiment
-/// gets another one. So a reader that compares the pointer knows whether it must open its media again.
-struct StoredDocumentMedia
-{
-    struct Reference
-    {
-        int index = 0; ///< In the list of media of that file. Two references with the same one share their media.
-        ExpectedMedia media;
-    };
-    QString projectFile; ///< The file itself, without links (`detail::filePlace`).
-    QUuid saveId;
-    std::vector<Reference> references; ///< One for each of the document's references, in order.
-
-    /// A place for `WorkspaceDocument::mediaLocations` where no file can be. Without it, a file that has the same name and
-    /// is beside the project would be taken for the stored media.
-    [[nodiscard]] QHash<QString, QString> locations() const;
-};
-
 /// A source of the file that could not be opened.
 struct StoppedSource
 {

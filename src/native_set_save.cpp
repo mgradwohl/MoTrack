@@ -12,8 +12,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <shared_mutex>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -88,10 +90,12 @@ class SaveInput
             // says so when the writer needs its bytes.
             if (opened.media.size() != file.media.size())
             {
+                m_Damage = opened.damage;
                 return cannotOpen(opened);
             }
             for (std::size_t i = 0; i < file.saved.size(); ++i)
             {
+                m_Damages.insert(file.saved[i], opened.media[i]->damage());
                 m_Save.media[static_cast<std::size_t>(file.saved[i])] = MediaInProject{.media = std::move(opened.media[i])};
             }
         }
@@ -101,6 +105,17 @@ class SaveInput
     [[nodiscard]] NativeSave take()
     {
         return std::move(m_Save);
+    }
+    /// The damage that stopped the save, also after `take`. `media` is the one of the problem.
+    [[nodiscard]] std::optional<StoredMediaDamage> damage(std::optional<int> media) const
+    {
+        const auto found = media ? m_Damages.constFind(*media) : m_Damages.cend();
+        return found == m_Damages.cend() ? m_Damage : **found;
+    }
+    /// The documents that the file will belong to after a save of their set.
+    [[nodiscard]] const std::vector<QUuid>& documents() const noexcept
+    {
+        return m_Documents;
     }
 
   private:
@@ -131,6 +146,7 @@ class SaveInput
         {
             return std::nullopt;
         }
+        m_Documents.push_back(experiment.document);
         std::vector<StoredReference> result;
         result.reserve(experiment.stored->references.size());
         for (const auto& reference : experiment.stored->references)
@@ -169,14 +185,19 @@ class SaveInput
 
     NativeSave m_Save;
     std::vector<MediaFile> m_Files;
+    std::vector<QUuid> m_Documents;                                                ///< With stored media.
+    std::optional<StoredMediaDamage> m_Damage;                                     ///< Of a whole file.
+    QHash<int, std::shared_ptr<const std::optional<StoredMediaDamage>>> m_Damages; ///< By the index in `NativeSave::media`.
     QHash<std::size_t, QHash<int, int>> m_Known; ///< By file, and then by the index there: the index in `NativeSave::media`.
 };
 
+/// `isCopy`: the documents stay with their old files.
 NativeSaveReport write(const SetSnapshot& content,
                        const QString& path,
-                       const NativeSaveOptions& options,
+                       NativeSaveOptions options,
                        detail::ReplacementCalls& calls,
-                       const std::atomic_bool* cancelled)
+                       const std::atomic_bool* cancelled,
+                       bool isCopy)
 {
     NativeSaveReport report;
     report.path = detail::filePlace(path);
@@ -186,6 +207,7 @@ NativeSaveReport write(const SetSnapshot& content,
         if (auto problem = input.openMedia(cancelled))
         {
             report.problem = std::move(problem);
+            report.damage = input.damage({});
             return report;
         }
     }
@@ -194,7 +216,32 @@ NativeSaveReport write(const SetSnapshot& content,
         report.outcome = NativeSaveOutcome::Cancelled;
         return report;
     }
-    return detail::saveNativeFile(input.take(), options, {}, calls, cancelled);
+    {
+        // Only for the replacement itself: the content is written before it. On Windows, the handle of the writer keeps readers
+        // out, so the pause ends when that is closed. If nothing was replaced, it ends here.
+        std::optional<StoredMediaPause> pause;
+        options.closeReaders = [&pause, place = report.path]
+        {
+            pause.emplace(place);
+        };
+        options.readersMayOpen = [&pause]
+        {
+            pause.reset();
+        };
+        report = detail::saveNativeFile(input.take(), options, {}, calls, cancelled);
+    }
+    if (report.problem && report.problem->writing == NativeWriteFailure::MediaDamaged)
+    {
+        report.damage = input.damage(report.problem->media);
+    }
+    if (report.file)
+    {
+        // As in `WorkspaceSets::completeSave`: only then does the set belong to this file.
+        const bool saved = report.outcome == NativeSaveOutcome::Saved || report.outcome == NativeSaveOutcome::SavedNotConfirmed;
+        switchStoredMedia(
+            report.path, report.file->contents().saveId, saved && !isCopy ? std::span(input.documents()) : std::span<const QUuid>());
+    }
+    return report;
 }
 
 /// A complete temporary file is only deleted while the session still has everything.
@@ -270,11 +317,10 @@ detail::writeNativeSet(const SetSaveRequest& request, const QString& path, const
     NativeSaveOptions saving;
     saving.writing.progress = options.progress;
     saving.expectation = {.targets = request.checkpoint.targets, .consent = request.consent, .nameChosen = request.nameChosen};
-    saving.closeReaders = options.closeReaders;
     saving.sessionHasChanges = stillOpen(request.session);
     if (request.leftOut.empty())
     {
-        return write(request.content, path, saving, calls, cancelled);
+        return write(request.content, path, saving, calls, cancelled, false);
     }
     // A file that this set alone saves to is fine: an earlier try can have ended there without a clear answer.
     SessionFilesGuard guard(request.files, path, false);
@@ -293,7 +339,7 @@ detail::writeNativeSet(const SetSaveRequest& request, const QString& path, const
     // From now on, for all writers of this process. It does not matter whether the file is there at the moment: it can come
     // back, or have another name.
     auto original = request.opened.state.native ? protectKnownFile(request.opened.place, *request.opened.state.native) : nullptr;
-    auto report = write(request.content, path, saving, calls, cancelled);
+    auto report = write(request.content, path, saving, calls, cancelled, false);
     report.original = std::move(original);
     return report;
 }
@@ -311,12 +357,11 @@ detail::writeNativeSetCopy(const SetCopyRequest& request, const QString& path, c
     saving.writing.progress = options.progress;
     saving.expectation = {.targets = {}, .consent = request.consent, .nameChosen = request.nameChosen};
     saving.sessionHasChanges = stillOpen(request.session);
-    saving.closeReaders = options.closeReaders;
     saving.mayReplace = [&guard]
     {
         return guard.lookAgain();
     };
-    return write(request.content, path, saving, calls, cancelled);
+    return write(request.content, path, saving, calls, cancelled, true);
 }
 
 NativeSaveReport writeNativeSet(const SetSaveRequest& request, const QString& path, const SetWriteOptions& options)

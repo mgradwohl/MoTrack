@@ -3,14 +3,17 @@
 #include "native_replacement.hpp"
 #include "native_set_input.hpp"
 #include "save_state.hpp"
+#include "stored_media.hpp"
 #include "workspace_session.hpp"
 
 #include <QString>
 #include <QUuid>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <utility>
 #include <variant>
@@ -117,6 +120,37 @@ class UnreadableSourcesError : public ProjectError
     std::vector<StoppedSource> m_Sources;
 };
 
+/// Keeps a damaged file protected as long as a project of the session uses it. Shared with the worker that protects it.
+class DamagedFile
+{
+  public:
+    void protect(std::shared_ptr<const ProtectedOriginal> original);
+
+  private:
+    std::mutex m_Mutex;
+    std::shared_ptr<const ProtectedOriginal> m_Original;
+};
+
+/// For `protectDamagedFile`.
+struct ProtectionRequest
+{
+    StoredMediaDamage damage;
+    NativeContents contents;         ///< What the damaged version held when it was opened or saved.
+    std::weak_ptr<DamagedFile> file; ///< Ends when the last project that uses the file is closed.
+};
+
+enum class ProtectionAnswer : std::uint8_t
+{
+    Protected,
+    Changed, ///< It is another file by now, so it is not protected. The window says that the file changed.
+    Closed   ///< Nobody needs it any more, or it was cancelled.
+};
+
+/// Protects the damaged file until its projects are closed. Run it on the save worker, so that the next save finds the
+/// protection, and so that it does not wait for a save that does. It reads the archives of the file, and never its media. If
+/// the system cannot read them now, the file is protected by what is known about it.
+[[nodiscard]] ProtectionAnswer protectDamagedFile(const ProtectionRequest& request, const std::atomic_bool* cancelled = nullptr);
+
 /// The sets of a workspace session (docs/workspace-sessions.md, "Several experiments in one .motrack"). **A set is the
 /// sources of one version-8 file, which are always saved together.** Each source keeps its own records and histories, as
 /// any other one. The set has the target, the save ID, the membership and its revision. It is up to date only if all of its
@@ -185,6 +219,15 @@ class WorkspaceSets
     /// - Superseded: a later save of the set is already complete. Replaced: the set does not exist any more.
     [[nodiscard]] SaveOutcome completeSave(const SetSaveRequest& request, const QString& destination, const NativeSaveReport& report);
 
+    /// **The one function for damage that was found after the project was opened:** while a frame, a picture or an index was
+    /// read (`damage` in their results), or during a save (`NativeSaveReport::damage`, after `completeSave` or
+    /// `completeCopy`). From now on, the sets that use the damaged file have no save path, so they can only be saved under
+    /// another name. Nothing else changes: marks and results stay, and reading goes on.
+    ///
+    /// Give the request to `protectDamagedFile`, so that no other project replaces the file either. There is none if the file
+    /// is protected already, if no project uses it, or if a save of this session has replaced that version since then.
+    [[nodiscard]] std::optional<ProtectionRequest> mediaDamaged(const StoredMediaDamage& damage);
+
     /// The sources that a copy of everything would miss, because they could not be opened. Then there is no such copy. Only
     /// this function decides it.
     [[nodiscard]] std::vector<StoppedSource> missingForCopy() const;
@@ -209,10 +252,17 @@ class WorkspaceSets
         std::optional<std::uint64_t> savedMembership = 0;
         std::vector<StoppedSource> stopped;
         std::shared_ptr<const ProtectedOriginal> original; ///< Also if its sources are gone.
-        QUuid selected;                                    ///< The document that was last selected.
-        std::uint64_t saved = 0;                           ///< The observation of the last good save.
-        std::uint64_t doubt = 0;                           ///< The one of a save in doubt, until a later one is confirmed.
-        std::uint64_t newFileDoubt = 0;                    ///< The same for a save to a new file, while the set still has its old one.
+        struct Damaged
+        {
+            QString place;
+            QUuid saveId;
+            std::shared_ptr<DamagedFile> file;
+        };
+        std::vector<Damaged> damaged;   ///< Files whose damage was found later.
+        QUuid selected;                 ///< The document that was last selected.
+        std::uint64_t saved = 0;        ///< The observation of the last good save.
+        std::uint64_t doubt = 0;        ///< The one of a save in doubt, until a later one is confirmed.
+        std::uint64_t newFileDoubt = 0; ///< The same for a save to a new file, while the set still has its old one.
     };
 
     [[nodiscard]] Set& find(QUuid set);
@@ -228,6 +278,8 @@ class WorkspaceSets
     [[nodiscard]] std::optional<SetCopyRequest>
     beginCopy(std::vector<const Source*> sources, const std::optional<QUuid>& selected, SetSaveOptions options);
     void giveFileIds(QUuid set);
+    /// Its file is damaged, so nothing is saved there.
+    void saveElsewhere(Set& set);
     [[nodiscard]] bool isPending(const WorkspaceOperation& operation, WorkspaceSession::OperationKind kind) const;
     [[nodiscard]] SaveOutcome
     applySave(Set& set, const SetSaveRequest& request, const QString& destination, const NativeSaveReport& report);

@@ -1151,7 +1151,12 @@ class NativeSaver
                 expected.push_back({.record = record, .name = QStringLiteral("media")});
             }
         }
-        auto opened = openStoredMedia(m_Path, written.contents().saveId, expected);
+        auto file = detail::openProjectFile(m_Path); // Without the wait for the end of this save.
+        if (!file)
+        {
+            return false;
+        }
+        auto opened = detail::openStoredMedia(std::move(*file), m_Path, written.contents().saveId, expected);
         if (opened.state != StoredMediaState::SameVersion || opened.media.size() != expected.size())
         {
             return false;
@@ -1177,6 +1182,15 @@ class NativeSaver
         m_Old.reset();
         m_Report.file = std::move(m_File);
         m_Report.outcome = Outcome::SavedNotAsExpected; // Until everything below says something better.
+        if (m_Options.readersMayOpen)
+        {
+            finishGuarded(
+                [&]
+                {
+                    m_Options.readersMayOpen();
+                    return true;
+                });
+        }
         asExpected = finishGuarded([&] { return checkContent(way); }) && asExpected;
         finishGuarded(
             [&]

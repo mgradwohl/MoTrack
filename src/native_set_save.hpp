@@ -12,11 +12,14 @@ namespace motrack
 
 // Writes what `WorkspaceSets` captured into a version-8 file. Run both functions on the save worker. They work only on the
 // request, so the session can change or end meanwhile. No command uses them yet.
+//
+// **They also take care of everything in this process that reads stored media.** If the drive does not replace an open file,
+// they close it before the replacement, and open it again after the save, also after a failed one. Then the readers of the
+// old file go on in the new one, and so do those of the saved experiments (stored_media.hpp).
 
 struct SetWriteOptions
 {
     std::function<void(qint64 done, qint64 total)> progress = {}; ///< As in NativeWriteOptions.
-    std::function<void()> closeReaders = {};                      ///< As in NativeSaveOptions.
 };
 
 /// Saves the set to `path`. Its media stays as it was: linked media stays linked, and stored media is copied from the files

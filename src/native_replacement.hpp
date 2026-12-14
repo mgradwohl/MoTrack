@@ -4,6 +4,7 @@
 #include "native_leftovers.hpp"
 #include "protected_originals.hpp"
 #include "save_targets.hpp"
+#include "stored_media.hpp"
 
 #include <QString>
 
@@ -115,6 +116,9 @@ struct NativeSaveReport
     bool temporaryUnchecked = false;
     /// Only from `writeNativeSet`, after a save that left out unreadable sources: protects the file that still has them.
     std::shared_ptr<const ProtectedOriginal> original;
+    /// Only from `writeNativeSet` and `writeNativeSetCopy`, if damaged stored media stopped the save: for
+    /// `WorkspaceSets::mediaDamaged`.
+    std::optional<StoredMediaDamage> damage;
     /// The record of leftovers next to the target, if there is one after the save (`findLeftovers`). It can also be about
     /// earlier saves.
     QString leftoverRecord;
@@ -138,6 +142,10 @@ struct NativeSaveOptions
     /// once, on this thread, and only if the replacement needs it (on Windows). No permit is held meanwhile, so it
     /// can wait for a reader that is protecting a file. `save` is not used any more then.
     std::function<void()> closeReaders;
+    /// Called once the new file is in its place and the writer has closed it, so readers can open it again. The rest, which
+    /// can read all media, does not need them closed. It is not called if nothing was replaced, or if that is unclear: then the
+    /// readers can open the file when the save returns.
+    std::function<void()> readersMayOpen = {};
     /// Asked directly before each last look at the target. Without an answer, nothing is replaced. The lock is kept as long
     /// as the permit: until the target was replaced and checked, or until another try. So no thread waits for one of them
     /// with the other.
