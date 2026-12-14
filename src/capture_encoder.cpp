@@ -87,19 +87,44 @@ struct FreePacket
 
 using Scaler = std::unique_ptr<SwsContext, decltype(&sws_freeContext)>;
 
+/// The file of the movie. Without a buffer of its own, so that an error belongs to the bytes of the same call.
+struct Target
+{
+    QFile file;
+    CaptureOutput output;
+    bool triedRoom = false;
+    bool madeRoom = false;
+
+    [[nodiscard]] bool write(const char* bytes, std::int64_t size)
+    {
+        return (output.write ? output.write(file, bytes, size) : file.write(bytes, size)) == size;
+    }
+};
+
 #if LIBAVFORMAT_VERSION_MAJOR >= 61
 int writeBytes(void* opaque, const std::uint8_t* buffer, int size)
 #else
 int writeBytes(void* opaque, std::uint8_t* buffer, int size)
 #endif
 {
-    auto& file = *static_cast<QFile*>(opaque);
-    return file.write(reinterpret_cast<const char*>(buffer), size) == size ? size : AVERROR(EIO);
+    auto& target = *static_cast<Target*>(opaque);
+    const auto* bytes = reinterpret_cast<const char*>(buffer);
+    const auto position = target.file.pos();
+    if (target.write(bytes, size))
+        return size;
+    // FFmpeg keeps an error and drops what it had in its buffer. So it must not see one that can still be repaired.
+    if (!target.output.makeRoom || std::exchange(target.triedRoom, true) || !target.output.makeRoom())
+        return AVERROR(EIO);
+    // Nobody knows how much of it was written, so all of it is written again.
+    if (!target.file.seek(position) || !target.write(bytes, size))
+        return AVERROR(EIO);
+    target.madeRoom = true;
+    return size;
 }
 
 std::int64_t seekBytes(void* opaque, std::int64_t offset, int whence)
 {
-    auto& file = *static_cast<QFile*>(opaque);
+    auto& file = static_cast<Target*>(opaque)->file;
     const auto mode = whence & ~AVSEEK_FORCE;
     if (mode == AVSEEK_SIZE)
         return file.size();
@@ -358,9 +383,11 @@ int CaptureConverter::contextsCreated() const noexcept
 
 struct CaptureEncoder::Impl
 {
-    explicit Impl(const QString& path) : file(path)
+    Impl(const QString& path, CaptureOutput callbacks)
     {
-        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        target.file.setFileName(path);
+        target.output = std::move(callbacks);
+        if (!target.file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Unbuffered))
             throw VideoError("Could not create the recording file.");
         AVFormatContext* output = nullptr;
         requireSuccess(avformat_alloc_output_context2(&output, nullptr, "mov", nullptr), "Could not prepare the QuickTime recording");
@@ -368,7 +395,7 @@ struct CaptureEncoder::Impl
         auto* buffer = static_cast<std::uint8_t*>(av_malloc(IO_BUFFER_SIZE));
         if (buffer == nullptr)
             throw VideoError("Could not allocate the recording buffer.");
-        io.reset(avio_alloc_context(buffer, IO_BUFFER_SIZE, 1, &file, nullptr, writeBytes, seekBytes));
+        io.reset(avio_alloc_context(buffer, IO_BUFFER_SIZE, 1, &target, nullptr, writeBytes, seekBytes));
         if (!io)
         {
             av_free(buffer);
@@ -430,7 +457,7 @@ struct CaptureEncoder::Impl
         }
     }
 
-    QFile file;
+    Target target;
     std::unique_ptr<AVFormatContext, FreeFormat> format;
     std::unique_ptr<AVIOContext, CloseIo> io;
     std::unique_ptr<AVCodecContext, FreeCodec> codec;
@@ -447,7 +474,7 @@ struct CaptureEncoder::Impl
     bool finished = false;
 };
 
-CaptureEncoder::CaptureEncoder(const QString& path) : m_Impl(std::make_unique<Impl>(path))
+CaptureEncoder::CaptureEncoder(const QString& path, CaptureOutput output) : m_Impl(std::make_unique<Impl>(path, std::move(output)))
 {}
 
 CaptureEncoder::~CaptureEncoder() = default;
@@ -497,10 +524,15 @@ CaptureSummary CaptureEncoder::finish()
         requireSuccess(av_write_trailer(state.format.get()), "Could not finish the QuickTime recording");
     }
     avio_flush(state.io.get());
-    if (state.io->error < 0 || !state.file.flush())
+    if (state.io->error < 0 || !state.target.file.flush())
         throw VideoError("Could not write the recording file.");
-    state.file.close();
+    state.target.file.close();
     return {.frames = state.frames, .duration = state.first ? state.last - *state.first : std::chrono::microseconds{0}};
+}
+
+bool CaptureEncoder::madeRoom() const noexcept
+{
+    return m_Impl->target.madeRoom;
 }
 
 int CaptureEncoder::contextsCreated() const noexcept

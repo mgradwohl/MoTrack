@@ -4,9 +4,12 @@
 #include <QSize>
 #include <QString>
 
+class QFile;
+
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 namespace motrack
@@ -74,6 +77,15 @@ struct CaptureSummary
     std::chrono::microseconds duration{0};
 };
 
+/// What the encoder does if the drive does not take everything.
+struct CaptureOutput
+{
+    /// Called at most once, when a write fails: makes room on the drive, and says whether the write should be tried again.
+    std::function<bool()> makeRoom;
+    /// For tests: writes at the file's position, and returns how many bytes it wrote, or -1.
+    std::function<std::int64_t(QFile& file, const char* bytes, std::int64_t size)> write;
+};
+
 /// Writes captured frames into a QuickTime movie of Motion JPEG frames with MoTrack's own FFmpeg.
 /// Every frame is intra-coded at a fixed high quality, and each keeps the presentation time the
 /// caller supplies: the first written frame is time zero and later times are relative to it, stored
@@ -85,9 +97,11 @@ class CaptureEncoder
 {
   public:
     static constexpr int TIMESCALE = 90'000;
+    /// The most that one more frame adds to the index at the end of the movie.
+    static constexpr int INDEX_BYTES_PER_FRAME = 24;
 
     /// Creates or truncates path. Nothing is written until the first frame.
-    explicit CaptureEncoder(const QString& path);
+    explicit CaptureEncoder(const QString& path, CaptureOutput output = {});
     /// Without finish(), closes the incomplete movie without a trailer; the owner deletes the file.
     ~CaptureEncoder();
     CaptureEncoder(const CaptureEncoder&) = delete;
@@ -98,6 +112,9 @@ class CaptureEncoder
     bool write(const CaptureImage& frame, std::chrono::microseconds time);
     /// Flushes the encoder and writes the movie index. Further writes are invalid.
     CaptureSummary finish();
+    /// Whether a write failed and then worked with the room that was made. Every frame so far is in the movie, but the caller should
+    /// finish it now.
+    [[nodiscard]] bool madeRoom() const noexcept;
     /// How many scaler contexts were built: one while the frame layout, range and matrix stay the same.
     [[nodiscard]] int contextsCreated() const noexcept;
 

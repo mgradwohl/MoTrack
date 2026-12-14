@@ -3,16 +3,20 @@
 #include "video_reader.hpp"
 
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QTemporaryDir>
+#include <QtEndian>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <string>
 #include <vector>
 
 namespace
@@ -129,6 +133,146 @@ TEST(CaptureEncoder, RecordsTheCameraFrameTimesThatTheMovieIndexReports)
         // Motion JPEG at the fixed quantizer keeps flat colours within a few levels.
         expectColor(decoded->image.pixel(32, 24), color.red(), color.green(), color.blue(), 6);
     }
+}
+
+/// A drive that takes `space` bytes beyond the end of the file, and more after `room` was added once.
+struct FullDrive
+{
+    std::int64_t space = 0;
+    std::int64_t room = 0;
+    int asked = 0;
+
+    motrack::CaptureOutput output()
+    {
+        return {.makeRoom =
+                    [this]
+                {
+                    ++asked;
+                    space += room;
+                    return room > 0;
+                },
+                .write = [this](QFile& file, const char* bytes, std::int64_t size) -> std::int64_t
+                {
+                    const auto growth = std::max<std::int64_t>(0, file.pos() + size - file.size());
+                    const auto fits = growth <= space ? size : std::max<std::int64_t>(0, size - (growth - space));
+                    space -= std::min(growth, space);
+                    const auto written = file.write(bytes, fits);
+                    return fits == size ? written : -1; // Some of it is on the drive, and nobody says how much.
+                }};
+    }
+};
+
+/// A frame that does not compress well, so that the movie soon needs more than FFmpeg's buffer.
+QImage noise(int seed)
+{
+    QImage image(128, 96, QImage::Format_RGB32);
+    std::uint32_t value = 12'345u + static_cast<std::uint32_t>(seed);
+    for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x)
+        {
+            value = value * 1'664'525u + 1'013'904'223u;
+            image.setPixel(x, y, 0xff000000u | (value >> 8));
+        }
+    return image;
+}
+
+/// Frames with uneven times until the encoder wants to stop, then the end of the movie. The number of frames.
+int recordUntilFull(motrack::CaptureEncoder& encoder, int limit)
+{
+    int frames = 0;
+    while (frames < limit && !encoder.madeRoom())
+    {
+        EXPECT_TRUE(encoder.write(motrack::captureImageFromQImage(noise(frames)), microseconds{frames * 33'000 + frames % 3 * 1'000}));
+        ++frames;
+    }
+    EXPECT_EQ(encoder.finish().frames, frames);
+    return frames;
+}
+
+void expectWholeMovie(const QString& path, int frames)
+{
+    const std::atomic_bool cancelled{false};
+    const auto index = motrack::buildMovieIndex(path, motrack::VideoOrientation::Display, cancelled);
+    ASSERT_EQ(index.frameTimes.size(), static_cast<std::size_t>(frames));
+    for (int frame = 0; frame < frames; ++frame)
+        EXPECT_NEAR(index.frameTimes.at(static_cast<std::size_t>(frame)), frame * 0.033 + frame % 3 * 0.001, 1.0 / 180'000) << frame;
+    motrack::VideoReader reader(path);
+    for (int frame = 0; frame < frames; ++frame)
+        EXPECT_TRUE(reader.readNext()) << frame;
+}
+
+TEST(CaptureEncoder, AFullDriveLosesNoFrameIfRoomCanBeMade)
+{
+    QTemporaryDir temporary;
+    const auto path = temporary.filePath("full.mov");
+    std::int64_t whole = 0;
+    {
+        motrack::CaptureEncoder encoder(path);
+        ASSERT_EQ(recordUntilFull(encoder, 40), 40);
+        whole = QFileInfo(path).size();
+    }
+    ASSERT_GT(whole, 200'000);
+    // In the first bytes, in the middle of the frames, in the last of them, and in the index.
+    for (const auto space : {std::int64_t{0}, std::int64_t{10}, std::int64_t{70'000}, whole / 2, whole - 5'000, whole - 100, whole - 1})
+    {
+        SCOPED_TRACE(space);
+        FullDrive drive{.space = space, .room = 1'000'000};
+        motrack::CaptureEncoder encoder(path, drive.output());
+        const auto frames = recordUntilFull(encoder, 40);
+        EXPECT_EQ(drive.asked, 1);
+        EXPECT_TRUE(encoder.madeRoom());
+        expectWholeMovie(path, frames);
+    }
+}
+
+TEST(CaptureEncoder, AFullDriveWithoutRoomIsAnError)
+{
+    QTemporaryDir temporary;
+    for (const std::int64_t room : {0, 10})
+    {
+        SCOPED_TRACE(room);
+        FullDrive drive{.space = 100'000, .room = room};
+        motrack::CaptureEncoder encoder(temporary.filePath("full.mov"), drive.output());
+        EXPECT_THROW((void)recordUntilFull(encoder, 40), motrack::VideoError);
+        EXPECT_EQ(drive.asked, 1);
+        EXPECT_FALSE(encoder.madeRoom());
+    }
+}
+
+TEST(CaptureEncoder, TheIndexNeedsFewBytesForEachFrame)
+{
+    QTemporaryDir temporary;
+    const auto path = temporary.filePath("index.mov");
+    constexpr int FRAMES = 5'000;
+    {
+        motrack::CaptureEncoder encoder(path);
+        // Frames of different sizes and times need the most space.
+        const std::array images{noise(1), solid(Qt::gray, 128, 96)};
+        for (int frame = 0; frame < FRAMES; ++frame)
+        {
+            const auto& image = images.at(static_cast<std::size_t>(frame % 2));
+            ASSERT_TRUE(encoder.write(motrack::captureImageFromQImage(image), microseconds{frame * 33'000 + frame % 2 * 1'000}));
+        }
+        ASSERT_EQ(encoder.finish().frames, FRAMES);
+    }
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+    std::int64_t index = 0;
+    for (std::int64_t position = 0; position + 8 <= file.size();)
+    {
+        ASSERT_TRUE(file.seek(position));
+        const auto head = file.read(16);
+        std::int64_t size = qFromBigEndian<quint32>(head.constData());
+        if (size == 1)
+            size = qFromBigEndian<qint64>(head.constData() + 8);
+        ASSERT_GE(size, 8);
+        if (head.mid(4, 4) == "moov")
+            index = size;
+        position += size;
+    }
+    RecordProperty("indexBytes", std::to_string(index));
+    EXPECT_GT(index, FRAMES * 12); // Otherwise, this test does not measure the worst case.
+    EXPECT_LE(index, FRAMES * motrack::CaptureEncoder::INDEX_BYTES_PER_FRAME + 4'096) << index;
 }
 
 TEST(CaptureEncoder, WholeMillisecondCameraTimesIndexWithMillisecondPrecision)
