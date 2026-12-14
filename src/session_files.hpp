@@ -129,9 +129,10 @@ class SessionFiles
     std::vector<KnownTarget> m_Originals; ///< Of no open source. Each state of a file is there once.
     std::vector<UnreadFile> m_Unread;     ///< The same, if the contents are not known.
     std::vector<Opening> m_Openings;
-    /// Taken before the other locks. Only a worker waits for it, because only OpeningFile takes it alone. It also
-    /// comes before a ReplacementPermit in every writer, because a copy of media does not run on the thread for saves. Nobody
-    /// may take it twice: another thread that waits for it alone would stop the second time.
+    /// Taken before the other locks. Only a worker waits for it, because only OpeningFile takes it alone. It also comes
+    /// before a ReplacementPermit, because a copy of media does not run on the thread for saves. Only the Tracker writer does
+    /// it the other way round: it must be gone (#470) before a command copies media. Nobody may take it twice: if another
+    /// thread waits for it alone, the second time can wait for ever.
     std::shared_mutex m_Replacements;
     std::uint64_t m_Generation = 0;
     SaveTargets m_Written; ///< It has a lock of its own.

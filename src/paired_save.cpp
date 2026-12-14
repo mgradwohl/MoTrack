@@ -1434,8 +1434,8 @@ void replaceTrackerFile(const QString& physical,
     requireFree(files, physical, cancelled);
     target.requireUnchanged(cancelled);
     {
-        const auto replacing = files.replacing(); // Before the permit, as everywhere.
         const ReplacementPermit permit(physical, cancelled);
+        const auto replacing = files.replacing();
         // Again, because both can change during the other checks. This normally reads no file.
         if (files.generation() != generation)
             requireFree(files, physical, cancelled);

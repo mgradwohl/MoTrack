@@ -11,7 +11,6 @@
 #include "native_set_fixture.hpp"
 #include "native_set_input.hpp"
 #include "native_set_save.hpp"
-#include "paired_save.hpp"
 #include "protected_originals.hpp"
 #include "replacement_calls.hpp"
 #include "session_files.hpp"
@@ -1169,17 +1168,10 @@ TEST(MediaExport, ACrashLeavesARecord)
 /// A copy does not run on the worker for saves, so both must take the two locks in the same order.
 TEST(MediaExport, TheLockOfTheSessionComesBeforeThePermit)
 {
-    enum Writer : std::uint8_t
+    for (const bool folder : {false, true})
     {
-        Copy,
-        Folder,
-        Tracker
-    };
-    for (const auto writer : {Copy, Folder, Tracker})
-    {
-        SCOPED_TRACE(static_cast<int>(writer));
+        SCOPED_TRACE(folder);
         Export lesson;
-        const auto own = lesson.base + "/Own.trk";
         static std::function<void()> beforePermit;
         bool isHeld = false;
         std::vector<std::future<void>> opening; // Each one waits until nobody has the lock of the session.
@@ -1196,17 +1188,9 @@ TEST(MediaExport, TheLockOfTheSessionComesBeforeThePermit)
                 if (step == motrack::detail::ProtectionStep::Checking)
                     beforePermit();
             });
-        bool isSaved = false;
-        if (writer == Tracker)
-        {
-            const auto request = lesson.session.beginTrackerSave(lesson.opened.sources.at(Linked - 1).documents.front());
-            isSaved = request && motrack::writeWorkspaceTracker(*request, own).status == motrack::TrackerSaveStatus::Saved;
-        }
-        else
-            isSaved = (writer == Copy ? lesson.copyTo(lesson.target) : lesson.copyPictures()).replaced();
+        expectSaved(folder ? lesson.copyPictures() : lesson.copyTo(lesson.target));
         motrack::detail::setProtectionObserver(nullptr);
         beforePermit = {};
-        EXPECT_TRUE(isSaved);
         EXPECT_TRUE(isHeld); // At the last one, directly before the replacement.
     }
 }
