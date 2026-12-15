@@ -117,7 +117,10 @@ struct MediaLoss
         int reference = 0; ///< The first one that shows it.
         QString name;
         MediaFailure reason = MediaFailure::Damaged; ///< Or `Unreadable`, or `Missing`.
-        QByteArray digest;                           ///< Which picture it is (MediaRecord::digest).
+        QByteArray digest;                           ///< Which picture it is (MediaRecord::digest). Empty if its record is damaged.
+        /// Only without a digest: the document and the version of the project file, where `reference` says which one it is.
+        QUuid document = {};
+        QUuid saveId = {};
     };
     Kind kind = Kind::MissingPictures;
     std::vector<Picture> missing = {};

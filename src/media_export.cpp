@@ -497,6 +497,10 @@ struct Picture
     int reference = 0;
     QString name;
     StoredMedia* media = nullptr;
+    /// What the project says about it. `StoredMedia::record` knows no digest if the media could not be opened.
+    QByteArray digest = {};
+    QUuid document = {};
+    QUuid saveId = {};
 };
 
 /// Whether a sequence can be copied without this picture. A changed project file, for example, says nothing about a picture.
@@ -508,8 +512,12 @@ bool canBeLeftOut(const Picture& picture)
 
 MediaLoss::Picture missing(const Picture& picture)
 {
-    return {
-        .reference = picture.reference, .name = picture.name, .reason = picture.media->failure(), .digest = picture.media->record().digest};
+    return {.reference = picture.reference,
+            .name = picture.name,
+            .reason = picture.media->failure(),
+            .digest = picture.digest,
+            .document = picture.document,
+            .saveId = picture.saveId};
 }
 
 bool isAgreed(const std::optional<MediaLoss>& agreed, const Picture& picture)
@@ -519,7 +527,8 @@ bool isAgreed(const std::optional<MediaLoss>& agreed, const Picture& picture)
                                [&](const MediaLoss::Picture& known)
                                {
                                    return known.reference == picture.reference && known.name == picture.name &&
-                                          known.digest == picture.media->record().digest;
+                                          known.digest == picture.digest && known.document == picture.document &&
+                                          known.saveId == picture.saveId;
                                });
 }
 
@@ -852,9 +861,31 @@ class FolderWriter
     }
 
     /// All pictures have their names. `names` is the answer for the folder in which the last ones were given.
+    ///
+    /// Each one was closed before it got its name, and an answer of the drive can be lost. So they are read again here, without a
+    /// permit. Nothing is deleted any more, because a wrong one can be the work of somebody else.
     void confirm(const CallAnswer& names)
     {
         m_Report.inPlace = true;
+        QStringList wrong;
+        for (const auto& file : std::as_const(m_Files))
+        {
+            const auto name = QFileInfo(file).fileName();
+            const auto picture = std::ranges::find(m_Pictures, name, &Picture::name);
+            if (picture == m_Pictures.end() || !hasContent(QDir(m_Path).filePath(name), picture->media->record(), nullptr))
+            {
+                wrong.push_back(name);
+            }
+        }
+        if (!wrong.isEmpty())
+        {
+            m_Report.outcome = Outcome::SavedNotAsExpected;
+            m_Report.problem =
+                NativeSaveProblem{.step = Step::Check,
+                                  .message = "These pictures are not what was copied, or cannot be read: " + wrong.join(", ").toStdString(),
+                                  .cause = {}};
+            return;
+        }
         for (const auto* const answer : {&std::as_const(m_Names), &names})
         {
             if (answer->result == CallResult::Failed)
@@ -957,8 +988,9 @@ class FolderWriter
 };
 
 /// The different files of a sequence.
-std::vector<Picture> picturesOf(const StoredDocumentMedia& stored, const std::vector<std::unique_ptr<StoredMedia>>& media)
+std::vector<Picture> picturesOf(const MediaExportRequest& request, const std::vector<std::unique_ptr<StoredMedia>>& media)
 {
+    const auto& stored = *request.stored;
     std::vector<StoredReference> references;
     references.reserve(stored.references.size());
     for (const auto& reference : stored.references)
@@ -975,7 +1007,17 @@ std::vector<Picture> picturesOf(const StoredDocumentMedia& stored, const std::ve
         if (!known.contains(key))
         {
             known.insert(key);
-            result.push_back({.reference = static_cast<int>(i), .name = named[i].name, .media = media[i].get()});
+            auto& picture = result.emplace_back(Picture{.reference = static_cast<int>(i), .name = named[i].name, .media = media[i].get()});
+            const auto& record = stored.references[i].media.record;
+            if (record.damage != MediaDamage::Record && !record.digest.isEmpty())
+            {
+                picture.digest = record.digest;
+            }
+            else
+            {
+                picture.document = request.document;
+                picture.saveId = stored.saveId;
+            }
         }
     }
     return result;
@@ -1139,7 +1181,7 @@ NativeSaveReport detail::exportPictures(const MediaExportRequest& request,
         return std::move(*report);
     }
     const auto& media = std::get<0>(opened);
-    const auto all = picturesOf(*request.stored, media);
+    const auto all = picturesOf(request, media);
     std::vector<Picture> pictures; // The ones that nothing is known about.
     qint64 total = 0;
     qint64 largest = 0;

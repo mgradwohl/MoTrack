@@ -634,6 +634,65 @@ TEST(MediaExport, TheOtherPicturesOfADamagedSequenceCanBeCopied)
     }
 }
 
+/// The consent for pictures that cannot even be opened, with the same number and the same name, but of another project.
+TEST(MediaExport, TheConsentIsNotForAnotherPictureWithTheSameName)
+{
+    Export lesson;
+    const auto request = lesson.request(Pictures);
+    const auto with = [&](const std::function<void(motrack::StoredDocumentMedia&)>& change)
+    {
+        auto result = request;
+        auto stored = *request.stored;
+        change(stored);
+        result.stored = std::make_shared<const motrack::StoredDocumentMedia>(std::move(stored));
+        return result;
+    };
+    const auto missing = [](motrack::StoredDocumentMedia& stored)
+    {
+        stored.references.front().media.record.missing = true;
+    };
+    const auto damagedRecord = [](motrack::StoredDocumentMedia& stored)
+    {
+        stored.references.front().media.record.damage = motrack::MediaDamage::Record;
+    };
+    const auto first = with(missing);
+    const auto second = with(damagedRecord);
+    auto otherDocument = second;
+    otherDocument.document = QUuid::createUuid();
+    const std::vector<std::pair<MediaExportRequest, MediaExportRequest>> cases{
+        {first,
+         with(
+             [&](auto& stored)
+             {
+                 missing(stored);
+                 stored.references.front().media.record.digest[0] = static_cast<char>(~stored.references.front().media.record.digest[0]);
+             })},
+        {second,
+         with(
+             [&](auto& stored)
+             {
+                 damagedRecord(stored);
+                 stored.saveId = QUuid::createUuid();
+             })},
+        {second, otherDocument},
+    };
+    for (std::size_t i = 0; i < cases.size(); ++i)
+    {
+        SCOPED_TRACE(i);
+        const auto& [asked, other] = cases[i];
+        lesson.options.agreed = {};
+        const auto offer = lesson.copyPictures(lesson.sequence, asked);
+        ASSERT_TRUE(offer.possible);
+        lesson.options.agreed = offer.possible;
+        const auto refused = lesson.copyPictures(lesson.sequence, other);
+        EXPECT_FALSE(refused.replaced());
+        EXPECT_TRUE(refused.possible);
+        EXPECT_FALSE(QFile::exists(lesson.sequence));
+        EXPECT_EQ(lesson.copyPictures(lesson.sequence, asked).outcome, NativeSaveOutcome::SavedWithLoss);
+        ASSERT_TRUE(QDir(lesson.sequence).removeRecursively());
+    }
+}
+
 TEST(MediaExport, WithoutAnyGoodPictureThereIsNoOffer)
 {
     Export lesson;
@@ -1158,6 +1217,60 @@ TEST(MediaExport, APictureSequenceGetsAFolderOfItsOwn)
     EXPECT_EQ(told.back(), std::pair(2 * all, 2 * all));
 }
 
+/// Another program changes a picture after it was closed, or the drive loses the answer of the rename as well.
+TEST(MediaExport, TheFinishedPicturesAreChecked)
+{
+    for (const bool emptyFolder : {false, true})
+        for (const bool late : {false, true})
+            for (const bool lostAnswer : {false, true})
+            {
+                SCOPED_TRACE(testing::Message() << emptyFolder << late << lostAnswer);
+                Export lesson;
+                if (emptyFolder)
+                    QDir(lesson.out).mkdir("Pictures");
+                const auto naming = emptyFolder ? Call::FillFolder : Call::RenameFolder;
+                int names = 0;
+                const auto temporary = [&]
+                {
+                    const auto parent = emptyFolder ? lesson.sequence : lesson.out;
+                    for (const auto& name : Export::names(parent))
+                        if (name.size() == 26)
+                            return parent + '/' + name;
+                    return QString();
+                };
+                const auto change = [](const QString& path)
+                {
+                    auto other = picture(0); // Of the same size.
+                    other[7] = static_cast<char>(other[7] ^ 1);
+                    writeAll(path, other);
+                };
+                // The first picture is "b.png".
+                lesson.calls.answer = [&](const CallEvent& event) -> std::optional<CallAnswer>
+                {
+                    if (event.call != naming || ++names > 1)
+                        return std::nullopt;
+                    const auto from = emptyFolder ? temporary() + "/b.png" : temporary();
+                    if (!late)
+                        change(emptyFolder ? from : from + "/b.png");
+                    if (!late && !lostAnswer)
+                        return std::nullopt;
+                    EXPECT_TRUE(QDir().rename(from, event.path));
+                    if (late)
+                        change(lesson.sequence + "/b.png");
+                    return lostAnswer ? HookedCalls::failure() : CallAnswer{};
+                };
+                const auto report = lesson.copyPictures();
+                EXPECT_EQ(report.outcome, NativeSaveOutcome::SavedNotAsExpected);
+                EXPECT_TRUE(report.replaced());
+                ASSERT_TRUE(report.problem);
+                EXPECT_EQ(report.problem->step, NativeSaveStep::Check);
+                EXPECT_TRUE(report.problem->message.contains("b.png")) << report.problem->message;
+                EXPECT_EQ(Export::names(lesson.sequence), (QStringList{"a.png", "b.png", "c.png"})); // Nothing is deleted.
+                EXPECT_EQ(readAll(lesson.sequence + "/a.png"), picture(1));
+                EXPECT_EQ(Export::names(lesson.out), QStringList{"Pictures"});
+            }
+}
+
 /// A file dialog creates an empty folder. It stays the same one, with its rights, so nobody else can see the pictures.
 TEST(MediaExport, AnEmptyFolderIsFilledAndNotReplaced)
 {
@@ -1571,6 +1684,7 @@ class SlowContent final : public motrack::detail::ReplacementContent
     mutable int compared = 0;
     mutable int blocked = 0;
     mutable std::function<void()> comparing;
+    bool seesCancel = true;
 
     [[nodiscard]] std::string what() const override
     {
@@ -1593,7 +1707,7 @@ class SlowContent final : public motrack::detail::ReplacementContent
         m_Protecting.push_back(std::async(std::launch::async, [this] { std::ignore = motrack::protectOriginal(m_Other); }));
         if (m_Protecting.back().wait_for(std::chrono::seconds(2)) != std::future_status::ready)
             ++blocked;
-        return readAll(path) == "new" && (cancelled == nullptr || !cancelled->load());
+        return readAll(path) == "new" && (!seesCancel || cancelled == nullptr || !cancelled->load());
     }
     [[nodiscard]] bool isWholeIn(const QString&) const override
     {
@@ -1716,6 +1830,29 @@ TEST(MediaExport, AClosedFileThatChangesIsNotUsed)
     EXPECT_EQ(changed, 1);
     EXPECT_FALSE(report.replaced());
     EXPECT_FALSE(QFile::exists(replacing.target));
+}
+
+/// The comparison ends with "the same", but the student has stopped the save meanwhile, or directly after it.
+TEST(MediaExport, ACancelledComparisonReplacesNothing)
+{
+    for (const bool hidden : {false, true})
+        for (const int cancelAt : {1, 2})
+        {
+            if (!hidden && cancelAt == 2)
+                continue; // With stamps, the second one comes after the replacement.
+            SCOPED_TRACE(testing::Message() << hidden << cancelAt);
+            Replacing replacing;
+            replacing.onlyByName(true);
+            SlowContent content(replacing.other);
+            content.seesCancel = false;
+            content.comparing = [&]
+            {
+                replacing.cancelled = replacing.cancelled || content.compared == cancelAt;
+            };
+            const HiddenFileIdentities without(hidden);
+            EXPECT_EQ(replacing.run(content).outcome, NativeSaveOutcome::Cancelled);
+            EXPECT_EQ(Export::names(replacing.base), QStringList{"damaged.motrack"});
+        }
 }
 
 /// Without stamps, the content is compared again under the permit. Then the student can still stop it.

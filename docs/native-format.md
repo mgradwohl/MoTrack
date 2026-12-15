@@ -2196,7 +2196,8 @@ project nor the session. What the design left open:
   since then. Whatever is not surely a picture of this copy stays, and the report names it (`uncertainFiles`). The stored
   names stay. A picture that the sequence shows twice is written once.
 - Each block is checked before it is written. Then the file is read back and compared with the block table and the digest.
-  The bytes can come from the system's cache, so this does not prove what is on the drive.
+  The bytes can come from the system's cache, so this does not prove what is on the drive. The pictures of a sequence are
+  read once more when they have their names. If one is wrong then, the outcome is `SavedNotAsExpected`, and nothing is deleted.
 - **A damaged block stops the copy, and nothing is left.** The report names the media and the block, and the project file is
   then [protected](#damaged-media). It also says [what can be copied nevertheless](#damaged-media-in-a-copy).
 - **It never replaces** a project or a Tracker file of the session, a protected file, or the linked media of an open
