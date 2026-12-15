@@ -15,6 +15,7 @@
 
 #include <QFile>
 #include <QJsonDocument>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <gtest/gtest.h>
 
@@ -134,11 +135,10 @@ INSTANTIATE_TEST_SUITE_P(Locales,
 
 TEST(DataDisplayLocale, OmitsGroupingInADotLocale)
 {
-    const auto previous = QLocale();
+    const auto restore = qScopeGuard([previous = QLocale()] { QLocale::setDefault(previous); });
     QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
     EXPECT_EQ(motrack::dataDisplayLocale().toString(1234567.25, 'g', 12), "1234567.25");
     EXPECT_EQ(QLocale().toString(1234567.25, 'g', 12), "1,234,567.25");
-    QLocale::setDefault(previous);
 }
 
 } // namespace

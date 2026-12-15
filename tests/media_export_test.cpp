@@ -15,6 +15,7 @@
 #include "replacement_calls.hpp"
 #include "session_files.hpp"
 #include "stored_media.hpp"
+#include "test_switches.hpp"
 #include "workspace_session.hpp"
 #include "workspace_sets.hpp"
 
@@ -297,25 +298,40 @@ TEST(MediaExport, AnExistingFileNeedsAQuestion)
     expectSaved(lesson.copyTo(lesson.target));
     EXPECT_EQ(readAll(lesson.target), movie());
 
-    // A file dialog has asked. But not for a file that changes during the copy, or that appears then.
+    // A file dialog has asked. But not for a file that appears or changes during the copy.
     lesson.options = {.progress = {}, .nameChosen = true};
     writeAll(lesson.target, "my own film");
     expectSaved(lesson.copyTo(lesson.target));
-    for (const bool exists : {true, false})
+    for (const QString name : {"appears.mp4", "changes.mp4", "replaced.mp4"})
     {
-        SCOPED_TRACE(exists);
-        const auto path = lesson.out + (exists ? "/changes.mp4" : "/appears.mp4");
-        if (exists)
+        SCOPED_TRACE(name.toStdString());
+        const auto path = lesson.out + '/' + name;
+        if (name != "appears.mp4")
             writeAll(path, "my own film");
+        bool changed = false;
         lesson.options.progress = [&](qint64 done, qint64 total)
         {
-            if (done == total)
-                writeAll(path, "from another program");
+            if (done != total || changed)
+                return;
+            if (name == "replaced.mp4")
+                EXPECT_TRUE(QFile::rename(path, lesson.base + "/moved away"));
+            QFile file(path);
+            changed = file.open(QIODevice::WriteOnly) && file.write("from another program") > 0;
         };
-        EXPECT_EQ(lesson.copyTo(path).outcome, NativeSaveOutcome::Conflict);
+        const auto report = lesson.copyTo(path);
+#ifdef Q_OS_WIN
+        if (name == "changes.mp4") // There, nobody can write to the file that will be replaced, so it is still the one of the question.
+        {
+            EXPECT_FALSE(changed);
+            expectSaved(report);
+            continue;
+        }
+#endif
+        EXPECT_TRUE(changed);
+        EXPECT_EQ(report.outcome, NativeSaveOutcome::Conflict);
         EXPECT_EQ(readAll(path), "from another program");
     }
-    EXPECT_EQ(Export::names(lesson.out), (QStringList{"Ball 1.mp4", "appears.mp4", "changes.mp4"}));
+    EXPECT_EQ(Export::names(lesson.out), (QStringList{"Ball 1.mp4", "appears.mp4", "changes.mp4", "replaced.mp4"}));
 }
 
 TEST(MediaExport, FilesOfTheSessionAreNeverReplaced)
@@ -340,9 +356,18 @@ TEST(MediaExport, FilesOfTheSessionAreNeverReplaced)
     }
     EXPECT_EQ(readAll(linked), linkedBytes);
     // Another name of the same file, and its place when it is missing: the copy would become the linked picture.
-    const auto other = lesson.out + "/link.png";
-    if (QFile::link(linked, other))
-        expectRefused(lesson.copyTo(other, request), NativeSaveRefusal::SessionFile);
+    // The system can refuse a link: not every drive has them, and on Windows a symbolic one needs a right. `QFile::link` makes
+    // a shortcut there, which is a file of its own.
+    std::error_code noLink;
+    const auto hard = lesson.out + "/hard link.png";
+    std::filesystem::create_hard_link(motrack::toFilesystemPath(linked), motrack::toFilesystemPath(hard), noLink);
+    if (!noLink)
+        expectRefused(lesson.copyTo(hard, request), NativeSaveRefusal::SessionFile);
+    const auto symbolic = lesson.out + "/symbolic link.png";
+    std::filesystem::create_symlink(motrack::toFilesystemPath(linked), motrack::toFilesystemPath(symbolic), noLink);
+    if (!noLink)
+        expectRefused(lesson.copyTo(symbolic, request), NativeSaveRefusal::SessionFile);
+    EXPECT_EQ(readAll(linked), linkedBytes);
     ASSERT_TRUE(QFile::remove(linked));
     expectRefused(lesson.copyTo(linked, request), NativeSaveRefusal::SessionFile);
     EXPECT_FALSE(QFile::exists(linked));
@@ -354,7 +379,8 @@ TEST(MediaExport, FilesOfTheSessionAreNeverReplaced)
     for (const auto& path : {lesson.project, lesson.out + "/new.motrack", lesson.out + "/new.TRK", lesson.out + "/new.trz"})
         expectRefused(lesson.copyTo(path, request), NativeSaveRefusal::InvalidTarget);
     const auto alias = lesson.out + "/alias.mp4";
-    if (QFile::link(lesson.project, alias))
+    std::filesystem::create_symlink(motrack::toFilesystemPath(lesson.project), motrack::toFilesystemPath(alias), noLink);
+    if (!noLink)
         expectRefused(lesson.copyTo(alias, request), NativeSaveRefusal::InvalidTarget);
 }
 
@@ -1079,18 +1105,33 @@ TEST(MediaExport, TheFinishedFileIsChecked)
                     way == Call::ByName && (event.call == Call::Rename || event.call == Call::PlainRename || event.call == Call::Keep);
                 return missing ? std::optional(HookedCalls::failure(CallResult::NotSupported)) : std::nullopt;
             };
+            // As soon as the new file has its name and is closed. Before that, nobody can write to it on Windows.
+            bool written = false;
+            const auto change = [&]
+            {
+                if (!changed || written || !QFile::exists(lesson.target))
+                    return;
+                auto other = movie();
+                other[10] = static_cast<char>(other[10] ^ 1);
+                QFile file(lesson.target);
+                written = file.open(QIODevice::WriteOnly) && file.write(other) == other.size();
+            };
+            lesson.calls.spaceInFile = 2 * movie().size();
+            lesson.calls.closed = [&](const QString&)
+            {
+                change();
+            };
             lesson.calls.after = [&](const CallEvent& event)
             {
-                if (changed && event.call == way && event.path == lesson.target)
-                {
-                    auto other = movie();
-                    other[10] = static_cast<char>(other[10] ^ 1);
-                    writeAll(lesson.target, other);
-                }
+                if (way == Call::ByName && event.call == way)
+                    change();
             };
-            motrack::detail::hideFileIdentities(way == Call::Rename);
-            const auto report = lesson.copyTo(lesson.target);
-            motrack::detail::hideFileIdentities(false);
+            const auto report = [&]
+            {
+                const HiddenFileIdentities hidden(way == Call::Rename);
+                return lesson.copyTo(lesson.target);
+            }();
+            EXPECT_EQ(written, changed);
             EXPECT_EQ(report.outcome, changed ? NativeSaveOutcome::SavedNotAsExpected : NativeSaveOutcome::Saved);
             EXPECT_TRUE(report.replaced());
             EXPECT_EQ(report.problem.has_value(), changed);
@@ -1205,9 +1246,11 @@ TEST(MediaExport, TheRollbackNeverDeletesAFileOfTheStudent)
                 writeAll(mine, "another one");
             return moves == 2 ? std::optional(HookedCalls::failure()) : std::nullopt;
         };
-        motrack::detail::hideFileIdentities(what == WithoutIdentity);
-        const auto report = lesson.copyPictures();
-        motrack::detail::hideFileIdentities(false);
+        const auto report = [&]
+        {
+            const HiddenFileIdentities hidden(what == WithoutIdentity);
+            return lesson.copyPictures();
+        }();
         EXPECT_EQ(report.outcome, NativeSaveOutcome::Failed);
         if (what == NameTaken)
         {
@@ -1456,14 +1499,15 @@ TEST(MediaExport, TheLockOfTheSessionComesBeforeThePermit)
                            [&] { const motrack::OpeningFile file(lesson.session.files(), lesson.linked + "/linked-images.trk"); }));
             isHeld = opening.back().wait_for(std::chrono::milliseconds(300)) != std::future_status::ready;
         };
-        motrack::detail::setProtectionObserver(
-            [](motrack::detail::ProtectionStep step, const QString&)
-            {
-                if (step == motrack::detail::ProtectionStep::Checking)
-                    beforePermit();
-            });
-        expectSaved(folder ? lesson.copyPictures() : lesson.copyTo(lesson.target));
-        motrack::detail::setProtectionObserver(nullptr);
+        {
+            const ObservedProtection observed(
+                [](motrack::detail::ProtectionStep step, const QString&)
+                {
+                    if (step == motrack::detail::ProtectionStep::Checking)
+                        beforePermit();
+                });
+            expectSaved(folder ? lesson.copyPictures() : lesson.copyTo(lesson.target));
+        }
         beforePermit = {};
         EXPECT_TRUE(isHeld); // At the last one, directly before the replacement.
     }
@@ -1610,6 +1654,7 @@ TEST(MediaExport, LongContentIsComparedWithoutThePermit)
     {
         SCOPED_TRACE(static_cast<int>(what));
         Replacing replacing;
+        ASSERT_TRUE(motrack::localFileStamp(replacing.other)) << "Without stamps, the content is compared under the permit too.";
         replacing.onlyByName(what == AnotherTry);
         if (what == LostAnswer)
             replacing.calls.loseAnswerFor = replacing.target;
@@ -1657,14 +1702,16 @@ TEST(MediaExport, AClosedFileThatChangesIsNotUsed)
                 ++changed;
             }
     };
-    motrack::detail::setProtectionObserver(
-        [](motrack::detail::ProtectionStep step, const QString&)
-        {
-            if (step == motrack::detail::ProtectionStep::Checking)
-                beforePermit();
-        });
-    const auto report = replacing.run(content);
-    motrack::detail::setProtectionObserver(nullptr);
+    const auto report = [&]
+    {
+        const ObservedProtection observed(
+            [](motrack::detail::ProtectionStep step, const QString&)
+            {
+                if (step == motrack::detail::ProtectionStep::Checking)
+                    beforePermit();
+            });
+        return replacing.run(content);
+    }();
     beforePermit = {};
     EXPECT_EQ(changed, 1);
     EXPECT_FALSE(report.replaced());
@@ -1681,9 +1728,8 @@ TEST(MediaExport, TheLastComparisonCanBeCancelled)
     {
         replacing.cancelled.store(content.compared == 2);
     };
-    motrack::detail::hideFileIdentities(true);
+    const HiddenFileIdentities hidden;
     const auto report = replacing.run(content);
-    motrack::detail::hideFileIdentities(false);
     EXPECT_EQ(report.outcome, NativeSaveOutcome::Cancelled);
     EXPECT_GE(content.compared, 2);
     EXPECT_FALSE(QFile::exists(replacing.target));

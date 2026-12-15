@@ -2206,6 +2206,8 @@ project nor the session. What the design left open:
   linked. The command must pass the files of all other windows, their projects and their linked media, in
   `MediaExportRequest::pathsInUse` (step 8). `SessionFiles::otherUser` (#545) does not help there: it knows only the same
   session, and the check of a copy is stricter.
+- **A file that the copy will replace** can be changed by another program during the copy, and then the copy asks again. On
+  Windows, nobody can write to it then, because the copy has it open, but it can be moved or deleted.
 - **Names** must be possible on every system, at most 240 bytes long, without a dot at the start, because Linux and macOS
   hide such files, without `.motrack`, `.trk` or `.trz` at the end, and not the one of a lock or record of MoTrack, such as
   `Ball.mp4~media`.
