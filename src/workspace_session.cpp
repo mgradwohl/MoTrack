@@ -167,7 +167,10 @@ QUuid WorkspaceSession::appendMember(QUuid sourceId, std::unique_ptr<DocumentSes
     reserveAddition(1);
     entry->member = source.group->append(incoming);
     if (!source.set.isNull())
+    {
         source.group->joinSet(SetContent::HasThis); // The new member could have made it a pair.
+        updateSavePaths(source);
+    }
     const auto id = entry->id;
     m_Documents.push_back(std::move(entry));
     m_Tabs.push_back(id);

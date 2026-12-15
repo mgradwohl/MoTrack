@@ -229,6 +229,7 @@ bool WorkspaceSets::add(QUuid id, QUuid sourceId)
     }
     source.group ? source.group->joinSet(SetContent::LacksThis) : source.standalone->joinSet(SetContent::LacksThis);
     source.set = id;
+    m_Session.updateSavePaths(source); // Only the set saves it now, so its former file belongs to nobody else.
     ++set.membership;
     if (const auto active = m_Session.m_Active; active && m_Session.sourceId(*active) == sourceId)
     {

@@ -249,6 +249,29 @@ TEST(WorkspaceSetSaving, TheExperimentsKeepTheirIds)
     EXPECT_EQ(motrack::prepareNativeSet(saving.path).sources.size(), 5U);
 }
 
+/// It has everything of that experiment, so it can take the place of its file. Another project still cannot.
+TEST(WorkspaceSetSaving, TheSetCanBeSavedToTheFormerFileOfItsMember)
+{
+    Saving saving;
+    const auto other = saving.openOther();
+    const auto own = other.documents.front();
+    const auto file = saving.base + "/Own.motrack";
+    const auto first = saving.session.beginSave(own);
+    ASSERT_TRUE(first);
+    ASSERT_EQ(saving.session.completeSave(*first, file, motrack::writeWorkspaceNative(*first, file)), SaveOutcome::Saved);
+    const auto early = saving.begin();
+    EXPECT_EQ(saving.write(early, file).refusal, NativeSaveRefusal::SessionFile);
+    EXPECT_EQ(saving.sets.completeSave(early, file, {}), SaveOutcome::Failed);
+
+    ASSERT_TRUE(saving.sets.add(saving.opened.set, other.source));
+    EXPECT_EQ(saving.session.files()->check(file), SessionFile::SaveTarget); // A copy of media still stays away from it.
+    const auto request = saving.begin({.consent = {}, .nameChosen = true});
+    const auto report = saving.write(request, file);
+    EXPECT_EQ(report.outcome, NativeSaveOutcome::Saved) << (report.problem ? report.problem->message : "");
+    EXPECT_EQ(saving.sets.completeSave(request, file, report), SaveOutcome::Saved);
+    EXPECT_EQ(motrack::prepareNativeSet(file).sources.size(), 5U);
+}
+
 TEST(WorkspaceSetSaving, AGroupThatWasOpenBeforeTakesNoIdFromTheSet)
 {
     const QTemporaryDir folder;
