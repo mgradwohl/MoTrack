@@ -712,7 +712,9 @@ A Save As of a set never replaces a file that another project of the session sav
 `NativeSaveReport::user` names the project. A save also has a claim on its file (`SaveClaim`) from before its first byte until
 `completeSave`, because its project does not know the file before. If two saves want the same new file, the first one gets it.
 Saves of projects without a set have a claim too, and no copy replaces a file with one. A save that wrote nothing gives up its
-claim at once.
+claim at once. A copy of a project (`beginCopy`) has no claim: if its
+name was chosen for a save too, before either file existed, the later one replaces the other. The projects are still open
+then, so no work is lost.
 
 Still to do with the commands: the text for that refusal, a save that leaves damaged media out, and a copy that also stores
 linked media.
