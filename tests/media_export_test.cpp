@@ -3,6 +3,7 @@
 
 #include "media_export.hpp"
 
+#include "file_stamps.hpp"
 #include "filesystem_path.hpp"
 #include "local_media_path.hpp"
 #include "native_file_writer.hpp"
@@ -1812,7 +1813,9 @@ TEST(MediaExport, AClosedFileThatChangesIsNotUsed)
         for (const auto& name : Export::names(replacing.base))
             if (name.size() == 26)
             {
-                writeAll(replacing.base + '/' + name, "bad");
+                const auto path = replacing.base + '/' + name;
+                // Of the same size, so only the time shows it.
+                EXPECT_TRUE(changeWithNewStamp(path, [&] { writeAll(path, "bad"); })) << "The time of the file never changed.";
                 ++changed;
             }
     };

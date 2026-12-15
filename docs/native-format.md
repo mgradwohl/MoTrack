@@ -2056,7 +2056,8 @@ protecting a file waits for that permit. It repeats step 5 afterwards.
 If the new file had to be closed for a try that did not work, only its content shows that it is still the right one. That can
 take as long as the copy, for example for a stored movie. So it is read before the permit is taken, and under the permit only
 identity, size and times are compared. Where the drive does not give them, the content is read again under the permit, because
-nothing weaker is a proof. The student can cancel that.
+nothing weaker is a proof. The student can cancel that. On Windows, a change of the same length within a few milliseconds
+after the last one can stay unseen, because both often get the same time (measured).
 
 **If no way works,** the old file and the unsaved changes stay, and the window offers another name. The complete
 temporary file is deleted only when the session still has the changes. Measured on Windows: the deletion on close cannot

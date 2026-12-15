@@ -12,6 +12,7 @@
 #include "container_fixture.hpp"
 #include "container_writer.hpp"
 #include "envelope_fixture.hpp"
+#include "file_stamps.hpp"
 #include "filesystem_path.hpp"
 #include "legacy_project.hpp"
 #include "local_media_path.hpp"
@@ -990,10 +991,14 @@ TEST(NativeFileWriter, AChangeThatTheSystemDoesNotShowStopsTheSave)
             {
                 if (name == path && ++reads == at)
                 {
-                    QFile other(path);
-                    EXPECT_TRUE(other.open(QIODevice::ReadWrite | QIODevice::Unbuffered));
-                    EXPECT_EQ(other.write(content(3 * BLOCK_SIZE, 2)), 3 * BLOCK_SIZE);
-                    EXPECT_TRUE(other.setFileTime(time, QFileDevice::FileModificationTime));
+                    const auto change = [&]
+                    {
+                        QFile other(path);
+                        EXPECT_TRUE(other.open(QIODevice::ReadWrite | QIODevice::Unbuffered));
+                        EXPECT_EQ(other.write(content(3 * BLOCK_SIZE, 2)), 3 * BLOCK_SIZE);
+                        EXPECT_TRUE(other.setFileTime(time, QFileDevice::FileModificationTime));
+                    };
+                    EXPECT_TRUE(changeWithNewStamp(path, change)) << "The time of the file never changed.";
                 }
             };
             return file;
