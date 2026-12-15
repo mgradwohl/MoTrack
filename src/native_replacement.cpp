@@ -406,9 +406,9 @@ class ProjectContent final : public detail::ReplacementContent
             throw NativeWriteError(NativeWriteFailure::CheckFailed, "The media in the new project file was not checked.");
         }
     }
-    [[nodiscard]] bool isIn(const QString& path, const std::atomic_bool* /*cancelled*/) const override
+    [[nodiscard]] bool isIn(const QString& path, const std::atomic_bool* cancelled) const override
     {
-        return m_File && readNativeContents(path) == m_File->contents();
+        return m_File && readNativeContents(path, cancelled) == m_File->contents();
     }
     [[nodiscard]] bool isWholeIn(const QString& path) const override
     {
@@ -965,18 +965,19 @@ class FileReplacer
 
     /// For a new file that was closed for an earlier try, so that only its content can tell. That can take as long as the copy.
     /// So it is read without a permit, because protecting any file would wait for it. `checked` is the stamp of the good file,
-    /// and another call reads the content only if that changed. Under the permit, `checked` must still be right.
+    /// and another call reads the content only if that changed. Under the permit, `checked` must still be right. This can be
+    /// cancelled, also if the content is right: a cancelled save replaces nothing.
     bool isStillOurs(std::optional<LocalFileStamp>& checked, const std::optional<CallAnswer>& firstError)
     {
         const auto& path = m_Temporary.path;
         const auto now = localFileStamp(path);
         if (now && now == checked)
         {
-            return true;
+            return goesOn();
         }
         const bool ours = couldBePresent(path) && hasOurContent(path, m_Cancelled);
         checked = ours && now && localFileStamp(path) == now ? now : std::nullopt;
-        return ours || (goesOn() && fail(Step::Replace,
+        return goesOn() && (ours || fail(Step::Replace,
                                          "The temporary " + m_Content.what() + " cannot be recognised any more.",
                                          firstError.value_or(CallAnswer{})));
     }
